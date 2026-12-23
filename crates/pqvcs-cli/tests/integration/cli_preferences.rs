@@ -4,15 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::common::{OrdHarness, TestDir};
-
-fn stdout(output: &std::process::Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &std::process::Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use crate::common::{stderr, stdout, OrdHarness, TestDir};
 
 fn assert_no_pref_temps(dir: &Path) {
     if !dir.is_dir() {

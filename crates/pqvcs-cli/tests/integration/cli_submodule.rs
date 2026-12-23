@@ -6,15 +6,11 @@
 mod tests {
     use std::fs;
     use std::path::Path;
-    use std::process::{Command, Output};
+    use std::process::Command;
 
     use crate::cli_git_colocate::{ok, ord_command};
-    use crate::common::OrdHarness;
+    use crate::common::{stdout, OrdHarness};
     use crate::git_common::{git, git_executable, init_git, isolate_git};
-
-    fn stdout(out: &Output) -> String {
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
 
     fn git_in(ord: &OrdHarness, dir: &Path, args: &[&str]) -> String {
         let mut command = Command::new(git_executable());

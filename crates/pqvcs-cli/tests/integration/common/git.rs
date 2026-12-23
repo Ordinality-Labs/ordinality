@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -20,7 +21,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use super::{checked_args, OrdHarness, TestDir};
+use super::{checked, checked_args, OrdHarness, TestDir};
 
 /// Isolates Git configuration for a Git command or an ord command that runs Git.
 pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
@@ -109,13 +110,14 @@ pub fn git(ord: &OrdHarness, args: impl IntoIterator<Item = impl AsRef<OsStr>>) 
 }
 
 /// Initializes the scratch Git repository on `branch` with an empty template
-/// directory, spawning a single `git init` subprocess.
+/// directory, disabling automatic maintenance and GC in `.git/config`.
 pub fn init_git_on_branch(ord: &OrdHarness, branch: &str) {
     verify_git_version();
 
     let args = ["init", "--quiet", "--template=", "-b", branch];
     let out = git(ord, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
+    append_git_config(ord, "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
 }
 
 /// Appends raw Git config text directly to `.git/config` in `ord.work()`.
@@ -188,9 +190,7 @@ pub fn ok(mut command: Command) -> Output {
 }
 
 pub fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    let out = git(ord, args);
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    out.stdout
+    checked(git(ord, args), "git", args)
 }
 
 pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
@@ -222,30 +222,17 @@ pub struct GitProbe {
 
 impl GitProbe {
     pub fn new(ord: &OrdHarness) -> Self {
-        #[cfg(windows)]
-        let git_name = "git.exe";
-        #[cfg(not(windows))]
-        let git_name = "git";
-        let real_git = env::split_paths(&env::var_os("PATH").unwrap())
-            .map(|dir| dir.join(git_name))
-            .find(|path| path.is_file())
-            .expect("Git on PATH");
-        let real_git = std::path::absolute(real_git).unwrap();
+        let real_git = git_executable().to_path_buf();
         let exe_dir = TestDir::new_executable("git-probe");
         let bin = exe_dir.path().join("probe bin");
         fs::create_dir(&bin).unwrap();
         #[cfg(windows)]
-        let exe = bin.join("git.bat");
+        let exe = bin.join("git.exe");
         #[cfg(not(windows))]
         let exe = bin.join("git");
-        #[cfg(windows)]
-        fs::write(&exe, PROBE.replace('\n', "\r\n")).unwrap();
-        #[cfg(not(windows))]
-        fs::write(&exe, PROBE).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let shim = test_git_shim("probe_git");
+        if fs::hard_link(&shim, &exe).is_err() {
+            fs::copy(&shim, &exe).unwrap();
         }
         let trace = ord.dir().join("git-starts");
         fs::write(&trace, "").unwrap();
@@ -286,105 +273,6 @@ impl GitProbe {
     }
 }
 
-#[cfg(not(windows))]
-const PROBE: &str = r#"#!/bin/sh
-verb=other
-for arg in "$@"; do
-    case "$arg" in
-        version|config|rev-parse|rev-list|update-ref|write-tree|cat-file|read-tree|update-index|ls-files) verb=$arg; break ;;
-    esac
-done
-printf '%s\n' "$verb" >> "$TEST_GIT_STARTS"
-case "$TEST_GIT_MODE" in
-    old) printf 'git version 2.33.0\n'; exit 0 ;;
-    env)
-        if [ "${GIT_DIR+x}${GIT_INDEX_FILE+x}${ORD_AGENT_KEY+x}" != '' ]; then
-            echo 'caller environment leaked to Git' >> "$TEST_GIT_STARTS"
-            exit 43
-        fi ;;
-    unsafe)
-        if [ "$verb" = rev-parse ] && [ "$1" = rev-parse ]; then
-            echo 'fatal: detected dubious ownership' >&2
-            exit 128
-        fi ;;
-    fail)
-        if [ "$verb" = update-ref ]; then
-            printf 'test ref transaction failed\n' >&2
-            exit 42
-        fi ;;
-    pause)
-        if [ "$verb" = update-ref ]; then
-            : > "$TEST_GIT_READY"
-            attempts=0
-            while [ ! -f "$TEST_GIT_RELEASE" ]; do
-                [ "$attempts" -lt 400 ] || exit 44
-                attempts=$((attempts + 1))
-                sleep 0.05
-            done
-            "$TEST_REAL_GIT" "$@"
-            code=$?
-            : > "$TEST_GIT_RELEASE.done"
-            exit "$code"
-        fi ;;
-esac
-exec "$TEST_REAL_GIT" "$@"
-"#;
-
-#[cfg(windows)]
-const PROBE: &str = r#"@echo off
-setlocal
-set "verb=other"
-set "first=%~1"
-:scan
-if "%~1"=="" goto dispatch
-for %%v in (version config rev-parse rev-list update-ref write-tree cat-file read-tree update-index ls-files) do if "%~1"=="%%v" (
-    set "verb=%%v"
-    goto dispatch
-)
-shift
-goto scan
-:dispatch
->>"%TEST_GIT_STARTS%" echo %verb%
-if "%TEST_GIT_MODE%"=="old" (
-    echo git version 2.33.0
-    exit /b 0
-)
-if "%TEST_GIT_MODE%"=="env" (
-    if defined GIT_DIR goto leak
-    if defined GIT_INDEX_FILE goto leak
-    if defined ORD_AGENT_KEY goto leak
-)
-if "%TEST_GIT_MODE%"=="unsafe" if "%first%"=="rev-parse" (
-    >&2 echo fatal: detected dubious ownership
-    exit /b 128
-)
-if "%verb%"=="update-ref" (
-    if "%TEST_GIT_MODE%"=="fail" (
-        >&2 echo test ref transaction failed
-        exit /b 42
-    )
-    if "%TEST_GIT_MODE%"=="pause" goto pause
-)
-:run
-"%TEST_REAL_GIT%" %*
-exit /b %errorlevel%
-:leak
->>"%TEST_GIT_STARTS%" echo caller environment leaked to Git
-exit /b 43
-:pause
-type nul >"%TEST_GIT_READY%"
-for /l %%n in (1,1,20) do (
-    if exist "%TEST_GIT_RELEASE%" goto paused_run
-    ping -n 2 127.0.0.1 >nul
-)
-exit /b 44
-:paused_run
-"%TEST_REAL_GIT%" %*
-set code=%errorlevel%
-type nul >"%TEST_GIT_RELEASE%.done"
-exit /b %code%
-"#;
-
 /// Runs Git in the scratch work tree with isolated config and `input` piped to
 /// standard input.
 pub fn git_stdin<I, S>(ord: &OrdHarness, args: I, input: &[u8]) -> Output
@@ -408,6 +296,138 @@ where
         .write_all(input)
         .expect("write Git stdin");
     child.wait_with_output().expect("wait for Git")
+}
+
+/// Parses raw stdout from `git cat-file --batch` or
+/// `git cat-file --batch-all-objects --batch`.
+///
+/// When `expected_ids` is `Some`, each frame's object ID and the total frame
+/// count must match `expected_ids` in order. Header lines accept both LF and
+/// CRLF; object bodies are sliced by exact byte length and terminated by LF.
+pub fn parse_cat_file_batch(
+    output: &[u8],
+    expected_ids: Option<&[&str]>,
+) -> Result<HashMap<String, (String, Vec<u8>)>, String> {
+    let mut cursor = 0usize;
+    let mut out = HashMap::new();
+    let mut expected_iter = expected_ids.map(|ids| ids.iter().copied());
+
+    while cursor < output.len() {
+        let end = output[cursor..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map(|offset| cursor + offset)
+            .ok_or_else(|| format!("incomplete cat-file header at byte {cursor}"))?;
+        let raw_header = output[cursor..end]
+            .strip_suffix(b"\r")
+            .unwrap_or(&output[cursor..end]);
+        let header = std::str::from_utf8(raw_header)
+            .map_err(|error| format!("non-UTF8 cat-file header at byte {cursor}: {error}"))?;
+        cursor = end + 1;
+
+        let mut parts = header.split(' ');
+        let id = parts
+            .next()
+            .filter(|part| !part.is_empty())
+            .ok_or_else(|| format!("empty cat-file header: {header:?}"))?;
+        if let Some(expected) = expected_iter.as_mut() {
+            let want = expected.next().ok_or_else(|| {
+                format!("unexpected extra cat-file frame for {id} at byte {cursor}")
+            })?;
+            if id != want {
+                return Err(format!("cat-file ID mismatch: want {want}, got {id}"));
+            }
+        }
+        let kind = parts
+            .next()
+            .ok_or_else(|| format!("missing cat-file object type in header: {header:?}"))?;
+        if kind == "missing" {
+            return Err(format!("Git object {id} is missing"));
+        }
+        let size_str = parts
+            .next()
+            .ok_or_else(|| format!("missing cat-file object size in header: {header:?}"))?;
+        if parts.next().is_some() {
+            return Err(format!(
+                "unexpected extra fields in cat-file header: {header:?}"
+            ));
+        }
+        let size: usize = size_str
+            .parse()
+            .map_err(|error| format!("invalid cat-file object size {size_str:?}: {error}"))?;
+        let body_end = cursor
+            .checked_add(size)
+            .filter(|&end| end <= output.len())
+            .ok_or_else(|| {
+                format!(
+                    "truncated cat-file body for {id}: need {size} bytes, have {}",
+                    output.len().saturating_sub(cursor)
+                )
+            })?;
+        let body = output[cursor..body_end].to_vec();
+        cursor = body_end;
+        if output.get(cursor) != Some(&b'\n') {
+            return Err(format!("missing cat-file LF terminator after {id}"));
+        }
+        cursor += 1;
+
+        if out.insert(id.to_owned(), (kind.to_owned(), body)).is_some() {
+            return Err(format!("duplicate cat-file answer for {id}"));
+        }
+    }
+
+    if let Some(mut expected) = expected_iter {
+        if let Some(missing) = expected.next() {
+            return Err(format!("missing cat-file response for {missing}"));
+        }
+    }
+
+    Ok(out)
+}
+
+/// Fetches the requested object IDs in one `git cat-file --batch` subprocess.
+/// Returns immediately without spawning Git when `ids` is empty.
+pub fn cat_file_batch<I, S>(
+    ord: &OrdHarness,
+    ids: I,
+) -> Result<HashMap<String, (String, Vec<u8>)>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let requested: Vec<String> = ids.into_iter().map(|id| id.as_ref().to_owned()).collect();
+    if requested.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut input = Vec::with_capacity(requested.iter().map(|id| id.len() + 1).sum());
+    for id in &requested {
+        input.extend_from_slice(id.as_bytes());
+        input.push(b'\n');
+    }
+    let output = git_stdin(ord, ["cat-file", "--batch"], &input);
+    if !output.status.success() {
+        return Err(format!(
+            "git cat-file --batch failed ({:?}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let expected: Vec<&str> = requested.iter().map(String::as_str).collect();
+    parse_cat_file_batch(&output.stdout, Some(&expected))
+}
+
+/// Fetches every object in the repository in one
+/// `git cat-file --batch-all-objects --batch` subprocess.
+pub fn cat_file_batch_all(ord: &OrdHarness) -> Result<HashMap<String, (String, Vec<u8>)>, String> {
+    let output = git(ord, ["cat-file", "--batch-all-objects", "--batch"]);
+    if !output.status.success() {
+        return Err(format!(
+            "git cat-file --batch-all-objects --batch failed ({:?}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    parse_cat_file_batch(&output.stdout, None)
 }
 
 /// Runs Git in the scratch work tree, asserts success, and returns trimmed UTF-8 stdout.
@@ -520,8 +540,9 @@ fn target_profile_dir() -> PathBuf {
     workspace_root().join("target/debug")
 }
 
-/// Locates a helper binary from `pqvcs-test-git-shim` (e.g. `race_git` or
-/// `fake_git`), building it on demand if invoked via a single-package test run.
+/// Locates a helper binary from `pqvcs-test-git-shim` (e.g. `race_git`,
+/// `fake_git`, or `filter_process`), building it on demand if invoked via a
+/// single-package test run.
 pub fn test_git_shim(name: &str) -> PathBuf {
     let nextest_var = format!("NEXTEST_BIN_EXE_{name}");
     let cargo_var = format!("CARGO_BIN_EXE_{name}");
@@ -559,4 +580,49 @@ pub fn test_git_shim(name: &str) -> PathBuf {
         binary.display()
     );
     binary
+}
+
+/// Formats a binary path for a Git config `filter.<name>.process` entry.
+///
+/// Converts backslashes to forward slashes and leaves the path unquoted unless
+/// it contains whitespace or shell metacharacters, so Git invokes the binary
+/// directly instead of wrapping it in `/bin/sh -c` or `sh.exe`.
+pub fn format_git_filter_command(path: &Path) -> String {
+    let raw = path
+        .to_str()
+        .expect("filter_process path is valid UTF-8")
+        .replace('\\', "/");
+    let needs_quoting = raw.is_empty()
+        || raw.chars().any(|ch| {
+            ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '|' | '&'
+                        | ';'
+                        | '<'
+                        | '>'
+                        | '('
+                        | ')'
+                        | '$'
+                        | '`'
+                        | '"'
+                        | '\''
+                        | '*'
+                        | '?'
+                        | '['
+                        | ']'
+                        | '~'
+                        | '='
+                        | '#'
+                        | '%'
+                        | '!'
+                        | '{'
+                        | '}'
+                )
+        });
+    if !needs_quoting {
+        return raw;
+    }
+    let escaped = raw.replace('\'', "'\\\\''");
+    format!("'{escaped}'")
 }

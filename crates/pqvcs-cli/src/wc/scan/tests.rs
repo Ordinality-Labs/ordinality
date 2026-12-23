@@ -1,33 +1,14 @@
-use std::path::PathBuf;
-
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::history::Tree;
 
 use super::*;
-use crate::ops::test_support::{fixture, init, Fixture};
+use crate::ops::test_support::Fixture;
+#[cfg(unix)]
+use crate::wc::test_support::blob;
+use crate::wc::test_support::{root, setup, snap_report as snap, write};
 #[cfg(unix)]
 use crate::wc::tree::build_tree;
 use crate::wc::tree::flatten;
-
-fn setup() -> Fixture {
-    let mut f = fixture();
-    init(&mut f);
-    f
-}
-
-fn root(f: &Fixture) -> PathBuf {
-    f.repo.root().to_path_buf()
-}
-
-fn write(f: &Fixture, path: &str, bytes: &[u8]) {
-    let p = root(f).join(path);
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, bytes).unwrap();
-}
-
-fn snap(f: &mut Fixture) -> SnapshotReport {
-    snap_with(f, &[])
-}
 
 fn snap_with(f: &mut Fixture, include: &[&str]) -> SnapshotReport {
     let include: Vec<Vec<u8>> = include.iter().map(|p| p.as_bytes().to_vec()).collect();
@@ -105,17 +86,6 @@ fn set_tree(f: &mut Fixture, entries: &[(&str, Entry)]) {
         None,
     )
     .unwrap();
-}
-
-#[cfg(unix)]
-fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
-    pqvcs_kernel::chunk::store_file(
-        f.repo.store(),
-        HashAlgorithm::Sha384,
-        bytes,
-        &ChunkerParams::default(),
-    )
-    .unwrap()
 }
 
 #[test]
@@ -570,6 +540,7 @@ fn symlink_fast_path_respects_racy_margin_and_non_symlink_records() {
                 state,
                 size: meta.len(),
                 mtime_ns: mtime,
+                fingerprint: None,
             },
         );
         s

@@ -20,7 +20,11 @@ use crate::object::{
     check_object, decode_content_slice, encode_content, has_tag, Blob, Chunk, FileManifest,
     ObjectKind,
 };
-use crate::store::{try_map_parallel, ObjectStore};
+use crate::store::{available_parallel_workers, ObjectStore};
+
+mod pipeline;
+
+use pipeline::{prepare_chunk, run_pipelined_chunks, slice_chunk, store_chunks_serial};
 
 /// Maximum number of chunks processed in one parallel batch window.
 const MAX_BATCH_CHUNKS: usize = 64;
@@ -135,27 +139,6 @@ fn put_with(
     }
 }
 
-/// Stores a batch of encoded objects and checks the store named every object with `alg`.
-fn put_batch_with(
-    store: &dyn ObjectStore,
-    alg: HashAlgorithm,
-    encoded: &[&[u8]],
-) -> Result<Vec<ObjectId>, KernelError> {
-    let ids = store.put_batch(encoded)?;
-    if ids.len() != encoded.len() {
-        return Err(KernelError::InvalidParams(
-            "the store returned a different number of object IDs than requested",
-        ));
-    }
-    if ids.iter().all(|id| id.alg() == alg) {
-        Ok(ids)
-    } else {
-        Err(KernelError::InvalidParams(
-            "the store's hash algorithm differs from the one requested",
-        ))
-    }
-}
-
 /// Returns how many leading items fit in the next bounded batch window (at least 1 when non-empty).
 fn next_window_len<T>(items: &[T], item_len: impl Fn(&T) -> u64) -> usize {
     let mut count: usize = 0;
@@ -193,50 +176,34 @@ pub fn store_file(
     }
     // validate() checked every size fits the crate's usize limits.
     let size = |v: u32| usize::try_from(v).map_err(|_| KernelError::InvalidParams("chunker size"));
-    let cdc = FastCDC::with_level(
+    let mut cdc = FastCDC::with_level(
         data,
         size(params.min)?,
         size(params.avg)?,
         size(params.max)?,
         level,
     );
-    let mut slices: Vec<(&[u8], u64)> = Vec::new();
-    for c in cdc {
-        let end = c
-            .offset
-            .checked_add(c.length)
-            .ok_or(KernelError::InvalidParams("chunk past end of file"))?;
-        let content = data
-            .get(c.offset..end)
-            .ok_or(KernelError::InvalidParams("chunk past end of file"))?;
-        let len = u64::try_from(c.length)
-            .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
-        slices.push((content, len));
-    }
-
-    let mut chunks = Vec::with_capacity(slices.len());
-    match slices.as_slice() {
-        [] => {}
-        [(content, len)] => {
-            let id = put_with(store, alg, &encode_chunk(content)?)?;
-            chunks.push((id, *len));
-        }
-        mut remaining => {
-            while !remaining.is_empty() {
-                let take = next_window_len(remaining, |(_, len)| *len);
-                let Some((window, rest)) = remaining.split_at_checked(take) else {
-                    break;
-                };
-                remaining = rest;
-                let encoded = try_map_parallel(window, |(content, _)| encode_chunk(content))?;
-                let refs: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
-                let ids = put_batch_with(store, alg, &refs)?;
-                for (id, (_, len)) in ids.into_iter().zip(window.iter()) {
-                    chunks.push((id, *len));
-                }
+    let chunks = if let Some(first) = cdc.next() {
+        let first_slice = slice_chunk(data, first.offset, first.length)?;
+        if first.offset == 0 && first.length == data.len() {
+            let id = put_with(store, alg, &encode_chunk(first_slice.0)?)?;
+            vec![(id, first_slice.1)]
+        } else {
+            let iter = std::iter::once(Ok(first_slice))
+                .chain(cdc.map(|c| slice_chunk(data, c.offset, c.length)));
+            let available = available_parallel_workers();
+            if available <= 1 {
+                store_chunks_serial(store, alg, iter)?
+            } else {
+                let worker_count = available.saturating_sub(1).max(1);
+                run_pipelined_chunks(store, alg, iter, worker_count, |_, content| {
+                    prepare_chunk(alg, content)
+                })?
             }
         }
-    }
+    } else {
+        Vec::new()
+    };
     let manifest = FileManifest {
         chunker_id: CHUNKER_ID.to_owned(),
         params: *params,

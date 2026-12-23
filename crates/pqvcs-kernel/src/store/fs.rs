@@ -20,10 +20,11 @@ use std::path::{Path, PathBuf};
 #[cfg(any(test, not(target_os = "linux")))]
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::pack::{self, PackSummary};
-use super::{try_map_parallel, verified, ObjectStore};
+use super::pack_cache::PackCache;
+use super::{try_map_parallel, verified, ObjectStore, PreparedObject};
 use crate::atomic_rename;
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
@@ -94,6 +95,7 @@ pub struct CleanupStats {
 pub struct FsStore {
     root: PathBuf,
     alg: HashAlgorithm,
+    pack_cache: Arc<PackCache>,
 }
 
 impl FsStore {
@@ -101,9 +103,12 @@ impl FsStore {
     ///
     /// Directories are created as objects are written.
     pub fn new(root: impl Into<PathBuf>, alg: HashAlgorithm) -> Self {
+        let root = root.into();
+        let packs_dir = root.join("objects").join("packs");
         Self {
-            root: root.into(),
+            root,
             alg,
+            pack_cache: Arc::new(PackCache::new(packs_dir)),
         }
     }
 
@@ -131,7 +136,12 @@ impl FsStore {
 
     /// Returns whether `id` is stored in any published packfile.
     pub fn pack_contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-        pack::contains_in_packs(&self.packs_dir(), id)
+        self.pack_cache.contains(id)
+    }
+
+    #[cfg(test)]
+    fn pack_cache(&self) -> &PackCache {
+        &self.pack_cache
     }
 
     /// Lists all loose objects currently stored under `<root>/objects/<alg>/`,
@@ -252,7 +262,9 @@ impl FsStore {
             let bytes = self.get(id)?;
             loaded.push((id.clone(), bytes));
         }
-        pack::write_pack(&self.packs_dir(), self.alg, loaded)
+        let summary = pack::write_pack(&self.packs_dir(), self.alg, loaded)?;
+        self.pack_cache.notify_pack_published();
+        Ok(summary)
     }
 
     /// Removes the loose object files for `ids` and prunes any shard
@@ -291,6 +303,8 @@ impl FsStore {
     /// orphaned `.pack` files), returning counts of removed files and bytes.
     pub fn remove_files(&self, paths: &[PathBuf]) -> Result<CleanupStats, KernelError> {
         let mut stats = CleanupStats::default();
+        let packs_dir = self.packs_dir();
+        let mut touched_packs = false;
         for path in paths {
             let meta = match fs::symlink_metadata(path) {
                 Ok(m) => m,
@@ -302,8 +316,14 @@ impl FsStore {
             }
             let len = meta.len();
             fs::remove_file(path)?;
+            if path.starts_with(&packs_dir) {
+                touched_packs = true;
+            }
             stats.files_removed = stats.files_removed.saturating_add(1);
             stats.bytes_removed = stats.bytes_removed.saturating_add(len);
+        }
+        if touched_packs {
+            self.pack_cache.notify_pack_published();
         }
         Ok(stats)
     }
@@ -709,6 +729,31 @@ impl ObjectStore for FsStoreBatch<'_> {
         let mut ids = Vec::with_capacity(prepared.len());
         for ((id, target), bytes) in prepared.into_iter().zip(encoded.iter()) {
             ids.push(self.stage_prepared(&mut state, id, target, bytes)?);
+        }
+        Ok(ids)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        for obj in &objects {
+            if obj.id().alg() != self.store.alg {
+                return Err(KernelError::InvalidParams(
+                    "the store's hash algorithm differs from the one requested",
+                ));
+            }
+            check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ids = Vec::with_capacity(objects.len());
+        for obj in objects {
+            let (id, bytes) = obj.into_parts();
+            let target = self.store.object_path(&id);
+            ids.push(self.stage_prepared(&mut state, id, target, &bytes)?);
         }
         Ok(ids)
     }
@@ -1136,12 +1181,10 @@ impl ObjectStore for FsStore {
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
         match read_object(&self.object_path(id)) {
             Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                match pack::get_from_packs(&self.packs_dir(), id)? {
-                    Some(bytes) => Ok(bytes),
-                    None => Err(KernelError::NotFound(id.clone())),
-                }
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match self.pack_cache.get(id)? {
+                Some(bytes) => Ok(bytes),
+                None => Err(KernelError::NotFound(id.clone())),
+            },
             Err(e) => Err(e.into()),
         }
     }
@@ -1170,6 +1213,33 @@ impl ObjectStore for FsStore {
         for ((id, path), bytes) in prepared.into_iter().zip(encoded.iter()) {
             if !path.try_exists()? && !self.pack_contains(&id)? {
                 write_atomically(&path, bytes)?;
+            }
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        for obj in &objects {
+            if obj.id().alg() != self.alg {
+                return Err(KernelError::InvalidParams(
+                    "the store's hash algorithm differs from the one requested",
+                ));
+            }
+            check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
+        }
+        let mut ids = Vec::with_capacity(objects.len());
+        for obj in objects {
+            let (id, bytes) = obj.into_parts();
+            let path = self.object_path(&id);
+            if !path.try_exists()? && !self.pack_contains(&id)? {
+                write_atomically(&path, &bytes)?;
             }
             ids.push(id);
         }

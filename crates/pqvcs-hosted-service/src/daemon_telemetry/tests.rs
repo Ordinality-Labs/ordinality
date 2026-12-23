@@ -1,3 +1,5 @@
+use std::fs;
+
 use super::*;
 
 #[test]
@@ -424,6 +426,176 @@ fn append_and_checkpoint_do_not_replay_earlier_event_files() {
         pqvcs_server_ops::hosted_operations::AuditCheckpoint::decode(&cp_payload).unwrap();
     assert_eq!(checkpoint.event_count(), prior_count + 1);
     assert_eq!(checkpoint.head_digest(), &appended_digest);
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn decode_status_response(response: &[u8]) -> (u64, u64, u64, [u8; 48]) {
+    let mut reader = Reader::new(response);
+    reader.tag(TELEMETRY_RESPONSE_TAG).unwrap();
+    assert_eq!(reader.u64().unwrap(), ACTION_READ_STATUS);
+    let telemetry_bytes = reader.u64().unwrap();
+    let scopes = reader.u64().unwrap();
+    let audit_events = reader.u64().unwrap();
+    let digest = reader.k().unwrap();
+    assert_eq!(reader.pos(), response.len());
+    (telemetry_bytes, scopes, audit_events, digest)
+}
+
+#[test]
+fn status_is_scoped_to_caller_tenant_and_hides_global_spool_bytes() {
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-telemetry-status-isolation-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let daemon = TelemetryDaemon::new(dir.clone()).unwrap();
+    let scope_a =
+        pqvcs_hosted_net::HostedScope::new([1; 16], [1; 16], [1; 16], [1; 16], "scope-a").unwrap();
+    let scope_b =
+        pqvcs_hosted_net::HostedScope::new([2; 16], [2; 16], [2; 16], [2; 16], "scope-b").unwrap();
+    let digest_a = canonical_scope_digest(&scope_a);
+    let digest_b = canonical_scope_digest(&scope_b);
+    assert_ne!(digest_a, digest_b);
+
+    // Tenant B appends 2 audit events under Scope B and emits 1 telemetry observation.
+    for (idx, req_id) in [
+        (1u64, b"b-audit-1".as_slice()),
+        (2u64, b"b-audit-2".as_slice()),
+    ] {
+        let resp = daemon
+            .handle_request(
+                "tenant-b",
+                &HostedRequest {
+                    scope: scope_b.clone(),
+                    operation: "archive".into(),
+                    request_id: req_id.to_vec(),
+                    expected_revision: 0,
+                    payload: encode_append_request(&digest_b, idx, 1_000 + idx * 10),
+                },
+            )
+            .unwrap();
+        assert_eq!(resp.outcome, "host-accepted");
+    }
+    let observation = OperationsObservation::Metric(MetricObservation {
+        operation: ServiceOperation::Archive,
+        phase: MetricPhase::Storage,
+        result: OperationOutcome::HostAccepted,
+        deployment: Deployment::Active,
+        severity: AlertSeverity::None,
+        value: MetricValue::DurationMs(15),
+        time_ms: 1_030,
+    });
+    let encoded_obs = encode_observation(&observation).unwrap();
+    let obs_payload = encode_request(ACTION_EMIT_OBSERVATION, |out| {
+        encode_bytes_field(out, &encoded_obs);
+    });
+    let obs_resp = daemon
+        .handle_request(
+            "tenant-b",
+            &HostedRequest {
+                scope: scope_b.clone(),
+                operation: "status".into(),
+                request_id: b"b-obs-1".to_vec(),
+                expected_revision: 0,
+                payload: obs_payload,
+            },
+        )
+        .unwrap();
+    assert_eq!(obs_resp.outcome, "host-accepted");
+
+    let status_payload = encode_request(ACTION_READ_STATUS, |_out| {});
+
+    // Tenant A (empty Scope A) must observe zero counts and zero spool bytes,
+    // without creating any audit directory for Scope A on read.
+    let status_a = daemon
+        .handle_request(
+            "tenant-a",
+            &HostedRequest {
+                scope: scope_a.clone(),
+                operation: "status".into(),
+                request_id: b"a-status-1".to_vec(),
+                expected_revision: 0,
+                payload: status_payload.clone(),
+            },
+        )
+        .unwrap();
+    assert_eq!(status_a.outcome, "host-accepted");
+    let (a_bytes, a_scopes, a_events, a_digest) = decode_status_response(&status_a.result);
+    assert_eq!(a_bytes, 0);
+    assert_eq!(a_scopes, 0);
+    assert_eq!(a_events, 0);
+    assert_eq!(a_digest, sha384(&0u64.to_be_bytes()));
+    assert!(
+        !daemon.audit_dir(&digest_a).exists(),
+        "status read on empty scope must not create audit directory"
+    );
+
+    // Tenant B observes only its own scope's audit count and zero shared spool bytes.
+    let status_b = daemon
+        .handle_request(
+            "tenant-b",
+            &HostedRequest {
+                scope: scope_b,
+                operation: "status".into(),
+                request_id: b"b-status-1".to_vec(),
+                expected_revision: 0,
+                payload: status_payload,
+            },
+        )
+        .unwrap();
+    assert_eq!(status_b.outcome, "host-accepted");
+    let (b_bytes, b_scopes, b_events, b_digest) = decode_status_response(&status_b.result);
+    assert_eq!(b_bytes, 0);
+    assert_eq!(b_scopes, 1);
+    assert_eq!(b_events, 2);
+    assert_eq!(b_digest, sha384(&0u64.to_be_bytes()));
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn status_fails_closed_on_corrupt_audit_head() {
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-telemetry-status-corrupt-test-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let daemon = TelemetryDaemon::new(dir.clone()).unwrap();
+    let scope = [44u8; 48];
+    let status_payload = encode_request(ACTION_READ_STATUS, |_out| {});
+
+    // Populate a valid head first, then corrupt it in three ways.
+    daemon
+        .dispatch(&encode_append_request(&scope, 1, 1_000), &scope)
+        .unwrap();
+    let head_path = daemon.audit_head_path(&scope);
+
+    // 1. Corrupt bytes -> MalformedFrame.
+    fs::write(&head_path, b"corrupt-head-bytes").unwrap();
+    assert!(matches!(
+        daemon.dispatch(&status_payload, &scope),
+        Err(TransportError::MalformedFrame(_))
+    ));
+
+    // 2. Zero-count head -> ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT.
+    let zero_head = AuditHead {
+        head: [0u8; 48],
+        count: 0,
+        last_time: 0,
+    };
+    write_private_atomic(&head_path, &zero_head.encode()).unwrap();
+    assert_eq!(
+        daemon.dispatch(&status_payload, &scope).unwrap_err(),
+        rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT")
+    );
+
+    // 3. Oversized head (> 256 bytes) -> ERR_M7_AUDIT_UNAVAILABLE.
+    fs::write(&head_path, vec![0xAA; 300]).unwrap();
+    assert_eq!(
+        daemon.dispatch(&status_payload, &scope).unwrap_err(),
+        rejected("ERR_M7_AUDIT_UNAVAILABLE")
+    );
 
     let _ = fs::remove_dir_all(dir);
 }

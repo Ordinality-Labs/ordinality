@@ -18,8 +18,9 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::lib_fixture::{
-    apply_to_command, fake_git, fixture, init, isolate_git_env, real_git, EnvGuard, Fixture,
+    apply_to_command, fake_git, fixture, init, isolate_git_env, real_git, root, EnvGuard, Fixture,
 };
+use crate::common::trimmed_text as text;
 
 fn store<T: Canonical>(repo: &Repo, value: &T) -> Result<ObjectId, CliError> {
     let bytes = value.encode()?;
@@ -82,10 +83,6 @@ fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     out.stdout
 }
 
-fn root(f: &Fixture) -> std::path::PathBuf {
-    f._dir.0.clone()
-}
-
 fn commit_empty(f: &Fixture, message: &str) -> String {
     let root = root(f);
     git(
@@ -100,10 +97,6 @@ fn commit_empty(f: &Fixture, message: &str) -> String {
         ],
     );
     text(&git(&root, &["rev-parse", "HEAD"]))
-}
-
-fn text(bytes: &[u8]) -> String {
-    std::str::from_utf8(bytes).unwrap().trim().to_string()
 }
 
 fn import_now(f: &mut Fixture) {
@@ -689,6 +682,7 @@ fn wc_state_special_records_survive_only_entries_the_new_tree_shares() {
                 },
                 size: 1,
                 mtime_ns: 1,
+                fingerprint: None,
             },
         );
     }

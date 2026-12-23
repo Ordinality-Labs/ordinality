@@ -2,19 +2,11 @@
 
 mod tests {
     use std::fs;
-    use std::process::{Command, Output};
+    use std::process::Command;
 
     use crate::cli_git_colocate::{git_ok, ok, ord_command};
-    use crate::common::OrdHarness;
+    use crate::common::{stderr, stdout, OrdHarness};
     use crate::git_common::{git, init_git, isolate_git};
-
-    fn stdout(out: &Output) -> String {
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    fn stderr(out: &Output) -> String {
-        String::from_utf8_lossy(&out.stderr).into_owned()
-    }
 
     fn save(ord: &OrdHarness, path: &str, bytes: &[u8], message: &str) {
         fs::write(ord.work().join(path), bytes).unwrap();
@@ -91,8 +83,18 @@ mod tests {
 
         let status = ok(ord_command(&ord, &["status"]));
         let text = stdout(&status);
-        assert!(text.contains("  branch: feature-\\xc3\\xa9\n"), "{text}");
-        assert!(!text.contains('é'), "{text}");
+        assert!(text.contains("  branch: feature-é\n"), "{text}");
+        assert!(!text.contains("\\xc3\\xa9"), "{text}");
+
+        let bidi = git(&ord, ["checkout", "-q", "-b", "feature-\u{202e}spoof"]);
+        assert!(bidi.status.success(), "{bidi:?}");
+        let status = ok(ord_command(&ord, &["status"]));
+        let text = stdout(&status);
+        assert!(
+            text.contains("  branch: feature-\\xe2\\x80\\xaespoof\n"),
+            "{text}"
+        );
+        assert!(!text.contains('\u{202e}'), "{text}");
     }
 
     #[test]
@@ -235,6 +237,48 @@ mod tests {
         assert!(text.contains("git import"), "{text}");
         assert!(text.contains("imported 1 commit"), "{text}");
         assert!(text.contains("refs/heads/main"), "{text}");
+    }
+
+    #[test]
+    fn log_matches_non_ascii_git_author_and_description() {
+        let ord = OrdHarness::shared("git-log-utf8-author");
+        ok(ord_command(&ord, &["init"]));
+        save(&ord, "base.txt", b"base\n", "base");
+        fs::write(ord.work().join("café.txt"), "héllo café\n").unwrap();
+        let add = git(&ord, ["add", "café.txt"]);
+        assert!(add.status.success(), "{add:?}");
+
+        let mut commit = Command::new("git");
+        commit
+            .current_dir(ord.work())
+            .args(["commit", "-q", "-m", "Add café résumé"]);
+        isolate_git(&mut commit, &ord);
+        commit
+            .env("GIT_AUTHOR_NAME", "René 日本語")
+            .env("GIT_COMMITTER_NAME", "René 日本語");
+        let commit = commit.output().unwrap();
+        assert!(commit.status.success(), "{commit:?}");
+        ok(ord_command(&ord, &["git", "sync"]));
+
+        for args in [
+            &["log", "--author", "rené"][..],
+            &["log", "--author", "RENÉ"][..],
+            &["log", "-r", "ancestors(@)", "--author", "日本語"][..],
+            &["log", "-r", "author(\"rené\")"][..],
+            &["log", "-r", "author(\"RENÉ 日本語\")"][..],
+            &["log", "--grep", "café"][..],
+            &["log", "--grep", "CAFÉ"][..],
+            &["log", "-r", "description(\"café\")"][..],
+        ] {
+            let out = ok(ord_command(&ord, args));
+            let text = stdout(&out);
+            assert!(
+                text.contains("René 日本語 <author@ord.invalid>"),
+                "ord {args:?}: {text}"
+            );
+            assert!(text.contains("Add café résumé"), "ord {args:?}: {text}");
+            assert!(!text.contains("\\xc3\\xa9"), "ord {args:?}: {text}");
+        }
     }
 
     #[cfg(not(windows))]

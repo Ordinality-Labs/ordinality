@@ -32,7 +32,7 @@ use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
-use crate::common::{checked, TestDir};
+use crate::common::{checked, load, TestDir};
 use crate::git_common::git_executable;
 
 const CASES: u32 = 100;
@@ -197,10 +197,6 @@ fn case_input() -> impl Strategy<Value = Case> {
 
 fn store<T: Canonical>(repo: &Repo, object: &T) -> ObjectId {
     repo.store().put(&object.encode().unwrap()).unwrap()
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn flatten_into(repo: &Repo, tree: &ObjectId, prefix: &[u8], out: &mut BTreeMap<Vec<u8>, Entry>) {
@@ -561,6 +557,7 @@ fn seed_wc_state(repo: &Repo, flat: &BTreeMap<Vec<u8>, Entry>) {
                 state: path_state,
                 size: 0,
                 mtime_ns: 0,
+                fingerprint: None,
             },
         );
     }
@@ -590,6 +587,7 @@ fn seed_wc_state(repo: &Repo, flat: &BTreeMap<Vec<u8>, Entry>) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.save(repo).unwrap();

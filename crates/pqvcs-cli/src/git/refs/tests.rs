@@ -896,68 +896,92 @@ fn moved_error_classifies_directory_file_lock_conflicts() {
         status: Some(128),
         stderr: "fatal: cannot lock ref 'refs/ord/parked/foo/1': blocking reference 'refs/ord/parked/foo/1/1'\n".to_owned(),
     };
+    let reftable_exists_err = CliError::Git {
+        command: "update-ref".to_owned(),
+        status: Some(128),
+        stderr: "fatal: prepare: 'refs/ord/parked/foo/1' exists; cannot create 'refs/ord/parked/foo/1/1'\n"
+            .to_owned(),
+    };
+    let reftable_blocking_err = CliError::Git {
+        command: "update-ref".to_owned(),
+        status: Some(128),
+        stderr: "fatal: prepare: blocking reference 'refs/ord/parked/foo/1/1'\n".to_owned(),
+    };
     let unrelated_err = CliError::Git {
         command: "update-ref".to_owned(),
         status: Some(128),
-        stderr: "fatal: 'refs/ord/parked/foo/1' exists; cannot create 'refs/ord/parked/foo/1/1'\n"
+        stderr: "fatal: cannot lock ref 'refs/ord/parked/foo/1': Unable to create '.git/refs/ord/parked/foo/1.lock': Permission denied\n"
             .to_owned(),
     };
     assert!(moved_error(&exists_err));
     assert!(moved_error(&blocking_err));
+    assert!(moved_error(&reftable_exists_err));
+    assert!(moved_error(&reftable_blocking_err));
     assert!(!moved_error(&unrelated_err));
 
-    let scratch = init_scratch("df-moved-error");
-    let first = commit_file(&scratch, "x", "first");
-    let first_hex = hex::encode(first.bytes());
-    git_ok(
-        &scratch,
-        &["update-ref", "refs/ord/parked/foo/1", &first_hex],
-    );
-    let args = ["update-ref", "--stdin", "-z", "-m", "ord: df conflict"];
-    let child_create = [RefUpdate {
-        name: b"refs/ord/parked/foo/1/1".to_vec(),
-        new: Some(first.clone()),
-        old: None,
-    }];
-    let out = run_git_stdin(&scratch, &args, &transaction_input(&child_create));
-    assert!(
-        !out.status.success(),
-        "child D/F create unexpectedly applied"
-    );
-    let error = CliError::Git {
-        command: "update-ref".to_owned(),
-        status: out.status.code(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    let backends: &[(&str, &[&str])] = if git_version_at_least(2, 45) {
+        &[
+            ("df-moved-error-files", &["--ref-format=files"]),
+            ("df-moved-error-reftable", &["--ref-format=reftable"]),
+        ]
+    } else {
+        &[("df-moved-error-files", &[])]
     };
-    assert!(
-        moved_error(&error),
-        "child D/F error is not Moved: {error:?}"
-    );
 
-    git_ok(&scratch, &["update-ref", "-d", "refs/ord/parked/foo/1"]);
-    git_ok(
-        &scratch,
-        &["update-ref", "refs/ord/parked/foo/1/1", &first_hex],
-    );
-    let parent_create = [RefUpdate {
-        name: b"refs/ord/parked/foo/1".to_vec(),
-        new: Some(first),
-        old: None,
-    }];
-    let out = run_git_stdin(&scratch, &args, &transaction_input(&parent_create));
-    assert!(
-        !out.status.success(),
-        "parent D/F create unexpectedly applied"
-    );
-    let error = CliError::Git {
-        command: "update-ref".to_owned(),
-        status: out.status.code(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    };
-    assert!(
-        moved_error(&error),
-        "parent D/F error is not Moved: {error:?}"
-    );
+    for (name, init_args) in backends {
+        let scratch = init_repo(name, init_args);
+        let first = commit_file(&scratch, "x", "first");
+        let first_hex = hex::encode(first.bytes());
+        git_ok(
+            &scratch,
+            &["update-ref", "refs/ord/parked/foo/1", &first_hex],
+        );
+        let args = ["update-ref", "--stdin", "-z", "-m", "ord: df conflict"];
+        let child_create = [RefUpdate {
+            name: b"refs/ord/parked/foo/1/1".to_vec(),
+            new: Some(first.clone()),
+            old: None,
+        }];
+        let out = run_git_stdin(&scratch, &args, &transaction_input(&child_create));
+        assert!(
+            !out.status.success(),
+            "{name}: child D/F create unexpectedly applied"
+        );
+        let error = CliError::Git {
+            command: "update-ref".to_owned(),
+            status: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        };
+        assert!(
+            moved_error(&error),
+            "{name}: child D/F error is not Moved: {error:?}"
+        );
+
+        git_ok(&scratch, &["update-ref", "-d", "refs/ord/parked/foo/1"]);
+        git_ok(
+            &scratch,
+            &["update-ref", "refs/ord/parked/foo/1/1", &first_hex],
+        );
+        let parent_create = [RefUpdate {
+            name: b"refs/ord/parked/foo/1".to_vec(),
+            new: Some(first),
+            old: None,
+        }];
+        let out = run_git_stdin(&scratch, &args, &transaction_input(&parent_create));
+        assert!(
+            !out.status.success(),
+            "{name}: parent D/F create unexpectedly applied"
+        );
+        let error = CliError::Git {
+            command: "update-ref".to_owned(),
+            status: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        };
+        assert!(
+            moved_error(&error),
+            "{name}: parent D/F error is not Moved: {error:?}"
+        );
+    }
 }
 
 #[test]

@@ -251,13 +251,13 @@ def rehearsal_cases(lane: str, runner: str, archive_root: Path, ord_path: Path |
                     cargo_step(
                         "m7-protected-service-journey",
                         "pqvcs-hosted-service",
-                        "m7_protected_journey",
+                        "hosted_integration",
                         "protected_agent_journey_across_two_roster_rotation_cuts",
                     ),
                     cargo_step(
                         "m7-exit-cutoff-restart-drill",
                         "pqvcs-hosted-service",
-                        "exit_drill",
+                        "hosted_integration",
                         "m7exit_cutoff_before_expiry_exit_drill",
                     ),
                 ),
@@ -321,12 +321,12 @@ def rehearsal_cases(lane: str, runner: str, archive_root: Path, ord_path: Path |
                     cargo_step(
                         "m7-protected-journey",
                         "pqvcs-hosted-service",
-                        "m7_protected_journey",
+                        "hosted_integration",
                         "protected_agent_journey_across_two_roster_rotation_cuts",
                         900,
                     ),
-                    cargo_step("hosted-lifecycle", "pqvcs-hosted-service", "lifecycle", None, 900),
-                    cargo_step("hosted-exit", "pqvcs-hosted-service", "exit_drill", None, 900),
+                    cargo_step("hosted-lifecycle", "pqvcs-hosted-service", "hosted_integration", "lifecycle::", 900),
+                    cargo_step("hosted-exit", "pqvcs-hosted-service", "hosted_integration", "exit_drill::", 900),
                 ),
             ),
             Case(
