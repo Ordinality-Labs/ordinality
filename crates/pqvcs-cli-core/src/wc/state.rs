@@ -258,7 +258,7 @@ impl WcState {
 
     /// Reads `.ord/wc-state`, returning `None` when the file does not yet exist
     /// on disk.
-    pub(crate) fn load_optional(repo: &Repo) -> Result<Option<Self>, CliError> {
+    pub fn load_optional(repo: &Repo) -> Result<Option<Self>, CliError> {
         Self::load_from_optional(&path(repo))
     }
 
@@ -268,7 +268,7 @@ impl WcState {
     }
 
     /// [`load_optional`](Self::load_optional) from an explicit file.
-    pub(crate) fn load_from_optional(file: &Path) -> Result<Option<Self>, CliError> {
+    pub fn load_from_optional(file: &Path) -> Result<Option<Self>, CliError> {
         #[cfg(any(test, debug_assertions))]
         note_load();
         let bytes = match fs::read(file) {

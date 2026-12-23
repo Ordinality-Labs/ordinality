@@ -57,19 +57,18 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+pub use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
 use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync::ExportSummary;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
+pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 use crate::repo::Repo;
 use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
-
-pub use crate::bridge_context::BridgeContext;
-pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 
 /// Explicit directory context for running an `ord` command without mutating the
 /// process working directory (`std::env::set_current_dir`).
