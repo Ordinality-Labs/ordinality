@@ -293,24 +293,55 @@ fn platform_hook_candidates(base_path: &Path) -> Vec<PathBuf> {
     candidates
 }
 
+/// Runs an explicit post-run check shell command (for example `ord agent --check <CMD>`)
+/// in `repo_root` with `ORD_AGENT_KEY`, `ORD_AGENT_RUN`, and Git override
+/// variables scrubbed from the subprocess environment.
+pub fn run_check_command(
+    repo_root: &Path,
+    shell_command: &str,
+    signer_kind: SignerKind,
+) -> Result<(), CliError> {
+    let mut command = build_shell_command(shell_command);
+    prepare_hook_command(&mut command, repo_root, signer_kind);
+    let status = status_with_retry(&mut command).map_err(|err| CliError::CheckFailed {
+        command: shell_command.to_owned(),
+        reason: err.to_string(),
+    })?;
+    if status.success() {
+        return Ok(());
+    }
+    let reason = match status.code() {
+        Some(code) => format!("exited with status {code}"),
+        None => "terminated by signal".to_owned(),
+    };
+    Err(CliError::CheckFailed {
+        command: shell_command.to_owned(),
+        reason,
+    })
+}
+
+fn build_shell_command(shell_command: &str) -> Command {
+    #[cfg(not(windows))]
+    {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(shell_command);
+        cmd
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C").arg(shell_command);
+        cmd
+    }
+}
+
 fn run_shell_command(
     repo_root: &Path,
     shell_command: &str,
     label: &str,
     signer_kind: SignerKind,
 ) -> Result<(), CliError> {
-    #[cfg(not(windows))]
-    let mut command = {
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c").arg(shell_command);
-        cmd
-    };
-    #[cfg(windows)]
-    let mut command = {
-        let mut cmd = Command::new("cmd");
-        cmd.arg("/C").arg(shell_command);
-        cmd
-    };
+    let mut command = build_shell_command(shell_command);
     prepare_hook_command(&mut command, repo_root, signer_kind);
     run_prepared_command(&mut command, label)
 }
@@ -704,5 +735,50 @@ mod tests {
             resolve_git_pre_commit_hook(&root).unwrap(),
             Some(custom_abs)
         );
+    }
+
+    #[test]
+    fn check_command_scrubs_agent_env_runs_in_repo_root_and_reports_failures() {
+        let dir = TestDir::new("check-cmd-scrub");
+        let root = dir.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let report = root.join("check-env.txt");
+        let mut env = EnvGuard::new();
+        env.set(AGENT_KEY_VAR, "secret-agent-key-material");
+        env.set(AGENT_RUN_VAR, "0123456789abcdef0123456789abcdef");
+        env.set("GIT_DIR", "/tmp/wrong-git");
+
+        #[cfg(not(windows))]
+        let pass_cmd = "printf 'key=%s\\nrun=%s\\ngit=%s\\nsigner=%s\\nroot=%s\\ncwd=%s\\n' \
+             \"${ORD_AGENT_KEY:-absent}\" \"${ORD_AGENT_RUN:-absent}\" \
+             \"${GIT_DIR:-absent}\" \"$ORD_SIGNER_KIND\" \"$ORD_REPO_ROOT\" \"$(pwd)\" \
+             > check-env.txt";
+        #[cfg(windows)]
+        let pass_cmd = "(echo key=%ORD_AGENT_KEY%& echo run=%ORD_AGENT_RUN%& echo git=%GIT_DIR%& \
+             echo signer=%ORD_SIGNER_KIND%& echo root=%ORD_REPO_ROOT%& echo cwd=%CD%) > check-env.txt";
+
+        run_check_command(&root, pass_cmd, SignerKind::Agent).unwrap();
+        let text = fs::read_to_string(&report).unwrap();
+        assert!(!text.contains("secret-agent-key-material"), "{text}");
+        assert!(!text.contains("0123456789abcdef0123456789abcdef"), "{text}");
+        assert!(!text.contains("/tmp/wrong-git"), "{text}");
+        assert!(text.contains("signer=agent"), "{text}");
+        assert!(
+            text.contains(&format!("root={}", root.display())),
+            "missing repo root in {text}"
+        );
+
+        #[cfg(not(windows))]
+        let fail_cmd = "exit 7";
+        #[cfg(windows)]
+        let fail_cmd = "exit /b 7";
+        let err = run_check_command(&root, fail_cmd, SignerKind::Agent).unwrap_err();
+        match err {
+            CliError::CheckFailed { command, reason } => {
+                assert_eq!(command, fail_cmd);
+                assert!(reason.contains("7"), "{reason}");
+            }
+            other => panic!("expected CheckFailed, got {other:?}"),
+        }
     }
 }

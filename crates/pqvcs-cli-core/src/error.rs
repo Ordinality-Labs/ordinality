@@ -77,6 +77,26 @@ pub enum CliError {
         /// Why the hook failed, before display escaping.
         reason: String,
     },
+    /// A post-run `--check` verification command could not be started or exited non-zero.
+    #[error(
+        "check command '{}' failed: {}",
+        crate::display::escape(.command.as_bytes()),
+        crate::display::escape(.reason.as_bytes())
+    )]
+    CheckFailed {
+        /// The check command string, before display escaping.
+        command: String,
+        /// Why the check command failed, before display escaping.
+        reason: String,
+    },
+    /// An `ord agent` post-run hook or `--check` command failed after the run was recorded.
+    #[error("{source}; run 'ord undo --run {run}' to revert this agent run")]
+    AgentVerificationFailed {
+        /// The Run_ID hex prefix for `ord undo --run`.
+        run: String,
+        /// The underlying hook or check failure.
+        source: Box<CliError>,
+    },
     /// A local proof artifact could not be constructed.
     #[error("proof creation failed: {0}")]
     Proof(String),
@@ -302,6 +322,8 @@ impl CliError {
             Self::NothingToSave => "nothing_to_save",
             Self::AgentNoVerify => "agent_no_verify",
             Self::HookFailed { .. } => "hook_failed",
+            Self::CheckFailed { .. } => "check_failed",
+            Self::AgentVerificationFailed { .. } => "agent_verification_failed",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
             Self::NothingToRedo => "nothing_to_redo",
@@ -482,5 +504,33 @@ mod tests {
         assert!(shown.contains("assets/logo\\x1b[31m\\x0a.png"), "{shown}");
         assert!(!shown.contains(['\n', '\x1b']));
         assert_eq!(err.stable_kind(), "binary_file");
+    }
+
+    #[test]
+    fn check_failed_and_agent_verification_failed_format_and_escape() {
+        let check_err = CliError::CheckFailed {
+            command: "cargo test\x1b[31m\n".to_owned(),
+            reason: "exited with status 101".to_owned(),
+        };
+        let shown = check_err.to_string();
+        assert!(shown.contains("cargo test\\x1b[31m\\x0a"), "{shown}");
+        assert!(shown.contains("exited with status 101"), "{shown}");
+        assert!(!shown.contains(['\n', '\x1b']));
+        assert_eq!(check_err.stable_kind(), "check_failed");
+
+        let verify_err = CliError::AgentVerificationFailed {
+            run: "a1b2c3d4".to_owned(),
+            source: Box::new(check_err),
+        };
+        let verify_shown = verify_err.to_string();
+        assert!(
+            verify_shown.contains("ord undo --run a1b2c3d4"),
+            "{verify_shown}"
+        );
+        assert!(
+            verify_shown.contains("exited with status 101"),
+            "{verify_shown}"
+        );
+        assert_eq!(verify_err.stable_kind(), "agent_verification_failed");
     }
 }

@@ -46,6 +46,11 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
     if let Some(profile) = args.profile.as_deref() {
         validate_agent_profile_name(profile)?;
     }
+    if let Some(check) = args.check.as_deref() {
+        if check.trim().is_empty() {
+            return Err(CliError::BadAgentArgs("--check command must not be empty"));
+        }
+    }
     if args.command.is_empty() {
         return Err(CliError::BadAgentArgs("the command is empty"));
     }
