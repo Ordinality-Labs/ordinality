@@ -138,18 +138,11 @@ class Refusals(unittest.TestCase):
 class SyntheticGenerator(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls._tmp = Path(tempfile.mkdtemp())
-        cls._repo = cls._tmp / "r.git"
-        ct.run(["git", "init", "--bare", "-q", str(cls._repo)])
-        ct.populate_synthetic_repo(cls._repo)
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls._tmp, ignore_errors=True)
-
-    @classmethod
-    def _replay(cls, adapter):
-        return ct.replay_synthetic(ct.load_manifest(), cls._repo, adapter)
+        tmp = Path(tempfile.mkdtemp())
+        cls.addClassCleanup(shutil.rmtree, tmp, True)
+        cls.repo = tmp / "r.git"
+        ct.run(["git", "init", "--bare", "-q", str(cls.repo)])
+        ct.populate_synthetic(cls.repo)
 
     def test_two_runs_are_byte_identical(self):
         a = ct.canonical(ct.synthetic_manifest())
@@ -163,19 +156,19 @@ class SyntheticGenerator(unittest.TestCase):
                 self.assertEqual(c["observed"]["pair"], c["intended"], c["name"])
 
     def test_oracle_adapter_replays_all_cases(self):
-        rows = self._replay(ct.OracleAdapter())
+        rows = ct.replay_synthetic(ct.load_manifest(), self.repo, ct.OracleAdapter())
         self.assertTrue(rows)
         self.assertTrue(all(r["expected"] == r["got"] for r in rows))
 
     def test_rehearsal_adapter_without_ord_reports_unavailable(self):
         adapter = ct.RehearsalAdapter()
         adapter.ord = None
-        rows = self._replay(adapter)
+        rows = ct.replay_synthetic(ct.load_manifest(), None, adapter)
         self.assertTrue(all(r["got"] == "unavailable" for r in rows))
 
     @unittest.skipUnless(ct.find_ord(), "needs a built ord (ORD_BIN or CARGO_TARGET_DIR)")
     def test_rehearsal_adapter_matches_the_oracle_except_known_cases(self):
-        rows = self._replay(ct.RehearsalAdapter())
+        rows = ct.replay_synthetic(ct.load_manifest(), self.repo, ct.RehearsalAdapter())
         self.assertTrue(rows)
         self.assertEqual(ct.unexpected(rows), [])
         disagreed = {r["case"] for r in rows if r["expected"] != r["got"]}
