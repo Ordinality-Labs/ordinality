@@ -4263,6 +4263,39 @@ elif "files" in payload:
         self.assertEqual(sidecar_gha["no_default"], "true")
         self.assertEqual(sidecar_gha["e5"], "true")
 
+    def test_compile_jobs_disable_debuginfo(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        compile_jobs = (
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "windows_build",
+            "windows_fault_build",
+            "windows_static",
+            "windows_secondary",
+        )
+        for job_name in compile_jobs:
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                job_body = job_match.group(1)
+
+                env_match = re.search(
+                    r"^    env:\n((?:      [^\n]*\n)*)",
+                    job_body,
+                    flags=re.MULTILINE,
+                )
+                self.assertIsNotNone(env_match, f"missing env block in job {job_name}")
+                assert env_match is not None
+                env_lines = {line.strip() for line in env_match.group(1).splitlines()}
+                self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
+                self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
+
 
 if __name__ == "__main__":
     unittest.main()

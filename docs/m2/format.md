@@ -579,6 +579,34 @@ The two composite cases hold the same key bytes bound to different algorithm IDs
 
 An independent verifier never needs this file.
 
+### Local label and trust store (`key-trust`, draft)
+
+Local signer labels and trust decisions are stored in a line-based UTF-8 text file implemented in `crates/pqvcs-cli/src/trust.rs`. This is a draft, non-frozen early-preview format; it is never exchanged, hashed, or signed, and an independent verifier never needs it.
+
+Two store paths are read and merged:
+
+- **User-global**: `<device_key_dir>/key-trust`, beside the device key files (`KeyStore::device_default()`, honoring `PQVCS_KEY_DIR`). On Unix, writes create the parent directory with mode `0700` and the file with mode `0600`.
+- **Repo-local**: `<repo_dir>/key-trust` (for example `.ord/key-trust`), inside the repository metadata directory.
+
+Size limits and framing:
+
+- Maximum file size: `1,048,576` bytes (1 MiB). Larger files are refused unread.
+- Maximum label length: `256` UTF-8 bytes (and non-empty).
+- First line (required): exact header `format = 1`. Empty files or any other header line are rejected.
+- Subsequent lines: empty lines are ignored on read. Each non-empty entry line has two or three single-space-delimited fields:
+
+```text
+<Key_ID hex> <trust> [<label hex>]
+```
+
+- `<Key_ID hex>`: 96 ASCII hex digits (lowercase when written; case-insensitive on read). Duplicate `Key_ID` entries in the same file are rejected.
+- `<trust>`: one of `trusted`, `untrusted`, or `unset`.
+- `<label hex>`: optional hex-encoded UTF-8 label (1 to 256 decoded bytes). Lines with more than three space-delimited fields are rejected.
+
+Writers serialize entries in deterministic sorted `Key_ID` order, omit entries that have neither a label nor a trust flag, and replace the file atomically (sibling temporary file, `sync_all`, rename, and parent directory flush).
+
+Precedence: when both files are loaded, repo-local entries override user-global entries per field (`label` and `trusted`) for the same `Key_ID`. A repo-local `untrusted` state explicitly overrides a user-global `trusted` state, whereas `unset` inherits the user-global trust state (defaulting to untrusted if absent in both scopes).
+
 ### Checking a repository (informative)
 
 `ord verify` (Requirement 16) checks, offline: each signer's Operations with the M1 local-operation chain check ([06-verifier.md, 6.9](../format-spec/06-verifier.md#69-local-operation-chains)), using `.ord/signers/` for device keys and the named Delegation's agent key for agent keys; that each signer file's name is its Key_ID and each Delegation verifies under a device key there; that each agent-signed Operation names its Delegation's Entry_ID and Run_ID, is signed by that Delegation's agent key, has a client time inside the Delegation's window, and that the Delegation lasts at most 7 days; that each Operation's first input is the previous Operation's first output; that every undo's second input names an earlier Operation; and that every object reachable from any Operation's outputs is stored, hashes to its Object_ID, and decodes as its kind when that kind is known. Success proves the history is consistent and which Key_IDs signed it. It doesn't prove a key belongs to a given person until M4's identity log.

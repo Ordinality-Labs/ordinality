@@ -147,7 +147,8 @@ jobs:
         with:
           # Restore the Cargo registry/tools cache populated by linux_static on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure mold
         if: runner.environment == 'github-hosted'
@@ -240,6 +241,8 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -280,7 +283,8 @@ jobs:
         with:
           # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; linux_static populates on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure mold
         if: runner.environment == 'github-hosted'
@@ -361,6 +365,8 @@ jobs:
         lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
       PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -402,7 +408,8 @@ jobs:
         with:
           # Restore the Cargo registry/tools cache populated by linux_static on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure mold
         if: runner.environment == 'github-hosted'
@@ -502,7 +509,8 @@ jobs:
         with:
           # Restore ~/.cargo/bin and ~/.cargo/registry populated by linux_static on main (read-only).
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
@@ -885,7 +893,8 @@ jobs:
         with:
           # Restore the Cargo registry/tools cache populated by windows_static on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure lld-link
         shell: pwsh
@@ -1029,7 +1038,8 @@ jobs:
         with:
           # Restore the Cargo registry/tools cache populated by windows_static on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure lld-link
         shell: pwsh
@@ -1128,6 +1138,8 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -1171,7 +1183,8 @@ jobs:
         with:
           # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; windows_static populates on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure lld-link
         shell: pwsh
@@ -1267,6 +1280,8 @@ jobs:
         lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -1310,7 +1325,8 @@ jobs:
         with:
           # Restore the Cargo registry/tools cache populated by windows_static on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure lld-link
         shell: pwsh
@@ -1443,7 +1459,8 @@ jobs:
         with:
           # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_static on main (read-only).
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
@@ -1528,7 +1545,8 @@ jobs:
         with:
           # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_static on main (read-only).
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
