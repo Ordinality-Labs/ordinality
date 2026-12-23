@@ -902,7 +902,7 @@ impl<'a> TreeCache<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn collect_tree_leaves<F>(
+    pub(super) fn collect_tree_leaves<F>(
         &mut self,
         tree: &Tree,
         prefix: &[u8],
