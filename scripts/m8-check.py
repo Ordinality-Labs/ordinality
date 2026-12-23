@@ -56,7 +56,7 @@ TASKS_PATH = REPO / "docs" / "m8" / "tasks.md"
 M7_MANIFEST_PATH = REPO / "docs" / "m7" / "qualification-case-manifest.json"
 REPLAY_RUNNER_PATH = REPO / "scripts" / "m8_replay.py"
 REPLAY_HELPER_PATH = REPO / "docs" / "m7" / "protected_journey_evidence.py"
-REPLAY_TARGET_DIR = REPO / "target" / "m8-replay"
+REPLAY_TARGET_DIR = REPO / "target"
 
 REGISTRY_SCHEMA = "pqvcs/m8-qualification-case-registry/v1"
 FRAGMENT_SCHEMA = "pqvcs/m8-case-fragment/v1"
@@ -1640,13 +1640,10 @@ def _publication_receipt(proof: Path) -> bytes:
 
 
 def _build_replay_ord() -> tuple[Path, str]:
-    _run_replay_process(
-        ["cargo", "build", "--locked", "-p", "pqvcs-cli", "--target-dir", REPLAY_TARGET_DIR],
-        REPO,
-        "replay ord build",
-        timeout=900,
-    )
-    binary = REPLAY_TARGET_DIR / "debug" / ("ord.exe" if os.name == "nt" else "ord")
+    configured = os.environ.get("CARGO_TARGET_DIR", "").strip()
+    target_dir = (Path(configured) if Path(configured).is_absolute() else REPO / configured) if configured else REPLAY_TARGET_DIR
+    _run_replay_process(["cargo", "build", "--locked", "-p", "pqvcs-cli", "--bin", "ord", "--target-dir", target_dir], REPO, "replay ord build", timeout=900)
+    binary = target_dir / "debug" / ("ord.exe" if os.name == "nt" else "ord")
     if not binary.is_file() or (os.name != "nt" and not os.access(binary, os.X_OK)):
         fail(ERR_PREREQUISITE, "replay ord build did not produce an executable binary", "$.commands.replay.ord")
     return binary, sha384_file(binary)
@@ -1934,7 +1931,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("command", choices=["registry", "matrix", "replay", "audit-wire", "audit-service", "packet", "decision"], help="validator subcommand")
     parser.add_argument("--evidence", help="submitted audit, packet or decision JSON")
     parser.add_argument("--packet", help="submitted packet JSON used to cross-check a decision digest")
-    parser.add_argument("--ord-bin", help="existing candidate ord binary to reuse for replay instead of building target/m8-replay")
+    parser.add_argument("--ord-bin", help="existing candidate ord binary to reuse for replay instead of building into CARGO_TARGET_DIR (default: target/)")
     return parser
 
 
