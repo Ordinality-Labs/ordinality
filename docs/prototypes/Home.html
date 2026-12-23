@@ -729,12 +729,13 @@
       text-align: right;
     }
   </style>
+  <link rel="stylesheet" href="./workbench-layout.css">
 </head>
 <body>
-  <div class="workspace-shell" data-purpose="workspace-shell">
+  <div class="workspace-shell wb-shell" data-purpose="workspace-shell">
     <!-- 1. Top Command Bar (1280px) -->
-    <header class="top-bar" data-purpose="top-bar">
-      <div class="top-bar-left">
+    <header class="top-bar wb-topbar" data-purpose="top-bar">
+      <div class="top-bar-left wb-topbar-group">
         <a class="wordmark" href="Home.html">
           <span class="wordmark-mark" aria-hidden="true">Ø</span>
           <span>Ordinality</span>
@@ -765,8 +766,8 @@
     </header>
 
     <!-- 2. Upper Split Pane (300px Working Copy + 940px Diff & Command Output) -->
-    <main class="upper-split-pane" data-purpose="upper-split-pane">
-      <aside class="file-tree-panel" data-purpose="file-tree-panel" aria-label="Working Copy">
+    <main class="upper-split-pane wb-split" data-purpose="upper-split-pane">
+      <aside class="file-tree-panel wb-rail" data-purpose="file-tree-panel" aria-label="Working Copy">
         <div class="panel-header">
           <h1 class="section-heading">Working Copy</h1>
           <span class="staged-counter" id="staged-counter">1/3 staged</span>
@@ -785,7 +786,7 @@
         </div>
       </aside>
 
-      <section class="diff-command-pane" data-purpose="diff-command-pane" aria-label="Diff and Command Output">
+      <section class="diff-command-pane wb-main" data-purpose="diff-command-pane" aria-label="Diff and Command Output">
         <!-- Live ord Verb Toolbar -->
         <div class="ord-verb-toolbar" data-purpose="ord-verb-toolbar" role="toolbar" aria-label="ord commands">
           <div class="verb-group">
@@ -800,7 +801,7 @@
         </div>
 
         <!-- Inline Unified Diff View -->
-        <div class="unified-diff-view" data-purpose="unified-diff-view" id="diff-container"></div>
+        <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container"></div>
 
         <!-- Live Command Output Strip -->
         <div class="command-output-panel" data-purpose="command-output-panel">
@@ -822,7 +823,7 @@
         </span>
       </div>
 
-      <div class="svg-dag-container" data-purpose="svg-dag-container">
+      <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container">
         <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
           <!-- Connector Edges -->
           <line stroke="#CBD5E1" stroke-width="2" x1="150" x2="450" y1="45" y2="45"></line>
