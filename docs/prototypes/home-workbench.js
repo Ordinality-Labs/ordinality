@@ -187,6 +187,15 @@
     let stagedCount = 0;
     const totalFiles = fixtures.fileOrder.length;
 
+    let activeFocus = null;
+    if (document.activeElement && fileTreeList.contains(document.activeElement)) {
+      if (document.activeElement.classList.contains('stage-checkbox')) {
+        activeFocus = { type: 'checkbox', file: document.activeElement.dataset.stageCheckbox };
+      } else if (document.activeElement.classList.contains('file-select-btn')) {
+        activeFocus = { type: 'select', file: document.activeElement.dataset.file };
+      }
+    }
+
     fileTreeList.innerHTML = '';
 
     fixtures.fileOrder.forEach(function (filePath) {
@@ -200,12 +209,6 @@
       const li = document.createElement('li');
       li.className = 'file-row' + (isSelected ? ' is-selected' : '');
       li.dataset.file = filePath;
-      li.setAttribute('role', 'option');
-      li.setAttribute('aria-selected', isSelected ? 'true' : 'false');
-      li.setAttribute('tabindex', '0');
-
-      const left = document.createElement('div');
-      left.className = 'file-row-left';
 
       const cbWrap = document.createElement('label');
       cbWrap.className = 'stage-checkbox-target';
@@ -241,13 +244,17 @@
         setCommandOutput(formatStatusJson(), 0);
       });
 
+      const selectBtn = document.createElement('button');
+      selectBtn.type = 'button';
+      selectBtn.className = 'file-select-btn';
+      selectBtn.dataset.file = filePath;
+      selectBtn.setAttribute('aria-pressed', isSelected ? 'true' : 'false');
+
       const nameSpan = document.createElement('span');
       nameSpan.className = 'file-name';
       nameSpan.textContent = filePath;
 
       cbWrap.appendChild(cb);
-      left.appendChild(cbWrap);
-      left.appendChild(nameSpan);
 
       const badge = document.createElement('span');
       let badgeClass = 'file-badge';
@@ -259,28 +266,29 @@
       badge.className = badgeClass;
       badge.textContent = entry.status;
 
-      li.appendChild(left);
-      li.appendChild(badge);
-
-      li.addEventListener('click', function (e) {
-        if (
-          e.target &&
-          (e.target.type === 'checkbox' ||
-            (e.target.closest && e.target.closest('.stage-checkbox-target')))
-        ) {
-          return;
-        }
+      selectBtn.appendChild(nameSpan);
+      selectBtn.appendChild(badge);
+      selectBtn.addEventListener('click', function () {
         selectFile(filePath);
       });
 
-      li.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          selectFile(filePath);
-        }
+      li.appendChild(cbWrap);
+      li.appendChild(selectBtn);
+
+      li.addEventListener('click', function (e) {
+        if (e.target && e.target.closest('input, button, .stage-checkbox-target')) return;
+        selectFile(filePath);
       });
 
       fileTreeList.appendChild(li);
+
+      if (activeFocus && activeFocus.file === filePath) {
+        if (activeFocus.type === 'checkbox') {
+          cb.focus();
+        } else if (activeFocus.type === 'select') {
+          selectBtn.focus();
+        }
+      }
     });
 
     stagedCounter.textContent = stagedCount + '/' + totalFiles + ' staged';

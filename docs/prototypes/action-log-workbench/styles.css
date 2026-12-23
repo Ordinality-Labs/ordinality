@@ -343,11 +343,22 @@ select:focus-visible,
 }
 
 .action-card {
-  cursor: pointer;
   border-radius: 4px;
   border: 1px solid var(--hairline);
   background-color: var(--surface);
   padding: 14px;
+}
+
+.action-card-select {
+  width: 100%;
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .action-card:hover {
@@ -407,6 +418,7 @@ select:focus-visible,
 }
 
 .card-summary {
+  display: block;
   margin: 8px 0 0 0;
   font-size: 12px;
   line-height: 1.45;
