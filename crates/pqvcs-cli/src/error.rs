@@ -190,6 +190,9 @@ pub enum CliError {
     /// `ord agent` was given arguments it refuses.
     #[error("invalid agent arguments: {0}")]
     BadAgentArgs(&'static str),
+    /// `ord agent --profile` or `ord agent policy --profile` named an undefined profile.
+    #[error("unknown agent profile '{}'", crate::display::escape(.0.as_bytes()))]
+    UnknownAgentProfile(String),
     /// Standard input is not a terminal and `--yes` was not given.
     #[error("refusing to apply without confirmation: pass --yes")]
     NeedsYes,
@@ -325,6 +328,7 @@ impl CliError {
             Self::AgentWindow => "agent_window",
             Self::AgentScopeViolation { .. } => "agent_scope_violation",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
+            Self::UnknownAgentProfile(_) => "unknown_agent_profile",
             Self::NeedsYes => "confirmation_required",
             Self::Verify { .. } => "verification_failed",
             Self::ProofShowInvalid(_) => "invalid_proof_bundle",

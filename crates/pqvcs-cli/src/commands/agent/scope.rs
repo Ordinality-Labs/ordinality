@@ -26,7 +26,7 @@ use crate::wc::tree::TreeCache;
 /// Validates and normalizes a repository-relative path glob passed to `--scope`
 /// or `--deny-path`. Rejects empty patterns, NUL bytes, leading `!`, absolute
 /// paths, backslashes, empty segments, and `..` segments.
-pub(super) fn normalize_scope_pattern(raw: &str) -> Result<Vec<u8>, CliError> {
+pub(crate) fn normalize_scope_pattern(raw: &str) -> Result<Vec<u8>, CliError> {
     if raw.is_empty() {
         return Err(CliError::BadAgentArgs(
             "path scope pattern must not be empty",
