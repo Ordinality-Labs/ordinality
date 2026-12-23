@@ -281,7 +281,7 @@ def file_sha384(path: Path) -> str:
 
 
 def assert_no_hosted_configuration(repo: Path) -> dict[str, Any]:
-    sor = repo / ".sor"
+    sor = repo / ".ord"
     files = []
     for relative in (Path("config"), Path("git") / "config"):
         path = sor / relative
@@ -291,16 +291,16 @@ def assert_no_hosted_configuration(repo: Path) -> dict[str, Any]:
                 if word in text:
                     fail(
                         "ERR_M6_HOSTED_CONFIGURATION",
-                        f"{repo.name}/.sor/{relative.as_posix()}",
+                        f"{repo.name}/.ord/{relative.as_posix()}",
                         f"hosted-configuration marker {word!r} is present",
                     )
-            files.append({"path": f".sor/{relative.as_posix()}", "digest": file_sha384(path)})
+            files.append({"path": f".ord/{relative.as_posix()}", "digest": file_sha384(path)})
     for path in sorted(sor.iterdir() if sor.is_dir() else []):
         lowered = path.name.lower()
         if any(word in lowered for word in HOSTED_WORDS):
             fail(
                 "ERR_M6_HOSTED_CONFIGURATION",
-                f"{repo.name}/.sor/{path.name}",
+                f"{repo.name}/.ord/{path.name}",
                 "hosted-configuration state is present in the local repository",
             )
     return {"state": "none", "configuration_files": files}
@@ -345,7 +345,7 @@ class BaselineDriver:
         else:
             init_args = ["init", "--no-git"]
         require_success(self.run_ord(init_args, repo, env), f"{scenario['name']}.ord.init")
-        config = (repo / ".sor" / "config").read_text(encoding="utf-8")
+        config = (repo / ".ord" / "config").read_text(encoding="utf-8")
         match = re.search(r"^repository\s*=\s*([0-9a-f]{32})\s*$", config, re.MULTILINE)
         if not match:
             fail("ERR_M6_REPOSITORY_ID", f"{scenario['name']}.repository", "could not read the fresh repository ID")

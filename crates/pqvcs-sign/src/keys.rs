@@ -278,7 +278,9 @@ fn key_from_environment(
 
 /// Loads a key pair from Secret_Key_Text.
 fn load_text(text: &str) -> Result<KeyPair, KernelError> {
-    SecretKey::from_text(text)?.key_pair()
+    let (secret, pair) = SecretKey::from_text_with_key_pair(text)?;
+    drop(secret);
+    Ok(pair)
 }
 
 /// Loads `--key-file` (Requirement 4.7). On Unix the file must be a regular
@@ -329,21 +331,20 @@ fn laptop_key(
 ) -> Result<SelectedKey, ToolError> {
     let store = locate_store(env, mode)?;
     let path = store.path(KEY_FILE_NAME);
-    let (secret, created) = match store
-        .load(KEY_FILE_NAME)
+    let (pair, created) = match store
+        .load_key_pair(KEY_FILE_NAME)
         .map_err(|e| store_error(e, &path, mode))?
     {
-        Some(secret) => {
+        Some(pair) => {
             confirm_key_durability(&store, KEY_FILE_NAME)
                 .map_err(|e| store_error(e, &path, mode))?;
-            (secret, Created::Existing)
+            (pair, Created::Existing)
         }
         None if ci => return Err(ToolError::CiNeedsKey),
         None => store
-            .load_or_create(KEY_FILE_NAME, profile)
+            .load_or_create_key_pair(KEY_FILE_NAME, profile)
             .map_err(|e| store_error(e, &path, mode))?,
     };
-    let pair = secret.key_pair()?;
     let created = created == Created::New;
     if created && !mode.is_json() {
         errln!(
@@ -464,6 +465,8 @@ mod tests {
         let (created, _) = store
             .load_or_create(KEY_FILE_NAME, Profile::Strict)
             .unwrap();
+        // Simulate an unconfirmed / uncertain-publication key with no marker.
+        fs::remove_file(store.durability_marker_path(KEY_FILE_NAME)).unwrap();
         let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
         fail_next_confirm_durability(&dir);
 
@@ -472,9 +475,11 @@ mod tests {
             matches!(err, ToolError::PublicationUncertain { ref path, .. } if path == &store.path(KEY_FILE_NAME)),
             "{err:?}"
         );
+        assert!(!store.durability_marker_path(KEY_FILE_NAME).exists());
 
         let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
         assert_eq!(selected.pair.key_id(), created.key_id());
+        assert!(store.durability_marker_path(KEY_FILE_NAME).is_file());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

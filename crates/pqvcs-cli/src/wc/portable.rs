@@ -5,7 +5,7 @@
 //! and why, without touching the disk. The 8.3 short-name alias check needs
 //! the disk, so it lives in checkout, not here.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use unicode_normalization::UnicodeNormalization;
@@ -82,7 +82,7 @@ pub(crate) fn is_hfs_repository_alias(name: &[u8]) -> bool {
             .map(|c| c.to_ascii_lowercase())
             .eq(alias.chars())
     };
-    matches(".git") || matches(".sor")
+    matches(".git") || matches(".ord")
 }
 
 /// Why Windows can't hold `name` as a file name, or `None` when it can.
@@ -119,22 +119,25 @@ pub fn windows_name_problem(name: &[u8]) -> Option<Problem> {
 /// ASCII case.
 fn is_reserved(text: &str) -> bool {
     let stem = text.split('.').next().unwrap_or_default();
-    let upper = stem.to_ascii_uppercase();
-    if DEVICE_NAMES.contains(&upper.as_str()) {
-        return true;
+    match stem.len() {
+        3 => DEVICE_NAMES
+            .iter()
+            .any(|device| stem.eq_ignore_ascii_case(device)),
+        4 | 5 => {
+            let (Some(prefix), Some(rest)) = (stem.get(..3), stem.get(3..)) else {
+                return false;
+            };
+            if !prefix.eq_ignore_ascii_case("COM") && !prefix.eq_ignore_ascii_case("LPT") {
+                return false;
+            }
+            let mut chars = rest.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+            )
+        }
+        _ => false,
     }
-    // COM or LPT, then one digit 0 to 9 or one of the superscripts 1 to 3.
-    let Some(digit) = upper
-        .strip_prefix("COM")
-        .or_else(|| upper.strip_prefix("LPT"))
-    else {
-        return false;
-    };
-    let mut chars = digit.chars();
-    matches!(
-        (chars.next(), chars.next()),
-        (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
-    )
 }
 
 /// Folds each character to its Unicode simple uppercase: the character's
@@ -157,6 +160,9 @@ pub fn fold(name: &str) -> String {
 /// The comparison key of a name on a case-insensitive disk: [`fold`] for
 /// UTF-8, ASCII uppercase otherwise.
 pub(crate) fn fold_key(name: &[u8]) -> Vec<u8> {
+    if name.is_ascii() {
+        return name.to_ascii_uppercase();
+    }
     match std::str::from_utf8(name) {
         Ok(s) => fold(s).into_bytes(),
         Err(_) => name.to_ascii_uppercase(),
@@ -192,7 +198,7 @@ impl Normalization {
         self != Self::None
     }
 
-    /// The `.sor/config` spelling of this rule.
+    /// The `.ord/config` spelling of this rule.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -261,6 +267,9 @@ impl NameFolding {
 /// each group of names equal after [`fold`] keeps its first name in byte
 /// order (for equal bytes, its lowest index), and the others are returned.
 pub fn case_clashes(names: &[&[u8]]) -> Vec<usize> {
+    if names.len() < 2 {
+        return Vec::new();
+    }
     let mut order: Vec<usize> = (0..names.len()).collect();
     order.sort_by_key(|&i| (names.get(i).copied().unwrap_or_default(), i));
     let mut seen = BTreeSet::new();
@@ -275,23 +284,46 @@ pub fn case_clashes(names: &[&[u8]]) -> Vec<usize> {
     losers
 }
 
-/// The components of `path` as `(parent prefix, name, prefix including name)`.
-fn components(path: &[u8]) -> Vec<(&[u8], &[u8], &[u8])> {
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    loop {
-        let rest = path.get(start..).unwrap_or_default();
-        let found = rest.iter().position(|&b| b == b'/');
-        let end = start.saturating_add(found.unwrap_or(rest.len()));
-        out.push((
-            path.get(..start.saturating_sub(1)).unwrap_or_default(),
-            path.get(start..end).unwrap_or_default(),
-            path.get(..end).unwrap_or_default(),
-        ));
-        if found.is_none() {
-            return out;
+/// Zero-allocation iterator over the components of a `/`-separated path as
+/// `(parent prefix, name, prefix including name)`.
+struct Components<'a> {
+    path: &'a [u8],
+    start: usize,
+    done: bool,
+}
+
+impl<'a> Iterator for Components<'a> {
+    type Item = (&'a [u8], &'a [u8], &'a [u8]);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
         }
-        start = end.saturating_add(1);
+        let rest = self.path.get(self.start..).unwrap_or_default();
+        let found = rest.iter().position(|&b| b == b'/');
+        let end = self.start.saturating_add(found.unwrap_or(rest.len()));
+        let item = (
+            self.path
+                .get(..self.start.saturating_sub(1))
+                .unwrap_or_default(),
+            self.path.get(self.start..end).unwrap_or_default(),
+            self.path.get(..end).unwrap_or_default(),
+        );
+        if found.is_none() {
+            self.done = true;
+        } else {
+            self.start = end.saturating_add(1);
+        }
+        Some(item)
+    }
+}
+
+/// The components of `path` as `(parent prefix, name, prefix including name)`.
+fn components(path: &[u8]) -> Components<'_> {
+    Components {
+        path,
+        start: 0,
+        done: false,
     }
 }
 
@@ -372,6 +404,30 @@ fn path_too_long(root: &Path, path: &[u8]) -> bool {
         .is_some_and(|joined| os_path_units(&joined) > MAX_PATH_CHARS)
 }
 
+/// Fast path for [`path_too_long`] using the precomputed UTF-16 unit length of
+/// `root` plus any join separator (`os_path_units(&root.join("x")) - 1`).
+fn path_too_long_with_base(root: &Path, base_units: usize, path: &[u8]) -> bool {
+    if path.is_empty()
+        || path.starts_with(b"/")
+        || (cfg!(windows) && (path.starts_with(b"\\") || path.get(1) == Some(&b':')))
+    {
+        return path_too_long(root, path);
+    }
+    // UTF-16 code unit length never exceeds byte length (valid UTF-8 encodes
+    // 1..=4 bytes into 1..=2 UTF-16 units, and invalid Unix bytes count as 1).
+    if base_units.saturating_add(path.len()) <= MAX_PATH_CHARS {
+        return false;
+    }
+    #[cfg(unix)]
+    let path_units = exact_utf16_units(path);
+    #[cfg(not(unix))]
+    let path_units = match std::str::from_utf8(path) {
+        Ok(text) => text.encode_utf16().count(),
+        Err(_) => return false,
+    };
+    base_units.saturating_add(path_units) > MAX_PATH_CHARS
+}
+
 /// The Portability_Warnings for paths about to be recorded (Requirements
 /// 10.1, 10.2, 10.9): one `(path, problem)` per flagged path, in input order.
 /// `tree_paths` are repository-relative; `root` is the repository root.
@@ -382,41 +438,66 @@ fn path_too_long(root: &Path, path: &[u8]) -> bool {
 /// losing directory flags every path below it), or a length over
 /// [`MAX_PATH_CHARS`] UTF-16 code units once joined to `root`, measured as the
 /// operating system will see the path.
-pub fn portability_warnings(root: &Path, tree_paths: &[Vec<u8>]) -> Vec<(Vec<u8>, Problem)> {
-    let mut siblings: BTreeMap<&[u8], BTreeSet<&[u8]>> = BTreeMap::new();
-    for path in tree_paths {
-        for (parent, name, _) in components(path) {
-            siblings.entry(parent).or_default().insert(name);
-        }
+pub fn portability_warnings<'a>(root: &Path, tree_paths: &[&'a [u8]]) -> Vec<(&'a [u8], Problem)> {
+    if tree_paths.is_empty() {
+        return Vec::new();
     }
-    let mut losing_prefixes: BTreeSet<Vec<u8>> = BTreeSet::new();
-    for (parent, names) in &siblings {
-        let names: Vec<&[u8]> = names.iter().copied().collect();
-        for i in case_clashes(&names) {
-            let mut prefix = parent.to_vec();
-            if !prefix.is_empty() {
-                prefix.push(b'/');
+    let mut siblings: HashMap<&'a [u8], BTreeSet<&'a [u8]>> = HashMap::new();
+    let mut checked_names: HashSet<&'a [u8]> = HashSet::new();
+    let mut bad_names: HashMap<&'a [u8], Problem> = HashMap::new();
+    for &path in tree_paths {
+        for (parent, name, _) in components(path) {
+            if siblings.entry(parent).or_default().insert(name) && checked_names.insert(name) {
+                if let Some(problem) = windows_name_problem(name) {
+                    bad_names.insert(name, problem);
+                }
             }
-            prefix.extend_from_slice(names.get(i).copied().unwrap_or_default());
-            losing_prefixes.insert(prefix);
         }
     }
 
+    let mut losing_prefixes: HashSet<Vec<u8>> = HashSet::new();
+    let mut seen_folded: HashSet<Vec<u8>> = HashSet::new();
+    for (parent, names) in &siblings {
+        if names.len() < 2 {
+            continue;
+        }
+        seen_folded.clear();
+        for &name in names {
+            if !seen_folded.insert(fold_key(name)) {
+                let mut prefix = Vec::with_capacity(
+                    parent
+                        .len()
+                        .saturating_add(usize::from(!parent.is_empty()))
+                        .saturating_add(name.len()),
+                );
+                prefix.extend_from_slice(parent);
+                if !parent.is_empty() {
+                    prefix.push(b'/');
+                }
+                prefix.extend_from_slice(name);
+                losing_prefixes.insert(prefix);
+            }
+        }
+    }
+
+    let base_units = os_path_units(&root.join("x")).saturating_sub(1);
+    let check_bad = !bad_names.is_empty();
+    let check_clashes = !losing_prefixes.is_empty();
     let mut out = Vec::new();
-    for path in tree_paths {
-        let parts = components(path);
-        let problem = parts
-            .iter()
-            .find_map(|(_, name, _)| windows_name_problem(name))
+    for &path in tree_paths {
+        let problem = (check_bad)
+            .then(|| components(path).find_map(|(_, name, _)| bad_names.get(name).copied()))
+            .flatten()
             .or_else(|| {
-                parts
-                    .iter()
-                    .any(|(_, _, prefix)| losing_prefixes.contains(*prefix))
-                    .then_some(Problem::CaseClash)
+                (check_clashes
+                    && components(path).any(|(_, _, prefix)| losing_prefixes.contains(prefix)))
+                .then_some(Problem::CaseClash)
             })
-            .or_else(|| path_too_long(root, path).then_some(Problem::PathTooLong));
+            .or_else(|| {
+                path_too_long_with_base(root, base_units, path).then_some(Problem::PathTooLong)
+            });
         if let Some(problem) = problem {
-            out.push((path.clone(), problem));
+            out.push((path, problem));
         }
     }
     out

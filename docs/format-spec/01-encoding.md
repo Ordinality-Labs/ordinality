@@ -82,7 +82,7 @@ Every hashed or signed record starts with a tag of the form
 Tags are ASCII, contain no `0x00` before the terminator, and are permanent:
 a new layout gets a new version number, never a reused tag.
 
-The kernel defines 30 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encoding.rs`):
+The kernel defines 31 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encoding.rs`):
 
 | Tag (then `0x00`) | Hex of tag bytes, terminator included | Used for |
 | --- | --- | --- |
@@ -107,6 +107,7 @@ The kernel defines 30 tags in `DomainTag::ALL` (`crates/pqvcs-kernel/src/encodin
 | `pqvcs/view/v1` | `70717663732f766965772f763100` | [View](../m2/format.md) without lightweight tags (M2) |
 | `pqvcs/view/v2` | `70717663732f766965772f763200` | View with lightweight tags (`crates/pqvcs-kernel/src/history.rs`) |
 | `pqvcs/conflict/v1` | `70717663732f636f6e666c6963742f763100` | [Conflict](../m2/format.md) (M2) |
+| `pqvcs/conflict/v2` | `70717663732f636f6e666c6963742f763200` | Multi-sided conflict (`crates/pqvcs-kernel/src/history.rs`) |
 | `pqvcs/storedrecord/v1` | `70717663732f73746f7265647265636f72642f763100` | [Stored_Record](../m2/format.md) container (M2) |
 | `pqvcs/publickey/v1` | `70717663732f7075626c69636b65792f763100` | [Public_Key_File](../m2/format.md) signer public key container (M2) |
 | `pqvcs/wcstate/v1` | `70717663732f776373746174652f763100` | [WC_State](../m2/format.md) local working-copy cache (`crates/pqvcs-cli/src/wc/state.rs`) |
@@ -186,6 +187,7 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `root/log-key-cert.txt` | Log_Key_Certificates and the root digest |
 | `onramp/*.txt` | Artifact_Statements, Signature_Files and Secret_Key containers |
 | `history/tree.txt`, `history/change.txt`, `history/conflict.txt` | M2 Tree, Change and Conflict encodings |
+| `history/conflict-v2.txt` | MultiConflict v2 encodings (`pqvcs/conflict/v2`) |
 | `history/view.txt`, `history/view-v2.txt` | View v1 and tagged View v2 encodings |
 | `history/stored-record.txt`, `history/public-key.txt`, `history/operations.txt` | M2 Stored_Record, Public_Key_File and local operation chains |
 | `history/wc-state.txt` | WC_State local working-copy cache encodings (`pqvcs/wcstate/v1`) |

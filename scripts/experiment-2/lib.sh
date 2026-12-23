@@ -59,62 +59,187 @@ e2e_command_available() {
 }
 
 e2e_validate_tables() {
-    local commands_file drift_file problems=0 duplicates missing extra actual table categories bad
+    local commands_file drift_file problems=0 git_ok=1 actual="" missing="" extra=""
+    local cmd_report drift_report tag val
     commands_file="$(e2e_commands_file)"
     drift_file="$(e2e_drift_file)"
     [ -f "$commands_file" ] || { e2e_error "missing $commands_file"; return 1; }
     [ -f "$drift_file" ] || { e2e_error "missing $drift_file"; return 1; }
 
-    bad="$(awk -F '\t' 'NR == 1 { if ($0 != "command\tcategory\tsetup\tscenario\texpected\tguide") print "header"; next } NF != 6 { print FNR }' "$commands_file")"
-    if [ -n "$bad" ]; then
-        e2e_error "commands.tsv must have a header and six tab-separated fields on every row (bad: $(printf '%s' "$bad" | tr '\n' ' '))"
-        problems=1
-    fi
-    bad="$(awk -F '\t' 'NR == 1 { if ($0 != "case\texpected\tsteps") print "header"; next } NF != 3 { print FNR }' "$drift_file")"
-    if [ -n "$bad" ]; then
-        e2e_error "drift.tsv must have a header and three tab-separated fields on every row (bad: $(printf '%s' "$bad" | tr '\n' ' '))"
-        problems=1
+    if actual="$(e2e_git_commands)"; then
+        E2E_GIT_INVENTORY="$actual"
+    else
+        unset E2E_GIT_INVENTORY
+        actual=""
+        git_ok=0
     fi
 
-    duplicates="$(tail -n +2 "$commands_file" | cut -f1 | sort | uniq -d | tr '\n' ' ')"
-    if [ -n "$duplicates" ]; then
-        e2e_error "commands.tsv has duplicate command rows: $duplicates"
-        problems=1
-    fi
-    duplicates="$(tail -n +2 "$drift_file" | cut -f1 | sort | uniq -d | tr '\n' ' ')"
-    if [ -n "$duplicates" ]; then
-        e2e_error "drift.tsv has duplicate case rows: $duplicates"
-        problems=1
+    cmd_report="$(LC_ALL=C E2E_ACTUAL="$actual" awk -F '\t' -v git_ok="$git_ok" '
+        function sort_join(arr, n, trail,    i, j, key, out) {
+            for (i = 2; i <= n; i++) {
+                key = arr[i]
+                j = i - 1
+                while (j >= 1 && arr[j] > key) {
+                    arr[j + 1] = arr[j]
+                    j--
+                }
+                arr[j + 1] = key
+            }
+            out = ""
+            for (i = 1; i <= n; i++) {
+                out = (i == 1 ? arr[i] : out " " arr[i])
+            }
+            if (n > 0 && trail) out = out " "
+            return out
+        }
+        NR == 1 {
+            if ($0 != "command\tcategory\tsetup\tscenario\texpected\tguide") {
+                shape = (shape == "" ? "header" : shape " header")
+            }
+            next
+        }
+        {
+            if (NF != 6) {
+                shape = (shape == "" ? FNR : shape " " FNR)
+            }
+            seen[$1]++
+            if (seen[$1] == 2) {
+                dups[++dup_n] = $1
+            }
+            if ($2 !~ /^(inspect|change|maintain|remote|service|setup|helper)$/) {
+                cats = cats $1 " "
+            }
+            if ($1 == "" || $4 == "" || $6 == "") {
+                empty_rows = empty_rows FNR " "
+            }
+            if ($5 !~ /^([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$/) {
+                exit_rows = exit_rows FNR " "
+            }
+        }
+        END {
+            if (shape != "") printf "shape\t%s\n", shape
+            if (dup_n > 0) printf "dup\t%s\n", sort_join(dups, dup_n, 1)
+            if (cats != "") printf "cat\t%s\n", cats
+            if (empty_rows != "") printf "empty\t%s\n", empty_rows
+            if (exit_rows != "") printf "exit\t%s\n", exit_rows
+            if (git_ok == 1) {
+                n_act = split(ENVIRON["E2E_ACTUAL"], act_list, "\n")
+                for (i = 1; i <= n_act; i++) {
+                    if (act_list[i] != "") {
+                        actual_set[act_list[i]] = 1
+                    }
+                }
+                for (c in actual_set) {
+                    if (!(c in seen)) {
+                        miss[++miss_n] = c
+                    }
+                }
+                for (c in seen) {
+                    if (!(c in actual_set)) {
+                        ext[++ext_n] = c
+                    }
+                }
+                if (miss_n > 0) printf "missing\t%s\n", sort_join(miss, miss_n, 1)
+                if (ext_n > 0) printf "extra\t%s\n", sort_join(ext, ext_n, 1)
+            }
+        }
+    ' "$commands_file")"
+
+    drift_report="$(LC_ALL=C awk -F '\t' '
+        function sort_join(arr, n, trail,    i, j, key, out) {
+            for (i = 2; i <= n; i++) {
+                key = arr[i]
+                j = i - 1
+                while (j >= 1 && arr[j] > key) {
+                    arr[j + 1] = arr[j]
+                    j--
+                }
+                arr[j + 1] = key
+            }
+            out = ""
+            for (i = 1; i <= n; i++) {
+                out = (i == 1 ? arr[i] : out " " arr[i])
+            }
+            if (n > 0 && trail) out = out " "
+            return out
+        }
+        NR == 1 {
+            if ($0 != "case\texpected\tsteps") {
+                shape = (shape == "" ? "header" : shape " header")
+            }
+            next
+        }
+        {
+            if (NF != 3) {
+                shape = (shape == "" ? FNR : shape " " FNR)
+            }
+            seen[$1]++
+            if (seen[$1] == 2) {
+                dups[++dup_n] = $1
+            }
+            if ($1 == "" || $2 == "" || $3 == "") {
+                empty_rows = empty_rows FNR " "
+            }
+        }
+        END {
+            if (shape != "") printf "shape\t%s\n", shape
+            if (dup_n > 0) printf "dup\t%s\n", sort_join(dups, dup_n, 1)
+            if (empty_rows != "") printf "empty\t%s\n", empty_rows
+        }
+    ' "$drift_file")"
+
+    if [ -n "$cmd_report" ]; then
+        while IFS=$'\t' read -r tag val; do
+            case "$tag" in
+                shape)
+                    e2e_error "commands.tsv must have a header and six tab-separated fields on every row (bad: $val)"
+                    problems=1
+                    ;;
+                dup)
+                    e2e_error "commands.tsv has duplicate command rows: $val"
+                    problems=1
+                    ;;
+                cat)
+                    e2e_error "commands.tsv has rows with an unknown category: $val"
+                    problems=1
+                    ;;
+                empty)
+                    e2e_error "commands.tsv has rows with an empty command, scenario or guide field: $val"
+                    problems=1
+                    ;;
+                exit)
+                    e2e_error "commands.tsv has rows whose expected exit status is not an integer from 0 to 255: $val"
+                    problems=1
+                    ;;
+                missing) missing="$val" ;;
+                extra) extra="$val" ;;
+            esac
+        done <<< "$cmd_report"
     fi
 
-    categories="$(awk -F '\t' 'NR > 1 && $2 !~ /^(inspect|change|maintain|remote|service|setup|helper)$/ { print $1 }' "$commands_file" | tr '\n' ' ')"
-    if [ -n "$categories" ]; then
-        e2e_error "commands.tsv has rows with an unknown category: $categories"
-        problems=1
-    fi
-    bad="$(awk -F '\t' 'NR > 1 && ($1 == "" || $4 == "" || $6 == "") { print FNR }' "$commands_file" | tr '\n' ' ')"
-    if [ -n "$bad" ]; then
-        e2e_error "commands.tsv has rows with an empty command, scenario or guide field: $bad"
-        problems=1
-    fi
-    bad="$(awk -F '\t' 'NR > 1 && $5 !~ /^([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$/ { print FNR }' "$commands_file" | tr '\n' ' ')"
-    if [ -n "$bad" ]; then
-        e2e_error "commands.tsv has rows whose expected exit status is not an integer from 0 to 255: $bad"
-        problems=1
-    fi
-    bad="$(awk -F '\t' 'NR > 1 && ($1 == "" || $2 == "" || $3 == "") { print FNR }' "$drift_file" | tr '\n' ' ')"
-    if [ -n "$bad" ]; then
-        e2e_error "drift.tsv has rows with an empty case, expected rule or steps field: $bad"
-        problems=1
+    if [ -n "$drift_report" ]; then
+        while IFS=$'\t' read -r tag val; do
+            case "$tag" in
+                shape)
+                    e2e_error "drift.tsv must have a header and three tab-separated fields on every row (bad: $val)"
+                    problems=1
+                    ;;
+                dup)
+                    e2e_error "drift.tsv has duplicate case rows: $val"
+                    problems=1
+                    ;;
+                empty)
+                    e2e_error "drift.tsv has rows with an empty case, expected rule or steps field: $val"
+                    problems=1
+                    ;;
+            esac
+        done <<< "$drift_report"
     fi
 
-    if ! actual="$(e2e_git_commands)"; then
+    if [ "$git_ok" -eq 0 ]; then
         e2e_error "could not list commands with $E2E_GIT_BIN --list-cmds=main"
         return 1
     fi
-    table="$(tail -n +2 "$commands_file" | cut -f1)"
-    missing="$(comm -23 <(printf '%s\n' "$actual" | sort -u) <(printf '%s\n' "$table" | sort -u) | tr '\n' ' ')"
-    extra="$(comm -13 <(printf '%s\n' "$actual" | sort -u) <(printf '%s\n' "$table" | sort -u) | tr '\n' ' ')"
     if [ -n "$missing" ]; then
         e2e_error "commands.tsv is missing commands listed by this Git: $missing"
         problems=1
@@ -130,13 +255,14 @@ e2e_list_planned_rows() {
     local commands_file drift_file count cmd category setup scenario status guide case_name expected steps ide
     commands_file="$(e2e_commands_file)"
     drift_file="$(e2e_drift_file)"
-    local rows=""
+    local rows="" row
     count=0
     while IFS=$'\t' read -r cmd category setup scenario status guide; do
         [ "$cmd" = "command" ] && continue
         e2e_command_available "$cmd" || continue
         count=$((count + 1))
-        rows+="$(printf '  %s\t%s\texpected=%s\tguide=%s\tsetup=%s\tscenario=%s' "$cmd" "$category" "$status" "$guide" "$setup" "$scenario")"$'\n'
+        printf -v row '  %s\t%s\texpected=%s\tguide=%s\tsetup=%s\tscenario=%s\n' "$cmd" "$category" "$status" "$guide" "$setup" "$scenario"
+        rows+="$row"
     done < "$commands_file"
     printf 'Command matrix rows (%d):\n' "$count"
     printf '%s' "$rows"
@@ -397,14 +523,14 @@ run_and_maybe_kill() {
 }
 
 start_oplog_killer() {
-    before=\$(stat -c %s .sor/oplog 2>/dev/null || printf 0)
+    before=\$(stat -c %s .ord/oplog 2>/dev/null || printf 0)
     (
         watch_iterations=0
         while [ "\$watch_iterations" -lt 2000 ]; do
             if [ -z "\${E2E_ORD_TARGET_PID:-}" ] && ! kill -0 "\$ord_pid" 2>/dev/null; then
                 break
             fi
-            now=\$(stat -c %s .sor/oplog 2>/dev/null || printf 0)
+            now=\$(stat -c %s .ord/oplog 2>/dev/null || printf 0)
             if [ "\$now" != "\$before" ]; then
                 mark_kill
                 break
@@ -500,9 +626,9 @@ EOF
 
 e2e_strip_ord_from_plain() {
     local plain="$1"
-    rm -rf "$plain/.sor" || return 1
+    rm -rf "$plain/.ord" || return 1
     if [ -f "$plain/.git/info/exclude" ]; then
-        awk '$0 != "/.sor/"' "$plain/.git/info/exclude" > "$plain/.git/info/exclude.experiment" || return 1
+        awk '$0 != "/.ord/"' "$plain/.git/info/exclude" > "$plain/.git/info/exclude.experiment" || return 1
         mv "$plain/.git/info/exclude.experiment" "$plain/.git/info/exclude" || return 1
     fi
 }
@@ -874,7 +1000,7 @@ e2e_file_manifest() {
             else
                 all_kinds+=("O")
             fi
-        done < <(find . \( -name .git -o -name .sor \) -prune -o -print0 2>/dev/null | LC_ALL=C sort -z)
+        done < <(find . \( -name .git -o -name .ord \) -prune -o -print0 2>/dev/null | LC_ALL=C sort -z)
 
         local modes=() hashes=()
         local reg_count="${#reg_paths[@]}"
@@ -953,7 +1079,7 @@ e2e_capture_state() {
             git symbolic-ref -q HEAD || printf '<detached-or-unborn>\n'
             git rev-parse --verify HEAD 2>/dev/null || printf '<no-head>\n'
             printf '[refs]\n'
-            git for-each-ref --format='%(refname) %(objectname) %(objecttype)' 2>/dev/null | grep -v '^refs/sor/' || true
+            git for-each-ref --format='%(refname) %(objectname) %(objecttype)' 2>/dev/null | grep -v '^refs/ord/' || true
             printf '[index]\n'
             git ls-files --stage || exit 1
             printf '[index-tags]\n'
@@ -1020,11 +1146,11 @@ e2e_run_postchecks() {
         inspect|helper|service) return 0 ;;
     esac
 
-    if [ ! -d "$colocated/.sor" ]; then
+    if [ ! -d "$colocated/.ord" ]; then
         if [ "$guide" = "-" ]; then
-            e2e_problem "the colocated scenario removed .sor unexpectedly"
+            e2e_problem "the colocated scenario removed .ord unexpectedly"
         else
-            e2e_note ".sor was removed by the documented scenario, so ord post-checks do not apply"
+            e2e_note ".ord was removed by the documented scenario, so ord post-checks do not apply"
         fi
         return 0
     fi
@@ -1459,7 +1585,7 @@ e2e_file_state_ledger() {
 }
 
 # Every object a later reader can still get a file state from: objects
-# reachable from any Git ref (including refs/stash and refs/sor/), the index,
+# reachable from any Git ref (including refs/stash and refs/ord/), the index,
 # the working files, and the trees of commits kept in the Repository (in the
 # ord git mapping or proven by scratch undo recovery). Recovered commits are
 # read from that copy because the original `.git` may have pruned them exactly
@@ -1594,7 +1720,7 @@ e2e_run_drift_row() {
         } | LC_ALL=C sort -u > "$row/commits-union"
         union="$row/commits-union"
         e2e_file_state_ledger "$repo" > "$row/file-states-after-steps" 2>"$row/file-states-after-steps.err" || e2e_problem "could not capture the post-drift file-state ledger"
-        if [ -f "$repo/.sor/git/export-pending" ] && ! cp "$repo/.sor/git/export-pending" "$row/export-marker-before-sync"; then
+        if [ -f "$repo/.ord/git/export-pending" ] && ! cp "$repo/.ord/git/export-pending" "$row/export-marker-before-sync"; then
             e2e_problem "could not preserve the pre-recovery export marker"
         fi
 
@@ -1697,12 +1823,12 @@ e2e_prepare_ide_pair() {
     e2e_prepare_pair "$row" "$setup"
 }
 
-# A colocated status run with --ignored lists the excluded /.sor/ directory as
+# A colocated status run with --ignored lists the excluded /.ord/ directory as
 # ignored (docs/m3/README.md#git-status-and-git-add). Removes exactly that entry,
 # in short, porcelain v1 or v2 form, NUL- or newline-terminated.
 e2e_strip_ord_ignored() {
-    LC_ALL=C sed -e 's#^!! \.sor/\x00##' -e 's#\x00!! \.sor/\x00#\x00#g' -e 's#^! \.sor/\x00##' -e 's#\x00! \.sor/\x00#\x00#g' \
-        -e '/^!\{1,2\} \.sor\/$/d' "$1" > "$2"
+    LC_ALL=C sed -e 's#^!! \.ord/\x00##' -e 's#\x00!! \.ord/\x00#\x00#g' -e 's#^! \.ord/\x00##' -e 's#\x00! \.ord/\x00#\x00#g' \
+        -e '/^!\{1,2\} \.ord\/$/d' "$1" > "$2"
 }
 
 e2e_run_ide_file() {
@@ -1744,7 +1870,7 @@ e2e_run_ide_file() {
     done
     if [ "$failures" -eq 0 ]; then
         if [ "$documented" -gt 0 ]; then
-            E2E_IDE_RESULTS+=("$ide|pass|replayed $comparisons captured command lines after save, undo and drift; $documented differed only by listing .sor/ as ignored (documented, docs/m3/README.md#git-status-and-git-add)")
+            E2E_IDE_RESULTS+=("$ide|pass|replayed $comparisons captured command lines after save, undo and drift; $documented differed only by listing .ord/ as ignored (documented, docs/m3/README.md#git-status-and-git-add)")
         else
             E2E_IDE_RESULTS+=("$ide|pass|replayed $comparisons captured command lines after save, undo and drift")
         fi
@@ -1865,7 +1991,7 @@ e2e_write_combined_report() {
     {
         printf '# Experiment 2: colocated Git compatibility\n\n'
         printf 'Generated by `scripts/experiment-2.sh`; last merge or run at `%s`.\n\n' "$generated"
-        printf 'Absolute scratch paths are normalized in comparisons. User refs are compared exactly; `refs/sor/` is the bridge-owned namespace and is checked through the drift and retention rules rather than as a plain-Git ref. `.git/config` and `.git/hooks` are compared after normalization of the row-local bare-remote path.\n\n'
+        printf 'Absolute scratch paths are normalized in comparisons. User refs are compared exactly; `refs/ord/` is the bridge-owned namespace and is checked through the drift and retention rules rather than as a plain-Git ref. `.git/config` and `.git/hooks` are compared after normalization of the row-local bare-remote path.\n\n'
         printf '<!-- experiment-2:linux:begin -->\n'
         cat "$linux_section"
         printf '\n<!-- experiment-2:linux:end -->\n\n'

@@ -79,7 +79,7 @@ fn enrollment_args_for(verb: &str, publisher: [u8; 48]) -> Vec<String> {
 }
 
 fn init() -> OrdHarness {
-    let ord = OrdHarness::new("hosted-enrollment");
+    let ord = OrdHarness::shared("hosted-enrollment");
     let init = ord.run(["init", "--no-git"]);
     assert!(
         init.status.success(),
@@ -104,8 +104,8 @@ fn preview_digest(output: &str) -> String {
 #[test]
 fn hosted_preview_discloses_exact_scope_and_writes_nothing() {
     let ord = init();
-    let pin = ord.work().join(".sor/hosted-enrollment");
-    let before = fs::read_dir(ord.work().join(".sor"))
+    let pin = ord.work().join(".ord/hosted-enrollment");
+    let before = fs::read_dir(ord.work().join(".ord"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect::<Vec<_>>();
@@ -133,7 +133,7 @@ fn hosted_preview_discloses_exact_scope_and_writes_nothing() {
         assert!(stdout.contains(expected), "missing {expected}: {stdout}");
     }
     assert!(!pin.exists());
-    let after = fs::read_dir(ord.work().join(".sor"))
+    let after = fs::read_dir(ord.work().join(".ord"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect::<Vec<_>>();
@@ -152,7 +152,7 @@ fn hosted_preview_discloses_exact_scope_and_writes_nothing() {
 #[test]
 fn hosted_enroll_requires_exact_approval_digest_and_is_inert_on_retry() {
     let ord = init();
-    let pin = ord.work().join(".sor/hosted-enrollment");
+    let pin = ord.work().join(".ord/hosted-enrollment");
     let preview = ord.run(enrollment_args("preview"));
     let digest = preview_digest(&text(&preview.stdout));
 
@@ -213,7 +213,7 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
     let proof = ord.work().join("positive.ocp");
     fs::write(&proof, POSITIVE_BUNDLE).unwrap();
 
-    let pin_path = ord.work().join(".sor/hosted-enrollment");
+    let pin_path = ord.work().join(".ord/hosted-enrollment");
     let mut pinned = LocalEnrollmentPin::decode(&fs::read(&pin_path).unwrap()).unwrap();
     let active_policy = HostedPolicyPin {
         policy_id: [8; 48],
@@ -254,7 +254,7 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
     let unenrolled = ord.dir().join("unenrolled-verifier");
     fs::create_dir(&unenrolled).unwrap();
     fs::copy(&proof, unenrolled.join("exported-proof.ocp")).unwrap();
-    assert!(!unenrolled.join(".sor").exists());
+    assert!(!unenrolled.join(".ord").exists());
     let proof_verify = ord
         .command_in(
             &unenrolled,
@@ -316,7 +316,7 @@ fn hosted_enroll_refuses_to_replace_a_different_pin() {
 }
 
 fn repository_id(ord: &OrdHarness) -> [u8; 16] {
-    let config = fs::read_to_string(ord.work().join(".sor/config")).unwrap();
+    let config = fs::read_to_string(ord.work().join(".ord/config")).unwrap();
     let text = config
         .lines()
         .find_map(|line| line.strip_prefix("repository = "))
@@ -329,7 +329,7 @@ fn repository_id(ord: &OrdHarness) -> [u8; 16] {
 fn write_publisher_key(ord: &OrdHarness, key: &KeyPair) {
     let path = ord
         .work()
-        .join(".sor/signers")
+        .join(".ord/signers")
         .join(hex::encode(key.key_id().as_bytes()));
     let bytes = PublicKeyFile {
         key: key.public().clone(),
@@ -457,7 +457,7 @@ fn import_release(ord: &OrdHarness, name: &str) -> std::process::Output {
 }
 
 fn imported_policy_pin(ord: &OrdHarness) -> HostedPolicyPin {
-    let bytes = fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap();
+    let bytes = fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap();
     LocalEnrollmentPin::decode(&bytes)
         .unwrap()
         .active_policy
@@ -500,15 +500,15 @@ fn hosted_policy_import_activates_verified_chain_and_replay_is_inert() {
             digest: p1,
         }
     );
-    let staged = ord.work().join(".sor/hosted-policy").join(hex::encode(p1));
+    let staged = ord.work().join(".ord/hosted-policy").join(hex::encode(p1));
     assert!(staged.is_file());
 
-    let pin_before = fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap();
+    let pin_before = fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap();
     let replay = import_release(&ord, "policy-p1.bin");
     assert_eq!(replay.status.code(), Some(0), "{}", text(&replay.stderr));
     assert!(text(&replay.stdout).contains("hosted policy already active"));
     assert_eq!(
-        fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap(),
+        fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap(),
         pin_before
     );
 }
@@ -523,7 +523,7 @@ fn hosted_policy_import_refuses_rollback_fork_gap_and_untrusted_signature() {
     assert!(import_release(&ord, "policy-p0.bin").status.success());
     let p1 = write_release(&ord, &key, repository, 1, 11, Some(p0), "policy-p1.bin");
     assert!(import_release(&ord, "policy-p1.bin").status.success());
-    let pin_before = fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap();
+    let pin_before = fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap();
 
     for (name, expected) in [
         ("policy-p0.bin", "ERR_HOSTED_POLICY_ROLLBACK"),
@@ -545,7 +545,7 @@ fn hosted_policy_import_refuses_rollback_fork_gap_and_untrusted_signature() {
             text(&out.stderr)
         );
         assert_eq!(
-            fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap(),
+            fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap(),
             pin_before
         );
     }
@@ -564,7 +564,7 @@ fn hosted_policy_import_refuses_rollback_fork_gap_and_untrusted_signature() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("ERR_HOSTED_POLICY_WRONG_SIGNER"));
     assert_eq!(
-        fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap(),
+        fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap(),
         pin_before
     );
 
@@ -585,12 +585,12 @@ fn hosted_policy_import_refuses_rollback_fork_gap_and_untrusted_signature() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("ERR_HOSTED_POLICY_RELEASE_BINDING"));
     assert_eq!(
-        fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap(),
+        fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap(),
         pin_before
     );
     assert!(
         !ord.work()
-            .join(".sor/hosted-policy")
+            .join(".ord/hosted-policy")
             .join(hex::encode(cross_team_digest))
             .exists(),
         "cross-team release must not be staged"
@@ -613,7 +613,7 @@ fn hosted_policy_import_refuses_rollback_fork_gap_and_untrusted_signature() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("ERR_HOSTED_POLICY_RELEASE_BINDING"));
     assert_eq!(
-        fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap(),
+        fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap(),
         pin_before
     );
 
@@ -625,7 +625,7 @@ fn hosted_policy_import_refuses_rollback_fork_gap_and_untrusted_signature() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("invalid signed policy release"));
     assert_eq!(
-        fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap(),
+        fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap(),
         pin_before
     );
 }
@@ -640,7 +640,7 @@ fn hosted_policy_import_recovers_interrupted_staging_without_marking_sync_curren
     assert!(import_release(&ord, "policy-p0.bin").status.success());
     let p1 = write_release(&ord, &key, repository, 1, 11, Some(p0), "policy-p1.bin");
 
-    let pin_path = ord.work().join(".sor/hosted-enrollment");
+    let pin_path = ord.work().join(".ord/hosted-enrollment");
     let mut pinned = LocalEnrollmentPin::decode(&fs::read(&pin_path).unwrap()).unwrap();
     pinned.record_sync_health(SyncHealth::Unavailable);
     fs::write(&pin_path, pinned.encode_vec().unwrap()).unwrap();
@@ -648,7 +648,7 @@ fn hosted_policy_import_recovers_interrupted_staging_without_marking_sync_curren
     // Simulate a client restart after the fully verified release was staged but
     // before the atomic pin update. A partial temporary file is recovery debris,
     // never evidence.
-    let policy_dir = ord.work().join(".sor/hosted-policy");
+    let policy_dir = ord.work().join(".ord/hosted-policy");
     let staged = policy_dir.join(hex::encode(p1));
     fs::copy(ord.work().join("policy-p1.bin"), &staged).unwrap();
     fs::write(
@@ -711,7 +711,7 @@ fn hosted_preview_out_and_enroll_from_preview_match_inline_pin_and_reject_misuse
         &hex48(0),
     ]);
     assert_eq!(wrong.status.code(), Some(1));
-    assert!(!ord.work().join(".sor/hosted-enrollment").exists());
+    assert!(!ord.work().join(".ord/hosted-enrollment").exists());
 
     let mut conflict = enrollment_args("enroll");
     conflict.push("--from-preview".to_owned());
@@ -735,7 +735,7 @@ fn hosted_preview_out_and_enroll_from_preview_match_inline_pin_and_reject_misuse
         "{}",
         text(&from_file.stderr)
     );
-    let pin_from_file = fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap();
+    let pin_from_file = fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap();
 
     assert_eq!(
         ord.run(["hosted", "unenroll", "--yes"]).status.code(),
@@ -745,7 +745,7 @@ fn hosted_preview_out_and_enroll_from_preview_match_inline_pin_and_reject_misuse
     inline.push("--approve-digest".to_owned());
     inline.push(digest.clone());
     assert_eq!(ord.run(inline).status.code(), Some(0));
-    let pin_from_inline = fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap();
+    let pin_from_inline = fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap();
     assert_eq!(pin_from_file, pin_from_inline);
 
     // A preview file generated for another repository must be refused.
@@ -760,7 +760,7 @@ fn hosted_preview_out_and_enroll_from_preview_match_inline_pin_and_reject_misuse
     ]);
     assert_eq!(cross_repo.status.code(), Some(1));
     assert!(text(&cross_repo.stderr).contains("does not match this repository"));
-    assert!(!other.work().join(".sor/hosted-enrollment").exists());
+    assert!(!other.work().join(".ord/hosted-enrollment").exists());
 }
 
 #[test]
@@ -793,7 +793,7 @@ fn hosted_enroll_retry_is_idempotent_after_disable_sync_and_policy_import() {
     assert_eq!(import_release(&ord, "policy-p0.bin").status.code(), Some(0));
     assert_eq!(ord.run(["hosted", "disable-sync"]).status.code(), Some(0));
 
-    let pin_before = fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap();
+    let pin_before = fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap();
 
     let retry_from_preview = ord.run([
         "hosted",
@@ -829,7 +829,7 @@ fn hosted_enroll_retry_is_idempotent_after_disable_sync_and_policy_import() {
         "hosted enrollment already pinned\n"
     );
 
-    let pin_after_bytes = fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap();
+    let pin_after_bytes = fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap();
     assert_eq!(pin_after_bytes, pin_before);
     let pin_after = LocalEnrollmentPin::decode(&pin_after_bytes).unwrap();
     assert!(!pin_after.sync_enabled);
@@ -852,7 +852,7 @@ fn hosted_enroll_replace_requires_exact_digest_and_replaces_existing_pin() {
     enroll.push("--approve-digest".to_owned());
     enroll.push(digest);
     assert_eq!(ord.run(enroll).status.code(), Some(0));
-    let original_pin = fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap();
+    let original_pin = fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap();
 
     let mut second_preview_args = enrollment_args("preview")
         .into_iter()
@@ -881,7 +881,7 @@ fn hosted_enroll_replace_requires_exact_digest_and_replaces_existing_pin() {
     ]);
     assert_eq!(wrong_digest.status.code(), Some(1));
     assert_eq!(
-        fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap(),
+        fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap(),
         original_pin
     );
 
@@ -895,7 +895,7 @@ fn hosted_enroll_replace_requires_exact_digest_and_replaces_existing_pin() {
     ]);
     assert_eq!(without_replace.status.code(), Some(1));
     assert_eq!(
-        fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap(),
+        fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap(),
         original_pin
     );
 
@@ -915,7 +915,7 @@ fn hosted_enroll_replace_requires_exact_digest_and_replaces_existing_pin() {
         text(&replaced.stderr)
     );
     let new_pin =
-        LocalEnrollmentPin::decode(&fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap())
+        LocalEnrollmentPin::decode(&fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap())
             .unwrap();
     assert_eq!(new_pin.preview.retention_terms.retention_ms, 30_001);
     assert_eq!(hex::encode(new_pin.preview_digest), second_digest);
@@ -944,7 +944,7 @@ fn hosted_unenroll_requires_confirmation_and_preserves_policy_and_proofs() {
 
     let wrong_confirm = ord.run(["hosted", "unenroll", "--confirm-digest", &hex48(0)]);
     assert_eq!(wrong_confirm.status.code(), Some(1));
-    assert!(ord.work().join(".sor/hosted-enrollment").is_file());
+    assert!(ord.work().join(".ord/hosted-enrollment").is_file());
 
     let confirm_upper = ord.run([
         "hosted",
@@ -958,10 +958,10 @@ fn hosted_unenroll_requires_confirmation_and_preserves_policy_and_proofs() {
         "{}",
         text(&confirm_upper.stderr)
     );
-    assert!(!ord.work().join(".sor/hosted-enrollment").exists());
+    assert!(!ord.work().join(".ord/hosted-enrollment").exists());
     assert!(ord
         .work()
-        .join(".sor/hosted-policy")
+        .join(".ord/hosted-policy")
         .join(hex::encode(p0))
         .is_file());
 
@@ -974,10 +974,10 @@ fn hosted_unenroll_requires_confirmation_and_preserves_policy_and_proofs() {
         "{}",
         text(&unenroll_yes.stderr)
     );
-    assert!(!ord.work().join(".sor/hosted-enrollment").exists());
+    assert!(!ord.work().join(".ord/hosted-enrollment").exists());
     assert!(ord
         .work()
-        .join(".sor/hosted-policy")
+        .join(".ord/hosted-policy")
         .join(hex::encode(p0))
         .is_file());
 
@@ -1022,7 +1022,7 @@ fn hosted_trust_publisher_installs_key_and_missing_key_guides_operator() {
     assert_eq!(trusted.status.code(), Some(0), "{}", text(&trusted.stderr));
     let installed = ord
         .work()
-        .join(".sor/signers")
+        .join(".ord/signers")
         .join(hex::encode(key.key_id().as_bytes()));
     assert_eq!(fs::read(&installed).unwrap(), key_bytes);
 
@@ -1051,8 +1051,8 @@ fn hosted_policy_import_dry_run_previews_without_writing_and_stays_fail_closed()
     enroll_for_publisher(&ord, &key);
     let repository = repository_id(&ord);
     let p0 = write_release(&ord, &key, repository, 0, 10, None, "policy-p0.bin");
-    let pin_before = fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap();
-    assert!(!ord.work().join(".sor/hosted-policy").exists());
+    let pin_before = fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap();
+    assert!(!ord.work().join(".ord/hosted-policy").exists());
 
     let dry_text = ord.run(["hosted", "policy-import", "--dry-run", "policy-p0.bin"]);
     assert_eq!(
@@ -1069,10 +1069,10 @@ fn hosted_policy_import_dry_run_previews_without_writing_and_stays_fail_closed()
     assert!(stdout.contains("rule_delta = "), "{stdout}");
     assert!(stdout.contains("dry-run"), "{stdout}");
     assert_eq!(
-        fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap(),
+        fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap(),
         pin_before
     );
-    assert!(!ord.work().join(".sor/hosted-policy").exists());
+    assert!(!ord.work().join(".ord/hosted-policy").exists());
 
     let dry_json = ord.run([
         "hosted",
@@ -1092,14 +1092,14 @@ fn hosted_policy_import_dry_run_previews_without_writing_and_stays_fail_closed()
     assert!(json_stdout.contains("\"dry_run\":true"), "{json_stdout}");
     assert!(json_stdout.contains("\"rule_preview\":"), "{json_stdout}");
     assert_eq!(
-        fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap(),
+        fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap(),
         pin_before
     );
-    assert!(!ord.work().join(".sor/hosted-policy").exists());
+    assert!(!ord.work().join(".ord/hosted-policy").exists());
 
     // Activate p0, then dry-run p1 and verify rule delta preview without staging p1.
     assert_eq!(import_release(&ord, "policy-p0.bin").status.code(), Some(0));
-    let pin_p0 = fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap();
+    let pin_p0 = fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap();
     let p1 = write_release(&ord, &key, repository, 1, 11, Some(p0), "policy-p1.bin");
     let dry_p1 = ord.run(["hosted", "policy-import", "--dry-run", "policy-p1.bin"]);
     assert_eq!(dry_p1.status.code(), Some(0), "{}", text(&dry_p1.stderr));
@@ -1110,12 +1110,12 @@ fn hosted_policy_import_dry_run_previews_without_writing_and_stays_fail_closed()
     );
     assert!(dry_p1_out.contains("pattern=\"src/11/**\""), "{dry_p1_out}");
     assert_eq!(
-        fs::read(ord.work().join(".sor/hosted-enrollment")).unwrap(),
+        fs::read(ord.work().join(".ord/hosted-enrollment")).unwrap(),
         pin_p0
     );
     assert!(!ord
         .work()
-        .join(".sor/hosted-policy")
+        .join(".ord/hosted-policy")
         .join(hex::encode(p1))
         .exists());
 
@@ -1297,7 +1297,7 @@ fn hosted_policy_import_and_status_reject_fifos_and_symlinks_without_hanging() {
     enroll_for_publisher(&ord, &key);
     let repository = repository_id(&ord);
     let _p0 = write_release(&ord, &key, repository, 0, 10, None, "policy-p0.bin");
-    let pin_path = ord.work().join(".sor/hosted-enrollment");
+    let pin_path = ord.work().join(".ord/hosted-enrollment");
     let pin_before = fs::read(&pin_path).unwrap();
 
     let fifo = ord.work().join("policy.fifo");
@@ -1343,7 +1343,7 @@ fn hosted_policy_import_and_status_reject_fifos_and_symlinks_without_hanging() {
     let ok_out = import_release(&ord, "policy-p0.bin");
     assert_eq!(ok_out.status.code(), Some(0), "{}", text(&ok_out.stderr));
 
-    // Also verify read_pin rejects a FIFO and a symlink at .sor/hosted-enrollment.
+    // Also verify read_pin rejects a FIFO and a symlink at .ord/hosted-enrollment.
     let saved_pin = ord.dir().join("saved-pin");
     fs::rename(&pin_path, &saved_pin).unwrap();
     let mkfifo_pin = Command::new("mkfifo").arg(&pin_path).status().unwrap();

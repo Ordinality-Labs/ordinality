@@ -13,6 +13,7 @@ use pqvcs_kernel::KernelError;
 
 use super::log::io_err;
 use crate::error::CliError;
+use crate::helpers::strip_repo_prefix;
 use crate::repo::Repo;
 
 /// What a Tree holds at a path: its kind and target. `None` when nothing is
@@ -27,6 +28,15 @@ pub(crate) fn lookup(
     root: &ObjectId,
     names: &[Vec<u8>],
 ) -> Result<TreeEntry, CliError> {
+    lookup_in_store(repo.store(), root, names)
+}
+
+/// Store-aware variant of [`lookup`] that reads trees from `store`.
+pub(crate) fn lookup_in_store(
+    store: &dyn ObjectStore,
+    root: &ObjectId,
+    names: &[Vec<u8>],
+) -> Result<TreeEntry, CliError> {
     let mut tree_id = root.clone();
     let mut names = names.iter();
     let mut is_root = true;
@@ -34,7 +44,7 @@ pub(crate) fn lookup(
         let Some(name) = names.next() else {
             return Ok(Some((EntryKind::Directory, tree_id)));
         };
-        let bytes = repo.store().get(&tree_id)?;
+        let bytes = store.get(&tree_id)?;
         let tree = match Tree::decode(&bytes) {
             Ok(tree) => tree,
             // A directory entry whose target is another kind of object is a
@@ -68,7 +78,12 @@ fn has_tree_tag(bytes: &[u8]) -> bool {
 /// The path's components below the Working_Copy root, as the names a Tree
 /// uses. `..` and `.` are resolved by name; a path that leaves the root, or
 /// holds a name that isn't valid UTF-8 on Windows, is an error.
-pub(crate) fn repo_names(root: &Path, cwd: &Path, path: &Path) -> Result<Vec<Vec<u8>>, CliError> {
+pub(crate) fn repo_names(
+    root: &Path,
+    cwd: &Path,
+    path: &Path,
+    case_insensitive: bool,
+) -> Result<Vec<Vec<u8>>, CliError> {
     let outside = || {
         io_err(
             path.to_path_buf(),
@@ -81,7 +96,7 @@ pub(crate) fn repo_names(root: &Path, cwd: &Path, path: &Path) -> Result<Vec<Vec
     let joined = std::path::absolute(cwd.join(path)).map_err(|e| io_err(path.to_path_buf(), e))?;
     let target = normalize(&joined).ok_or_else(outside)?;
     let root = normalize(root).ok_or_else(outside)?;
-    let relative = target.strip_prefix(&root).map_err(|_| outside())?;
+    let relative = strip_repo_prefix(&target, &root, case_insensitive).ok_or_else(outside)?;
     relative
         .components()
         .map(|c| match c {
@@ -133,7 +148,7 @@ mod tests {
     use super::*;
 
     fn names(root: &str, cwd: &str, path: &str) -> Result<Vec<String>, CliError> {
-        repo_names(Path::new(root), Path::new(cwd), Path::new(path)).map(|v| {
+        repo_names(Path::new(root), Path::new(cwd), Path::new(path), false).map(|v| {
             v.into_iter()
                 .map(|n| String::from_utf8(n).unwrap())
                 .collect()
@@ -162,5 +177,69 @@ mod tests {
         assert!(names(root, root, "../x").is_err());
         let sibling = format!("{root}-other");
         assert!(names(root, root, &sibling).is_err());
+    }
+
+    #[test]
+    fn repo_names_respects_case_insensitive_and_rejects_escape() {
+        let f = crate::ops::test_support::fixture();
+        let base = f.repo.root();
+        let repo_root = base.join("TreeRoot");
+        std::fs::create_dir(&repo_root).unwrap();
+
+        let other_case_root = base.join("treeroot");
+        let other_case_file = other_case_root.join("dir").join("file.rs");
+        let same_dir = std::fs::canonicalize(&other_case_root)
+            .ok()
+            .zip(std::fs::canonicalize(&repo_root).ok())
+            .is_some_and(|(a, b)| a == b);
+
+        if same_dir {
+            let got = repo_names(&repo_root, &repo_root, &other_case_file, true).unwrap();
+            assert_eq!(got, vec![b"dir".to_vec(), b"file.rs".to_vec()]);
+            assert!(repo_names(&repo_root, &repo_root, &other_case_file, false).is_err());
+            let escaped = other_case_root.join("..").join("outside.rs");
+            assert!(repo_names(&repo_root, &repo_root, &escaped, true).is_err());
+        } else {
+            std::fs::create_dir(&other_case_root).unwrap();
+            assert!(repo_names(&repo_root, &repo_root, &other_case_file, true).is_err());
+        }
+
+        let sibling = base.join("TreeRoot-other").join("file.rs");
+        assert!(repo_names(&repo_root, &repo_root, &sibling, true).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn repo_names_accepts_windows_verbatim_and_flipped_drive_prefixes() {
+        let f = crate::ops::test_support::fixture();
+        let canon = std::fs::canonicalize(f.repo.root()).unwrap();
+        let canon_str = canon.to_str().unwrap();
+        let plain_str = canon_str.strip_prefix(r"\\?\").unwrap_or(canon_str);
+        let plain_root = PathBuf::from(plain_str);
+        let verbatim_root = PathBuf::from(format!(r"\\?\{plain_str}"));
+
+        let target = verbatim_root.join("src").join("lib.rs");
+        let got = repo_names(&plain_root, &plain_root, &target, false).unwrap();
+        assert_eq!(got, vec![b"src".to_vec(), b"lib.rs".to_vec()]);
+
+        let mut chars = plain_str.chars();
+        if let Some(drive) = chars.next() {
+            let flipped = if drive.is_ascii_uppercase() {
+                drive.to_ascii_lowercase()
+            } else {
+                drive.to_ascii_uppercase()
+            };
+            let rest: String = chars.collect();
+            let flipped_target = PathBuf::from(format!("{flipped}{rest}"))
+                .join("src")
+                .join("lib.rs");
+            let got = repo_names(&plain_root, &plain_root, &flipped_target, false).unwrap();
+            assert_eq!(got, vec![b"src".to_vec(), b"lib.rs".to_vec()]);
+
+            let escaped = PathBuf::from(format!(r"\\?\{flipped}{rest}"))
+                .join("..")
+                .join("escape.rs");
+            assert!(repo_names(&plain_root, &plain_root, &escaped, true).is_err());
+        }
     }
 }

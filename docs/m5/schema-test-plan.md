@@ -284,7 +284,7 @@ token exactly.
 
 | Test ID | Level | Scenario and oracle | Requirements | Expected result |
 | --- | --- | --- | --- | --- |
-| TP-POS-001 | L1-L4 | Canonical in-scope agent change in a Git-colocated repository. Recompute every digest domain and all eight evidence statuses; the ACW is created through the local device-key path, its object ID equals the action intent attachment, and exactly one `.sor/proofs/<proof-id>.ocp` bundle is emitted. | R4, R6-R13, R17-R20, R22-R25, AC-01 | `accepted: true` |
+| TP-POS-001 | L1-L4 | Canonical in-scope agent change in a Git-colocated repository. Recompute every digest domain and all eight evidence statuses; the ACW is created through the local device-key path, its object ID equals the action intent attachment, and exactly one `.ord/proofs/<proof-id>.ocp` bundle is emitted. | R4, R6-R13, R17-R20, R22-R25, AC-01 | `accepted: true` |
 | TP-POS-002 | L1, L3, L4 | Canonical human/device-signed change in a standalone repository with warrant explicitly `absent`; the policy requires ACWs for automated actors while permitting the human path. All eight categories are still evaluated. | R4, R6-R13, R21, AC-06 | `accepted: true` |
 | TP-POS-003 | L3 | Copy the accepted self-contained bundle to a verifier-only directory, remove network access, run a fresh process with no producer state, and compare the JSON projection and digest with the producer result. | R13, AC-03, AC-07 | `accepted: true`, byte-identical verdict |
 | TP-POS-004 | L2-L4 | Standalone local-head publication includes accepted head, land receipt, parent sync, and final reread evidence. | R11, R12, R25, AC-06 | `accepted: true` |

@@ -24,7 +24,8 @@ use pqvcs_kernel::crypto::{KeyId, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{
-    Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, TreeEntry, View,
+    Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, MultiConflict, Tree,
+    TreeEntry, View,
 };
 use pqvcs_kernel::record::{
     op_id, op_type, LocalOperationRecord, Payload, PublicKeyFile, SignedRecord, StoredRecord,
@@ -40,6 +41,7 @@ const CHANGE: &str = include_str!("../../vectors/history/change.txt");
 const VIEW: &str = include_str!("../../vectors/history/view.txt");
 const VIEW_V2: &str = include_str!("../../vectors/history/view-v2.txt");
 const CONFLICT: &str = include_str!("../../vectors/history/conflict.txt");
+const CONFLICT_V2: &str = include_str!("../../vectors/history/conflict-v2.txt");
 const STORED_RECORD: &str = include_str!("../../vectors/history/stored-record.txt");
 const PUBLIC_KEY: &str = include_str!("../../vectors/history/public-key.txt");
 const OPERATIONS: &str = include_str!("../../vectors/history/operations.txt");
@@ -257,6 +259,53 @@ fn conflict_vectors() {
 }
 
 #[test]
+fn conflict_v2_vectors() {
+    let cases = parse(CONFLICT_V2);
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let parse_side_list = |prefix: &str| {
+            let kinds = case.all(&format!("{prefix}_kind"));
+            let spec_targets = spec_ids(case, prefix);
+            let targets = ids(case, prefix);
+            assert_eq!(kinds.len(), spec_targets.len(), "{}: {prefix}", case.id);
+            assert_eq!(kinds.len(), targets.len(), "{}: {prefix}", case.id);
+            let mut spec_sides = Vec::with_capacity(kinds.len());
+            let mut sides = Vec::with_capacity(kinds.len());
+            for ((k, spec_target), target) in kinds.into_iter().zip(spec_targets).zip(targets) {
+                let code = vector_file::be_u64(k);
+                spec_sides.push(spec::Side {
+                    kind: code,
+                    target: spec_target,
+                });
+                sides.push(ConflictSide {
+                    kind: EntryKind::from_code(code),
+                    target,
+                });
+            }
+            (spec_sides, sides)
+        };
+        let (spec_bases, bases) = parse_side_list("base");
+        let (spec_adds, adds) = parse_side_list("add");
+        check_reference(
+            case,
+            &spec::multi_conflict(case.u64("origin"), &spec_bases, &spec_adds),
+        );
+        let conflict = MultiConflict {
+            origin: ConflictOrigin::from_code(case.u64("origin")).unwrap(),
+            bases,
+            adds,
+        };
+        check_object(case, &conflict);
+        assert_eq!(
+            MultiConflict::decode_any(case.one("encoding")).unwrap(),
+            conflict,
+            "{}: decode_any",
+            case.id
+        );
+    }
+}
+
+#[test]
 fn stored_record_vectors() {
     let cases = parse(STORED_RECORD);
     assert_eq!(cases.len(), 1);
@@ -335,7 +384,7 @@ fn opt(b: &[u8]) -> Option<Vec<u8>> {
 #[test]
 fn operation_vectors() {
     let cases = parse(OPERATIONS);
-    assert_eq!(cases.len(), 10);
+    assert_eq!(cases.len(), 14);
     let codes = [
         op_type::INIT,
         op_type::SNAPSHOT,
@@ -347,6 +396,10 @@ fn operation_vectors() {
         op_type::UNDO_RUN,
         op_type::RESCUE,
         op_type::RUN_CLOSED,
+        op_type::REBASE,
+        op_type::MERGE,
+        op_type::DUPLICATE,
+        op_type::TAG,
     ];
     for ((case, (code, name)), constant) in cases.iter().zip(spec::OP_TYPES).zip(codes) {
         assert_eq!(case.id, name);
@@ -415,6 +468,10 @@ fn operation_vectors() {
         "undo-run",
         "rescue",
         "run-closed",
+        "rebase",
+        "merge",
+        "duplicate",
+        "tag",
     ];
     let agent = ["run-start", "run-end"];
     for chain in [&device[..], &agent] {
@@ -538,6 +595,73 @@ Object_ID (one empty byte string when the kind is 0). Side targets are SHA-384 O
         out.ids_of(&enc);
     }
     out.write("vectors/history", "conflict.txt");
+
+    // ---- conflict-v2.txt
+    let conflict_v2_cases = [
+        (
+            "three-way-merge",
+            "A three-parent merge conflict with two base terms and three added terms.",
+            spec::ORIGIN_MERGE,
+            vec![
+                (spec::KIND_FILE, Some(&b"base one\n"[..])),
+                (spec::KIND_FILE, Some(&b"base two\n"[..])),
+            ],
+            vec![
+                (spec::KIND_FILE, Some(&b"side one\n"[..])),
+                (spec::KIND_EXECUTABLE, Some(&b"side two\n"[..])),
+                (spec::KIND_FILE, Some(&b"side three\n"[..])),
+            ],
+        ),
+        (
+            "rebase-with-absent-side",
+            "A multi-sided rebase conflict with an absent base and an absent added side.",
+            spec::ORIGIN_REBASE,
+            vec![
+                (spec::KIND_FILE, Some(&b"rebase base\n"[..])),
+                (spec::KIND_ABSENT, None),
+            ],
+            vec![
+                (spec::KIND_FILE, Some(&b"ours edit\n"[..])),
+                (spec::KIND_ABSENT, None),
+                (spec::KIND_FILE, Some(&b"theirs edit\n"[..])),
+            ],
+        ),
+    ];
+    let mut out = Out::new(&format!(
+        "Golden vectors for MultiConflict objects (pqvcs/conflict/v2). Part of the open file-format spec.
+Fields after the domain tag: origin (u64: 1 undo by agent run, 2 merge, 3 rebase), bases (non-empty
+list of sides), and adds (list of sides with len == bases.len() + 1). Each side is a kind (u64:
+0 absent, 1 file, 2 executable, 3 symlink, 4 directory; never 5) and an Object_ID (one empty byte
+string when the kind is 0). Side targets are SHA-384 Object_IDs of blobs.
+{FORMAT_NOTE}"
+    ));
+    for (id, comment, origin, bases, adds) in conflict_v2_cases {
+        out.case(id, comment);
+        out.kv("origin", &origin.to_be_bytes());
+        let mut spec_bases = Vec::new();
+        for (kind, content) in bases {
+            let s = match content {
+                Some(c) => side(kind, c),
+                None => spec::Side::absent(),
+            };
+            out.kv("base_kind", &kind.to_be_bytes());
+            out.id("base", &content.map(|c| id_of("sha384", &blob(c))));
+            spec_bases.push(s);
+        }
+        let mut spec_adds = Vec::new();
+        for (kind, content) in adds {
+            let s = match content {
+                Some(c) => side(kind, c),
+                None => spec::Side::absent(),
+            };
+            out.kv("add_kind", &kind.to_be_bytes());
+            out.id("add", &content.map(|c| id_of("sha384", &blob(c))));
+            spec_adds.push(s);
+        }
+        let enc = spec::multi_conflict(origin, &spec_bases, &spec_adds);
+        out.ids_of(&enc);
+    }
+    out.write("vectors/history", "conflict-v2.txt");
 
     // ---- tree.txt
     let every_kind: Vec<(&[u8], u64, RefId)> = vec![
@@ -702,7 +826,7 @@ branch_alg and branch_digest. The Revisions are change.txt's cases.
     let keys = parse(KEY_IDS);
     let mut out = Out::new(&format!(
         "Golden vectors for signer public key files (pqvcs/publickey/v1), the content of
-.sor/signers/<Key_ID hex>. Part of the open file-format spec. Fields after the domain tag: one
+.ord/signers/<Key_ID hex>. Part of the open file-format spec. Fields after the domain tag: one
 Typed_Public_Key, the algorithm ID it is bound to (bytes), then the key (bytes: the ML-DSA-87 key,
 followed by the 97-byte uncompressed ECDSA P-384 point for composite keys). The keys and Key_IDs
 are vectors/keys/key-ids.txt's. These files are neither hashed nor signed.
@@ -749,9 +873,10 @@ Fields after the signed header (profile ID, algorithm ID, component Key_IDs): op
 repository ID (the config's 16 bytes), signer Key_ID, delegation Entry_ID and agent run ID (absent
 for people), previous operation hash, input Object_IDs, output Object_IDs, client time (u64).
 Types: 1 init, 2 snapshot, 3 save, 4 undo, 5 restore, 6 agent run start, 7 agent run end,
-8 undo by agent run, 9 rescue, 10 run closed. Inputs: [previous View], plus the undone Op_ID for
-undo and the run start's Op_ID for undo by agent run and run closed; init has none. Outputs: [the
-View after] followed by the Revisions the Operation created.
+8 undo by agent run, 9 rescue, 10 run closed, 13 rebase, 14 merge, 15 duplicate, 16 tag.
+Inputs: [previous View], plus the undone Op_ID for undo and the run start's Op_ID for undo by
+agent run and run closed; init has none. Outputs: [the View after] followed by the Revisions
+the Operation created (zero for undo, run start, run end, and tag).
 `sha384` and `sha512` are Op_IDs: the hash of the payload only, never of signature bytes. The device
 is the strict key of vectors/keys/key-ids.txt; the agent key's Key_ID (aa...) and the delegation
 Entry_ID (5d...) are illustrative, and so are the View (1x...) and Revision (4x...) digests. Each
@@ -765,16 +890,20 @@ zero hash for its first). Fields with an empty value are absent.
         let agent = matches!(name, "run-start" | "run-end");
         let op_ref = |of: &str| -> RefId { id_of("sha384", &encodings[of]) };
         let (comment, inputs, outputs): (&str, Vec<RefId>, Vec<RefId>) = match name {
-            "init" => ("sor init: no inputs; the first View and Revision.", vec![], vec![view(1), rev(1)]),
+            "init" => ("ord init: no inputs; the first View and Revision.", vec![], vec![view(1), rev(1)]),
             "snapshot" => ("A snapshot: a new Revision of the working-copy Change.", vec![view(1)], vec![view(2), rev(2)]),
-            "save" => ("sor save: the described Revision and the new working-copy Change's first Revision.", vec![view(2)], vec![view(3), rev(3), rev(4)]),
-            "undo" => ("sor undo of the save: its View is the save's input View; the second input is the save's Op_ID.", vec![view(3), op_ref("save")], vec![view(2)]),
-            "restore" => ("sor restore.", vec![view(2)], vec![view(5), rev(5)]),
+            "save" => ("ord save: the described Revision and the new working-copy Change's first Revision.", vec![view(2)], vec![view(3), rev(3), rev(4)]),
+            "undo" => ("ord undo of the save: its View is the save's input View; the second input is the save's Op_ID.", vec![view(3), op_ref("save")], vec![view(2)]),
+            "restore" => ("ord restore.", vec![view(2)], vec![view(5), rev(5)]),
             "run-start" => ("An agent run's start, signed by the agent key: the View is unchanged.", vec![view(5)], vec![view(5)]),
             "run-end" => ("The run's end, after the agent's own snapshots (not shown).", vec![view(6)], vec![view(6)]),
-            "undo-run" => ("sor undo --run: the second input is the run start's Op_ID.", vec![view(6), op_ref("run-start")], vec![view(8), rev(8)]),
+            "undo-run" => ("ord undo --run: the second input is the run start's Op_ID.", vec![view(6), op_ref("run-start")], vec![view(8), rev(8)]),
             "rescue" => ("A rescue before checkout: the View is unchanged; the output names the Rescue_Revision.", vec![view(8)], vec![view(8), rev(9)]),
             "run-closed" => ("A run closed by a later command after its wrapper died, signed by the device; the\nsecond input is the run start's Op_ID.", vec![view(8), op_ref("run-start")], vec![view(10), rev(10)]),
+            "rebase" => ("ord rebase: one or more created Revisions.", vec![view(10)], vec![view(11), rev(11), rev(12)]),
+            "merge" => ("ord merge: one or more created Revisions.", vec![view(11)], vec![view(12), rev(13)]),
+            "duplicate" => ("ord duplicate: one or more created Revisions.", vec![view(12)], vec![view(13), rev(14)]),
+            "tag" => ("ord tag: View output only, with zero created Revisions.", vec![view(13)], vec![view(14)]),
             _ => unreachable!(),
         };
         let previous = last.get(&agent).cloned().unwrap_or(vec![0; 48]);
