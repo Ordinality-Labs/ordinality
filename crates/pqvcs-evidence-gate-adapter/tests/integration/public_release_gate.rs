@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-mod common;
+use crate::common;
 
 use pqvcs_evidence_gate_adapter::public_release::verify_public_release_packet;
 use pqvcs_evidence_gate_adapter::AdapterError;
@@ -78,7 +78,7 @@ fn unknown_shape_is_rejected_before_gate_evaluation() {
 #[test]
 fn schema_declares_pending_and_no_implied_publication_rights() {
     const SCHEMA: &str =
-        include_str!("../../../artifacts/public-release-gate/public-release-packet.schema.json");
+        include_str!("../../../../artifacts/public-release-gate/public-release-packet.schema.json");
     assert!(SCHEMA.contains("m4-public-release-packet/v1"));
     assert!(SCHEMA.contains("none-implied"));
     assert!(SCHEMA.contains("\"pending\""));

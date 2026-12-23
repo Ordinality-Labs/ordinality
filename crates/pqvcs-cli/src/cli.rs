@@ -10,6 +10,7 @@ use clap::{ArgAction, Parser, Subcommand};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
+use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
 use crate::commands::gc::{self, GcArgs};
 use crate::commands::git::{self, GitCommand};
@@ -18,6 +19,7 @@ use crate::commands::init::{self, InitArgs};
 use crate::commands::key::{self, KeyCommand};
 use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
+use crate::commands::op::{self, OpCommand};
 use crate::commands::proof_show::{self, ProofCommand};
 use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
 use crate::commands::rebase::{self, RebaseArgs};
@@ -110,6 +112,11 @@ enum Command {
     Redo(RedoArgs),
     /// List revisions or operations.
     Log(LogArgs),
+    /// Show the predecessor evolution history of a change.
+    Evolog(EvologArgs),
+    /// Inspect signed operations and compare repository views between operations.
+    #[command(subcommand)]
+    Op(OpCommand),
     /// Show this computer's key, or who changed a path.
     Who(WhoArgs),
     /// Check the whole repository offline.
@@ -265,6 +272,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Undo(a) => undo::undo(a, &ctx),
         Command::Redo(a) => redo::redo(a, &ctx),
         Command::Log(a) => log::log(a, &ctx),
+        Command::Evolog(a) => evolog::evolog(a, &ctx),
+        Command::Op(command) => op::op(command, &ctx),
         Command::Who(a) => who::who(a, &ctx),
         Command::Verify(a) => verify::verify(a, &ctx),
         Command::Provenance(a) => provenance::provenance(a, &ctx),
@@ -287,6 +296,13 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Status(args) if args.json => Some("status"),
+        Command::Evolog(args) if args.json => Some("evolog"),
+        Command::Op(command) => match command {
+            OpCommand::Log(args) if args.json => Some("op log"),
+            OpCommand::Show(args) if args.json => Some("op show"),
+            OpCommand::Diff(args) if args.json => Some("op diff"),
+            _ => None,
+        },
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
         Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),

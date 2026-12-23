@@ -235,13 +235,13 @@ struct RevisionQuery<'a> {
     paths: &'a [Vec<Vec<u8>>],
 }
 
-struct OpsQuery<'a> {
-    limit: usize,
-    op_type: Option<&'a str>,
-    author: Option<&'a str>,
-    since_ms: Option<u64>,
-    until_ms: Option<u64>,
-    reverse: bool,
+pub(super) struct OpsQuery<'a> {
+    pub(super) limit: usize,
+    pub(super) op_type: Option<&'a str>,
+    pub(super) author: Option<&'a str>,
+    pub(super) since_ms: Option<u64>,
+    pub(super) until_ms: Option<u64>,
+    pub(super) reverse: bool,
 }
 
 /// What an Operation type is called in listings.
@@ -349,12 +349,12 @@ struct ObservedIdentity {
     committer: Vec<u8>,
 }
 
-struct GitOperationInfo {
-    commits: usize,
+pub(super) struct GitOperationInfo {
+    pub(super) commits: usize,
     /// Refs that differ from the previous Git_Sync_Record. A record holds
     /// every live ref, so this includes moves made in Git, not only the
     /// ref updates this Operation applied.
-    refs_since_previous_sync: Vec<Vec<u8>>,
+    pub(super) refs_since_previous_sync: Vec<Vec<u8>>,
 }
 
 struct GitMetadata {
@@ -363,7 +363,7 @@ struct GitMetadata {
     /// Git author and committer claims for Git_Observed_Revisions.
     observed: HashMap<ObjectId, ObservedIdentity>,
     /// Import/export information by Operation position.
-    git_operations: HashMap<usize, GitOperationInfo>,
+    pub(super) git_operations: HashMap<usize, GitOperationInfo>,
 }
 
 /// A repository opened for listing: the replayed Operation_Log, plus what
@@ -481,6 +481,16 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         self.git
             .as_ref()
             .ok_or(CliError::GitData("git metadata not loaded"))
+    }
+
+    pub(super) fn git_operation_info(
+        &mut self,
+        op: &IndexedOp,
+    ) -> Result<Option<&GitOperationInfo>, CliError> {
+        if !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
+            return Ok(None);
+        }
+        Ok(self.ensure_git_metadata()?.git_operations.get(&op.position))
     }
 
     /// Revisions matching `query` in deterministic topological DAG order,
@@ -949,7 +959,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Matching Operations, newest first (or oldest first with `--reverse`),
     /// at most `query.limit`.
-    fn operations(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
+    pub(super) fn operations(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
         let want_op_type = query.op_type.map(normalize_op_type);
         let author_needle = query.author.map(str::to_lowercase);
         let mut matched = Vec::new();
@@ -1253,7 +1263,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// The workload ID of the Delegation `op` names, read from the run's
     /// `delegation` file, if that file is the one `op` names.
-    fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
+    pub(super) fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
         if let Some(known) = self.workloads.get(run) {
             return known.clone();
         }
@@ -1713,7 +1723,7 @@ fn changed_git_refs(previous: Option<&GitSyncRecord>, current: &GitSyncRecord) -
     }
 }
 
-fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
+pub(super) fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
     let verb = if op_type_value == op_type::GIT_IMPORT {
         "imported"
     } else {

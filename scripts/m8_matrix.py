@@ -461,7 +461,7 @@ def run_rust_suites() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         {"commands": [run["command"] for run in composite_runs], "exitCodes": [run["exitCode"] for run in composite_runs]},
     ))
 
-    restart_command = ["cargo", "test", "--locked", "-p", "pqvcs-hosted-service", "--test", "hosted_integration", "m8_operators::m8_operators_cutover_crash_before_or_after_cas_recovers_without_double_activation", "--", "--test-threads=1"]
+    restart_command = ["cargo", "test", "--locked", "-p", "pqvcs-hosted-service", "--test", "integration", "m8_operators::m8_operators_cutover_crash_before_or_after_cas_recovers_without_double_activation", "--", "--test-threads=1"]
     restart_run = run_command(restart_command, REPO, timeout=900)
     evidence.append({"suite": "restart-before-after-cas", "run": restart_run})
     def restart_passed(run=restart_run) -> None:
