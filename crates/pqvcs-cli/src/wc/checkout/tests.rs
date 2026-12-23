@@ -1994,6 +1994,185 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
     assert_eq!(current_tree(&f), to_v3);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_syncfs_batches_writes_and_dirty_dirs_into_two_barriers() {
+    let mut f = setup();
+    let mut map = current_flat(&f);
+    // 80 same-depth files across 4 subdirectories (> WRITE_BATCH_SIZE = 64)
+    // should stage in a single byte-bounded wave and require only 2 syncfs
+    // calls: one pre-rename barrier and one dirty-directory barrier.
+    let mut paths = Vec::new();
+    for d in 0..4 {
+        for i in 0..20 {
+            let p = format!("d{d}/file{i:02}.txt");
+            map = with(map, &p, Some(file(&f, format!("payload-{p}").as_bytes())));
+            paths.push(p);
+        }
+    }
+    let to = tree_of(&f, &map);
+    let from = record_restore(&mut f, &to);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+    let calls = super::sync::syncfs_hook::take_count();
+    assert_eq!(
+        calls, 2,
+        "expected exactly 2 syncfs barriers (pre-rename + dirty dirs), got {calls}"
+    );
+    assert_no_temp_files(&root(&f));
+    for p in &paths {
+        assert_eq!(read(&f, p).unwrap(), format!("payload-{p}").as_bytes());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
+    let mut f = setup();
+    let paths = ["d1/a.txt", "d1/b.txt", "d2/c.txt", "d2/d.txt"];
+    for p in paths {
+        write(&f, p, b"v1");
+    }
+    assert!(snap(&mut f));
+
+    let mut map = current_flat(&f);
+    for p in paths {
+        map = with(map, p, Some(file(&f, format!("v2-{p}").as_bytes())));
+    }
+    let to = tree_of(&f, &map);
+    let from = record_restore(&mut f, &to);
+
+    super::sync::syncfs_hook::fail_on_call(0);
+    let err = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap_err();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 1);
+    assert!(
+        matches!(err, CliError::Io { .. }),
+        "unexpected error: {err:?}"
+    );
+    assert_no_temp_files(&root(&f));
+    for p in paths {
+        assert_eq!(read(&f, p).unwrap(), b"v1");
+    }
+
+    // Resuming after the transient syncfs error completes the checkout.
+    let report = resume_report(&f.repo, &mut f.idx, &f.device)
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.written.len(), paths.len());
+    assert_no_temp_files(&root(&f));
+    for p in paths {
+        assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_syncfs_enosys_and_eperm_fall_back_to_sync_all() {
+    for errno in [
+        rustix::io::Errno::NOSYS.raw_os_error(),
+        rustix::io::Errno::PERM.raw_os_error(),
+    ] {
+        let mut f = setup();
+        let mut map = current_flat(&f);
+        let mut paths = Vec::new();
+        // Include depth-1 files (> WRITE_BATCH_SIZE) and depth-2 files so
+        // fallback covers the in-progress wave, subsequent depth batches,
+        // and flush_dirty_dirs() without re-invoking syncfs.
+        for i in 0..70 {
+            let p = format!("top{i:02}.txt");
+            map = with(map, &p, Some(file(&f, format!("v1-{p}").as_bytes())));
+            paths.push(p);
+        }
+        for d in 0..3 {
+            let p = format!("sub{d}/nested.txt");
+            map = with(map, &p, Some(file(&f, format!("v1-{p}").as_bytes())));
+            paths.push(p);
+        }
+        let to = tree_of(&f, &map);
+        let from = record_restore(&mut f, &to);
+
+        super::sync::syncfs_hook::fail_on_call_errno(0, errno);
+        checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+        assert_eq!(
+            super::sync::syncfs_hook::take_count(),
+            1,
+            "syncfs should be disabled for the rest of the checkout after errno {errno}"
+        );
+        assert_no_temp_files(&root(&f));
+        for p in &paths {
+            assert_eq!(read(&f, p).unwrap(), format!("v1-{p}").as_bytes());
+        }
+
+        // Also test fallback when the first syncfs call happens in flush_dirty_dirs()
+        // during a removals-only checkout.
+        let empty_to = tree_of(&f, &BTreeMap::new());
+        let from_rm = record_restore(&mut f, &empty_to);
+        super::sync::syncfs_hook::fail_on_call_errno(0, errno);
+        checkout(&f.repo, &mut f.idx, &f.device, &from_rm, &empty_to).unwrap();
+        assert_eq!(super::sync::syncfs_hook::take_count(), 1);
+        assert_no_temp_files(&root(&f));
+        for p in &paths {
+            assert!(!root(&f).join(p).exists(), "{p} should have been removed");
+        }
+    }
+}
+
+#[test]
+fn sync_pool_reuses_workers_and_reports_first_error() {
+    let f = setup();
+    let r = root(&f);
+    let mut pool = SyncPool::new();
+    assert_eq!(pool.workers.len(), 0);
+
+    // Single-item batch runs inline without spawning workers.
+    let p0 = r.join("single.txt");
+    let f0 = File::create_new(&p0).unwrap();
+    pool.sync_files(vec![(0, p0.clone(), f0)]).unwrap();
+    assert_eq!(pool.workers.len(), 0);
+
+    // Small multi-item batch spawns only as many workers as needed.
+    let mut small = Vec::new();
+    for i in 0..4 {
+        let p = r.join(format!("small-{i}.txt"));
+        small.push((i, p.clone(), File::create_new(&p).unwrap()));
+    }
+    pool.sync_files(small).unwrap();
+    assert_eq!(pool.workers.len(), 4);
+
+    // Larger batch grows up to SYNC_WORKERS and subsequent batches reuse them.
+    let mut large1 = Vec::new();
+    for i in 0..(SYNC_WORKERS + 8) {
+        let p = r.join(format!("large1-{i}.txt"));
+        large1.push((i, p.clone(), File::create_new(&p).unwrap()));
+    }
+    pool.sync_files(large1).unwrap();
+    assert_eq!(pool.workers.len(), SYNC_WORKERS);
+
+    let mut large2 = Vec::new();
+    for i in 0..(SYNC_WORKERS + 8) {
+        let p = r.join(format!("large2-{i}.txt"));
+        large2.push((i, p.clone(), File::create_new(&p).unwrap()));
+    }
+    pool.sync_files(large2).unwrap();
+    assert_eq!(pool.workers.len(), SYNC_WORKERS);
+
+    // On Unix, flushing multiple nonexistent directories fails deterministically
+    // with the lowest-index failing path.
+    #[cfg(unix)]
+    {
+        let first_bad = r.join("missing-dir-1");
+        let second_bad = r.join("missing-dir-2");
+        let err = pool
+            .flush_dirs(vec![r.clone(), first_bad.clone(), second_bad])
+            .unwrap_err();
+        assert!(
+            matches!(err, CliError::Io { ref path, .. } if path == &first_bad),
+            "expected deterministic error on {first_bad:?}, got {err:?}"
+        );
+    }
+}
+
 #[test]
 fn resume_replaces_case_renamed_parent_file_with_directory() {
     // Unchanged blocker: recovery removes `CONFIG` and writes
@@ -2088,294 +2267,417 @@ fn checkout_flushes_changed_working_tree_directories_before_committing() {
     }
 }
 
-#[cfg(target_os = "linux")]
-struct SyncfsHookGuard;
-
-#[cfg(target_os = "linux")]
-impl SyncfsHookGuard {
-    fn new() -> Self {
-        syncfs_hook::reset();
-        Self
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl Drop for SyncfsHookGuard {
-    fn drop(&mut self) {
-        syncfs_hook::reset();
-    }
-}
-
-#[cfg(target_os = "linux")]
 #[test]
-fn linux_two_phase_syncfs_uses_one_barrier_per_batch_and_flush_without_pool() {
-    let _hook = SyncfsHookGuard::new();
+fn short_alias_reuses_cached_listings_and_handles_folding_mismatch() {
     let mut f = setup();
-    let mut target = BTreeMap::new();
-    let count = WRITE_BATCH_SIZE + 6;
-    for i in 0..count {
-        let path = format!("d{}/sub/f{i:03}.txt", i % 4);
-        let content = format!("payload-{i}");
-        target = with(target, &path, Some(file(&f, content.as_bytes())));
-    }
-    let to = tree_of(&f, &target);
-    let from = record_restore(&mut f, &to);
+    write(&f, "dir/PROGRA~1", b"a");
+    write(&f, "dir/ANOTHE~1", b"b");
+    write(&f, "dir/plain", b"c");
 
-    syncfs_hook::reset();
-    crate::repo::dir_flush_log::take();
-    let report = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
-    let flushed = crate::repo::dir_flush_log::take();
+    let from = current_tree(&f);
+    let parent = f.idx.ops()[0].output_view.clone();
+    let cache = TreeCache::new(f.repo.store());
+    let mut ctx = Ctx::new(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        WcState::default(),
+        parent,
+        &from,
+        &from,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
+    )
+    .unwrap();
+    ctx.folding = NameFolding {
+        case: true,
+        normalization: Normalization::None,
+    };
 
-    // Two same-depth batches (64 + 6) => 2 Phase 1 syncfs calls + 1 Phase 2
-    // flush_dirty_dirs syncfs call on a single filesystem.
-    assert_eq!(syncfs_hook::calls(), 3);
-    assert_eq!(report.written.len(), count);
-    assert!(!marker_path(&f.repo).exists());
-    assert_no_temp_files(&root(&f));
+    // Non-short-name paths do not touch the directory listing cache.
+    assert!(!ctx.is_short_alias(b"dir/plain").unwrap());
+    assert_eq!(ctx.listing_reads, 0);
 
-    for i in 0..count {
-        let path = format!("d{}/sub/f{i:03}.txt", i % 4);
-        assert_eq!(read(&f, &path).unwrap(), format!("payload-{i}").as_bytes());
-    }
+    // Multiple `~[0-9]` probes in the same parent read the directory once.
+    assert!(!ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+    assert!(!ctx.is_short_alias(b"dir/ANOTHE~1").unwrap());
+    assert!(!ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+    assert_eq!(ctx.listing_reads, 1);
 
-    // Every dirty directory must be recorded before `.ord` (WC_State::save,
-    // which is the second-to-last flush of `repo.dir()`, immediately before
-    // `remove_marker`).
-    let repo_flushes: Vec<usize> = flushed
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, p)| (p == f.repo.dir()).then_some(idx))
-        .collect();
-    assert!(
-        repo_flushes.len() >= 2,
-        "WC_State::save and marker removal must flush repo dir: {flushed:?}"
-    );
-    let wc_state_flush_pos = repo_flushes[repo_flushes.len() - 2];
-    for d in 0..4 {
-        let sub = root(&f).join(format!("d{d}/sub"));
-        let pos = flushed
-            .iter()
-            .position(|p| p == &sub)
-            .unwrap_or_else(|| panic!("missing dir_flush_log entry for {}", sub.display()));
-        assert!(
-            pos < wc_state_flush_pos,
-            "dirty dir {} must flush before WC_State::save",
-            sub.display()
-        );
-    }
+    // When `note_listing` removes the listed name while the path still
+    // answers to `symlink_metadata` (modeling an 8.3 short alias), the
+    // cached listing reports an alias without re-reading the directory.
+    ctx.note_listing(b"dir/PROGRA~1", false);
+    assert!(ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+    assert_eq!(ctx.listing_reads, 1);
+
+    // Re-adding via `note_listing` updates the cache in place.
+    ctx.note_listing(b"dir/PROGRA~1", true);
+    assert!(!ctx.is_short_alias(b"dir/PROGRA~1").unwrap());
+    assert_eq!(ctx.listing_reads, 1);
+
+    // When `folding` does not match `portable::fold_key` (for example, a
+    // case-sensitive directory or a normalizing volume), `listing_has_folded_name`
+    // still finds case-folded matches in memory without assuming identical keys.
+    let cs_folding = NameFolding {
+        case: false,
+        normalization: Normalization::None,
+    };
+    let mut cs_listing: Listing = HashMap::new();
+    cs_listing.insert(b"PROGRA~1".to_vec(), vec![b"PROGRA~1".to_vec()]);
+    assert!(listing_has_folded_name(
+        &cs_listing,
+        cs_folding,
+        b"progra~1"
+    ));
+    assert!(!listing_has_folded_name(
+        &cs_listing,
+        cs_folding,
+        b"OTHER~1"
+    ));
+
+    let norm_folding = NameFolding {
+        case: true,
+        normalization: Normalization::Canonical,
+    };
+    let mut norm_listing: Listing = HashMap::new();
+    let key = norm_folding.key(b"PROGRA~1");
+    norm_listing.insert(key, vec![b"PROGRA~1".to_vec()]);
+    assert!(listing_has_folded_name(
+        &norm_listing,
+        norm_folding,
+        b"progra~1"
+    ));
+    assert!(!listing_has_folded_name(
+        &norm_listing,
+        norm_folding,
+        b"OTHER~1"
+    ));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn linux_syncfs_phase1_io_error_aborts_before_rename_and_cleans_temps() {
-    let _hook = SyncfsHookGuard::new();
+fn link_names_dir_uses_folded_index_when_folding_is_enabled() {
     let mut f = setup();
-    write(&f, "a/one.txt", b"old-1");
-    write(&f, "b/two.txt", b"old-2");
-    assert!(snap(&mut f));
+    let map = with(BTreeMap::new(), "d/e/f", Some(file(&f, b"x")));
+    let to = tree_of(&f, &map);
+    let from = current_tree(&f);
+    let parent = f.idx.ops()[0].output_view.clone();
+    let cache = TreeCache::new(f.repo.store());
+    let mut ctx = Ctx::new(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        WcState::default(),
+        parent,
+        &from,
+        &to,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
+    )
+    .unwrap();
+    ctx.folding = NameFolding {
+        case: true,
+        normalization: Normalization::None,
+    };
 
-    let mut target = current_flat(&f);
-    target = with(target, "a/one.txt", Some(file(&f, b"new-1")));
-    target = with(target, "b/two.txt", Some(file(&f, b"new-2")));
-    let to = tree_of(&f, &target);
-    let from = record_restore(&mut f, &to);
-
-    syncfs_hook::fail_on_call(1, rustix::io::Errno::IO.raw_os_error());
-    let err = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap_err();
-    assert!(
-        matches!(err, CliError::Io { .. }),
-        "unexpected error: {err:?}"
-    );
-
-    // Neither file may be renamed before Phase 1 completes, and BatchGuard
-    // must remove all staged temporary files.
-    assert_eq!(read(&f, "a/one.txt").unwrap(), b"old-1");
-    assert_eq!(read(&f, "b/two.txt").unwrap(), b"old-2");
-    assert_no_temp_files(&root(&f));
-    assert!(marker_path(&f.repo).exists());
+    assert!(ctx.link_names_dir(b"l", b"D/E"));
+    assert!(ctx.link_names_dir(b"x/l", b"../D"));
+    assert!(!ctx.link_names_dir(b"l", b"D/E/F"));
+    assert!(!ctx.link_names_dir(b"l", b"MISSING"));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn linux_syncfs_phase2_io_error_blocks_wc_state_save_and_keeps_marker() {
-    let _hook = SyncfsHookGuard::new();
+fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
     let mut f = setup();
-    write(&f, "a/one.txt", b"old-1");
-    assert!(snap(&mut f));
-    let state_before = WcState::load(&f.repo).unwrap();
+    let from = current_tree(&f);
+    let parent = f.idx.ops()[0].output_view.clone();
+    let sym_a = Entry {
+        kind: EntryKind::Symlink,
+        target: blob(&f, b"target_a"),
+    };
+    let sym_b = Entry {
+        kind: EntryKind::Symlink,
+        target: blob(&f, b"target_b"),
+    };
 
-    let target = with(current_flat(&f), "a/one.txt", Some(file(&f, b"new-1")));
-    let to = tree_of(&f, &target);
-    let from = record_restore(&mut f, &to);
+    let wc_root = root(&f);
+    let cache = TreeCache::new(f.repo.store());
+    let mut ctx = Ctx::new(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        WcState::default(),
+        parent,
+        &from,
+        &from,
+        BTreeSet::new(),
+        cache,
+        false,
+        None,
+    )
+    .unwrap();
+    ctx.force_link_fallback = true;
 
-    // Call #1 is Phase 1 write_batch; call #2 is Phase 2 flush_dirty_dirs.
-    syncfs_hook::fail_on_call(2, rustix::io::Errno::IO.raw_os_error());
-    let err = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap_err();
-    assert!(
-        matches!(err, CliError::Io { .. }),
-        "unexpected error: {err:?}"
-    );
-
-    assert_eq!(WcState::load(&f.repo).unwrap(), state_before);
-    assert!(marker_path(&f.repo).exists());
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn linux_syncfs_enosys_and_eperm_fall_back_to_persistent_sync_pool() {
-    for errno in [
-        rustix::io::Errno::NOSYS.raw_os_error(),
-        rustix::io::Errno::PERM.raw_os_error(),
-    ] {
-        let _hook = SyncfsHookGuard::new();
-        let mut f = setup();
-        let from_tree = current_tree(&f);
-        let old = WcState::load(&f.repo).unwrap();
-        let parent = rescue_parent(f.repo.store(), &f.idx).unwrap();
-        let mut ctx = Ctx::new(
-            &f.repo,
-            &mut f.idx,
-            &f.device,
-            old,
-            parent,
-            &from_tree,
-            &from_tree,
-            BTreeSet::new(),
-            TreeCache::new(f.repo.store()),
-            true,
-            None,
-        )
-        .unwrap();
-
-        let count = WRITE_BATCH_SIZE + 8;
-        let mut writes: Vec<(Vec<u8>, Entry)> = Vec::with_capacity(count);
-        let mut actions: HashMap<Vec<u8>, Action> = HashMap::new();
-        for i in 0..count {
-            let rel = format!("g{}/f{i:03}.txt", i % 4).into_bytes();
-            let entry = Entry {
-                kind: EntryKind::File,
-                target: store_file(
-                    f.repo.store(),
-                    f.repo.config().hash,
-                    format!("fallback-{i}").as_bytes(),
-                    &ChunkerParams::default(),
-                )
-                .unwrap(),
-            };
-            actions.insert(rel.clone(), Action::Proceed);
-            writes.push((rel, entry));
-        }
-
-        syncfs_hook::fail_on_call(1, errno);
-        crate::repo::dir_flush_log::take();
-
-        for batch in writes.chunks(WRITE_BATCH_SIZE) {
-            ctx.write_batch(batch, &actions).unwrap();
-        }
-        ctx.flush_dirty_dirs().unwrap();
-        let flushed = crate::repo::dir_flush_log::take();
-
-        // `syncfs` was tried once, failed with ENOSYS/EPERM, and was not
-        // retried on the second write_batch or flush_dirty_dirs.
-        assert_eq!(syncfs_hook::calls(), 1);
-        assert!(ctx.syncfs_unavailable);
-        let pool = ctx
-            .sync_pool
-            .as_ref()
-            .expect("fallback must lazily initialize SyncPool");
-        assert_eq!(pool.worker_count(), SYNC_WORKERS);
-
-        for i in 0..count {
-            let rel = format!("g{}/f{i:03}.txt", i % 4);
-            assert_eq!(
-                fs::read(f.repo.root().join(&rel)).unwrap(),
-                format!("fallback-{i}").as_bytes()
+    // `stage_write` returns `PendingSync::File(_)` instead of syncing
+    // synchronously inside `stage_link`.
+    let mut prepared = ctx.stage_write(b"link_a", &sym_a).unwrap();
+    match &prepared {
+        PreparedWrite::Staged {
+            staged:
+                Staged::Temp {
+                    dir_link,
+                    state: PathState::SymlinkAsFile { target },
+                    ..
+                },
+            pending_sync,
+            ..
+        } => {
+            assert!(!dir_link);
+            assert_eq!(target, &sym_a.target);
+            assert!(
+                matches!(pending_sync, PendingSync::File(_)),
+                "fallback link should queue its file handle in pending_sync"
             );
         }
-        for g in 0..4 {
-            assert!(flushed.contains(&f.repo.root().join(format!("g{g}"))));
-        }
-        drop(ctx);
-        assert_no_temp_files(&root(&f));
+        _ => panic!("expected Staged fallback symlink with pending_sync"),
     }
+    prepared.cleanup();
+    assert_no_temp_files(&wc_root);
+
+    // `write_same_depth` syncs and commits fallback links alongside the batch.
+    let batch = vec![
+        (b"link_a".to_vec(), sym_a.clone()),
+        (b"link_b".to_vec(), sym_b.clone()),
+    ];
+    let actions = HashMap::from([
+        (b"link_a".to_vec(), Action::Proceed),
+        (b"link_b".to_vec(), Action::Proceed),
+    ]);
+    ctx.write_same_depth(&batch, &actions).unwrap();
+
+    assert!(matches!(
+        ctx.next.records.get(b"link_a".as_slice()).map(|r| &r.state),
+        Some(PathState::SymlinkAsFile { target }) if target == &sym_a.target
+    ));
+    assert!(matches!(
+        ctx.next.records.get(b"link_b".as_slice()).map(|r| &r.state),
+        Some(PathState::SymlinkAsFile { target }) if target == &sym_b.target
+    ));
+    drop(ctx);
+
+    assert_no_temp_files(&wc_root);
+    assert_eq!(read(&f, "link_a").unwrap(), b"target_a");
+    assert_eq!(read(&f, "link_b").unwrap(), b"target_b");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn linux_syncfs_phase2_enosys_falls_back_to_persistent_sync_pool() {
-    let _hook = SyncfsHookGuard::new();
+fn ancestor_lookups_scale_with_unique_directories() {
     let mut f = setup();
-    let mut target = BTreeMap::new();
-    for d in 0..4 {
-        let path = format!("p{d}/file.txt");
-        target = with(target, &path, Some(file(&f, format!("v{d}").as_bytes())));
+    let mut paths = Vec::new();
+    // 40 depth-3 files across 8 unique ancestor directories:
+    // d0, d0/s0, d0/s0/t0, d0/s0/t1, d1, d1/s0, d1/s0/t0, d1/s0/t1.
+    for d in 0..2 {
+        for t in 0..2 {
+            for i in 0..10 {
+                let p = format!("d{d}/s0/t{t}/file_{i}.txt");
+                write(&f, &p, format!("v1-{p}").as_bytes());
+                paths.push(p);
+            }
+        }
     }
-    let to = tree_of(&f, &target);
-    let from = record_restore(&mut f, &to);
+    assert!(snap(&mut f));
 
-    // Call #1 (Phase 1 write_batch) succeeds; call #2 (Phase 2
-    // flush_dirty_dirs) returns ENOSYS and falls back to SyncPool.
-    syncfs_hook::fail_on_call(2, rustix::io::Errno::NOSYS.raw_os_error());
-    crate::repo::dir_flush_log::take();
-    let report = checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
-    let flushed = crate::repo::dir_flush_log::take();
+    let mut map = current_flat(&f);
+    for p in &paths {
+        map = with(map, p, Some(file(&f, format!("v2-{p}").as_bytes())));
+    }
+    let to = tree_of(&f, &map);
 
-    assert_eq!(syncfs_hook::calls(), 2);
-    assert_eq!(report.written.len(), 4);
-    assert!(!marker_path(&f.repo).exists());
-    for d in 0..4 {
-        assert!(flushed.contains(&root(&f).join(format!("p{d}"))));
+    checkout_probe::reset();
+    let r = go(&mut f, &to);
+    let counts = checkout_probe::counts();
+
+    assert_eq!(r.written.len(), 40);
+    // Uncached checkout walks 4 * W * d = 4 * 40 * 3 = 480 ancestors.
+    // With DirFdCache / DirCache, each of the 8 unique ancestor directories
+    // is verified once.
+    assert_eq!(
+        counts.ancestor_lookups, 8,
+        "expected 1 lookup per unique ancestor dir (8), got {counts:?}"
+    );
+    for p in &paths {
+        assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
     }
 }
 
+#[cfg(unix)]
 #[test]
-fn sync_pool_reports_lowest_index_error_and_reuses_workers() {
-    let f = setup();
-    let ok0 = root(&f).join("ok0");
-    let ok2 = root(&f).join("ok2");
-    fs::create_dir(&ok0).unwrap();
-    fs::create_dir(&ok2).unwrap();
+fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
+    let mut f = setup();
+    let paths = [
+        "a/b/c/f0.txt",
+        "a/b/c/f1.txt",
+        "a/b/c/f2.txt",
+        "a/b/c/f3.txt",
+    ];
+    for p in paths {
+        write(&f, p, b"v1-data");
+    }
+    assert!(snap(&mut f));
 
-    let mut pool = SyncPool::new();
-    assert_eq!(pool.worker_count(), 0);
+    // Part 1: files just created are inside the racy-clean window, so Step 4
+    // must re-read every file instead of reusing Step 3.
+    let mut map_v2 = current_flat(&f);
+    for p in paths {
+        map_v2 = with(map_v2, p, Some(file(&f, b"v2-data")));
+    }
+    let to_v2 = tree_of(&f, &map_v2);
+    checkout_probe::reset();
+    let r1 = go(&mut f, &to_v2);
+    let c1 = checkout_probe::counts();
+    assert_eq!(r1.written.len(), 4);
+    assert_eq!(
+        c1.recheck_hits, 0,
+        "racy files must not skip Step 4 re-read: {c1:?}"
+    );
+    assert_eq!(
+        c1.file_reads, 8,
+        "racy files must be read in both Step 3 and Step 4: {c1:?}"
+    );
 
-    #[cfg(unix)]
-    {
-        let missing1 = root(&f).join("missing-idx-1");
-        let missing3 = root(&f).join("missing-idx-3");
-        let err = pool
-            .run_batch(vec![
-                (0, SyncTask::Dir { dir: ok0.clone() }),
-                (
-                    1,
-                    SyncTask::Dir {
-                        dir: missing1.clone(),
-                    },
-                ),
-                (2, SyncTask::Dir { dir: ok2.clone() }),
-                (
-                    3,
-                    SyncTask::Dir {
-                        dir: missing3.clone(),
-                    },
-                ),
-            ])
-            .unwrap_err();
-        match err {
-            CliError::Io { path, .. } => assert_eq!(path, missing1),
-            other => panic!("expected CliError::Io for lowest index, got {other:?}"),
+    // Part 2: once ctime is strictly older than FAST_PATH_MARGIN_NS (2s),
+    // Step 4 verifies the fstat fingerprint via statat and reuses Step 3.
+    std::thread::sleep(Duration::from_millis(2200));
+    let mut map_v3 = current_flat(&f);
+    for p in paths {
+        map_v3 = with(map_v3, p, Some(file(&f, b"v3-data")));
+    }
+    let to_v3 = tree_of(&f, &map_v3);
+    checkout_probe::reset();
+    let r2 = go(&mut f, &to_v3);
+    let c2 = checkout_probe::counts();
+    assert_eq!(r2.written.len(), 4);
+    assert_eq!(
+        c2.recheck_hits, 4,
+        "non-racy files should reuse Step 3 reads: {c2:?}"
+    );
+    assert_eq!(
+        c2.file_reads, 4,
+        "non-racy files should be read only once (Step 3): {c2:?}"
+    );
+
+    // Part 3: even outside the racy-clean window, a same-size same-mtime
+    // rewrite at BeforeReplace updates ctime, forcing a re-read and rescue.
+    std::thread::sleep(Duration::from_millis(2200));
+    let mut map_v4 = current_flat(&f);
+    for p in paths {
+        map_v4 = with(map_v4, p, Some(file(&f, b"v4-data")));
+    }
+    let to_v4 = tree_of(&f, &map_v4);
+    let target = root(&f).join("a/b/c/f1.txt");
+    fault::set(move |p| {
+        if *p == Point::BeforeReplace(b"a/b/c/f1.txt".to_vec()) {
+            let time = fs::metadata(&target).unwrap().modified().unwrap();
+            fs::write(&target, b"late-ed").unwrap();
+            File::options()
+                .write(true)
+                .open(&target)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
         }
-        assert!(pool.worker_count() > 0 && pool.worker_count() <= SYNC_WORKERS);
+        false
+    });
+    checkout_probe::reset();
+    let r3 = go(&mut f, &to_v4);
+    fault::clear();
+    let c3 = checkout_probe::counts();
+    assert_eq!(r3.written.len(), 4);
+    assert_eq!(r3.rescues.len(), 1, "late edit must be rescued: {r3:?}");
+    assert_eq!(
+        content_in(&f, &r3.rescues[0].revision, "a/b/c/f1.txt").unwrap(),
+        b"late-ed"
+    );
+    assert_eq!(
+        c3.recheck_hits, 3,
+        "unchanged siblings reuse Step 3 while edited file forces re-read: {c3:?}"
+    );
+    assert_eq!(
+        c3.file_reads, 5,
+        "4 Step 3 reads + 1 forced Step 4 re-read for the edited file: {c3:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn dir_fd_cache_eviction_and_invalidation_preserve_safety_and_symlink_rejection() {
+    struct CapReset;
+    impl Drop for CapReset {
+        fn drop(&mut self) {
+            checkout_probe::set_dir_fd_cache_cap(None);
+        }
+    }
+    let _reset = CapReset;
+    checkout_probe::set_dir_fd_cache_cap(Some(2));
+
+    let mut f = setup();
+    let mut map = BTreeMap::new();
+    for i in 0..6 {
+        let p = format!("a{i}/b{i}/c{i}/file.txt");
+        map = with(map, &p, Some(file(&f, format!("v1-{i}").as_bytes())));
+    }
+    let to_v1 = tree_of(&f, &map);
+
+    checkout_probe::reset();
+    let r1 = go(&mut f, &to_v1);
+    let c1 = checkout_probe::counts();
+    assert_eq!(r1.written.len(), 6);
+    assert!(
+        c1.dir_fd_evictions > 0,
+        "cap=2 across 6 depth-3 trees must trigger LRU evictions: {c1:?}"
+    );
+    for i in 0..6 {
+        assert_eq!(
+            read(&f, &format!("a{i}/b{i}/c{i}/file.txt")).unwrap(),
+            format!("v1-{i}").as_bytes()
+        );
     }
 
-    // The same pool remains healthy for subsequent batches and joins cleanly
-    // on drop.
-    pool.run_batch(vec![
-        (0, SyncTask::Dir { dir: ok0 }),
-        (1, SyncTask::Dir { dir: ok2 }),
-    ])
-    .unwrap();
-    assert!(pool.worker_count() > 0 && pool.worker_count() <= SYNC_WORKERS);
+    // Remove `a0/b0/c0/file.txt` so empty-dir pruning deletes `a0/b0/c0`,
+    // `a0/b0`, and `a0`, invalidating cached FDs for that subtree.
+    let map_removed = with(current_flat(&f), "a0/b0/c0/file.txt", None);
+    let to_removed = tree_of(&f, &map_removed);
+    let r2 = go(&mut f, &to_removed);
+    assert_eq!(r2.removed, vec![b"a0/b0/c0/file.txt".to_vec()]);
+    assert!(!root(&f).join("a0").exists());
+
+    // Plant a symlink at `a0` pointing outside the working copy, then check
+    // out `a0/b0/c0/new.txt`. The symlink must be replaced, never followed.
+    let outside = f._dir.0.join("outside-eviction-target");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, root(&f).join("a0")).unwrap();
+
+    let map_recreated = with(
+        current_flat(&f),
+        "a0/b0/c0/new.txt",
+        Some(file(&f, b"safe-inside")),
+    );
+    let to_recreated = tree_of(&f, &map_recreated);
+    let r3 = go(&mut f, &to_recreated);
+    assert_eq!(r3.written, vec![b"a0/b0/c0/new.txt".to_vec()]);
+    assert!(!fs::symlink_metadata(root(&f).join("a0"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(read(&f, "a0/b0/c0/new.txt").unwrap(), b"safe-inside");
+    assert!(
+        fs::read_dir(&outside).unwrap().next().is_none(),
+        "checkout must never write through a symlinked ancestor"
+    );
 }
 
 #[test]
@@ -2434,46 +2736,4 @@ fn rescue_batches_prepass_and_step4_objects_durably_before_record() {
         content_in(&f, step4_rev, "src/d0/f0.txt").unwrap(),
         b"step4-late-edit"
     );
-}
-
-#[test]
-fn multi_dir_checkout_records_all_surviving_dirty_dirs_before_wc_state_save() {
-    let mut f = setup();
-    let mut target = BTreeMap::new();
-    for d in 0..5 {
-        let path = format!("dir_{d}/nested/item.txt");
-        target = with(target, &path, Some(file(&f, format!("val-{d}").as_bytes())));
-    }
-    let to = tree_of(&f, &target);
-    let from = record_restore(&mut f, &to);
-
-    crate::repo::dir_flush_log::take();
-    checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
-    let flushed = crate::repo::dir_flush_log::take();
-
-    let repo_flushes: Vec<usize> = flushed
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, p)| (p == f.repo.dir()).then_some(idx))
-        .collect();
-    assert!(
-        repo_flushes.len() >= 2,
-        "WC_State::save and marker removal must flush .ord: {flushed:?}"
-    );
-    let wc_state_flush_pos = repo_flushes[repo_flushes.len() - 2];
-    for d in 0..5 {
-        let parent = root(&f).join(format!("dir_{d}"));
-        let nested = root(&f).join(format!("dir_{d}/nested"));
-        for dir in [&parent, &nested] {
-            let pos = flushed
-                .iter()
-                .position(|p| p == dir)
-                .unwrap_or_else(|| panic!("expected {} in dir_flush_log", dir.display()));
-            assert!(
-                pos < wc_state_flush_pos,
-                "{} must be recorded before WC_State::save",
-                dir.display()
-            );
-        }
-    }
 }

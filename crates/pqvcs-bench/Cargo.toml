@@ -20,3 +20,8 @@ pqvcs-kernel.workspace = true
 aws-lc-rs.workspace = true
 rand_chacha.workspace = true
 clap.workspace = true
+
+[[bin]]
+name = "pqvcs-bench-compare"
+path = "src/compare_main.rs"
+test = false

@@ -27,6 +27,15 @@ pub(crate) fn lookup(
     root: &ObjectId,
     names: &[Vec<u8>],
 ) -> Result<TreeEntry, CliError> {
+    lookup_in_store(repo.store(), root, names)
+}
+
+/// Store-aware variant of [`lookup`] that reads trees from `store`.
+pub(crate) fn lookup_in_store(
+    store: &dyn ObjectStore,
+    root: &ObjectId,
+    names: &[Vec<u8>],
+) -> Result<TreeEntry, CliError> {
     let mut tree_id = root.clone();
     let mut names = names.iter();
     let mut is_root = true;
@@ -34,7 +43,7 @@ pub(crate) fn lookup(
         let Some(name) = names.next() else {
             return Ok(Some((EntryKind::Directory, tree_id)));
         };
-        let bytes = repo.store().get(&tree_id)?;
+        let bytes = store.get(&tree_id)?;
         let tree = match Tree::decode(&bytes) {
             Ok(tree) => tree,
             // A directory entry whose target is another kind of object is a

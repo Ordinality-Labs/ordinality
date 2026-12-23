@@ -19,12 +19,12 @@ use pqvcs_wire::hosted_policy::{
     PolicyActivationDecision, PolicyActivationPins,
 };
 
-#[path = "support/control_plane_harness.rs"]
-mod control_plane_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
+mod support;
 
-use control_plane_harness::{client, enroll, exchange, scope_for_proof, start, wire, Server};
+use support::control_plane_harness::{
+    client, enroll, exchange, scope_for_proof, start, wire, Server,
+};
+use support::real_proof;
 
 fn tempdir(name: &str) -> PathBuf {
     let nanos = SystemTime::now()

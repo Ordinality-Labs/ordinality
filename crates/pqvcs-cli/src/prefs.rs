@@ -73,6 +73,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "file",
     "blame",
     "tag",
+    "rehearse",
     "help",
 ];
 
@@ -858,5 +859,4 @@ impl LogTemplate {
 }
 
 #[cfg(test)]
-#[path = "prefs_tests.rs"]
 mod tests;

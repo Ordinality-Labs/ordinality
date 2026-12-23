@@ -1,6 +1,7 @@
 use super::*;
 use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
 use crate::ops::test_support::{fixture, init};
+use crate::wc::state::WcRecord;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitLink, GitSyncRecord};
 use pqvcs_kernel::history::{Change, EntryKind, View};
@@ -374,6 +375,7 @@ fn rejects_30_level_shared_subtree_git_dag_within_budget() {
         Some(tree_id.clone())
     );
     let mut cache = HashMap::new();
+    let mut tree_cache = ParsedGitTreeCache::default();
     assert!(matches!(
         attribute_probe_tree(
             &f.repo,
@@ -383,6 +385,7 @@ fn rejects_30_level_shared_subtree_git_dag_within_budget() {
             None,
             None,
             &mut cache,
+            &mut tree_cache,
         ),
         Err(CliError::Kernel(KernelError::Decode(
             pqvcs_kernel::DecodeError::InvalidValue {
@@ -400,6 +403,7 @@ fn rejects_30_level_shared_subtree_git_dag_within_budget() {
             b"",
             true,
             &mut budget_cache,
+            &mut tree_cache,
             &mut shape
         ),
         Err(CliError::Kernel(KernelError::Decode(
@@ -441,6 +445,7 @@ fn rejects_300_level_nested_git_and_ord_trees_within_budget() {
         )))
     ));
     let mut cache = HashMap::new();
+    let mut tree_cache = ParsedGitTreeCache::default();
     assert!(matches!(
         attribute_probe_tree(
             &f.repo,
@@ -450,6 +455,7 @@ fn rejects_300_level_nested_git_and_ord_trees_within_budget() {
             None,
             None,
             &mut cache,
+            &mut tree_cache,
         ),
         Err(CliError::Kernel(KernelError::Decode(
             pqvcs_kernel::DecodeError::InvalidValue {
@@ -467,6 +473,7 @@ fn rejects_300_level_nested_git_and_ord_trees_within_budget() {
             b"",
             true,
             &mut budget_cache,
+            &mut tree_cache,
             &mut shape
         ),
         Err(CliError::Kernel(KernelError::Decode(
@@ -600,6 +607,7 @@ fn checkout_tree_for_move_probes_directory_deleted_from_working_copy() {
     // With `old_working_tree` missing `sub/`, `attribute_probe_tree` must NOT
     // prune `sub/` even though its Git tree ID matches `c1_tree`.
     let mut cache = HashMap::new();
+    let mut tree_cache = ParsedGitTreeCache::default();
     let probe = attribute_probe_tree(
         &f.repo,
         &mut reader,
@@ -608,6 +616,7 @@ fn checkout_tree_for_move_probes_directory_deleted_from_working_copy() {
         Some(&c1_tree),
         Some(&empty_tree),
         &mut cache,
+        &mut tree_cache,
     )
     .unwrap()
     .expect("probe must include sub/.gitattributes when parent_sor lacks sub/");
@@ -621,6 +630,8 @@ fn checkout_tree_for_move_probes_directory_deleted_from_working_copy() {
     let c3 = commit_empty(&f, "c3");
     let c3_id = GitId::new(cfg.object_format, &hex::decode(&c3).unwrap()).unwrap();
     let mut budget_cache = TreeBudgetCache::new();
+    let mut attrs_loader = AttributesLoader::new(&f.repo, &cfg);
+    let mut scratch = AttributeScratch::new(&f.repo, &cfg);
     let wc_tree = checkout_tree_for_move(
         &f.repo,
         &git_bin,
@@ -635,6 +646,9 @@ fn checkout_tree_for_move_probes_directory_deleted_from_working_copy() {
         },
         &mut cache,
         &mut budget_cache,
+        &mut tree_cache,
+        &mut attrs_loader,
+        &mut scratch,
     )
     .unwrap();
     let wc_flat = flat(&f, &wc_tree);
@@ -724,6 +738,7 @@ fn attribute_probe_memoizes_full_probes_and_never_caches_pruned_results() {
 
     // Pruned probe of c2 skips unchanged `alpha/` and must NOT cache `c2_tree`.
     let mut cache = HashMap::new();
+    let mut tree_cache = ParsedGitTreeCache::default();
     let pruned = attribute_probe_tree(
         &f.repo,
         &mut reader,
@@ -732,6 +747,7 @@ fn attribute_probe_memoizes_full_probes_and_never_caches_pruned_results() {
         Some(&c1_tree),
         Some(&c1_sor_tree),
         &mut cache,
+        &mut tree_cache,
     )
     .unwrap();
     assert!(pruned.is_none());
@@ -749,6 +765,7 @@ fn attribute_probe_memoizes_full_probes_and_never_caches_pruned_results() {
         None,
         None,
         &mut cache,
+        &mut tree_cache,
     )
     .unwrap()
     .expect("unpruned probe must find alpha/.gitattributes");
@@ -766,6 +783,7 @@ fn attribute_probe_memoizes_full_probes_and_never_caches_pruned_results() {
         None,
         None,
         &mut cache,
+        &mut tree_cache,
     )
     .unwrap();
     assert_eq!(cached, Some(full));
@@ -823,6 +841,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
     let git_handle = Git::find(&root).unwrap();
     let mut reader = CatFile::start_without_replacements(&git_handle).unwrap();
     let mut cache = TreeBudgetCache::new();
+    let mut tree_cache = ParsedGitTreeCache::default();
 
     // Depth 200 fits at root (depth 0) and populates the cache.
     validate_git_tree_budget(
@@ -832,6 +851,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
         b"",
         true,
         &mut cache,
+        &mut tree_cache,
     )
     .unwrap();
     assert!(cache.contains_key(&(deep_tree.clone(), true)));
@@ -848,6 +868,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
             deep_prefix.as_bytes(),
             true,
             &mut cache,
+            &mut tree_cache,
         ),
         Err(CliError::Kernel(KernelError::Decode(
             pqvcs_kernel::DecodeError::InvalidValue {
@@ -882,6 +903,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
             b"",
             true,
             &mut cache,
+            &mut tree_cache,
         ),
         Err(CliError::Kernel(KernelError::Decode(
             pqvcs_kernel::DecodeError::InvalidValue {
@@ -912,6 +934,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
         b"",
         true,
         &mut cache,
+        &mut tree_cache,
     )
     .unwrap();
     let huge_prefix = vec![b'a'; 70_000];
@@ -924,6 +947,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
             &huge_prefix,
             true,
             &mut cache,
+            &mut tree_cache,
         ),
         Err(CliError::Kernel(KernelError::Decode(
             pqvcs_kernel::DecodeError::InvalidValue {
@@ -932,6 +956,223 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
         )))
     ));
     assert_eq!(take_tree_budget_reads(), 0);
+}
+
+#[test]
+fn sequential_import_parses_each_changed_tree_once_and_loads_disk_attributes_once() {
+    let (mut f, _env) = start_repo("import-shared-parsed-tree-cache");
+    let root = root(&f);
+    let dir_count = 32_usize;
+    for i in 0..dir_count {
+        let dir = root.join(format!("d{i:02}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("file.txt"), format!("initial {i}\n")).unwrap();
+        git(&root, &["add", &format!("d{i:02}")]);
+    }
+    let c0 = commit_empty(&f, "initial 32 dirs");
+    super::super::colocate::colocate(&f.repo).unwrap();
+    import_now(&mut f);
+    let c0_rev = branch_revision(&f, b"main");
+    let c0_ord_tree = change(&f, &c0_rev).tree;
+
+    // First verify directly that attribute_probe_tree + validate_git_tree_budget +
+    // Conversion::directory share ParsedGitTreeCache and read each changed Git tree once.
+    fs::write(root.join("d00/file.txt"), "single-commit-edit\n").unwrap();
+    git(&root, &["add", "d00/file.txt"]);
+    let c1 = commit_empty(&f, "edit d00");
+
+    let git_bin = Git::find(&root).unwrap();
+    let cfg = config::read(&git_bin, &f.repo).unwrap();
+    let mut reader = CatFile::start_without_replacements(&git_bin).unwrap();
+    let c0_id = GitId::new(cfg.object_format, &hex::decode(&c0).unwrap()).unwrap();
+    let c1_id = GitId::new(cfg.object_format, &hex::decode(&c1).unwrap()).unwrap();
+    let c0_tree = parse_commit_body(
+        cfg.object_format,
+        &super::object(&mut reader, &c0_id, GitObjectType::Commit).unwrap(),
+    )
+    .unwrap()
+    .tree;
+    let c1_tree = parse_commit_body(
+        cfg.object_format,
+        &super::object(&mut reader, &c1_id, GitObjectType::Commit).unwrap(),
+    )
+    .unwrap()
+    .tree;
+
+    let mut probe_cache = ProbeCache::new();
+    let mut budget_cache = TreeBudgetCache::new();
+    let mut tree_cache = ParsedGitTreeCache::default();
+    let mut attrs_loader = AttributesLoader::new(&f.repo, &cfg);
+    let empty_tree = store(&f.repo, &Tree::empty()).unwrap();
+
+    // Warm budget_cache for the 31 unchanged sibling dirs as prior commits would have.
+    validate_git_tree_budget(
+        &mut reader,
+        cfg.object_format,
+        &c0_tree,
+        b"",
+        true,
+        &mut budget_cache,
+        &mut tree_cache,
+    )
+    .unwrap();
+    tree_cache = ParsedGitTreeCache::default();
+
+    let _ = take_parsed_git_tree_misses();
+    let _ = super::super::attributes::take_disk_attribute_reads();
+    let attrs_tree = attribute_probe_tree(
+        &f.repo,
+        &mut reader,
+        cfg.object_format,
+        &c1_tree,
+        Some(&c0_tree),
+        Some(&c0_ord_tree),
+        &mut probe_cache,
+        &mut tree_cache,
+    )
+    .unwrap()
+    .unwrap_or_else(|| empty_tree.clone());
+    let attrs = attrs_loader.load(&f.repo, &attrs_tree).unwrap();
+    let mut scratch = AttributeScratch::new(&f.repo, &cfg);
+    let mut conversion = Conversion {
+        repo: &f.repo,
+        git: &git_bin,
+        cfg: &cfg,
+        attrs: &attrs,
+        attr_reuse: AttrReuse::Ignore,
+        reader: &mut reader,
+        budget_cache: &mut budget_cache,
+        tree_cache: &mut tree_cache,
+        inherited: &[],
+        scratch: &mut scratch,
+        foreign: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let _ = conversion
+        .directory(&c1_tree, b"", Some(&c0_tree), Some(&c0_ord_tree), &c1_id)
+        .unwrap();
+    // Across attribute_probe_tree + validate_git_tree_budget + Conversion::directory,
+    // only c1_tree, c0_tree, and the changed d00 tree + parent d00 tree (4 total)
+    // are read/parsed once instead of 3x!
+    assert_eq!(
+        take_parsed_git_tree_misses(),
+        4,
+        "changed Git trees must be read and parsed at most once across probe, budget, and conversion"
+    );
+    let expected_disk_reads = 1 + usize::from(cfg.attributes_file.is_some());
+    assert_eq!(
+        super::super::attributes::take_disk_attribute_reads(),
+        expected_disk_reads
+    );
+
+    // Now add 4 more sequential commits and import all 5 in one session.
+    for step in 1..5_usize {
+        let rel = format!("d{step:02}/file.txt");
+        fs::write(root.join(&rel), format!("updated {step}\n")).unwrap();
+        git(&root, &["add", &rel]);
+        commit_empty(&f, &format!("update {step}"));
+    }
+
+    let _ = take_parsed_git_tree_misses();
+    let _ = super::super::attributes::take_disk_attribute_reads();
+    import_now(&mut f);
+    assert_eq!(
+        super::super::attributes::take_disk_attribute_reads(),
+        expected_disk_reads,
+        "multi-commit import must read disk attributes only once per session"
+    );
+    // 32 base dirs + 5 commits * (root + 1 changed dir) + parent root = 43 unique trees.
+    // Without ParsedGitTreeCache, 5 commits + checkout move would parse > 120 trees.
+    let misses = take_parsed_git_tree_misses();
+    assert!(
+        misses <= dir_count + 5 * 2 + 2,
+        "expected each unique Git tree to be parsed at most once (got {misses})"
+    );
+}
+
+#[test]
+fn parsed_git_tree_cache_enforces_entry_and_tree_bounds() {
+    let (f, _env) = start_repo("parsed-tree-cache-bounds");
+    let root = root(&f);
+    let writer = super::super::objects::LooseWriter::new(
+        root.join(".git").join("objects"),
+        ObjectFormat::Sha1,
+    );
+    let blob_id = writer.write(GitObjectType::Blob, b"x").unwrap();
+    let make_tree = |n: usize, tag: &str| {
+        let entries: Vec<_> = (0..n)
+            .map(|i| GitTreeEntry {
+                mode: 0o100644,
+                name: format!("{tag}_{i}").into_bytes(),
+                id: blob_id.clone(),
+            })
+            .collect();
+        writer
+            .write(
+                GitObjectType::Tree,
+                &super::super::objects::tree_body(&entries).unwrap(),
+            )
+            .unwrap()
+    };
+    let t1 = make_tree(2, "a");
+    let t2 = make_tree(2, "b");
+    let t3 = make_tree(2, "c");
+    let huge = make_tree(6, "huge");
+
+    let git_bin = Git::find(&root).unwrap();
+    let mut reader = CatFile::start_without_replacements(&git_bin).unwrap();
+    let mut cache = ParsedGitTreeCache::with_limits(2, 5);
+
+    let _ = take_parsed_git_tree_misses();
+    assert_eq!(
+        cache
+            .get_or_parse(&mut reader, ObjectFormat::Sha1, &t1)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        cache
+            .get_or_parse(&mut reader, ObjectFormat::Sha1, &t2)
+            .unwrap()
+            .len(),
+        2
+    );
+    // Both t1 and t2 fit (2 trees, 4 entries <= 5); re-reading t1 is a cache hit.
+    assert_eq!(
+        cache
+            .get_or_parse(&mut reader, ObjectFormat::Sha1, &t1)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(take_parsed_git_tree_misses(), 2);
+    assert_eq!(cache.entries.len(), 2);
+    assert_eq!(cache.total_entries, 4);
+
+    // Inserting t3 evicts t1 (FIFO) so entries.len() stays <= 2.
+    assert_eq!(
+        cache
+            .get_or_parse(&mut reader, ObjectFormat::Sha1, &t3)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(cache.entries.len(), 2);
+    assert!(!cache.entries.contains_key(&t1));
+    assert!(cache.entries.contains_key(&t2));
+    assert!(cache.entries.contains_key(&t3));
+
+    // A single tree exceeding max_entries (6 > 5) is returned without caching or evicting.
+    assert_eq!(
+        cache
+            .get_or_parse(&mut reader, ObjectFormat::Sha1, &huge)
+            .unwrap()
+            .len(),
+        6
+    );
+    assert!(!cache.entries.contains_key(&huge));
+    assert_eq!(cache.entries.len(), 2);
 }
 
 #[test]
@@ -992,6 +1233,12 @@ fn fast_files_state_and_shallow_commits_reject_oversized_and_non_regular_files()
             Err(CliError::GitData(_))
         ));
         fs::remove_file(&shallow_path).unwrap();
+
+        // Symlinked .git directory -> fast_files_state returns None.
+        let moved_git = root(&f).join("moved-git");
+        fs::rename(root(&f).join(".git"), &moved_git).unwrap();
+        symlink(&moved_git, root(&f).join(".git")).unwrap();
+        assert!(fast_files_state(&f.repo, ObjectFormat::Sha1).is_none());
     }
 }
 
@@ -1192,6 +1439,912 @@ fn fallback_on_loose_annotated_tag_scans_loose_refs_only_once() {
         1,
         "synced has_pending_import must not scan loose refs twice on fallback"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn filtered_import_batches_cat_file_and_skips_config_list() {
+    let (mut f, mut env) = start_repo("batch-import-counts");
+    let root = root(&f);
+    fs::write(root.join(".gitattributes"), b"*.txt ident\n").unwrap();
+    for i in 0..20 {
+        fs::write(
+            root.join(format!("file_{i:02}.txt")),
+            format!("v1 {i} $Id$\n"),
+        )
+        .unwrap();
+    }
+    git(&root, &["add", "-A"]);
+    commit_empty(&f, "c1: 20 ident files");
+
+    // Second commit keeps the exact same .gitattributes and edits 2 files.
+    fs::write(root.join("file_00.txt"), b"v2 0 $Id$\n").unwrap();
+    fs::write(root.join("file_01.txt"), b"v2 1 $Id$\n").unwrap();
+    git(&root, &["add", "-A"]);
+    commit_empty(&f, "c2: same gitattributes");
+
+    // Third commit changes .gitattributes and edits 1 file.
+    fs::write(root.join(".gitattributes"), b"*.txt ident\n*.extra ident\n").unwrap();
+    fs::write(root.join("file_02.txt"), b"v3 2 $Id$\n").unwrap();
+    git(&root, &["add", "-A"]);
+    commit_empty(&f, "c3: changed gitattributes");
+
+    super::super::colocate::colocate(&f.repo).unwrap();
+
+    let log_path = f.repo.dir().join("git-invocations.log");
+    let wrapper_dir = f.repo.dir().join("wrapper-bin");
+    fs::create_dir(&wrapper_dir).unwrap();
+    let real_git_path = crate::git::binary::find_on_path().unwrap();
+    let wrapper = crate::git::binary::test_support::fake_git(
+        &wrapper_dir,
+        "git",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+            crate::git::binary::test_support::shell_quote(&log_path),
+            crate::git::binary::test_support::shell_quote(&real_git_path),
+        ),
+        "",
+    );
+    env.set("ORD_GIT", &wrapper);
+
+    import_now(&mut f);
+
+    // Verify all 20 ident files in HEAD were smudged accurately.
+    let sync = latest_sync(&f);
+    let head_record: GitCommitRecord = object(&f, sync.commits.last().unwrap());
+    let head_change = change(&f, &head_record.revision);
+    let head_flat = flat(&f, &head_change.tree);
+    for i in 0..20 {
+        let name = format!("file_{i:02}.txt");
+        let blob_hex = text(&git(&root, &["rev-parse", &format!("HEAD:{name}")]));
+        let content =
+            pqvcs_kernel::chunk::read_file(f.repo.store(), &head_flat[name.as_bytes()].target)
+                .unwrap();
+        let prefix = match i {
+            0 => "v2 0",
+            1 => "v2 1",
+            2 => "v3 2",
+            _ => &format!("v1 {i}"),
+        };
+        assert_eq!(
+            content,
+            format!("{prefix} $Id: {blob_hex} $\n").into_bytes()
+        );
+    }
+
+    let log = fs::read_to_string(&log_path).unwrap();
+    let batch_filters_count = log
+        .lines()
+        .filter(|line| line.contains("cat-file --batch --filters"))
+        .count();
+    let single_filters_count = log
+        .lines()
+        .filter(|line| line.contains("cat-file --filters"))
+        .count();
+    let scratch_config_list_count = log
+        .lines()
+        .filter(|line| line.contains("config -z --list") && !line.contains("--show-origin"))
+        .count();
+
+    // At most 1 batch reader per distinct .gitattributes state (2 states across 3 commits).
+    assert!(
+        batch_filters_count <= 2,
+        "expected <= 2 cat-file --batch --filters spawns, got {batch_filters_count}\nlog:\n{log}"
+    );
+    assert!(
+        batch_filters_count >= 1,
+        "expected at least 1 cat-file --batch --filters spawn\nlog:\n{log}"
+    );
+    assert_eq!(
+        single_filters_count, 0,
+        "expected 0 per-file cat-file --filters spawns\nlog:\n{log}"
+    );
+    assert_eq!(
+        scratch_config_list_count, 0,
+        "expected 0 AttributeScratch config -z --list spawns\nlog:\n{log}"
+    );
+}
+
+#[test]
+fn flatten_tree_cached_reads_each_unique_tree_once() {
+    struct CountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        gets: std::cell::RefCell<Vec<ObjectId>>,
+    }
+    impl ObjectStore for CountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let f = fixture();
+    let file_id = ObjectId::of_encoded(f.repo.config().hash, b"leaf");
+    let shared = f
+        .repo
+        .store()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"leaf.txt".to_vec(),
+                kind: EntryKind::File,
+                target: file_id.clone(),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let root = f
+        .repo
+        .store()
+        .put(
+            &Tree::new(vec![
+                TreeEntry {
+                    name: b"a".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: shared.clone(),
+                },
+                TreeEntry {
+                    name: b"b".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: shared.clone(),
+                },
+            ])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    let counting = CountingStore {
+        inner: f.repo.store(),
+        gets: std::cell::RefCell::new(Vec::new()),
+    };
+    let mut cache = TreeCache::new(&counting);
+    let mut out = BTreeMap::new();
+    flatten_tree_cached(&mut cache, &root, b"", &mut out).unwrap();
+    assert_eq!(out.get(b"a/leaf.txt".as_slice()).unwrap().target, file_id);
+    assert_eq!(out.get(b"b/leaf.txt".as_slice()).unwrap().target, file_id);
+    assert_eq!(
+        counting.gets.borrow().as_slice(),
+        &[root, shared],
+        "each unique Tree must be read from the object store at most once"
+    );
+}
+
+#[test]
+fn checkout_tree_for_move_skips_unchanged_subtrees_on_single_file_head_move() {
+    let (mut f, _env) = start_repo("move-read-count");
+    let root = root(&f);
+    let dir_count = 64_usize;
+    for i in 0..dir_count {
+        let dir = root.join(format!("d{i:03}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("file.txt"), format!("v1 {i}\n")).unwrap();
+    }
+    git(&root, &["add", "."]);
+    let c1 = commit_empty(&f, "c1");
+    super::super::colocate::colocate(&f.repo).unwrap();
+    import_now(&mut f);
+
+    fs::write(root.join("d000/file.txt"), b"v2 0\n").unwrap();
+    git(&root, &["add", "d000/file.txt"]);
+    let _c2 = commit_empty(&f, "c2");
+    import_now(&mut f);
+
+    let before_wc = change(&f, &current_view(&f).working_copy);
+    let before_root: Tree = object(&f, &before_wc.tree);
+
+    // Switch HEAD back to already-mapped c1: only d000 changed.
+    git(&root, &["checkout", "-q", &c1]);
+    let _ = take_checkout_move_git_tree_reads();
+    let _ = take_checkout_move_ord_tree_loads();
+    let _ = take_flatten_tree_calls();
+    import_now(&mut f);
+    let git_tree_reads = take_checkout_move_git_tree_reads();
+    let ord_tree_loads = take_checkout_move_ord_tree_loads();
+    let flatten_calls = take_flatten_tree_calls();
+
+    assert!(
+        git_tree_reads <= 12,
+        "expected O(changed directories) Git tree reads (<= 12 for {dir_count} dirs), got {git_tree_reads}"
+    );
+    assert!(
+        ord_tree_loads <= 6,
+        "expected O(changed directories) Ordinality tree loads (<= 6 for {dir_count} dirs), got {ord_tree_loads}"
+    );
+    assert_eq!(
+        flatten_calls, 0,
+        "clean working copy should perform zero flatten_tree walks in filter_wc_state"
+    );
+
+    let after_wc = change(&f, &current_view(&f).working_copy);
+    let after_root: Tree = object(&f, &after_wc.tree);
+    for i in 1..dir_count {
+        let name = format!("d{i:03}");
+        assert_eq!(
+            after_root.get(name.as_bytes()).unwrap().target,
+            before_root.get(name.as_bytes()).unwrap().target,
+            "unchanged directory {name} should reuse its exact Ordinality ObjectId"
+        );
+    }
+    let after_flat = flat(&f, &after_wc.tree);
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(
+            f.repo.store(),
+            &after_flat[b"d000/file.txt".as_slice()].target,
+        )
+        .unwrap(),
+        b"v1 0\n"
+    );
+}
+
+/// Reference implementation of the flat-merge checkout semantics for parity tests.
+#[allow(clippy::too_many_arguments)]
+fn reference_checkout_tree_for_move(
+    repo: &Repo,
+    git_bin: &Git,
+    cfg: &GitConfig,
+    reader: &mut CatFile,
+    empty_tree: &ObjectId,
+    old_commit: Option<&GitId>,
+    new_commit: &GitId,
+    old_working_tree: &ObjectId,
+    fallback_tree: &ObjectId,
+) -> ObjectId {
+    let old_git_tree = match old_commit {
+        None => None,
+        Some(commit) => {
+            let Some(tree) = available_commit_tree(reader, commit).unwrap() else {
+                return fallback_tree.clone();
+            };
+            Some(tree)
+        }
+    };
+    let body = super::object(reader, new_commit, GitObjectType::Commit).unwrap();
+    let parsed = parse_commit_body(new_commit.format(), &body).unwrap();
+    let mut probe_cache = HashMap::new();
+    let mut budget_cache = TreeBudgetCache::new();
+    let mut tree_cache = ParsedGitTreeCache::default();
+    let probe = attribute_probe_tree(
+        repo,
+        reader,
+        cfg.object_format,
+        &parsed.tree,
+        old_git_tree.as_ref(),
+        Some(old_working_tree),
+        &mut probe_cache,
+        &mut tree_cache,
+    )
+    .unwrap();
+    let attr_tree = probe.unwrap_or_else(|| empty_tree.clone());
+    let attrs = Attributes::from_tree(repo, &attr_tree, cfg).unwrap();
+    let mut scratch = AttributeScratch::new(repo, cfg);
+    let mut conversion = Conversion {
+        repo,
+        git: git_bin,
+        cfg,
+        attrs: &attrs,
+        attr_reuse: AttrReuse::Ignore,
+        reader,
+        budget_cache: &mut budget_cache,
+        tree_cache: &mut tree_cache,
+        inherited: &[],
+        scratch: &mut scratch,
+        foreign: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let converted = conversion
+        .directory(
+            &parsed.tree,
+            b"",
+            old_git_tree.as_ref(),
+            Some(old_working_tree),
+            new_commit,
+        )
+        .unwrap();
+
+    let flatten_keep = |tree_id: &ObjectId| -> BTreeMap<Vec<u8>, Entry> {
+        let root: Tree = load(repo, tree_id).unwrap();
+        let mut out = BTreeMap::new();
+        crate::wc::tree::flatten(
+            repo.store(),
+            &root,
+            &mut out,
+            None,
+            crate::wc::tree::EmptyDirs::Keep,
+        )
+        .unwrap();
+        out
+    };
+    let converted_flat = flatten_keep(&converted);
+    let old_working_flat = flatten_keep(old_working_tree);
+    let mut hybrid = old_working_flat.clone();
+    let mut old_shape = GitTreeShape::default();
+    if let Some(tree) = old_git_tree.as_ref() {
+        flatten_git_tree(
+            reader,
+            cfg.object_format,
+            tree,
+            b"",
+            true,
+            &mut budget_cache,
+            &mut tree_cache,
+            &mut old_shape,
+        )
+        .unwrap();
+    }
+    let mut new_shape = GitTreeShape::default();
+    flatten_git_tree(
+        reader,
+        cfg.object_format,
+        &parsed.tree,
+        b"",
+        true,
+        &mut budget_cache,
+        &mut tree_cache,
+        &mut new_shape,
+    )
+    .unwrap();
+
+    let mut paths = BTreeSet::new();
+    paths.extend(old_shape.leaves.keys().cloned());
+    paths.extend(new_shape.leaves.keys().cloned());
+    let mut updated_target_paths = BTreeSet::new();
+    for path in paths {
+        if old_shape.leaves.get(&path) == new_shape.leaves.get(&path) {
+            continue;
+        }
+        if new_shape.leaves.contains_key(&path) {
+            updated_target_paths.insert(path.clone());
+        }
+        if let Some(entry) = converted_flat.get(&path) {
+            hybrid.insert(path.clone(), entry.clone());
+        } else {
+            hybrid.remove(&path);
+        }
+    }
+    let local_only: Vec<Vec<u8>> = old_working_flat
+        .into_keys()
+        .filter(|p| !old_shape.leaves.contains_key(p) && !new_shape.leaves.contains_key(p))
+        .collect();
+    for path in local_only {
+        let mut prefix = path.clone();
+        prefix.push(b'/');
+        let has_desc = updated_target_paths
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|cand| cand.starts_with(&prefix));
+        let has_anc = path.iter().enumerate().any(|(i, b)| {
+            *b == b'/'
+                && path
+                    .get(..i)
+                    .is_some_and(|anc| updated_target_paths.contains(anc))
+        });
+        if has_desc || has_anc {
+            hybrid.remove(&path);
+        }
+    }
+    hybrid.retain(|_, entry| entry.kind != EntryKind::Directory);
+    for path in &new_shape.empty_dirs {
+        let mut prefix = path.clone();
+        prefix.push(b'/');
+        let blocked = hybrid.contains_key(path)
+            || hybrid
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|(cand, _)| cand.starts_with(&prefix))
+            || path.iter().enumerate().any(|(i, b)| {
+                *b == b'/' && path.get(..i).is_some_and(|anc| hybrid.contains_key(anc))
+            });
+        if !blocked {
+            hybrid.insert(
+                path.clone(),
+                Entry {
+                    kind: EntryKind::Directory,
+                    target: empty_tree.clone(),
+                },
+            );
+        }
+    }
+    crate::wc::tree::build_tree(repo.store(), &hybrid).unwrap()
+}
+
+#[test]
+fn checkout_tree_for_move_structural_diff_matches_reference_across_edge_cases() {
+    let (f, _env) = start_repo("move-parity");
+    let root = root(&f);
+    let blob = |content: &[u8]| -> String {
+        text(&git_stdin(
+            &root,
+            &["hash-object", "-w", "--stdin"],
+            content,
+        ))
+    };
+    let write_commit = |entries: &[(&str, &str, &str)], msg: &str| -> GitId {
+        git(&root, &["read-tree", "--empty"]);
+        for (mode, oid, path) in entries {
+            git(
+                &root,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("{mode},{oid},{path}"),
+                ],
+            );
+        }
+        let tree = text(&git(&root, &["write-tree"]));
+        let commit = text(&git(&root, &["commit-tree", &tree, "-m", msg]));
+        parse_git_id(&commit)
+    };
+
+    let b_same = blob(b"same\n");
+    let b_v1 = blob(b"line1\nline2\n");
+    let b_v2 = blob(b"line1\nline2\nline3\n");
+    let b_attrs = blob(b"*.txt text eol=crlf\n");
+    let b_foreign = blob(b"foreign\n");
+
+    // c1:
+    // - unchanged/a.txt (stays unchanged)
+    // - deleted_in_wc/keep.txt (stays unchanged, deleted in old_working_tree)
+    // - deleted_dir/old.txt (deleted in c2)
+    // - del_only_dir/keep.txt + del_only_dir/gone.txt (gone.txt deleted in c2)
+    // - file_to_dir (file in c1 -> directory in c2)
+    // - dir_to_file/inside.txt (directory in c1 -> file in c2)
+    // - del_file (file in c1 -> deleted in c2)
+    // - smudge/.gitattributes + smudge/doc.txt
+    let c1 = write_commit(
+        &[
+            ("100644", &b_same, "unchanged/a.txt"),
+            ("100644", &b_same, "deleted_in_wc/keep.txt"),
+            ("100644", &b_same, "deleted_dir/old.txt"),
+            ("100644", &b_same, "del_only_dir/keep.txt"),
+            ("100644", &b_v1, "del_only_dir/gone.txt"),
+            ("100644", &b_v1, "file_to_dir"),
+            ("100644", &b_v1, "dir_to_file/inside.txt"),
+            ("100644", &b_v1, "del_file"),
+            ("100644", &b_attrs, "smudge/.gitattributes"),
+            ("100644", &b_v1, "smudge/doc.txt"),
+        ],
+        "c1",
+    );
+
+    // c2:
+    // - unchanged/a.txt (unchanged)
+    // - deleted_in_wc/keep.txt (unchanged)
+    // - del_only_dir/keep.txt (only deletion happened inside del_only_dir)
+    // - file_to_dir/child.txt (file -> dir)
+    // - dir_to_file (dir -> file)
+    // - new_conflict_dir/added.txt (added dir colliding with local file)
+    // - foreign_empty/sor~1/data (all-foreign empty dir)
+    // - foreign_with_local/sor~1/data (all-foreign dir with local file below it)
+    // - foreign_beats_local_file/sor~1/data (new foreign dir colliding with local file)
+    // - smudge/.gitattributes + smudge/doc.txt (changed -> smudged to CRLF)
+    let c2 = write_commit(
+        &[
+            ("100644", &b_same, "unchanged/a.txt"),
+            ("100644", &b_same, "deleted_in_wc/keep.txt"),
+            ("100644", &b_same, "del_only_dir/keep.txt"),
+            ("100644", &b_v2, "file_to_dir/child.txt"),
+            ("100644", &b_v2, "dir_to_file"),
+            ("100644", &b_v2, "new_conflict_dir/added.txt"),
+            ("100644", &b_foreign, "foreign_empty/sor~1/data"),
+            ("100644", &b_foreign, "foreign_with_local/sor~1/data"),
+            ("100644", &b_foreign, "foreign_beats_local_file/sor~1/data"),
+            ("100644", &b_attrs, "smudge/.gitattributes"),
+            ("100644", &b_v2, "smudge/doc.txt"),
+        ],
+        "c2",
+    );
+
+    // Build an adversarial old_working_tree with local edits, local-only files,
+    // local file vs directory conflicts, and deleted working-copy directories.
+    let local_blob = store_file(
+        f.repo.store(),
+        f.repo.config().hash,
+        b"local edit\n",
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let wc_file = |content: &[u8]| Entry {
+        kind: EntryKind::File,
+        target: store_file(
+            f.repo.store(),
+            f.repo.config().hash,
+            content,
+            &ChunkerParams::default(),
+        )
+        .unwrap(),
+    };
+    let mut wc_entries = BTreeMap::new();
+    // Local edit inside unchanged subtree -> preserved.
+    wc_entries.insert(b"unchanged/a.txt".to_vec(), wc_file(b"local-modified\n"));
+    wc_entries.insert(b"unchanged/local.txt".to_vec(), wc_file(b"local-sibling\n"));
+    // deleted_in_wc/ is absent from old_working_tree.
+    // deleted_dir has both tracked old.txt and local-only survivor.txt.
+    wc_entries.insert(b"deleted_dir/old.txt".to_vec(), wc_file(b"same\n"));
+    wc_entries.insert(b"deleted_dir/survivor.txt".to_vec(), wc_file(b"keep me\n"));
+    // Local file at del_only_dir: c2 only deletes del_only_dir/gone.txt, so no updated target -> kept!
+    wc_entries.insert(b"del_only_dir".to_vec(), wc_file(b"local file wins\n"));
+    // file_to_dir is a file in old_working_tree -> replaced by file_to_dir/child.txt.
+    wc_entries.insert(b"file_to_dir".to_vec(), wc_file(b"old file\n"));
+    // dir_to_file has tracked + local file -> both replaced by dir_to_file file.
+    wc_entries.insert(b"dir_to_file/inside.txt".to_vec(), wc_file(b"inside\n"));
+    wc_entries.insert(b"dir_to_file/local.txt".to_vec(), wc_file(b"dropped\n"));
+    // del_file was replaced locally by a directory -> kept when Git deletes del_file!
+    wc_entries.insert(b"del_file/local.txt".to_vec(), wc_file(b"kept dir\n"));
+    // Local file colliding with new_conflict_dir/added.txt -> dropped!
+    wc_entries.insert(
+        b"new_conflict_dir".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: local_blob.clone(),
+        },
+    );
+    // Local file below foreign_with_local -> directory must NOT become empty marker!
+    wc_entries.insert(
+        b"foreign_with_local/local.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: local_blob.clone(),
+        },
+    );
+    // Local file at foreign_beats_local_file -> conflicts with updated foreign leaf!
+    wc_entries.insert(
+        b"foreign_beats_local_file".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: local_blob,
+        },
+    );
+    wc_entries.insert(
+        b"smudge/.gitattributes".to_vec(),
+        wc_file(b"*.txt text eol=crlf\n"),
+    );
+    wc_entries.insert(b"smudge/doc.txt".to_vec(), wc_file(b"line1\r\nline2\r\n"));
+
+    let old_working_tree = crate::wc::tree::build_tree(f.repo.store(), &wc_entries).unwrap();
+    let empty_tree = store(&f.repo, &Tree::empty()).unwrap();
+    let git_bin = Git::find(&root).unwrap();
+    let cfg = config::read(&git_bin, &f.repo).unwrap();
+    let mut reader = CatFile::start_without_replacements(&git_bin).unwrap();
+    let mut probe_cache = HashMap::new();
+    let mut budget_cache = TreeBudgetCache::new();
+    let mut tree_cache = ParsedGitTreeCache::default();
+    let mut attrs_loader = AttributesLoader::new(&f.repo, &cfg);
+    let mut scratch = AttributeScratch::new(&f.repo, &cfg);
+
+    let actual = checkout_tree_for_move(
+        &f.repo,
+        &git_bin,
+        &cfg,
+        &mut reader,
+        &empty_tree,
+        CheckoutMove {
+            old_commit: Some(&c1),
+            new_commit: &c2,
+            old_working_tree: &old_working_tree,
+            fallback_tree: &empty_tree,
+        },
+        &mut probe_cache,
+        &mut budget_cache,
+        &mut tree_cache,
+        &mut attrs_loader,
+        &mut scratch,
+    )
+    .unwrap();
+    let expected = reference_checkout_tree_for_move(
+        &f.repo,
+        &git_bin,
+        &cfg,
+        &mut reader,
+        &empty_tree,
+        Some(&c1),
+        &c2,
+        &old_working_tree,
+        &empty_tree,
+    );
+    assert_eq!(
+        actual, expected,
+        "structural diff tree must match reference flat-merge tree identically"
+    );
+
+    let actual_flat = flat(&f, &actual);
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(
+            f.repo.store(),
+            &actual_flat[b"smudge/doc.txt".as_slice()].target,
+        )
+        .unwrap(),
+        b"line1\r\nline2\r\nline3\r\n"
+    );
+    assert_eq!(
+        actual_flat[b"del_only_dir".as_slice()].kind,
+        EntryKind::File
+    );
+    assert!(actual_flat.contains_key(b"del_file/local.txt".as_slice()));
+    assert!(actual_flat.contains_key(b"deleted_dir/survivor.txt".as_slice()));
+    assert!(!actual_flat.contains_key(b"deleted_dir/old.txt".as_slice()));
+    assert!(!actual_flat.contains_key(b"deleted_in_wc/keep.txt".as_slice()));
+    assert_eq!(
+        actual_flat[b"foreign_empty".as_slice()],
+        Entry {
+            kind: EntryKind::Directory,
+            target: empty_tree.clone(),
+        }
+    );
+    assert!(actual_flat.contains_key(b"foreign_with_local/local.txt".as_slice()));
+    assert_eq!(
+        actual_flat[b"foreign_beats_local_file".as_slice()],
+        Entry {
+            kind: EntryKind::Directory,
+            target: empty_tree,
+        }
+    );
+}
+
+#[test]
+fn checkout_tree_for_move_falls_back_when_needed_old_subtree_is_pruned() {
+    let (f, _env) = start_repo("pruned-old-subtree");
+    let root = root(&f);
+    fs::create_dir_all(root.join("changed")).unwrap();
+    fs::create_dir_all(root.join("unchanged")).unwrap();
+    fs::write(root.join("changed/a.txt"), b"v1\n").unwrap();
+    fs::write(root.join("unchanged/b.txt"), b"same\n").unwrap();
+    git(&root, &["add", "."]);
+    let c1_hex = commit_empty(&f, "c1");
+    let old_changed_tree_hex = text(&git(&root, &["rev-parse", "HEAD:changed"]));
+
+    fs::write(root.join("changed/a.txt"), b"v2\n").unwrap();
+    git(&root, &["add", "changed/a.txt"]);
+    let c2_hex = commit_empty(&f, "c2");
+
+    // Remove only the loose Git tree object for c1's `changed/` subtree,
+    // leaving c1's commit and root tree intact.
+    let shard = &old_changed_tree_hex[..2];
+    let rest = &old_changed_tree_hex[2..];
+    let loose_path = root.join(".git/objects").join(shard).join(rest);
+    assert!(
+        loose_path.exists(),
+        "expected loose tree object at {loose_path:?}"
+    );
+    fs::remove_file(&loose_path).unwrap();
+
+    let git_bin = Git::find(&root).unwrap();
+    let cfg = config::read(&git_bin, &f.repo).unwrap();
+    let mut reader = CatFile::start_without_replacements(&git_bin).unwrap();
+    let empty_tree = store(&f.repo, &Tree::empty()).unwrap();
+    let fallback_blob = store_file(
+        f.repo.store(),
+        f.repo.config().hash,
+        b"fallback\n",
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let fallback_tree = store(
+        &f.repo,
+        &Tree::new(vec![TreeEntry {
+            name: b"fallback.txt".to_vec(),
+            kind: EntryKind::File,
+            target: fallback_blob,
+        }])
+        .unwrap(),
+    )
+    .unwrap();
+    let c1_id = parse_git_id(&c1_hex);
+    let c2_id = parse_git_id(&c2_hex);
+    let mut probe_cache = HashMap::new();
+    let mut budget_cache = TreeBudgetCache::new();
+    let mut tree_cache = ParsedGitTreeCache::default();
+    let mut attrs_loader = AttributesLoader::new(&f.repo, &cfg);
+
+    // Build a non-empty working tree containing `changed/` so the diff needs c1:changed.
+    let mut wc_entries = BTreeMap::new();
+    wc_entries.insert(
+        b"changed/a.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: store_file(
+                f.repo.store(),
+                f.repo.config().hash,
+                b"v1\n",
+                &ChunkerParams::default(),
+            )
+            .unwrap(),
+        },
+    );
+    let old_working_tree = crate::wc::tree::build_tree(f.repo.store(), &wc_entries).unwrap();
+    let mut scratch = AttributeScratch::new(&f.repo, &cfg);
+
+    let result = checkout_tree_for_move(
+        &f.repo,
+        &git_bin,
+        &cfg,
+        &mut reader,
+        &empty_tree,
+        CheckoutMove {
+            old_commit: Some(&c1_id),
+            new_commit: &c2_id,
+            old_working_tree: &old_working_tree,
+            fallback_tree: &fallback_tree,
+        },
+        &mut probe_cache,
+        &mut budget_cache,
+        &mut tree_cache,
+        &mut attrs_loader,
+        &mut scratch,
+    )
+    .unwrap();
+    assert_eq!(result, fallback_tree);
+}
+
+#[test]
+fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
+    let f = fixture();
+    let target_a = store_file(
+        f.repo.store(),
+        f.repo.config().hash,
+        b"alpha\n",
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let target_b = store_file(
+        f.repo.store(),
+        f.repo.config().hash,
+        b"beta\n",
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let link_target = store_blob(f.repo.store(), b"dest").unwrap();
+    let mut entries = BTreeMap::new();
+    entries.insert(
+        b"a.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: target_a.clone(),
+        },
+    );
+    let tree = crate::wc::tree::build_tree(f.repo.store(), &entries).unwrap();
+    let wc_state_path = crate::wc::state::path(&f.repo);
+
+    // 1. Missing wc-state file: zero flatten_tree calls and file is not created.
+    let _ = take_flatten_tree_calls();
+    filter_wc_state(&f.repo, &tree).unwrap();
+    assert_eq!(take_flatten_tree_calls(), 0);
+    assert!(!wc_state_path.exists());
+
+    // 2. Only Normal + SymlinkAsFile records: zero flatten_tree calls and no save.
+    let mut state = WcState::new(10);
+    state.records.insert(
+        b"a.txt".to_vec(),
+        WcRecord {
+            state: PathState::Normal(Entry {
+                kind: EntryKind::File,
+                target: target_a.clone(),
+            }),
+            size: 6,
+            mtime_ns: 1,
+        },
+    );
+    state.records.insert(
+        b"link".to_vec(),
+        WcRecord {
+            state: PathState::SymlinkAsFile {
+                target: link_target,
+            },
+            size: 4,
+            mtime_ns: 1,
+        },
+    );
+    state.save(&f.repo).unwrap();
+    let old_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&wc_state_path)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+
+    let _ = take_flatten_tree_calls();
+    filter_wc_state(&f.repo, &tree).unwrap();
+    assert_eq!(take_flatten_tree_calls(), 0);
+    assert_eq!(
+        fs::metadata(&wc_state_path).unwrap().modified().unwrap(),
+        old_time,
+        "wc-state must not be rewritten when no special records exist"
+    );
+
+    // 3. Matching special record: walks tree once, keeps record, does NOT rewrite wc-state.
+    state.records.insert(
+        b"a.txt".to_vec(),
+        WcRecord {
+            state: PathState::Unmaterialized {
+                entry: Entry {
+                    kind: EntryKind::File,
+                    target: target_a.clone(),
+                },
+                reason: b"keep".to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+        },
+    );
+    state.save(&f.repo).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&wc_state_path)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+
+    let _ = take_flatten_tree_calls();
+    filter_wc_state(&f.repo, &tree).unwrap();
+    assert_eq!(take_flatten_tree_calls(), 1);
+    assert_eq!(
+        fs::metadata(&wc_state_path).unwrap().modified().unwrap(),
+        old_time,
+        "wc-state must not be rewritten when no special records are removed"
+    );
+
+    // 4. Stale Unmaterialized, Pending, and ConflictWritten records are pruned and saved.
+    state.records.insert(
+        b"stale_unmat".to_vec(),
+        WcRecord {
+            state: PathState::Unmaterialized {
+                entry: Entry {
+                    kind: EntryKind::File,
+                    target: target_b.clone(),
+                },
+                reason: b"stale".to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+        },
+    );
+    state.records.insert(
+        b"stale_pending".to_vec(),
+        WcRecord {
+            state: PathState::Pending {
+                wanted: Some(Entry {
+                    kind: EntryKind::File,
+                    target: target_b.clone(),
+                }),
+                disk: target_a,
+                reason: b"pending".to_vec(),
+            },
+            size: 1,
+            mtime_ns: 1,
+        },
+    );
+    state.records.insert(
+        b"stale_conflict".to_vec(),
+        WcRecord {
+            state: PathState::ConflictWritten {
+                conflict: target_b,
+                written: None,
+            },
+            size: 0,
+            mtime_ns: 0,
+        },
+    );
+    state.save(&f.repo).unwrap();
+
+    let _ = take_flatten_tree_calls();
+    filter_wc_state(&f.repo, &tree).unwrap();
+    assert_eq!(take_flatten_tree_calls(), 1);
+    let reloaded = WcState::load(&f.repo).unwrap();
+    assert!(reloaded.records.contains_key(b"a.txt".as_slice()));
+    assert!(reloaded.records.contains_key(b"link".as_slice()));
+    assert!(!reloaded.records.contains_key(b"stale_unmat".as_slice()));
+    assert!(!reloaded.records.contains_key(b"stale_pending".as_slice()));
+    assert!(!reloaded.records.contains_key(b"stale_conflict".as_slice()));
 }
 
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {

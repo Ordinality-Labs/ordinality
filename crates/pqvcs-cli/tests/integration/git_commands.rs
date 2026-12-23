@@ -437,6 +437,218 @@ fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
     assert!(!stderr.contains("unknown field name"), "{stderr}");
 }
 
+fn git_supports_reftable() -> bool {
+    let version_out = Command::new("git").arg("version").output().unwrap();
+    assert!(version_out.status.success(), "{version_out:?}");
+    let version_text = String::from_utf8_lossy(&version_out.stdout);
+    let version = version_text.strip_prefix("git version ").unwrap();
+    let mut parts = version.split('.');
+    let major = parts.next().unwrap().parse::<u32>().unwrap();
+    let minor = parts.next().unwrap().parse::<u32>().unwrap();
+    (major, minor) >= (2, 45)
+}
+
+fn init_colocated_with_backend(sor: &OrdHarness, ref_format: &str) {
+    git_ok(
+        sor,
+        &[
+            "init",
+            "--quiet",
+            "--template=",
+            &format!("--ref-format={ref_format}"),
+            "-b",
+            "main",
+        ],
+    );
+    git_ok(sor, &["config", "--local", "core.autocrlf", "false"]);
+    fs::write(sor.work().join("note.txt"), b"one\n").unwrap();
+    git_ok(sor, &["add", "note.txt"]);
+    git_ok(sor, &["commit", "-q", "-m", "one"]);
+    ok(ord_command(sor, &["init"]));
+    ok(ord_command(sor, &["git", "sync"]));
+}
+
+fn current_working_copy_parents(sor: &OrdHarness) -> Vec<pqvcs_kernel::hash::ObjectId> {
+    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
+    let wc = pqvcs_kernel::history::Change::decode(&repo.store().get(&view.working_copy).unwrap())
+        .unwrap();
+    wc.parents
+}
+
+fn assert_orphan_branch_flow(name: &str, ref_format: &str) {
+    let sor = OrdHarness::new(name);
+    init_colocated_with_backend(&sor, ref_format);
+    let main_before = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
+
+    git_ok(&sor, &["switch", "--orphan", "fresh"]);
+    let status_out = ok(ord_command(&sor, &["status"]));
+    let status_text = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status_text.contains("  branch: fresh (unborn)\n"),
+        "expected unborn fresh branch in status:\n{status_text}"
+    );
+    assert!(
+        status_text.contains("  HEAD: none\n"),
+        "expected HEAD: none for unborn branch:\n{status_text}"
+    );
+    assert_eq!(
+        git_ok(&sor, &["symbolic-ref", "HEAD"]),
+        b"refs/heads/fresh\n"
+    );
+    assert!(
+        current_working_copy_parents(&sor).is_empty(),
+        "working copy parents should be empty on unborn branch"
+    );
+
+    fs::write(sor.work().join("fresh.txt"), b"hello fresh\n").unwrap();
+    ok(ord_command(&sor, &["save", "-m", "first on fresh"]));
+
+    assert_eq!(
+        git_ok(&sor, &["symbolic-ref", "HEAD"]),
+        b"refs/heads/fresh\n"
+    );
+    let fresh_commit = git_ok(&sor, &["rev-parse", "refs/heads/fresh"]);
+    let head_commit = git_ok(&sor, &["rev-parse", "HEAD"]);
+    assert_eq!(head_commit, fresh_commit);
+    assert_ne!(fresh_commit, main_before);
+    assert_eq!(git_ok(&sor, &["rev-parse", "refs/heads/main"]), main_before);
+    ok(ord_command(&sor, &["verify"]));
+}
+
+fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
+    let sor = OrdHarness::new(name);
+    init_colocated_with_backend(&sor, ref_format);
+    let main_commit = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
+
+    // Create a commit on an unmanaged symbolic ref without advancing main.
+    git_ok(&sor, &["checkout", "--detach", "-q", "refs/heads/main"]);
+    fs::write(sor.work().join("feature.txt"), b"from feature\n").unwrap();
+    git_ok(&sor, &["add", "feature.txt"]);
+    git_ok(&sor, &["commit", "-q", "-m", "feature commit"]);
+    let feature_commit = git_ok(&sor, &["rev-parse", "HEAD"]);
+    let feature_hex = String::from_utf8_lossy(&feature_commit).trim().to_owned();
+    git_ok(&sor, &["update-ref", "refs/custom/feature", &feature_hex]);
+    git_ok(&sor, &["symbolic-ref", "HEAD", "refs/custom/feature"]);
+
+    ok(ord_command(&sor, &["git", "sync"]));
+
+    assert_eq!(
+        git_ok(&sor, &["symbolic-ref", "HEAD"]),
+        b"refs/custom/feature\n"
+    );
+    assert_eq!(git_ok(&sor, &["rev-parse", "refs/heads/main"]), main_commit);
+    {
+        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        let mapping = pqvcs_cli::git::mapping::load(&repo, &idx).unwrap();
+        let mapped_rev = mapping
+            .revision_for_git(&git_id(&feature_commit))
+            .expect("unmanaged HEAD commit must be imported into mapping")
+            .clone();
+        assert_eq!(current_working_copy_parents(&sor), vec![mapped_rev]);
+    }
+
+    let ops_after_sync = op_count(&sor);
+    let status_out = ok(ord_command(&sor, &["status"]));
+    let status_text = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status_text.contains("  branch: refs/custom/feature\n"),
+        "expected unmanaged ref name in status:\n{status_text}"
+    );
+    assert!(
+        status_text.contains(&format!("  HEAD: {}\n", &feature_hex[..12])),
+        "expected resolved HEAD commit in status:\n{status_text}"
+    );
+    assert_eq!(
+        git_ok(&sor, &["symbolic-ref", "HEAD"]),
+        b"refs/custom/feature\n"
+    );
+    assert_eq!(
+        op_count(&sor),
+        ops_after_sync,
+        "repeated status on unchanged unmanaged symbolic HEAD should not record extra ops"
+    );
+
+    // Move the unmanaged ref in Git to a new commit and verify subsequent sync imports it.
+    fs::write(sor.work().join("feature.txt"), b"from feature v2\n").unwrap();
+    git_ok(&sor, &["add", "feature.txt"]);
+    git_ok(&sor, &["commit", "-q", "-m", "feature commit 2"]);
+    let feature_commit_2 = git_ok(&sor, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git_ok(&sor, &["rev-parse", "refs/custom/feature"]),
+        feature_commit_2
+    );
+
+    ok(ord_command(&sor, &["git", "sync"]));
+    assert_eq!(
+        git_ok(&sor, &["symbolic-ref", "HEAD"]),
+        b"refs/custom/feature\n"
+    );
+    {
+        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        let mapping = pqvcs_cli::git::mapping::load(&repo, &idx).unwrap();
+        let mapped_rev_2 = mapping
+            .revision_for_git(&git_id(&feature_commit_2))
+            .expect("updated unmanaged HEAD commit must be imported into mapping")
+            .clone();
+        assert_eq!(current_working_copy_parents(&sor), vec![mapped_rev_2]);
+    }
+
+    // Saving in Ordinality while on an unmanaged symbolic HEAD must detach HEAD
+    // at the new exported commit without modifying refs/custom/feature.
+    fs::write(sor.work().join("feature.txt"), b"saved via ord\n").unwrap();
+    ok(ord_command(&sor, &["save", "-m", "save from unmanaged"]));
+
+    let mut sym = Command::new("git");
+    sym.current_dir(sor.work())
+        .args(["symbolic-ref", "-q", "HEAD"]);
+    isolate_git(&mut sym, &sor);
+    let sym_out = sym.output().unwrap();
+    assert!(
+        !sym_out.status.success(),
+        "HEAD must be detached after ord save from unmanaged symbolic HEAD"
+    );
+    let detached_head = git_ok(&sor, &["rev-parse", "HEAD"]);
+    assert_ne!(detached_head, feature_commit_2);
+    assert_eq!(
+        git_ok(&sor, &["rev-parse", "refs/custom/feature"]),
+        feature_commit_2,
+        "unmanaged ref must never be modified by ord export"
+    );
+    ok(ord_command(&sor, &["verify"]));
+}
+
+#[test]
+fn orphan_branch_status_and_save_preserves_head_in_files_repo() {
+    assert_orphan_branch_flow("git-orphan-files", "files");
+}
+
+#[test]
+fn orphan_branch_status_and_save_preserves_head_in_reftable_repo() {
+    if !git_supports_reftable() {
+        eprintln!("skipping reftable orphan branch test: installed git is older than 2.45");
+        return;
+    }
+    assert_orphan_branch_flow("git-orphan-reftable", "reftable");
+}
+
+#[test]
+fn unmanaged_symbolic_head_sync_and_save_in_files_repo() {
+    assert_unmanaged_symbolic_head_flow("git-unmanaged-head-files", "files");
+}
+
+#[test]
+fn unmanaged_symbolic_head_sync_and_save_in_reftable_repo() {
+    if !git_supports_reftable() {
+        eprintln!("skipping reftable unmanaged HEAD test: installed git is older than 2.45");
+        return;
+    }
+    assert_unmanaged_symbolic_head_flow("git-unmanaged-head-reftable", "reftable");
+}
+
 fn git_in(dir: &std::path::Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
     let mut command = Command::new("git");
     command.current_dir(dir).args(args);

@@ -2,8 +2,8 @@ mod export {
     use std::fs;
 
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-    use pqvcs_kernel::git::{GitSyncRecord, ObjectFormat};
-    use pqvcs_kernel::history::{ChangeId, ConflictOrigin, ConflictSide};
+    use pqvcs_kernel::git::{GitSyncRecord, HeadState, ObjectFormat};
+    use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide};
 
     use super::super::*;
     use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
@@ -421,7 +421,7 @@ mod export {
         assert_eq!(blocked.commits[0].revision, independent);
         assert!(blocked.head.is_none());
         assert_eq!(blocked.updates.len(), 1);
-        assert_eq!(blocked.updates[0].name, b"refs/sor/parked/other/topic/2");
+        assert_eq!(blocked.updates[0].name, b"refs/sor/parked/other%2Ftopic/2");
         assert!(blocked
             .warnings
             .iter()
@@ -450,6 +450,8 @@ mod export {
             time_ms: 1000,
             change_id: change.id,
             message: b"observed\n".to_vec(),
+            ord_signer: None,
+            ord_agent_run: None,
         })
         .unwrap();
         let git = scratch
@@ -668,7 +670,8 @@ mod export {
 
         let cfg = config::read(&scratch.git, repo).unwrap();
         let empty = tree(repo, vec![]);
-        let attrs = Attributes::from_tree(repo, &empty, &cfg).unwrap();
+        let mut attrs_loader = AttributesLoader::new(repo, &cfg);
+        let attrs = attrs_loader.load(repo, &empty).unwrap();
         let mut scratch_attr = AttributeScratch::new(repo, &cfg);
         let mut objects = Objects {
             repo,
@@ -678,14 +681,14 @@ mod export {
             reader: None,
             checker: None,
         };
-        let mut builder = TreeBuilder {
-            objects: &mut objects,
-            attrs: &attrs,
-            parent_attrs: None,
-            scratch: &mut scratch_attr,
-            inherited: &[],
-            kept: Vec::new(),
-        };
+        let mut builder = TreeBuilder::new(
+            &mut objects,
+            &mut attrs_loader,
+            &attrs,
+            None,
+            &mut scratch_attr,
+            &[],
+        );
         let direct_err = builder
             .directory(b"", Some(&subtree), None, &[])
             .unwrap_err();
@@ -732,7 +735,8 @@ mod export {
 
         let cfg = config::read(&scratch.git, repo).unwrap();
         let empty = tree(repo, vec![]);
-        let attrs = Attributes::from_tree(repo, &empty, &cfg).unwrap();
+        let mut attrs_loader = AttributesLoader::new(repo, &cfg);
+        let attrs = attrs_loader.load(repo, &empty).unwrap();
         let mut scratch_attr = AttributeScratch::new(repo, &cfg);
         let mut objects = Objects {
             repo,
@@ -742,14 +746,14 @@ mod export {
             reader: None,
             checker: None,
         };
-        let mut builder = TreeBuilder {
-            objects: &mut objects,
-            attrs: &attrs,
-            parent_attrs: None,
-            scratch: &mut scratch_attr,
-            inherited: &[],
-            kept: Vec::new(),
-        };
+        let mut builder = TreeBuilder::new(
+            &mut objects,
+            &mut attrs_loader,
+            &attrs,
+            None,
+            &mut scratch_attr,
+            &[],
+        );
         let direct_err = builder
             .directory(b"", Some(&subtree), None, &[])
             .unwrap_err();
@@ -1100,6 +1104,269 @@ mod export {
         ));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn rehydrate_commits_reuses_batch_sessions_across_chain() {
+        let mut scratch = Scratch::new();
+        let repo = &scratch.fixture.repo;
+        let tree1 = tree(
+            repo,
+            vec![entry(b"a.txt", EntryKind::File, blob(repo, b"one\n"))],
+        );
+        let rev1 = scratch.revision(1, &tree1, &[]);
+        let tree2 = tree(
+            repo,
+            vec![entry(b"a.txt", EntryKind::File, blob(repo, b"two\n"))],
+        );
+        let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+        let tree3 = tree(
+            repo,
+            vec![entry(b"a.txt", EntryKind::File, blob(repo, b"three\n"))],
+        );
+        let rev3 = scratch.revision(3, &tree3, std::slice::from_ref(&rev2));
+        scratch.save(&rev3, &[(b"main", &rev3)]);
+
+        let report = scratch.plan();
+        assert!(report.warnings.is_empty());
+        assert_eq!(report.commits.len(), 3);
+        let record_ids: Vec<ObjectId> = report.commits.iter().map(|c| c.record.clone()).collect();
+        for commit in &report.commits {
+            scratch.remove_object(&commit.git);
+        }
+
+        let log_path = scratch.fixture.repo.dir().join("rehydrate-spawns.log");
+        let real_git_path = crate::git::binary::find_on_path().unwrap();
+        let wrapper = crate::git::binary::test_support::fake_git(
+            scratch.fixture.repo.dir(),
+            "git-rehydrate-log",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+                crate::git::binary::test_support::shell_quote(&log_path),
+                crate::git::binary::test_support::shell_quote(&real_git_path),
+            ),
+            "",
+        );
+        let mut env = EnvGuard::new();
+        env.set("ORD_GIT", &wrapper);
+        let git = Git::find(scratch.fixture.repo.root()).unwrap();
+        let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+        let mapping = mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
+        fs::write(&log_path, b"").unwrap();
+
+        let warnings =
+            rehydrate_commits(&scratch.fixture.repo, &git, &cfg, &mapping, &record_ids).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        let spawns: Vec<String> = fs::read_to_string(&log_path)
+            .unwrap()
+            .lines()
+            .map(ToOwned::to_owned)
+            .collect();
+        let batch_check_spawns = spawns
+            .iter()
+            .filter(|line| line.contains("cat-file --batch-check"))
+            .count();
+        let full_batch_spawns = spawns
+            .iter()
+            .filter(|line| line.contains("cat-file --batch") && !line.contains("--batch-check"))
+            .count();
+        assert!(
+            batch_check_spawns <= 1,
+            "expected at most 1 cat-file --batch-check spawn across 3-commit chain, got {batch_check_spawns}: {spawns:?}"
+        );
+        assert!(
+            full_batch_spawns <= 1,
+            "expected at most 1 cat-file --batch spawn across 3-commit chain, got {full_batch_spawns}: {spawns:?}"
+        );
+        for commit in &report.commits {
+            assert!(loose_object_exists(&git, &commit.git));
+        }
+    }
+
+    #[test]
+    fn sequential_export_skips_parent_tree_reads_and_reloads_disk_attributes_once() {
+        let mut scratch = Scratch::new();
+        let dir_count = 32_usize;
+        let mut subdirs: Vec<TreeEntry> = (0..dir_count)
+            .map(|i| {
+                let file_blob = blob(&scratch.fixture.repo, format!("init {i}\n").as_bytes());
+                let sub = tree(
+                    &scratch.fixture.repo,
+                    vec![entry(b"file.txt", EntryKind::File, file_blob)],
+                );
+                entry(format!("d{i:02}").as_bytes(), EntryKind::Directory, sub)
+            })
+            .collect();
+
+        let root0 = tree(&scratch.fixture.repo, subdirs.clone());
+        let mut prev_rev = scratch.revision(1, &root0, &[]);
+        let view0 = scratch.save(&prev_rev, &[(b"main", &prev_rev)]);
+        let report0 = scratch.plan();
+        scratch.remember_export(&view0, &report0);
+
+        // Record 5 sequential Ordinality revisions without exporting yet.
+        let commit_count = 5_usize;
+        for step in 0..commit_count {
+            let updated = blob(
+                &scratch.fixture.repo,
+                format!("updated {step}\n").as_bytes(),
+            );
+            let sub = tree(
+                &scratch.fixture.repo,
+                vec![entry(b"file.txt", EntryKind::File, updated)],
+            );
+            subdirs[step].target = sub;
+            let root = tree(&scratch.fixture.repo, subdirs.clone());
+            let rev = scratch.revision(
+                u8::try_from(step + 2).unwrap(),
+                &root,
+                std::slice::from_ref(&prev_rev),
+            );
+            scratch.save(&rev, &[(b"main", &rev)]);
+            prev_rev = rev;
+        }
+
+        let _ = take_export_git_tree_reads();
+        let _ = super::super::super::attributes::take_disk_attribute_reads();
+        let _ = super::super::super::attributes::take_ord_attr_tree_decodes();
+
+        let report = scratch.plan();
+        assert!(report.warnings.is_empty());
+        assert_eq!(report.commits.len(), commit_count);
+
+        let git_tree_reads = take_export_git_tree_reads();
+        let disk_attr_reads = super::super::super::attributes::take_disk_attribute_reads();
+        let ord_tree_decodes = super::super::super::attributes::take_ord_attr_tree_decodes();
+
+        // Each commit reads only its parent root + 1 changed parent directory
+        // (2 reads per commit = 10 total). Unchanged sibling directories must
+        // reuse via Objects::exists without calling Objects::read.
+        assert_eq!(
+            git_tree_reads,
+            commit_count * 2,
+            "unchanged directories must not read parent Git tree bodies (got {git_tree_reads})"
+        );
+        // Disk attributes (global + .git/info/attributes) are read once for the entire export session.
+        assert!(
+            disk_attr_reads <= 2,
+            "disk attributes must be read once per export session (got {disk_attr_reads})"
+        );
+        // Base parent tree (1 + 32 = 33) + 5 commits * (root + 1 changed dir = 2) = 43 decodes.
+        assert_eq!(
+            ord_tree_decodes,
+            (1 + dir_count) + commit_count * 2,
+            "unchanged Ordinality subtrees must not be re-decoded across commits (got {ord_tree_decodes})"
+        );
+
+        let tip = &report.commits[commit_count - 1].git;
+        scratch.git(&["update-ref", "refs/heads/main", &git_hex(tip)]);
+        assert!(scratch.git(&["fsck", "--strict"]).is_empty());
+    }
+
+    #[test]
+    fn rehydrate_commits_reuses_unchanged_parent_subtrees_and_matches_tree_ids() {
+        let mut scratch = Scratch::new();
+        let dir_count = 32_usize;
+        let mut subdirs: Vec<TreeEntry> = (0..dir_count)
+            .map(|i| {
+                let file_blob = blob(&scratch.fixture.repo, format!("init {i}\n").as_bytes());
+                let sub = tree(
+                    &scratch.fixture.repo,
+                    vec![entry(b"file.txt", EntryKind::File, file_blob)],
+                );
+                entry(format!("d{i:02}").as_bytes(), EntryKind::Directory, sub)
+            })
+            .collect();
+
+        let root0 = tree(&scratch.fixture.repo, subdirs.clone());
+        let mut prev_rev = scratch.revision(1, &root0, &[]);
+        let view0 = scratch.save(&prev_rev, &[(b"main", &prev_rev)]);
+        let report0 = scratch.plan();
+        scratch.remember_export(&view0, &report0);
+        let base_git = report0.commits[0].git.clone();
+        scratch.git(&["update-ref", "refs/heads/main", &git_hex(&base_git)]);
+
+        // Export a chain of 4 commits, each modifying 1 directory.
+        let commit_count = 4_usize;
+        for step in 0..commit_count {
+            let updated = blob(
+                &scratch.fixture.repo,
+                format!("rehydrate {step}\n").as_bytes(),
+            );
+            let sub = tree(
+                &scratch.fixture.repo,
+                vec![entry(b"file.txt", EntryKind::File, updated)],
+            );
+            subdirs[step].target = sub;
+            let root = tree(&scratch.fixture.repo, subdirs.clone());
+            let rev = scratch.revision(
+                u8::try_from(step + 2).unwrap(),
+                &root,
+                std::slice::from_ref(&prev_rev),
+            );
+            scratch.save(&rev, &[(b"main", &rev)]);
+            prev_rev = rev;
+        }
+        let report = scratch.plan();
+        assert!(report.warnings.is_empty());
+        assert_eq!(report.commits.len(), commit_count);
+
+        // Prune the 4 newly exported commits and their root/changed trees from Git
+        // while keeping base_git and its 32 untouched subtree objects intact.
+        let mut record_ids = Vec::new();
+        let mut expected_trees = Vec::new();
+        for exported in &report.commits {
+            let rec = scratch.record_of(exported);
+            let parsed = parse_commit_body(FORMAT, &rec.body).unwrap();
+            expected_trees.push(parsed.tree.clone());
+            scratch.remove_object(&exported.git);
+            scratch.remove_object(&parsed.tree);
+            record_ids.push(exported.record.clone());
+        }
+
+        let f = &scratch.fixture;
+        let cfg = config::read(&scratch.git, &f.repo).unwrap();
+        let mapping = mapping::load(&f.repo, &f.idx).unwrap();
+
+        let _ = take_export_git_tree_reads();
+        let _ = super::super::super::attributes::take_disk_attribute_reads();
+        let _ = super::super::super::attributes::take_ord_attr_tree_decodes();
+
+        let warnings =
+            rehydrate_commits(&f.repo, &scratch.git, &cfg, &mapping, &record_ids).unwrap();
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+
+        let git_tree_reads = take_export_git_tree_reads();
+        let disk_attr_reads = super::super::super::attributes::take_disk_attribute_reads();
+        let ord_tree_decodes = super::super::super::attributes::take_ord_attr_tree_decodes();
+
+        // Each rehydrated commit reads only its parent root + 1 changed subdir (2 reads).
+        assert_eq!(
+            git_tree_reads,
+            commit_count * 2,
+            "rehydrate_commits must reuse unchanged parent subtrees (got {git_tree_reads} reads)"
+        );
+        assert!(
+            disk_attr_reads <= 2,
+            "rehydrate_commits must load disk attributes once (got {disk_attr_reads})"
+        );
+        assert_eq!(
+            ord_tree_decodes,
+            (1 + dir_count) + commit_count * 2,
+            "rehydrate_commits must cache Ordinality subtree scans (got {ord_tree_decodes})"
+        );
+
+        // Verify bit-identical commit and tree IDs and full Git integrity.
+        for (exported, expected_tree) in report.commits.iter().zip(&expected_trees) {
+            let body = scratch.raw("commit", &exported.git);
+            let parsed = parse_commit_body(FORMAT, &body).unwrap();
+            assert_eq!(&parsed.tree, expected_tree);
+        }
+        let tip = &report.commits[commit_count - 1].git;
+        scratch.git(&["update-ref", "refs/heads/main", &git_hex(tip)]);
+        assert!(scratch.git(&["fsck", "--strict"]).is_empty());
+    }
+
     #[test]
     fn root_gitattributes_change_reexports_nested_subdirectories_and_preserves_overrides() {
         let mut scratch = Scratch::new();
@@ -1320,13 +1587,20 @@ mod export {
         // Prune the unreferenced child commit while keeping refs/heads/main at parent.
         scratch.git(&["gc", "--prune=now", "--quiet"]);
         let cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+        let mapping = mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
         let commit_records: Vec<ObjectId> = report2
             .commits
             .iter()
             .map(|exported| exported.record.clone())
             .collect();
-        let warnings =
-            rehydrate_commits(&scratch.fixture.repo, &scratch.git, &cfg, &commit_records).unwrap();
+        let warnings = rehydrate_commits(
+            &scratch.fixture.repo,
+            &scratch.git,
+            &cfg,
+            &mapping,
+            &commit_records,
+        )
+        .unwrap();
         assert!(
             warnings.is_empty(),
             "rehydrate_commits should rebuild CRLF text=auto commit without warnings: {warnings:?}"
@@ -1338,6 +1612,159 @@ mod export {
         .trim()
         .to_owned();
         assert_eq!(rebuilt_tree_hex, git_hex(&parsed2.tree));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn export_reuses_unchanged_filtered_parent_blobs_and_batches_clean() {
+        let mut scratch = Scratch::new();
+        let root = scratch.fixture.repo.root().to_owned();
+        fs::create_dir(root.join("tools")).unwrap();
+        fs::write(root.join("tools/upper.sh"), b"tr a-z A-Z\n").unwrap();
+        scratch.git(&["config", "filter.upper.clean", "sh tools/upper.sh"]);
+        scratch.git(&["config", "filter.upper.required", "true"]);
+
+        let log_path = scratch.fixture.repo.dir().join("export-git.log");
+        let wrapper_dir = scratch.fixture.repo.dir().join("wrapper-bin");
+        fs::create_dir(&wrapper_dir).unwrap();
+        let real_git_path = crate::git::binary::find_on_path().unwrap();
+        let wrapper = crate::git::binary::test_support::fake_git(
+            &wrapper_dir,
+            "git",
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
+                crate::git::binary::test_support::shell_quote(&log_path),
+                crate::git::binary::test_support::shell_quote(&real_git_path),
+            ),
+            "",
+        );
+        scratch._env.set("ORD_GIT", &wrapper);
+        scratch.git = Git::find(&root).unwrap();
+
+        let utf16le: Vec<u8> = "hi\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let rules = b"*.id ident\n*.enc working-tree-encoding=UTF-16LE\n*.up filter=upper\n";
+        let repo = &scratch.fixture.repo;
+
+        // Commit 1: 11 ident files + 1 encoded + 1 filtered file -> 1 batched hash-object --stdin-paths call.
+        let mut entries_v1 = vec![
+            entry(b".gitattributes", EntryKind::File, blob(repo, rules)),
+            entry(b"doc.enc", EntryKind::File, blob(repo, &utf16le)),
+            entry(b"doc.up", EntryKind::File, blob(repo, b"hello\n")),
+        ];
+        let mut ident_blobs = Vec::new();
+        for i in 0..11 {
+            let b = blob(
+                repo,
+                format!("file {i} $Id: 0000000000000000000000000000000000000000 $\n").as_bytes(),
+            );
+            ident_blobs.push(b.clone());
+            entries_v1.push(entry(format!("f_{i:02}.id").as_bytes(), EntryKind::File, b));
+        }
+        let tree1 = tree(repo, entries_v1);
+        let rev1 = scratch.revision(1, &tree1, &[]);
+        let view1 = scratch.save(&rev1, &[(b"main", &rev1)]);
+        let report1 = scratch.plan();
+        assert!(report1.warnings.is_empty());
+        scratch.remember_export(&view1, &report1);
+
+        let rec1 = scratch.record_of(&report1.commits[0]);
+        let git_entries1 = scratch.tree_of(&parse_commit_body(FORMAT, &rec1.body).unwrap().tree);
+        assert_eq!(
+            scratch.raw("blob", &get(&git_entries1, b"doc.enc").id),
+            b"hi\n"
+        );
+        assert_eq!(
+            scratch.raw("blob", &get(&git_entries1, b"doc.up").id),
+            b"HELLO\n"
+        );
+        assert_eq!(
+            scratch.raw("blob", &get(&git_entries1, b"f_00.id").id),
+            b"file 0 $Id$\n"
+        );
+
+        let log1 = fs::read_to_string(&log_path).unwrap();
+        let batch_clean_1 = log1
+            .lines()
+            .filter(|line| line.contains("hash-object -w --stdin-paths"))
+            .count();
+        let single_clean_1 = log1
+            .lines()
+            .filter(|line| line.contains("hash-object -w --stdin "))
+            .count();
+        let scratch_config_1 = log1
+            .lines()
+            .filter(|line| line.contains("config -z --list") && !line.contains("--show-origin"))
+            .count();
+        assert_eq!(
+            batch_clean_1, 1,
+            "expected 1 batched hash-object call\n{log1}"
+        );
+        assert_eq!(
+            single_clean_1, 0,
+            "expected 0 single hash-object calls\n{log1}"
+        );
+        assert_eq!(
+            scratch_config_1, 0,
+            "expected 0 AttributeScratch config -z --list calls\n{log1}"
+        );
+
+        // Commit 2: edit 1 of the 11 ident files; 10 ident + doc.enc + doc.up are unchanged.
+        fs::write(&log_path, b"").unwrap();
+        let repo = &scratch.fixture.repo;
+        let mut entries_v2 = vec![
+            entry(b".gitattributes", EntryKind::File, blob(repo, rules)),
+            entry(b"doc.enc", EntryKind::File, blob(repo, &utf16le)),
+            entry(b"doc.up", EntryKind::File, blob(repo, b"hello\n")),
+        ];
+        for (i, orig_blob) in ident_blobs.iter().enumerate() {
+            let b = if i == 0 {
+                blob(
+                    repo,
+                    b"edited 0 $Id: 1111111111111111111111111111111111111111 $\n",
+                )
+            } else {
+                orig_blob.clone()
+            };
+            entries_v2.push(entry(format!("f_{i:02}.id").as_bytes(), EntryKind::File, b));
+        }
+        let tree2 = tree(repo, entries_v2);
+        let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+        scratch.save(&rev2, &[(b"main", &rev2)]);
+        let report2 = scratch.plan();
+        assert!(report2.warnings.is_empty());
+
+        let rec2 = scratch.record_of(&report2.commits[0]);
+        let git_entries2 = scratch.tree_of(&parse_commit_body(FORMAT, &rec2.body).unwrap().tree);
+        assert_eq!(
+            scratch.raw("blob", &get(&git_entries2, b"f_00.id").id),
+            b"edited 0 $Id$\n"
+        );
+        // All 10 unchanged ident siblings, doc.enc, and doc.up reused their parent blobs.
+        for i in 1..11 {
+            let name = format!("f_{i:02}.id");
+            assert_eq!(
+                get(&git_entries2, name.as_bytes()).id,
+                get(&git_entries1, name.as_bytes()).id
+            );
+        }
+        assert_eq!(
+            get(&git_entries2, b"doc.enc").id,
+            get(&git_entries1, b"doc.enc").id
+        );
+        assert_eq!(
+            get(&git_entries2, b"doc.up").id,
+            get(&git_entries1, b"doc.up").id
+        );
+
+        let log2 = fs::read_to_string(&log_path).unwrap();
+        let hash_object_calls_2 = log2
+            .lines()
+            .filter(|line| line.contains("hash-object"))
+            .count();
+        assert_eq!(
+            hash_object_calls_2, 1,
+            "expected exactly 1 hash-object call for 1-file edit\n{log2}"
+        );
     }
 
     #[test]

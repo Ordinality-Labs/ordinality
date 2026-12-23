@@ -64,7 +64,9 @@ fn a_fresh_repository_verifies_and_ord_verify_lists_the_device_key() {
     let key_hex = hex::encode(h.device.key().key_id().as_bytes());
     assert_eq!(
         render(&s),
-        format!("verified 2 operations by 1 signers; 7 objects\n  {key_hex} device\n")
+        format!(
+            "verified 2 operations by 1 signers; 7 objects\n  objects: 2 views, 2 changes, 2 trees, 1 blob\n  {key_hex} device\n"
+        )
     );
     h.close();
 
@@ -485,10 +487,33 @@ fn agent_runs_verify_and_list_the_agent_signer() {
         ]
     );
     assert!(render(&s).contains(&format!(
-        "  {} agent run {}\n",
+        "    {} agent run {}\n",
         hex::encode(agent.key().key_id().as_bytes()),
         "09".repeat(16)
     )));
+    assert_eq!(s.signers[1].delegator, Some(h.device.key().key_id()));
+    assert_eq!(s.signers[2].delegator, Some(h.device.key().key_id()));
+
+    // If an agent's delegator is absent from the active device signer list,
+    // render still lists the agent with its delegator key prefix so no verified
+    // signer is hidden.
+    let mut orphan_summary = s.clone();
+    orphan_summary
+        .signers
+        .retain(|signer| signer.kind != SignerKind::Device);
+    let orphan_rendered = render(&orphan_summary);
+    let delegator_prefix: String = hex::encode(h.device.key().key_id().as_bytes())
+        .chars()
+        .take(12)
+        .collect();
+    assert!(
+        orphan_rendered.contains(&format!(
+            "  {} agent run {} (delegated by {delegator_prefix})\n",
+            hex::encode(agent.key().key_id().as_bytes()),
+            "09".repeat(16)
+        )),
+        "{orphan_rendered}"
+    );
 }
 
 #[test]
@@ -751,6 +776,59 @@ fn ord_verify_takes_only_the_read_lock_and_writes_nothing() {
     assert_eq!(out.status.code(), Some(0));
     drop(held);
     assert_eq!(listing(&h.sor()), before);
+}
+
+#[test]
+fn parallel_verify_reports_earliest_failing_operation_across_corrupted_batches() {
+    let dir = TestDir::new("verify-parallel-earliest-op");
+    let mut h = Hist::new(dir.path(), HashAlgorithm::Sha384, Profile::Default);
+    h.init();
+
+    // Operation 1: snapshot with 12 files (> PARALLEL_OBJECT_THRESHOLD).
+    let op1_files: Vec<_> = (0u8..12)
+        .map(|i| file(&format!("op1-{i:02}.txt"), &[i; 32]))
+        .collect();
+    h.snapshot(&op1_files);
+
+    // Operation 2: snapshot with 12 different files.
+    let op2_files: Vec<_> = (0u8..12)
+        .map(|i| file(&format!("op2-{i:02}.txt"), &[i.wrapping_add(100); 32]))
+        .collect();
+    h.snapshot(&op2_files);
+
+    // Corrupt/remove multiple blobs in BOTH operation 1 and operation 2.
+    let op1_bad_a = pqvcs_kernel::object::Blob {
+        content: vec![3; 32],
+    }
+    .encode()
+    .unwrap();
+    let op1_bad_b = pqvcs_kernel::object::Blob {
+        content: vec![9; 32],
+    }
+    .encode()
+    .unwrap();
+    let op2_bad = pqvcs_kernel::object::Blob {
+        content: vec![105; 32],
+    }
+    .encode()
+    .unwrap();
+    let id1_a = ObjectId::of_encoded(HashAlgorithm::Sha384, &op1_bad_a);
+    let id1_b = ObjectId::of_encoded(HashAlgorithm::Sha384, &op1_bad_b);
+    let id2 = ObjectId::of_encoded(HashAlgorithm::Sha384, &op2_bad);
+
+    fs::remove_file(h.repo().store().object_path(&id1_a)).unwrap();
+    fs::write(h.repo().store().object_path(&id1_b), b"tampered").unwrap();
+    fs::remove_file(h.repo().store().object_path(&id2)).unwrap();
+
+    // Operation 1 must always be reported (never operation 2), and within
+    // operation 1 the deterministic frontier order must report id1_b first
+    // (entries are popped LIFO, so op1-09 precedes op1-03).
+    let expected_reason = format!("object {} doesn't hash to its ID", id1_b.render());
+    for _ in 0..5 {
+        let (position, reason) = failure(h.verify());
+        assert_eq!(position, 1);
+        assert_eq!(reason, expected_reason);
+    }
 }
 
 /// Every path under `dir` with its bytes.
