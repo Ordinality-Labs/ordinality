@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use pqvcs_hosted_service::operations::ServiceOperationsAdapter;
-use pqvcs_hosted_service::recovery::RecoveryCoordinator;
+use crate::operations::ServiceOperationsAdapter;
+use crate::recovery::RecoveryCoordinator;
 use pqvcs_hosted_store::recovery::{
     compare_safety_floors, RecoveryError, SafetyFloor, SafetyFloorAuthenticator, SafetyFloors,
     SignedSafetyFloors,
