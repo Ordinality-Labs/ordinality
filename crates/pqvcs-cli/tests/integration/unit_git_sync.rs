@@ -431,6 +431,7 @@ fn finish_clears_skip_worktree_when_pending_path_recovers_without_view_change() 
             },
             size: 6,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     wc_state.save(&scratch.fixture.repo).unwrap();
@@ -453,6 +454,7 @@ fn finish_clears_skip_worktree_when_pending_path_recovers_without_view_change() 
             state: pqvcs_cli::wc::state::PathState::Normal(entry),
             size: 6,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     recovered.save(&scratch.fixture.repo).unwrap();

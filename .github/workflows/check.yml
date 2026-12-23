@@ -146,7 +146,8 @@ jobs:
         with:
           # Restore the Cargo registry/tools cache populated by linux_static on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure mold
         if: runner.environment == 'github-hosted'
@@ -239,6 +240,8 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -279,7 +282,8 @@ jobs:
         with:
           # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; linux_static populates on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure mold
         if: runner.environment == 'github-hosted'
@@ -360,6 +364,8 @@ jobs:
         lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
       PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -401,7 +407,8 @@ jobs:
         with:
           # Restore the Cargo registry/tools cache populated by linux_static on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure mold
         if: runner.environment == 'github-hosted'
@@ -501,7 +508,8 @@ jobs:
         with:
           # Restore ~/.cargo/bin and ~/.cargo/registry populated by linux_static on main (read-only).
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
@@ -654,9 +662,92 @@ jobs:
             "$pqvcs_sign_bin" verify --key "$EXPECTED_KEY_ID" -- "$file"
           done
 
+  linux_verify_proof_action:
+    name: check (linux verify-proof action)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.actions == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Prepare sample valid and refused proof bundles
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -q -p pqvcs-cli --bin ord
+          ord_bin="$PWD/target/debug/ord"
+          smoke_home="$RUNNER_TEMP/verify-proof-home"
+          smoke_repo="$RUNNER_TEMP/verify-proof-repo"
+          rm -rf "$smoke_home" "$smoke_repo"
+          mkdir -p "$smoke_home" "$smoke_repo"
+
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/verify-proof-smoke.XXXXXX")"
+          (
+            cd "$smoke_repo"
+            HOME="$smoke_home" "$ord_bin" init --no-git >/dev/null
+            printf 'ordinality verify-proof smoke fixture\n' > hello.txt
+            HOME="$smoke_home" "$ord_bin" proof create -m "smoke test" --output "$smoke_dir/valid.ocp" --json >/dev/null
+          )
+          cp "$smoke_dir/valid.ocp" "$smoke_dir/refused.ocp"
+          python3 - "$smoke_dir/refused.ocp" <<'PY'
+          from pathlib import Path
+          import sys
+
+          path = Path(sys.argv[1])
+          data = bytearray(path.read_bytes())
+          data[-1] ^= 0xFF
+          path.write_bytes(data)
+          PY
+
+          fixture_dir="$(basename "$smoke_dir")"
+          echo "fixture-dir=$fixture_dir" >> "$GITHUB_OUTPUT"
+      - name: Run actions/verify-proof (accepted path)
+        id: verify_accept
+        uses: ./actions/verify-proof
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/valid.ocp
+      - name: Run actions/verify-proof (refused path)
+        id: verify_refuse
+        continue-on-error: true
+        uses: ./actions/verify-proof
+        with:
+          files: ${{ steps.prepare.outputs.fixture-dir }}/refused.ocp
+      - name: Verify accepted and refused action outcomes
+        shell: bash
+        env:
+          ACCEPT_STATUS: ${{ steps.verify_accept.outputs.status }}
+          ACCEPT_COUNT: ${{ steps.verify_accept.outputs.verified-count }}
+          ACCEPT_RESULTS: ${{ steps.verify_accept.outputs.results-json }}
+          REFUSE_OUTCOME: ${{ steps.verify_refuse.outcome }}
+          REFUSE_STATUS: ${{ steps.verify_refuse.outputs.status }}
+          REFUSE_COUNT: ${{ steps.verify_refuse.outputs.verified-count }}
+          REFUSE_RESULTS: ${{ steps.verify_refuse.outputs.results-json }}
+        run: |
+          set -euo pipefail
+          if [[ "$ACCEPT_STATUS" != "accepted" || "$ACCEPT_COUNT" != "1" ]]; then
+            echo "Unexpected accepted output: status=$ACCEPT_STATUS verified-count=$ACCEPT_COUNT" >&2
+            exit 1
+          fi
+          printf '%s\n' "$ACCEPT_RESULTS" | jq -e 'length == 1 and .[0].status == "accepted" and .[0].exit_code == 0 and .[0].result.schema == "pqvcs/proof-verify-result/v1"' >/dev/null
+
+          if [[ "$REFUSE_OUTCOME" != "failure" ]]; then
+            echo "Expected refused proof step to fail, got outcome=$REFUSE_OUTCOME" >&2
+            exit 1
+          fi
+          if [[ "$REFUSE_STATUS" != "refused" || "$REFUSE_COUNT" != "0" ]]; then
+            echo "Unexpected refused output: status=$REFUSE_STATUS verified-count=$REFUSE_COUNT" >&2
+            exit 1
+          fi
+          printf '%s\n' "$REFUSE_RESULTS" | jq -e 'length == 1 and .[0].status == "refused" and .[0].exit_code == 1 and .[0].result.schema == "pqvcs/proof-refusal/v1"' >/dev/null
+
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard, linux_sign_action, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -682,6 +773,7 @@ jobs:
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
           LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
+          LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
           echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
@@ -691,6 +783,7 @@ jobs:
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
           echo "linux_shard result: $LINUX_SHARD_RESULT"
           echo "linux_sign_action result: $LINUX_SIGN_ACTION_RESULT"
+          echo "linux_verify_proof_action result: $LINUX_VERIFY_PROOF_ACTION_RESULT"
           echo "prune_target_caches_dry_run result: $PRUNE_TARGET_CACHES_DRY_RUN_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
@@ -716,13 +809,28 @@ jobs:
               sign_action_ok=true
             fi
           fi
+          need_verify_proof_action=false
+          if [[ "$SCOPE_ACTIONS" == "true" ]]; then
+            need_verify_proof_action=true
+          fi
+          verify_proof_action_ok=false
+          if [[ "$need_verify_proof_action" == "true" ]]; then
+            if [[ "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ]]; then
+              verify_proof_action_ok=true
+            fi
+          else
+            if [[ "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ]]; then
+              verify_proof_action_ok=true
+            fi
+          fi
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
-                  ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) ]]; then
+                  ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) &&
+                  ( "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "skipped" || "$LINUX_VERIFY_PROOF_ACTION_RESULT" == "success" ) ]]; then
               echo "Linux checks were skipped for draft pull request."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -735,7 +843,8 @@ jobs:
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
-                  "$sign_action_ok" == "true" ]]; then
+                  "$sign_action_ok" == "true" &&
+                  "$verify_proof_action_ok" == "true" ]]; then
               echo "Linux Rust checks were skipped because this run did not require Linux Rust checks."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
@@ -745,6 +854,9 @@ jobs:
             fi
             if [[ "$sign_action_ok" != "true" ]]; then
               echo "linux_sign_action failed, was cancelled, or did not complete (result=$LINUX_SIGN_ACTION_RESULT, required=$need_sign_action)."
+            fi
+            if [[ "$verify_proof_action_ok" != "true" ]]; then
+              echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, required=$need_verify_proof_action)."
             fi
             exit 1
           fi
@@ -774,6 +886,10 @@ jobs:
           done
           if [[ "$sign_action_ok" != "true" ]]; then
             echo "linux_sign_action failed, was cancelled, or did not complete (result=$LINUX_SIGN_ACTION_RESULT, required=$need_sign_action)."
+            failed=1
+          fi
+          if [[ "$verify_proof_action_ok" != "true" ]]; then
+            echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, required=$need_verify_proof_action)."
             failed=1
           fi
           if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" || "$SCOPE_E5" == "true" ]]; then
@@ -870,7 +986,8 @@ jobs:
         with:
           # Restore the Cargo registry/tools cache populated by windows_static on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure lld-link
         shell: pwsh
@@ -1014,7 +1131,8 @@ jobs:
         with:
           # Restore the Cargo registry/tools cache populated by windows_static on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure lld-link
         shell: pwsh
@@ -1113,6 +1231,8 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -1156,7 +1276,8 @@ jobs:
         with:
           # Cache only ~/.cargo/registry, ~/.cargo/git, and ~/.cargo/bin; windows_static populates on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Configure lld-link
         shell: pwsh
@@ -1252,6 +1373,8 @@ jobs:
         lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
       RUSTC_WRAPPER: ""
     steps:
       - name: Disable Defender real-time scanning
@@ -1295,7 +1418,8 @@ jobs:
         with:
           # Restore the Cargo registry/tools cache populated by windows_static on main.
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Configure lld-link
         shell: pwsh
@@ -1428,7 +1552,8 @@ jobs:
         with:
           # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_static on main (read-only).
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
@@ -1513,7 +1638,8 @@ jobs:
         with:
           # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_static on main (read-only).
           cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
+          add-rust-environment-hash-key: false
+          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
           save-if: false
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
