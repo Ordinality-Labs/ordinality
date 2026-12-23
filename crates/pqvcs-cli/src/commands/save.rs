@@ -104,7 +104,7 @@ fn save_with_terminal(
     let message = if args.message.is_none() && is_terminal {
         let template = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-            let (mut idx, _) = OpIndex::open(&repo)?;
+            let mut idx = super::open_index_write(&repo)?;
             let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
             let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
             let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &include)?;
@@ -139,7 +139,7 @@ fn save_with_terminal(
     };
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let (proof_path, report, mut bridge) = if signer.is_agent() {
@@ -558,8 +558,7 @@ pub(crate) fn attached_sync_point_branch(
     let sync = GitSyncRecord::decode(&repo.store().get(sync_id)?).map_err(KernelError::from)?;
     match sync.head {
         HeadState::Detached(_) => Ok(SyncPointBranch::Detached),
-        HeadState::Unborn(_) => Ok(fallback_state),
-        HeadState::Attached(head) => {
+        HeadState::Attached(head) | HeadState::Unborn(head) => {
             let Some(branch) = head.strip_prefix(b"refs/heads/") else {
                 return Ok(fallback_state);
             };
@@ -591,7 +590,7 @@ pub(crate) fn branch_to_move(
         } => {
             if name == b"main" {
                 follows(b"main").then(|| b"main".to_vec())
-            } else if view.branch(name).is_some_and(|tip| Some(tip) == parent) {
+            } else if view.branch(name) == parent {
                 Some(name.clone())
             } else if *fallback_to_main && follows(b"main") {
                 Some(b"main".to_vec())

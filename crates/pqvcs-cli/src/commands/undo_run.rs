@@ -24,9 +24,11 @@ use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
 use super::save::id_prefix;
-use crate::commands::agent::{changed_by_run_with_cache, resolve_run, run_end};
+use crate::commands::agent::{
+    changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,
+};
 use crate::commands::dry_run::run_dry_run;
-use crate::commands::save::print_snapshot_warnings;
+use crate::commands::save::{paths_for_repo, print_snapshot_warnings};
 use crate::commands::undo::UndoArgs;
 use crate::commands::RunContext;
 use crate::display::escape;
@@ -113,7 +115,10 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
+    let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
+    let case_insensitive = repo.config().case_insensitive;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
@@ -124,8 +129,16 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
-    let prepared = prepare(repo.store(), &idx, args, None)
-        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let prepared = prepare(
+        repo.store(),
+        &idx,
+        args,
+        None,
+        &include,
+        &exclude,
+        case_insensitive,
+    )
+    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         let text = format!("nothing to undo for run {}\n", prepared.run_hex);
         return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
@@ -194,7 +207,18 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// `.sor/oplog`, `.sor/objects`, `.sor/wc-state`, or the working copy.
 fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord undo", |state| {
-        let prepared = prepare(state.overlay, state.idx, args, state.simulated_view.clone())?;
+        let include = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
+        let exclude = paths_for_repo(state.repo, ctx.work_dir(), &args.exclude)?;
+        let case_insensitive = state.repo.config().case_insensitive;
+        let prepared = prepare(
+            state.overlay,
+            state.idx,
+            args,
+            state.simulated_view.clone(),
+            &include,
+            &exclude,
+            case_insensitive,
+        )?;
         if prepared.plans.is_empty() {
             let text = format!("nothing to undo for run {}\n", prepared.run_hex);
             return write_stdout(&text);
@@ -221,6 +245,9 @@ fn prepare(
     idx: &OpIndex,
     args: &UndoArgs,
     simulated_view: Option<View>,
+    include: &[Vec<u8>],
+    exclude: &[Vec<u8>],
+    case_insensitive: bool,
 ) -> Result<Prepared, CliError> {
     let prefix = args
         .run
@@ -232,6 +259,7 @@ fn prepare(
     let end = run_end(idx, &start).clone();
     let mut tree_cache = TreeCache::new(store);
     let changed = changed_by_run_with_cache(store, idx, &start, &end, &mut tree_cache)?;
+    let changed = filter_changed_paths(&changed, include, exclude, case_insensitive, prefix)?;
 
     let before_view = start
         .input_view
@@ -818,4 +846,5 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
 }
 
 #[cfg(test)]
+#[path = "undo_run_tests.rs"]
 mod tests;

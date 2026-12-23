@@ -1,5 +1,42 @@
 use super::*;
 
+pub(super) fn diff_flat_entries(
+    old: &BTreeMap<Vec<u8>, Entry>,
+    new: &BTreeMap<Vec<u8>, Entry>,
+) -> BTreeMap<Vec<u8>, Option<Entry>> {
+    let mut delta = BTreeMap::new();
+    let mut old_iter = old.iter().peekable();
+    let mut new_iter = new.iter().peekable();
+    while let (Some(&(old_path, old_entry)), Some(&(new_path, new_entry))) =
+        (old_iter.peek(), new_iter.peek())
+    {
+        match old_path.cmp(new_path) {
+            Ordering::Less => {
+                old_iter.next();
+                delta.insert(old_path.clone(), None);
+            }
+            Ordering::Greater => {
+                new_iter.next();
+                delta.insert(new_path.clone(), Some(new_entry.clone()));
+            }
+            Ordering::Equal => {
+                old_iter.next();
+                new_iter.next();
+                if old_entry != new_entry {
+                    delta.insert(new_path.clone(), Some(new_entry.clone()));
+                }
+            }
+        }
+    }
+    for (old_path, _) in old_iter {
+        delta.insert(old_path.clone(), None);
+    }
+    for (new_path, new_entry) in new_iter {
+        delta.insert(new_path.clone(), Some(new_entry.clone()));
+    }
+    delta
+}
+
 /// `path` as a warning names it: relative to the root when it is inside it,
 /// `/`-separated.
 pub(super) fn shown_path(root: &Path, path: &Path) -> Vec<u8> {
@@ -124,7 +161,17 @@ pub(super) fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
 
 /// Stores `data` as one Blob, never chunked: symlink targets (Requirement 8.4).
 pub(super) fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
-    let mut e = Encoder::new(DomainTag::BLOB);
+    let cap = if u32::try_from(data.len()).is_ok() {
+        DomainTag::BLOB
+            .name()
+            .len()
+            .checked_add(5)
+            .and_then(|n| n.checked_add(data.len()))
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let mut e = Encoder::with_capacity(DomainTag::BLOB, cap);
     e.bytes(data);
     Ok(store.put(&e.finish()?)?)
 }
