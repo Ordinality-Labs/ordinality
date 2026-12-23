@@ -235,8 +235,8 @@ class CiScopeTest(unittest.TestCase):
             "        fi\n"
             "    done\n"
             '    classify_paths "$payload"\n'
-            "    printf 'rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\ntier=%s\\naffected_crates=%s\\n%s\\n' \\\n"
-            '        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates" "$out_sep"\n'
+            "    printf 'rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\ntier=%s\\naffected_crates=%s\\n%s\\n' \\\n"
+            '        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates" "$out_sep"\n'
             "done\n"
         )
         result = subprocess.run(
@@ -524,11 +524,21 @@ class CiScopeTest(unittest.TestCase):
 
     def test_classify_stdin_non_rust_workflow_and_docs(self) -> None:
         conformance_paths = (
+            "docs/m4/README.md",
             "docs/m4/wire_table_data.py",
             "docs/m5/test_proof_fixtures.py",
             "docs/m6/test_local_baseline.py",
+            "docs/m7/wire-tables.json",
             "docs/m7/wire-vectors/manifest.json",
+            "docs/m8/tasks.md",
+            "docs/m8/qualification-case-registry.json",
             "docs/m8/compatibility-manifest.json",
+        )
+        binary_replay_paths = (
+            "docs/m8/test_qualification_cases.py",
+            "docs/m7/protected_journey_evidence.py",
+            "scripts/m8-check.py",
+            "scripts/m8_replay.py",
         )
         batch_inputs: list[tuple[str, str]] = [
             ("codeql", ".github/workflows/check.yml\n"),
@@ -540,10 +550,20 @@ class CiScopeTest(unittest.TestCase):
         for conformance_path in conformance_paths:
             batch_inputs.append(("check", f"{conformance_path}\n"))
             batch_inputs.append(("codeql", f"{conformance_path}\n"))
-        outputs = self.run_classify_stdin_batch(batch_inputs)
+        for binary_replay_path in binary_replay_paths:
+            batch_inputs.append(("check", f"{binary_replay_path}\n"))
+            batch_inputs.append(("codeql", f"{binary_replay_path}\n"))
+        outputs = self.run_classify_stdin_batch(batch_inputs, include_metadata=True)
+
+        def default_keys(parsed: dict[str, str]) -> dict[str, str]:
+            return {
+                key: value
+                for key, value in parsed.items()
+                if key in self._CLASSIFY_DEFAULT_KEYS
+            }
 
         self.assertEqual(
-            outputs[0],
+            default_keys(outputs[0]),
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -558,7 +578,7 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            outputs[1],
+            default_keys(outputs[1]),
             {
                 "rust": "true",
                 "linux_rust": "true",
@@ -573,7 +593,7 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            outputs[2],
+            default_keys(outputs[2]),
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -588,7 +608,7 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            outputs[3],
+            default_keys(outputs[3]),
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -603,7 +623,7 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            outputs[4],
+            default_keys(outputs[4]),
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -619,12 +639,51 @@ class CiScopeTest(unittest.TestCase):
         )
         idx = 5
         for conformance_path in conformance_paths:
-            check_out = outputs[idx]
-            codeql_out = outputs[idx + 1]
+            out_check = outputs[idx]
+            out_codeql = outputs[idx + 1]
             idx += 2
             with self.subTest(path=conformance_path):
+                self.assertEqual(out_check["conformance_static"], "true")
                 self.assertEqual(
-                    check_out,
+                    default_keys(out_check),
+                    {
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                        "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
+                    },
+                )
+                self.assertEqual(
+                    default_keys(out_codeql),
+                    {
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                        "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
+                    },
+                )
+
+        for binary_replay_path in binary_replay_paths:
+            out_check = outputs[idx]
+            out_codeql = outputs[idx + 1]
+            idx += 2
+            with self.subTest(binary_replay_path=binary_replay_path):
+                self.assertEqual(out_check["conformance_static"], "false")
+                self.assertEqual(out_check["tier"], "milestone-python")
+                self.assertEqual(
+                    default_keys(out_check),
                     {
                         "rust": "true",
                         "linux_rust": "true",
@@ -639,7 +698,7 @@ class CiScopeTest(unittest.TestCase):
                     },
                 )
                 self.assertEqual(
-                    codeql_out,
+                    default_keys(out_codeql),
                     {
                         "rust": "false",
                         "linux_rust": "false",
@@ -652,6 +711,15 @@ class CiScopeTest(unittest.TestCase):
                         "cache_pruning": "false",
                         "sign_action": "false",
                     },
+                )
+                lanes = self._graph_module.classify_paths_with_closures(
+                    self._workspace_member_dir_to_pkg,
+                    self._workspace_closures,
+                    [binary_replay_path],
+                )
+                self.assertEqual(
+                    lanes,
+                    {"fault": False, "no_default": False, "e5": True},
                 )
 
     def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
@@ -1362,7 +1430,6 @@ class CiScopeTest(unittest.TestCase):
             "scripts/m6-local-baseline.sh",
             "scripts/m7-qualify.py",
             "scripts/m7_incident_contract.py",
-            "scripts/m8-check.py",
             "scripts/m8_matrix.py",
             "scripts/qualify_common.py",
             "scripts/experiment-2.sh",
@@ -1605,8 +1672,22 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
             ([".githooks/pre-commit"], ["test_githooks"]),
             (["scripts/cargo-env.sh"], ["test_githooks"]),
-            (["scripts/check.sh"], ["test_githooks", "test_sparse_registry_config"]),
-            (["scripts/check.ps1"], ["test_check_ps1", "test_sparse_registry_config"]),
+            (
+                ["scripts/check.sh"],
+                [
+                    "test_check_static_workers",
+                    "test_githooks",
+                    "test_sparse_registry_config",
+                ],
+            ),
+            (
+                ["scripts/check.ps1"],
+                [
+                    "test_check_ps1",
+                    "test_check_static_workers",
+                    "test_sparse_registry_config",
+                ],
+            ),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
             (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet"]),
@@ -3014,6 +3095,19 @@ elif "files" in payload:
             "static_scripts: ${{ steps.scope.outputs.static_scripts }}",
             scope_block,
         )
+        self.assertIn(
+            "conformance_static: ${{ steps.scope.outputs.conformance_static }}",
+            scope_block,
+        )
+
+        conformance_static_block = job_block("linux_conformance_static")
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.conformance_static == 'true' && needs.scope.outputs.linux_rust != 'true'",
+            conformance_static_block,
+        )
+        self.assertIn("python3 docs/m4/gen_wire_table.py --check", conformance_static_block)
+        self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
+        self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
 
         for job_name in ("linux_build", "linux_secondary", "linux_shard"):
             with self.subTest(linux_job=job_name):
@@ -3048,6 +3142,14 @@ elif "files" in payload:
         )
         self.assertIn(
             "SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}",
+            linux_gate,
+        )
+        self.assertIn(
+            "SCOPE_CONFORMANCE_STATIC: ${{ needs.scope.outputs.conformance_static }}",
+            linux_gate,
+        )
+        self.assertIn(
+            "LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}",
             linux_gate,
         )
         self.assertNotIn("needs.scope.outputs.rust", linux_gate)
@@ -3440,6 +3542,8 @@ elif "files" in payload:
                     gh_output = Path(tmp) / f"{label}.out"
                     gh_output.write_text("", encoding="utf-8")
                     env = os.environ.copy()
+                    env["SCOPE_CONFORMANCE_STATIC"] = "false"
+                    env["LINUX_CONFORMANCE_STATIC_RESULT"] = "skipped"
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(
@@ -4345,6 +4449,84 @@ elif "files" in payload:
                 1,
                 None,
             ),
+            (
+                "conformance_static_only_with_job_success_passes",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "false",
+                    "SCOPE_CONFORMANCE_STATIC": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_STATIC_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                0,
+                "verify=false",
+            ),
+            (
+                "conformance_static_only_with_job_skipped_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "false",
+                    "SCOPE_CONFORMANCE_STATIC": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "conformance_static_only_with_job_failure_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "false",
+                    "SCOPE_CONFORMANCE_STATIC": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_CONFORMANCE_STATIC_RESULT": "failure",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -4353,6 +4535,8 @@ elif "files" in payload:
                     gh_output = Path(tmp) / f"linux_{label}.out"
                     gh_output.write_text("", encoding="utf-8")
                     env = os.environ.copy()
+                    env["SCOPE_CONFORMANCE_STATIC"] = "false"
+                    env["LINUX_CONFORMANCE_STATIC_RESULT"] = "skipped"
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(
@@ -4850,11 +5034,12 @@ elif "files" in payload:
         outputs = self.run_classify_stdin_batch(batch_inputs, include_metadata=True)
         idx = 0
 
-        # Empty diff must fail open to static_scripts=true as well.
+        # Empty diff must fail open to static_scripts=true and conformance_static=true as well.
         for _mode in ("check", "codeql"):
             empty_out = outputs[idx]
             idx += 1
             self.assertEqual(empty_out["static_scripts"], "true")
+            self.assertEqual(empty_out["conformance_static"], "true")
             self.assertEqual(empty_out["rust"], "true")
 
         for path in non_rust_paths:
