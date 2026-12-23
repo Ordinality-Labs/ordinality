@@ -1,5 +1,5 @@
 //! Ensures workspace test builds and nextest archives compile and package the
-//! `race_git`, `fake_git`, and `probe_git` helper binaries alongside other
+//! `race_git`, `fake_git`, `probe_git`, and `filter_process` helper binaries alongside other
 //! workspace test binaries.
 
 use std::path::PathBuf;
@@ -39,6 +39,19 @@ fn probe_git_binary_is_built() {
     assert!(
         binary.is_file(),
         "probe_git binary missing at {}",
+        binary.display()
+    );
+}
+
+#[test]
+fn filter_process_binary_is_built() {
+    let binary = std::env::var_os("NEXTEST_BIN_EXE_filter_process")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_filter_process"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_filter_process")));
+    assert!(
+        binary.is_file(),
+        "filter_process binary missing at {}",
         binary.display()
     );
 }

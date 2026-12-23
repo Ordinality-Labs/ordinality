@@ -49,9 +49,7 @@ use pqvcs_wire::hosted_enrollment::{
     RetentionTerms, TransferChoices, TransferKind,
 };
 
-mod support;
-
-use support::test_store::{self, TestStore};
+use crate::support::test_store::{self, TestStore};
 
 const BUILD: [u8; 48] = [0xBB; 48];
 const TENANT: [u8; 16] = [0xAA; 16];

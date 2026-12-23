@@ -12,10 +12,14 @@ use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 pub use pqvcs_cli::test_env::{apply_to_command, EnvGuard};
+use pqvcs_cli::wc::checkout::{self, CheckoutReport};
+use pqvcs_cli::wc::scan::{snapshot_with, SnapshotReport};
+use pqvcs_cli::wc::state::Entry;
+use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -28,9 +32,13 @@ pub struct OpsTestDir(pub PathBuf);
 
 impl OpsTestDir {
     pub fn new() -> Self {
+        Self::new_named("sor-ops-ext")
+    }
+
+    pub fn new_named(prefix: &str) -> Self {
         let n = OPS_COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "sor-ops-ext-{}-{n}-{}",
+            "{prefix}-{}-{n}-{}",
             std::process::id(),
             hex::encode(ChangeId::random().unwrap().0)
         ));
@@ -264,4 +272,137 @@ pub fn flatten_tree(
 #[cfg(not(windows))]
 pub fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+
+/// Creates a [`Fixture`] with an initial `INIT` Operation recorded.
+pub fn setup() -> Fixture {
+    let mut f = fixture();
+    init(&mut f);
+    f
+}
+
+/// Creates a [`Fixture`] under a named directory's `wc/` subdirectory with an
+/// initial `INIT` Operation recorded.
+pub fn setup_named(name: &str) -> Fixture {
+    let dir = OpsTestDir::new_named(name);
+    let wc = dir.0.join("wc");
+    fs::create_dir(&wc).unwrap();
+    let repo = Repo::init(&wc, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let mut f = Fixture {
+        _dir: dir,
+        repo,
+        idx,
+        device,
+    };
+    init(&mut f);
+    f
+}
+
+/// Returns the working-copy root directory for `f`.
+pub fn root(f: &Fixture) -> PathBuf {
+    f.repo.root().to_path_buf()
+}
+
+/// Writes `bytes` to `root(f).join(path)`, creating parent directories as needed.
+pub fn write(f: &Fixture, path: &str, bytes: &[u8]) {
+    let p = root(f).join(path);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, bytes).unwrap();
+}
+
+/// Reads `root(f).join(path)` if it exists.
+pub fn read(f: &Fixture, path: &str) -> Option<Vec<u8>> {
+    fs::read(root(f).join(path)).ok()
+}
+
+/// Snapshots the working copy and returns the [`SnapshotReport`].
+pub fn snap_report(f: &mut Fixture) -> SnapshotReport {
+    snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap()
+}
+
+/// Snapshots the working copy and returns whether an Operation was recorded.
+pub fn snap_changed(f: &mut Fixture) -> bool {
+    snap_report(f).op.is_some()
+}
+
+/// Stores `bytes` as a file in `f`'s object store using the repository's hash algorithm.
+pub fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
+    store_file(
+        f.repo.store(),
+        f.repo.config().hash,
+        bytes,
+        &ChunkerParams::default(),
+    )
+    .unwrap()
+}
+
+/// Stores `bytes` as a regular file [`Entry`] in `f`'s object store.
+pub fn file_entry(f: &Fixture, bytes: &[u8]) -> Entry {
+    Entry {
+        kind: EntryKind::File,
+        target: blob(f, bytes),
+    }
+}
+
+/// Returns the current working-copy [`Tree`] [`ObjectId`].
+pub fn current_tree(f: &Fixture) -> ObjectId {
+    let store = f.repo.store();
+    let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    Change::decode(&store.get(&view.working_copy).unwrap())
+        .unwrap()
+        .tree
+}
+
+/// Records a restore marker and `RESTORE` Operation targeting `to`, returning the
+/// previous working-copy Tree ID.
+pub fn record_restore(f: &mut Fixture, to: &ObjectId) -> ObjectId {
+    let from = current_tree(f);
+    checkout::begin(&f.repo, &from, to).unwrap();
+    let store = f.repo.store();
+    let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: vec![],
+        predecessors: vec![view.working_copy.clone()],
+        tree: to.clone(),
+        description: vec![],
+        time: 0,
+    };
+    let rev = store.put(&change.encode().unwrap()).unwrap();
+    let v = View::new(rev.clone(), vec![]).unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::RESTORE,
+        &v,
+        std::slice::from_ref(&rev),
+        None,
+    )
+    .unwrap();
+    from
+}
+
+/// Asserts that no `.ord-tmp-` temporary files remain under `dir` (skipping `.ord`).
+pub fn assert_no_temp_files(dir: &Path) {
+    for e in fs::read_dir(dir).unwrap() {
+        let e = e.unwrap();
+        let name = e.file_name().to_string_lossy().into_owned();
+        assert!(!name.contains(".ord-tmp-"), "temporary file left: {name}");
+        let ft = e.file_type().unwrap();
+        if ft.is_dir() && !ft.is_symlink() && name != ".ord" {
+            assert_no_temp_files(&e.path());
+        }
+    }
+}
+
+/// Runs a full restore + checkout to `to` and asserts no marker or temp files remain.
+pub fn go(f: &mut Fixture, to: &ObjectId) -> CheckoutReport {
+    let from = record_restore(f, to);
+    let report = checkout::checkout(&f.repo, &mut f.idx, &f.device, &from, to).unwrap();
+    assert!(!checkout::marker_path(&f.repo).exists());
+    assert_no_temp_files(&root(f));
+    report
 }

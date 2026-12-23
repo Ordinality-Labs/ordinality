@@ -1,21 +1,19 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use pqvcs_hosted_net::{HostedResponse, HostedScope as WireScope};
-use pqvcs_hosted_service::daemon_backup::{
+use crate::daemon_backup::{
     encode_bytes_field, encode_key_field, encode_request as backup_encode_request,
     encode_u64_field, ACTION_APPEND_JOURNAL, ACTION_PUT_FLOORS, ACTION_PUT_KEY,
     ACTION_PUT_SNAPSHOT, ACTION_READ_FLOORS, ACTION_RESTORE_VERIFY, BACKUP_RESPONSE_TAG,
 };
-use pqvcs_hosted_service::daemon_telemetry::{
+use crate::daemon_telemetry::{
     encode_key_field as telemetry_encode_key_field, encode_request as telemetry_encode_request,
     encode_u64_field as telemetry_encode_u64_field, ACTION_APPEND_AUDIT, ACTION_CHECKPOINT_AUDIT,
     TELEMETRY_RESPONSE_TAG,
 };
-use pqvcs_hosted_service::ingress::canonical_scope_digest;
-use pqvcs_hosted_service::recovery::{
-    RecoveryCoordinator, RoutingPin, ServiceRecoveryError, MAX_RESTORE_RTO_MS,
-};
+use crate::ingress::canonical_scope_digest;
+use crate::recovery::{RecoveryCoordinator, RoutingPin, ServiceRecoveryError, MAX_RESTORE_RTO_MS};
+use pqvcs_hosted_net::{HostedResponse, HostedScope as WireScope};
 use pqvcs_hosted_store::recovery::{RecoveryError, SafetyFloor, SafetyFloors};
 use pqvcs_server_foundation::rec_codec::put_b;
 use pqvcs_server_ops::hosted_incident::{
