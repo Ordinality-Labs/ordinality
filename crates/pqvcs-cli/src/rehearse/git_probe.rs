@@ -3,7 +3,7 @@
 //! Every call here is a Git command that only reads: `for-each-ref`,
 //! `rev-parse`, `cat-file -t`, `merge-base`, `rev-list` and `diff-tree`.
 //! The Git configuration is read with `read_uncached`, which unlike
-//! `config::read` writes no cache file under `.sor`.
+//! `config::read` writes no cache file under `.ord`.
 
 use std::collections::HashSet;
 use std::ffi::OsStr;

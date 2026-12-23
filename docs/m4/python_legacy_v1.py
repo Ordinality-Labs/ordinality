@@ -256,11 +256,11 @@ def folded_tree_name(name: bytes) -> str:
 
 def reserved_tree_name(name: bytes) -> bool:
     folded = folded_tree_name(name)
-    if folded in (".SOR", ".GIT"):
+    if folded in (".ORD", ".GIT"):
         return True
     return (
         len(folded) > 4
-        and folded[:4] in ("SOR~", "GIT~")
+        and folded[:4] in ("ORD~", "GIT~")
         and folded[4:].isdigit()
         and folded[4:].isascii()
     )
@@ -455,7 +455,7 @@ def valid_sync_ref(name: bytes) -> bool:
     prefix = b"refs/heads/"
     if name.startswith(prefix) and len(name) > len(prefix):
         return True
-    prefix = b"refs/sor/parked/"
+    prefix = b"refs/ord/parked/"
     if not name.startswith(prefix):
         return False
     rest = name[len(prefix):]

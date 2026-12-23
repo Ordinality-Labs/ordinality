@@ -276,7 +276,7 @@ fn a_changed_signer_file_fails_at_the_signers_first_operation() {
 fn a_stray_signer_file_fails_after_the_last_operation() {
     let dir = TestDir::new("verify-stray");
     let h = small_history(dir.path());
-    fs::write(h.sor().join("signers").join("not-a-key"), b"x").unwrap();
+    fs::write(h.ord().join("signers").join("not-a-key"), b"x").unwrap();
     let (position, reason) = failure(h.verify());
     assert_eq!(position, 4);
     assert!(reason.contains("not a Key_ID"), "{reason}");
@@ -306,7 +306,7 @@ fn swapped_operations_fail_at_the_earlier_position() {
     let ord = OrdHarness::new("verify-swap");
     let mut h = small_history(&ord.work());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     bodies.swap(1, 2);
     write_frames(&oplog, &bodies);
@@ -334,7 +334,7 @@ fn a_removed_operation_fails_where_it_was() {
     let dir = TestDir::new("verify-remove-op");
     let mut h = small_history(dir.path());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     bodies.remove(2);
     write_frames(&oplog, &bodies);
@@ -346,7 +346,7 @@ fn a_changed_payload_byte_fails_at_that_operation_and_a_new_signature_passes() {
     let dir = TestDir::new("verify-payload");
     let mut h = small_history(dir.path());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let good = frames(&oplog);
     let mut bodies = good.clone();
     let mut stored = StoredRecord::decode(&bodies[2]).unwrap();
@@ -384,7 +384,7 @@ fn a_torn_tail_is_a_warning_not_a_failure() {
     let dir = TestDir::new("verify-tail");
     let mut h = small_history(dir.path());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bytes = fs::read(&oplog).unwrap();
     bytes.extend_from_slice(&[0, 0, 1, 0, 7, 7]);
     fs::write(&oplog, bytes).unwrap();
@@ -394,7 +394,7 @@ fn a_torn_tail_is_a_warning_not_a_failure() {
     assert_eq!(s.report.unrecovered_tail_bytes, 6);
     assert_eq!(fs::read(&oplog).unwrap(), before);
     assert_eq!(
-        fs::read_dir(h.sor())
+        fs::read_dir(h.ord())
             .unwrap()
             .filter(|e| e
                 .as_ref()
@@ -414,7 +414,7 @@ fn a_damaged_middle_frame_fails_at_its_position() {
     let dir = TestDir::new("verify-frame");
     let mut h = small_history(dir.path());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     bodies[1] = b"not a stored record".to_vec();
     write_frames(&oplog, &bodies);
@@ -428,13 +428,13 @@ fn first_frame_damage_is_not_masked_by_an_unused_signer_entry() {
     let dir = TestDir::new("verify-frame-signer-io");
     let mut h = small_history(dir.path());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     bodies[0] = b"not a stored record".to_vec();
     write_frames(&oplog, &bodies);
     let mut unused = h.device.key().key_id().0;
     unused[0] ^= 1;
-    fs::create_dir(h.sor().join("signers").join(hex::encode(unused))).unwrap();
+    fs::create_dir(h.ord().join("signers").join(hex::encode(unused))).unwrap();
     let (position, reason) = failure(verify_at(&h.root));
     assert_eq!(position, 0);
     assert!(reason.contains("damaged"), "{reason}");
@@ -449,7 +449,7 @@ fn later_log_damage_does_not_mask_an_earlier_failure() {
     let missing = h.repo().store().object_path(&first_revision);
     h.close();
     fs::remove_file(missing).unwrap();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     bodies[3] = b"not a stored record".to_vec();
     write_frames(&oplog, &bodies);
@@ -733,7 +733,7 @@ fn a_clean_read_only_repository_verifies() {
     let dir = TestDir::new("verify-read-only-files");
     let mut h = small_history(dir.path());
     h.close();
-    let _restore = readonly_files(&h.sor());
+    let _restore = readonly_files(&h.ord());
     let s = verify_at(&h.root).unwrap();
     assert_eq!(s.operations, 4);
 }
@@ -769,13 +769,13 @@ fn ord_verify_takes_only_the_read_lock_and_writes_nothing() {
     let ord = OrdHarness::new("verify-readonly");
     let mut h = small_history(&ord.work());
     h.close();
-    let before = listing(&h.sor());
+    let before = listing(&h.ord());
     // Two readers at once: a held read lock doesn't stop `ord verify`.
     let held = Repo::open(&h.root, LockMode::Read).unwrap();
     let out = ord.run(["verify"]);
     assert_eq!(out.status.code(), Some(0));
     drop(held);
-    assert_eq!(listing(&h.sor()), before);
+    assert_eq!(listing(&h.ord()), before);
 }
 
 #[test]

@@ -33,7 +33,7 @@ PREREQUISITE_SOURCES: tuple[tuple[str, str], ...] = (
     ("1.48", "crates/pqvcs-server-qualification/src/conformance_index.rs"),
     ("4.11", "crates/pqvcs-server-proofs/src/offline_bundle.rs"),
     ("4.32", "crates/pqvcs-server-hosted/src/artifact_warm.rs"),
-    ("4.32-test", "crates/pqvcs-server-sim/tests/integration/at06_at18_warm_artifact.rs"),
+    ("4.32-test", "crates/pqvcs-server-sim/tests/sim_atc/at06_at18_warm_artifact.rs"),
 )
 
 REQUIRED_CANONICAL_ERRORS = (

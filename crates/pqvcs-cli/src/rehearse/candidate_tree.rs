@@ -102,17 +102,8 @@ impl<'a> Loader<'a> {
         let mut reader = CatFile::start(&ctx.git)?;
         let commit = git_id(ctx, base_head)?;
         let tree = commit_tree(ctx, base_head)?;
-        let base_converted = convert_git_tree(
-            out,
-            hash,
-            repo,
-            &ctx.git,
-            &cfg,
-            &mut reader,
-            &tree,
-            None,
-            &commit,
-        )?;
+        let base_converted =
+            convert_git_tree(out, repo, &ctx.git, &cfg, &mut reader, &tree, None, &commit)?;
         Ok(Self {
             repo,
             out,
@@ -164,7 +155,6 @@ impl<'a> Loader<'a> {
                 let tree = commit_tree(ctx, head)?;
                 let converted = convert_git_tree(
                     self.out,
-                    self.hash,
                     self.repo,
                     &ctx.git,
                     cfg,
@@ -180,7 +170,6 @@ impl<'a> Loader<'a> {
                         let mb_tree = commit_tree(ctx, &id)?;
                         convert_git_tree(
                             self.out,
-                            self.hash,
                             self.repo,
                             &ctx.git,
                             cfg,

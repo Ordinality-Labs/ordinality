@@ -44,18 +44,13 @@ use pqvcs_wire::hosted_enrollment::{
     RetentionTerms, TransferChoices, TransferKind,
 };
 
-#[path = "support/control_plane_harness.rs"]
-mod control_plane_harness;
-#[path = "support/ord_harness.rs"]
-mod ord_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
+mod support;
 
-use control_plane_harness::{
+use support::control_plane_harness::{
     exchange_with_timeout, start as start_control, FileStore, Server as ControlServer,
 };
-use ord_harness::{binary, git as git_test, Sor};
-use real_proof::load_repo_trust_anchors;
+use support::ord_harness::{binary, git as git_test, Sor};
+use support::real_proof::load_repo_trust_anchors;
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     let digest = digest::digest(&digest::SHA256, bytes);
@@ -350,8 +345,8 @@ fn git_stdout(work: &Path, args: &[&str]) -> String {
 }
 
 fn proof_scope_negative(work: &Path, first_warrant: &str, artifacts: &Path) {
-    let proofs = work.join(".sor/proofs");
-    let before_oplog = fs::read(work.join(".sor/oplog")).unwrap();
+    let proofs = work.join(".ord/proofs");
+    let before_oplog = fs::read(work.join(".ord/oplog")).unwrap();
     let before_proofs: BTreeSet<_> = fs::read_dir(&proofs)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -374,7 +369,7 @@ fn proof_scope_negative(work: &Path, first_warrant: &str, artifacts: &Path) {
     }
     assert!(!refusal.contains("\"proof_path\""));
     fs::write(artifacts.join("epoch0-acw-refusal.json"), &refusal).unwrap();
-    assert_eq!(fs::read(work.join(".sor/oplog")).unwrap(), before_oplog);
+    assert_eq!(fs::read(work.join(".ord/oplog")).unwrap(), before_oplog);
     let after_proofs: BTreeSet<_> = fs::read_dir(&proofs)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -1293,7 +1288,7 @@ fn process_proof(
         root,
         &proof_path,
         &git_evidence,
-        &sor.work().join(".sor/objects/sha384"),
+        &sor.work().join(".ord/objects/sha384"),
         &artifact,
         epoch,
         tree_size,

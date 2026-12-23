@@ -333,7 +333,7 @@ pub fn validate_commit_record(
             commit_id: commit_id.clone(),
         });
     }
-    if let Some(header_id) = parsed.sor_change {
+    if let Some(header_id) = parsed.ord_change {
         if header_id != change.id {
             return Err(BridgeViolation::ChangeHeaderMismatch {
                 commit_id: commit_id.clone(),
@@ -350,7 +350,7 @@ pub fn validate_commit_record(
         tree: parsed.tree,
         parents: parsed.parents,
         non_boundary_parents,
-        change_header: parsed.sor_change,
+        change_header: parsed.ord_change,
     })
 }
 
@@ -422,7 +422,7 @@ mod tests {
              committer Test <test@example.invalid> 0 +0000\n",
         );
         if let Some(id) = change_header {
-            body.push_str(&format!("sor-change {}\n", id.render()));
+            body.push_str(&format!("ord-change {}\n", id.render()));
         }
         body.push_str(&format!("\n{message}\n"));
         body.into_bytes()

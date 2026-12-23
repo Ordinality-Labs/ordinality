@@ -1,19 +1,4 @@
-use std::collections::HashMap;
-
-use pqvcs_kernel::git::{git_object_id, parse_commit_body, GitCommitRecord, GitId, GitObjectType};
-use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::Change;
-use pqvcs_kernel::KernelError;
-
-use crate::git::attributes::Attributes;
-use crate::git::binary::Git;
-use crate::git::config::GitConfig;
-use crate::git::convert::AttributeScratch;
-use crate::git::objects::LooseWriter;
-use crate::repo::Repo;
-use crate::CliError;
-
-use super::{git_hex, load, BuildError, Objects, ParentDir, TreeBuilder};
+use super::*;
 
 /// Rehydrates missing Git commits named in `commit_records` (parents first)
 /// from their stored `GitCommitRecord`s and Sor `Change`s, verifying each
@@ -23,6 +8,7 @@ pub(crate) fn rehydrate_commits(
     repo: &Repo,
     git: &Git,
     cfg: &GitConfig,
+    mapping: &Mapping,
     commit_records: &[ObjectId],
 ) -> Result<Vec<String>, CliError> {
     let mut warnings = Vec::new();
@@ -31,19 +17,23 @@ pub(crate) fn rehydrate_commits(
     }
     let mut objects = Objects {
         repo,
+        store: repo.store(),
         git,
         cfg,
         writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
         reader: None,
         checker: None,
     };
+    let mut attrs_loader = AttributesLoader::new(repo, cfg);
     let mut scratch = AttributeScratch::new(repo, cfg);
-    let mut written_commits: HashMap<GitId, GitId> = HashMap::new();
+    let mut known_records: HashMap<GitId, GitCommitRecord> = HashMap::new();
+    let mut written_commits: HashSet<GitId> = HashSet::new();
     for record_id in commit_records {
         let record: GitCommitRecord = load(repo, record_id)?;
-        if written_commits.contains_key(&record.id)
+        if written_commits.contains(&record.id)
             || objects.exists(&record.id, GitObjectType::Commit)?
         {
+            known_records.insert(record.id.clone(), record);
             continue;
         }
         let parsed =
@@ -55,27 +45,10 @@ pub(crate) fn rehydrate_commits(
             ));
         }
         let mut missing_parent = None;
-        let mut first_parent_git_tree = None;
-        for (index, parent) in parsed.parents.iter().enumerate() {
-            if let Some(tree) = written_commits.get(parent) {
-                if index == 0 {
-                    first_parent_git_tree = Some(tree.clone());
-                }
-                continue;
-            }
-            if index == 0 {
-                match objects.read(parent, GitObjectType::Commit)? {
-                    Some(body) => {
-                        let parsed_parent =
-                            parse_commit_body(parent.format(), &body).map_err(KernelError::from)?;
-                        first_parent_git_tree = Some(parsed_parent.tree);
-                    }
-                    None => {
-                        missing_parent = Some(parent.clone());
-                        break;
-                    }
-                }
-            } else if !objects.exists(parent, GitObjectType::Commit)? {
+        for parent in &parsed.parents {
+            if !written_commits.contains(parent)
+                && !objects.exists(parent, GitObjectType::Commit)?
+            {
                 missing_parent = Some(parent.clone());
                 break;
             }
@@ -100,21 +73,72 @@ pub(crate) fn rehydrate_commits(
             }
             Err(err) => return Err(err),
         };
-        let parent_sor = match change.parents.first() {
-            Some(id) => match load::<Change>(repo, id) {
-                Ok(parent_change) => Some(parent_change.tree),
-                Err(CliError::Kernel(KernelError::NotFound(_))) => None,
-                Err(err) => return Err(err),
-            },
+        let first_parent_record = match parsed.parents.first() {
+            Some(parent_git) => {
+                if let Some(parent_rec) = known_records.get(parent_git) {
+                    Some(parent_rec.clone())
+                } else if let Some(parent_rec_id) = mapping.commit_record(parent_git) {
+                    match load::<GitCommitRecord>(repo, parent_rec_id) {
+                        Ok(parent_rec) => {
+                            known_records.insert(parent_git.clone(), parent_rec.clone());
+                            Some(parent_rec)
+                        }
+                        Err(CliError::Kernel(KernelError::NotFound(_))) => None,
+                        Err(err) => return Err(err),
+                    }
+                } else {
+                    None
+                }
+            }
             None => None,
         };
-        let parent = first_parent_git_tree.map(|git| ParentDir {
-            sor: parent_sor.clone(),
-            git,
-        });
-        let attrs = Attributes::from_tree(repo, &change.tree, cfg)?;
-        let parent_attrs = match parent.as_ref().and_then(|parent| parent.sor.as_ref()) {
-            Some(tree) => match Attributes::from_tree(repo, tree, cfg) {
+        let parent_dir = match first_parent_record.as_ref() {
+            Some(parent_rec) => {
+                let parent_parsed = parse_commit_body(parent_rec.id.format(), &parent_rec.body)
+                    .map_err(KernelError::from)?;
+                let ord = match load::<Change>(repo, &parent_rec.revision) {
+                    Ok(parent_change) => Some(parent_change.tree),
+                    Err(CliError::Kernel(KernelError::NotFound(_))) => None,
+                    Err(err) => return Err(err),
+                };
+                Some(ParentDir {
+                    ord,
+                    git: parent_parsed.tree,
+                })
+            }
+            None => match parsed.parents.first() {
+                Some(parent_git) => {
+                    let first_parent_git_tree = objects
+                        .read(parent_git, GitObjectType::Commit)?
+                        .map(|body| {
+                            parse_commit_body(parent_git.format(), &body)
+                                .map(|parsed_parent| parsed_parent.tree)
+                                .map_err(KernelError::from)
+                        })
+                        .transpose()?;
+                    let parent_ord = match change.parents.first() {
+                        Some(id) => match load::<Change>(repo, id) {
+                            Ok(parent_change) => Some(parent_change.tree),
+                            Err(CliError::Kernel(KernelError::NotFound(_))) => None,
+                            Err(err) => return Err(err),
+                        },
+                        None => None,
+                    };
+                    first_parent_git_tree.map(|git| ParentDir {
+                        ord: parent_ord,
+                        git,
+                    })
+                }
+                None => None,
+            },
+        };
+        let inherited: &[ForeignEntry] = first_parent_record
+            .as_ref()
+            .filter(|_| parent_dir.is_some())
+            .map_or(&[], GitCommitRecord::foreign_entries);
+        let attrs = attrs_loader.load(repo, &change.tree)?;
+        let parent_attrs = match parent_dir.as_ref().and_then(|parent| parent.ord.as_ref()) {
+            Some(tree) => match attrs_loader.load(repo, tree) {
                 Ok(parent_attrs) => Some(parent_attrs),
                 Err(CliError::Kernel(KernelError::NotFound(_))) => None,
                 Err(err) => return Err(err),
@@ -122,17 +146,20 @@ pub(crate) fn rehydrate_commits(
             None => None,
         };
         let built = {
-            let mut trees = TreeBuilder {
-                objects: &mut objects,
-                attrs: &attrs,
-                parent_attrs: parent_attrs.as_ref(),
-                scratch: &mut scratch,
-                inherited: &[],
-                kept: Vec::new(),
-                pending_clean: Vec::new(),
-                pending_trees: Vec::new(),
-            };
-            trees.directory(b"", Some(&change.tree), parent, record.foreign_entries())
+            let mut trees = TreeBuilder::new(
+                &mut objects,
+                &mut attrs_loader,
+                &attrs,
+                parent_attrs.as_deref(),
+                &mut scratch,
+                inherited,
+            );
+            trees.directory(
+                b"",
+                Some(&change.tree),
+                parent_dir,
+                record.foreign_entries(),
+            )
         };
         match built {
             Ok(rebuilt_tree) => {
@@ -146,7 +173,8 @@ pub(crate) fn rehydrate_commits(
                     continue;
                 }
                 objects.writer.write(GitObjectType::Commit, &record.body)?;
-                written_commits.insert(record.id, parsed.tree);
+                written_commits.insert(record.id.clone());
+                known_records.insert(record.id.clone(), record);
             }
             Err(BuildError::Missing(reason)) => {
                 warnings.push(format!(

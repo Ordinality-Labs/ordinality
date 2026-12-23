@@ -7,9 +7,10 @@
 use std::collections::HashSet;
 
 use pqvcs_kernel::git::GitId;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
+use super::tree_cache::ParsedGitTreeCache;
 use super::{AttrReuse, Conversion, TreeBudgetCache};
 use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
@@ -40,7 +41,6 @@ pub(crate) struct Converted {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn convert_git_tree(
     out: &dyn ObjectStore,
-    hash: HashAlgorithm,
     repo: &Repo,
     git: &Git,
     cfg: &GitConfig,
@@ -58,11 +58,12 @@ pub(crate) fn convert_git_tree(
     let attribute_files = attrs.tree_files().to_vec();
     let reusable = parent.filter(|parent| parent.attribute_files == attribute_files);
     let mut budget_cache = TreeBudgetCache::new();
+    let mut tree_cache = ParsedGitTreeCache::default();
     let mut scratch = AttributeScratch::new(repo, cfg);
     let changed_dirs = HashSet::new();
     let mut conversion = Conversion {
-        out,
-        hash,
+        repo,
+        store: out,
         git,
         cfg,
         attrs: &attrs,
@@ -72,6 +73,7 @@ pub(crate) fn convert_git_tree(
         },
         reader,
         budget_cache: &mut budget_cache,
+        tree_cache: &mut tree_cache,
         inherited: &[],
         scratch: &mut scratch,
         foreign: Vec::new(),

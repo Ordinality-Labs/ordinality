@@ -2,7 +2,7 @@
 //! 10.5; design.md, "CLI: checkout", "Crash safety" and "Windows").
 //!
 //! A command that rewrites the Working_Copy calls [`begin`] (the
-//! `.sor/checkout-pending` marker, flushed), appends its Operation, and then
+//! `.ord/checkout-pending` marker, flushed), appends its Operation, and then
 //! calls [`checkout`]. Every writing command first calls [`retry_pending`] and
 //! [`resume`], before its Snapshot.
 //!
@@ -43,7 +43,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, Tree, View};
 use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
 #[cfg(unix)]
 use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags};
@@ -59,7 +59,7 @@ use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, CachedObject, EmptyDirs, TreeBudget, TreeCache, TreePatch};
 
-/// The marker's file name in `.sor` (Requirement 9.7).
+/// The marker's file name in `.ord` (Requirement 9.7).
 pub const MARKER: &str = "checkout-pending";
 
 /// The description of every Rescue_Revision (Requirement 9.4).
@@ -142,22 +142,20 @@ pub struct CheckoutReport {
 /// crash would. Built only for unit tests and with the `fault-injection`
 /// feature, which is off by default.
 #[cfg(any(test, feature = "fault-injection"))]
-#[path = "checkout_fault.rs"]
 pub mod fault;
 
 /// Normal builds: the points exist and do nothing.
 #[cfg(not(any(test, feature = "fault-injection")))]
-#[path = "checkout_fault.rs"]
 mod fault;
 
 use fault::Point;
 
-/// The path of `.sor/checkout-pending`.
+/// The path of `.ord/checkout-pending`.
 pub fn marker_path(repo: &Repo) -> PathBuf {
     repo.dir().join(MARKER)
 }
 
-/// Which stage of checkout `.sor/checkout-pending` represents.
+/// Which stage of checkout `.ord/checkout-pending` represents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MarkerDirty {
     /// Legacy marker written before planned dirty directories were persisted.
@@ -169,7 +167,7 @@ enum MarkerDirty {
     Planned(BTreeSet<Vec<u8>>),
 }
 
-/// The decoded `.sor/checkout-pending` marker.
+/// The decoded `.ord/checkout-pending` marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Marker {
     from: ObjectId,
@@ -230,7 +228,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     flush_dir(dir)
 }
 
-/// Writes `.sor/checkout-pending` naming the source and target Trees, flushed,
+/// Writes `.ord/checkout-pending` naming the source and target Trees, flushed,
 /// before the command appends its Operation (Requirement 9.7).
 ///
 /// The text is `from = <Object_ID>`, `to = <Object_ID>`, `nonce = <hex>`, and
@@ -408,7 +406,7 @@ pub fn retry_pending_report(
 }
 
 /// [`retry_pending_report`], also returning the effective [`WcState`] so the
-/// caller can pass it to the following scan without decoding `.sor/wc-state`
+/// caller can pass it to the following scan without decoding `.ord/wc-state`
 /// a second time.
 pub(crate) fn retry_pending_with_state(
     repo: &Repo,
@@ -1069,7 +1067,7 @@ fn random_hex() -> Result<String, KernelError> {
     Ok(hex::encode(id.0.get(..6).unwrap_or_default()))
 }
 
-/// `.<name>.sor-tmp-<nonce>-<seq>` next to `abs`; the name is cut to 64
+/// `.<name>.ord-tmp-<nonce>-<seq>` next to `abs`; the name is cut to 64
 /// bytes (on a character boundary) so the temporary name stays within 255.
 fn temp_path_with(abs: &Path, nonce: &str, seq: u64) -> PathBuf {
     let parent = abs.parent().unwrap_or(Path::new("."));
@@ -1078,7 +1076,7 @@ fn temp_path_with(abs: &Path, nonce: &str, seq: u64) -> PathBuf {
         .map(OsStr::to_string_lossy)
         .unwrap_or_default();
     let name = name.get(..name.floor_char_boundary(64)).unwrap_or_default();
-    parent.join(format!(".{name}.sor-tmp-{nonce}-{seq}"))
+    parent.join(format!(".{name}.ord-tmp-{nonce}-{seq}"))
 }
 
 #[cfg(test)]
@@ -1251,7 +1249,7 @@ struct Ctx<'a> {
     /// Working-copy directories whose entries this checkout changed. They are
     /// flushed before WC_State and marker removal may commit the checkout.
     dirty_dirs: BTreeSet<PathBuf>,
-    /// Active `.sor/checkout-pending` marker while Step 4 runs, so a directory
+    /// Active `.ord/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
     marker: Option<Marker>,
     #[cfg(test)]
@@ -1597,8 +1595,9 @@ impl<'a> Ctx<'a> {
     /// read (another program holds it), so it can't change unseen, does a
     /// record whose size and modification time still match give the content.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
-    fn content(
+    fn content_with_store(
         &self,
+        store: &dyn ObjectStore,
         path: &[u8],
         abs: &Path,
         m: &Metadata,
@@ -1615,7 +1614,7 @@ impl<'a> Ctx<'a> {
         };
         match data {
             Some(d) => Ok(Some(store_file(
-                self.store(),
+                store,
                 self.repo.config().hash,
                 &d,
                 &self.params,
@@ -1671,7 +1670,14 @@ impl<'a> Ctx<'a> {
     }
     /// The content a conflict entry writes, as stored, or `None` for no file.
     fn conflict_content(&self, target: &ObjectId) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
-        let store = self.store();
+        self.conflict_content_with_store(self.store(), target)
+    }
+
+    fn conflict_content_with_store(
+        &self,
+        store: &dyn ObjectStore,
+        target: &ObjectId,
+    ) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
         let c = MultiConflict::decode_any(&store.get(target)?).map_err(KernelError::from)?;
         match conflict::render_multi(store, &c)? {
             Some(bytes) => {
@@ -1684,7 +1690,13 @@ impl<'a> Ctx<'a> {
 
     /// Whether `disk` holds `entry` (`None`: nothing). `exact` also compares
     /// the execute bit where the platform has one.
-    fn holds(&self, disk: &Disk, entry: Option<&Entry>, exact: bool) -> Result<bool, CliError> {
+    fn holds_with_store(
+        &self,
+        store: &dyn ObjectStore,
+        disk: &Disk,
+        entry: Option<&Entry>,
+        exact: bool,
+    ) -> Result<bool, CliError> {
         let Some(e) = entry else {
             return Ok(matches!(
                 disk,
@@ -1715,7 +1727,7 @@ impl<'a> Ctx<'a> {
                     content: Some(id), ..
                 },
             ) => !cfg!(unix) && *id == e.target,
-            (EntryKind::Conflict, d) => match self.conflict_content(&e.target)? {
+            (EntryKind::Conflict, d) => match self.conflict_content_with_store(store, &e.target)? {
                 Some((want, _)) => d.content() == Some(&want) && matches!(d, Disk::File { .. }),
                 None => d.is_absent(),
             },
@@ -1812,21 +1824,36 @@ impl<'a> Ctx<'a> {
     }
 
     /// Records one Rescue_Revision holding `items` in a rescue Operation
-    /// (Requirement 9.4). Nothing for no items. A crash after that append is
-    /// idempotent: recovery reuses the already recorded rescue of the same
-    /// Tree instead of appending a duplicate.
+    /// (Requirement 9.4) using a fresh [`FsStoreBatch`].
+    #[cfg(test)]
     fn rescue(&mut self, items: Vec<(Vec<u8>, Entry)>) -> Result<(), CliError> {
+        let batch = self.repo.store().batch();
+        self.rescue_with_batch(batch, items)
+    }
+
+    /// Records one Rescue_Revision holding `items` in a rescue Operation
+    /// (Requirement 9.4), flushing `batch` durably before appending the
+    /// Operation. Nothing for no items beyond flushing any staged objects in
+    /// `batch`. A crash after that append is idempotent: recovery reuses the
+    /// already recorded rescue of the same Tree instead of appending a
+    /// duplicate.
+    pub(super) fn rescue_with_batch(
+        &mut self,
+        batch: FsStoreBatch<'a>,
+        items: Vec<(Vec<u8>, Entry)>,
+    ) -> Result<(), CliError> {
         if items.is_empty() {
+            batch.finish()?;
             return Ok(());
         }
         let patches: Vec<(Vec<u8>, TreePatch)> = items
             .iter()
             .map(|(p, e)| (p.clone(), TreePatch::Set(e.clone())))
             .collect();
-        let root = self.cache.splice(&self.from_root, &patches)?;
-        let store = self.store();
+        let root = self.cache.splice_into(&batch, &self.from_root, &patches)?;
         let paths: Vec<Vec<u8>> = items.iter().map(|(p, _)| p.clone()).collect();
         if let Some(mut rescued) = self.recorded_rescue(&root)? {
+            batch.finish()?;
             for (p, e) in &items {
                 self.known.insert(p.clone(), e.target.clone());
             }
@@ -1844,7 +1871,9 @@ impl<'a> Ctx<'a> {
             description: RESCUE_DESCRIPTION.to_vec(),
             time: SystemClock.now(),
         };
-        let revision = store.put(&change.encode()?)?;
+        let revision = batch.put(&change.encode()?)?;
+        batch.finish()?;
+        let store = self.store();
         let view_id = self
             .idx
             .current_view()
@@ -2157,7 +2186,7 @@ impl<'a> Ctx<'a> {
         nonce: &str,
         staging: &BTreeSet<Vec<u8>>,
     ) -> Result<(), CliError> {
-        let tag = format!(".sor-tmp-{nonce}-");
+        let tag = format!(".ord-tmp-{nonce}-");
         let root = self.root().to_path_buf();
         let to_dirs =
             self.cache
@@ -2265,6 +2294,40 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Stages a stored regular/executable object by streaming it directly to a
+    /// temporary file, retrying once after invalidating cached ancestors and
+    /// recreating missing parents if an external process removed an empty
+    /// parent directory after planning.
+    fn stage_object_file_recreating_parents(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        target: &ObjectId,
+        exec: bool,
+        use_syncfs: bool,
+    ) -> Result<Result<(PathBuf, PendingSync), PreparedWrite>, CliError> {
+        match self.stage_object_regular_file(path, abs, target, exec, use_syncfs)? {
+            Ok(staged) => Ok(Ok(staged)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Some(first) = ancestors(path).next() {
+                    self.dir_cache.invalidate(first);
+                }
+                if let Err(r) = self.make_parents(path)? {
+                    return Ok(Err(PreparedWrite::Unmat(r)));
+                }
+                match self.stage_object_regular_file(path, abs, target, exec, use_syncfs)? {
+                    Ok(staged) => Ok(Ok(staged)),
+                    Err(err) if is_busy(&err) => {
+                        Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
+                    }
+                    Err(err) => Err(io_err(abs, err)),
+                }
+            }
+            Err(err) if is_busy(&err) => Ok(Err(PreparedWrite::Pending(state::reason::IN_USE))),
+            Err(err) => Err(io_err(abs, err)),
+        }
+    }
+
     /// Stages a symlink, retrying once after invalidating cached ancestors if
     /// an external process removed an empty parent directory after planning.
     fn stage_link_recreating_parents(
@@ -2323,11 +2386,10 @@ impl<'a> Ctx<'a> {
 
         match e.kind {
             EntryKind::File | EntryKind::Executable => {
-                let bytes = read_file(self.store(), &e.target)?;
-                let (temp, pending_sync) = match self.stage_file_recreating_parents(
+                let (temp, pending_sync) = match self.stage_object_file_recreating_parents(
                     path,
                     &abs,
-                    &bytes,
+                    &e.target,
                     e.kind == EntryKind::Executable,
                     use_syncfs,
                 )? {
@@ -2419,28 +2481,49 @@ impl<'a> Ctx<'a> {
         use_syncfs: bool,
     ) -> io::Result<(PathBuf, PendingSync)> {
         let (temp, file) = self.stage_file(path, abs, bytes, exec)?;
+        Self::finalize_pending_sync(temp, file, use_syncfs, Some(bytes.len()))
+    }
+
+    fn stage_object_regular_file(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        target: &ObjectId,
+        exec: bool,
+        use_syncfs: bool,
+    ) -> Result<io::Result<(PathBuf, PendingSync)>, CliError> {
+        let (temp, file) = match self.stage_object_file(path, abs, target, exec)? {
+            Ok(staged) => staged,
+            Err(err) => return Ok(Err(err)),
+        };
+        Ok(Self::finalize_pending_sync(temp, file, use_syncfs, None))
+    }
+
+    fn finalize_pending_sync(
+        temp: PathBuf,
+        file: File,
+        use_syncfs: bool,
+        bytes_hint: Option<usize>,
+    ) -> io::Result<(PathBuf, PendingSync)> {
         #[cfg(target_os = "linux")]
         if use_syncfs {
             use std::os::unix::fs::MetadataExt;
-            let dev = match file.metadata() {
-                Ok(m) => m.dev(),
+            let meta = match file.metadata() {
+                Ok(m) => m,
                 Err(err) => {
                     drop(file);
                     let _ = fs::remove_file(&temp);
                     return Err(err);
                 }
             };
+            let dev = meta.dev();
+            let bytes =
+                bytes_hint.unwrap_or_else(|| usize::try_from(meta.len()).unwrap_or(usize::MAX));
             drop(file);
-            return Ok((
-                temp,
-                PendingSync::SyncFs {
-                    dev,
-                    bytes: bytes.len(),
-                },
-            ));
+            return Ok((temp, PendingSync::SyncFs { dev, bytes }));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = use_syncfs;
+        let _ = (use_syncfs, bytes_hint);
         Ok((temp, PendingSync::File(file)))
     }
 
@@ -2971,12 +3054,13 @@ fn run(
     let mut actions: HashMap<Vec<u8>, Action> = HashMap::new();
     let mut rescue = Vec::new();
     let mut looked: HashSet<Vec<u8>> = HashSet::new();
+    let rescue_batch = repo.store().batch();
     let changes = removals
         .iter()
         .map(|p| (p, None))
         .chain(writes.iter().map(|(p, e)| (p, Some(e))));
     for (path, want) in changes {
-        let disk = ctx.inspect(path, true)?;
+        let disk = ctx.inspect_with_store(&rescue_batch, path, true)?;
         let other_case_path = if !disk.is_absent() {
             ctx.actual_disk_path(path)?
         } else {
@@ -3007,9 +3091,10 @@ fn run(
                 }
             }
             (None, _) => {
-                if ctx.holds(&disk, want, true)? {
+                if ctx.holds_with_store(&rescue_batch, &disk, want, true)? {
                     Action::Done
-                } else if (mode == Mode::Resume && !ctx.holds(&disk, had.as_ref(), false)?)
+                } else if (mode == Mode::Resume
+                    && !ctx.holds_with_store(&rescue_batch, &disk, had.as_ref(), false)?)
                     || ctx.prepass_content(path, &disk, &mut rescue).is_none()
                 {
                     Action::Left
@@ -3029,13 +3114,13 @@ fn run(
                     Some(Action::Left) => true,
                     Some(Action::Proceed) => false,
                     _ => {
-                        let in_way = ctx.inspect(&a, true)?;
+                        let in_way = ctx.inspect_with_store(&rescue_batch, &a, true)?;
                         let had_a = if ctx.was_materialized(&a) {
                             ctx.cache.flat_entry_at_with(from, &a, EmptyDirs::Omit)?
                         } else {
                             None
                         };
-                        !ctx.holds(&in_way, had_a.as_ref(), false)?
+                        !ctx.holds_with_store(&rescue_batch, &in_way, had_a.as_ref(), false)?
                     }
                 };
                 if leave_blocker {
@@ -3059,13 +3144,13 @@ fn run(
         // Something that isn't a directory where a directory must go.
         if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action) {
             if looked.insert(a.clone()) {
-                let in_way = ctx.inspect(a, true)?;
+                let in_way = ctx.inspect_with_store(&rescue_batch, a, true)?;
                 // What can't be stored there stays, and the write is refused later.
                 let _ = ctx.prepass_content(a, &in_way, &mut rescue);
             }
         }
     }
-    ctx.rescue(rescue)?;
+    ctx.rescue_with_batch(rescue_batch, rescue)?;
 
     // Persist the parent directories of planned Step 4 mutations before
     // touching the working copy so recovery flushes only directories that may
@@ -3086,7 +3171,7 @@ fn run(
                     write_marker(repo, m)?;
                 } else {
                     // The previous attempt may have renamed the planned marker
-                    // into place and stopped before syncing `.sor`. Flush `.sor`
+                    // into place and stopped before syncing `.ord`. Flush `.ord`
                     // before mutating or finalizing on replay so a later power
                     // loss cannot revert the marker to `dirty = pending`.
                     flush_dir(repo.dir())?;

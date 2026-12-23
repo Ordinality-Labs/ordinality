@@ -53,11 +53,13 @@ struct ChildMoveStep {
 
 struct MoveCheckout<'a> {
     repo: &'a Repo,
+    store: &'a dyn ObjectStore,
     git: &'a Git,
     cfg: &'a GitConfig,
     attrs: &'a Attributes,
     reader: &'a mut CatFile,
     budget_cache: &'a mut TreeBudgetCache,
+    tree_cache: &'a mut ParsedGitTreeCache,
     empty_tree: &'a ObjectId,
     new_commit: &'a GitId,
     scratch: &'a mut AttributeScratch,
@@ -93,8 +95,9 @@ impl MoveCheckout<'_> {
             self.new_budget.check_depth(d)?;
             #[cfg(test)]
             record_checkout_move_git_tree_read();
-            let new_body = object(self.reader, &new_id, GitObjectType::Tree)?;
-            let new_entries = parse_tree(self.cfg.object_format, &new_body)?;
+            let new_entries =
+                self.tree_cache
+                    .get_or_parse(self.reader, self.cfg.object_format, &new_id)?;
             self.new_budget
                 .enter_raw(d, p_len, new_entries.iter().map(|e| e.name.len()))?;
 
@@ -102,17 +105,21 @@ impl MoveCheckout<'_> {
                 self.old_budget.check_depth(d)?;
                 #[cfg(test)]
                 record_checkout_move_git_tree_read();
-                match read_optional_git_tree(self.reader, self.cfg.object_format, &oid)? {
-                    OptionalTree::Missing => return Ok(None),
-                    OptionalTree::Present(old_entries) => {
+                match self.tree_cache.get_or_parse_optional(
+                    self.reader,
+                    self.cfg.object_format,
+                    &oid,
+                )? {
+                    None => return Ok(None),
+                    Some(old_entries) => {
                         self.old_budget.enter_raw(
                             d,
                             p_len,
                             old_entries.iter().map(|e| e.name.len()),
                         )?;
                         old_entries
-                            .into_iter()
-                            .map(|e| (e.name, (e.mode, e.id)))
+                            .iter()
+                            .map(|e| (e.name.clone(), (e.mode, e.id.clone())))
                             .collect()
                     }
                 }
@@ -122,7 +129,7 @@ impl MoveCheckout<'_> {
 
             let child_depth = d.saturating_add(1);
             let sep_len = p_len.saturating_add(usize::from(p_len > 0));
-            for entry in new_entries {
+            for entry in new_entries.iter() {
                 let old_entry = old_map.get(&entry.name);
                 if entry.mode == 0o040000 {
                     let child_old = old_entry
@@ -131,12 +138,12 @@ impl MoveCheckout<'_> {
                     if child_old.as_ref() != Some(&entry.id) {
                         work.push((
                             child_old,
-                            entry.id,
+                            entry.id.clone(),
                             child_depth,
                             sep_len.saturating_add(entry.name.len()),
                         ));
                     }
-                } else if old_entry != Some(&(entry.mode, entry.id)) {
+                } else if old_entry != Some(&(entry.mode, entry.id.clone())) {
                     return Ok(Some(true));
                 }
             }
@@ -157,7 +164,7 @@ impl MoveCheckout<'_> {
         need_updated_target: bool,
     ) -> Result<Option<MoveFrame>, CliError> {
         let new_git_present = new_git.is_some();
-        let new_entries = if let Some(ref new_id) = new_git {
+        let new_entries: Option<Rc<[GitTreeEntry]>> = if let Some(ref new_id) = new_git {
             if old_git.is_none() {
                 validate_git_tree_budget(
                     self.reader,
@@ -166,56 +173,57 @@ impl MoveCheckout<'_> {
                     &prefix,
                     true,
                     self.budget_cache,
+                    self.tree_cache,
                 )?;
             }
             self.new_budget.check_depth(depth)?;
             #[cfg(test)]
             record_checkout_move_git_tree_read();
-            let body = object(self.reader, new_id, GitObjectType::Tree)?;
-            let entries = parse_tree(self.cfg.object_format, &body)?;
+            let entries =
+                self.tree_cache
+                    .get_or_parse(self.reader, self.cfg.object_format, new_id)?;
             self.new_budget
                 .enter_raw(depth, prefix.len(), entries.iter().map(|e| e.name.len()))?;
-            entries
+            Some(entries)
         } else {
-            Vec::new()
+            None
         };
 
-        let new_git_has_representable = new_entries
-            .iter()
-            .any(|e| check_entry_name(&e.name).is_ok() && is_supported_git_mode(e.mode));
-
-        let old_entries = match (&old_git, &new_git) {
-            (Some(old_id), Some(new_id)) if old_id == new_id => new_entries
+        let new_git_has_representable = new_entries.as_ref().is_some_and(|entries| {
+            entries
                 .iter()
-                .map(|e| GitTreeEntry {
-                    mode: e.mode,
-                    name: e.name.clone(),
-                    id: e.id.clone(),
-                })
-                .collect(),
+                .any(|e| check_entry_name(&e.name).is_ok() && is_supported_git_mode(e.mode))
+        });
+
+        let old_entries: Option<Rc<[GitTreeEntry]>> = match (&old_git, &new_git) {
+            (Some(old_id), Some(new_id)) if old_id == new_id => new_entries.as_ref().map(Rc::clone),
             (Some(old_id), _) => {
                 self.old_budget.check_depth(depth)?;
                 #[cfg(test)]
                 record_checkout_move_git_tree_read();
-                match read_optional_git_tree(self.reader, self.cfg.object_format, old_id)? {
-                    OptionalTree::Missing => return Ok(None),
-                    OptionalTree::Present(entries) => {
+                match self.tree_cache.get_or_parse_optional(
+                    self.reader,
+                    self.cfg.object_format,
+                    old_id,
+                )? {
+                    None => return Ok(None),
+                    Some(entries) => {
                         self.old_budget.enter_raw(
                             depth,
                             prefix.len(),
                             entries.iter().map(|e| e.name.len()),
                         )?;
-                        entries
+                        Some(entries)
                     }
                 }
             }
-            (None, _) => Vec::new(),
+            (None, _) => None,
         };
 
         let old_wc_entries = if let Some(ref wc_id) = old_wc {
             #[cfg(test)]
             record_checkout_move_ord_tree_load();
-            let wc_tree: Tree = load(self.repo, wc_id)?;
+            let wc_tree: Tree = load(self.store, wc_id)?;
             self.wc_budget.enter(&wc_tree, &prefix)?;
             Some(wc_tree.entries().to_vec())
         } else {
@@ -230,13 +238,15 @@ impl MoveCheckout<'_> {
         }
 
         let mut merged: BTreeMap<Vec<u8>, MergedMoveEntry> = BTreeMap::new();
-        for entry in old_entries {
-            let name = entry.name.clone();
-            merged.entry(name).or_default().old_git = Some(entry);
+        if let Some(entries) = old_entries {
+            for entry in entries.iter() {
+                merged.entry(entry.name.clone()).or_default().old_git = Some(entry.clone());
+            }
         }
-        for entry in new_entries {
-            let name = entry.name.clone();
-            merged.entry(name).or_default().new_git = Some(entry);
+        if let Some(entries) = new_entries {
+            for entry in entries.iter() {
+                merged.entry(entry.name.clone()).or_default().new_git = Some(entry.clone());
+            }
         }
         if let Some(ref wc_list) = old_wc_entries {
             for entry in wc_list {
@@ -359,8 +369,8 @@ impl MoveCheckout<'_> {
                             frame.has_updated_target = true;
                             if is_supported_git_mode(new_e.mode) {
                                 let converted = convert_git_leaf(
-                                    self.repo.store(),
-                                    self.repo.config().hash,
+                                    self.repo,
+                                    self.store,
                                     self.git,
                                     self.cfg,
                                     self.attrs,
@@ -426,8 +436,8 @@ impl MoveCheckout<'_> {
                                 frame.has_updated_target = true;
                                 if is_supported_git_mode(new_e.mode) {
                                     let converted = convert_git_leaf(
-                                        self.repo.store(),
-                                        self.repo.config().hash,
+                                        self.repo,
+                                        self.store,
                                         self.git,
                                         self.cfg,
                                         self.attrs,
@@ -490,8 +500,8 @@ impl MoveCheckout<'_> {
                             frame.has_updated_target = true;
                             if is_supported_git_mode(new_e.mode) {
                                 let converted = convert_git_leaf(
-                                    self.repo.store(),
-                                    self.repo.config().hash,
+                                    self.repo,
+                                    self.store,
                                     self.git,
                                     self.cfg,
                                     self.attrs,
@@ -591,10 +601,10 @@ impl MoveCheckout<'_> {
                         if *wc_entries == frame.out_entries {
                             Some(wc_id.clone())
                         } else {
-                            Some(store(self.repo, &Tree::new(frame.out_entries)?)?)
+                            Some(store(self.store, &Tree::new(frame.out_entries)?)?)
                         }
                     } else {
-                        Some(store(self.repo, &Tree::new(frame.out_entries)?)?)
+                        Some(store(self.store, &Tree::new(frame.out_entries)?)?)
                     }
                 } else if frame.new_git_present && !frame.new_git_has_representable {
                     Some(self.empty_tree.clone())
@@ -632,10 +642,10 @@ impl MoveCheckout<'_> {
                     if *wc_entries == frame.out_entries {
                         wc_id.clone()
                     } else {
-                        store(self.repo, &Tree::new(frame.out_entries)?)?
+                        store(self.store, &Tree::new(frame.out_entries)?)?
                     }
                 } else {
-                    store(self.repo, &Tree::new(frame.out_entries)?)?
+                    store(self.store, &Tree::new(frame.out_entries)?)?
                 };
                 return Ok(MoveOutcome::Tree(root_target));
             }
@@ -651,6 +661,7 @@ impl MoveCheckout<'_> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn checkout_tree_for_move(
     repo: &Repo,
+    object_store: &dyn ObjectStore,
     git: &Git,
     cfg: &GitConfig,
     reader: &mut CatFile,
@@ -658,6 +669,8 @@ pub(super) fn checkout_tree_for_move(
     checkout: CheckoutMove<'_>,
     probe_cache: &mut ProbeCache,
     budget_cache: &mut TreeBudgetCache,
+    tree_cache: &mut ParsedGitTreeCache,
+    attrs_loader: &mut AttributesLoader,
     scratch: &mut AttributeScratch,
 ) -> Result<ObjectId, CliError> {
     #[cfg(test)]
@@ -666,7 +679,7 @@ pub(super) fn checkout_tree_for_move(
     let old_git_tree = match checkout.old_commit {
         None => None,
         Some(commit) => {
-            let Some(tree) = available_commit_root_tree(reader, commit)? else {
+            let Some(tree) = available_commit_root_tree(reader, commit, tree_cache)? else {
                 // Exact reconstruction needs the displaced tip's raw Git tree.
                 // Git may have pruned it before ord first saw the move. Keep
                 // the pre-overlay behavior for that degraded case rather than
@@ -682,26 +695,30 @@ pub(super) fn checkout_tree_for_move(
         parse_commit_body(checkout.new_commit.format(), &body).map_err(KernelError::from)?;
     let probe = match attribute_probe_tree_inner(
         repo,
+        object_store,
         reader,
         cfg.object_format,
         &parsed.tree,
         old_git_tree.as_ref(),
         Some(checkout.old_working_tree),
         probe_cache,
+        tree_cache,
         true,
     )? {
         ProbeOutcome::Tree(probe) => probe,
         ProbeOutcome::MissingParentTree => return Ok(checkout.fallback_tree.clone()),
     };
     let attr_tree = probe.unwrap_or_else(|| empty_tree.clone());
-    let attrs = Attributes::from_tree(repo, &attr_tree, cfg)?;
+    let attrs = attrs_loader.load_in(object_store, &attr_tree)?;
     let mut mover = MoveCheckout {
         repo,
+        store: object_store,
         git,
         cfg,
         attrs: &attrs,
         reader,
         budget_cache,
+        tree_cache,
         empty_tree,
         new_commit: checkout.new_commit,
         scratch,
