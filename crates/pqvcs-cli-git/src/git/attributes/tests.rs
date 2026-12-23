@@ -18,6 +18,7 @@ pub(in crate::git) fn config(autocrlf: AutoCrlf, eol: Eol) -> GitConfig {
         ignorecase: false,
         name: None,
         email: None,
+        editor: None,
         excludes_file: None,
         attributes_file: None,
         object_format: ObjectFormat::Sha1,
