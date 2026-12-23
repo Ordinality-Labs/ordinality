@@ -215,14 +215,12 @@ fn collect_status(
         None => (None, None),
     };
     let mut cache = TreeCache::new(repo.store());
-    let current_entries = match bridge.take_flat_tree(&change.tree) {
-        Some(entries) => entries,
-        None => {
-            let mut entries = BTreeMap::new();
-            cache.flatten(&change.tree, &mut entries, None, EmptyDirs::Omit)?;
-            entries
-        }
-    };
+    let mut current_entries = BTreeMap::new();
+    if let Some(cached) = bridge.take_flat_tree(&change.tree) {
+        current_entries = cached;
+    } else {
+        cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
+    }
     let git = observe_git(repo, idx, bridge)?;
     let mut lazy_attrs = match &git {
         Some(GitObservation::Active { config, .. }) => {

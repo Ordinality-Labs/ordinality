@@ -1376,7 +1376,7 @@ impl<'a> TreeCache<'a> {
         empty_dirs: EmptyDirs,
     ) -> Result<(), CliError> {
         #[cfg(any(test, debug_assertions))]
-        note_flatten();
+        flatten_count::note_flatten();
         let root = self.load(root_id)?;
         self.flatten_at(
             &root,
@@ -2227,57 +2227,14 @@ struct TreePatchNode<'a> {
     children: BTreeMap<&'a [u8], TreePatchNode<'a>>,
 }
 
-fn path_at_or_below(prefixes: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
-    if prefixes.is_empty() {
-        return false;
-    }
-    if prefixes.contains(path) {
-        return true;
-    }
-    for (i, &b) in path.iter().enumerate() {
-        if b == b'/' {
-            if let Some(anc) = path.get(..i) {
-                if prefixes.contains(anc) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// `prefix/name`, or `name` at the root.
-pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
-    let mut p = Vec::with_capacity(prefix.len().saturating_add(name.len()).saturating_add(1));
-    if !prefix.is_empty() {
-        p.extend_from_slice(prefix);
-        p.push(b'/');
-    }
-    p.extend_from_slice(name);
-    p
-}
+mod path_util;
+pub use path_util::join;
+use path_util::path_at_or_below;
 
 #[cfg(any(test, debug_assertions))]
-std::thread_local! {
-    static FLATTEN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
+mod flatten_count;
 #[cfg(any(test, debug_assertions))]
-fn note_flatten() {
-    FLATTEN_COUNT.with(|c| c.set(c.get().saturating_add(1)));
-}
-
-/// Resets the test-only [`TreeCache::flatten`] counter to zero.
-#[cfg(any(test, debug_assertions))]
-pub fn reset_flatten_count() {
-    FLATTEN_COUNT.with(|c| c.set(0));
-}
-
-/// Returns the number of [`TreeCache::flatten`] calls recorded on the current thread.
-#[cfg(any(test, debug_assertions))]
-pub fn flatten_count() -> usize {
-    FLATTEN_COUNT.with(std::cell::Cell::get)
-}
+pub use flatten_count::{flatten_count, reset_flatten_count};
 
 #[cfg(test)]
 mod tests;
