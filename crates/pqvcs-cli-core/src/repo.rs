@@ -43,7 +43,11 @@ const _: () = assert!(CONFIG_READ_CAP as u64 == MAX_CONFIG_LEN.saturating_add(1)
 /// How long a command waits for the lock (Requirement 6.8).
 const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// How often a waiting command retries the lock.
+#[cfg(not(test))]
 const LOCK_POLL: Duration = Duration::from_millis(100);
+/// Shorter retry cadence in unit tests so lock-contention tests stay fast.
+#[cfg(test)]
+const LOCK_POLL: Duration = Duration::from_millis(5);
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
 
@@ -1298,6 +1302,38 @@ fn read_config(path: &Path) -> Result<Config, CliError> {
     read_config_from_file(path, file)
 }
 
+#[cfg(test)]
+mod lock_would_block_hook {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut()>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(super) struct Guard(Option<Hook>);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOOK.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+
+    pub(super) fn install(hook: impl FnMut() + 'static) -> Guard {
+        let prev = HOOK.with(|slot| slot.borrow_mut().replace(Box::new(hook)));
+        Guard(prev)
+    }
+
+    pub(super) fn notify() {
+        HOOK.with(|slot| {
+            if let Some(hook) = slot.borrow_mut().as_mut() {
+                hook();
+            }
+        });
+    }
+}
+
 /// Takes the lock on an already-opened lock file, retrying every 100 ms until
 /// `wait` is up.
 fn lock_open_file(
@@ -1315,6 +1351,8 @@ fn lock_open_file(
         match tried {
             Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                lock_would_block_hook::notify();
                 if started.elapsed() >= wait {
                     return Err(CliError::Locked);
                 }

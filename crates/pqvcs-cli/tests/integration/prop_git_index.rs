@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
-use pqvcs_cli::commands::restore::RestoreArgs;
 use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::{reason, PathState, WcState};
@@ -18,7 +17,7 @@ use proptest::prelude::*;
 
 #[cfg(feature = "fault-injection")]
 use crate::common::checked;
-use crate::common::git::{git_ok, ord_ok, restore_in_process, save_in_process};
+use crate::common::git::{git_ok, git_sync_in_process, ord_ok, save_in_process};
 use crate::common::{self, inspect_read_only_clean, load, OrdHarness};
 #[cfg(feature = "fault-injection")]
 use crate::git_common::isolate_git;
@@ -119,15 +118,7 @@ fn check_unmoved_export(ord: &OrdHarness) {
     let before = fs::read(&index).unwrap();
     let diff = staged_diff(ord);
     assert!(!diff.is_empty());
-    restore_in_process(
-        ord,
-        &RestoreArgs {
-            from: Some("@".to_owned()),
-            force: false,
-            dry_run: false,
-            paths: vec![PathBuf::from(EDIT)],
-        },
-    );
+    git_sync_in_process(ord);
     assert_eq!(
         fs::read(index).unwrap(),
         before,

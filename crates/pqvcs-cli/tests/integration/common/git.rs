@@ -137,6 +137,40 @@ pub fn status_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::status::S
         .unwrap_or_else(|error| panic!("in-process ord status failed: {error}"));
 }
 
+/// Runs `ord git sync` in-process with isolated Git environment overrides.
+pub fn git_sync_in_process(ord: &OrdHarness) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli::commands::git::git(&pqvcs_cli::commands::git::GitCommand::Sync, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord git sync failed: {error}"));
+}
+
+/// Runs `ord save -m <message>` in-process with isolated Git environment overrides.
+pub fn save_message_in_process(ord: &OrdHarness, message: &str, allow_empty: bool) {
+    save_in_process(
+        ord,
+        &pqvcs_cli::commands::save::SaveArgs {
+            message: Some(message.to_owned()),
+            include: Vec::new(),
+            allow_empty,
+            no_verify: false,
+        },
+    );
+}
+
+/// Runs `ord restore --from <from> <path>` in-process with isolated Git environment overrides.
+pub fn restore_path_in_process(ord: &OrdHarness, from: &str, path: impl Into<PathBuf>) {
+    restore_in_process(
+        ord,
+        &pqvcs_cli::commands::restore::RestoreArgs {
+            from: Some(from.to_owned()),
+            force: false,
+            dry_run: false,
+            paths: vec![path.into()],
+        },
+    );
+}
+
 static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
     let path = pqvcs_cli::git::binary::find_on_path().expect("Git executable not found on PATH");
     if path.is_absolute() {

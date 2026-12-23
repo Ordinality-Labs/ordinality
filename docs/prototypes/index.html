@@ -4,13 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ordinality — Core Workflow Prototype Suite (1280px)</title>
+  <link rel="stylesheet" href="./tokens.css">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./workbench-layout.css">
 </head>
 <body>
-  <div class="app-shell">
+  <div class="app-shell wb-shell">
     <!-- Shared Flat 1280px Top Navigation Bar -->
-    <header class="topbar">
-      <div class="topbar-left">
+    <header class="topbar wb-topbar">
+      <div class="topbar-left wb-topbar-group">
         <a class="brand" href="#conflict-resolver">Ordinality</a>
         <nav aria-label="Primary" class="primary-nav">
           <button type="button" class="nav-tab" data-view="action-log">Action Log</button>
@@ -19,7 +21,7 @@
           <button type="button" class="nav-tab" data-view="git-bridge">Git Bridge</button>
         </nav>
       </div>
-      <div class="topbar-right">
+      <div class="topbar-right wb-topbar-group">
         <div class="repo-pill" title="Active colocated repository">
           <svg class="icon-svg-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
             <circle cx="4" cy="3.5" r="1.5"></circle>
@@ -60,9 +62,9 @@
     <main>
       <!-- VIEW 1: 3-Way Conflict Resolver & Offline Proof Inspector -->
       <section class="view-panel is-active" id="view-conflict-resolver" data-view-panel="conflict-resolver" aria-label="3-Way Conflict Resolver">
-        <div class="resolver-workbench">
+        <div class="resolver-workbench wb-split">
           <!-- 1. Left Conflict Queue Rail (220px) -->
-          <aside class="resolver-left" aria-label="Conflict Queue">
+          <aside class="resolver-left wb-rail" aria-label="Conflict Queue">
             <div>
               <div class="rail-header">
                 <h2 class="section-label">CONFLICT QUEUE</h2>
@@ -83,7 +85,7 @@
           </aside>
 
           <!-- 2. Center 3-Way Conflict Resolution Pane -->
-          <section class="resolver-center" aria-label="3-Way Diff and Resolution">
+          <section class="resolver-center wb-main" aria-label="3-Way Diff and Resolution">
             <div class="file-header">
               <div class="file-header-left">
                 <span class="file-header-path" id="resolver-file-path">src/auth/token.rs</span>
@@ -99,7 +101,7 @@
             </div>
 
             <!-- 3-Way Code Comparison Grid -->
-            <div class="diff-grid" id="resolver-diff-grid"></div>
+            <div class="diff-grid wb-grid" id="resolver-diff-grid"></div>
 
             <!-- Per-Hunk Direct Manipulation Toolbar -->
             <div class="hunk-toolbar">
@@ -125,7 +127,7 @@
           </section>
 
           <!-- 3. Right Offline Proof & Receipt Pane (340px) -->
-          <aside class="resolver-right" aria-label="Offline Proof and Receipt">
+          <aside class="resolver-right wb-rail" aria-label="Offline Proof and Receipt">
             <div>
               <div class="rail-header">
                 <h2 class="section-label">OFFLINE PROOF &amp; RECEIPT</h2>
@@ -171,7 +173,7 @@
       <!-- VIEW 2: Colocated Git Bridge & Drift Inspector -->
       <section class="view-panel" id="view-git-bridge" data-view-panel="git-bridge" aria-label="Colocated Git Bridge and Drift Inspector">
         <div class="workbench-container">
-          <div class="bridge-grid">
+          <div class="bridge-grid wb-grid">
             <!-- 1. Left Sync Rail (260px) -->
             <aside class="card" aria-label="Colocation Status">
               <div class="card-header">
@@ -208,7 +210,7 @@
                   </svg>
                   <span>Run ord git sync</span>
                 </button>
-                <p class="text-muted mt-2" style="margin-bottom: 0; font-size: 12px;" id="sync-rail-feedback">Last verified: 14s ago via <code class="mono">ord status</code></p>
+                <p class="text-muted mt-2" style="margin-bottom: 0; font-size: 12px;" id="sync-rail-feedback" role="status" aria-live="polite">Last verified: 14s ago via <code class="mono">ord status</code></p>
               </div>
             </aside>
 
@@ -221,7 +223,7 @@
                 </div>
                 <span class="mono text-muted" style="font-size: 11px;">ord log --bridge</span>
               </div>
-              <div style="overflow-x: auto;">
+              <div class="wb-2d-scroll" style="overflow-x: auto;">
                 <table class="data-table">
                   <thead>
                     <tr>
@@ -299,7 +301,7 @@
       <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify --offline) -->
       <section class="view-panel" id="view-offline-proofs" data-view-panel="offline-proofs" aria-label="Offline Proofs Inspector">
         <div class="workbench-container">
-          <div class="proofs-grid">
+          <div class="proofs-grid wb-grid">
             <!-- Left Bundle Queue -->
             <aside class="card" aria-label="Local Proof Bundles">
               <div class="card-header">
@@ -355,7 +357,7 @@
       <!-- VIEW 4: Action Log & Working Copy Timeline (ord log / ord undo) -->
       <section class="view-panel" id="view-action-log" data-view-panel="action-log" aria-label="Action Log and Operation Timeline">
         <div class="workbench-container">
-          <div class="log-grid">
+          <div class="log-grid wb-grid">
             <!-- Left Filter Rail -->
             <aside class="card" aria-label="Operation Filters">
               <div class="card-header">
@@ -388,7 +390,7 @@
                 </div>
                 <span class="mono text-muted" style="font-size: 11px;">ord log --limit 20</span>
               </div>
-              <div style="overflow-x: auto;">
+              <div class="wb-2d-scroll" style="overflow-x: auto;">
                 <table class="data-table">
                   <thead>
                     <tr>
@@ -450,6 +452,7 @@
     </aside>
   </div>
 
+  <script src="./live-announcer.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./app.js"></script>
 </body>
