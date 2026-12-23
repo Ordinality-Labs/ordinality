@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
-"""Enforce a line-count ratchet on production source files.
+"""Enforce a line-count ratchet on production and test source files.
 
 Usage:
     python3 scripts/check-file-size-ratchet.py
+    python3 scripts/check-file-size-ratchet.py --check-slack
+    python3 scripts/check-file-size-ratchet.py --tighten-baseline
     python3 scripts/check-file-size-ratchet.py --write-baseline
 
 Fails when:
-  - any non-allowlisted production source file exceeds `--max-lines` (default 1000), or
-  - any allowlisted production source file exceeds its recorded baseline line count.
+  - any non-allowlisted production or test source file exceeds `--max-lines`
+    (default 1000),
+  - any allowlisted file exceeds its recorded baseline line count, or
+  - with `--check-slack`, any baseline entry is missing from disk, is at or
+    below `--max-lines`, or exceeds the file's current line count by more than
+    `--slack-tolerance` (default 0 lines).
 
-Production source files covered:
-  - Rust files under `crates/*/src/**/*.rs` excluding dedicated test submodule files
-    (`tests.rs`, `*_tests.rs`, or files inside any `tests/` directory).
-  - Python files under `scripts/**/*.py` and `docs/**/*.py` excluding unit test files
-    (`test_*.py` or `*_test.py`).
+Tracked source files covered:
+  - Production files:
+      * Rust files under `crates/*/src/**/*.rs` excluding dedicated test files
+        (`tests.rs`, `*_tests.rs`, or files inside any `tests/` directory).
+      * Python files under `scripts/**/*.py` and `docs/**/*.py` excluding unit
+        test files (`test_*.py` or `*_test.py`).
+  - Test files:
+      * Rust files under `crates/*/tests/**/*.rs`, plus `tests.rs`, `*_tests.rs`,
+        and `crates/*/src/**/tests/**/*.rs`.
+      * Python test files (`test_*.py` or `*_test.py`) under `scripts/` and `docs/`.
 """
 
 from __future__ import annotations
@@ -22,6 +33,7 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,32 +41,66 @@ DEFAULT_BASELINE = ROOT / "scripts" / "file-size-ratchet-baseline.json"
 DEFAULT_MAX_LINES = 1000
 SCAN_ROOTS = ("crates", "scripts", "docs")
 SKIP_DIRS = frozenset({".git", "target", "__pycache__", ".venv", "venv", "node_modules"})
+TIGHTEN_HINT = (
+    "Run 'python3 scripts/check-file-size-ratchet.py --tighten-baseline' "
+    "to lower caps and prune stale baseline entries."
+)
 
 
-def is_production_source(rel_posix: str) -> bool:
-    """Return True if the POSIX relative path is a tracked production source file."""
+@dataclass
+class RatchetResult:
+    prod_checked: int = 0
+    test_checked: int = 0
+    prod_allowlisted: int = 0
+    test_allowlisted: int = 0
+    violations: list[str] = field(default_factory=list)
+    slack_violations: list[str] = field(default_factory=list)
+
+    @property
+    def total_checked(self) -> int:
+        return self.prod_checked + self.test_checked
+
+    @property
+    def all_violations(self) -> list[str]:
+        return [*self.violations, *self.slack_violations]
+
+
+def classify_source(rel_posix: str) -> str | None:
+    """Classify a POSIX relative path as 'production', 'test', or None."""
     parts = rel_posix.split("/")
     filename = parts[-1]
 
     if filename.endswith(".rs"):
-        # Only Rust files under crates/<pkg>/src/...
-        if len(parts) < 4 or parts[0] != "crates" or parts[2] != "src":
-            return False
-        # Exclude dedicated test submodule files and tests/ directories.
-        if filename == "tests.rs" or filename.endswith("_tests.rs"):
-            return False
-        if "tests" in parts[3:-1]:
-            return False
-        return True
+        if len(parts) < 4 or parts[0] != "crates":
+            return None
+        if parts[2] == "tests":
+            return "test"
+        if parts[2] == "src":
+            if filename == "tests.rs" or filename.endswith("_tests.rs"):
+                return "test"
+            if "tests" in parts[3:-1]:
+                return "test"
+            return "production"
+        return None
 
     if filename.endswith(".py"):
         if parts[0] not in ("scripts", "docs"):
-            return False
+            return None
         if filename.startswith("test_") or filename.endswith("_test.py"):
-            return False
-        return True
+            return "test"
+        return "production"
 
-    return False
+    return None
+
+
+def is_production_source(rel_posix: str) -> bool:
+    """Return True if the POSIX relative path is a tracked production source file."""
+    return classify_source(rel_posix) == "production"
+
+
+def is_test_source(rel_posix: str) -> bool:
+    """Return True if the POSIX relative path is a tracked test source file."""
+    return classify_source(rel_posix) == "test"
 
 
 def count_lines(path: Path) -> int:
@@ -62,14 +108,27 @@ def count_lines(path: Path) -> int:
     return len(path.read_bytes().splitlines())
 
 
-def iter_production_files(
+def iter_source_files(
     root: Path,
     paths: list[str] | None = None,
-) -> list[tuple[str, Path]]:
-    """Walk default scan roots (or explicit paths) and return sorted (posix_rel_path, abs_path) pairs."""
+) -> list[tuple[str, Path, str]]:
+    """Walk default scan roots (or explicit paths) and return sorted (rel_posix, abs_path, category)."""
     resolved_root = root.resolve()
-    found: list[tuple[str, Path]] = []
+    found: list[tuple[str, Path, str]] = []
     seen: set[str] = set()
+
+    def maybe_add(full_path: Path) -> None:
+        resolved = full_path.resolve()
+        try:
+            rel = resolved.relative_to(resolved_root).as_posix()
+        except ValueError:
+            return
+        if rel in seen:
+            return
+        category = classify_source(rel)
+        if category is not None:
+            seen.add(rel)
+            found.append((rel, resolved, category))
 
     if paths:
         for raw in paths:
@@ -80,31 +139,15 @@ def iter_production_files(
                 raise FileNotFoundError(f"path not found: {raw}")
 
             if candidate.is_file():
-                if not (candidate.name.endswith(".rs") or candidate.name.endswith(".py")):
-                    continue
-                resolved = candidate.resolve()
-                try:
-                    rel = resolved.relative_to(resolved_root).as_posix()
-                except ValueError:
-                    continue
-                if rel not in seen and is_production_source(rel):
-                    seen.add(rel)
-                    found.append((rel, resolved))
+                if candidate.name.endswith(".rs") or candidate.name.endswith(".py"):
+                    maybe_add(candidate)
             elif candidate.is_dir():
                 for dirpath, dirnames, filenames in os.walk(candidate):
                     dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
                     dir_path = Path(dirpath)
                     for name in sorted(filenames):
-                        if not (name.endswith(".rs") or name.endswith(".py")):
-                            continue
-                        full = (dir_path / name).resolve()
-                        try:
-                            rel = full.relative_to(resolved_root).as_posix()
-                        except ValueError:
-                            continue
-                        if rel not in seen and is_production_source(rel):
-                            seen.add(rel)
-                            found.append((rel, full))
+                        if name.endswith(".rs") or name.endswith(".py"):
+                            maybe_add(dir_path / name)
     else:
         for top in SCAN_ROOTS:
             base = resolved_root / top
@@ -118,39 +161,49 @@ def iter_production_files(
                         continue
                     full = dir_path / name
                     rel = full.relative_to(resolved_root).as_posix()
-                    if rel not in seen and is_production_source(rel):
+                    if rel in seen:
+                        continue
+                    category = classify_source(rel)
+                    if category is not None:
                         seen.add(rel)
-                        found.append((rel, full))
+                        found.append((rel, full, category))
 
     found.sort(key=lambda item: item[0])
     return found
 
 
-def load_baseline(path: Path) -> tuple[int, dict[str, int]]:
+def _parse_allowlist_section(raw: dict[str, object], section: str, path: Path) -> dict[str, int]:
+    section_raw = raw.get(section, {})
+    if not isinstance(section_raw, dict):
+        raise ValueError(f"Baseline {path} '{section}' must be a JSON object")
+    parsed: dict[str, int] = {}
+    for key, value in section_raw.items():
+        if not isinstance(key, str) or not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError(f"Invalid {section} entry in {path}: {key!r}: {value!r}")
+        parsed[key] = value
+    return parsed
+
+
+def load_baseline(path: Path) -> tuple[int, dict[str, int], dict[str, int]]:
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Baseline {path} must be a JSON object")
     max_lines = int(raw.get("max_lines", DEFAULT_MAX_LINES))
-    allowlist_raw = raw.get("allowlist", {})
-    if not isinstance(allowlist_raw, dict):
-        raise ValueError(f"Baseline {path} 'allowlist' must be a JSON object")
-    allowlist: dict[str, int] = {}
-    for key, value in allowlist_raw.items():
-        if not isinstance(key, str) or not isinstance(value, int) or isinstance(value, bool):
-            raise ValueError(f"Invalid allowlist entry in {path}: {key!r}: {value!r}")
-        allowlist[key] = value
-    return max_lines, allowlist
+    allowlist = _parse_allowlist_section(raw, "allowlist", path)
+    test_allowlist = _parse_allowlist_section(raw, "test_allowlist", path)
+    return max_lines, allowlist, test_allowlist
 
 
-def write_baseline(root: Path, baseline_path: Path, max_lines: int) -> int:
-    entries: dict[str, int] = {}
-    for rel, full in iter_production_files(root):
-        lines = count_lines(full)
-        if lines > max_lines:
-            entries[rel] = lines
+def _save_baseline(
+    baseline_path: Path,
+    max_lines: int,
+    allowlist: dict[str, int],
+    test_allowlist: dict[str, int],
+) -> None:
     payload = {
         "max_lines": max_lines,
-        "allowlist": dict(sorted(entries.items())),
+        "allowlist": dict(sorted(allowlist.items())),
+        "test_allowlist": dict(sorted(test_allowlist.items())),
     }
     baseline_path.parent.mkdir(parents=True, exist_ok=True)
     baseline_path.write_text(
@@ -158,9 +211,78 @@ def write_baseline(root: Path, baseline_path: Path, max_lines: int) -> int:
         encoding="utf-8",
         newline="\n",
     )
+
+
+def write_baseline(root: Path, baseline_path: Path, max_lines: int) -> int:
+    prod_entries: dict[str, int] = {}
+    test_entries: dict[str, int] = {}
+    for rel, full, category in iter_source_files(root):
+        lines = count_lines(full)
+        if lines > max_lines:
+            if category == "production":
+                prod_entries[rel] = lines
+            else:
+                test_entries[rel] = lines
+    _save_baseline(baseline_path, max_lines, prod_entries, test_entries)
     print(
         f"Wrote file-size ratchet baseline to {baseline_path} "
-        f"({len(entries)} production files over {max_lines} lines)."
+        f"({len(prod_entries)} production files and {len(test_entries)} test files over {max_lines} lines)."
+    )
+    return 0
+
+
+def tighten_baseline(
+    root: Path,
+    baseline_path: Path,
+    max_lines_override: int | None = None,
+) -> int:
+    """Lower existing baseline caps and prune stale/missing entries without ever raising caps or adding files."""
+    baseline_max, allowlist, test_allowlist = load_baseline(baseline_path)
+    max_lines = max_lines_override if max_lines_override is not None else baseline_max
+
+    current_prod: dict[str, int] = {}
+    current_test: dict[str, int] = {}
+    for rel, full, category in iter_source_files(root):
+        lines = count_lines(full)
+        if category == "production":
+            current_prod[rel] = lines
+        else:
+            current_test[rel] = lines
+
+    def tighten_section(
+        existing: dict[str, int],
+        current: dict[str, int],
+    ) -> tuple[dict[str, int], int, int, int]:
+        updated: dict[str, int] = {}
+        removed = 0
+        lowered = 0
+        slack_removed = 0
+        for rel, cap in sorted(existing.items()):
+            if rel not in current:
+                removed += 1
+                continue
+            lines = current[rel]
+            if lines <= max_lines:
+                removed += 1
+                continue
+            new_cap = min(cap, lines)
+            if new_cap < cap:
+                lowered += 1
+                slack_removed += cap - new_cap
+            updated[rel] = new_cap
+        return updated, removed, lowered, slack_removed
+
+    new_prod, prod_removed, prod_lowered, prod_slack = tighten_section(allowlist, current_prod)
+    new_test, test_removed, test_lowered, test_slack = tighten_section(test_allowlist, current_test)
+
+    _save_baseline(baseline_path, max_lines, new_prod, new_test)
+    total_removed = prod_removed + test_removed
+    total_lowered = prod_lowered + test_lowered
+    total_slack = prod_slack + test_slack
+    print(
+        f"Tightened file-size ratchet baseline at {baseline_path}: "
+        f"removed {total_removed} stale/missing entry(s), lowered {total_lowered} cap(s) "
+        f"(-{total_slack} slack lines); {len(new_prod)} production and {len(new_test)} test entries remain."
     )
     return 0
 
@@ -170,37 +292,83 @@ def check_ratchet(
     baseline_path: Path,
     max_lines_override: int | None = None,
     paths: list[str] | None = None,
-) -> tuple[int, list[str], int]:
-    """Check production files (full workspace or explicit paths) against the ratchet baseline.
-
-    Returns (checked_count, violations, allowlisted_active_count).
-    """
-    baseline_max, allowlist = load_baseline(baseline_path)
+    check_slack: bool = False,
+    slack_tolerance: int = 0,
+) -> RatchetResult:
+    """Check production and test files (full workspace or explicit paths) against the ratchet baseline."""
+    baseline_max, allowlist, test_allowlist = load_baseline(baseline_path)
     max_lines = max_lines_override if max_lines_override is not None else baseline_max
 
-    files = iter_production_files(root, paths=paths)
-    violations: list[str] = []
-    allowlisted_active = 0
+    files = iter_source_files(root, paths=paths)
+    result = RatchetResult()
+    scanned_prod: dict[str, int] = {}
+    scanned_test: dict[str, int] = {}
 
-    for rel, full in files:
+    for rel, full, category in files:
         lines = count_lines(full)
+        if category == "production":
+            result.prod_checked += 1
+            scanned_prod[rel] = lines
+            section_allowlist = allowlist
+        else:
+            result.test_checked += 1
+            scanned_test[rel] = lines
+            section_allowlist = test_allowlist
+
         if lines <= max_lines:
             continue
-        if rel not in allowlist:
-            violations.append(
-                f"{rel}: {lines} lines exceeds the {max_lines}-line limit "
-                "(new oversized production file; split module or extract tests)"
+
+        if rel not in section_allowlist:
+            advice = (
+                "new oversized production file; split module or extract helpers"
+                if category == "production"
+                else "new oversized test file; split test module"
+            )
+            result.violations.append(
+                f"{rel}: {lines} lines exceeds the {max_lines}-line limit ({advice})"
             )
             continue
-        limit = allowlist[rel]
-        allowlisted_active += 1
+
+        limit = section_allowlist[rel]
+        if category == "production":
+            result.prod_allowlisted += 1
+        else:
+            result.test_allowlisted += 1
+
         if lines > limit:
-            violations.append(
-                f"{rel}: {lines} lines exceeds recorded baseline of {limit} lines "
+            result.violations.append(
+                f"{rel}: {lines} lines exceeds recorded {category} baseline of {limit} lines "
                 f"(+{lines - limit} lines)"
             )
 
-    return len(files), violations, allowlisted_active
+    if check_slack:
+        def audit_section(
+            section_name: str,
+            section_allowlist: dict[str, int],
+            scanned: dict[str, int],
+        ) -> None:
+            for rel, cap in sorted(section_allowlist.items()):
+                if rel not in scanned:
+                    if paths is None:
+                        result.slack_violations.append(
+                            f"{rel}: stale {section_name} entry (cap {cap} lines) no longer matches a tracked file on disk"
+                        )
+                    continue
+                lines = scanned[rel]
+                if lines <= max_lines:
+                    result.slack_violations.append(
+                        f"{rel}: stale {section_name} entry ({lines} lines <= {max_lines}-line limit; recorded cap {cap})"
+                    )
+                elif cap - lines > slack_tolerance:
+                    result.slack_violations.append(
+                        f"{rel}: {section_name} cap {cap} exceeds current {lines} lines by {cap - lines} lines "
+                        f"(slack tolerance {slack_tolerance})"
+                    )
+
+        audit_section("allowlist", allowlist, scanned_prod)
+        audit_section("test_allowlist", test_allowlist, scanned_test)
+
+    return result
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -224,9 +392,25 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help=f"Override line limit for non-allowlisted files (default: baseline value or {DEFAULT_MAX_LINES}).",
     )
     parser.add_argument(
+        "--check-slack",
+        action="store_true",
+        help="Fail if any baseline entry is missing, at or below --max-lines, or has slack above --slack-tolerance.",
+    )
+    parser.add_argument(
+        "--slack-tolerance",
+        type=int,
+        default=0,
+        help="Maximum allowed unused slack lines per baseline entry when --check-slack is enabled (default: 0).",
+    )
+    parser.add_argument(
+        "--tighten-baseline",
+        action="store_true",
+        help="Lower existing baseline caps and remove stale/missing entries without ever raising caps or adding files.",
+    )
+    parser.add_argument(
         "--write-baseline",
         action="store_true",
-        help="Regenerate the baseline JSON from current production files over --max-lines.",
+        help="Regenerate the baseline JSON from current production and test files over --max-lines.",
     )
     parser.add_argument(
         "paths",
@@ -246,6 +430,17 @@ def main(argv: list[str]) -> int:
         else (root / "scripts" / "file-size-ratchet-baseline.json")
     )
 
+    if args.slack_tolerance < 0:
+        print("ERROR: --slack-tolerance must be >= 0.", file=sys.stderr)
+        return 2
+
+    if args.write_baseline and args.tighten_baseline:
+        print(
+            "ERROR: --write-baseline and --tighten-baseline cannot be combined.",
+            file=sys.stderr,
+        )
+        return 2
+
     if args.write_baseline:
         if args.paths:
             print(
@@ -256,6 +451,25 @@ def main(argv: list[str]) -> int:
         max_lines = args.max_lines if args.max_lines is not None else DEFAULT_MAX_LINES
         return write_baseline(root, baseline_path, max_lines)
 
+    if args.tighten_baseline:
+        if args.paths:
+            print(
+                "ERROR: --tighten-baseline cannot be combined with explicit path arguments.",
+                file=sys.stderr,
+            )
+            return 2
+        if not baseline_path.is_file():
+            print(
+                f"ERROR: file-size ratchet baseline not found: {baseline_path}",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            return tighten_baseline(root, baseline_path, args.max_lines)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"ERROR: failed to tighten file-size ratchet baseline: {exc}", file=sys.stderr)
+            return 1
+
     if not baseline_path.is_file():
         print(
             f"ERROR: file-size ratchet baseline not found: {baseline_path}",
@@ -264,29 +478,36 @@ def main(argv: list[str]) -> int:
         return 1
 
     try:
-        checked, violations, allowlisted = check_ratchet(
+        result = check_ratchet(
             root,
             baseline_path,
             args.max_lines,
             paths=args.paths or None,
+            check_slack=args.check_slack,
+            slack_tolerance=args.slack_tolerance,
         )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: failed to run file-size ratchet: {exc}", file=sys.stderr)
         return 1
 
-    if violations:
-        for err in violations:
+    all_violations = result.all_violations
+    if all_violations:
+        for err in all_violations:
             print(f"ERROR: {err}", file=sys.stderr)
+        if result.slack_violations:
+            print(f"HINT: {TIGHTEN_HINT}", file=sys.stderr)
         print(
-            f"File-size ratchet failed with {len(violations)} violation(s) "
-            f"across {checked} production files.",
+            f"File-size ratchet failed with {len(all_violations)} violation(s) "
+            f"across {result.prod_checked} production files and {result.test_checked} test files.",
             file=sys.stderr,
         )
         return 1
 
     print(
-        f"File-size ratchet passed ({checked} production files checked; "
-        f"{allowlisted} allowlisted legacy files within baseline)."
+        f"File-size ratchet passed ({result.prod_checked} production files checked, "
+        f"{result.test_checked} test files checked; "
+        f"{result.prod_allowlisted} production and {result.test_allowlisted} test "
+        "allowlisted legacy files within baseline)."
     )
     return 0
 

@@ -1,6 +1,7 @@
 /* Ordinality Engineering Workbench — Shared Flat Design Tokens
  * Single source of truth for flat workbench palette, typography, and WCAG 2.2 AA contrast tokens.
  * Strict flat zero-clutter aesthetic: no gradients, no drop shadows, no decorative animations.
+ * Keep --hairline (#E2E8F0) reserved for non-interactive layout dividers and static containers.
  */
 
 :root {
@@ -12,6 +13,12 @@
   --hairline: #E2E8F0;
   --border: var(--hairline);
   --border-strong: #CBD5E1;
+
+  /* Non-text Contrast Controls & Graph Edges (WCAG 2.2 SC 1.4.11 >= 3:1 on light surfaces) */
+  --control-border: #64748B;
+  --control-border-hover: #475569;
+  --track-bg: #64748B;
+  --graph-edge: #64748B;
 
   /* Text & Gutter Inks (WCAG 2.2 SC 1.4.3 Level AA >= 4.5:1 on light surfaces) */
   --ink: #0F172A;

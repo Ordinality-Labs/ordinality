@@ -58,7 +58,6 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import stat
 import subprocess
 import sys
@@ -67,6 +66,23 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
+if _SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, _SCRIPTS_DIR)
+
+from prune_target_cache_units import (  # noqa: E402
+    CLASSIC_HASH_SUFFIX_RE,
+    HEX_HASH_RE,
+    ActiveCargoUnits,
+    extract_unit_hashes_from_path,
+    is_dir_unit_retained as _is_dir_unit_retained,
+    load_active_unit_hashes,
+    load_active_units,
+    parse_package_name_from_id,
+    select_retained_unhashed_units as _select_retained_unhashed_units,
+    unit_timestamps,
+)
 
 SOURCE_MTIMES_MANIFEST = ".ci-source-mtimes.json"
 SOURCE_MTIMES_VERSION = 1
@@ -93,9 +109,6 @@ NON_REUSABLE_TOP_DIRS = (
     "criterion",
     "llvm-cov-target",
 )
-
-HEX_HASH_RE = re.compile(r"^[0-9a-f]{16}$")
-CLASSIC_HASH_SUFFIX_RE = re.compile(r"-([0-9a-f]{16})(?:\.[^./\\]+)*$")
 
 
 @dataclass
@@ -257,133 +270,11 @@ def discover_profile_dirs(target_dir: Path) -> list[Path]:
     return profile_dirs
 
 
-def unit_timestamps(unit_dir: Path) -> tuple[float, float]:
-    """Return (max_mtime, max_atime_or_mtime) across all files in `unit_dir`."""
-    max_mtime = 0.0
-    max_touch = 0.0
-    for root, _dirs, files in os.walk(unit_dir):
-        for name in files:
-            fpath = Path(root) / name
-            try:
-                if fpath.is_symlink():
-                    continue
-                st = fpath.stat()
-                if st.st_mtime > max_mtime:
-                    max_mtime = st.st_mtime
-                touch = max(st.st_atime, st.st_mtime)
-                if touch > max_touch:
-                    max_touch = touch
-            except OSError:
-                continue
-    return max_mtime, max_touch
-
-
-def extract_unit_hashes_from_path(raw_path: str) -> set[str]:
-    """Extract 16-hex Cargo unit hash(es) from a POSIX or Windows artifact path.
-
-    Supports both modern Cargo 1.100+ `<profile>/build/<pkg>/<16hex>/...` paths
-    and classic `<profile>/.fingerprint/<pkg>-<16hex>/...`, `build/<pkg>-<16hex>/...`,
-    and `deps/<name>-<16hex>.*` paths.
-    """
-    hashes: set[str] = set()
-    parts = [part for part in re.split(r"[/\\]", raw_path.strip()) if part]
-    for idx, part in enumerate(parts):
-        if part == "build":
-            if idx + 2 < len(parts):
-                candidate = parts[idx + 2].lower()
-                if HEX_HASH_RE.match(candidate):
-                    hashes.add(candidate)
-            if idx + 1 < len(parts):
-                match = CLASSIC_HASH_SUFFIX_RE.search(parts[idx + 1].lower())
-                if match:
-                    hashes.add(match.group(1))
-        elif part in (".fingerprint", "deps"):
-            if idx + 1 < len(parts):
-                match = CLASSIC_HASH_SUFFIX_RE.search(parts[idx + 1].lower())
-                if match:
-                    hashes.add(match.group(1))
-    return hashes
-
-
-def load_active_unit_hashes(paths: list[Path]) -> set[str]:
-    """Load active 16-hex Cargo unit hashes from Cargo JSON streams or unit manifests.
-
-    Accepts:
-    - Cargo JSON message streams (`--message-format=json` / `json-render-diagnostics`),
-      extracting hashes from `compiler-artifact` (`filenames`, `executable`) and
-      `build-script-executed` (`out_dir`) messages.
-    - Newline-delimited files containing bare 16-hex unit hashes or Cargo artifact paths.
-    """
-    active_hashes: set[str] = set()
-    for path in paths:
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            print(
-                f"prune-target-cache: warning: could not read active-units file {path} ({exc}).",
-                file=sys.stderr,
-            )
-            continue
-
-        for raw_line in text.splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            if line.startswith("{"):
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(record, dict):
-                    continue
-                reason = record.get("reason")
-                if reason == "compiler-artifact":
-                    filenames = record.get("filenames")
-                    if isinstance(filenames, list):
-                        for item in filenames:
-                            if isinstance(item, str):
-                                active_hashes.update(extract_unit_hashes_from_path(item))
-                    executable = record.get("executable")
-                    if isinstance(executable, str):
-                        active_hashes.update(extract_unit_hashes_from_path(executable))
-                elif reason == "build-script-executed":
-                    out_dir = record.get("out_dir")
-                    if isinstance(out_dir, str):
-                        active_hashes.update(extract_unit_hashes_from_path(out_dir))
-                continue
-
-            lowered = line.lower()
-            if HEX_HASH_RE.match(lowered):
-                active_hashes.add(lowered)
-            else:
-                active_hashes.update(extract_unit_hashes_from_path(line))
-
-    return active_hashes
-
-
-def _is_dir_unit_retained(
-    unit_dir: Path,
-    unit_hash: str,
-    *,
-    active_unit_hashes: set[str] | None,
-    use_atime: bool,
-    build_start: float | None,
-    mtime_cutoff: float,
-) -> bool:
-    if active_unit_hashes:
-        if unit_hash in active_unit_hashes:
-            return True
-        return build_start is not None and unit_timestamps(unit_dir)[0] >= build_start
-    max_mtime, max_touch = unit_timestamps(unit_dir)
-    if use_atime and build_start is not None:
-        return max_touch >= build_start
-    return max_mtime >= mtime_cutoff
-
-
 def prune_modern_build_units(
     build_dir: Path,
     *,
     active_unit_hashes: set[str] | None,
+    active_unhashed_targets: set[tuple[str, str]] | None = None,
     use_atime: bool,
     build_start: float | None,
     mtime_cutoff: float,
@@ -394,22 +285,53 @@ def prune_modern_build_units(
     if not build_dir.is_dir():
         return
 
+    use_cargo_units = bool(active_unit_hashes) or bool(active_unhashed_targets)
+    targets_by_pkg: dict[str, set[str]] = {}
+    if active_unhashed_targets:
+        for pkg_name, fp_name in active_unhashed_targets:
+            targets_by_pkg.setdefault(pkg_name, set()).add(fp_name)
+
     for pkg_dir in sorted(build_dir.iterdir()):
         if not pkg_dir.is_dir() or pkg_dir.is_symlink():
             continue
         # Classic layout uses `<pkg>-<16hex>` directly under `build/`; skip here.
         if CLASSIC_HASH_SUFFIX_RE.search(pkg_dir.name):
             continue
+
+        unit_entries: list[tuple[Path, str]] = []
         for unit_dir in sorted(pkg_dir.iterdir()):
             if not unit_dir.is_dir() or unit_dir.is_symlink():
                 continue
             unit_hash = unit_dir.name.lower()
             if not HEX_HASH_RE.match(unit_hash):
                 continue
-            if _is_dir_unit_retained(
+            unit_entries.append((unit_dir, unit_hash))
+
+        retained_unhashed: set[Path] = set()
+        pkg_targets = targets_by_pkg.get(pkg_dir.name)
+        if use_cargo_units and pkg_targets:
+            matches_by_target: dict[tuple[str, str], list[tuple[Path, float]]] = {}
+            for unit_dir, _unit_hash in unit_entries:
+                fp_dir = unit_dir / "fingerprint"
+                matched_fps = [fp for fp in pkg_targets if (fp_dir / fp).is_file()]
+                if not matched_fps:
+                    continue
+                max_mtime = unit_timestamps(unit_dir)[0]
+                for fp_name in matched_fps:
+                    matches_by_target.setdefault((pkg_dir.name, fp_name), []).append(
+                        (unit_dir, max_mtime)
+                    )
+            retained_unhashed = _select_retained_unhashed_units(
+                matches_by_target,
+                mtime_cutoff=mtime_cutoff,
+            )
+
+        for unit_dir, unit_hash in unit_entries:
+            if unit_dir in retained_unhashed or _is_dir_unit_retained(
                 unit_dir,
                 unit_hash,
                 active_unit_hashes=active_unit_hashes,
+                use_cargo_units=use_cargo_units,
                 use_atime=use_atime,
                 build_start=build_start,
                 mtime_cutoff=mtime_cutoff,
@@ -423,6 +345,7 @@ def prune_classic_units(
     profile_dir: Path,
     *,
     active_unit_hashes: set[str] | None,
+    active_unhashed_targets: set[tuple[str, str]] | None = None,
     use_atime: bool,
     build_start: float | None,
     mtime_cutoff: float,
@@ -434,21 +357,53 @@ def prune_classic_units(
     deps_dir = profile_dir / "deps"
     build_dir = profile_dir / "build"
 
+    use_cargo_units = bool(active_unit_hashes) or bool(active_unhashed_targets)
+    targets_by_pkg: dict[str, set[str]] = {}
+    if active_unhashed_targets:
+        for pkg_name, fp_name in active_unhashed_targets:
+            targets_by_pkg.setdefault(pkg_name, set()).add(fp_name)
+
     active_hashes: set[str] = set()
     stale_hashes: set[str] = set()
 
     if fp_dir.is_dir():
+        fp_entries: list[tuple[Path, str, str]] = []
         for entry in sorted(fp_dir.iterdir()):
             if not entry.is_dir() or entry.is_symlink():
                 continue
             match = CLASSIC_HASH_SUFFIX_RE.search(entry.name.lower())
             if not match:
                 continue
+            pkg_name = entry.name[: match.start()]
             unit_hash = match.group(1)
-            if _is_dir_unit_retained(
+            fp_entries.append((entry, pkg_name, unit_hash))
+
+        retained_unhashed: set[Path] = set()
+        if use_cargo_units and targets_by_pkg:
+            matches_by_target: dict[tuple[str, str], list[tuple[Path, float]]] = {}
+            for entry, pkg_name, _unit_hash in fp_entries:
+                pkg_targets = targets_by_pkg.get(pkg_name)
+                if not pkg_targets:
+                    continue
+                matched_fps = [fp for fp in pkg_targets if (entry / fp).is_file()]
+                if not matched_fps:
+                    continue
+                max_mtime = unit_timestamps(entry)[0]
+                for fp_name in matched_fps:
+                    matches_by_target.setdefault((pkg_name, fp_name), []).append(
+                        (entry, max_mtime)
+                    )
+            retained_unhashed = _select_retained_unhashed_units(
+                matches_by_target,
+                mtime_cutoff=mtime_cutoff,
+            )
+
+        for entry, _pkg_name, unit_hash in fp_entries:
+            if entry in retained_unhashed or _is_dir_unit_retained(
                 entry,
                 unit_hash,
                 active_unit_hashes=active_unit_hashes,
+                use_cargo_units=use_cargo_units,
                 use_atime=use_atime,
                 build_start=build_start,
                 mtime_cutoff=mtime_cutoff,
@@ -469,13 +424,14 @@ def prune_classic_units(
             unit_hash = match.group(1)
             if unit_hash in active_hashes:
                 continue
-            if not active_unit_hashes and unit_hash in stale_hashes:
+            if not use_cargo_units and unit_hash in stale_hashes:
                 remove_tree(entry, stats, dry_run=dry_run)
                 continue
             if _is_dir_unit_retained(
                 entry,
                 unit_hash,
                 active_unit_hashes=active_unit_hashes,
+                use_cargo_units=use_cargo_units,
                 use_atime=use_atime,
                 build_start=build_start,
                 mtime_cutoff=mtime_cutoff,
@@ -495,8 +451,8 @@ def prune_classic_units(
             unit_hash = match.group(1)
             if unit_hash in active_hashes:
                 continue
-            if active_unit_hashes:
-                if unit_hash in active_unit_hashes:
+            if use_cargo_units:
+                if active_unit_hashes and unit_hash in active_unit_hashes:
                     active_hashes.add(unit_hash)
                     stats.units_retained += 1
                     continue
@@ -828,10 +784,12 @@ def prune(
 ) -> int:
     start = time.monotonic()
     active_unit_hashes: set[str] | None = None
+    active_unhashed_targets: set[tuple[str, str]] | None = None
     if active_units_paths:
-        loaded = load_active_unit_hashes(active_units_paths)
+        loaded = load_active_units(active_units_paths)
         if loaded:
-            active_unit_hashes = loaded
+            active_unit_hashes = loaded.hashes
+            active_unhashed_targets = loaded.unhashed_targets
         else:
             joined = ", ".join(str(p) for p in active_units_paths)
             if dry_run:
@@ -854,7 +812,7 @@ def prune(
     stats = PruneStats()
     build_start, atime_supported = load_marker(marker_path)
 
-    use_cargo_units = bool(active_unit_hashes)
+    use_cargo_units = active_unit_hashes is not None or active_unhashed_targets is not None
     use_atime = (not use_cargo_units) and atime_supported and build_start is not None
     mtime_cutoff = time.time() - (max_age_days * 86400.0)
 
@@ -873,6 +831,7 @@ def prune(
         prune_modern_build_units(
             profile_dir / "build",
             active_unit_hashes=active_unit_hashes,
+            active_unhashed_targets=active_unhashed_targets,
             use_atime=use_atime,
             build_start=build_start,
             mtime_cutoff=mtime_cutoff,
@@ -882,6 +841,7 @@ def prune(
         prune_classic_units(
             profile_dir,
             active_unit_hashes=active_unit_hashes,
+            active_unhashed_targets=active_unhashed_targets,
             use_atime=use_atime,
             build_start=build_start,
             mtime_cutoff=mtime_cutoff,
@@ -894,9 +854,10 @@ def prune(
         remove_empty_dirs(target_dir, stats)
 
     elapsed = time.monotonic() - start
-    if use_cargo_units and active_unit_hashes is not None:
+    if use_cargo_units:
+        active_count = len(active_unit_hashes or ()) + len(active_unhashed_targets or ())
         mode_detail = (
-            f"mode=cargo-units, active_units={len(active_unit_hashes)}, "
+            f"mode=cargo-units, active_units={active_count}, "
             f"retained_units={stats.units_retained}"
         )
     elif use_atime:

@@ -207,9 +207,26 @@ class GitHooksTest(unittest.TestCase):
                 "if [ -n \"${HOOK_TEST_RUSTFMT_LOG:-}\" ]; then\n"
                 "  printf '%s\\n' \"$*\" >> \"$HOOK_TEST_RUSTFMT_LOG\"\n"
                 "fi\n"
-                "if [ -n \"${HOOK_TEST_RUSTFMT_STDIN_LOG:-}\" ]; then\n"
-                "  cat >> \"$HOOK_TEST_RUSTFMT_STDIN_LOG\"\n"
-                "  printf '\\n---END---\\n' >> \"$HOOK_TEST_RUSTFMT_STDIN_LOG\"\n"
+                "if [ -n \"${HOOK_TEST_RUSTFMT_FILES_LOG:-}\" ]; then\n"
+                "  while [ \"$#\" -gt 0 ]; do\n"
+                "    case \"$1\" in\n"
+                "      --edition|--config)\n"
+                "        shift\n"
+                "        [ \"$#\" -gt 0 ] && shift\n"
+                "        ;;\n"
+                "      --check)\n"
+                "        shift\n"
+                "        ;;\n"
+                "      -*)\n"
+                "        shift\n"
+                "        ;;\n"
+                "      *)\n"
+                "        cat \"$1\" >> \"$HOOK_TEST_RUSTFMT_FILES_LOG\"\n"
+                "        printf '\\n---END---\\n' >> \"$HOOK_TEST_RUSTFMT_FILES_LOG\"\n"
+                "        shift\n"
+                "        ;;\n"
+                "    esac\n"
+                "  done\n"
                 "fi\n"
                 "exit 0\n",
             )
@@ -1412,21 +1429,21 @@ class GitHooksTest(unittest.TestCase):
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
         rustfmt_log = self.tmp_root / "rustfmt.log"
-        rustfmt_stdin = self.tmp_root / "rustfmt_stdin.log"
+        rustfmt_files = self.tmp_root / "rustfmt_files.log"
         env = self.hook_env(
             bin_dir,
             HOOK_TEST_CARGO_LOG=cargo_log,
             HOOK_TEST_RUSTFMT_LOG=rustfmt_log,
-            HOOK_TEST_RUSTFMT_STDIN_LOG=rustfmt_stdin,
+            HOOK_TEST_RUSTFMT_FILES_LOG=rustfmt_files,
         )
         result = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("rustfmt --check (staged .rs)", result.stdout)
         self.assertEqual(
             rustfmt_log.read_text(encoding="utf-8").splitlines(),
-            ["--edition 2021 --check"],
+            ["--edition 2021 --check --config skip_children=true crates/sample/src/with space.rs"],
         )
-        self.assertIn("mod missing_child;", rustfmt_stdin.read_text(encoding="utf-8"))
+        self.assertIn("mod missing_child;", rustfmt_files.read_text(encoding="utf-8"))
         cargo_calls = cargo_log.read_text(encoding="utf-8")
         self.assertNotIn("fmt --all -- --check", cargo_calls)
         self.assertIn("clippy --locked -p sample --all-targets -- -D warnings", cargo_calls)
@@ -1474,12 +1491,12 @@ class GitHooksTest(unittest.TestCase):
         bin_dir = self.make_cargo_stubs()
         cargo_log = self.tmp_root / "cargo.log"
         rustfmt_log = self.tmp_root / "rustfmt.log"
-        rustfmt_stdin = self.tmp_root / "rustfmt_stdin.log"
+        rustfmt_files = self.tmp_root / "rustfmt_files.log"
         env = self.hook_env(
             bin_dir,
             HOOK_TEST_CARGO_LOG=cargo_log,
             HOOK_TEST_RUSTFMT_LOG=rustfmt_log,
-            HOOK_TEST_RUSTFMT_STDIN_LOG=rustfmt_stdin,
+            HOOK_TEST_RUSTFMT_FILES_LOG=rustfmt_files,
         )
         del_only = self.run_hook(".githooks/pre-commit", env)
         self.assertEqual(del_only.returncode, 0, del_only.stdout + del_only.stderr)
@@ -1494,10 +1511,10 @@ class GitHooksTest(unittest.TestCase):
         self.assertEqual(mixed.returncode, 0, mixed.stdout + mixed.stderr)
         self.assertEqual(
             rustfmt_log.read_text(encoding="utf-8").splitlines(),
-            ["--edition 2021 --check"],
+            ["--edition 2021 --check --config skip_children=true src/keep.rs"],
         )
-        self.assertIn("keep_updated", rustfmt_stdin.read_text(encoding="utf-8"))
-        self.assertNotIn("pub fn old", rustfmt_stdin.read_text(encoding="utf-8"))
+        self.assertIn("keep_updated", rustfmt_files.read_text(encoding="utf-8"))
+        self.assertNotIn("pub fn old", rustfmt_files.read_text(encoding="utf-8"))
 
     def test_pre_commit_partial_staging_checks_index_content_not_worktree(self):
         real_rustfmt = shutil.which("rustfmt")
@@ -1513,15 +1530,33 @@ class GitHooksTest(unittest.TestCase):
                 f'#!/bin/sh\nexec "{shell_path(real_rustfmt)}" "$@"\n',
             )
         else:
-            # Deterministic stub that rejects unformatted marker "  bad(" on stdin.
+            # Deterministic stub that rejects unformatted marker "  bad(" in file args.
             write_executable(
                 bin_dir / "rustfmt",
                 "#!/bin/sh\n"
-                "content=\"$(cat)\"\n"
-                "case \"$content\" in\n"
-                "  *'  bad('*) printf 'Diff in <stdin>:1:\\n'; exit 0 ;;\n"
-                "  *) exit 0 ;;\n"
-                "esac\n",
+                "rc=0\n"
+                "while [ \"$#\" -gt 0 ]; do\n"
+                "  case \"$1\" in\n"
+                "    --edition|--config)\n"
+                "      shift\n"
+                "      [ \"$#\" -gt 0 ] && shift\n"
+                "      ;;\n"
+                "    --check|-*)\n"
+                "      shift\n"
+                "      ;;\n"
+                "    *)\n"
+                "      content=\"$(cat \"$1\")\"\n"
+                "      case \"$content\" in\n"
+                "        *'  bad('*)\n"
+                "          printf 'Diff in %s/%s:1:\\n' \"$PWD\" \"$1\"\n"
+                "          rc=1\n"
+                "          ;;\n"
+                "      esac\n"
+                "      shift\n"
+                "      ;;\n"
+                "  esac\n"
+                "done\n"
+                "exit $rc\n",
             )
 
         cargo_log = self.tmp_root / "cargo.log"
@@ -1666,6 +1701,200 @@ class GitHooksTest(unittest.TestCase):
         )
         run_expect_fallback("crate Cargo.toml edition 2018")
 
+    def test_pre_commit_batches_multiple_staged_rs_files_and_remaps_temp_paths(self):
+        self.init_hook_repo()
+        write_text(
+            self.repo / "Cargo.toml",
+            '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2021"\n',
+        )
+        write_text(
+            self.repo / "crates" / "sample" / "Cargo.toml",
+            '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
+        )
+        git(self.repo, "add", "Cargo.toml", "crates/sample/Cargo.toml")
+        git(self.repo, "commit", "-m", "add workspace manifests")
+
+        staged_paths = [f"crates/sample/src/mod_{idx}.rs" for idx in range(6)]
+        for idx, rel_path in enumerate(staged_paths):
+            write_text(self.repo / rel_path, f"pub fn f_{idx}() -> usize {{ {idx} }}\n")
+        git(self.repo, "add", *staged_paths)
+
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        rustfmt_log = self.tmp_root / "rustfmt.log"
+        rustfmt_files = self.tmp_root / "rustfmt_files.log"
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_RUSTFMT_LOG=rustfmt_log,
+            HOOK_TEST_RUSTFMT_FILES_LOG=rustfmt_files,
+        )
+        env["ORD_PRE_COMMIT_RUSTFMT_WORKERS"] = "2"
+
+        result = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        invocations = rustfmt_log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(invocations), 2, invocations)
+        seen_files = set()
+        for line in invocations:
+            self.assertTrue(
+                line.startswith("--edition 2021 --check --config skip_children=true "),
+                line,
+            )
+            seen_files.update(line.split()[5:])
+        self.assertEqual(seen_files, set(staged_paths))
+        checked_contents = rustfmt_files.read_text(encoding="utf-8")
+        for idx in range(6):
+            self.assertIn(f"pub fn f_{idx}()", checked_contents)
+
+        # Verify unformatted output remaps temp directory prefixes to relative repo paths.
+        real_rustfmt = shutil.which("rustfmt")
+        err_bin = self.make_cargo_stubs(include_rustfmt=False)
+        if real_rustfmt is not None:
+            write_executable(
+                err_bin / "rustfmt",
+                f'#!/bin/sh\nexec "{shell_path(real_rustfmt)}" "$@"\n',
+            )
+        else:
+            write_executable(
+                err_bin / "rustfmt",
+                "#!/bin/sh\n"
+                "rc=0\n"
+                "while [ \"$#\" -gt 0 ]; do\n"
+                "  case \"$1\" in\n"
+                "    --edition|--config)\n"
+                "      shift\n"
+                "      [ \"$#\" -gt 0 ] && shift\n"
+                "      ;;\n"
+                "    --check|-*)\n"
+                "      shift\n"
+                "      ;;\n"
+                "    *)\n"
+                "      content=\"$(cat \"$1\")\"\n"
+                "      case \"$content\" in\n"
+                "        *'  bad('*)\n"
+                "          printf 'Diff in %s/%s:1:\\n' \"$PWD\" \"$1\"\n"
+                "          printf 'error in %s/%s\\n' \"$PWD\" \"$1\" >&2\n"
+                "          rc=1\n"
+                "          ;;\n"
+                "      esac\n"
+                "      shift\n"
+                "      ;;\n"
+                "  esac\n"
+                "done\n"
+                "exit $rc\n",
+            )
+        write_text(self.repo / "crates" / "sample" / "src" / "bad.rs", "pub fn   bad(  ) {}\n")
+        git(self.repo, "add", "crates/sample/src/bad.rs")
+        err_env = self.hook_env(err_bin, HOOK_TEST_CARGO_LOG=cargo_log)
+        failed = self.run_hook(".githooks/pre-commit", err_env)
+        self.assertNotEqual(failed.returncode, 0)
+        combined = failed.stdout + failed.stderr
+        self.assertIn("crates/sample/src/bad.rs", combined.replace("\\", "/"))
+        self.assertNotIn("ord-pre-commit-fmt-", combined)
+        self.assertNotIn(tempfile.gettempdir(), combined)
+
+    def test_pre_commit_chunks_rustfmt_command_lines_at_24000_chars(self):
+        self.init_hook_repo()
+        write_text(
+            self.repo / "Cargo.toml",
+            '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2021"\n',
+        )
+        write_text(
+            self.repo / "crates" / "sample" / "Cargo.toml",
+            '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
+        )
+        git(self.repo, "add", "Cargo.toml", "crates/sample/Cargo.toml")
+        git(self.repo, "commit", "-m", "add workspace manifests")
+
+        long_dir = "crates/sample/src/" + "/".join(
+            ["segment_padding_for_windows_cmd_limit"] * 2
+        )
+        staged_paths = []
+        for idx in range(240):
+            rel_path = f"{long_dir}/staged_module_file_{idx:03d}.rs"
+            write_text(self.repo / rel_path, f"pub const N_{idx}: usize = {idx};\n")
+            staged_paths.append(rel_path)
+        git(self.repo, "add", *staged_paths)
+
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        rustfmt_log = self.tmp_root / "rustfmt.log"
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_RUSTFMT_LOG=rustfmt_log,
+        )
+        env["ORD_PRE_COMMIT_RUSTFMT_WORKERS"] = "1"
+
+        result = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        invocations = rustfmt_log.read_text(encoding="utf-8").splitlines()
+        self.assertGreaterEqual(len(invocations), 2, f"expected >=2 chunks, got {len(invocations)}")
+        seen_files = []
+        for line in invocations:
+            tokens = line.split()
+            self.assertEqual(
+                tokens[:5],
+                ["--edition", "2021", "--check", "--config", "skip_children=true"],
+            )
+            estimated_len = sum(len(tok) + 3 for tok in tokens)
+            self.assertLessEqual(estimated_len, 24_000)
+            seen_files.extend(tokens[5:])
+        self.assertEqual(sorted(seen_files), sorted(staged_paths))
+        self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
+
+    def test_pre_commit_manifest_discovery_ignores_gitignored_node_modules_and_venv(self):
+        self.init_hook_repo()
+        write_text(
+            self.repo / ".gitignore",
+            "infra/pulumi/node_modules/\n.venv/\n",
+        )
+        write_text(
+            self.repo / "Cargo.toml",
+            '[workspace]\nmembers = ["crates/sample"]\n\n[workspace.package]\nedition = "2021"\n',
+        )
+        write_text(
+            self.repo / "crates" / "sample" / "Cargo.toml",
+            '[package]\nname = "sample"\nversion = "0.1.0"\nedition.workspace = true\n',
+        )
+        git(self.repo, "add", ".gitignore", "Cargo.toml", "crates/sample/Cargo.toml")
+        git(self.repo, "commit", "-m", "add gitignore and workspace manifests")
+
+        # Populate gitignored node_modules and .venv with files that would trigger fail-open if traversed.
+        write_text(
+            self.repo / "infra" / "pulumi" / "node_modules" / "pkg" / "rustfmt.toml",
+            "max_width = 80\n",
+        )
+        write_text(
+            self.repo / "infra" / "pulumi" / "node_modules" / "pkg" / "Cargo.toml",
+            '[package]\nname = "ignored-nm"\nversion = "0.1.0"\nedition = "2024"\n',
+        )
+        write_text(self.repo / ".venv" / ".rustfmt.toml", "max_width = 80\n")
+        write_text(
+            self.repo / ".venv" / "Cargo.toml",
+            '[package]\nname = "ignored-venv"\nversion = "0.1.0"\nedition = "2018"\n',
+        )
+
+        write_text(self.repo / "crates" / "sample" / "src" / "lib.rs", "pub fn ok() {}\n")
+        git(self.repo, "add", "crates/sample/src/lib.rs")
+
+        bin_dir = self.make_cargo_stubs()
+        cargo_log = self.tmp_root / "cargo.log"
+        rustfmt_log = self.tmp_root / "rustfmt.log"
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_RUSTFMT_LOG=rustfmt_log,
+        )
+        result = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            rustfmt_log.read_text(encoding="utf-8").splitlines(),
+            ["--edition 2021 --check --config skip_children=true crates/sample/src/lib.rs"],
+        )
+        self.assertNotIn("fmt --all -- --check", cargo_log.read_text(encoding="utf-8"))
+
     def test_policy_only_edits_run_firewall_and_deny_without_fmt_clippy_or_check_sh(self):
         base_sha = self.init_hook_repo()
         bin_dir = self.make_cargo_stubs()
@@ -1777,7 +2006,7 @@ class GitHooksTest(unittest.TestCase):
 
         prev_sha = base_sha
         for rel_path, content, expects_automation in (
-            ("scripts/m8-check.py", "# m8 check update\n", False),
+            ("scripts/m8_matrix.py", "# m8 matrix update\n", False),
             (".gitleaks.toml", "# gitleaks config\n", False),
             (".githooks/pre-commit", (ROOT / ".githooks" / "pre-commit").read_text(encoding="utf-8") + "# note\n", True),
         ):
