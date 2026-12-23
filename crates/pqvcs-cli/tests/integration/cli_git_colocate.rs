@@ -195,17 +195,7 @@ mod tests {
     fn existing_commits_are_colocated_instead_of_refused() {
         let ord = OrdHarness::shared("colocate-history-import");
         init_git(&ord, "false");
-        git_ok(
-            &ord,
-            &[
-                "-c",
-                "maintenance.auto=false",
-                "commit",
-                "--allow-empty",
-                "-qm",
-                "Git history",
-            ],
-        );
+        git_ok(&ord, &["commit", "--allow-empty", "-qm", "Git history"]);
         ok(ord_command(&ord, &["init"]));
         assert!(ord.work().join(".ord/git/config").exists());
     }
