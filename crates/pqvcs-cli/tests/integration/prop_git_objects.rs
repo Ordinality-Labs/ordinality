@@ -13,6 +13,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_cli::git::objects::{commit_body, tree_body, GitTreeEntry, LooseWriter, NewCommit};
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
@@ -22,7 +23,7 @@ use proptest::test_runner::RngSeed;
 use std::io::Write;
 
 use crate::common::OrdHarness;
-use crate::git_common::{git, git_executable, isolate_git, verify_git_version};
+use crate::git_common::{cat_file_batch, git, git_executable, isolate_git, verify_git_version};
 
 struct ScratchRepo {
     ord: OrdHarness,
@@ -172,7 +173,17 @@ struct Written {
     id: GitId,
 }
 
-fn write_and_check(repo: &ScratchRepo, ty: GitObjectType, body: &[u8]) -> Result<Written, String> {
+static HASH_BATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDirCleanup(PathBuf);
+
+impl Drop for TempDirCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_loose(repo: &ScratchRepo, ty: GitObjectType, body: &[u8]) -> Result<Written, String> {
     let id = repo
         .writer()
         .write(ty, body)
@@ -184,64 +195,117 @@ fn write_and_check(repo: &ScratchRepo, ty: GitObjectType, body: &[u8]) -> Result
             ty.as_str()
         ));
     }
-    let hex_id = hex::encode(id.bytes());
-
-    let hash_args = ["hash-object", "-t", ty.as_str(), "-w", "--stdin"];
-    let hash = git_with_stdin(repo, &hash_args, body)?;
-    if !hash.status.success() {
-        return Err(format!(
-            "git {hash_args:?} failed: {}",
-            output_summary(&hash)
-        ));
-    }
-    let reference = String::from_utf8(hash.stdout)
-        .map_err(|error| format!("git hash-object printed non-UTF8: {error}"))?;
-    if reference.trim() != hex_id {
-        return Err(format!(
-            "{} ID mismatch: LooseWriter {hex_id}, git hash-object {}",
-            ty.as_str(),
-            reference.trim()
-        ));
-    }
-
-    let type_out = git(&repo.ord, ["cat-file", "-t", hex_id.as_str()]);
-    if !type_out.status.success() {
-        return Err(format!(
-            "git cat-file -t {hex_id} failed: {}",
-            output_summary(&type_out)
-        ));
-    }
-    let actual_type = String::from_utf8(type_out.stdout)
-        .map_err(|error| format!("git cat-file -t printed non-UTF8: {error}"))?;
-    if actual_type.trim() != ty.as_str() {
-        return Err(format!(
-            "cat-file type mismatch for {hex_id}: want {}, got {}",
-            ty.as_str(),
-            actual_type.trim()
-        ));
-    }
-
-    let body_out = git(&repo.ord, ["cat-file", ty.as_str(), hex_id.as_str()]);
-    if !body_out.status.success() {
-        return Err(format!(
-            "git cat-file {} {hex_id} failed: {}",
-            ty.as_str(),
-            output_summary(&body_out)
-        ));
-    }
-    if body_out.stdout != body {
-        return Err(format!(
-            "cat-file body mismatch for {} {hex_id}: {}",
-            ty.as_str(),
-            first_difference(body, &body_out.stdout)
-        ));
-    }
-
     Ok(Written {
         ty,
         body: body.to_vec(),
         id,
     })
+}
+
+fn verify_written_objects(repo: &ScratchRepo, written: &[Written]) -> Result<(), String> {
+    if written.is_empty() {
+        return Ok(());
+    }
+
+    let batch_id = HASH_BATCH_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = repo.ord.dir().join(format!("hash-batch-{batch_id}"));
+    fs::create_dir_all(&temp_dir).map_err(|error| {
+        format!(
+            "create hash-object temp dir {}: {error}",
+            temp_dir.display()
+        )
+    })?;
+    let _cleanup = TempDirCleanup(temp_dir.clone());
+
+    let mut by_type: [Vec<(usize, &Written)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for (index, object) in written.iter().enumerate() {
+        let slot = match object.ty {
+            GitObjectType::Blob => 0,
+            GitObjectType::Tree => 1,
+            GitObjectType::Commit => 2,
+            GitObjectType::Tag => {
+                return Err(format!(
+                    "unexpected object type {} in batch verification",
+                    object.ty.as_str()
+                ));
+            }
+        };
+        by_type[slot].push((index, object));
+    }
+
+    for (ty, group) in [
+        (GitObjectType::Blob, &by_type[0]),
+        (GitObjectType::Tree, &by_type[1]),
+        (GitObjectType::Commit, &by_type[2]),
+    ] {
+        if group.is_empty() {
+            continue;
+        }
+        let mut stdin_paths = String::new();
+        for &(index, object) in group {
+            let file_path = temp_dir.join(format!("{index}.bin"));
+            fs::write(&file_path, &object.body).map_err(|error| {
+                format!("write hash-object input {}: {error}", file_path.display())
+            })?;
+            let normalized = file_path.to_string_lossy().replace('\\', "/");
+            stdin_paths.push_str(&normalized);
+            stdin_paths.push('\n');
+        }
+        let hash_args = ["hash-object", "-t", ty.as_str(), "--stdin-paths"];
+        let hash = git_with_stdin(repo, &hash_args, stdin_paths.as_bytes())?;
+        if !hash.status.success() {
+            return Err(format!(
+                "git {hash_args:?} failed: {}",
+                output_summary(&hash)
+            ));
+        }
+        let reference = String::from_utf8(hash.stdout)
+            .map_err(|error| format!("git hash-object printed non-UTF8: {error}"))?;
+        let lines: Vec<&str> = reference.lines().collect();
+        if lines.len() != group.len() {
+            return Err(format!(
+                "git {hash_args:?} returned {} IDs for {} objects",
+                lines.len(),
+                group.len()
+            ));
+        }
+        for (&(_, object), line) in group.iter().zip(lines) {
+            let hex_id = hex::encode(object.id.bytes());
+            if line.trim() != hex_id {
+                return Err(format!(
+                    "{} ID mismatch: LooseWriter {hex_id}, git hash-object {}",
+                    ty.as_str(),
+                    line.trim()
+                ));
+            }
+        }
+    }
+
+    let hex_ids: Vec<String> = written
+        .iter()
+        .map(|object| hex::encode(object.id.bytes()))
+        .collect();
+    let batch = cat_file_batch(&repo.ord, &hex_ids)?;
+    for (object, hex_id) in written.iter().zip(&hex_ids) {
+        let (actual_type, actual_body) = batch
+            .get(hex_id)
+            .ok_or_else(|| format!("cat-file --batch missing response for {hex_id}"))?;
+        if actual_type != object.ty.as_str() {
+            return Err(format!(
+                "cat-file type mismatch for {hex_id}: want {}, got {actual_type}",
+                object.ty.as_str(),
+            ));
+        }
+        if actual_body != &object.body {
+            return Err(format!(
+                "cat-file body mismatch for {} {hex_id}: {}",
+                object.ty.as_str(),
+                first_difference(&object.body, actual_body)
+            ));
+        }
+    }
+
+    Ok(())
 }
 
 fn write_once(
@@ -256,7 +320,7 @@ fn write_once(
     {
         return Ok(existing.id.clone());
     }
-    let object = write_and_check(repo, ty, body)?;
+    let object = write_loose(repo, ty, body)?;
     let id = object.id.clone();
     written.push(object);
     Ok(id)
@@ -585,7 +649,7 @@ fn run_object_case(repos: &ScratchRepos, case: ObjectCase) -> Result<(), String>
     .map_err(|error| format!("commit_body failed: {error:?}"))?;
     write_once(repo, GitObjectType::Commit, &commit, &mut written)?;
 
-    check_fsck(repo)?;
+    verify_written_objects(repo, &written)?;
     for object in &written {
         check_second_write_does_not_replace(repo, object)?;
     }
@@ -599,19 +663,20 @@ fn run_blob_edge_examples(repos: &ScratchRepos) {
         large.push(byte);
     }
     for repo in [&repos.sha1, &repos.sha256] {
+        let mut written = Vec::new();
         for body in [
             Vec::new(),
             b"not UTF-8: \xff\xc3\x28".to_vec(),
             large.clone(),
         ] {
-            let mut written = Vec::new();
             write_once(repo, GitObjectType::Blob, &body, &mut written)
                 .unwrap_or_else(|error| panic!("blob edge example: {error}"));
-            check_fsck(repo).unwrap_or_else(|error| panic!("blob edge fsck: {error}"));
-            for object in &written {
-                check_second_write_does_not_replace(repo, object)
-                    .unwrap_or_else(|error| panic!("blob edge rewrite: {error}"));
-            }
+        }
+        verify_written_objects(repo, &written)
+            .unwrap_or_else(|error| panic!("blob edge verify: {error}"));
+        for object in &written {
+            check_second_write_does_not_replace(repo, object)
+                .unwrap_or_else(|error| panic!("blob edge rewrite: {error}"));
         }
     }
 }
@@ -660,13 +725,14 @@ fn git_object_ids_and_loose_objects_match_git_shard(shard: usize) {
     if shard == 0 {
         run_blob_edge_examples(&repos);
     }
-    if cases == 0 {
-        return;
+    if cases > 0 {
+        let mut runner = prop::test_runner::TestRunner::new(git_objects_config(shard, cases));
+        runner
+            .run(&object_case(), |case| run_case(&repos, case))
+            .unwrap();
     }
-    let mut runner = prop::test_runner::TestRunner::new(git_objects_config(shard, cases));
-    runner
-        .run(&object_case(), |case| run_case(&repos, case))
-        .unwrap();
+    check_fsck(&repos.sha1).unwrap_or_else(|error| panic!("sha1 shard fsck: {error}"));
+    check_fsck(&repos.sha256).unwrap_or_else(|error| panic!("sha256 shard fsck: {error}"));
 }
 
 // Feature: m3-colocated-git, Property 4: Git object IDs and loose objects match Git
