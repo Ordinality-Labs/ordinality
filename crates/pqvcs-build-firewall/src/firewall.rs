@@ -244,52 +244,46 @@ fn cargo_metadata(root: &Path, all_features: bool, offline: bool) -> Result<Stri
 }
 
 /// Reads and evaluates the workspace at `root` without modifying it.
-///
-/// Locked dependency qualification deliberately completes before source-tree
-/// scanning or boundary analysis. If it refuses, the typed refusal is returned
-/// before any later workspace-open-like effect in this checker. The metadata
-/// probe is `--locked`; callers that require offline input acquisition can call
-/// [`check_workspace_offline`].
 pub fn check_workspace(root: &Path) -> Result<AnalysisReport, FirewallError> {
-    check_workspace_with_options(root, false)
+    check_workspace_with_options(root, false, None)
 }
 
-/// Reads and evaluates the workspace at `root` offline without modifying it.
-///
-/// Behaves identically to [`check_workspace`], except Cargo metadata acquisition
-/// is invoked with `--offline` in addition to `--locked`.
+/// Reads and evaluates `root` offline, honoring [`crate::PRECOMPUTED_GRAPH_ENV`] if set.
 pub fn check_workspace_offline(root: &Path) -> Result<AnalysisReport, FirewallError> {
-    check_workspace_with_options(root, true)
+    let env_path = std::env::var_os(crate::precomputed::PRECOMPUTED_GRAPH_ENV);
+    check_workspace_with_options(root, true, env_path.as_deref().map(Path::new))
 }
 
-fn check_workspace_with_options(
+pub(crate) fn check_workspace_with_options(
     root: &Path,
     offline: bool,
+    precomputed_bundle: Option<&Path>,
 ) -> Result<AnalysisReport, FirewallError> {
     let root = root.canonicalize().map_err(|source| FirewallError::Io {
         path: root.display().to_string(),
         source,
     })?;
-    let manifest_path = root.join("Cargo.toml");
-    let workspace_toml = read_string(&manifest_path, regular_file::MAX_MANIFEST_BYTES)?;
+    let workspace_toml = read_string(&root.join("Cargo.toml"), regular_file::MAX_MANIFEST_BYTES)?;
     let cargo_lock = read_string(&root.join("Cargo.lock"), regular_file::MAX_MANIFEST_BYTES)?;
     let approved_policy = read_string(
         &root.join("supply-chain").join("approved-graph.toml"),
         regular_file::MAX_MANIFEST_BYTES,
     )?;
     let cargo_deny = read_string(&root.join("deny.toml"), regular_file::MAX_MANIFEST_BYTES)?;
-    // `--all-features` is the conservative feature universe: Cargo feature
-    // activation is additive, so a graph qualified there qualifies every
-    // smaller feature selection checked by the scripts. It also matches the
-    // cargo-deny `[graph] all-features = true` ruling.
-    let metadata_json = cargo_metadata(&root, true, offline)?;
-    let (qualification, metadata) = qualify_locked_graph_with_metadata(
+    // `--all-features` is the conservative feature universe matching cargo-deny.
+    let (metadata_json, bundle_root) = match precomputed_bundle {
+        Some(path) => crate::precomputed::load_metadata_for_lock(path, cargo_lock.as_bytes())?,
+        None => (cargo_metadata(&root, true, offline)?, None),
+    };
+    let (qualification, mut metadata) = qualify_locked_graph_with_metadata(
         &cargo_lock,
         &metadata_json,
         &approved_policy,
         &cargo_deny,
     )?;
-
+    if let Some(from_root) = bundle_root.as_deref() {
+        crate::precomputed::remap_workspace_manifests(&mut metadata, from_root, &root)?;
+    }
     let sources = load_sources(&metadata)?;
     let mut report = analyze_metadata(&workspace_toml, &metadata, &sources);
     report.qualification = Some(qualification);

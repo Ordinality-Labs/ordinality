@@ -5,6 +5,7 @@ pub mod conflict;
 pub mod file_kind;
 pub mod ignore;
 pub mod merge;
+pub mod myers;
 pub mod portable;
 pub mod state;
 pub mod tree;

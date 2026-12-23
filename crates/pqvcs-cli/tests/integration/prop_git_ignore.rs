@@ -519,15 +519,13 @@ const IGNORE_SHARD_SEEDS: [u64; 8] = [
     0xc06e_9731_d58b_4a12,
 ];
 
-const IGNORE_SHARD_OFFSET: usize = 4;
-
 fn ignore_rules_match_git_shard(shard: usize) {
     let count = u32::try_from(
         common::shard_indices_with_offset(
             common::cases(CASES),
             shard,
             IGNORE_SHARD_SEEDS.len(),
-            IGNORE_SHARD_OFFSET,
+            common::shard_offset("prop_git_ignore"),
         )
         .len(),
     )

@@ -22,3 +22,6 @@ pub mod git;
 pub mod hooks;
 
 pub use bridge_context::{git_wc_rules, BridgeContext};
+
+#[cfg(all(test, unix))]
+pub(crate) use pqvcs_cli_core::mkfifo_for_test;

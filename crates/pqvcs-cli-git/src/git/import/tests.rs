@@ -1223,12 +1223,11 @@ fn fast_files_state_and_shallow_commits_reject_oversized_and_non_regular_files()
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
         // FIFO .git/config and symlink to /dev/null -> fall back to None without blocking.
         fs::remove_file(&cfg_path).unwrap();
-        mkfifoat(CWD, &cfg_path, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&cfg_path, "0600");
         assert!(fast_files_state(&f.repo, ObjectFormat::Sha1).is_none());
         fs::remove_file(&cfg_path).unwrap();
         symlink("/dev/null", &cfg_path).unwrap();
@@ -1237,7 +1236,7 @@ fn fast_files_state_and_shallow_commits_reject_oversized_and_non_regular_files()
         fs::write(&cfg_path, &saved_cfg).unwrap();
 
         // FIFO .git/shallow and symlink to /dev/null -> fail closed without blocking.
-        mkfifoat(CWD, &shallow_path, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&shallow_path, "0600");
         assert!(matches!(
             shallow_commits(&git_bin, ObjectFormat::Sha1),
             Err(CliError::GitData(_))

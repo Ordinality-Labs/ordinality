@@ -1,5 +1,6 @@
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 
+use super::scope::normalize_scope_pattern;
 use super::*;
 use crate::ops::test_support::*;
 
@@ -123,6 +124,7 @@ fn agent_mode_dead_run_recovery_errors_without_creating_a_device_key() {
 
     assert!(matches!(error, CliError::DeadRunRecovery));
     assert!(error.to_string().contains("device-mode writing command"));
+    assert!(error.to_string().contains("ord agent close"));
     assert!(error.to_string().contains("outside the agent"));
     assert_eq!(f.idx.ops().len(), before, "nothing was recorded");
     assert!(f

@@ -1,7 +1,7 @@
 //! Hierarchical tree building, flattening, diffing, and patching.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use pqvcs_kernel::encoding::Canonical;
@@ -18,6 +18,9 @@ use crate::wc::state::Entry;
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
 const MAX_DEPTH: usize = 256;
+/// Default maximum number of decoded trees (and object-kind probes) retained
+/// in a single [`TreeCache`] instance before least-recently-used eviction.
+const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
 
 /// Remaining entry, path-byte, and depth budget for expanding a tree.
 #[derive(Debug)]
@@ -458,6 +461,106 @@ impl PatchNode {
     }
 }
 
+/// Pure-Rust, zero-panic amortized-O(1) entry-capped LRU map.
+struct BoundedLruMap<V> {
+    max_entries: usize,
+    tick: u64,
+    entries: HashMap<ObjectId, (V, u64)>,
+    order: VecDeque<(ObjectId, u64)>,
+}
+
+impl<V> BoundedLruMap<V> {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries,
+            tick: 0,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn get(&mut self, id: &ObjectId) -> Option<&V> {
+        let tick = self.next_tick();
+        if let Some((_, last_used)) = self.entries.get_mut(id) {
+            *last_used = tick;
+            self.order.push_back((id.clone(), tick));
+            self.compact_order_if_needed();
+        }
+        self.entries.get(id).map(|(value, _)| value)
+    }
+
+    fn insert(&mut self, id: ObjectId, value: V) {
+        if self.max_entries == 0 {
+            return;
+        }
+        let tick = self.next_tick();
+        if let Some((slot, last_used)) = self.entries.get_mut(&id) {
+            *slot = value;
+            *last_used = tick;
+            self.order.push_back((id, tick));
+            self.compact_order_if_needed();
+            return;
+        }
+        while self.entries.len() >= self.max_entries {
+            if !self.evict_one() {
+                break;
+            }
+        }
+        self.order.push_back((id.clone(), tick));
+        self.entries.insert(id, (value, tick));
+        self.compact_order_if_needed();
+    }
+
+    fn evict_one(&mut self) -> bool {
+        while let Some((cand_id, cand_tick)) = self.order.pop_front() {
+            if self
+                .entries
+                .get(&cand_id)
+                .is_some_and(|(_, last_used)| *last_used == cand_tick)
+            {
+                self.entries.remove(&cand_id);
+                return true;
+            }
+        }
+        if let Some(oldest_id) = self
+            .entries
+            .iter()
+            .min_by_key(|(_, (_, last_used))| *last_used)
+            .map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest_id);
+            return true;
+        }
+        false
+    }
+
+    fn compact_order_if_needed(&mut self) {
+        let threshold = self.entries.len().saturating_mul(4).max(64);
+        if self.order.len() <= threshold {
+            return;
+        }
+        let mut live: Vec<(u64, ObjectId)> = self
+            .entries
+            .iter()
+            .map(|(id, (_, last_used))| (*last_used, id.clone()))
+            .collect();
+        live.sort_unstable_by_key(|(last_used, _)| *last_used);
+        self.order.clear();
+        for (last_used, id) in live {
+            self.order.push_back((id, last_used));
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 /// Default total decoded-blob byte budget retained by [`TreeCache`] for
 /// planning-to-staging handoff (32 MiB).
 pub const DEFAULT_BLOB_CACHE_BUDGET: usize = 32 * 1024 * 1024;
@@ -467,13 +570,14 @@ pub const DEFAULT_BLOB_CACHE_BUDGET: usize = 32 * 1024 * 1024;
 pub const DEFAULT_MAX_CACHED_BLOB_BYTES: usize = 1024 * 1024;
 
 /// Caches decoded [`Tree`] objects across structural diffs and path lookups so
-/// untouched subtrees are skipped in O(1) and shared ancestors are decoded once.
+/// untouched subtrees are skipped in O(1) and shared ancestors are decoded once,
+/// while bounding memory with least-recently-used eviction.
 /// Also retains a byte-budgeted cache of verified decoded [`Blob`] payloads
 /// inspected during checkout planning for Step 4 staging handoff.
 pub struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
-    trees: HashMap<ObjectId, Option<Rc<Tree>>>,
-    kinds: HashMap<ObjectId, Option<ObjectKind>>,
+    trees: BoundedLruMap<Option<Rc<Tree>>>,
+    kinds: BoundedLruMap<Option<ObjectKind>>,
     blobs: HashMap<ObjectId, Rc<[u8]>>,
     blob_bytes: usize,
     blob_budget: usize,
@@ -501,6 +605,21 @@ impl<'a> TreeCache<'a> {
         )
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_max_entries(store: &'a dyn ObjectStore, max_entries: usize) -> Self {
+        Self {
+            store,
+            trees: BoundedLruMap::new(max_entries),
+            kinds: BoundedLruMap::new(max_entries),
+            blobs: HashMap::new(),
+            blob_bytes: 0,
+            blob_budget: DEFAULT_BLOB_CACHE_BUDGET,
+            max_blob_bytes: DEFAULT_MAX_CACHED_BLOB_BYTES,
+            #[cfg(test)]
+            peak_blob_bytes: 0,
+        }
+    }
+
     /// Creates an empty cache backed by `store` with explicit decoded-blob budgets.
     pub fn with_blob_budget(
         store: &'a dyn ObjectStore,
@@ -509,8 +628,8 @@ impl<'a> TreeCache<'a> {
     ) -> Self {
         Self {
             store,
-            trees: HashMap::new(),
-            kinds: HashMap::new(),
+            trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
+            kinds: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
             blobs: HashMap::new(),
             blob_bytes: 0,
             blob_budget,
@@ -695,6 +814,32 @@ impl<'a> TreeCache<'a> {
             &new,
             b"",
             0,
+            empty_dirs,
+            &budget,
+            &mut |path, diff| {
+                out.insert(path, diff);
+            },
+        )?;
+        Ok(out)
+    }
+
+    /// Collects every leaf entry in `root` as an added [`TreeDiffEntry`]
+    /// (`old: None, new: Some(...)`) under the requested [`EmptyDirs`]
+    /// semantics. Used for diffing parentless root revisions against an empty
+    /// tree.
+    pub fn diff_from_empty_with(
+        &mut self,
+        root: &ObjectId,
+        empty_dirs: EmptyDirs,
+    ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
+        let mut out = BTreeMap::new();
+        let tree = self.load(root)?;
+        let budget = TreeBudget::default();
+        self.collect_tree_leaves(
+            &tree,
+            b"",
+            0,
+            true,
             empty_dirs,
             &budget,
             &mut |path, diff| {

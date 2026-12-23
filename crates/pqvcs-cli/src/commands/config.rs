@@ -4,8 +4,10 @@
 //! Repository storage configuration in `.ord/config` remains strict: only the
 //! initialization and hook keys are accepted and only `max_new_file_size`,
 //! `git_provenance_trailers`, `mergetool`, `pre_save_hook`, and
-//! `git_pre_commit_hook` are mutable. User preferences
-//! (`merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`,
+//! `git_pre_commit_hook` are mutable. User preferences (`merge.tool`,
+//! `merge.tool_cmd`, `log.default_revset`, `log.template`,
+//! `agent.default_name`, `agent.default_hours`, `agent.default_scope`,
+//! `agent.deny_paths`, `agent.profile.<name>.<name|hours|scope|deny_paths>`,
 //! `alias.<name>`, `revset-alias.<name>`) live in separate user-global and
 //! repository-local preference files written atomically.
 
@@ -17,8 +19,8 @@ use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::prefs::{
     global_preferences_path, local_preferences_path, read_preferences_if_exists,
-    tokenize_alias_value, write_preferences, LayeredPreferences, LogTemplate, PrefKey, PrefScope,
-    Preferences,
+    tokenize_alias_value, validate_agent_pref_value, write_preferences, LayeredPreferences,
+    LogTemplate, PrefKey, PrefScope, Preferences,
 };
 use crate::repo::{
     bad, parse_bool_setting, parse_hook_command, parse_size, Config, LockMode, Repo,
@@ -543,6 +545,11 @@ fn validate_pref_value(
             let _ = LogTemplate::parse(value)?;
             Ok(())
         }
+        PrefKey::AgentDefaultName
+        | PrefKey::AgentDefaultHours
+        | PrefKey::AgentDefaultScope
+        | PrefKey::AgentDenyPaths
+        | PrefKey::AgentProfile { .. } => validate_agent_pref_value(key, value),
         PrefKey::Alias(_) => {
             let _ = tokenize_alias_value(value)?;
             Ok(())

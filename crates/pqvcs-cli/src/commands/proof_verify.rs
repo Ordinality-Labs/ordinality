@@ -790,7 +790,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn auxiliary_loaders_reject_fifos_and_symlinks_without_blocking() {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
         let dir = TempDir::new("unix-nonregular");
@@ -798,7 +797,7 @@ mod tests {
         fs::write(&regular, b"data").unwrap();
 
         let fifo = dir.0.join("input.fifo");
-        mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&fifo, "0600");
         let link = dir.0.join("input.link");
         symlink(&regular, &link).unwrap();
 
@@ -827,7 +826,7 @@ mod tests {
         let ord_dir = repo.join(".ord");
         fs::create_dir_all(&ord_dir).unwrap();
         let cfg = ord_dir.join("config");
-        mkfifoat(CWD, &cfg, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&cfg, "0600");
         assert!(matches!(
             read_repo_config(&repo),
             Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData

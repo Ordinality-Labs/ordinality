@@ -6,8 +6,8 @@
 
 use std::sync::Mutex;
 
+use crate::recovery::{CanaryRolloutController, RecoveryCoordinator, RoutingPin};
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, TransportError};
-use pqvcs_hosted_service::recovery::{CanaryRolloutController, RecoveryCoordinator, RoutingPin};
 use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader};
 use pqvcs_server_ops::hosted_incident::DeploymentCutoverState;
 

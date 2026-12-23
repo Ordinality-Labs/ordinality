@@ -25,13 +25,11 @@ use pqvcs_wire::hosted_enrollment::{
     TransferKind,
 };
 
-mod support;
-
-use support::recovery_harness::{
+use crate::support::recovery_harness::{
     sign_floors, AllowAccess, MemoryCustodian, MemoryRecoveryStore, TestFloorAuth, TestKeys,
     TestManifestAuth,
 };
-use support::test_store::{
+use crate::support::test_store::{
     expected, input, produced, proof_scope, request, worker, Fixture, TestStore, ADMIN, CLIENT,
 };
 

@@ -773,6 +773,7 @@ dependencies = [
  "fs-mac-unicode",
  "getrandom 0.4.3",
  "hex",
+ "libc",
  "pqvcs-cli-core",
  "pqvcs-cli-git",
  "pqvcs-cli-wc",

@@ -807,3 +807,226 @@ fn streaming_readers_detect_corrupted_chunks_and_bad_manifests() {
         Err(KernelError::Integrity(ref i)) if *i == trunc_id
     ));
 }
+
+#[test]
+fn store_file_pipelined_matches_serial_and_single_chunk_manifests() {
+    use std::cell::RefCell;
+
+    struct NonSyncStore {
+        inner: MemoryStore,
+        puts: RefCell<usize>,
+    }
+
+    impl ObjectStore for NonSyncStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            *self.puts.borrow_mut() += 1;
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    // Small chunks over 2 MiB produce > MAX_BATCH_CHUNKS (64), exercising multiple windows.
+    let data = filler(2 * MIB);
+    let params = ChunkerParams {
+        min: 8 << 10,
+        avg: 16 << 10,
+        max: 32 << 10,
+        normalization: 1,
+    };
+
+    // Build reference manifest via the direct serial path.
+    let serial_store = MemoryStore::new(HashAlgorithm::Sha384);
+    let cdc = FastCDC::with_level(
+        &data,
+        params.min as usize,
+        params.avg as usize,
+        params.max as usize,
+        params.level().unwrap(),
+    );
+    let serial_chunks = store_chunks_serial(
+        &serial_store,
+        HashAlgorithm::Sha384,
+        cdc.map(|c| slice_chunk(&data, c.offset, c.length)),
+    )
+    .unwrap();
+    assert!(serial_chunks.len() > MAX_BATCH_CHUNKS);
+    let expected_manifest = FileManifest {
+        chunker_id: CHUNKER_ID.to_owned(),
+        params,
+        total_length: data.len() as u64,
+        chunks: serial_chunks,
+    };
+    let expected_manifest_bytes = expected_manifest.encode().unwrap();
+    let expected_id = serial_store.put(&expected_manifest_bytes).unwrap();
+
+    // Pipelined MemoryStore.
+    let mem = MemoryStore::new(HashAlgorithm::Sha384);
+    let mem_id = store_file(&mem, HashAlgorithm::Sha384, &data, &params).unwrap();
+    assert_eq!(mem_id, expected_id);
+    assert_eq!(mem.get(&mem_id).unwrap(), expected_manifest_bytes);
+    assert_eq!(read_file(&mem, &mem_id).unwrap(), data);
+
+    // Pipelined FsStore.
+    let dir_fs = crate::store::test_dir::TestDir::new("chunk-pipelined-fs");
+    let fs_store = crate::store::FsStore::new(dir_fs.path(), HashAlgorithm::Sha384);
+    let fs_id = store_file(&fs_store, HashAlgorithm::Sha384, &data, &params).unwrap();
+    assert_eq!(fs_id, expected_id);
+    assert_eq!(fs_store.get(&fs_id).unwrap(), expected_manifest_bytes);
+    assert_eq!(read_file(&fs_store, &fs_id).unwrap(), data);
+
+    // Pipelined FsStoreBatch.
+    let dir_batch = crate::store::test_dir::TestDir::new("chunk-pipelined-batch");
+    let fs_store_b = crate::store::FsStore::new(dir_batch.path(), HashAlgorithm::Sha384);
+    let batch = fs_store_b.batch();
+    let batch_id = store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap();
+    batch.finish().unwrap();
+    assert_eq!(batch_id, expected_id);
+    assert_eq!(fs_store_b.get(&batch_id).unwrap(), expected_manifest_bytes);
+    assert_eq!(read_file(&fs_store_b, &batch_id).unwrap(), data);
+
+    // Pipelined !Sync store.
+    let non_sync = NonSyncStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        puts: RefCell::new(0),
+    };
+    let ns_id = store_file(&non_sync, HashAlgorithm::Sha384, &data, &params).unwrap();
+    assert_eq!(ns_id, expected_id);
+    assert_eq!(non_sync.get(&ns_id).unwrap(), expected_manifest_bytes);
+    assert!(*non_sync.puts.borrow() > MAX_BATCH_CHUNKS);
+    assert_eq!(read_file(&non_sync, &ns_id).unwrap(), data);
+
+    // Single-chunk file >= CHUNK_THRESHOLD takes the direct no-thread path.
+    let single_data = filler(MIB);
+    let single_params = ChunkerParams {
+        min: MIB as u32,
+        avg: MIB as u32,
+        max: MIB as u32,
+        normalization: 1,
+    };
+    let single_mem = MemoryStore::new(HashAlgorithm::Sha384);
+    let single_id = store_file(
+        &single_mem,
+        HashAlgorithm::Sha384,
+        &single_data,
+        &single_params,
+    )
+    .unwrap();
+    let single_manifest = manifest_of(&single_mem, &single_id);
+    assert_eq!(single_manifest.chunks.len(), 1);
+    assert_eq!(read_file(&single_mem, &single_id).unwrap(), single_data);
+}
+
+#[test]
+fn store_file_chunked_rejects_mismatched_algorithm_across_stores() {
+    use std::cell::RefCell;
+
+    struct NonSyncStore {
+        inner: MemoryStore,
+        _marker: RefCell<()>,
+    }
+
+    impl ObjectStore for NonSyncStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let data = filler(2 * MIB);
+    let params = ChunkerParams::default();
+
+    let mem = MemoryStore::new(HashAlgorithm::Sha512);
+    assert!(matches!(
+        store_file(&mem, HashAlgorithm::Sha384, &data, &params),
+        Err(KernelError::InvalidParams(_))
+    ));
+
+    let dir = crate::store::test_dir::TestDir::new("chunk-alg-mismatch-fs");
+    let fs_store = crate::store::FsStore::new(dir.path(), HashAlgorithm::Sha512);
+    assert!(matches!(
+        store_file(&fs_store, HashAlgorithm::Sha384, &data, &params),
+        Err(KernelError::InvalidParams(_))
+    ));
+
+    let batch = fs_store.batch();
+    assert!(matches!(
+        store_file(&batch, HashAlgorithm::Sha384, &data, &params),
+        Err(KernelError::InvalidParams(_))
+    ));
+    batch.finish().unwrap();
+
+    let non_sync = NonSyncStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha512),
+        _marker: RefCell::new(()),
+    };
+    assert!(matches!(
+        store_file(&non_sync, HashAlgorithm::Sha384, &data, &params),
+        Err(KernelError::InvalidParams(_))
+    ));
+}
+
+#[test]
+fn run_pipelined_chunks_reports_lowest_index_error_deterministically() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let payloads: Vec<Vec<u8>> = (0..32)
+        .map(|i| format!("chunk-payload-{i}").into_bytes())
+        .collect();
+    let iter = payloads.iter().map(|p| Ok((p.as_slice(), p.len() as u64)));
+
+    let err = run_pipelined_chunks(&store, HashAlgorithm::Sha384, iter, 4, |idx, content| {
+        if idx == 7 {
+            // Delay index 7 so higher-index errors arrive at the consumer first.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &idx.to_be_bytes());
+            return Err(KernelError::NotFound(id));
+        }
+        if idx == 19 || idx == 25 {
+            let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &idx.to_be_bytes());
+            return Err(KernelError::NotFound(id));
+        }
+        prepare_chunk(HashAlgorithm::Sha384, content)
+    })
+    .unwrap_err();
+
+    let expected = ObjectId::of_encoded(HashAlgorithm::Sha384, &7usize.to_be_bytes());
+    assert!(
+        matches!(err, KernelError::NotFound(ref id) if *id == expected),
+        "expected lowest-index error for index 7, got {err:?}"
+    );
+}
+
+#[test]
+fn run_pipelined_chunks_propagates_worker_panic_without_deadlock() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let payloads: Vec<Vec<u8>> = (0..96)
+        .map(|i| format!("panic-payload-{i}").into_bytes())
+        .collect();
+    let iter = payloads.iter().map(|p| Ok((p.as_slice(), p.len() as u64)));
+
+    let err = run_pipelined_chunks(&store, HashAlgorithm::Sha384, iter, 3, |idx, content| {
+        if idx == 5 {
+            panic!("synthetic worker panic for deadlock regression test");
+        }
+        prepare_chunk(HashAlgorithm::Sha384, content)
+    })
+    .unwrap_err();
+
+    assert!(
+        matches!(err, KernelError::Io(_)),
+        "expected Io error for worker panic, got {err:?}"
+    );
+}

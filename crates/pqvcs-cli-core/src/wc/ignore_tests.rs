@@ -396,7 +396,6 @@ fn configured_excludes_file_handles_oversized_non_regular_and_global_symlinks() 
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
         // Symlinked global config to a regular file still works.
@@ -415,7 +414,7 @@ fn configured_excludes_file_handles_oversized_non_regular_and_global_symlinks() 
         );
 
         // FIFO and symlink to /dev/null at repo .git/config do not hang and are skipped.
-        mkfifoat(CWD, &repo_cfg, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&repo_cfg, "0600");
         assert_eq!(
             configured_excludes_file(repo.path()),
             Some(ExcludesSetting::File(custom_excl.clone()))
@@ -430,7 +429,7 @@ fn configured_excludes_file_handles_oversized_non_regular_and_global_symlinks() 
 
         // Symlinked global config pointing to a FIFO or /dev/null does not hang and is skipped.
         let fifo_global = home.path().join("fifo-global");
-        mkfifoat(CWD, &fifo_global, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&fifo_global, "0600");
         fs::remove_file(&global_link).unwrap();
         symlink(&fifo_global, &global_link).unwrap();
         assert_eq!(configured_excludes_file(repo.path()), None);

@@ -30,6 +30,7 @@ pub mod proof;
 pub mod protected_compose;
 pub(crate) mod rehearse;
 pub mod revset;
+mod signal;
 pub mod term;
 pub mod trust;
 pub mod wc;
@@ -45,3 +46,6 @@ pub use pqvcs_cli_git::{git, hooks};
 
 pub use cli::run_binary;
 pub use error::CliError;
+
+#[cfg(all(test, unix))]
+pub(crate) use pqvcs_cli_core::mkfifo_for_test;

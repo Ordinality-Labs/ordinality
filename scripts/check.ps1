@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-ActiveUnitsFile <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -30,6 +30,9 @@
 #   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
 #                 or execute via --archive-file and --workspace-remap (with
 #                 -CiShard, optionally combined with -CiLane FaultTests).
+#   -FirewallGraphJson optional path to the precomputed Cargo.lock-bound
+#                 firewall graph JSON to write (with -CiBuild) or pass via
+#                 PQVCS_FIREWALL_PRECOMPUTED_GRAPH (with -CiShard).
 #   -ActiveUnitsFile optional path to append Cargo JSON artifact messages for
 #                 active-unit target cache pruning (`scripts/prune-target-cache.py --active-units`).
 
@@ -46,6 +49,7 @@ param(
     [ValidateRange(1, [int]::MaxValue)]
     [int]$CiShardCount = 4,
     [string]$ArchiveFile = "",
+    [string]$FirewallGraphJson = "",
     [string]$ActiveUnitsFile = "",
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$WorkerArgs = @()
@@ -92,6 +96,15 @@ if ($ArchiveFile -ne "" -and $CiShard -ne 0 -and $Features -ne "") {
 if ($ArchiveFile -ne "" -and -not [IO.Path]::IsPathRooted($ArchiveFile)) {
     $ArchiveFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ArchiveFile))
 }
+if ($FirewallGraphJson -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
+    throw "-FirewallGraphJson requires -CiBuild or -CiShard <1-N>."
+}
+if ($FirewallGraphJson -ne "" -and $CiLane -ne "") {
+    throw "-FirewallGraphJson cannot be combined with -CiLane $CiLane."
+}
+if ($FirewallGraphJson -ne "" -and -not [IO.Path]::IsPathRooted($FirewallGraphJson)) {
+    $FirewallGraphJson = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $FirewallGraphJson))
+}
 if ($ActiveUnitsFile -ne "" -and -not [IO.Path]::IsPathRooted($ActiveUnitsFile)) {
     $ActiveUnitsFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ActiveUnitsFile))
 }
@@ -116,6 +129,8 @@ $hadM7OfflineProbeReceipt = Test-Path Env:ORD_M7_OFFLINE_PROBE_RECEIPT
 $originalM7OfflineProbeReceipt = $env:ORD_M7_OFFLINE_PROBE_RECEIPT
 $hadM7OfflineProbeNonce = Test-Path Env:ORD_M7_OFFLINE_PROBE_NONCE
 $originalM7OfflineProbeNonce = $env:ORD_M7_OFFLINE_PROBE_NONCE
+$hadPrecomputedFirewallGraph = Test-Path Env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH
+$originalPrecomputedFirewallGraph = $env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH
 $offlineProbeReceiptPath = $null
 $startedSccache = $false
 $staticJobs = @()
@@ -523,13 +538,19 @@ try {
 
     function Restore-SparseRegistryConfig {
         # Swatinem/rust-cache removes config.json from sparse registry indices.
-        # Restore it before the first Cargo command so warm caches skip fetching.
+        # Restore it before Cargo runs in CI modes so warm registry caches skip
+        # crates.io index network stalls.
         $cargoHome = if ($env:CARGO_HOME) {
             $env:CARGO_HOME
         } elseif ($env:USERPROFILE) {
             Join-Path $env:USERPROFILE ".cargo"
-        } else {
+        } elseif ($HOME) {
             Join-Path $HOME ".cargo"
+        } else {
+            $null
+        }
+        if (-not $cargoHome) {
+            return
         }
         $registryIndexRoot = Join-Path (Join-Path $cargoHome "registry") "index"
         if (Test-Path -LiteralPath $registryIndexRoot -PathType Container) {
@@ -670,6 +691,21 @@ try {
     }
 
     $isDeferred8WayArchiveShard = ($CiShard -ne 0 -and $CiLane -eq "" -and $ArchiveFile -ne "" -and $CiShardCount -eq 8)
+    $hasPrecomputedFirewallGraph = $false
+    if ($CiShard -ne 0 -and $CiLane -eq "") {
+        if ($FirewallGraphJson -ne "") {
+            if (-not (Test-Path -LiteralPath $FirewallGraphJson -PathType Leaf)) {
+                throw "Precomputed firewall graph not found: $FirewallGraphJson"
+            }
+            $env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH = $FirewallGraphJson
+        }
+        if ($ArchiveFile -ne "" -and -not [string]::IsNullOrEmpty($env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH)) {
+            if (-not (Test-Path -LiteralPath $env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH -PathType Leaf)) {
+                throw "Precomputed firewall graph not found: $env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH"
+            }
+            $hasPrecomputedFirewallGraph = $true
+        }
+    }
 
     function Invoke-M7OfflinePreflightProbe {
         if ($env:CI -and -not $CiBuild -and -not $CiStatic -and $CiLane -eq "" -and -not $hadM7OfflineProbeReceipt) {
@@ -689,7 +725,6 @@ try {
     }
 
     function Ensure-OfflineCargoMetadata {
-        Restore-SparseRegistryConfig
         # The offline AT-C20 test reads the full lock graph, including non-Windows
         # crates. Probe offline metadata first so warm shard caches skip fetching.
         $offlineMetadataReady = $false
@@ -1181,6 +1216,10 @@ try {
         [IO.File]::WriteAllText($outputPath, $baseConfig + $profileBlock, [Text.UTF8Encoding]::new($false))
     }
 
+    if ($isCiMode -or $env:CI) {
+        Restore-SparseRegistryConfig
+    }
+
     # Check all four interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
     $clippyMessageFormatArgs = @()
@@ -1189,8 +1228,6 @@ try {
     }
 
     if ($CiStatic) {
-        Restore-SparseRegistryConfig
-
         $workspaceRoot = (Get-Location).Path
         $staticTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
         $staticTmpDir = Join-Path $staticTmpBase ("ord-ci-static-{0}" -f [Guid]::NewGuid().ToString("N"))
@@ -1473,7 +1510,7 @@ try {
         } else {
             Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
         }
-    } elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $isDeferred8WayArchiveShard) {
+    } elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $isDeferred8WayArchiveShard -and -not $hasPrecomputedFirewallGraph) {
         Ensure-OfflineCargoMetadata
     }
     if (Test-StepEnabled "ClippyDefault") {
@@ -1652,6 +1689,14 @@ try {
                 "--exclude", "pqvcs-server-qualification"
             )
             Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
+            if ($FirewallGraphJson -ne "") {
+                $pythonCommand = Resolve-PythonCommand "precomputed firewall graph generation"
+                $genArgs = @("scripts/generate-firewall-graph.py", "--output", $FirewallGraphJson)
+                foreach ($wrapperArg in $cargoWrapperArgs) {
+                    $genArgs += @("--cargo-arg", $wrapperArg)
+                }
+                Step "generate precomputed firewall graph" { & $pythonCommand @genArgs }
+            }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                 Record-CargoJsonUnits "record active Cargo units (workspace)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json --workspace @e5ExcludeArgs @featureArgs }
             }
@@ -1751,7 +1796,9 @@ try {
                     $estSpreadSecs = [Math]::Round($partition.EstimatedSpreadMs / 1000.0, 2)
                     Write-Host "==> shard $CiShard/$CiShardCount bin-packed: $($partition.AssignedTests.Count) tests (est. ${estLoadSecs}s; spread est. ${estSpreadSecs}s across $CiShardCount shards)" -ForegroundColor Cyan
                     $preflight = Get-ShardPreflightRequirements -AssignedTests $partition.AssignedTests
-                    if ($preflight.NeedsOfflineMetadata) {
+                    if ($hasPrecomputedFirewallGraph) {
+                        Write-Host "==> using precomputed firewall graph; skipping offline cargo metadata check" -ForegroundColor Cyan
+                    } elseif ($preflight.NeedsOfflineMetadata) {
                         Ensure-OfflineCargoMetadata
                     } else {
                         Write-Host "==> shard $CiShard/$CiShardCount has no pqvcs-build-firewall tests; skipping offline cargo metadata check" -ForegroundColor Cyan
@@ -1957,4 +2004,5 @@ try {
     if ($hadM6OfflineRunner) { $env:ORD_M6_OFFLINE_RUNNER = $originalM6OfflineRunner } else { Remove-Item Env:ORD_M6_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
     if ($hadM7OfflineProbeReceipt) { $env:ORD_M7_OFFLINE_PROBE_RECEIPT = $originalM7OfflineProbeReceipt } else { Remove-Item Env:ORD_M7_OFFLINE_PROBE_RECEIPT -ErrorAction SilentlyContinue }
     if ($hadM7OfflineProbeNonce) { $env:ORD_M7_OFFLINE_PROBE_NONCE = $originalM7OfflineProbeNonce } else { Remove-Item Env:ORD_M7_OFFLINE_PROBE_NONCE -ErrorAction SilentlyContinue }
+    if ($hadPrecomputedFirewallGraph) { $env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH = $originalPrecomputedFirewallGraph } else { Remove-Item Env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH -ErrorAction SilentlyContinue }
 }

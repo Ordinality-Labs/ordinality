@@ -194,11 +194,10 @@ fn read_optional_rejects_oversized_and_non_regular_files() {
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
         // FIFO returns CliError::Io without blocking.
-        mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&path, "0600");
         assert!(matches!(
             read_optional(&path, false),
             Err(CliError::Io { .. })
