@@ -405,6 +405,11 @@ impl<'a> Decoder<'a> {
         Ok(items)
     }
 
+    /// Whether all input bytes have been consumed.
+    pub fn is_empty(&self) -> bool {
+        self.rest.is_empty()
+    }
+
     /// Ends the record: [`DecodeError::TrailingBytes`] if any input is left (Requirement 1.7).
     pub fn finish(self) -> Result<(), DecodeError> {
         if self.rest.is_empty() {
