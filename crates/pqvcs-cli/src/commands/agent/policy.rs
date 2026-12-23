@@ -1,0 +1,406 @@
+//! Layered agent guardrail policy resolution and `ord agent policy` reporting.
+
+use std::fmt::Write as _;
+
+use clap::Args;
+
+use crate::commands::RunContext;
+use crate::display::escape;
+use crate::error::CliError;
+use crate::json::{self, Json};
+use crate::prefs::{
+    parse_agent_hours, parse_agent_pattern_list, validate_agent_profile_name, AgentProfileField,
+    LayeredPreferences, PrefKey, DEFAULT_AGENT_HOURS, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+};
+use crate::repo::Repo;
+
+use super::scope::normalize_scope_pattern;
+use super::AgentArgs;
+
+/// Arguments of `ord agent policy`.
+#[derive(Debug, Args)]
+pub struct AgentPolicyArgs {
+    /// Resolve guardrails with this named profile active.
+    #[arg(long = "profile", value_name = "NAME")]
+    pub profile: Option<String>,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Checks `ord agent`'s arguments before touching the repository
+/// (Requirement 13.3; design.md, "CLI: agent runs").
+pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
+    if let Some(hours) = args.hours {
+        if !(1..=168).contains(&hours) {
+            return Err(CliError::BadAgentArgs("--hours must be from 1 to 168"));
+        }
+    }
+    if let Some(name) = args.name.as_deref() {
+        if name.is_empty() || name.len() > 64 || !name.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+            return Err(CliError::BadAgentArgs(
+                "--name must be 1 to 64 printable ASCII bytes",
+            ));
+        }
+    }
+    if let Some(profile) = args.profile.as_deref() {
+        validate_agent_profile_name(profile)?;
+    }
+    if args.command.is_empty() {
+        return Err(CliError::BadAgentArgs("the command is empty"));
+    }
+    for pattern in &args.scope {
+        normalize_scope_pattern(pattern)?;
+    }
+    for pattern in &args.deny_path {
+        normalize_scope_pattern(pattern)?;
+    }
+    Ok(())
+}
+
+/// Source layer for an effective agent guardrail value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PolicySource {
+    Default,
+    Global,
+    Local,
+    GlobalProfile(String),
+    LocalProfile(String),
+    Cli,
+}
+
+impl PolicySource {
+    fn label(&self) -> String {
+        match self {
+            Self::Default => "default".to_owned(),
+            Self::Global => "global".to_owned(),
+            Self::Local => "local".to_owned(),
+            Self::GlobalProfile(name) => format!("profile:{name} (global)"),
+            Self::LocalProfile(name) => format!("profile:{name} (local)"),
+            Self::Cli => "cli".to_owned(),
+        }
+    }
+}
+
+/// One effective deny pattern together with the first layer that introduced it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ResolvedDenyRule {
+    pub(super) pattern: String,
+    pub(super) source: PolicySource,
+}
+
+/// Resolved effective agent guardrails and the source layer for each value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ResolvedAgentPolicy {
+    pub(super) profile: Option<String>,
+    pub(super) name: String,
+    pub(super) name_source: PolicySource,
+    pub(super) hours: u64,
+    pub(super) hours_source: PolicySource,
+    pub(super) scope: Vec<String>,
+    pub(super) scope_source: PolicySource,
+    pub(super) deny_rules: Vec<ResolvedDenyRule>,
+    pub(super) profiles: Vec<String>,
+}
+
+impl ResolvedAgentPolicy {
+    pub(super) fn deny_paths(&self) -> Vec<String> {
+        self.deny_rules.iter().map(|r| r.pattern.clone()).collect()
+    }
+}
+
+/// Resolves effective agent guardrails across built-in defaults, user-global
+/// preferences, repository-local preferences, an optional named profile, and
+/// explicit CLI flags.
+pub(super) fn resolve_agent_policy(
+    layered: &LayeredPreferences,
+    profile_arg: Option<&str>,
+    cli_name: Option<&str>,
+    cli_hours: Option<u64>,
+    cli_scope: &[String],
+    cli_deny_path: &[String],
+    no_default_deny: bool,
+) -> Result<ResolvedAgentPolicy, CliError> {
+    let profile = if let Some(raw_name) = profile_arg {
+        validate_agent_profile_name(raw_name)?;
+        if !layered.has_agent_profile(raw_name) {
+            return Err(CliError::UnknownAgentProfile(raw_name.to_owned()));
+        }
+        Some(raw_name.to_owned())
+    } else {
+        None
+    };
+
+    // 1. Resolve name: default < global < local < global profile < local profile < CLI.
+    let mut name = DEFAULT_AGENT_NAME.to_owned();
+    let mut name_source = PolicySource::Default;
+    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultName) {
+        name = val.to_owned();
+        name_source = PolicySource::Global;
+    }
+    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultName) {
+        name = val.to_owned();
+        name_source = PolicySource::Local;
+    }
+    if let Some(ref prof_name) = profile {
+        let prof_key = PrefKey::AgentProfile {
+            name: prof_name.clone(),
+            field: AgentProfileField::Name,
+        };
+        if let Some(val) = layered.global().get(&prof_key) {
+            name = val.to_owned();
+            name_source = PolicySource::GlobalProfile(prof_name.clone());
+        }
+        if let Some(val) = layered.local().get(&prof_key) {
+            name = val.to_owned();
+            name_source = PolicySource::LocalProfile(prof_name.clone());
+        }
+    }
+    if let Some(val) = cli_name {
+        name = val.to_owned();
+        name_source = PolicySource::Cli;
+    }
+
+    // 2. Resolve hours: default < global < local < global profile < local profile < CLI.
+    let mut hours = DEFAULT_AGENT_HOURS;
+    let mut hours_source = PolicySource::Default;
+    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultHours) {
+        hours = parse_agent_hours("agent.default_hours", val)?;
+        hours_source = PolicySource::Global;
+    }
+    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultHours) {
+        hours = parse_agent_hours("agent.default_hours", val)?;
+        hours_source = PolicySource::Local;
+    }
+    if let Some(ref prof_name) = profile {
+        let prof_key = PrefKey::AgentProfile {
+            name: prof_name.clone(),
+            field: AgentProfileField::Hours,
+        };
+        let key_str = prof_key.as_key_string();
+        if let Some(val) = layered.global().get(&prof_key) {
+            hours = parse_agent_hours(&key_str, val)?;
+            hours_source = PolicySource::GlobalProfile(prof_name.clone());
+        }
+        if let Some(val) = layered.local().get(&prof_key) {
+            hours = parse_agent_hours(&key_str, val)?;
+            hours_source = PolicySource::LocalProfile(prof_name.clone());
+        }
+    }
+    if let Some(val) = cli_hours {
+        hours = val;
+        hours_source = PolicySource::Cli;
+    }
+
+    // 3. Resolve scope: default < global < local < global profile < local profile < CLI.
+    let mut scope = vec![DEFAULT_AGENT_SCOPE.to_owned()];
+    let mut scope_source = PolicySource::Default;
+    if let Some(val) = layered.global().get(&PrefKey::AgentDefaultScope) {
+        scope = parse_agent_pattern_list("agent.default_scope", val)?;
+        scope_source = PolicySource::Global;
+    }
+    if let Some(val) = layered.local().get(&PrefKey::AgentDefaultScope) {
+        scope = parse_agent_pattern_list("agent.default_scope", val)?;
+        scope_source = PolicySource::Local;
+    }
+    if let Some(ref prof_name) = profile {
+        let prof_key = PrefKey::AgentProfile {
+            name: prof_name.clone(),
+            field: AgentProfileField::Scope,
+        };
+        let key_str = prof_key.as_key_string();
+        if let Some(val) = layered.global().get(&prof_key) {
+            scope = parse_agent_pattern_list(&key_str, val)?;
+            scope_source = PolicySource::GlobalProfile(prof_name.clone());
+        }
+        if let Some(val) = layered.local().get(&prof_key) {
+            scope = parse_agent_pattern_list(&key_str, val)?;
+            scope_source = PolicySource::LocalProfile(prof_name.clone());
+        }
+    }
+    if !cli_scope.is_empty() {
+        let mut normalized = Vec::new();
+        for raw in cli_scope {
+            let pat_bytes = normalize_scope_pattern(raw)?;
+            let pat = String::from_utf8(pat_bytes)
+                .map_err(|_| CliError::BadAgentArgs("path scope pattern must be valid UTF-8"))?;
+            if !normalized.contains(&pat) {
+                normalized.push(pat);
+            }
+        }
+        scope = normalized;
+        scope_source = PolicySource::Cli;
+    }
+
+    // 4. Resolve deny_paths additively across global, local, profile, and CLI
+    //    unless `--no-default-deny` clears inherited preference rules.
+    let mut deny_rules: Vec<ResolvedDenyRule> = Vec::new();
+    let mut push_deny = |pattern: String, source: PolicySource| {
+        if !deny_rules.iter().any(|r| r.pattern == pattern) {
+            deny_rules.push(ResolvedDenyRule { pattern, source });
+        }
+    };
+
+    if !no_default_deny {
+        if let Some(val) = layered.global().get(&PrefKey::AgentDenyPaths) {
+            for pat in parse_agent_pattern_list("agent.deny_paths", val)? {
+                push_deny(pat, PolicySource::Global);
+            }
+        }
+        if let Some(val) = layered.local().get(&PrefKey::AgentDenyPaths) {
+            for pat in parse_agent_pattern_list("agent.deny_paths", val)? {
+                push_deny(pat, PolicySource::Local);
+            }
+        }
+        if let Some(ref prof_name) = profile {
+            let prof_key = PrefKey::AgentProfile {
+                name: prof_name.clone(),
+                field: AgentProfileField::DenyPaths,
+            };
+            let key_str = prof_key.as_key_string();
+            if let Some(val) = layered.global().get(&prof_key) {
+                for pat in parse_agent_pattern_list(&key_str, val)? {
+                    push_deny(pat, PolicySource::GlobalProfile(prof_name.clone()));
+                }
+            }
+            if let Some(val) = layered.local().get(&prof_key) {
+                for pat in parse_agent_pattern_list(&key_str, val)? {
+                    push_deny(pat, PolicySource::LocalProfile(prof_name.clone()));
+                }
+            }
+        }
+    }
+    for raw in cli_deny_path {
+        let pat_bytes = normalize_scope_pattern(raw)?;
+        let pat = String::from_utf8(pat_bytes)
+            .map_err(|_| CliError::BadAgentArgs("path scope pattern must be valid UTF-8"))?;
+        push_deny(pat, PolicySource::Cli);
+    }
+
+    Ok(ResolvedAgentPolicy {
+        profile,
+        name,
+        name_source,
+        hours,
+        hours_source,
+        scope,
+        scope_source,
+        deny_rules,
+        profiles: layered.agent_profile_names(),
+    })
+}
+
+/// Prints the resolved effective agent guardrails and their source layers
+/// without mutating repository state.
+pub(super) fn agent_policy(args: &AgentPolicyArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo_dir = Repo::discover_dir(ctx.repo_dir())?;
+    let layered = LayeredPreferences::load(repo_dir.as_deref())?;
+    let policy = resolve_agent_policy(
+        &layered,
+        args.profile.as_deref(),
+        None,
+        None,
+        &[],
+        &[],
+        false,
+    )?;
+
+    if args.json {
+        let scope_json = policy
+            .scope
+            .iter()
+            .map(|p| Json::text(escape(p.as_bytes())))
+            .collect();
+        let deny_json = policy
+            .deny_rules
+            .iter()
+            .map(|r| Json::text(escape(r.pattern.as_bytes())))
+            .collect();
+        let deny_sources_json = policy
+            .deny_rules
+            .iter()
+            .map(|r| {
+                Json::Object(vec![
+                    ("pattern", Json::text(escape(r.pattern.as_bytes()))),
+                    ("source", Json::text(r.source.label())),
+                ])
+            })
+            .collect();
+        let profiles_json = policy
+            .profiles
+            .iter()
+            .map(|p| Json::text(p.clone()))
+            .collect();
+        let data = Json::Object(vec![
+            ("profile", Json::opt_text(policy.profile.as_deref())),
+            ("name", Json::text(escape(policy.name.as_bytes()))),
+            ("name_source", Json::text(policy.name_source.label())),
+            ("hours", Json::Number(policy.hours)),
+            ("hours_source", Json::text(policy.hours_source.label())),
+            ("scope", Json::Array(scope_json)),
+            ("scope_source", Json::text(policy.scope_source.label())),
+            ("deny_paths", Json::Array(deny_json)),
+            ("deny_path_sources", Json::Array(deny_sources_json)),
+            ("profiles", Json::Array(profiles_json)),
+        ]);
+        return crate::commands::log::print(&json::success("agent policy", data));
+    }
+
+    let style = ctx.presentation().style();
+    let mut out = String::new();
+    let profile_text = policy
+        .profile
+        .as_deref()
+        .map_or_else(|| style.dim("(none)"), |p| p.to_owned());
+    let _ = writeln!(out, "{}    {profile_text}", style.header("profile:"));
+    let _ = writeln!(
+        out,
+        "{}       {}  {}",
+        style.header("name:"),
+        escape(policy.name.as_bytes()),
+        style.dim(&format!("({})", policy.name_source.label())),
+    );
+    let _ = writeln!(
+        out,
+        "{}      {}  {}",
+        style.header("hours:"),
+        policy.hours,
+        style.dim(&format!("({})", policy.hours_source.label())),
+    );
+    let scope_text = policy
+        .scope
+        .iter()
+        .map(|p| escape(p.as_bytes()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(
+        out,
+        "{}      {scope_text}  {}",
+        style.header("scope:"),
+        style.dim(&format!("({})", policy.scope_source.label())),
+    );
+    if policy.deny_rules.is_empty() {
+        let _ = writeln!(
+            out,
+            "{}       {}  {}",
+            style.header("deny:"),
+            style.dim("(none)"),
+            style.dim("(default)"),
+        );
+    } else {
+        let deny_text = policy
+            .deny_rules
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {}",
+                    escape(r.pattern.as_bytes()),
+                    style.dim(&format!("({})", r.source.label()))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "{}       {deny_text}", style.header("deny:"));
+    }
+    crate::commands::log::print(&out)
+}

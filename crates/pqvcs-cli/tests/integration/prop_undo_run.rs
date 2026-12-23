@@ -550,11 +550,13 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
     }
 }
 
-const UNDO_RUN_SHARD_OFFSET: usize = 4;
-
 fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
-    let cases =
-        common::shard_indices_with_offset(common::cases(100), shard, 8, UNDO_RUN_SHARD_OFFSET);
+    let cases = common::shard_indices_with_offset(
+        common::cases(100),
+        shard,
+        8,
+        common::shard_offset("prop_undo_run"),
+    );
     if cases.is_empty() {
         return;
     }

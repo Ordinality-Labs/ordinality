@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
-use pqvcs_kernel::store::FsStore;
+use pqvcs_kernel::store::{FsStore, FsStoreBatch};
 
 use crate::error::CliError;
 use crate::temp_name;
@@ -83,6 +83,9 @@ pub struct Config {
     pub mergetool: Option<String>,
     /// Optional shell command executed before `ord save` snapshots and records.
     pub pre_save_hook: Option<String>,
+    /// Whether native `.ord/hooks/pre-save` executables are allowed to run
+    /// before `ord save` (opt-in, default `false`).
+    pub allow_tracked_pre_save_hook: bool,
     /// Whether colocated repositories also execute their Git `pre-commit` hook
     /// before `ord save` (opt-in, default `false`).
     pub git_pre_commit_hook: bool,
@@ -116,6 +119,9 @@ impl Config {
             rendered.push_str("pre_save_hook = ");
             rendered.push_str(command);
             rendered.push('\n');
+        }
+        if self.allow_tracked_pre_save_hook {
+            rendered.push_str("allow_tracked_pre_save_hook = true\n");
         }
         if self.git_pre_commit_hook {
             rendered.push_str("git_pre_commit_hook = true\n");
@@ -153,6 +159,7 @@ impl Config {
         let mut git_provenance_trailers = None;
         let mut mergetool = None;
         let mut pre_save_hook = None;
+        let mut allow_tracked_pre_save_hook = None;
         let mut git_pre_commit_hook = None;
         for line in body.split('\n') {
             let Some((key, value)) = line.split_once(" = ") else {
@@ -203,6 +210,9 @@ impl Config {
                 "pre_save_hook" => pre_save_hook
                     .replace(parse_hook_command(value).ok_or_else(invalid)?)
                     .is_some(),
+                "allow_tracked_pre_save_hook" => allow_tracked_pre_save_hook
+                    .replace(parse_bool_setting(value).ok_or_else(invalid)?)
+                    .is_some(),
                 "git_pre_commit_hook" => git_pre_commit_hook
                     .replace(parse_bool_setting(value).ok_or_else(invalid)?)
                     .is_some(),
@@ -225,6 +235,7 @@ impl Config {
                 .unwrap_or(DEFAULT_GIT_PROVENANCE_TRAILERS),
             mergetool,
             pre_save_hook,
+            allow_tracked_pre_save_hook: allow_tracked_pre_save_hook.unwrap_or(false),
             git_pre_commit_hook: git_pre_commit_hook.unwrap_or(false),
         })
     }
@@ -537,6 +548,30 @@ impl Repo {
     /// The Object_Store, `.ord/objects`.
     pub fn store(&self) -> &FsStore {
         &self.store
+    }
+
+    /// Runs `f` against a scoped [`FsStoreBatch`] under the repository's write
+    /// lock, flushing all staged objects via [`FsStoreBatch::finish`] before
+    /// returning `Ok`.
+    ///
+    /// Returns [`KernelError::InvalidParams`](pqvcs_kernel::KernelError::InvalidParams)
+    /// without invoking `f` when `self` was not opened with [`LockMode::Write`].
+    /// If `f` returns an error, the batch is dropped without calling `finish()`,
+    /// removing uncommitted temporary files.
+    pub fn with_store_batch<T>(
+        &self,
+        f: impl FnOnce(&FsStoreBatch<'_>) -> Result<T, CliError>,
+    ) -> Result<T, CliError> {
+        if self.mode != LockMode::Write {
+            return Err(pqvcs_kernel::KernelError::InvalidParams(
+                "batched object store writes require LockMode::Write",
+            )
+            .into());
+        }
+        let batch = self.store.batch();
+        let value = f(&batch)?;
+        batch.finish()?;
+        Ok(value)
     }
 
     /// How this repository handle holds `.ord/lock`.
@@ -1213,6 +1248,7 @@ fn build_layout(temp: &Path, hash: HashAlgorithm, profile: Profile) -> Result<()
         git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         mergetool: None,
         pre_save_hook: None,
+        allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;

@@ -33,6 +33,7 @@ jobs:
       linux_rust: ${{ steps.scope.outputs.linux_rust }}
       windows_rust: ${{ steps.scope.outputs.windows_rust }}
       macos_rust: ${{ steps.scope.outputs.macos_rust }}
+      static_scripts: ${{ steps.scope.outputs.static_scripts }}
       actions: ${{ steps.scope.outputs.actions }}
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
@@ -194,7 +195,7 @@ jobs:
         with:
           tool: nextest@0.9.152
       - name: Build Linux nextest archive
-        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json"
+        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json"
       - name: Upload Linux nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -202,6 +203,7 @@ jobs:
           path: |
             ${{ runner.temp }}/linux-nextest-archive.tar.zst
             ${{ runner.temp }}/linux-nextest-list.json
+            ${{ runner.temp }}/linux-firewall-graph.json
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -236,7 +238,7 @@ jobs:
   linux_static:
     name: check (linux static)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
+    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.static_scripts == 'true')
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
@@ -503,15 +505,6 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by linux_static on main (read-only).
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -542,11 +535,13 @@ jobs:
       - name: Run scripts/check.sh (--ci-shard ${{ matrix.shard }})
         env:
           PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN: ${{ runner.temp }}/adapter/pqvcs-feature-qualification-adapter
+          PQVCS_FIREWALL_PRECOMPUTED_GRAPH: ${{ runner.temp }}/linux-firewall-graph.json
         run: |
           chmod +x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"
           scripts/check.sh --ci-shard "${{ matrix.shard }}" \
             --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
             --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" \
+            --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" \
             --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
       - name: Upload Linux qualification evidence (shard ${{ matrix.shard }})
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -761,6 +756,7 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
           SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
+          SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
           SCOPE_ACTIONS: ${{ needs.scope.outputs.actions }}
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
@@ -777,7 +773,7 @@ jobs:
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
@@ -839,9 +835,19 @@ jobs:
             echo "Draft pull request had unexpected Linux job result."
             exit 1
           elif [[ "$SCOPE_LINUX_RUST" != "true" ]]; then
+            linux_static_ok=false
+            if [[ "$SCOPE_STATIC_SCRIPTS" == "true" ]]; then
+              if [[ "$LINUX_STATIC_RESULT" == "success" ]]; then
+                linux_static_ok=true
+              fi
+            else
+              if [[ "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ]]; then
+                linux_static_ok=true
+              fi
+            fi
             if [[ "$LINUX_AUTOMATION_RESULT" == "success" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
-                  ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
+                  "$linux_static_ok" == "true" &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
                   "$sign_action_ok" == "true" &&
@@ -852,6 +858,9 @@ jobs:
             fi
             if [[ "$LINUX_AUTOMATION_RESULT" != "success" ]]; then
               echo "linux_automation failed, was cancelled, or did not complete (result=$LINUX_AUTOMATION_RESULT)."
+            fi
+            if [[ "$linux_static_ok" != "true" ]]; then
+              echo "linux_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
             fi
             if [[ "$sign_action_ok" != "true" ]]; then
               echo "linux_sign_action failed, was cancelled, or did not complete (result=$LINUX_SIGN_ACTION_RESULT, required=$need_sign_action)."
@@ -1052,12 +1061,14 @@ jobs:
           tool: nextest@0.9.152
       - name: Build Windows nextest archive
         shell: pwsh
-        run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+        run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Upload Windows nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-nextest-archive
-          path: ${{ runner.temp }}/windows-nextest-archive.tar.zst
+          path: |
+            ${{ runner.temp }}/windows-nextest-archive.tar.zst
+            ${{ runner.temp }}/windows-firewall-graph.json
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -1082,7 +1093,7 @@ jobs:
   windows_static:
     name: check (windows static)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'
+    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.windows_rust == 'true' || needs.scope.outputs.static_scripts == 'true')
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -1402,15 +1413,6 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_static on main (read-only).
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1436,7 +1438,9 @@ jobs:
           path: ${{ runner.temp }}
       - name: Run scripts/check.ps1
         shell: pwsh
-        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
+        env:
+          PQVCS_FIREWALL_PRECOMPUTED_GRAPH: ${{ runner.temp }}\windows-firewall-graph.json
+        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json"
 
   windows:
     name: check (windows)
@@ -1451,6 +1455,7 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
           SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}
+          SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
           SCOPE_TIER: ${{ needs.scope.outputs.tier }}
           EVENT_NAME: ${{ github.event_name }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
@@ -1463,7 +1468,7 @@ jobs:
           WINDOWS_SECONDARY_RESULT: ${{ needs.windows_secondary.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
@@ -1472,14 +1477,38 @@ jobs:
             echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$SCOPE_SKIP" == "true" || "$SCOPE_WINDOWS_RUST" != "true" ]]; then
+          if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
                   ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
-              echo "Windows checks were skipped because this run did not require Windows Rust checks."
+              echo "Windows checks were skipped for draft pull request."
               exit 0
             fi
+            echo "Draft pull request had unexpected Windows job result."
+            exit 1
+          elif [[ "$SCOPE_WINDOWS_RUST" != "true" ]]; then
+            windows_static_ok=false
+            if [[ "$SCOPE_STATIC_SCRIPTS" == "true" ]]; then
+              if [[ "$WINDOWS_STATIC_RESULT" == "success" ]]; then
+                windows_static_ok=true
+              fi
+            else
+              if [[ "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ]]; then
+                windows_static_ok=true
+              fi
+            fi
+            if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
+                  "$windows_static_ok" == "true" &&
+                  ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
+                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
+              echo "Windows Rust checks were skipped because this run did not require Windows Rust checks."
+              exit 0
+            fi
+            if [[ "$windows_static_ok" != "true" ]]; then
+              echo "windows_static failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
+            fi
+            exit 1
           fi
           for flag_pair in \
             "fault:$SCOPE_FAULT" \

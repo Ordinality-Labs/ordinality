@@ -850,15 +850,13 @@ const DRIFT_SHARD_SEEDS: [u64; 8] = [
     0xe730_4a9c_15b2_8d63,
 ];
 
-const DRIFT_SHARD_OFFSET: usize = 2;
-
 fn drift_never_loses_a_commit_shard(shard: usize) {
     let count = u32::try_from(
         crate::common::shard_indices_with_offset(
             crate::common::cases(CASES),
             shard,
             DRIFT_SHARD_SEEDS.len(),
-            DRIFT_SHARD_OFFSET,
+            crate::common::shard_offset("prop_git_drift"),
         )
         .len(),
     )

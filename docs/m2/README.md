@@ -96,7 +96,7 @@ ord: the repository is locked by another ord process
 
 Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations. These are:
 
-- `ord log`, `ord who`, and `ord verify`;
+- `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
 - `ord agent list` and `ord agent show`;
 - `ord config list`, `ord config get`, and `ord config path`;
@@ -173,6 +173,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 - `ord provenance <revset> --format json`: offline-verified range provenance summary grouping human signers and agent runs;
 - `ord gc --json`: packfile compaction and stale-artifact cleanup counts (or planned counts under `--dry-run`);
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
+- `ord evolog --json` and `ord op <log|show|diff> --json`: change evolution history, signed operation listing, operation details, and repository state diffs between operations;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
 - `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
@@ -582,6 +583,30 @@ With `--ops`, operations are listed newest first:
 `(undone)` appears only when the operation is undone. Operation types include `init`, `snapshot`, `save`, `undo`, `restore`, `run start`, `run end`, `undo run`, `rescue`, `run closed`, `git import`, `git export`, `rebase`, `merge`, `duplicate`, and `tag`.
 
 `ord log` is a listing, not a proof. A tampered operation log can make a false claim about a signer. Use `ord verify` to check it.
+
+### `ord evolog [-r <revision>] [-n <count>] [--no-graph] [--stat] [--json]`
+
+Opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and traces the predecessor evolution history (`Change.predecessors`) of a revision (default `@`) newest first.
+
+Flags:
+
+- `-r <revision>` / `--revision <revision>`: revision to trace (default `@`).
+- `-n <count>`: show at most `<count>` predecessor revisions.
+- `--no-graph`: print flat lines without the ASCII DAG graph.
+- `--stat`: show per-step file changes (`A`, `M`, `D`) relative to each revision's first predecessor.
+- `--json`: emit an `ordinality.cli.v1` envelope (`"command":"evolog"`).
+
+Each entry shows the Change_ID prefix, Revision prefix, UTC timestamp, signer, creating `Op_ID` and operation type, optional `[rescue]`/`[run closed]` tag, and escaped description.
+
+### `ord op <log | show | diff>`
+
+Opens the repository with a shared read lock (`LockMode::Read`) and inspects signed operations in `.ord/oplog` without modifying repository state.
+
+Subcommands:
+
+- `ord op log [-n <count>] [--json]`: lists signed operations newest first (matching `ord log --ops`). With `--json`, emits an `ordinality.cli.v1` envelope (`"command":"op log"`).
+- `ord op show <op> [--stat] [--json]`: resolves `<op>` (an `Op_ID` hex prefix, `<alg>:<hex>` prefix, or `@` for the latest operation) and displays operation metadata, signer or agent run, undone state, second input, Git sync summary, created revisions, working-copy change, branch deltas (added/moved/deleted), and optional `--stat` working-copy file changes. With `--json`, emits `"command":"op show"`.
+- `ord op diff --from <op1> [--to <op2>] [--stat] [--json]`: compares the output views of two operations (`--to` defaults to `@`), showing working-copy revision changes, branch deltas, and optional `--stat` working-copy file changes. With `--json`, emits `"command":"op diff"`.
 
 ### `ord provenance <revset> [--format <text|markdown|json>]`
 

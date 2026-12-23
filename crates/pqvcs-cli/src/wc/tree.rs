@@ -329,20 +329,30 @@ fn flatten_at(
 
 /// Stores the [`Tree`] objects for `entries` (sorted, `/`-separated paths,
 /// with no path below another's entry) bottom-up in `store` and returns the
-/// root tree's [`ObjectId`].
+/// root tree's [`ObjectId`], enforcing [`TreeBudget`] inline.
 pub fn build_tree(
     store: &dyn ObjectStore,
     entries: &BTreeMap<Vec<u8>, Entry>,
 ) -> Result<ObjectId, CliError> {
     let list: Vec<(&[u8], &Entry)> = entries.iter().map(|(p, e)| (p.as_slice(), e)).collect();
-    build_level(store, &list)
+    let mut budget = TreeBudget::default();
+    build_level(store, &list, 0, 0, &mut budget)
 }
 
-fn build_level(store: &dyn ObjectStore, entries: &[(&[u8], &Entry)]) -> Result<ObjectId, CliError> {
+fn build_level(
+    store: &dyn ObjectStore,
+    entries: &[(&[u8], &Entry)],
+    depth: usize,
+    prefix_len: usize,
+    budget: &mut TreeBudget,
+) -> Result<ObjectId, CliError> {
+    budget.check_depth(depth)?;
+    let sep_prefix_len = prefix_len.saturating_add(usize::from(prefix_len > 0));
     let mut out = Vec::new();
     let mut rest = entries;
     while let Some((&(path, entry), tail)) = rest.split_first() {
         let Some(cut) = path.iter().position(|&b| b == b'/') else {
+            budget.enter_raw(depth, prefix_len, [path.len()])?;
             out.push(TreeEntry {
                 name: path.to_vec(),
                 kind: entry.kind,
@@ -352,6 +362,7 @@ fn build_level(store: &dyn ObjectStore, entries: &[(&[u8], &Entry)]) -> Result<O
             continue;
         };
         let name = path.get(..cut).unwrap_or_default();
+        budget.enter_raw(depth, prefix_len, [name.len()])?;
         // Paths below `name/` are contiguous in sorted order.
         let n = rest
             .iter()
@@ -362,10 +373,17 @@ fn build_level(store: &dyn ObjectStore, entries: &[(&[u8], &Entry)]) -> Result<O
             .iter()
             .map(|&(p, e)| (p.get(cut.saturating_add(1)..).unwrap_or_default(), e))
             .collect();
+        let child_prefix_len = sep_prefix_len.saturating_add(name.len());
         out.push(TreeEntry {
             name: name.to_vec(),
             kind: EntryKind::Directory,
-            target: build_level(store, &sub)?,
+            target: build_level(
+                store,
+                &sub,
+                depth.saturating_add(1),
+                child_prefix_len,
+                budget,
+            )?,
         });
         rest = tail;
     }
@@ -907,7 +925,7 @@ impl<'a> TreeCache<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn collect_tree_leaves<F>(
+    pub(super) fn collect_tree_leaves<F>(
         &mut self,
         tree: &Tree,
         prefix: &[u8],

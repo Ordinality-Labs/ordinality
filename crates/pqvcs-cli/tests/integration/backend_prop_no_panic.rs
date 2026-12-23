@@ -701,7 +701,6 @@ fn run_case(seed: u64) {
 }
 
 const NO_PANIC_SHARDS: usize = 8;
-const NO_PANIC_SHARD_OFFSET: usize = 6;
 
 fn run_no_panic_shard(shard: usize) {
     // Contiguous balanced ranges keep every `seed % 8` mutation mode present
@@ -711,7 +710,7 @@ fn run_no_panic_shard(shard: usize) {
         cases(),
         shard,
         NO_PANIC_SHARDS,
-        NO_PANIC_SHARD_OFFSET,
+        crate::common::shard_offset("backend_prop_no_panic"),
     );
     if range.is_empty() {
         return;
