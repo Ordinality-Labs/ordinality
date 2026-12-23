@@ -162,6 +162,18 @@ pub(super) mod checkout_probe {
         static BLOB_BUDGET_OVERRIDE: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
         #[cfg(unix)]
         static DIR_FD_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
+        #[cfg(unix)]
+        static NOW_NS_OFFSET: Cell<u64> = const { Cell::new(0) };
+    }
+
+    #[cfg(unix)]
+    pub(in crate::wc::checkout) struct NowNsOffsetGuard(u64);
+
+    #[cfg(unix)]
+    impl Drop for NowNsOffsetGuard {
+        fn drop(&mut self) {
+            NOW_NS_OFFSET.with(|c| c.set(self.0));
+        }
     }
 
     pub(in crate::wc::checkout) fn reset() {
@@ -228,6 +240,21 @@ pub(super) mod checkout_probe {
         DIR_FD_CAP_OVERRIDE.with(Cell::get)
     }
 
+    #[cfg(unix)]
+    pub(in crate::wc::checkout) fn set_now_ns_offset(offset_ns: u64) -> NowNsOffsetGuard {
+        let prev = NOW_NS_OFFSET.with(|c| {
+            let old = c.get();
+            c.set(offset_ns);
+            old
+        });
+        NowNsOffsetGuard(prev)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn now_ns_offset() -> u64 {
+        NOW_NS_OFFSET.with(Cell::get)
+    }
+
     pub(in crate::wc::checkout) fn counts() -> Counts {
         Counts {
             ancestor_lookups: ANCESTOR_LOOKUPS.with(Cell::get),
@@ -244,11 +271,14 @@ pub(super) mod checkout_probe {
 
 #[cfg(unix)]
 pub(super) fn now_ns() -> u64 {
-    SystemTime::now()
+    let base = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|d| u64::try_from(d.as_nanos()).ok())
-        .unwrap_or(0)
+        .unwrap_or(0);
+    #[cfg(test)]
+    let base = base.saturating_add(checkout_probe::now_ns_offset());
+    base
 }
 
 #[cfg(unix)]
