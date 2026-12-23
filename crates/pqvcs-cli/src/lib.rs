@@ -39,6 +39,7 @@ pub mod protected_compose;
 pub(crate) mod rehearse;
 pub mod repo;
 pub mod revset;
+mod signal;
 pub(crate) mod temp_name;
 pub mod term;
 pub mod trust;

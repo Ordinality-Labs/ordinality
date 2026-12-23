@@ -2,7 +2,6 @@
 
 mod tests {
     use std::fs;
-    use std::process::Output;
 
     use pqvcs_cli::ops::OpIndex;
     use pqvcs_cli::repo::{LockMode, Repo};
@@ -13,16 +12,9 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use crate::cli_git_colocate::{ok, ord_command};
-    use crate::common::OrdHarness;
+    use crate::common::git::git_text as git_ok;
+    use crate::common::{stderr, stdout, OrdHarness};
     use crate::git_common::git;
-
-    fn stdout(out: &Output) -> String {
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    fn stderr(out: &Output) -> String {
-        String::from_utf8_lossy(&out.stderr).into_owned()
-    }
 
     fn mixed_git_history(ord: &OrdHarness) {
         ok(ord_command(ord, &["init"]));
@@ -103,12 +95,6 @@ mod tests {
             err.contains(&format!("missing object {}", commit_id.render())),
             "{err}"
         );
-    }
-
-    fn git_ok(ord: &OrdHarness, args: &[&str]) -> String {
-        let out = git(ord, args);
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
     #[test]
