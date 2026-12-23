@@ -62,7 +62,7 @@ class RestoreSparseRegistryConfigBashTest(unittest.TestCase):
                 env[key] = value
         script = f"set -euo pipefail\n{self.func_src}\nrestore_sparse_registry_config\n"
         return subprocess.run(
-            ["bash", "-c", script],
+            [shutil.which("bash"), "-c", script],
             env=env,
             capture_output=True,
             text=True,
@@ -90,7 +90,7 @@ class RestoreSparseRegistryConfigBashTest(unittest.TestCase):
         other_dir = index_root / "other-registry-1234"
         (other_dir / ".cache").mkdir(parents=True)
 
-        res = self.run_helper({"CARGO_HOME": str(cargo_home)})
+        res = self.run_helper({"CARGO_HOME": cargo_home.as_posix()})
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
         restored_path = warm_dir / "config.json"
@@ -108,20 +108,20 @@ class RestoreSparseRegistryConfigBashTest(unittest.TestCase):
         # Empty registry/index directory (unmatched glob) exits cleanly.
         empty_cargo_home = self.tmp_root / "empty-cargo"
         (empty_cargo_home / "registry" / "index").mkdir(parents=True)
-        res_empty = self.run_helper({"CARGO_HOME": str(empty_cargo_home)})
+        res_empty = self.run_helper({"CARGO_HOME": empty_cargo_home.as_posix()})
         self.assertEqual(res_empty.returncode, 0, res_empty.stdout + res_empty.stderr)
 
         # Missing registry/index directory exits cleanly.
         missing_cargo_home = self.tmp_root / "missing-cargo"
         missing_cargo_home.mkdir()
-        res_missing = self.run_helper({"CARGO_HOME": str(missing_cargo_home)})
+        res_missing = self.run_helper({"CARGO_HOME": missing_cargo_home.as_posix()})
         self.assertEqual(res_missing.returncode, 0, res_missing.stdout + res_missing.stderr)
 
         # Unset CARGO_HOME falls back to HOME/.cargo.
         fake_home = self.tmp_root / "fake-home"
         fallback_dir = fake_home / ".cargo" / "registry" / "index" / "index.crates.io-fallback"
         (fallback_dir / ".cache").mkdir(parents=True)
-        res_fallback = self.run_helper({"CARGO_HOME": None, "HOME": str(fake_home)})
+        res_fallback = self.run_helper({"CARGO_HOME": None, "HOME": fake_home.as_posix()})
         self.assertEqual(res_fallback.returncode, 0, res_fallback.stdout + res_fallback.stderr)
         self.assertEqual(
             json.loads((fallback_dir / "config.json").read_text(encoding="utf-8")),
