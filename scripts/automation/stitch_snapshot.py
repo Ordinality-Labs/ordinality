@@ -24,6 +24,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import re
 import shutil
 import subprocess
@@ -41,6 +42,27 @@ CLI_SCHEMA = "ordinality.cli.v1"
 DEFAULT_REPO_NAME = "ordinality"
 
 ARCH_CRATE_RE = re.compile(r"^\s*-\s+`crates/([A-Za-z0-9_-]+)/`")
+MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+INLINE_CODE_RE = re.compile(r"(?<!`)`([^`\n]+)`(?!`)")
+BRACE_GROUP_RE = re.compile(r"\{([^{}]+,[^{}]+)\}")
+REPO_PATH_ROOTS = frozenset(
+    {
+        "crates",
+        "docs",
+        "scripts",
+        "infra",
+        "artifacts",
+        "actions",
+        "examples",
+        "sidecars",
+        "supply-chain",
+        "src",
+        ".github",
+        ".githooks",
+        ".cargo",
+        ".config",
+    }
+)
 FORBIDDEN_SPANNERCG_KEYS = frozenset(
     {"token", "api_key", "apikey", "secret", "password", "authorization", "credentials"}
 )
@@ -129,11 +151,100 @@ def collect_doc_hashes(repo_root: Path) -> dict[str, dict[str, Any]]:
     return hashes
 
 
+def _expand_braces(pattern: str, *, max_results: int = 256) -> list[str]:
+    """Expand shell-style `{a,b}` brace expressions in a repository path."""
+    match = BRACE_GROUP_RE.search(pattern)
+    if not match:
+        return [pattern]
+    prefix = pattern[: match.start()]
+    suffix = pattern[match.end() :]
+    expanded: list[str] = []
+    for option in match.group(1).split(","):
+        for item in _expand_braces(f"{prefix}{option}{suffix}", max_results=max_results):
+            expanded.append(item)
+            if len(expanded) >= max_results:
+                return expanded
+    return expanded
+
+
+def _is_repo_path_token(token: str, repo_root: Path) -> bool:
+    if not token or any(ch.isspace() for ch in token):
+        return False
+    if any(ch in token for ch in ("<", ">", ":", "=")):
+        return False
+    if token.startswith(("http://", "https://", "mailto:", "/", "-", "~", "#")):
+        return False
+    normalized = token[2:] if token.startswith("./") else token
+    if "/" not in normalized:
+        return False
+    first_segment = normalized.split("/", 1)[0]
+    if not first_segment or first_segment in (".", ".."):
+        return False
+    return first_segment in REPO_PATH_ROOTS or (repo_root / first_segment).is_dir()
+
+
+def _check_context_doc_paths(repo_root: Path) -> list[str]:
+    """Check relative Markdown links and backticked repo paths in `docs/agent-context/*.md`."""
+    errors: list[str] = []
+    context_dir = repo_root / "docs" / "agent-context"
+    if not context_dir.is_dir():
+        return errors
+
+    for md_path in sorted(context_dir.glob("*.md")):
+        rel_md = md_path.relative_to(repo_root).as_posix()
+        in_fence = False
+        for line_no, line in enumerate(md_path.read_text(encoding="utf-8").splitlines(), start=1):
+            stripped = line.lstrip()
+            if stripped.startswith("```"):
+                in_fence = not in_fence
+                continue
+            if in_fence:
+                continue
+
+            for match in MD_LINK_RE.finditer(line):
+                raw_target = match.group(1).strip()
+                if not raw_target:
+                    continue
+                target = raw_target.split()[0].strip("<>")
+                if target.startswith(("http://", "https://", "mailto:", "#")):
+                    continue
+                target_path = target.split("#", 1)[0].split("?", 1)[0]
+                if not target_path:
+                    continue
+                resolved = (md_path.parent / target_path).resolve()
+                if not resolved.exists():
+                    errors.append(
+                        f"{rel_md}:{line_no}: broken relative link '{raw_target}' "
+                        f"(target does not exist)"
+                    )
+
+            for match in INLINE_CODE_RE.finditer(line):
+                token = match.group(1).strip()
+                if not _is_repo_path_token(token, repo_root):
+                    continue
+                normalized = token[2:] if token.startswith("./") else token
+                for candidate in _expand_braces(normalized):
+                    if "*" in candidate or "?" in candidate:
+                        if not any(repo_root.glob(candidate)):
+                            errors.append(
+                                f"{rel_md}:{line_no}: broken path pattern '{candidate}' "
+                                f"(no matching files or directories)"
+                            )
+                    else:
+                        target = repo_root / candidate.rstrip("/")
+                        exists = target.is_dir() if candidate.endswith("/") else target.exists()
+                        if not exists:
+                            errors.append(
+                                f"{rel_md}:{line_no}: missing repository path '{candidate}'"
+                            )
+    return errors
+
+
 def check_context_doc_drift(
     repo_root: Path,
     expected_hashes: dict[str, dict[str, Any]] | None = None,
 ) -> list[str]:
-    """Verify `docs/agent-context/architecture.md` crate coverage and context doc hashes."""
+    """Verify `docs/agent-context/architecture.md` crate coverage, doc links/paths, and hashes."""
     errors: list[str] = []
     workspace_crates = parse_workspace_crates(repo_root)
     arch_doc = repo_root / "docs" / "agent-context" / "architecture.md"
@@ -153,6 +264,8 @@ def check_context_doc_drift(
                 "docs/agent-context/architecture.md lists unknown crates not in Cargo.toml: "
                 + ", ".join(extra)
             )
+
+    errors.extend(_check_context_doc_paths(repo_root))
 
     actual_hashes = collect_doc_hashes(repo_root)
     if "AGENTS.md" not in actual_hashes:
@@ -204,6 +317,7 @@ def validate_spannercg_block(spannercg: Any) -> list[str]:
     if isinstance(status, str) and status.strip().lower() in UNHEALTHY_SPANNERCG_STATUSES:
         errors.append(f"spannercg.status reports unhealthy state: {status!r}")
 
+    stats = spannercg.get("stats")
     has_metric = False
     for metric_key in ("files", "nodes", "edges"):
         metric_val = spannercg.get(metric_key)
@@ -211,7 +325,6 @@ def validate_spannercg_block(spannercg: Any) -> list[str]:
             has_metric = True
             break
     if not has_metric:
-        stats = spannercg.get("stats")
         if isinstance(stats, dict):
             for metric_key in ("files", "nodes", "edges"):
                 metric_val = stats.get(metric_key)
@@ -226,6 +339,24 @@ def validate_spannercg_block(spannercg: Any) -> list[str]:
         errors.append(
             "spannercg block must include at least one positive integer graph count "
             "(files, nodes, or edges)"
+        )
+
+    if "references_resolved_pct" in spannercg and spannercg["references_resolved_pct"] is not None:
+        ref_pct = spannercg["references_resolved_pct"]
+    elif isinstance(stats, dict) and "references_resolved_pct" in stats:
+        ref_pct = stats.get("references_resolved_pct")
+    else:
+        ref_pct = None
+
+    valid_ref_pct = (
+        isinstance(ref_pct, (int, float))
+        and not isinstance(ref_pct, bool)
+        and math.isfinite(ref_pct)
+        and 0 < ref_pct <= 100
+    )
+    if not valid_ref_pct:
+        errors.append(
+            "spannercg.references_resolved_pct must be a number greater than 0 and at most 100"
         )
     return errors
 
@@ -577,6 +708,7 @@ def run_offline_check(repo_root: Path) -> list[str]:
             "files": 741,
             "nodes": 39700,
             "edges": 195000,
+            "references_resolved_pct": 99.2,
         },
     }
     errors.extend(validate_snapshot(fixture_payload, repo_root=repo_root))
@@ -623,6 +755,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Allow omitting the spannercg status block (for local debugging only).",
     )
     build_cmd.add_argument(
+        "--compact",
+        action="store_true",
+        help="Emit compact single-line JSON with no extra whitespace.",
+    )
+    build_cmd.add_argument(
         "--output",
         type=Path,
         default=None,
@@ -664,7 +801,10 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
-        rendered = json.dumps(payload, indent=2) + "\n"
+        if args.compact:
+            rendered = json.dumps(payload, separators=(",", ":")) + "\n"
+        else:
+            rendered = json.dumps(payload, indent=2) + "\n"
         if args.output is not None:
             args.output.write_text(rendered, encoding="utf-8")
         else:
