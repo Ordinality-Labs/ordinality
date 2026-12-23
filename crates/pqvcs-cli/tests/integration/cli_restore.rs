@@ -60,7 +60,7 @@ fn object_path(ord: &OrdHarness, id: &ObjectId) -> std::path::PathBuf {
     let hex = hex::encode(id.digest());
     let (shard, rest) = hex.split_at(2);
     ord.work()
-        .join(".sor")
+        .join(".ord")
         .join("objects")
         .join(id.alg().name())
         .join(shard)
@@ -104,7 +104,7 @@ fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
     assert_eq!(read(&ord, "a"), b"two");
     assert_eq!(read(&ord, "b"), b"two");
     assert!(!ord.work().join("extra").exists());
-    assert!(!ord.work().join(".sor/checkout-pending").exists());
+    assert!(!ord.work().join(".ord/checkout-pending").exists());
 
     let op = last_restore(&ord);
     assert_eq!(op.created.len(), 1);
@@ -294,7 +294,7 @@ fn restore_keeps_an_ignored_normalization_equivalent_sibling() {
     }
     write(&ord, nfc, b"edited");
     set_case_insensitive(&ord, true);
-    let config = fs::read_to_string(ord.work().join(".sor/config")).unwrap();
+    let config = fs::read_to_string(ord.work().join(".ord/config")).unwrap();
     assert!(config.contains("normalization = none"), "{config}");
 
     let out = ok(ord.run(["restore", nfc]));
@@ -534,11 +534,11 @@ struct StoreSnapshot {
 }
 
 fn store_snapshot(ord: &OrdHarness) -> StoreSnapshot {
-    let sor_dir = ord.work().join(".sor");
-    let oplog = fs::read(sor_dir.join("oplog")).unwrap();
-    let wc_state = fs::read(sor_dir.join("wc-state")).ok();
+    let ord_dir = ord.work().join(".ord");
+    let oplog = fs::read(ord_dir.join("oplog")).unwrap();
+    let wc_state = fs::read(ord_dir.join("wc-state")).ok();
     let mut objects = std::collections::BTreeMap::new();
-    let objects_dir = sor_dir.join("objects");
+    let objects_dir = ord_dir.join("objects");
     collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
     StoreSnapshot {
         oplog,

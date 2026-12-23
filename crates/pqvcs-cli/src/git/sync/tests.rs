@@ -719,7 +719,7 @@ fn a_ref_moved_before_the_transaction_is_imported_and_the_retry_succeeds() {
     let raced = raced.lock().unwrap().clone();
     assert_eq!(raced.len(), 1);
     assert_eq!(
-        String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/main/1"]))
+        String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/main/1"]))
             .unwrap()
             .trim(),
         raced[0]
@@ -776,7 +776,7 @@ fn successful_ref_transaction_with_detached_head_interference_parks_and_restores
     scratch.export().unwrap();
     assert_eq!(scratch.git(&["symbolic-ref", "HEAD"]), b"refs/heads/main\n");
     assert_eq!(
-        String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/HEAD/1"]))
+        String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/HEAD/1"]))
             .unwrap()
             .trim(),
         detached
@@ -828,7 +828,7 @@ fn successful_ref_transaction_detaching_at_an_abandoned_tip_parks_it() {
 
     scratch.export().unwrap();
     assert_eq!(
-        String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/HEAD/1"]))
+        String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/HEAD/1"]))
             .unwrap()
             .trim(),
         detached
@@ -883,7 +883,7 @@ fn a_branch_deletion_survives_export_retry() {
         "the retried export must still delete refs/heads/topic: {topic:?}"
     );
     assert_eq!(
-        String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/topic/1"]))
+        String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/topic/1"]))
             .unwrap()
             .trim(),
         raced
@@ -943,7 +943,7 @@ fn carried_branch_deletion_is_deferred_during_cherry_pick() {
         "the carried deletion must be deferred while the cherry-pick is in progress"
     );
     assert_eq!(
-        String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/topic/1"]))
+        String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/topic/1"]))
             .unwrap()
             .trim(),
         raced
@@ -1022,7 +1022,7 @@ fn failed_export_recovery_replays_and_preserves_branch_deletions() {
     assert!(
         real_git(
             scratch.fixture.repo.root(),
-            &["rev-parse", "--verify", "-q", "refs/sor/parked/topic/1"],
+            &["rev-parse", "--verify", "-q", "refs/ord/parked/topic/1"],
         )
         .status
         .success(),
@@ -1165,7 +1165,7 @@ fn recovery_after_operation_recorded_advances_a_branch_between_pending_index_ret
     );
     let parked = real_git(
         scratch.fixture.repo.root(),
-        &["rev-parse", "--verify", "-q", "refs/sor/parked/topic/1"],
+        &["rev-parse", "--verify", "-q", "refs/ord/parked/topic/1"],
     );
     assert!(
         !parked.status.success(),
@@ -1206,7 +1206,7 @@ fn recovery_after_operation_recorded_imports_interference_exactly_once() {
     scratch.export().unwrap();
 
     assert_eq!(
-        String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/main/1"]))
+        String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/main/1"]))
             .unwrap()
             .trim(),
         raced
@@ -1275,7 +1275,7 @@ fn recovery_uses_observed_values_for_refs_outside_the_transaction() {
     );
     let parked = real_git(
         scratch.fixture.repo.root(),
-        &["rev-parse", "--verify", "-q", "refs/sor/parked/topic/1"],
+        &["rev-parse", "--verify", "-q", "refs/ord/parked/topic/1"],
     );
     assert!(
         !parked.status.success(),
@@ -2130,7 +2130,7 @@ fn recovery_after_ref_write_before_barrier_flushes_planned_refs_and_deletions() 
     let marker_dir_flush = flushed
         .iter()
         .rposition(|dir| *dir == scratch.fixture.repo.dir().join("git"))
-        .expect("marker removal must flush .sor/git");
+        .expect("marker removal must flush .ord/git");
     for expected in [
         git_dir.clone(),
         git_dir.join("refs"),
@@ -2194,7 +2194,7 @@ fn recovery_after_head_write_before_barrier_flushes_git_dir() {
     let marker_dir_flush = flushed
         .iter()
         .rposition(|dir| *dir == scratch.fixture.repo.dir().join("git"))
-        .expect("marker removal must flush .sor/git");
+        .expect("marker removal must flush .ord/git");
     let head_dir_flush = flushed.iter().position(|dir| *dir == git_dir);
     assert!(
         head_dir_flush.is_some_and(|pos| pos < marker_dir_flush),
@@ -2333,14 +2333,14 @@ fn sync_parks_foo_and_foo_slash_1_without_directory_file_collision_in_both_order
         }
 
         assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/foo/1"]))
+            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/foo/1"]))
                 .unwrap()
                 .trim(),
             parked_commits["foo"],
             "wrong parked ref for foo ({order})"
         );
         assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/foo%2F1/1"]))
+            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/foo%2F1/1"]))
                 .unwrap()
                 .trim(),
             parked_commits["foo/1"],
@@ -2356,8 +2356,8 @@ fn sync_skips_legacy_unencoded_parked_ref_slot_without_deleting_it() {
     scratch.export().unwrap();
     let initial = scratch.main().unwrap();
 
-    // Pre-existing legacy unencoded parked ref under refs/sor/parked/foo/1/1.
-    scratch.git(&["update-ref", "refs/sor/parked/foo/1/1", &initial]);
+    // Pre-existing legacy unencoded parked ref under refs/ord/parked/foo/1/1.
+    scratch.git(&["update-ref", "refs/ord/parked/foo/1/1", &initial]);
     scratch.git(&["checkout", "-qb", "foo", "main"]);
     sync_round_trip(&mut scratch);
 
@@ -2371,14 +2371,14 @@ fn sync_skips_legacy_unencoded_parked_ref_slot_without_deleting_it() {
     sync_round_trip(&mut scratch);
 
     assert_eq!(
-        String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/foo/1/1"]))
+        String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/foo/1/1"]))
             .unwrap()
             .trim(),
         initial,
         "legacy unencoded parked ref must be preserved"
     );
     assert_eq!(
-        String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/foo/2"]))
+        String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/foo/2"]))
             .unwrap()
             .trim(),
         drifted,

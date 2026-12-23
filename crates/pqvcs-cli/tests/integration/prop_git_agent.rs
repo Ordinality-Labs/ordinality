@@ -559,7 +559,7 @@ fn validate_agent_imports(
 }
 
 fn only_run_hex(ord: &OrdHarness) -> String {
-    let runs = ord.work().join(".sor").join("runs");
+    let runs = ord.work().join(".ord").join("runs");
     let names: Vec<String> = fs::read_dir(&runs)
         .unwrap()
         .map(|entry| {

@@ -98,13 +98,13 @@ fn gc_compacts_21_save_400k_baseline_and_preserves_history() {
     assert_ok(&sor.run(["verify"]), "verify before gc");
     assert_ok(&sor.run(["log"]), "log before gc");
 
-    let sor_dir = sor.work().join(".sor");
-    let (bytes_before, files_before) = dir_usage(&sor_dir);
+    let ord_dir = sor.work().join(".ord");
+    let (bytes_before, files_before) = dir_usage(&ord_dir);
 
     let gc_out = sor.run(["gc"]);
     assert_ok(&gc_out, "gc");
 
-    let (bytes_after, files_after) = dir_usage(&sor_dir);
+    let (bytes_after, files_after) = dir_usage(&ord_dir);
     assert!(
         bytes_after < bytes_before,
         "expected metadata bytes to decrease: before={bytes_before}, after={bytes_after}"
@@ -197,8 +197,8 @@ fn gc_dry_run_uses_read_lock_and_modifies_zero_files() {
         fs::write(repo.dir().join("oplog.discarded-1000-0"), b"torn tail").unwrap();
     }
 
-    let sor_dir = sor.work().join(".sor");
-    let before = snapshot_tree(&sor_dir);
+    let ord_dir = sor.work().join(".ord");
+    let before = snapshot_tree(&ord_dir);
 
     // Hold a shared read lock concurrently to verify `--dry-run` acquires LockMode::Read.
     let _read_lock = Repo::open(&sor.work(), LockMode::Read).unwrap();
@@ -213,7 +213,7 @@ fn gc_dry_run_uses_read_lock_and_modifies_zero_files() {
         "{stdout}"
     );
 
-    let after = snapshot_tree(&sor_dir);
+    let after = snapshot_tree(&ord_dir);
     assert_eq!(before, after, "gc --dry-run must not modify any file");
 }
 
@@ -275,7 +275,7 @@ fn status_on_clean_working_copy_does_not_rewrite_wc_state() {
     fs::write(sor.work().join("hello.txt"), b"hello world\n").unwrap();
     assert_ok(&sor.run(["save", "-m", "initial"]), "save");
 
-    let wc_state_path = sor.work().join(".sor/wc-state");
+    let wc_state_path = sor.work().join(".ord/wc-state");
     assert!(wc_state_path.exists());
     let bytes_before = fs::read(&wc_state_path).unwrap();
     let meta_before = fs::metadata(&wc_state_path).unwrap();

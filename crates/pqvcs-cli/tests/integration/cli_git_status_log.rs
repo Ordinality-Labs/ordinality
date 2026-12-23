@@ -166,13 +166,13 @@ mod tests {
     fn status_and_log_ops_show_parked_branches_and_sync_ref_changes() {
         let ord = OrdHarness::new("git-status-parked-log-ops");
         make_drift(&ord);
-        let prefix = git_prefix(&ord, "refs/sor/parked/main/1");
+        let prefix = git_prefix(&ord, "refs/ord/parked/main/1");
 
         let status = ok(ord_command(&ord, &["status"]));
         let text = stdout(&status);
         assert!(
             text.contains(&format!(
-                "  parked branch parked:main:1: refs/sor/parked/main/1 {prefix}\n"
+                "  parked branch parked:main:1: refs/ord/parked/main/1 {prefix}\n"
             )),
             "{text}"
         );
@@ -183,7 +183,7 @@ mod tests {
         assert!(text.contains("imported 1 commit"), "{text}");
         assert!(text.contains("git export"), "{text}");
         assert!(text.contains("refs/heads/main"), "{text}");
-        assert!(text.contains("refs/sor/parked/main/1"), "{text}");
+        assert!(text.contains("refs/ord/parked/main/1"), "{text}");
     }
 
     #[test]

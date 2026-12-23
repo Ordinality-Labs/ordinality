@@ -154,17 +154,6 @@ impl TreeStats {
 }
 
 /// Validates that the expanded Ordinality tree rooted at `root_id` fits within
-/// [`TreeBudget`] in O(unique trees) using post-order DAG memoization.
-pub(crate) fn validate_ord_tree_budget(
-    store: &dyn ObjectStore,
-    root_id: &ObjectId,
-    prefix: &[u8],
-) -> Result<(), CliError> {
-    let mut cache = TreeCache::new(store);
-    validate_ord_tree_budget_cached(&mut cache, root_id, prefix)
-}
-
-/// Validates that the expanded Ordinality tree rooted at `root_id` fits within
 /// [`TreeBudget`] in O(unique trees) using post-order DAG memoization, caching
 /// decoded [`Tree`] objects in `cache` for subsequent traversals.
 pub(crate) fn validate_ord_tree_budget_cached(
