@@ -1217,26 +1217,21 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
     let mut f = fixture();
     init(&mut f);
     let run = [0x99; 16];
-    let now = SystemClock.now();
-    let agent = agent_within(&f, run, now, now.saturating_add(50));
+    let agent = agent_within(&f, run, 0, 1);
     let Signer::Agent { delegation, .. } = &agent else {
         panic!("expected agent signer");
     };
     publish_delegation(&f.repo, &run, delegation, f.device.key().public()).unwrap();
-    let view = current_view(&f.repo, &f.idx).unwrap();
-    let start_id = record(
+    let view_id = f.idx.current_view().unwrap().clone();
+    let start_id = append_raw_op(
         &f.repo,
-        &mut f.idx,
         &agent,
         op_type::RUN_START,
-        &view,
-        &[],
-        None,
-    )
-    .unwrap();
-
-    // Wait for the delegation window to expire before recording exit metadata and ending.
-    std::thread::sleep(std::time::Duration::from_millis(80));
+        Some(run),
+        vec![view_id.clone()],
+        vec![view_id],
+    );
+    let (mut idx, _) = OpIndex::open(&f.repo).unwrap();
 
     let meta = RunMetadata {
         description: Some("Long-running task".to_owned()),
@@ -1246,17 +1241,16 @@ fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
     write_run_metadata(&f.repo, &run, &meta).unwrap();
 
     // Delegation already expired, so end_run records nothing.
-    end_run(&f.repo, &mut f.idx, &agent).unwrap();
-    assert!(f.idx.run_is_open(&start_id));
+    end_run(&f.repo, &mut idx, &agent).unwrap();
+    assert!(idx.run_is_open(&start_id));
 
-    let start = f
-        .idx
+    let start = idx
         .ops()
         .iter()
         .find(|op| op.op_id == start_id)
         .expect("start op");
-    let end = run_end(&f.idx, start);
-    let summary = summarize_run(&f.repo, &f.idx, start, end).unwrap();
+    let end = run_end(&idx, start);
+    let summary = summarize_run(&f.repo, &idx, start, end).unwrap();
     assert_eq!(summary.status, RunStatus::Dead);
     assert_eq!(summary.description.as_deref(), Some("Long-running task"));
     assert_eq!(
