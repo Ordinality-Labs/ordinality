@@ -3,16 +3,16 @@ use crate::common::{b, list};
 // Feature: m4-server-core, Property AT-18: local proof export publishes only a complete independently reread object and propagates storage faults without replacement.
 // Feature: m4-server-core, Property AT-C18: profile substitution and stale/no-replace publication cannot turn an offline proof read into unauthorized success.
 
-use pqvcs_server_core::config::Profile;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::offline_bundle::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
+use pqvcs_server_foundation::wire::WireErrorKind;
+use pqvcs_server_hosted::physical_disposal::PhysicalDisposalFs;
+use pqvcs_server_proofs::offline_bundle::{
     export_offline_bundle, read_offline_capsule, stream_capsule_item, stream_encode_capsule,
     OfflineBundleBudget, OfflineBundleChunkSink, OfflineBundleError, OfflineBundleExportSpool,
     OfflineBundleInput, OfflineBundleSectionInput, StorageObjectBytes,
 };
-use pqvcs_server_core::physical_disposal::PhysicalDisposalFs;
-use pqvcs_server_core::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
-use pqvcs_server_core::wire::WireErrorKind;
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
 fn u64be(value: u64) -> Vec<u8> {

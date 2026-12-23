@@ -8,11 +8,12 @@ use crate::common::stop_observation::{
     TestKeys, ACCOUNT, DOMAIN, LINEAGE,
 };
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::{
-    verify_intake_response, BoundedStorageFs, ExactCutRequest, IndependentStopObservation,
-    MonitorPins, StopObservationError, StopObservationSignFailure, StorageBounds, VerifyError,
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::storage::{BoundedStorageFs, StorageBounds};
+use pqvcs_server_hosted::stop_observation::{
+    ExactCutRequest, IndependentStopObservation, StopObservationError, StopObservationSignFailure,
 };
+use pqvcs_server_proofs::intake_fence::{verify_intake_response, MonitorPins, VerifyError};
 use pqvcs_server_sim::SimFs;
 
 fn cut_request(lo: u64, hi: u64, expires: u64) -> ExactCutRequest {

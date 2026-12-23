@@ -1,11 +1,13 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use pqvcs_server_core::{
-    CasStore, ConflictKind, DomainError, ErrorClass, RequestIndex, RequestIndexOutcome,
-    RequestScope, RequestToken, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
+use pqvcs_server_error::error::{ConflictKind, DomainError, ErrorClass, StorageFailure};
+use pqvcs_server_foundation::storage::{StorageFs, StorageObjectMetadata, StoragePath};
+use pqvcs_server_governance::request_index::{
+    RequestIndex, RequestIndexOutcome, RequestScope, RequestToken,
     TOKEN_PAYLOAD_MISMATCH_HTTP_STATUS,
 };
+use pqvcs_server_ops::cas::CasStore;
 use pqvcs_server_sim::SimStorageFs;
 
 use crate::common::{scope, FoldHasher};
@@ -68,8 +70,8 @@ impl StorageFs for SharedStorage {
     fn sync_dir(&mut self, path: &StoragePath) -> Result<(), StorageFailure> {
         if path.as_bytes() == b"request-index" && self.fail_request_index_sync_once.replace(false) {
             return Err(StorageFailure::Backend(
-                pqvcs_server_core::BackendError::new(
-                    pqvcs_server_core::BackendErrorKind::Unavailable,
+                pqvcs_server_error::error::BackendError::new(
+                    pqvcs_server_error::error::BackendErrorKind::Unavailable,
                 ),
             ));
         }
@@ -293,21 +295,21 @@ fn at08_c08_negative_oversized_payload_or_intent_refuses_before_storage_dispatch
     let counts_before = storage.counts();
     let mut index = RequestIndex::with_limits(
         CasStore::new(storage.clone(), FoldHasher),
-        pqvcs_server_core::RequestIndexLimits::new(4, 4).expect("test limits"),
+        pqvcs_server_governance::request_index::RequestIndexLimits::new(4, 4).expect("test limits"),
     );
     let scope = scope(80);
 
     assert_eq!(
         index.lookup(scope, RequestToken::from_u64(131), b"12345"),
         Err(DomainError::refused(
-            pqvcs_server_core::RefusalReason::BoundExceeded
+            pqvcs_server_error::error::RefusalReason::BoundExceeded
         ))
     );
     let oversized = intent(scope, 131, b"1234", b"12345");
     assert_eq!(
         index.lookup_or_record(&oversized),
         Err(DomainError::refused(
-            pqvcs_server_core::RefusalReason::BoundExceeded
+            pqvcs_server_error::error::RefusalReason::BoundExceeded
         ))
     );
     assert_eq!(storage.counts(), counts_before);

@@ -1,22 +1,22 @@
 //! AT-C12/AT-09 real-crash matrix evidence qualification (task 7.3).
 
-use pqvcs_server_core::history_checker::HistoryCheckOutcome;
-use pqvcs_server_core::real_crash_matrix::{
+use pqvcs_server_admission::history_checker::HistoryCheckOutcome;
+use pqvcs_server_admission::real_crash_matrix::{
     required_real_crash_rows, verify_real_crash_matrix, DmFlakeyFacts, DurabilityProfileEnablement,
     PowerCutFacts, RealCrashFilesystem, RealCrashHostFacts, RealCrashLane, RealCrashLaneFacts,
     RealCrashMatrixErrorKind, RealCrashMatrixInput, RealCrashRowRequirement, RealCrashRunEvidence,
     RealCrashWriteClass, SimulationCrashFacts, REAL_CRASH_MATRIX_EVIDENCE_SCHEMA,
     REAL_CRASH_ROWS_PER_CONFIGURATION, REAL_CRASH_TOTAL_ROWS,
 };
-use pqvcs_server_core::real_os_fault_runner::{
+use pqvcs_server_admission::real_os_fault_runner::{
     RealOsArtifactObservation, RealOsFaultErrorKind, RealOsReadOnlyEvidence, RealOsRecoveredObject,
     RealOsWriteStage,
 };
-use pqvcs_server_core::real_process_recorder::{
+use pqvcs_server_admission::real_process_recorder::{
     RealProcessCompletion, RealProcessRecorder, RealProcessRecorderLimits,
 };
-use pqvcs_server_core::storage::StorageFs;
-use pqvcs_server_core::StorageFailure;
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::storage::StorageFs;
 use pqvcs_server_sim::real_os_scenario::{
     canonical_versions, capture_scenario_step, scenario_metadata, scenario_paths,
 };
@@ -134,7 +134,7 @@ fn before_rename(stage: RealOsWriteStage) -> bool {
 }
 
 fn recovered_for(
-    versions: &[pqvcs_server_core::real_os_fault_runner::RealOsCanonicalVersion],
+    versions: &[pqvcs_server_admission::real_os_fault_runner::RealOsCanonicalVersion],
     requirement: RealCrashRowRequirement,
 ) -> Option<RealOsRecoveredObject> {
     let target = requirement
@@ -215,7 +215,7 @@ fn positive_real_crash_matrix_covers_every_boundary_and_mints_only_evidence_perm
 
     assert_eq!(
         report.schema,
-        pqvcs_server_core::real_crash_matrix::REAL_CRASH_MATRIX_SCHEMA
+        pqvcs_server_admission::real_crash_matrix::REAL_CRASH_MATRIX_SCHEMA
     );
     assert_eq!(report.rows.len(), REAL_CRASH_TOTAL_ROWS);
     assert_eq!(report.permit.boundary_rows(), REAL_CRASH_TOTAL_ROWS);

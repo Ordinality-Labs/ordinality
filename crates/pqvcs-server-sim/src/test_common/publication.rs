@@ -2,22 +2,23 @@
 
 use crate::SimFs;
 use aws_lc_rs::digest;
-use pqvcs_server_core::checkpoint_v2::{CheckpointKind, CheckpointPin, CheckpointV2};
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::identity_replay::KeyIdDerivation;
-use pqvcs_server_core::note_time::NoteSignatureVerifier;
-use pqvcs_server_core::publication_pair::{
+use pqvcs_server_foundation::config::ProfileSet;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_identity::checkpoint_v2::{CheckpointKind, CheckpointPin, CheckpointV2};
+use pqvcs_server_identity::identity_replay::KeyIdDerivation;
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::strict_witness::{self, StrictWitnessV1};
+use pqvcs_server_proofs::note_time::NoteSignatureVerifier;
+use pqvcs_server_proofs::publication_pair::{
     PublicationCadence, PublicationCause, PublicationCut, PublicationHead, PublicationOutcome,
     PublicationPairInput, PublicationPairPublisher, PublicationPaths, PublicationPins,
 };
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::signer_roster::{Operator, Roster};
-use pqvcs_server_core::strict_heads::StrictWitnessSignatureVerifier;
-use pqvcs_server_core::strict_witness::{self, StrictWitnessV1};
-use pqvcs_server_core::witness_quorum::{
+use pqvcs_server_proofs::strict_heads::StrictWitnessSignatureVerifier;
+use pqvcs_server_proofs::witness_quorum::{
     WitnessQuorumInput, WitnessQuorumPaths, WitnessQuorumPins, WitnessQuorumVerifiers,
 };
-use pqvcs_server_core::{ProfileSet, StoragePath};
+use pqvcs_wire::signer_roster::{Operator, Roster};
 
 use super::b;
 use super::encoding::sha384_array;
@@ -313,7 +314,7 @@ impl StrictWitnessSignatureVerifier for StrictSignatures {
 pub fn verifiers<'a>(
     notes: &'a dyn NoteSignatureVerifier,
     strict_signatures: &'a dyn StrictWitnessSignatureVerifier,
-    native: &'a dyn pqvcs_server_core::proof_preimage::NativeHasher,
+    native: &'a dyn pqvcs_server_proofs::proof_preimage::NativeHasher,
     keys: &'a dyn KeyIdDerivation,
 ) -> WitnessQuorumVerifiers<'a> {
     WitnessQuorumVerifiers {

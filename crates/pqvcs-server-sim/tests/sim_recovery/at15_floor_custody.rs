@@ -6,16 +6,22 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::rc::Rc;
 
-use pqvcs_server_core::group_boundary::StorageRole;
-use pqvcs_server_core::rec_codec::{HashAlg, SignedHeader};
-use pqvcs_server_core::{
-    deny_entry_digest, validate_exact_prefix, verify_signed_floor, verify_signed_floor_read,
-    BoundedStorageFs, DenyEntry, DenyPackage, FenceToken, FloorChallenge, FloorCustodian,
-    FloorCustodyError, FloorOperatorPin, FloorQuorum, FloorReadResponse, FloorRecovery,
-    FloorRecoveryInput, FloorRecoveryOutcome, FloorStatement, FloorStorageFs, Profile, ProfileSet,
-    Signed, StorageBounds, StorageFailure, StorageFs, StoragePath, MAX_FLOOR_CHAIN_ENTRIES,
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::rec_codec::{HashAlg, SignedHeader};
+use pqvcs_server_foundation::storage::{
+    BoundedStorageFs, FenceToken, StorageBounds, StorageFs, StoragePath,
 };
-use pqvcs_server_core::{FLOOR_CONTEXT, FLOOR_READ_CONTEXT};
+use pqvcs_server_ops::group_boundary::StorageRole;
+use pqvcs_server_proofs::floor_custody::{
+    deny_entry_digest, validate_exact_prefix, verify_signed_floor, verify_signed_floor_read,
+    FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum, FloorRecovery,
+    FloorRecoveryInput, FloorRecoveryOutcome, FloorStorageFs, MAX_FLOOR_CHAIN_ENTRIES,
+};
+use pqvcs_server_proofs::intake_fence::{
+    DenyEntry, DenyPackage, FloorChallenge, FloorReadResponse, FloorStatement, Signed,
+};
+use pqvcs_server_proofs::intake_fence::{FLOOR_CONTEXT, FLOOR_READ_CONTEXT};
 use pqvcs_server_sim::{SimFs, SimStorageFs};
 
 #[derive(Clone)]
@@ -66,7 +72,7 @@ impl StorageFs for SharedStorage {
     fn stat(
         &mut self,
         path: &StoragePath,
-    ) -> Result<pqvcs_server_core::StorageObjectMetadata, StorageFailure> {
+    ) -> Result<pqvcs_server_foundation::storage::StorageObjectMetadata, StorageFailure> {
         self.inner.borrow_mut().stat(path)
     }
 
@@ -114,7 +120,7 @@ impl StorageFs for FailOneSync {
     fn stat(
         &mut self,
         path: &StoragePath,
-    ) -> Result<pqvcs_server_core::StorageObjectMetadata, StorageFailure> {
+    ) -> Result<pqvcs_server_foundation::storage::StorageObjectMetadata, StorageFailure> {
         self.inner.stat(path)
     }
 

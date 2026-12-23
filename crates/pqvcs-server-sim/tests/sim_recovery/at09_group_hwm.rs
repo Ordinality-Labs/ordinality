@@ -1,17 +1,17 @@
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::group_boundary::{Descriptor, Hwm, StorageRole, Tuple};
-use pqvcs_server_core::group_install::{
+use pqvcs_server_admission::group_install::{
     FrameErrorKind, GroupInstallError, GroupInstallInput, GroupInstallOutcome, GroupInstaller,
     JournalRootVerifier, MerkleFrontier, Rfc9162FrontierVerifier,
 };
-use pqvcs_server_core::idempotent_status::{InstalledGroupPin, InstalledGroupPinVerifier};
-use pqvcs_server_core::log_bootstrap::{header_bytes, LogBootstrap, LogBootstrapPaths};
-use pqvcs_server_core::sealed_recovery::{
+use pqvcs_server_admission::idempotent_status::{InstalledGroupPin, InstalledGroupPinVerifier};
+use pqvcs_server_admission::sealed_recovery::{
     DenyRecoveryFacts, SealedGroupRecovery, SealedRecoveryInput, SealedRecoveryOutcome,
 };
-use pqvcs_server_core::{
+use pqvcs_server_foundation::storage::{
     BoundedStorageFs, PublishMode, StorageBounds, StorageFs, StoragePath, DEFAULT_MAX_OBJECT_BYTES,
 };
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::group_boundary::{Descriptor, Hwm, StorageRole, Tuple};
+use pqvcs_server_ops::log_bootstrap::{header_bytes, LogBootstrap, LogBootstrapPaths};
 use pqvcs_server_sim::SimFs;
 
 use crate::common::delivery::{frame, make_installer, paths, Rfc9162Roots};
@@ -333,12 +333,12 @@ fn at09_retry_rejects_different_crc_bytes_and_syncs_the_hwm_directory() {
     installer.storage_mut().inject_failure_after(
         pqvcs_server_sim::SimStorageOperation::SyncDir,
         4,
-        pqvcs_server_core::StorageFailure::Corrupted,
+        pqvcs_server_error::error::StorageFailure::Corrupted,
     );
     assert!(matches!(
         installer.install(&input),
         Err(GroupInstallError::Storage(
-            pqvcs_server_core::StorageFailure::Corrupted
+            pqvcs_server_error::error::StorageFailure::Corrupted
         ))
     ));
     let mut changed = input.frame_bytes().to_vec();
@@ -1131,7 +1131,7 @@ fn at09_legacy_monolithic_journal_reads_and_transitions_to_segments() {
 #[test]
 #[ignore = "RealFs DF-02 before/after benchmark"]
 fn df02_realfs_sequential_group_benchmark() {
-    use pqvcs_server_core::storage_performance::DF02_GROUP_FRAME_SWEEP;
+    use pqvcs_server_qualification::storage_performance::DF02_GROUP_FRAME_SWEEP;
     use pqvcs_server_sim::RealFs;
     use std::time::Instant;
 

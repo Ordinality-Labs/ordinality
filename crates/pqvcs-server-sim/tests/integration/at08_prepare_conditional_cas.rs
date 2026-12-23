@@ -1,9 +1,10 @@
 use crate::common::prepare::{
     fixture, head_path, input, path, position, sha384, tuple, PrepareFixture, Sha384,
 };
-use pqvcs_server_core::{
-    FenceToken, PreconditionDimension, PrepareError, PrepareScheduler, PublishMode, StorageFailure,
-    StorageFs, PRECONDITION_FAILED_HTTP_STATUS,
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::storage::{FenceToken, PublishMode, StorageFs};
+use pqvcs_server_hosted::prepare::{
+    PreconditionDimension, PrepareError, PrepareScheduler, PRECONDITION_FAILED_HTTP_STATUS,
 };
 use pqvcs_server_sim::SimStorageFs;
 
@@ -14,7 +15,7 @@ fn scheduler() -> PrepareScheduler<SimStorageFs, Sha384> {
 fn prepare_one() -> (
     PrepareScheduler<SimStorageFs, Sha384>,
     PrepareFixture,
-    pqvcs_server_core::PreparedCandidate,
+    pqvcs_server_hosted::prepare::PreparedCandidate,
 ) {
     let mut scheduler = scheduler();
     scheduler
