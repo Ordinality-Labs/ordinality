@@ -7,10 +7,13 @@ use std::process::ExitCode;
 
 #[cfg(feature = "provenance")]
 use pqvcs_build_firewall::attest_locked_graph;
-use pqvcs_build_firewall::{check_workspace, compare_builds, regular_file, BuildRecord, Violation};
+use pqvcs_build_firewall::{
+    check_workspace, check_workspace_with_metadata_path, compare_builds, regular_file, BuildRecord,
+    Violation,
+};
 
 fn print_usage(program: &str) {
-    eprintln!("usage: {program} [--sources <dir>] [workspace-root]");
+    eprintln!("usage: {program} [--sources <dir>] [--metadata-path <file>] [workspace-root]");
 }
 
 fn compare_builds_command(args: &[String]) -> ExitCode {
@@ -101,6 +104,7 @@ fn main() -> ExitCode {
     let mut workspace_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut workspace_root_given = false;
     let mut sources = None;
+    let mut metadata_path: Option<PathBuf> = None;
     let args: Vec<String> = env::args().skip(1).collect();
     let mut index = 0_usize;
     while let Some(arg) = args.get(index) {
@@ -123,6 +127,18 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
                 sources = Some(PathBuf::from(path));
+            }
+            "--metadata-path" => {
+                index = index.saturating_add(1);
+                let Some(path) = args.get(index) else {
+                    eprintln!("error: --metadata-path requires a file path");
+                    return ExitCode::from(2);
+                };
+                if metadata_path.is_some() {
+                    eprintln!("error: --metadata-path may be given at most once");
+                    return ExitCode::from(2);
+                }
+                metadata_path = Some(PathBuf::from(path));
             }
             _ if arg.starts_with('-') => {
                 eprintln!("error: unknown option {arg}");
@@ -148,7 +164,11 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    match check_workspace(&workspace_root) {
+    let check_result = match metadata_path.as_deref() {
+        Some(path) => check_workspace_with_metadata_path(&workspace_root, path),
+        None => check_workspace(&workspace_root),
+    };
+    match check_result {
         Ok(report) if report.violations.is_empty() => {
             let qualification = report.qualification.as_ref();
             println!(
