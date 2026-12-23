@@ -22,7 +22,7 @@ const MAX_DEPTH: usize = 256;
 /// in a single [`TreeCache`] instance before least-recently-used eviction.
 const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
 
-/// Remaining entry, path-byte, and depth budget for expanding a tree.
+/// Entry-count and path-byte budget for bounded Merkle tree traversals.
 #[derive(Debug)]
 pub struct TreeBudget {
     entries: usize,
@@ -39,7 +39,7 @@ impl Default for TreeBudget {
 }
 
 impl TreeBudget {
-    /// Checks that `depth` is strictly below the maximum tree depth.
+    /// Verifies that `depth` stays within the maximum tree nesting limit.
     pub fn check_depth(&self, depth: usize) -> Result<(), CliError> {
         if depth >= MAX_DEPTH {
             return Err(KernelError::from(DecodeError::InvalidValue {
@@ -50,7 +50,7 @@ impl TreeBudget {
         Ok(())
     }
 
-    /// Accounts for all entries in `tree` at `prefix`.
+    /// Charges `tree` entries and path bytes against the remaining budget.
     pub fn enter(&mut self, tree: &Tree, prefix: &[u8]) -> Result<(), CliError> {
         let depth = if prefix.is_empty() {
             0
@@ -246,12 +246,12 @@ pub fn validate_ord_tree_budget_cached(
     }
 }
 
-/// Whether tree flattening omits or preserves empty-directory entries.
+/// Controls whether empty directories are omitted or kept during tree flattening.
 #[derive(Debug, Clone, Copy)]
 pub enum EmptyDirs {
-    /// Drop empty directories while flattening.
+    /// Omit empty directory entries.
     Omit,
-    /// Retain empty directories as opaque entries while flattening.
+    /// Preserve empty directory entries.
     Keep,
 }
 
@@ -402,9 +402,9 @@ fn build_level(
 /// two trees under [`EmptyDirs::Keep`] semantics.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeDiffEntry {
-    /// Entry present in the old tree, if any.
+    /// Entry present in the before tree, if any.
     pub old: Option<Entry>,
-    /// Entry present in the new tree, if any.
+    /// Entry present in the after tree, if any.
     pub new: Option<Entry>,
 }
 
@@ -606,15 +606,15 @@ pub struct TreeCache<'a> {
 impl std::fmt::Debug for TreeCache<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("TreeCache")
-            .field("trees_cached", &self.trees.len())
-            .field("kinds_cached", &self.kinds.len())
-            .field("blobs_cached", &self.blobs.len())
+            .field("cached_trees", &self.trees.len())
+            .field("cached_kinds", &self.kinds.len())
+            .field("cached_blobs", &self.blobs.len())
             .finish()
     }
 }
 
 impl<'a> TreeCache<'a> {
-    /// Creates an empty cache backed by `store` using default blob handoff budgets.
+    /// Creates an empty [`TreeCache`] backed by `store`.
     pub fn new(store: &'a dyn ObjectStore) -> Self {
         Self::with_blob_budget(
             store,

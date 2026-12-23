@@ -56,6 +56,15 @@ pub enum LockMode {
     Read,
 }
 
+/// Supported built-in merge tool preset names.
+pub const MERGETOOL_PRESET_NAMES: &[&str] =
+    &["vimdiff", "meld", "kdiff3", "code", "smerge", "opendiff"];
+
+/// Returns `true` when `name` is a supported preset name or `custom`/`env`.
+pub fn is_valid_tool_selector(name: &str) -> bool {
+    MERGETOOL_PRESET_NAMES.contains(&name) || matches!(name, "custom" | "env")
+}
+
 /// The parsed `.ord/config` (Requirement 6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -202,7 +211,7 @@ impl Config {
                     .is_some(),
                 "mergetool" => mergetool
                     .replace(
-                        crate::helpers::is_valid_tool_selector(value)
+                        is_valid_tool_selector(value)
                             .then(|| value.to_owned())
                             .ok_or_else(invalid)?,
                     )

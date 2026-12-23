@@ -33,10 +33,14 @@ pub const NO_DEFAULT_BACKEND_SELECTOR: &str = "test(backend_)";
 pub const FAULT_INJECTION_SELECTOR: &str =
     "test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)";
 
-#[rustfmt::skip]
 const INTERIM_PACKAGES: &[&str] = &[
-    "pqvcs-kernel", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli-wc",
-    "pqvcs-cli-git", "pqvcs-cli", "pqvcs-keystore",
+    "pqvcs-kernel",
+    "pqvcs-sign",
+    "pqvcs-cli-core",
+    "pqvcs-cli-wc",
+    "pqvcs-cli-git",
+    "pqvcs-cli",
+    "pqvcs-keystore",
 ];
 const CLI_PACKAGE: &[&str] = &["pqvcs-cli"];
 

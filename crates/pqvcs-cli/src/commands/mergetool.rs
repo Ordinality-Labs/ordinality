@@ -19,8 +19,9 @@ use crate::wc::merge;
 /// Environment variable holding a custom merge tool command template.
 pub const MERGETOOL_ENV: &str = "ORD_MERGETOOL";
 
+pub(crate) use crate::repo::is_valid_tool_selector;
 /// Supported built-in merge tool preset names.
-pub use pqvcs_cli_core::helpers::MERGETOOL_PRESET_NAMES as PRESET_NAMES;
+pub use crate::repo::MERGETOOL_PRESET_NAMES as PRESET_NAMES;
 
 /// Temporary file paths passed to an external 3-way merge tool.
 #[derive(Debug, Clone)]
@@ -225,9 +226,6 @@ fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> String {
         (None, None) => role.to_owned(),
     }
 }
-
-/// Returns `true` when `name` is a supported preset name or `custom`/`env`.
-pub(crate) use pqvcs_cli_core::helpers::is_valid_tool_selector;
 
 /// Resolves the effective merge tool selector in priority order:
 /// 1. Explicit `--tool <TOOL>` argument

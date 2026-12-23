@@ -23,12 +23,9 @@
 
 mod cli;
 pub mod commands;
-#[cfg(feature = "hosted-client")]
-pub mod hosted_transport;
 pub mod json;
 pub(crate) mod op_resolve;
 pub mod proof;
-pub mod protected_compose;
 pub(crate) mod rehearse;
 pub mod revset;
 mod signal;
@@ -36,17 +33,24 @@ pub mod term;
 pub mod trust;
 pub mod wc;
 
+pub use pqvcs_cli_core::display;
 pub(crate) use pqvcs_cli_core::env;
+pub use pqvcs_cli_core::error;
 pub(crate) use pqvcs_cli_core::executable;
 pub(crate) use pqvcs_cli_core::helpers;
+pub use pqvcs_cli_core::keys;
+pub use pqvcs_cli_core::ops;
+pub use pqvcs_cli_core::prefs;
+pub use pqvcs_cli_core::protected_compose;
+pub use pqvcs_cli_core::repo;
 pub(crate) use pqvcs_cli_core::temp_name;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_core::test_env;
-pub use pqvcs_cli_core::{display, error, keys, ops, prefs, repo};
-pub use pqvcs_cli_git::{git, hooks};
+pub(crate) use pqvcs_cli_core::tree_path;
+pub use pqvcs_cli_git::{bridge_context, git, hooks};
 
 pub use cli::run_binary;
-pub use error::CliError;
+pub use pqvcs_cli_core::CliError;
 
 #[cfg(all(test, unix))]
 pub(crate) use pqvcs_cli_core::mkfifo_for_test;

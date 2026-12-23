@@ -700,15 +700,101 @@ pub fn record_batch(
     Ok(ids)
 }
 
+/// Replays the operation log without modifying it, for commands holding
+/// `LockMode::Read`. A missing or unreadable log is an error, and a torn tail
+/// is left in place for the next writing command to recover, with a warning on
+/// stderr.
+pub fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open_read_only(repo)?;
+    if report.unrecovered_tail_bytes > 0 {
+        eprintln!(
+            "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
+             the next command that writes moves them to a sidecar",
+            report.unrecovered_tail_bytes
+        );
+    }
+    Ok(idx)
+}
+
+/// Opens the operation log under `LockMode::Write`, recovering any torn tail
+/// into a sidecar file and printing a warning on stderr when recovery
+/// occurred.
+pub fn open_index_write(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open(repo)?;
+    if report.discarded_tail_bytes > 0 {
+        eprintln!(
+            "ord: warning: discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
+            report.discarded_tail_bytes
+        );
+    }
+    Ok(idx)
+}
+
+/// Finds the run start Operation whose 16-byte Run_ID matches a hex prefix.
+/// Repeating a start for the same Run_ID is the malformed-log case, not an
+/// ambiguity; different matching Run_IDs are.
+pub fn resolve_run<'a>(idx: &'a OpIndex, prefix: &str) -> Result<&'a IndexedOp, CliError> {
+    let valid =
+        !prefix.is_empty() && prefix.len() <= 32 && prefix.bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid {
+        return Err(CliError::UnknownRun(prefix.to_owned()));
+    }
+    let needle = prefix.to_ascii_lowercase();
+    let mut first = None;
+    let mut runs = std::collections::BTreeSet::new();
+    for op in idx
+        .ops()
+        .iter()
+        .filter(|op| op.op_type == pqvcs_kernel::record::op_type::RUN_START)
+    {
+        let Some(run) = op.run.as_deref() else {
+            continue;
+        };
+        if !hex::encode(run).starts_with(&needle) {
+            continue;
+        }
+        if first.is_none() {
+            first = Some(op);
+        }
+        runs.insert(run.to_vec());
+    }
+    match runs.len() {
+        0 => Err(CliError::UnknownRun(prefix.to_owned())),
+        1 => first.ok_or_else(|| CliError::UnknownRun(prefix.to_owned())),
+        _ => Err(CliError::Kernel(KernelError::InvalidParams(
+            "ambiguous agent run prefix; use more Run_ID digits",
+        ))),
+    }
+}
+
+/// The Operation whose output View is the run's after-Tree: its end or run
+/// closed Operation, or the run's last Operation when it has neither
+/// (Requirement 14.3).
+pub fn run_end<'a>(idx: &'a OpIndex, start: &'a IndexedOp) -> &'a IndexedOp {
+    if let Some(end) = idx.ops().iter().find(|op| {
+        op.position > start.position
+            && ((op.op_type == pqvcs_kernel::record::op_type::RUN_END && op.run == start.run)
+                || (op.op_type == pqvcs_kernel::record::op_type::RUN_CLOSED
+                    && op.second_input.as_ref() == Some(&start.op_id)))
+    }) {
+        return end;
+    }
+    idx.ops()
+        .iter()
+        .rev()
+        .find(|op| op.run == start.run)
+        .unwrap_or(start)
+}
+
 #[cfg(any(test, debug_assertions))]
 #[allow(
-    missing_docs,
-    missing_debug_implementations,
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::indexing_slicing,
     clippy::arithmetic_side_effects,
-    clippy::panic
+    clippy::panic,
+    missing_docs,
+    missing_debug_implementations
 )]
 pub mod test_support {
     //! A repository with stored Revisions, for unit tests across `pqvcs-cli*`.
@@ -729,6 +815,7 @@ pub mod test_support {
     pub struct TestDir(pub PathBuf);
 
     impl TestDir {
+        #[allow(clippy::new_without_default)]
         pub fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(

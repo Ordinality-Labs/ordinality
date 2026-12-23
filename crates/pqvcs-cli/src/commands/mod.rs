@@ -17,6 +17,7 @@ pub mod init;
 pub(crate) mod integrate;
 pub mod key;
 pub mod log;
+pub(crate) mod log_export;
 pub(crate) mod log_graph;
 pub mod merge;
 pub(crate) mod mergetool;
@@ -35,7 +36,7 @@ pub mod restore;
 pub mod save;
 pub mod status;
 pub mod tag;
-pub(crate) mod tree_path;
+pub(crate) use crate::tree_path;
 pub mod undo;
 pub mod undo_run;
 pub mod verify;
@@ -56,12 +57,14 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+pub use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
 use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync::ExportSummary;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
+pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 use crate::repo::Repo;
 use crate::term::Presentation;
 use crate::wc;
@@ -229,44 +232,11 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Replays the operation log without modifying it, for commands holding
-/// `LockMode::Read`. A missing or unreadable log is an error, and a torn tail
-/// is left in place for the next writing command to recover, with a warning on
-/// stderr.
-pub(crate) fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
-    let (idx, report) = OpIndex::open_read_only(repo)?;
-    if report.unrecovered_tail_bytes > 0 {
-        eprintln!(
-            "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
-             the next command that writes moves them to a sidecar",
-            report.unrecovered_tail_bytes
-        );
-    }
-    Ok(idx)
-}
-
-/// Opens the operation log under `LockMode::Write`, recovering any torn tail
-/// into a sidecar file and printing a warning on stderr when recovery
-/// occurred.
-pub(crate) fn open_index_write(repo: &Repo) -> Result<OpIndex, CliError> {
-    let (idx, report) = OpIndex::open(repo)?;
-    if report.discarded_tail_bytes > 0 {
-        eprintln!(
-            "ord: warning: discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
-            report.discarded_tail_bytes
-        );
-    }
-    Ok(idx)
-}
-
-pub use pqvcs_cli_git::BridgeContext;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExportResumePolicy {
     Strict,
     AllowRecoverySupersede,
 }
-
 /// Pre-snapshot recovery and colocated Git import run before scanning the
 /// working copy (M3 design.md, "Architecture"): verify the key store is
 /// outside the repository, retry Pending_Paths, resume a pending Checkout,

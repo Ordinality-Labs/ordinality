@@ -14,16 +14,6 @@ use pqvcs_kernel::KernelError;
 use crate::error::CliError;
 use crate::wc::portable::fold_key;
 
-/// Supported built-in merge tool preset names.
-pub const MERGETOOL_PRESET_NAMES: &[&str] =
-    &["vimdiff", "meld", "kdiff3", "code", "smerge", "opendiff"];
-
-/// Returns `true` when `name` is a supported merge tool preset name or
-/// `custom`/`env`.
-pub fn is_valid_tool_selector(name: &str) -> bool {
-    MERGETOOL_PRESET_NAMES.contains(&name) || matches!(name, "custom" | "env")
-}
-
 /// Returns whether `meta` (from `fs::symlink_metadata`) represents a Windows
 /// reparse point (such as a symlink or directory junction).
 #[cfg(windows)]

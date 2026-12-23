@@ -1429,61 +1429,7 @@ fn decode_record(idx: &OpIndex, position: usize) -> Result<LocalOperationRecord,
     signed.decode_record().map_err(|_| corrupt(position))
 }
 
-/// Finds the run start Operation whose 16-byte Run_ID matches a hex prefix.
-/// Repeating a start for the same Run_ID is the malformed-log case, not an
-/// ambiguity; different matching Run_IDs are.
-pub(crate) fn resolve_run<'a>(idx: &'a OpIndex, prefix: &str) -> Result<&'a IndexedOp, CliError> {
-    let valid =
-        !prefix.is_empty() && prefix.len() <= 32 && prefix.bytes().all(|b| b.is_ascii_hexdigit());
-    if !valid {
-        return Err(CliError::UnknownRun(prefix.to_owned()));
-    }
-    let needle = prefix.to_ascii_lowercase();
-    let mut first = None;
-    let mut runs = BTreeSet::new();
-    for op in idx
-        .ops()
-        .iter()
-        .filter(|op| op.op_type == op_type::RUN_START)
-    {
-        let Some(run) = op.run.as_deref() else {
-            continue;
-        };
-        if !hex::encode(run).starts_with(&needle) {
-            continue;
-        }
-        if first.is_none() {
-            first = Some(op);
-        }
-        runs.insert(run.to_vec());
-    }
-    match runs.len() {
-        0 => Err(CliError::UnknownRun(prefix.to_owned())),
-        1 => first.ok_or_else(|| CliError::UnknownRun(prefix.to_owned())),
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            "ambiguous agent run prefix; use more Run_ID digits",
-        ))),
-    }
-}
-
-/// The Operation whose output View is the run's after-Tree: its end or run
-/// closed Operation, or the run's last Operation when it has neither
-/// (Requirement 14.3).
-pub(crate) fn run_end<'a>(idx: &'a OpIndex, start: &'a IndexedOp) -> &'a IndexedOp {
-    if let Some(end) = idx.ops().iter().find(|op| {
-        op.position > start.position
-            && ((op.op_type == op_type::RUN_END && op.run == start.run)
-                || (op.op_type == op_type::RUN_CLOSED
-                    && op.second_input.as_ref() == Some(&start.op_id)))
-    }) {
-        return end;
-    }
-    idx.ops()
-        .iter()
-        .rev()
-        .find(|op| op.run == start.run)
-        .unwrap_or(start)
-}
+pub(crate) use crate::ops::{resolve_run, run_end};
 
 /// Every path changed by an Operation signed with the run's Agent_Key, or by
 /// the run closed Operation, between the start and end inclusive.

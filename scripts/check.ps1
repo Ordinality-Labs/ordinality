@@ -1229,7 +1229,7 @@ try {
         Restore-SparseRegistryConfig
     }
 
-    # Check all four interim-backend packages in one invocation to unify dependencies.
+    # Check all seven interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
     $clippyMessageFormatArgs = @()
     if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
@@ -1396,7 +1396,7 @@ try {
         Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
         if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         if ($fgExit -eq 0) {
-            Record-CargoJsonUnits "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features pqvcs-cli/fault-injection,pqvcs-cli/hosted-client @clippyMessageFormatArgs -- -D warnings } -NoExit
+            Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings } -NoExit
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
         if ($fgExit -eq 0) {
@@ -1404,11 +1404,11 @@ try {
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
         if ($fgExit -eq 0) {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --lib --features hosted-client hosted_transport } -NoExit
+            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib } -NoExit
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
         if ($fgExit -eq 0 -and -not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-            Record-CargoJsonUnits "record active Cargo units (hosted-client)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --lib --features hosted-client } -NoExit
+            Record-CargoJsonUnits "record active Cargo units (hosted-client)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-hosted-client --lib } -NoExit
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
 
@@ -1695,9 +1695,9 @@ if not fail_closed:
         }
 
         if ($workerClippyFault) {
-            Record-CargoJsonUnits "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features pqvcs-cli/fault-injection,pqvcs-cli/hosted-client @clippyMessageFormatArgs -- -D warnings }
+            Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings }
         } else {
-            Write-Host "==> cargo clippy (fault-injection, hosted-client) (skipped; outside fault closure)" -ForegroundColor Cyan
+            Write-Host "==> cargo clippy (fault-injection) (skipped; outside fault closure)" -ForegroundColor Cyan
         }
 
         if ($workerClippyNoDefault) {
@@ -1777,16 +1777,17 @@ if not fail_closed:
     if (Test-StepEnabled "ClippyDefault") {
         Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings }
     }
-    # The default pass above already lints every workspace target. Secondary
-    # feature passes only lint targets affected by each feature configuration:
-    # - fault-injection,hosted-client: additive optional features on pqvcs-cli
-    #   (lib hooks, opt-in hosted_transport lib module, and fault_integration).
-    # - --no-default-features: the four interim-backend libs, the pqvcs-sign
+    # The default pass above already lints every workspace target (including
+    # pqvcs-hosted-client). Secondary feature passes only lint targets affected
+    # by each feature configuration:
+    # - fault-injection: additive optional feature on pqvcs-cli-core and
+    #   pqvcs-cli (lib hooks and fault_integration).
+    # - --no-default-features: the five interim-backend libs, the pqvcs-sign
     #   and ord binaries, and the integration/backend_integration tests.
-    # Extend these target lists if new fault-injection, hosted-client, or
-    # interim-backend binaries, crates, or integration tests are added.
+    # Extend these target lists if new fault-injection or interim-backend
+    # binaries, crates, or integration tests are added.
     if (Test-StepEnabled "ClippyFaultHostedClient") {
-        Record-CargoJsonUnits "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features pqvcs-cli/fault-injection,pqvcs-cli/hosted-client @clippyMessageFormatArgs -- -D warnings }
+        Record-CargoJsonUnits "cargo clippy (fault-injection)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection @clippyMessageFormatArgs -- -D warnings }
     }
     if (Test-StepEnabled "ClippyNoDefault") {
         Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings }
@@ -1953,9 +1954,9 @@ if not fail_closed:
     } elseif ($CiStatic) {
         # Static checks have already run above; doctests run in the E5 lane.
         if (Test-StepEnabled "HostedClientTests") {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --lib --features hosted-client hosted_transport }
+            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (hosted-client)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --lib --features hosted-client }
+                Record-CargoJsonUnits "record active Cargo units (hosted-client)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-hosted-client --lib }
             }
         }
     } elseif ($CiLane -ne "") {
@@ -2162,7 +2163,7 @@ if not fail_closed:
             Step "cargo test --doc" { Invoke-DocTests }
         }
         if (Test-StepEnabled "HostedClientTests") {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --lib --features hosted-client hosted_transport }
+            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib }
         }
         if ($Quick) {
             Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
@@ -2185,7 +2186,7 @@ if not fail_closed:
             Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
         }
         if (Test-StepEnabled "HostedClientTests") {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --lib --features hosted-client hosted_transport }
+            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib }
         }
     }
     if (-not $isCiMode -and (Test-StepEnabled "ConformanceBinary")) {

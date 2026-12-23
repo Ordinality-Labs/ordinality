@@ -12,17 +12,17 @@ mod prod {
     use std::ffi::OsString;
     use std::process::Command;
 
-    /// Reads an environment variable as an [`OsString`].
+    /// Looks up an environment variable as an [`OsString`].
     pub fn var_os(name: &str) -> Option<OsString> {
         std::env::var_os(name)
     }
 
-    /// Reads an environment variable as UTF-8.
+    /// Looks up an environment variable as UTF-8.
     pub fn var(name: &str) -> Result<String, std::env::VarError> {
         std::env::var(name)
     }
 
-    /// No-op in production release builds without thread-local overlays.
+    /// No-op in release builds without thread-local environment overrides.
     pub fn apply_to_command(_command: &mut Command) {}
 }
 
@@ -43,8 +43,8 @@ mod overlay {
             const { RefCell::new(BTreeMap::new()) };
     }
 
-    /// Reads an environment variable as an [`OsString`], consulting thread-local
-    /// test overrides first.
+    /// Looks up an environment variable as an [`OsString`], consulting active
+    /// thread-local [`EnvGuard`] overrides first.
     pub fn var_os(name: &str) -> Option<OsString> {
         OVERRIDES.with(|cell| {
             if let Some(entry) = cell.borrow().get(name) {
@@ -54,8 +54,8 @@ mod overlay {
         })
     }
 
-    /// Reads an environment variable as UTF-8, consulting thread-local test
-    /// overrides first.
+    /// Looks up an environment variable as UTF-8, consulting active
+    /// thread-local [`EnvGuard`] overrides first.
     pub fn var(name: &str) -> Result<String, std::env::VarError> {
         match var_os(name) {
             Some(value) => value.into_string().map_err(std::env::VarError::NotUnicode),

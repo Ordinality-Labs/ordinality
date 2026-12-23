@@ -11,28 +11,27 @@ use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::log::io_err;
 use crate::error::CliError;
 use crate::helpers::strip_repo_prefix;
 use crate::repo::Repo;
 
+fn io_err(path: PathBuf, source: io::Error) -> CliError {
+    CliError::Io { path, source }
+}
+
 /// What a Tree holds at a path: its kind and target. `None` when nothing is
 /// there.
-pub(crate) type TreeEntry = Option<(EntryKind, ObjectId)>;
+pub type TreeEntry = Option<(EntryKind, ObjectId)>;
 
 /// The entry at `names` below the Tree `root`. An empty `names` is the root
 /// itself, as a directory. A name that isn't there, or that sits below
 /// something that isn't a directory, is `None`.
-pub(crate) fn lookup(
-    repo: &Repo,
-    root: &ObjectId,
-    names: &[Vec<u8>],
-) -> Result<TreeEntry, CliError> {
+pub fn lookup(repo: &Repo, root: &ObjectId, names: &[Vec<u8>]) -> Result<TreeEntry, CliError> {
     lookup_in_store(repo.store(), root, names)
 }
 
 /// Store-aware variant of [`lookup`] that reads trees from `store`.
-pub(crate) fn lookup_in_store(
+pub fn lookup_in_store(
     store: &dyn ObjectStore,
     root: &ObjectId,
     names: &[Vec<u8>],
@@ -78,7 +77,7 @@ fn has_tree_tag(bytes: &[u8]) -> bool {
 /// The path's components below the Working_Copy root, as the names a Tree
 /// uses. `..` and `.` are resolved by name; a path that leaves the root, or
 /// holds a name that isn't valid UTF-8 on Windows, is an error.
-pub(crate) fn repo_names(
+pub fn repo_names(
     root: &Path,
     cwd: &Path,
     path: &Path,

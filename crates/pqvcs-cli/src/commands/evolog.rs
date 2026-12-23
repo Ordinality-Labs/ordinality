@@ -17,7 +17,7 @@ use super::log::{
     format_time, hex_prefix, prefix, print, type_name, warn_unreadable_key, Listing, CHANGE_PREFIX,
     HEX_PREFIX,
 };
-use super::log_graph::{self, GraphNode};
+use super::log_graph::{self, GraphNode, NodeKind};
 use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
@@ -236,10 +236,16 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
                 .map(|item| format!("  {} {}", item.status.code(), escape(&item.path)))
                 .collect()
         });
+        let kind = if working_copy.as_ref() == Some(id) {
+            NodeKind::WorkingCopy
+        } else {
+            NodeKind::Regular
+        };
         nodes.push(GraphNode {
             id: id.clone(),
             parents,
-            is_working_copy: working_copy.as_ref() == Some(id),
+            kind,
+            has_conflict: false,
             row,
             details,
         });

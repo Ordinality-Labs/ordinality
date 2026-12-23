@@ -2,7 +2,7 @@
   "max_lines": 1000,
   "allowlist": {
     "crates/pqvcs-bench/src/runner.rs": 1017,
-    "crates/pqvcs-build-firewall/src/firewall.rs": 2177,
+    "crates/pqvcs-build-firewall/src/firewall.rs": 2179,
     "crates/pqvcs-build-firewall/src/qualification.rs": 1160,
     "crates/pqvcs-cli-core/src/keys.rs": 1589,
     "crates/pqvcs-cli-core/src/ops.rs": 1702,
@@ -152,7 +152,7 @@
     "crates/pqvcs-server-qualification/src/contract_vector_checkpoint.rs": 1479,
     "crates/pqvcs-server-qualification/src/decoder_corpus.rs": 1199,
     "crates/pqvcs-server-qualification/src/e5_test_inventory.rs": 1824,
-    "crates/pqvcs-server-qualification/src/feature_qualification.rs": 1539,
+    "crates/pqvcs-server-qualification/src/feature_qualification.rs": 1545,
     "crates/pqvcs-server-qualification/src/final_unresolved_register.rs": 1780,
     "crates/pqvcs-server-qualification/src/independent_acceptance.rs": 1310,
     "crates/pqvcs-server-qualification/src/m4_experiment2.rs": 1508,

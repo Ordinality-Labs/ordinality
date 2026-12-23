@@ -770,7 +770,6 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "clap",
- "fs-mac-unicode",
  "getrandom 0.4.3",
  "hex",
  "libc",
@@ -778,7 +777,6 @@ dependencies = [
  "pqvcs-cli-git",
  "pqvcs-cli-wc",
  "pqvcs-dev-feature-unify",
- "pqvcs-hosted-net",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire",
@@ -786,9 +784,7 @@ dependencies = [
  "rand",
  "rustix",
  "thiserror",
- "unicode-normalization",
  "windows-sys 0.101.0",
- "zeroize",
 ]
 
 [[package]]
@@ -801,6 +797,7 @@ dependencies = [
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
+ "pqvcs-wire",
  "rand",
  "rustix",
  "thiserror",
@@ -869,6 +866,14 @@ dependencies = [
  "pqvcs-nextest-adapter-common",
  "pqvcs-server-qualification",
  "serde_json",
+]
+
+[[package]]
+name = "pqvcs-hosted-client"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-hosted-net",
+ "pqvcs-wire",
 ]
 
 [[package]]

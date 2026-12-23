@@ -522,13 +522,13 @@ fn note_load() {
     LOAD_COUNT.with(|c| c.set(c.get().saturating_add(1)));
 }
 
-/// Resets the thread-local `wc-state` load counter used by unit tests.
+/// Resets the test-only `WC_State` load counter to zero.
 #[cfg(any(test, debug_assertions))]
 pub fn reset_load_count() {
     LOAD_COUNT.with(|c| c.set(0));
 }
 
-/// Returns the thread-local `wc-state` load counter used by unit tests.
+/// Returns the number of `WC_State` loads recorded on the current thread.
 #[cfg(any(test, debug_assertions))]
 pub fn load_count() -> usize {
     LOAD_COUNT.with(std::cell::Cell::get)
