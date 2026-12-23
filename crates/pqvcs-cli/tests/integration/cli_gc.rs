@@ -328,35 +328,35 @@ fn count_pack_indexes(ord_dir: &Path) -> usize {
 
 #[test]
 fn gc_consolidates_packfiles_above_threshold_and_reports_dry_run() {
-    let sor = OrdHarness::new("gc-pack-consolidation");
-    assert_ok(&sor.run(["init"]), "init");
-    let ord_dir = sor.work().join(".ord");
+    let ord = OrdHarness::new("gc-pack-consolidation");
+    assert_ok(&ord.run(["init"]), "init");
+    let ord_dir = ord.work().join(".ord");
 
     // Create 4 distinct saves with a GC after each -> 4 active packfiles (at threshold).
     for i in 0..4 {
         fs::write(
-            sor.work().join(format!("file_{i}.txt")),
+            ord.work().join(format!("file_{i}.txt")),
             format!("content for save {i}\n").repeat(32),
         )
         .unwrap();
-        assert_ok(&sor.run(["save", "-m", &format!("save {i}")]), "save");
-        assert_ok(&sor.run(["gc"]), "gc");
+        assert_ok(&ord.run(["save", "-m", &format!("save {i}")]), "save");
+        assert_ok(&ord.run(["gc"]), "gc");
         assert_eq!(count_pack_indexes(&ord_dir), i + 1);
     }
 
     // 5th save pushes projected pack count to 5 (> threshold 4).
     fs::write(
-        sor.work().join("file_4.txt"),
+        ord.work().join("file_4.txt"),
         "content for save 4\n".repeat(32),
     )
     .unwrap();
-    assert_ok(&sor.run(["save", "-m", "save 4"]), "save 4");
+    assert_ok(&ord.run(["save", "-m", "save 4"]), "save 4");
 
     // `--dry-run` under a concurrent read lock must report planned consolidation
     // without mutating any files.
     let before_dry = snapshot_tree(&ord_dir);
-    let read_lock = Repo::open(&sor.work(), LockMode::Read).unwrap();
-    let dry_out = sor.run(["gc", "--dry-run", "--json"]);
+    let read_lock = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let dry_out = ord.run(["gc", "--dry-run", "--json"]);
     assert_ok(&dry_out, "gc --dry-run --json");
     let dry_stdout = String::from_utf8(dry_out.stdout).unwrap();
     assert!(dry_stdout.contains("\"dry_run\":true"), "{dry_stdout}");
@@ -365,7 +365,7 @@ fn gc_consolidates_packfiles_above_threshold_and_reports_dry_run() {
     drop(read_lock);
 
     // Real GC consolidates all 4 existing packs + new loose objects into 1 packfile.
-    let gc_out = sor.run(["gc", "--json"]);
+    let gc_out = ord.run(["gc", "--json"]);
     assert_ok(&gc_out, "gc consolidate");
     let gc_stdout = String::from_utf8(gc_out.stdout).unwrap();
     assert!(gc_stdout.contains("\"packs_removed\":4"), "{gc_stdout}");
@@ -376,11 +376,11 @@ fn gc_consolidates_packfiles_above_threshold_and_reports_dry_run() {
     );
 
     // Repository verification and file restoration remain intact after consolidation.
-    assert_ok(&sor.run(["verify"]), "verify after consolidation");
-    fs::write(sor.work().join("file_0.txt"), b"modified").unwrap();
-    assert_ok(&sor.run(["restore", "file_0.txt"]), "restore file_0.txt");
+    assert_ok(&ord.run(["verify"]), "verify after consolidation");
+    fs::write(ord.work().join("file_0.txt"), b"modified").unwrap();
+    assert_ok(&ord.run(["restore", "file_0.txt"]), "restore file_0.txt");
     assert_eq!(
-        fs::read_to_string(sor.work().join("file_0.txt")).unwrap(),
+        fs::read_to_string(ord.work().join("file_0.txt")).unwrap(),
         "content for save 0\n".repeat(32)
     );
 }
