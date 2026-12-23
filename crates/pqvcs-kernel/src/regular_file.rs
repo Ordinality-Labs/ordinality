@@ -2,7 +2,7 @@
 //! Unix FIFOs, optionally refuse symlinks/reparse points/non-regular files,
 //! and cap memory use.
 
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -89,26 +89,31 @@ fn read_bounded_inner(
     follow_symlinks: bool,
 ) -> io::Result<BoundedFile> {
     let opened = if follow_symlinks {
-        open_read_only_following_symlinks(path)
+        open_following_symlinks_with_metadata(path)
     } else {
-        open_read_only(path)
+        open_with_metadata(path, false)
     };
-    let file = match opened {
-        Ok(file) => file,
+    let (file, metadata) = match opened {
+        Ok(pair) => pair,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BoundedFile::NotFound),
         Err(err) if is_not_regular_error(path, &err, follow_symlinks) => {
             return Ok(BoundedFile::NotRegular);
         }
         Err(err) => return Err(err),
     };
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Ok(BoundedFile::NotRegular);
-    }
-    if metadata.len() > max_bytes {
+    let len = metadata.len();
+    if len > max_bytes {
         return Ok(BoundedFile::TooLarge);
     }
+    let cap = usize::try_from(len).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::OutOfMemory,
+            "file length exceeds addressable memory",
+        )
+    })?;
     let mut data = Vec::new();
+    data.try_reserve_exact(cap)
+        .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut data)?;
     if u64::try_from(data.len()).is_ok_and(|len| len <= max_bytes) {
@@ -146,8 +151,16 @@ fn is_not_regular_error(path: &Path, err: &io::Error, follow_symlinks: bool) -> 
     false
 }
 
-#[cfg(unix)]
 pub(crate) fn open(path: &Path, writable: bool) -> io::Result<File> {
+    open_with_metadata(path, writable).map(|(file, _)| file)
+}
+
+fn open_following_symlinks(path: &Path) -> io::Result<File> {
+    open_following_symlinks_with_metadata(path).map(|(file, _)| file)
+}
+
+#[cfg(unix)]
+pub(crate) fn open_with_metadata(path: &Path, writable: bool) -> io::Result<(File, Metadata)> {
     use rustix::fs::{open, Mode, OFlags};
 
     let access = if writable {
@@ -161,11 +174,12 @@ pub(crate) fn open(path: &Path, writable: bool) -> io::Result<File> {
         Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::WGRP | Mode::ROTH | Mode::WOTH,
     )?);
     let metadata = file.metadata()?;
-    require_regular(file, metadata.is_file())
+    let is_regular = metadata.is_file();
+    require_regular(file, metadata, is_regular)
 }
 
 #[cfg(unix)]
-fn open_following_symlinks(path: &Path) -> io::Result<File> {
+fn open_following_symlinks_with_metadata(path: &Path) -> io::Result<(File, Metadata)> {
     use rustix::fs::{open, Mode, OFlags};
 
     let file = File::from(open(
@@ -174,11 +188,12 @@ fn open_following_symlinks(path: &Path) -> io::Result<File> {
         Mode::empty(),
     )?);
     let metadata = file.metadata()?;
-    require_regular(file, metadata.is_file())
+    let is_regular = metadata.is_file();
+    require_regular(file, metadata, is_regular)
 }
 
 #[cfg(windows)]
-pub(crate) fn open(path: &Path, writable: bool) -> io::Result<File> {
+pub(crate) fn open_with_metadata(path: &Path, writable: bool) -> io::Result<(File, Metadata)> {
     use std::fs::OpenOptions;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 
@@ -192,21 +207,21 @@ pub(crate) fn open(path: &Path, writable: bool) -> io::Result<File> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let metadata = file.metadata()?;
-    require_regular(
-        file,
-        metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-    )
+    let is_regular =
+        metadata.is_file() && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0;
+    require_regular(file, metadata, is_regular)
 }
 
 #[cfg(windows)]
-fn open_following_symlinks(path: &Path) -> io::Result<File> {
+fn open_following_symlinks_with_metadata(path: &Path) -> io::Result<(File, Metadata)> {
     let file = File::open(path)?;
     let metadata = file.metadata()?;
-    require_regular(file, metadata.is_file())
+    let is_regular = metadata.is_file();
+    require_regular(file, metadata, is_regular)
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn open(path: &Path, writable: bool) -> io::Result<File> {
+pub(crate) fn open_with_metadata(path: &Path, writable: bool) -> io::Result<(File, Metadata)> {
     use std::fs::OpenOptions;
 
     let file = OpenOptions::new()
@@ -216,19 +231,21 @@ pub(crate) fn open(path: &Path, writable: bool) -> io::Result<File> {
         .truncate(false)
         .open(path)?;
     let metadata = file.metadata()?;
-    require_regular(file, metadata.is_file())
+    let is_regular = metadata.is_file();
+    require_regular(file, metadata, is_regular)
 }
 
 #[cfg(not(any(unix, windows)))]
-fn open_following_symlinks(path: &Path) -> io::Result<File> {
+fn open_following_symlinks_with_metadata(path: &Path) -> io::Result<(File, Metadata)> {
     let file = File::open(path)?;
     let metadata = file.metadata()?;
-    require_regular(file, metadata.is_file())
+    let is_regular = metadata.is_file();
+    require_regular(file, metadata, is_regular)
 }
 
-fn require_regular(file: File, regular: bool) -> io::Result<File> {
+fn require_regular(file: File, metadata: Metadata, regular: bool) -> io::Result<(File, Metadata)> {
     if regular {
-        Ok(file)
+        Ok((file, metadata))
     } else {
         Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -289,6 +306,22 @@ mod tests {
             read_bounded(dir.path(), 16).unwrap(),
             BoundedFile::NotRegular
         );
+    }
+
+    #[test]
+    fn open_with_metadata_returns_length_and_rejects_directories() {
+        let dir = TempDir::new();
+        let file = dir.path().join("data");
+        fs::write(&file, b"hello world").unwrap();
+
+        let (mut opened, metadata) = open_with_metadata(&file, false).unwrap();
+        assert!(metadata.is_file());
+        assert_eq!(metadata.len(), 11);
+        let mut buf = Vec::new();
+        opened.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, b"hello world");
+
+        assert!(open_with_metadata(dir.path(), false).is_err());
     }
 
     #[cfg(unix)]
