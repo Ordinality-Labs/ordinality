@@ -96,6 +96,15 @@ if ($ActiveUnitsFile -ne "" -and -not [IO.Path]::IsPathRooted($ActiveUnitsFile))
     $ActiveUnitsFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $ActiveUnitsFile))
 }
 
+$workerChangedFilesFile = ""
+if (-not [string]::IsNullOrEmpty($env:ORD_WORKER_CHANGED_FILES_FILE)) {
+    if ([IO.Path]::IsPathRooted($env:ORD_WORKER_CHANGED_FILES_FILE)) {
+        $workerChangedFilesFile = $env:ORD_WORKER_CHANGED_FILES_FILE
+    } else {
+        $workerChangedFilesFile = [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $env:ORD_WORKER_CHANGED_FILES_FILE))
+    }
+}
+
 $ErrorActionPreference = "Stop"
 Set-Location (Join-Path $PSScriptRoot "..")
 
@@ -1027,6 +1036,258 @@ try {
         exit 0
     }
 
+    if ($Worker) {
+        $pythonCommand = Resolve-PythonCommand "worker static checks and scope graph classification"
+        $workspaceRoot = (Get-Location).Path
+        $workerScoped = $false
+        $workerRunFirewall = $true
+        $workerClippyFault = $true
+        $workerClippyNoDefault = $true
+        $workerExistingFiles = [System.Collections.Generic.List[string]]::new()
+        $workerWildcardFiles = [System.Collections.Generic.List[string]]::new()
+        $workerClippyPkgArgs = [System.Collections.Generic.List[string]]::new()
+
+        if (-not [string]::IsNullOrEmpty($workerChangedFilesFile) -and (Test-Path -LiteralPath $workerChangedFilesFile -PathType Leaf)) {
+            $scopeGraphOk = $false
+            $scopeGraphLines = @()
+            try {
+                $manifestText = [IO.File]::ReadAllText($workerChangedFilesFile)
+                $scopeGraphLines = @(& {
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    $manifestText | & $pythonCommand scripts/ci-scope-graph.py --repo-root . 2>$null
+                })
+                $scopeGraphOk = ($LASTEXITCODE -eq 0)
+            } catch {
+                $scopeGraphOk = $false
+            }
+
+            if ($scopeGraphOk) {
+                $scopeFault = ""
+                $scopeNoDefault = ""
+                foreach ($rawLine in $scopeGraphLines) {
+                    $scopeLine = ([string]$rawLine).Trim()
+                    if ($scopeLine -eq "fault=true" -or $scopeLine -eq "fault=false") {
+                        $scopeFault = $scopeLine.Substring("fault=".Length)
+                    } elseif ($scopeLine -eq "no_default=true" -or $scopeLine -eq "no_default=false") {
+                        $scopeNoDefault = $scopeLine.Substring("no_default=".Length)
+                    }
+                }
+
+                if ($scopeFault -ne "" -and $scopeNoDefault -ne "") {
+                    $planScript = @'
+import importlib.util, sys
+from pathlib import Path
+
+repo_root = Path(".").resolve()
+manifest = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("ci_scope_graph", repo_root / "scripts" / "ci-scope-graph.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+raw_lines = manifest.read_text(encoding="utf-8", errors="replace").splitlines()
+cleaned = []
+seen = set()
+for raw in raw_lines:
+    norm = raw.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if norm and norm not in seen:
+        seen.add(norm)
+        cleaned.append(norm)
+
+if not cleaned:
+    print("FAIL_CLOSED=1")
+    sys.exit(0)
+
+fail_closed = False
+changed_crates = set()
+existing_files = []
+wildcard_files = []
+
+for path in cleaned:
+    if mod._matches_any(path, mod.FAIL_CLOSED_PATTERNS):
+        fail_closed = True
+        break
+    if mod._matches_any(path, mod.NON_RUST_ALLOWLIST_PATTERNS):
+        pass
+    else:
+        parts = path.split("/")
+        if len(parts) >= 3 and parts[0] == "crates" and (repo_root / "crates" / parts[1] / "Cargo.toml").is_file():
+            changed_crates.add(parts[1])
+        else:
+            fail_closed = True
+            break
+
+    candidate = repo_root / path
+    if candidate.is_file():
+        existing_files.append(path)
+        parts = path.split("/")
+        if (
+            len(parts) >= 4
+            and parts[0] == "crates"
+            and parts[2] == "src"
+            and parts[-1].endswith(".rs")
+            and parts[-1] != "tests.rs"
+            and "tests" not in parts[3:-1]
+        ):
+            wildcard_files.append(path)
+
+print("FAIL_CLOSED=" + ("1" if fail_closed else "0"))
+if not fail_closed:
+    for crate in sorted(changed_crates):
+        print("CRATE=" + crate)
+    for item in sorted(existing_files):
+        print("EXISTING=" + item)
+    for item in sorted(wildcard_files):
+        print("WILDCARD=" + item)
+'@
+                    $planOk = $false
+                    $planLines = @()
+                    try {
+                        $planLines = @(& {
+                            $PSNativeCommandUseErrorActionPreference = $false
+                            & $pythonCommand -c $planScript $workerChangedFilesFile 2>$null
+                        })
+                        $planOk = ($LASTEXITCODE -eq 0)
+                    } catch {
+                        $planOk = $false
+                    }
+
+                    if ($planOk) {
+                        $workerFailClosed = $true
+                        foreach ($rawPlanLine in $planLines) {
+                            $planLine = ([string]$rawPlanLine).TrimEnd("`r")
+                            if ($planLine -eq "FAIL_CLOSED=0") {
+                                $workerFailClosed = $false
+                            } elseif ($planLine -eq "FAIL_CLOSED=1") {
+                                $workerFailClosed = $true
+                            } elseif ($planLine.StartsWith("CRATE=")) {
+                                $workerClippyPkgArgs.Add("-p")
+                                $workerClippyPkgArgs.Add($planLine.Substring("CRATE=".Length))
+                            } elseif ($planLine.StartsWith("EXISTING=")) {
+                                $workerExistingFiles.Add($planLine.Substring("EXISTING=".Length))
+                            } elseif ($planLine.StartsWith("WILDCARD=")) {
+                                $workerWildcardFiles.Add($planLine.Substring("WILDCARD=".Length))
+                            }
+                        }
+
+                        if (-not $workerFailClosed) {
+                            $workerScoped = $true
+                            $workerClippyFault = ($scopeFault -eq "true")
+                            $workerClippyNoDefault = ($scopeNoDefault -eq "true")
+                            $workerRunFirewall = ($env:ORD_WORKER_NEEDS_DEPS -ne "0")
+                        }
+                    }
+                }
+            }
+        }
+
+        if ($workerScoped -and $workerExistingFiles.Count -eq 0) {
+            Write-Host "==> static checks (skipped; no existing changed files)" -ForegroundColor Cyan
+        } else {
+            $staticTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+            $staticTmpDir = Join-Path $staticTmpBase ("ord-worker-static-{0}" -f [Guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Force -Path $staticTmpDir | Out-Null
+
+            $workerJobBlock = {
+                param([string]$root, [string]$prefix, [string]$pyCmd, [string]$scriptPath, [string[]]$scriptArgs)
+                $ErrorActionPreference = "Continue"
+                $PSNativeCommandUseErrorActionPreference = $false
+                Set-Location -LiteralPath $root
+                if ($null -eq $scriptArgs) { $scriptArgs = @() }
+                $logPath = "$prefix.log"
+                $rcPath = "$prefix.rc"
+                $rc = 0
+                try {
+                    $global:LASTEXITCODE = 0
+                    & $pyCmd $scriptPath @scriptArgs *> $logPath
+                    if ($null -ne $LASTEXITCODE) {
+                        $rc = [int]$LASTEXITCODE
+                    }
+                } catch {
+                    $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                    $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
+                }
+                [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+            }
+
+            $existingArgs = if ($workerScoped) { $workerExistingFiles.ToArray() } else { @() }
+            $wildcardArgs = if ($workerScoped) { $workerWildcardFiles.ToArray() } else { @() }
+            $workerStaticSteps = [System.Collections.Generic.List[hashtable]]::new()
+            $workerStaticSteps.Add(@{ Name = "cargo fmt --check"; Prefix = (Join-Path $staticTmpDir "fmt"); Script = "scripts/check_fmt.py"; Args = $existingArgs })
+            $workerStaticSteps.Add(@{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names"); Script = "scripts/check-legacy-names.py"; Args = $existingArgs })
+            $workerStaticSteps.Add(@{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs"); Script = "scripts/check-no-path-attrs.py"; Args = $existingArgs })
+            $workerStaticSteps.Add(@{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet"); Script = "scripts/check-file-size-ratchet.py"; Args = $existingArgs })
+            if (-not $workerScoped -or $wildcardArgs.Count -gt 0) {
+                $workerStaticSteps.Add(@{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports"); Script = "scripts/check-wildcard-reexports.py"; Args = $wildcardArgs })
+            }
+
+            $staticJobs = @()
+            foreach ($st in $workerStaticSteps) {
+                $staticJobs += Start-Job -ScriptBlock $workerJobBlock -ArgumentList @($workspaceRoot, $st.Prefix, $pythonCommand, $st.Script, $st.Args)
+            }
+
+            Wait-Job -Job $staticJobs | Out-Null
+            $jobFailed = $false
+            foreach ($job in $staticJobs) {
+                if ($job.State -eq "Failed") {
+                    $jobFailed = $true
+                    Receive-Job -Job $job -ErrorAction Continue | Out-Host
+                }
+                Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+            }
+            $staticJobs = @()
+
+            $bgExit = 0
+            foreach ($st in $workerStaticSteps) {
+                $stepExit = Write-BgStepResult $st.Name $st.Prefix
+                if ($stepExit -ne 0) {
+                    $bgExit = $stepExit
+                }
+            }
+            if ($bgExit -ne 0) {
+                exit $bgExit
+            }
+            if ($jobFailed) {
+                exit 1
+            }
+        }
+
+        if ($workerRunFirewall) {
+            Step "locked dependency qualification and build firewall" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-build-firewall --no-default-features -- . }
+        } else {
+            Write-Host "==> locked dependency qualification and build firewall (skipped; no dependency or manifest changes)" -ForegroundColor Cyan
+        }
+
+        if ($workerScoped -and $workerClippyPkgArgs.Count -gt 0) {
+            $clippyPkgArray = $workerClippyPkgArgs.ToArray()
+            Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked @clippyPkgArray --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings }
+        } else {
+            Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings }
+        }
+
+        if ($workerClippyFault) {
+            Record-CargoJsonUnits "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client @clippyMessageFormatArgs -- -D warnings }
+        } else {
+            Write-Host "==> cargo clippy (fault-injection, hosted-client) (skipped; outside fault closure)" -ForegroundColor Cyan
+        }
+
+        if ($workerClippyNoDefault) {
+            Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings }
+        } else {
+            Write-Host "==> cargo clippy (no default features) (skipped; outside no_default closure)" -ForegroundColor Cyan
+        }
+
+        Step-TestRun "worker: targeted nextest" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @WorkerArgs }
+        $review = (& $pythonCommand scripts/automation/review_check.py | Out-String).Trim()
+        if ($review) {
+            Write-Host $review
+            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-core -p pqvcs-server-sim --lib --test integration -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
+        }
+        Write-Host "Worker checks passed (targeted tests only; full CI still required)." -ForegroundColor Green
+        exit 0
+    }
+
     if (Test-StepEnabled "Format") {
         $pythonCommand = Resolve-PythonCommand "the parallel rustfmt check"
         Step "cargo fmt --check" { & $pythonCommand scripts/check_fmt.py }
@@ -1101,17 +1362,6 @@ try {
     }
     if (Test-StepEnabled "ClippyNoDefault") {
         Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings }
-    }
-    if ($Worker) {
-        Step-TestRun "worker: targeted nextest" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @WorkerArgs }
-        $pythonCommand = Resolve-PythonCommand "scripts/automation/review_check.py"
-        $review = (& $pythonCommand scripts/automation/review_check.py | Out-String).Trim()
-        if ($review) {
-            Write-Host $review
-            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-core -p pqvcs-server-sim --lib --test integration -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
-        }
-        Write-Host "Worker checks passed (targeted tests only; full CI still required)." -ForegroundColor Green
-        exit 0
     }
 
     function Invoke-BinaryConformanceSuites {
