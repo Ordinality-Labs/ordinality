@@ -174,6 +174,19 @@ pub enum CliError {
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
     AgentWindow,
+    /// An agent operation attempted to modify paths outside its signed delegation scope.
+    #[error(
+        "{}",
+        format_agent_scope_violation(.paths, .allow_patterns, .deny_patterns)
+    )]
+    AgentScopeViolation {
+        /// Escaped repository-relative paths rejected by the delegation scope.
+        paths: Vec<String>,
+        /// Escaped active allow patterns from the delegation scope.
+        allow_patterns: Vec<String>,
+        /// Escaped active deny patterns from the delegation scope.
+        deny_patterns: Vec<String>,
+    },
     /// `ord agent` was given arguments it refuses.
     #[error("invalid agent arguments: {0}")]
     BadAgentArgs(&'static str),
@@ -310,6 +323,7 @@ impl CliError {
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
+            Self::AgentScopeViolation { .. } => "agent_scope_violation",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::NeedsYes => "confirmation_required",
             Self::Verify { .. } => "verification_failed",
@@ -344,6 +358,34 @@ fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
             conflicted.join(", ")
         )
     }
+}
+
+fn format_agent_scope_violation(
+    paths: &[String],
+    allow_patterns: &[String],
+    deny_patterns: &[String],
+) -> String {
+    let rejected = if paths.is_empty() {
+        "(unknown path)".to_owned()
+    } else {
+        paths.join(", ")
+    };
+    let allow = if allow_patterns.is_empty() {
+        "(none)".to_owned()
+    } else {
+        allow_patterns.join(", ")
+    };
+    let mut details = format!("allowed: {allow}");
+    if !deny_patterns.is_empty() {
+        details.push_str("; denied: ");
+        details.push_str(&deny_patterns.join(", "));
+    }
+    let hint = match paths.first() {
+        Some(first) if paths.len() == 1 => format!("run 'ord restore {first}'"),
+        Some(first) => format!("run 'ord restore {first}' (or restore each out-of-scope path)"),
+        None => "run 'ord restore <path>'".to_owned(),
+    };
+    format!("path(s) out of delegation scope: {rejected} ({details}; hint: {hint})")
 }
 
 #[cfg(test)]
@@ -401,6 +443,21 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.contains("ord git colocate"), "{shown}");
         assert_eq!(err.stable_kind(), "not_colocated");
+    }
+
+    #[test]
+    fn agent_scope_violation_lists_paths_patterns_and_restore_hint() {
+        let err = CliError::AgentScopeViolation {
+            paths: vec!["Cargo.toml".to_owned()],
+            allow_patterns: vec!["docs/**".to_owned()],
+            deny_patterns: vec!["docs/secret/**".to_owned()],
+        };
+        let shown = err.to_string();
+        assert!(shown.contains("Cargo.toml"), "{shown}");
+        assert!(shown.contains("allowed: docs/**"), "{shown}");
+        assert!(shown.contains("denied: docs/secret/**"), "{shown}");
+        assert!(shown.contains("ord restore Cargo.toml"), "{shown}");
+        assert_eq!(err.stable_kind(), "agent_scope_violation");
     }
 
     #[test]
