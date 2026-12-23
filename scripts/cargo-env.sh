@@ -71,5 +71,13 @@ if [ -z "${CARGO_INCREMENTAL:-}" ]; then
     esac
 fi
 
+# Skip aws-lc-sys CPU jitter entropy initialization in dev and test builds
+# invoked by local hooks and check scripts; release builds do not source this
+# helper. Set AWS_LC_SYS_NO_JITTER_ENTROPY=0 in the shell to keep default
+# jitter entropy.
+if [ -z "${AWS_LC_SYS_NO_JITTER_ENTROPY:-}" ]; then
+    export AWS_LC_SYS_NO_JITTER_ENTROPY=1
+fi
+
 unset _cargo_env_os _cargo_env_arch _cargo_env_sysroot _cargo_env_cr _cargo_env_sysroot_bin
 unset -f _cargo_env_mold_link_works

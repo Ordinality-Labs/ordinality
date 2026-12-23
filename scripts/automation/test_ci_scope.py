@@ -4476,8 +4476,18 @@ elif "files" in payload:
                 self.assertIsNotNone(env_match, f"missing env block in job {job_name}")
                 assert env_match is not None
                 env_lines = {line.strip() for line in env_match.group(1).splitlines()}
+                self.assertIn('AWS_LC_SYS_NO_JITTER_ENTROPY: "1"', env_lines)
                 self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
+
+        sign_action_match = re.search(
+            r"^  linux_sign_action:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(sign_action_match, "missing linux_sign_action in check.yml")
+        assert sign_action_match is not None
+        self.assertNotIn("AWS_LC_SYS_NO_JITTER_ENTROPY", sign_action_match.group(1))
 
 
 if __name__ == "__main__":

@@ -1904,6 +1904,51 @@ class GitHooksTest(unittest.TestCase):
         self.assertEqual(override_res.returncode, 0, override_res.stdout + override_res.stderr)
         self.assertEqual(override_res.stdout, "DEV=off\nTEST=packed\n")
 
+    def test_cargo_env_exports_aws_lc_no_jitter_default_and_respects_overrides(self):
+        cargo_env = ROOT / "scripts" / "cargo-env.sh"
+        cmd = (
+            "set -eu\n"
+            f'. "{shell_path(cargo_env)}"\n'
+            'printf "JITTER=%s\\n" "${AWS_LC_SYS_NO_JITTER_ENTROPY-<unset>}"\n'
+            "if command -v _cargo_env_mold_link_works >/dev/null 2>&1; then\n"
+            "  printf 'LEAKED_FN=_cargo_env_mold_link_works\\n'\n"
+            "fi\n"
+            "printf '===VARS===\\n'\n"
+            "set\n"
+        )
+
+        def run_case(preset):
+            env = os.environ.copy()
+            if preset is None:
+                env.pop("AWS_LC_SYS_NO_JITTER_ENTROPY", None)
+            else:
+                env["AWS_LC_SYS_NO_JITTER_ENTROPY"] = preset
+            res = subprocess.run(
+                [self.sh, "-c", cmd],
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            header, _, vars_dump = res.stdout.partition("===VARS===\n")
+            jitter = None
+            for line in header.splitlines():
+                if line.startswith("JITTER="):
+                    jitter = line.split("=", 1)[1]
+                self.assertFalse(line.startswith("LEAKED_FN="), f"leaked helper function: {line}")
+            leaked_vars = [
+                line.split("=", 1)[0]
+                for line in vars_dump.splitlines()
+                if line.startswith("_cargo_env_")
+            ]
+            self.assertEqual(leaked_vars, [], f"leaked temporary variables: {leaked_vars}")
+            return jitter
+
+        self.assertEqual(run_case(None), "1")
+        self.assertEqual(run_case(""), "1")
+        self.assertEqual(run_case("0"), "0")
+        self.assertEqual(run_case("false"), "false")
+
     def test_pre_commit_selects_host_platform_rust_flag_and_fails_open_when_omitted(self):
         self.init_hook_repo()
         bin_dir = self.make_cargo_stubs()

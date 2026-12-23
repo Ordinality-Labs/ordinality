@@ -114,6 +114,117 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         self.assertIn('[string]$ActiveUnitsFile = ""', text)
         self.assertIn("function Record-CargoJsonUnits", text)
 
+    def test_check_ps1_declares_aws_lc_no_jitter_save_default_and_restore(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn("$hadAwsLcNoJitter = Test-Path Env:AWS_LC_SYS_NO_JITTER_ENTROPY", text)
+        self.assertIn("$originalAwsLcNoJitter = $env:AWS_LC_SYS_NO_JITTER_ENTROPY", text)
+        self.assertIn(
+            'if ([string]::IsNullOrEmpty($env:AWS_LC_SYS_NO_JITTER_ENTROPY)) { $env:AWS_LC_SYS_NO_JITTER_ENTROPY = "1" }',
+            text,
+        )
+        self.assertIn(
+            "if ($hadAwsLcNoJitter) { $env:AWS_LC_SYS_NO_JITTER_ENTROPY = $originalAwsLcNoJitter } else { Remove-Item Env:AWS_LC_SYS_NO_JITTER_ENTROPY -ErrorAction SilentlyContinue }",
+            text,
+        )
+
+    @unittest.skipUnless(
+        shutil.which("pwsh"),
+        "pwsh is required to execute scripts/check.ps1",
+    )
+    def test_check_ps1_defaults_aws_lc_no_jitter_preserves_override_and_restores_env(self) -> None:
+        bin_dir = self.tmp_root / "jitter_bin"
+        bin_dir.mkdir()
+        env_log = self.tmp_root / "jitter-cargo-env.jsonl"
+        cargo_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            log_file = Path(os.environ["STUB_CARGO_ENV_LOG"])
+            with log_file.open("a", encoding="utf-8") as handle:
+                handle.write(
+                    json.dumps(
+                        {
+                            "args": args,
+                            "aws_lc_no_jitter": os.environ.get("AWS_LC_SYS_NO_JITTER_ENTROPY"),
+                        }
+                    )
+                    + "\\n"
+                )
+            if len(args) >= 2 and args[0] == "nextest" and args[1] == "archive":
+                if "--archive-file" in args:
+                    idx = args.index("--archive-file")
+                    if idx + 1 < len(args):
+                        archive = Path(args[idx + 1])
+                        archive.parent.mkdir(parents=True, exist_ok=True)
+                        archive.write_bytes(b"stub-nextest-archive")
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo", cargo_stub)
+        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
+
+        def run_case(name: str, preset: str | None) -> tuple[list[dict[str, object]], str, str]:
+            if env_log.exists():
+                env_log.unlink()
+            archive_path = self.tmp_root / f"{name}-archive.tar.zst"
+            env = os.environ.copy()
+            env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+            env["STUB_CARGO_ENV_LOG"] = str(env_log)
+            env["RUSTC_WRAPPER"] = ""
+            env.pop("CI", None)
+            if preset is None:
+                env.pop("AWS_LC_SYS_NO_JITTER_ENTROPY", None)
+            else:
+                env["AWS_LC_SYS_NO_JITTER_ENTROPY"] = preset
+            check_ps1_escaped = str(CHECK_PS1).replace("'", "''")
+            archive_escaped = str(archive_path).replace("'", "''")
+            ps_command = (
+                "$LASTEXITCODE = 0; "
+                f"& '{check_ps1_escaped}' -CiBuild -ArchiveFile '{archive_escaped}'; "
+                "$rc = $LASTEXITCODE; "
+                'Write-Output ("AFTER_PRESENT=" + (Test-Path Env:AWS_LC_SYS_NO_JITTER_ENTROPY)); '
+                '$afterVal = if ($null -eq $env:AWS_LC_SYS_NO_JITTER_ENTROPY) { "<unset>" } else { $env:AWS_LC_SYS_NO_JITTER_ENTROPY }; '
+                'Write-Output ("AFTER_VALUE=" + $afterVal); '
+                "exit $rc"
+            )
+            proc = subprocess.run(
+                ["pwsh", "-NoProfile", "-Command", ps_command],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, f"{name}: {proc.stdout}{proc.stderr}")
+            records = [
+                json.loads(line)
+                for line in env_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            after_present = ""
+            after_value = ""
+            for line in proc.stdout.splitlines():
+                if line.startswith("AFTER_PRESENT="):
+                    after_present = line.split("=", 1)[1]
+                elif line.startswith("AFTER_VALUE="):
+                    after_value = line.split("=", 1)[1]
+            return records, after_present, after_value
+
+        records, after_present, after_value = run_case("unset", None)
+        self.assertTrue(records, "expected at least one cargo invocation")
+        self.assertEqual([r["aws_lc_no_jitter"] for r in records], ["1"] * len(records))
+        self.assertEqual(after_present, "False")
+        self.assertEqual(after_value, "<unset>")
+
+        records, after_present, after_value = run_case("override_zero", "0")
+        self.assertTrue(records, "expected at least one cargo invocation")
+        self.assertEqual([r["aws_lc_no_jitter"] for r in records], ["0"] * len(records))
+        self.assertEqual(after_present, "True")
+        self.assertEqual(after_value, "0")
+
     @unittest.skipUnless(
         shutil.which("pwsh"),
         "pwsh is required to execute scripts/check.ps1",
