@@ -2294,6 +2294,40 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Stages a stored regular/executable object by streaming it directly to a
+    /// temporary file, retrying once after invalidating cached ancestors and
+    /// recreating missing parents if an external process removed an empty
+    /// parent directory after planning.
+    fn stage_object_file_recreating_parents(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        target: &ObjectId,
+        exec: bool,
+        use_syncfs: bool,
+    ) -> Result<Result<(PathBuf, PendingSync), PreparedWrite>, CliError> {
+        match self.stage_object_regular_file(path, abs, target, exec, use_syncfs)? {
+            Ok(staged) => Ok(Ok(staged)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Some(first) = ancestors(path).next() {
+                    self.dir_cache.invalidate(first);
+                }
+                if let Err(r) = self.make_parents(path)? {
+                    return Ok(Err(PreparedWrite::Unmat(r)));
+                }
+                match self.stage_object_regular_file(path, abs, target, exec, use_syncfs)? {
+                    Ok(staged) => Ok(Ok(staged)),
+                    Err(err) if is_busy(&err) => {
+                        Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
+                    }
+                    Err(err) => Err(io_err(abs, err)),
+                }
+            }
+            Err(err) if is_busy(&err) => Ok(Err(PreparedWrite::Pending(state::reason::IN_USE))),
+            Err(err) => Err(io_err(abs, err)),
+        }
+    }
+
     /// Stages a symlink, retrying once after invalidating cached ancestors if
     /// an external process removed an empty parent directory after planning.
     fn stage_link_recreating_parents(
@@ -2352,11 +2386,10 @@ impl<'a> Ctx<'a> {
 
         match e.kind {
             EntryKind::File | EntryKind::Executable => {
-                let bytes = read_file(self.store(), &e.target)?;
-                let (temp, pending_sync) = match self.stage_file_recreating_parents(
+                let (temp, pending_sync) = match self.stage_object_file_recreating_parents(
                     path,
                     &abs,
-                    &bytes,
+                    &e.target,
                     e.kind == EntryKind::Executable,
                     use_syncfs,
                 )? {
@@ -2448,28 +2481,49 @@ impl<'a> Ctx<'a> {
         use_syncfs: bool,
     ) -> io::Result<(PathBuf, PendingSync)> {
         let (temp, file) = self.stage_file(path, abs, bytes, exec)?;
+        Self::finalize_pending_sync(temp, file, use_syncfs, Some(bytes.len()))
+    }
+
+    fn stage_object_regular_file(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        target: &ObjectId,
+        exec: bool,
+        use_syncfs: bool,
+    ) -> Result<io::Result<(PathBuf, PendingSync)>, CliError> {
+        let (temp, file) = match self.stage_object_file(path, abs, target, exec)? {
+            Ok(staged) => staged,
+            Err(err) => return Ok(Err(err)),
+        };
+        Ok(Self::finalize_pending_sync(temp, file, use_syncfs, None))
+    }
+
+    fn finalize_pending_sync(
+        temp: PathBuf,
+        file: File,
+        use_syncfs: bool,
+        bytes_hint: Option<usize>,
+    ) -> io::Result<(PathBuf, PendingSync)> {
         #[cfg(target_os = "linux")]
         if use_syncfs {
             use std::os::unix::fs::MetadataExt;
-            let dev = match file.metadata() {
-                Ok(m) => m.dev(),
+            let meta = match file.metadata() {
+                Ok(m) => m,
                 Err(err) => {
                     drop(file);
                     let _ = fs::remove_file(&temp);
                     return Err(err);
                 }
             };
+            let dev = meta.dev();
+            let bytes =
+                bytes_hint.unwrap_or_else(|| usize::try_from(meta.len()).unwrap_or(usize::MAX));
             drop(file);
-            return Ok((
-                temp,
-                PendingSync::SyncFs {
-                    dev,
-                    bytes: bytes.len(),
-                },
-            ));
+            return Ok((temp, PendingSync::SyncFs { dev, bytes }));
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = use_syncfs;
+        let _ = (use_syncfs, bytes_hint);
         Ok((temp, PendingSync::File(file)))
     }
 

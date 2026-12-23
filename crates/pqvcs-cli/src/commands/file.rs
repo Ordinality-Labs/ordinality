@@ -20,7 +20,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -29,7 +29,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::file_diff::match_lines;
-use super::file_search::{is_binary_content, PatternMatcher};
+use super::file_search::{is_binary_content, PatternMatcher, BINARY_SNIFF_LEN};
 use super::integrate::load_change;
 use super::log::{
     format_time, hex_prefix, io_err, prefix, print, print_paged, warn_unreadable_key, Listing,
@@ -358,8 +358,16 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(KernelError::InvalidParams("path is not a file").into());
     }
 
-    let bytes = read_file(repo.store(), &target_id)?;
-    write_raw_stdout(&bytes)
+    let mut reader = open_file(repo.store(), &target_id)?;
+    let mut out = io::stdout().lock();
+    while let Some(chunk) = reader.next_chunk()? {
+        match out.write_all(chunk) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(e) => return Err(io_err(PathBuf::from("stdout"), e)),
+        }
+    }
+    Ok(())
 }
 
 /// Lists tracked files in a revision tree in deterministic sorted order.
@@ -450,22 +458,21 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
                         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
                             continue;
                         }
-                        let bytes = read_file(repo.store(), &entry.target)?;
-                        if is_binary_content(&bytes) {
-                            continue;
-                        }
                         let path_str = bytes_to_json_str(path);
-                        for (idx_0, line) in split_lines(&bytes).into_iter().enumerate() {
-                            if matcher.is_match(line) {
-                                let line_no = u64::try_from(idx_0.saturating_add(1)).unwrap_or(0);
+                        search_file_streaming(
+                            repo.store(),
+                            &entry.target,
+                            &matcher,
+                            |line_no, line| {
+                                let line_no = u64::try_from(line_no).unwrap_or(0);
                                 let line_str = bytes_to_json_str(line);
                                 arr.object(|m| {
                                     m.field_str("path", &path_str);
                                     m.field_u64("line_number", line_no);
                                     m.field_str("line", &line_str);
                                 });
-                            }
-                        }
+                            },
+                        )?;
                     }
                     Ok(())
                 })?;
@@ -487,7 +494,8 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         return print(&out);
     }
 
-    let mut matches: Vec<(Vec<u8>, usize, Vec<u8>)> = Vec::new();
+    let style = ctx.presentation().style();
+    let mut out = String::new();
     let mut skipped_conflicted: Vec<&[u8]> = Vec::new();
     for (path, entry) in &entries {
         if !matches_any_filter(path, &filters) {
@@ -500,32 +508,22 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
             continue;
         }
-        let bytes = read_file(repo.store(), &entry.target)?;
-        if is_binary_content(&bytes) {
-            continue;
-        }
-        for (idx_0, line) in split_lines(&bytes).into_iter().enumerate() {
-            if matcher.is_match(line) {
-                matches.push((path.clone(), idx_0.saturating_add(1), line.to_vec()));
-            }
-        }
+        let styled_path = style.path(&escape(path));
+        search_file_streaming(repo.store(), &entry.target, &matcher, |line_no, line| {
+            let _ = writeln!(
+                out,
+                "{}:{}:{}",
+                styled_path,
+                style.line_number(&line_no.to_string()),
+                escape(line)
+            );
+        })?;
     }
 
     for path in &skipped_conflicted {
         eprintln!(
             "ord: warning: skipping conflicted path {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
             escape(path)
-        );
-    }
-    let style = ctx.presentation().style();
-    let mut out = String::new();
-    for (path, line_no, line) in &matches {
-        let _ = writeln!(
-            out,
-            "{}:{}:{}",
-            style.path(&escape(path)),
-            style.line_number(&line_no.to_string()),
-            escape(line)
         );
     }
     print_paged(&out, ctx)
@@ -851,6 +849,91 @@ fn parse_line_range(spec: &str) -> Result<(usize, usize), CliError> {
     Ok((start, end))
 }
 
+/// Streams a tracked file chunk-by-chunk, skipping binary files after
+/// inspecting at most [`BINARY_SNIFF_LEN`] leading bytes, and matching text
+/// lines across chunk boundaries with identical line-splitting semantics to
+/// [`split_lines`].
+fn search_file_streaming(
+    store: &dyn ObjectStore,
+    target: &ObjectId,
+    matcher: &PatternMatcher,
+    mut on_match: impl FnMut(usize, &[u8]),
+) -> Result<(), CliError> {
+    let mut reader = open_file(store, target)?;
+    let Some(first) = reader.next_chunk()? else {
+        return Ok(());
+    };
+
+    let mut line_buf: Vec<u8> = Vec::new();
+    let mut line_no: usize = 0;
+
+    if first.len() >= BINARY_SNIFF_LEN {
+        if is_binary_content(first) {
+            return Ok(());
+        }
+        feed_search_chunk(first, matcher, &mut line_buf, &mut line_no, &mut on_match);
+    } else {
+        let mut prefix = first.to_vec();
+        while prefix.len() < BINARY_SNIFF_LEN {
+            let Some(chunk) = reader.next_chunk()? else {
+                break;
+            };
+            prefix.extend_from_slice(chunk);
+        }
+        if is_binary_content(&prefix) {
+            return Ok(());
+        }
+        feed_search_chunk(&prefix, matcher, &mut line_buf, &mut line_no, &mut on_match);
+    }
+
+    while let Some(chunk) = reader.next_chunk()? {
+        feed_search_chunk(chunk, matcher, &mut line_buf, &mut line_no, &mut on_match);
+    }
+
+    if !line_buf.is_empty() {
+        let line = line_buf.strip_suffix(b"\r").unwrap_or(&line_buf);
+        line_no = line_no.saturating_add(1);
+        if matcher.is_match(line) {
+            on_match(line_no, line);
+        }
+    }
+    Ok(())
+}
+
+fn feed_search_chunk(
+    chunk: &[u8],
+    matcher: &PatternMatcher,
+    line_buf: &mut Vec<u8>,
+    line_no: &mut usize,
+    on_match: &mut impl FnMut(usize, &[u8]),
+) {
+    let mut rest = chunk;
+    while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
+        let (head, after_nl) = match rest.split_at_checked(pos) {
+            Some((h, tail)) => (h, tail.get(1..).unwrap_or_default()),
+            None => break,
+        };
+        *line_no = line_no.saturating_add(1);
+        if line_buf.is_empty() {
+            let line = head.strip_suffix(b"\r").unwrap_or(head);
+            if matcher.is_match(line) {
+                on_match(*line_no, line);
+            }
+        } else {
+            line_buf.extend_from_slice(head);
+            let line = line_buf.strip_suffix(b"\r").unwrap_or(line_buf);
+            if matcher.is_match(line) {
+                on_match(*line_no, line);
+            }
+            line_buf.clear();
+        }
+        rest = after_nl;
+    }
+    if !rest.is_empty() {
+        line_buf.extend_from_slice(rest);
+    }
+}
+
 fn bytes_to_json_str(bytes: &[u8]) -> Cow<'_, str> {
     match std::str::from_utf8(bytes) {
         Ok(text) => Cow::Borrowed(text),
@@ -858,45 +941,5 @@ fn bytes_to_json_str(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
-fn write_raw_stdout(bytes: &[u8]) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    match out.write_all(bytes) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        Err(e) => Err(io_err(PathBuf::from("stdout"), e)),
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn split_lines_handles_empty_lf_crlf_and_no_trailing_newline() {
-        assert!(split_lines(b"").is_empty());
-        assert_eq!(split_lines(b"\n"), vec![&b""[..]]);
-        assert_eq!(split_lines(b"a\nb\n"), vec![&b"a"[..], &b"b"[..]]);
-        assert_eq!(split_lines(b"a\r\nb\r\n"), vec![&b"a"[..], &b"b"[..]]);
-        assert_eq!(split_lines(b"a\nb"), vec![&b"a"[..], &b"b"[..]]);
-    }
-
-    #[test]
-    fn parse_line_range_validates_bounds() {
-        assert_eq!(parse_line_range("1,5").unwrap(), (1, 5));
-        assert_eq!(parse_line_range("3,3").unwrap(), (3, 3));
-        assert!(parse_line_range("0,5").is_err());
-        assert!(parse_line_range("5,3").is_err());
-        assert!(parse_line_range("1").is_err());
-        assert!(parse_line_range("a,b").is_err());
-    }
-
-    #[test]
-    fn path_filter_matches_exact_file_and_directory_prefix() {
-        let filters = vec![b"src".to_vec()];
-        assert!(matches_any_filter(b"src", &filters));
-        assert!(matches_any_filter(b"src/lib.rs", &filters));
-        assert!(!matches_any_filter(b"src2/lib.rs", &filters));
-        assert!(matches_any_filter(b"anything", &[]));
-        assert!(matches_any_filter(b"anything", &[Vec::new()]));
-    }
-}
+mod tests;

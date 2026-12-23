@@ -756,6 +756,49 @@ fn enforces_tree_budget_depth_limit() {
 }
 
 #[test]
+fn large_binary_merge_rejects_via_prefix_without_loading_all_chunks() {
+    let store = CountingStore::new();
+    let mut base_bytes = vec![0x00u8; 3 << 20];
+    let mut ours_bytes = vec![0x00u8; 3 << 20];
+    let mut theirs_bytes = vec![0x00u8; 3 << 20];
+    base_bytes[0] = 1;
+    ours_bytes[0] = 2;
+    theirs_bytes[0] = 3;
+
+    let base = store_tree(
+        &store.inner,
+        &[(b"asset.bin", EntryKind::File, &base_bytes)],
+    );
+    let ours = store_tree(
+        &store.inner,
+        &[(b"asset.bin", EntryKind::File, &ours_bytes)],
+    );
+    let theirs = store_tree(
+        &store.inner,
+        &[(b"asset.bin", EntryKind::File, &theirs_bytes)],
+    );
+
+    store.clear_gets();
+    let res = merge_trees(
+        &store,
+        HashAlgorithm::Sha384,
+        &base,
+        &ours,
+        &theirs,
+        ConflictOrigin::Merge,
+    )
+    .unwrap();
+    assert_eq!(res.conflicts, vec![b"asset.bin".to_vec()]);
+    // 3 tree gets + 1 manifest get + 1 first-chunk get = 5 gets total
+    // (short-circuits on base prefix without loading remaining chunks or ours/theirs).
+    let total_gets = store.gets.borrow().len();
+    assert!(
+        total_gets <= 6,
+        "expected prefix short-circuit, got {total_gets} store.get calls"
+    );
+}
+
+#[test]
 fn composes_three_way_conflict_into_multi_conflict_v2() {
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let base = store_tree(&store, &[(b"a.txt", EntryKind::File, b"base\n")]);
