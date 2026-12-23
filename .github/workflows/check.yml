@@ -32,6 +32,7 @@ jobs:
       rust: ${{ steps.scope.outputs.rust }}
       linux_rust: ${{ steps.scope.outputs.linux_rust }}
       windows_rust: ${{ steps.scope.outputs.windows_rust }}
+      static_scripts: ${{ steps.scope.outputs.static_scripts }}
       actions: ${{ steps.scope.outputs.actions }}
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
@@ -234,7 +235,7 @@ jobs:
   linux_static:
     name: check (linux static)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
+    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.static_scripts == 'true')
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
@@ -669,6 +670,7 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
           SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
+          SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
           SCOPE_ACTIONS: ${{ needs.scope.outputs.actions }}
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
@@ -684,7 +686,7 @@ jobs:
           LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
@@ -730,9 +732,19 @@ jobs:
             echo "Draft pull request had unexpected Linux job result."
             exit 1
           elif [[ "$SCOPE_LINUX_RUST" != "true" ]]; then
+            linux_static_ok=false
+            if [[ "$SCOPE_STATIC_SCRIPTS" == "true" ]]; then
+              if [[ "$LINUX_STATIC_RESULT" == "success" ]]; then
+                linux_static_ok=true
+              fi
+            else
+              if [[ "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ]]; then
+                linux_static_ok=true
+              fi
+            fi
             if [[ "$LINUX_AUTOMATION_RESULT" == "success" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
-                  ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
+                  "$linux_static_ok" == "true" &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
                   ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
                   "$sign_action_ok" == "true" ]]; then
@@ -742,6 +754,9 @@ jobs:
             fi
             if [[ "$LINUX_AUTOMATION_RESULT" != "success" ]]; then
               echo "linux_automation failed, was cancelled, or did not complete (result=$LINUX_AUTOMATION_RESULT)."
+            fi
+            if [[ "$linux_static_ok" != "true" ]]; then
+              echo "linux_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
             fi
             if [[ "$sign_action_ok" != "true" ]]; then
               echo "linux_sign_action failed, was cancelled, or did not complete (result=$LINUX_SIGN_ACTION_RESULT, required=$need_sign_action)."
@@ -1108,7 +1123,7 @@ jobs:
   windows_static:
     name: check (windows static)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'
+    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.windows_rust == 'true' || needs.scope.outputs.static_scripts == 'true')
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -1555,6 +1570,7 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
           SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}
+          SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
           SCOPE_TIER: ${{ needs.scope.outputs.tier }}
           EVENT_NAME: ${{ github.event_name }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
@@ -1569,7 +1585,7 @@ jobs:
           WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_fault_build result: $WINDOWS_FAULT_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
@@ -1580,16 +1596,42 @@ jobs:
             echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$SCOPE_SKIP" == "true" || "$SCOPE_WINDOWS_RUST" != "true" ]]; then
+          if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
                   ( "$WINDOWS_FAULT_RESULT" == "skipped" || "$WINDOWS_FAULT_RESULT" == "success" ) &&
                   ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
-              echo "Windows checks were skipped because this run did not require Windows Rust checks."
+              echo "Windows checks were skipped for draft pull request."
               exit 0
             fi
+            echo "Draft pull request had unexpected Windows job result."
+            exit 1
+          elif [[ "$SCOPE_WINDOWS_RUST" != "true" ]]; then
+            windows_static_ok=false
+            if [[ "$SCOPE_STATIC_SCRIPTS" == "true" ]]; then
+              if [[ "$WINDOWS_STATIC_RESULT" == "success" ]]; then
+                windows_static_ok=true
+              fi
+            else
+              if [[ "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ]]; then
+                windows_static_ok=true
+              fi
+            fi
+            if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
+                  ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
+                  "$windows_static_ok" == "true" &&
+                  ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
+                  ( "$WINDOWS_FAULT_RESULT" == "skipped" || "$WINDOWS_FAULT_RESULT" == "success" ) &&
+                  ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
+              echo "Windows Rust checks were skipped because this run did not require Windows Rust checks."
+              exit 0
+            fi
+            if [[ "$windows_static_ok" != "true" ]]; then
+              echo "windows_static failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
+            fi
+            exit 1
           fi
           for flag_pair in \
             "fault:$SCOPE_FAULT" \
