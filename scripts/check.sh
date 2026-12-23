@@ -482,18 +482,24 @@ run_m8_binary_conformance_suite() {
     local target_dir ord_bin
     target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
     ord_bin="${ORD_M8_REPLAY_BIN:-}"
-    if [[ -z "$ord_bin" && -x "${target_dir%/}/debug/ord" ]]; then
+    if [[ -z "$ord_bin" ]]; then
         ord_bin="${target_dir%/}/debug/ord"
+        if [[ ! -x "$ord_bin" ]]; then
+            cargo build --locked -q -p pqvcs-cli --bin ord
+        fi
     fi
-    if [[ -n "$ord_bin" ]]; then
-        env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
-    else
-        "$python" -m unittest docs/m8/test_qualification_cases.py
-    fi
+    env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
 }
 
 run_binary_conformance_suites() {
-    step "conformance suites (docs/m8 binary)" run_m8_binary_conformance_suite
+    local target_dir ord_bin
+    target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
+    ord_bin="${ORD_M8_REPLAY_BIN:-}"
+    if [[ -z "$ord_bin" ]]; then
+        step "cargo build (pqvcs-cli)" cargo build --locked -q -p pqvcs-cli --bin ord
+        ord_bin="${target_dir%/}/debug/ord"
+    fi
+    step "conformance suites (docs/m8 binary)" env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
 }
 
 resolve_onramp_bash() {
