@@ -22,12 +22,13 @@ use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, View};
-use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
 use crate::common::{
-    self, inspect_read_only, join, key_store, with_write_repo, write_work, OrdHarness, Rng,
+    self, agent_signer_with_key, inspect_read_only, join, key_store, load_change, load_view,
+    with_write_repo, write_work, OrdHarness, Rng,
 };
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
 
@@ -83,42 +84,15 @@ fn init_repo(ord: &OrdHarness) -> InitFixture {
     }
 }
 
-fn load_view(repo: &Repo, id: &ObjectId) -> View {
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Change {
-    Change::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
 fn agent_for(repo: &Repo, device: &Signer, agent_secret: &SecretKey, run: [u8; 16]) -> Signer {
-    let device_key = match device {
-        Signer::Device(key) => key,
-        Signer::Agent { .. } => panic!("the fixture signer is the device key"),
-    };
-    let key = agent_secret.key_pair().unwrap();
-    let now = SystemClock.now();
-    let delegation = DelegationRecord {
-        delegator: device_key.key_id(),
-        agent_public_key: key.public().clone(),
-        workload: b"local:undo-property".to_vec(),
-        agent_run: run.to_vec(),
-        scopes: vec![DelegationScope {
-            repository: repo.config().repository.to_vec(),
-            patterns: vec![b"**".to_vec()],
-            actions: vec![ActionType::Land],
-        }],
-        not_before: now,
-        expiry: now + 3_600_000,
-    };
-    let delegation = SignedRecord::sign(&delegation, device_key, repo.config().profile).unwrap();
-    let delegation_id = delegation.entry_id(repo.config().hash);
-    Signer::Agent {
-        key,
-        delegation,
-        delegation_id,
+    agent_signer_with_key(
+        repo,
+        device,
+        agent_secret.key_pair().unwrap(),
         run,
-    }
+        b"local:undo-property",
+        false,
+    )
 }
 
 /// Adds rescue and run closed Operations that do not change the View. The

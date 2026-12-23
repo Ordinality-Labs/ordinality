@@ -20,7 +20,7 @@
 //! This command reads; it does not verify. A tampered Operation_Log can name
 //! a signer it was not signed by, and `ord verify` is what finds that.
 
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, Read};
@@ -33,7 +33,7 @@ use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgor
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{parse_commit_body, GitSyncRecord, Origin};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
+use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::KernelError;
@@ -56,8 +56,9 @@ use crate::term::{
     shortest_unique_prefixes, Presentation, Style, MIN_UNIQUE_PREFIX,
 };
 use crate::trust::TrustStore;
+use crate::wc::merge::split_lines;
 use crate::wc::state::Entry;
-use crate::wc::tree::{self, EmptyDirs};
+use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod topo;
 
@@ -769,7 +770,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
         let want_details = query.stat || query.name_status;
-        let mut flat_cache: HashMap<ObjectId, BTreeMap<Vec<u8>, Entry>> = HashMap::new();
+        let mut tree_cache = TreeCache::new(self.repo.store());
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         if want_details {
             for id in ordered {
@@ -780,7 +781,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     self.repo,
                     &change,
                     changes,
-                    &mut flat_cache,
+                    &mut tree_cache,
                     query.name_status,
                     query.stat,
                 )?;
@@ -1476,23 +1477,7 @@ enum StatCounts {
     Binary,
 }
 
-fn cached_flatten_tree(
-    repo: &Repo,
-    tree_id: &ObjectId,
-    cache: &mut HashMap<ObjectId, BTreeMap<Vec<u8>, Entry>>,
-) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
-    if let Some(flat) = cache.get(tree_id) {
-        return Ok(flat.clone());
-    }
-    let bytes = repo.store().get(tree_id)?;
-    let tree = Tree::decode(&bytes).map_err(KernelError::from)?;
-    let mut flat = BTreeMap::new();
-    tree::flatten(repo.store(), &tree, &mut flat, None, EmptyDirs::Omit)?;
-    cache.insert(tree_id.clone(), flat.clone());
-    Ok(flat)
-}
-
-fn read_text_lines(repo: &Repo, entry: Option<&Entry>) -> Result<Option<Vec<Vec<u8>>>, CliError> {
+fn read_text_blob(repo: &Repo, entry: Option<&Entry>) -> Result<Option<Vec<u8>>, CliError> {
     let Some(entry) = entry else {
         return Ok(Some(Vec::new()));
     };
@@ -1506,14 +1491,7 @@ fn read_text_lines(repo: &Repo, entry: Option<&Entry>) -> Result<Option<Vec<Vec<
     {
         return Ok(None);
     }
-    if bytes.is_empty() {
-        return Ok(Some(Vec::new()));
-    }
-    let lines = bytes
-        .split_inclusive(|&b| b == b'\n')
-        .map(<[u8]>::to_vec)
-        .collect();
-    Ok(Some(lines))
+    Ok(Some(bytes))
 }
 
 fn compute_stat_counts(
@@ -1521,14 +1499,14 @@ fn compute_stat_counts(
     before: Option<&Entry>,
     after: Option<&Entry>,
 ) -> Result<StatCounts, CliError> {
-    let Some(old_lines) = read_text_lines(repo, before)? else {
+    let Some(old_bytes) = read_text_blob(repo, before)? else {
         return Ok(StatCounts::Binary);
     };
-    let Some(new_lines) = read_text_lines(repo, after)? else {
+    let Some(new_bytes) = read_text_blob(repo, after)? else {
         return Ok(StatCounts::Binary);
     };
-    let old_refs: Vec<&[u8]> = old_lines.iter().map(Vec::as_slice).collect();
-    let new_refs: Vec<&[u8]> = new_lines.iter().map(Vec::as_slice).collect();
+    let old_refs = split_lines(&old_bytes);
+    let new_refs = split_lines(&new_bytes);
     let matched = file_diff::match_lines(&old_refs, &new_refs).len();
     let deletions = old_refs.len().saturating_sub(matched);
     let insertions = new_refs.len().saturating_sub(matched);
@@ -1580,11 +1558,11 @@ fn revision_file_details(
     repo: &Repo,
     change: &Change,
     changes: &mut HashMap<ObjectId, Change>,
-    flat_cache: &mut HashMap<ObjectId, BTreeMap<Vec<u8>, Entry>>,
+    tree_cache: &mut TreeCache<'_>,
     show_name_status: bool,
     show_stat: bool,
 ) -> Result<Vec<String>, CliError> {
-    let before = if let Some(parent_id) = change.parents.first() {
+    let diff = if let Some(parent_id) = change.parents.first() {
         let parent_tree = if let Some(parent) = changes.get(parent_id) {
             parent.tree.clone()
         } else {
@@ -1597,17 +1575,10 @@ fn revision_file_details(
         if parent_tree == change.tree {
             return Ok(Vec::new());
         }
-        cached_flatten_tree(repo, &parent_tree, flat_cache)?
+        tree_cache.diff_trees_with(&parent_tree, &change.tree, EmptyDirs::Omit)?
     } else {
-        BTreeMap::new()
+        tree_cache.diff_from_empty_with(&change.tree, EmptyDirs::Omit)?
     };
-
-    let after = cached_flatten_tree(repo, &change.tree, flat_cache)?;
-    let all_paths: BTreeSet<&[u8]> = before
-        .keys()
-        .chain(after.keys())
-        .map(Vec::as_slice)
-        .collect();
 
     struct ChangedFile<'a> {
         path: &'a [u8],
@@ -1617,9 +1588,9 @@ fn revision_file_details(
     }
 
     let mut changed: Vec<ChangedFile<'_>> = Vec::new();
-    for path in all_paths {
-        let b = before.get(path);
-        let a = after.get(path);
+    for (path, entry) in &diff {
+        let b = entry.old.as_ref();
+        let a = entry.new.as_ref();
         if b == a {
             continue;
         }
@@ -1632,7 +1603,7 @@ fn revision_file_details(
             (None, None) => continue,
         };
         changed.push(ChangedFile {
-            path,
+            path: path.as_slice(),
             status,
             before: b,
             after: a,

@@ -962,7 +962,7 @@ impl<'a> Verify<'a> {
                             self.fail(k, format!("missing object {}", commit.revision.render()));
                             return Ok(());
                         };
-                        let validated = match validate::validate_commit_record(
+                        if let Err(violation) = validate::validate_commit_record(
                             commit_id,
                             commit,
                             &mut expected_format,
@@ -970,17 +970,7 @@ impl<'a> Verify<'a> {
                             change,
                             &mapping,
                             &claims,
-                        ) {
-                            Ok(validated) => validated,
-                            Err(violation) => {
-                                self.fail(k, violation.to_string());
-                                return Ok(());
-                            }
-                        };
-                        if let Err(violation) = validate::validate_parent_order(
-                            &validated.non_boundary_parents,
-                            &sync_git_ids,
-                            &mapping,
+                            Some(&sync_git_ids),
                         ) {
                             self.fail(k, violation.to_string());
                             return Ok(());
@@ -1011,6 +1001,7 @@ impl<'a> Verify<'a> {
                         change,
                         &mapping,
                         &claims,
+                        None,
                     ) {
                         self.fail(k, violation.to_string());
                         return Ok(());

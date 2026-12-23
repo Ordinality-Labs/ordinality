@@ -1215,6 +1215,119 @@ fn build_tree_enforces_tree_budget_depth_limit() {
 }
 
 #[test]
+fn diff_from_empty_with_omit_matches_flatten_omit() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let empty_dir = put_tree(&store, Vec::new());
+    let sub_dir = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"nested.txt".to_vec(),
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"nested"),
+        }],
+    );
+    let root = put_tree(
+        &store,
+        vec![
+            TreeEntry {
+                name: b"a.txt".to_vec(),
+                kind: EntryKind::File,
+                target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"a"),
+            },
+            TreeEntry {
+                name: b"empty_dir".to_vec(),
+                kind: EntryKind::Directory,
+                target: empty_dir,
+            },
+            TreeEntry {
+                name: b"sub".to_vec(),
+                kind: EntryKind::Directory,
+                target: sub_dir,
+            },
+        ],
+    );
+
+    let mut expected_flat = BTreeMap::new();
+    flatten(
+        &store,
+        &Tree::decode(&store.get(&root).unwrap()).unwrap(),
+        &mut expected_flat,
+        None,
+        EmptyDirs::Omit,
+    )
+    .unwrap();
+    let expected: BTreeMap<Vec<u8>, TreeDiffEntry> = expected_flat
+        .into_iter()
+        .map(|(path, entry)| {
+            (
+                path,
+                TreeDiffEntry {
+                    old: None,
+                    new: Some(entry),
+                },
+            )
+        })
+        .collect();
+
+    let mut cache = TreeCache::new(&store);
+    let actual = cache.diff_from_empty_with(&root, EmptyDirs::Omit).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn tree_cache_with_max_entries_evicts_least_recently_used() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let t1 = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"one.txt".to_vec(),
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"one"),
+        }],
+    );
+    let t2 = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"two.txt".to_vec(),
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"two"),
+        }],
+    );
+    let t3 = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"three.txt".to_vec(),
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"three"),
+        }],
+    );
+
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::with_max_entries(&counting, 2);
+
+    cache.load(&t1).unwrap();
+    cache.load(&t2).unwrap();
+    assert_eq!(cache.trees.len(), 2);
+    assert_eq!(counting.read_ids().len(), 2);
+
+    // Touch t1 so t2 becomes least recently used.
+    cache.load(&t1).unwrap();
+    assert_eq!(counting.read_ids().len(), 2);
+
+    // Loading t3 must evict t2 while keeping t1 cached.
+    cache.load(&t3).unwrap();
+    assert_eq!(cache.trees.len(), 2);
+    assert_eq!(counting.read_ids().len(), 3);
+
+    // t1 is still a cache hit; t2 requires a fresh store read.
+    cache.load(&t1).unwrap();
+    assert_eq!(counting.read_ids().len(), 3);
+    cache.load(&t2).unwrap();
+    assert_eq!(counting.read_ids().len(), 4);
+    assert_eq!(cache.trees.len(), 2);
+}
+
+#[test]
 fn inspect_object_caches_blobs_within_budget_and_skips_oversized_or_manifest() {
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::object::Blob;
