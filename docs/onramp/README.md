@@ -9,7 +9,7 @@ Two signature profiles are available:
 | `default` | Composite ML-DSA-87 + ECDSA P-384 ([RFC 10073](https://www.rfc-editor.org/rfc/rfc10073)), `id-MLDSA87-ECDSA-P384-SHA512` | Most projects. It stays secure if either algorithm is broken. |
 | `strict` | ML-DSA-87 only | Projects that want a post-quantum algorithm only. |
 
-The byte formats are in [format.md](format.md). The GitHub Action is described in [actions/sign/README.md](../../actions/sign/README.md).
+The byte formats are in [format.md](format.md). The GitHub Action is described in [actions/sign/README.md](../../actions/sign/README.md), with a copy-pasteable starter workflow in [examples/ci/sign-release.yml](../../examples/ci/sign-release.yml).
 
 ## Install
 
@@ -214,7 +214,7 @@ Violating any of these rules exits with status `2`:
 
 ## Default builds and interim builds
 
-Release binaries, and `cargo install` with default features, are **Default_Builds**: default-profile keys and signatures use the RFC 10073 algorithm ID `id-MLDSA87-ECDSA-P384-SHA512`. `pqvcs-sign --version` says `default build`.
+Source builds with default features (including `cargo install --locked --path crates/pqvcs-sign`) are **Default_Builds**: default-profile keys and signatures use the RFC 10073 algorithm ID `id-MLDSA87-ECDSA-P384-SHA512`. `pqvcs-sign --version` says `default build`.
 
 Building from source with `--no-default-features` gives an **Interim_Build**, which lacks the ML-DSA context-string support RFC 10073 needs. Its default-profile keys and signatures use the interim ID `pqvcs-interim-MLDSA87-ECDSA-P384-SHA512`. Default_Builds verify interim signatures. An Interim_Build can't load RFC-bound keys or verify RFC 10073 signatures, and says "unsupported in this build" instead of reporting a bad signature. Interim keys and RFC keys are different keys with different Key_IDs: moving from one to the other means a new key and a new published Key_ID.
 

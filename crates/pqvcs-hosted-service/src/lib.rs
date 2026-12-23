@@ -39,6 +39,12 @@ pub mod m8_production_service;
 /// M8 quarantined recovery coordination and canary rollout controls.
 pub mod recovery;
 
+mod lifecycle_journal;
+use lifecycle_journal::{CachedArchiveState, CachedTimeHighWater};
+pub use lifecycle_journal::{
+    DEFAULT_LIFECYCLE_COMPACTION_INTERVAL, LIFECYCLE_JOURNAL_HEAD_BYTES, LIFECYCLE_JOURNAL_HEAD_TAG,
+};
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
@@ -3138,78 +3144,6 @@ fn replay_lifecycle_audit_chains(
     Ok(chains)
 }
 
-struct LifecycleAtomicCommitter<'a> {
-    executor: &'a mut dyn FencedOperationExecutor,
-    subject_digest: [u8; 48],
-    intent: OperationIntent,
-    expected_revision: u64,
-    expected_fence: FenceToken,
-    state: Vec<u8>,
-    result: Vec<u8>,
-    effect_digest: [u8; 48],
-    success: Option<TransactionSuccess>,
-    inert_retry_success: Option<TransactionSuccess>,
-}
-
-impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
-    fn commit_mutation_with_audit(
-        &mut self,
-        mutation: &ScopedMutationFact,
-        audit_event: &AuditEvent,
-    ) -> Result<pqvcs_server_ops::hosted_operations::AuditCommitReceipt, HostedOperationsError>
-    {
-        if self.success.is_some() || self.inert_retry_success.is_some() {
-            return Err(HostedOperationsError::InvalidInput(
-                "duplicate atomic lifecycle commit",
-            ));
-        }
-        if mutation.subject_digest != self.subject_digest
-            || mutation.effect_digest != self.effect_digest
-        {
-            return Err(HostedOperationsError::InvalidInput(
-                "lifecycle mutation effect binding",
-            ));
-        }
-        let audit = audit_event.payload().to_vec();
-        let expected_audit_digest = sha384(&audit);
-        let tx_request = OperationRequest {
-            intent: self.intent.clone(),
-            objects: Vec::new(),
-            commit: CommitInput {
-                expected_revision: self.expected_revision,
-                expected_fence: self.expected_fence,
-                state: self.state.clone(),
-                result: self.result.clone(),
-                audit,
-                outbox: Vec::new(),
-                quota: Vec::new(),
-                journal_entry: None,
-                journal_backfill: Vec::new(),
-            },
-        };
-        let success = self
-            .executor
-            .execute(tx_request)
-            .map_err(control_plane_operations_failure)?;
-        if success.disposition == TransactionDisposition::InertRetry {
-            self.inert_retry_success = Some(success);
-            return Err(HostedOperationsError::AuditIndeterminate);
-        }
-        if success.receipt.revision != mutation.revision
-            || success.receipt.audit_digest != expected_audit_digest
-            || success.receipt.state_digest != sha384(&self.state)
-            || success.receipt.result != self.result
-        {
-            return Err(HostedOperationsError::AuditChainMismatchAfterCommit);
-        }
-        let receipt = pqvcs_server_ops::hosted_operations::AuditCommitReceipt {
-            commit_sequence: success.receipt.revision,
-        };
-        self.success = Some(success);
-        Ok(receipt)
-    }
-}
-
 /// Durable archive/export lifecycle worker over a scoped state and object store.
 pub struct LifecycleWorker<S> {
     store: S,
@@ -3217,6 +3151,9 @@ pub struct LifecycleWorker<S> {
     transaction_executor: Option<Box<dyn FencedOperationExecutor + Send>>,
     operations_audit: Option<ControlPlaneAuditState>,
     pending_context: Option<LifecycleTransactionContext>,
+    cached_service: Option<CachedArchiveState>,
+    cached_time: Option<CachedTimeHighWater>,
+    compaction_interval: u64,
 }
 
 impl<S> LifecycleWorker<S>
@@ -3231,7 +3168,18 @@ where
             transaction_executor: None,
             operations_audit: None,
             pending_context: None,
+            cached_service: None,
+            cached_time: None,
+            compaction_interval: DEFAULT_LIFECYCLE_COMPACTION_INTERVAL,
         }
+    }
+
+    /// Overrides the periodic checkpoint compaction interval (number of journal
+    /// mutations between compacted checkpoint entries). Zero disables automatic
+    /// periodic compaction.
+    pub fn with_compaction_interval(mut self, interval: u64) -> Self {
+        self.compaction_interval = interval;
+        self
     }
 
     /// Installs the M8 fenced transaction coordinator, mandatory custody
@@ -3294,334 +3242,6 @@ where
         &mut self.store
     }
 
-    fn load_service(
-        &mut self,
-    ) -> Result<
-        (
-            HostedArchiveService,
-            Option<pqvcs_hosted_store::StateSnapshot>,
-        ),
-        LifecycleError,
-    > {
-        match self.store.load(&self.subject)? {
-            Some(snapshot) => {
-                let mut service = HostedArchiveService::decode_state_snapshot(&snapshot.bytes)?;
-                service.migrate_legacy_exports(&mut self.store)?;
-                Ok((service, Some(snapshot)))
-            }
-            None => Ok((HostedArchiveService::new(), None)),
-        }
-    }
-
-    fn load_time_high_water(
-        &mut self,
-    ) -> Result<(u64, Option<pqvcs_hosted_store::StateSnapshot>), LifecycleError> {
-        match self.store.load(ARCHIVE_TIME_SUBJECT)? {
-            Some(snapshot) => {
-                let bytes: [u8; 8] = snapshot
-                    .bytes
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| malformed("service time high-water"))?;
-                Ok((u64::from_be_bytes(bytes), Some(snapshot)))
-            }
-            None => Ok((0, None)),
-        }
-    }
-
-    /// Persistently advances the trusted-time high-water mark before a checked
-    /// lifecycle operation. An interval ending before the durable high-water
-    /// mark is a regression and fails closed before any byte is released or
-    /// any purge reservation is created. Overlapping intervals are permitted;
-    /// only their maximum end advances the mark.
-    fn advance_trusted_time(
-        &mut self,
-        interval: pqvcs_server_foundation::time::TimeIntervalMs,
-    ) -> Result<(), LifecycleError> {
-        for _ in 0..MAX_COMMIT_ROUNDS {
-            let (high_water, snapshot) = self.load_time_high_water()?;
-            if interval.end_ms() < high_water {
-                return Err(LifecycleError::TimeRegressed);
-            }
-            let next_high_water = high_water.max(interval.end_ms());
-            if next_high_water == high_water && snapshot.is_some() {
-                return Ok(());
-            }
-            let (revision, fence) = snapshot.as_ref().map_or((0, FenceToken::new(0)), |state| {
-                (state.revision, state.fence)
-            });
-            let next_fence = FenceToken::new(fence.get().saturating_add(1));
-            let bytes = next_high_water.to_be_bytes();
-            let audit = logical_digest(b"lifecycle-time-audit", &bytes);
-            match self.store.commit(
-                ARCHIVE_TIME_SUBJECT,
-                revision,
-                fence,
-                next_fence,
-                &bytes,
-                &audit,
-                &[],
-            ) {
-                Ok(_) => return Ok(()),
-                Err(
-                    StorageFailure::GenerationMismatch { .. }
-                    | StorageFailure::FenceMismatch { .. },
-                ) => continue,
-                Err(error) => return Err(LifecycleError::Store(error)),
-            }
-        }
-        Err(LifecycleError::Store(StorageFailure::Busy))
-    }
-
-    fn reload_durable_audit_chains(&mut self) -> Result<(), LifecycleError> {
-        let Some(audit_state) = self.operations_audit.as_mut() else {
-            return Ok(());
-        };
-        let binding = audit_state.binding;
-        let expected_revision = self
-            .store
-            .load(&self.subject)?
-            .map_or(0, |snapshot| snapshot.revision);
-        let payloads = self
-            .transaction_executor
-            .as_mut()
-            .ok_or_else(|| malformed("lifecycle transaction executor absent"))?
-            .read_audit_payloads(&self.subject)?;
-        let chains =
-            replay_lifecycle_audit_chains(&self.subject, binding, &payloads, expected_revision)?;
-        if let Some(audit_state) = self.operations_audit.as_mut() {
-            audit_state.chains = chains;
-        }
-        Ok(())
-    }
-
-    fn map_tx_outcome<T>(error: TransactionFailure) -> Result<HostOutcome<T>, LifecycleError> {
-        match error {
-            TransactionFailure::Conflict(_) => Ok(HostOutcome::Conflict),
-            TransactionFailure::Indeterminate => Ok(HostOutcome::Indeterminate),
-            TransactionFailure::QuotaExceeded | TransactionFailure::Unavailable => {
-                Ok(HostOutcome::Unavailable)
-            }
-            TransactionFailure::InvalidInput(message) => Err(malformed(message)),
-            TransactionFailure::Corrupted => Err(LifecycleError::Store(StorageFailure::Corrupted)),
-        }
-    }
-
-    fn mutation_transactional<T>(
-        &mut self,
-        operation: &[u8],
-        request_id: &HostedRequestId,
-        logical_input: &[u8],
-        work: &LifecycleWork<'_, S, T>,
-        encode: &dyn Fn(&T) -> Result<Vec<u8>, LifecycleError>,
-        decode: &dyn Fn(&[u8]) -> Result<T, LifecycleError>,
-    ) -> Result<HostOutcome<T>, LifecycleError> {
-        let context = self.pending_context.take();
-        let default_scope_digest = self
-            .operations_audit
-            .as_ref()
-            .ok_or_else(|| malformed("lifecycle operations audit absent"))?
-            .binding
-            .scope_digest;
-        let (actor, scope_digest, request_digest) = match context {
-            Some(ctx) => {
-                let scope_digest = hosted_scope_digest(&ctx.scope)
-                    .map_err(|_| malformed("lifecycle scope digest"))?;
-                (ctx.actor, scope_digest, ctx.request_digest)
-            }
-            None => (
-                "lifecycle-worker".to_owned(),
-                default_scope_digest,
-                logical_digest(operation, logical_input),
-            ),
-        };
-        let intent = OperationIntent {
-            operation: operation.to_vec(),
-            request_id: request_id.as_bytes().to_vec(),
-            subject: self.subject.clone(),
-            actor: actor.as_bytes().to_vec(),
-            request_digest,
-        };
-
-        let resolution = self
-            .transaction_executor
-            .as_mut()
-            .expect("transactional executor checked")
-            .resolve_operation(operation, request_id.as_bytes());
-        let mut pending_fence = None;
-        match resolution {
-            Ok(FencedResolution::Committed {
-                intent: stored,
-                receipt,
-            }) => {
-                if stored != intent {
-                    return Ok(HostOutcome::Conflict);
-                }
-                let snapshot = self.store.load(&self.subject)?;
-                let (expected_revision, expected_fence) = snapshot
-                    .as_ref()
-                    .map_or((0, FenceToken::new(0)), |s| (s.revision, s.fence));
-                let retry_request = OperationRequest {
-                    intent,
-                    objects: Vec::new(),
-                    commit: CommitInput {
-                        expected_revision,
-                        expected_fence,
-                        state: receipt.state_digest.to_vec(),
-                        result: receipt.result.clone(),
-                        audit: receipt.audit_digest.to_vec(),
-                        outbox: Vec::new(),
-                        quota: Vec::new(),
-                        journal_entry: None,
-                        journal_backfill: Vec::new(),
-                    },
-                };
-                let success = match self
-                    .transaction_executor
-                    .as_mut()
-                    .expect("transactional executor checked")
-                    .execute(retry_request)
-                {
-                    Ok(success) => success,
-                    Err(failure) => return Self::map_tx_outcome(failure),
-                };
-                let local_audit_count = self
-                    .operations_audit
-                    .as_ref()
-                    .map(|audit| {
-                        audit
-                            .chains
-                            .values()
-                            .map(AuditChain::event_count)
-                            .sum::<u64>()
-                    })
-                    .unwrap_or(0);
-                if local_audit_count < success.receipt.revision {
-                    self.reload_durable_audit_chains()?;
-                }
-                return decode_stored_outcome(&success.receipt.result, decode);
-            }
-            Ok(FencedResolution::Pending {
-                intent: stored,
-                reservation_fence,
-            }) => {
-                if stored != intent {
-                    return Ok(HostOutcome::Conflict);
-                }
-                pending_fence = Some(reservation_fence);
-            }
-            Ok(FencedResolution::Absent) => {}
-            Err(failure) => return Self::map_tx_outcome(failure),
-        }
-
-        let (mut service, snapshot) = self.load_service()?;
-        let outcome = work(&mut service, &mut self.store)?;
-        if !matches!(outcome, HostOutcome::Accepted(_)) {
-            if let Some(reservation_fence) = pending_fence {
-                if let Err(failure) = self
-                    .transaction_executor
-                    .as_mut()
-                    .expect("transactional executor checked")
-                    .abort_pending_operation(operation, request_id.as_bytes(), reservation_fence)
-                {
-                    return Self::map_tx_outcome(failure);
-                }
-            }
-            return Ok(outcome);
-        }
-
-        let after = service.encode_state_snapshot()?;
-        let encoded_result = encode_stored_outcome(&outcome, encode)?;
-        let (expected_revision, expected_fence) = snapshot
-            .as_ref()
-            .map_or((0, FenceToken::new(0)), |s| (s.revision, s.fence));
-        let next_revision = expected_revision
-            .checked_add(1)
-            .ok_or_else(|| malformed("lifecycle revision overflow"))?;
-        let subject_digest = sha384(&self.subject);
-        let effect_digest = lifecycle_effect_digest(&after, &encoded_result);
-        let action = lifecycle_audit_action(operation)?;
-
-        let Some(audit_state) = self.operations_audit.as_mut() else {
-            return Err(malformed("lifecycle operations audit absent"));
-        };
-        let mut scope_chain = match audit_state.chains.get(&scope_digest) {
-            Some(chain) => chain.clone(),
-            None => {
-                AuditChain::new(scope_digest).map_err(|_| malformed("lifecycle audit scope"))?
-            }
-        };
-        let fact = AuditEventFact {
-            scope_digest,
-            actor_alias: operations_actor_alias(&scope_digest, &actor),
-            request_digest,
-            action,
-            subject_digest,
-            revision: next_revision,
-            outcome: AuditOutcome::Accepted,
-            time_ms: audit_state.binding.event_time_ms(),
-        };
-        let mutation = ScopedMutationFact {
-            subject_digest,
-            revision: next_revision,
-            effect_digest,
-        };
-
-        enum CommitOutcome {
-            Accepted,
-            InertRetry(Box<TransactionSuccess>),
-        }
-        let commit_outcome = {
-            let executor = self
-                .transaction_executor
-                .as_mut()
-                .expect("transactional executor checked");
-            let mut committer = LifecycleAtomicCommitter {
-                executor: &mut **executor,
-                subject_digest,
-                intent,
-                expected_revision,
-                expected_fence,
-                state: after,
-                result: encoded_result,
-                effect_digest,
-                success: None,
-                inert_retry_success: None,
-            };
-            let commit_result =
-                commit_scoped_mutation(&mut scope_chain, &mut committer, fact, mutation);
-            if let Some(inert_success) = committer.inert_retry_success.take() {
-                CommitOutcome::InertRetry(Box::new(inert_success))
-            } else {
-                if let Err(error) = commit_result {
-                    return match error {
-                        HostedOperationsError::AuditConflict => Ok(HostOutcome::Conflict),
-                        HostedOperationsError::AuditIndeterminate => Ok(HostOutcome::Indeterminate),
-                        HostedOperationsError::AuditUnavailable
-                        | HostedOperationsError::CapacityExceeded(_) => {
-                            Ok(HostOutcome::Unavailable)
-                        }
-                        HostedOperationsError::AuditChainMismatchAfterCommit => {
-                            Err(LifecycleError::Store(StorageFailure::Corrupted))
-                        }
-                        HostedOperationsError::InvalidInput(msg) => Err(malformed(msg)),
-                        _ => Err(malformed("lifecycle atomic audit commit failure")),
-                    };
-                }
-                audit_state.chains.insert(scope_digest, scope_chain);
-                CommitOutcome::Accepted
-            }
-        };
-
-        match commit_outcome {
-            CommitOutcome::InertRetry(success) => {
-                self.reload_durable_audit_chains()?;
-                decode_stored_outcome(&success.receipt.result, decode)
-            }
-            CommitOutcome::Accepted => Ok(outcome),
-        }
-    }
-
     fn mutation<T>(
         &mut self,
         operation: &[u8],
@@ -3679,30 +3299,49 @@ where
         }
 
         for _ in 0..MAX_COMMIT_ROUNDS {
-            let (mut service, snapshot) = self.load_service()?;
-            let snapshot_is_v2 = snapshot.as_ref().is_some_and(|s| {
-                s.bytes
-                    .starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG)
-            });
-            let before_audit_len = service.audit_operations().len();
-            let outcome = work(&mut service, &mut self.store)?;
-            let after = service.encode_state_snapshot()?;
-            let changed = if snapshot_is_v2 {
-                after.as_slice() != snapshot.as_ref().unwrap().bytes.as_slice()
-            } else if snapshot.is_none() {
-                !service.is_empty_state()
-            } else {
-                service.audit_operations().len() != before_audit_len
-                    || matches!(
+            self.ensure_cached_service()?;
+            let (outcome, deltas, revision, fence, legacy_snapshot) = {
+                let cached = self
+                    .cached_service
+                    .as_mut()
+                    .expect("cached service hydrated");
+                cached.service.clear_pending_deltas();
+                let outcome = match work(&mut cached.service, &mut self.store) {
+                    Ok(outcome) => outcome,
+                    Err(err) => {
+                        self.cached_service = None;
+                        return Err(err);
+                    }
+                };
+                let deltas = cached.service.take_deltas();
+                (
+                    outcome,
+                    deltas,
+                    cached.revision,
+                    cached.fence,
+                    cached.legacy_snapshot,
+                )
+            };
+            let changed = !deltas.is_empty()
+                || (legacy_snapshot
+                    && matches!(
                         outcome,
                         HostOutcome::Accepted(_) | HostOutcome::Indeterminate
-                    )
-            };
+                    ));
             if changed {
-                let (revision, fence) =
-                    snapshot.as_ref().map_or((0, FenceToken::new(0)), |state| {
-                        (state.revision, state.fence)
-                    });
+                let after = {
+                    let cached = self
+                        .cached_service
+                        .as_ref()
+                        .expect("cached service hydrated");
+                    match cached.service.encode_state_snapshot() {
+                        Ok(bytes) => bytes,
+                        Err(err) => {
+                            self.cached_service = None;
+                            return Err(LifecycleError::from(err));
+                        }
+                    }
+                };
                 let next_fence = FenceToken::new(fence.get().saturating_add(1));
                 let audit = logical_digest(b"lifecycle-audit", &after);
                 match self.store.commit(
@@ -3714,12 +3353,25 @@ where
                     &audit,
                     &[],
                 ) {
-                    Ok(_) => {}
+                    Ok(committed) => {
+                        if let Some(cached) = self.cached_service.as_mut() {
+                            cached.revision = committed.revision;
+                            cached.fence = committed.fence;
+                            cached.entry_count = committed.revision;
+                            cached.legacy_snapshot = true;
+                        }
+                    }
                     Err(
                         StorageFailure::GenerationMismatch { .. }
                         | StorageFailure::FenceMismatch { .. },
-                    ) => continue,
-                    Err(error) => return Err(LifecycleError::Store(error)),
+                    ) => {
+                        self.cached_service = None;
+                        continue;
+                    }
+                    Err(error) => {
+                        self.cached_service = None;
+                        return Err(LifecycleError::Store(error));
+                    }
                 }
             }
             let encoded = encode_stored_outcome(&outcome, encode)?;
@@ -3999,8 +3651,12 @@ where
         now_ms: u64,
         scope_service: &HostedScopeService,
     ) -> Result<HostOutcome<ExportArtifact>, LifecycleError> {
-        let (service, _) = self.load_service()?;
-        Ok(service.download_export(
+        self.ensure_cached_service()?;
+        let cached = self
+            .cached_service
+            .as_ref()
+            .expect("cached service hydrated");
+        Ok(cached.service.download_export(
             caller,
             scope,
             export_request_id,
