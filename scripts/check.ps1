@@ -1328,13 +1328,14 @@ try {
             param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$metadataPath, [string]$pyCmd, [int]$maxJobs)
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
+            $env:PYTHONDONTWRITEBYTECODE = "1"
             Set-Location -LiteralPath $root
 
             $stepSpecs = @(
                 @{ Prefix = (Join-Path $tmpDir "m9_corpus"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") },
                 @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") },
-                @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
                 @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pyCmd; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
+                @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
                 @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @("--metadata-path", $metadataPath, ".") },
                 @{ Prefix = (Join-Path $tmpDir "m8_lab"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/m8-lab", "-p", "test_*.py") },
                 @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
