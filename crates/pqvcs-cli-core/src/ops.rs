@@ -372,7 +372,7 @@ impl OpIndex {
 
 /// Whether `op` is a view-changing non-undo Operation that `ord undo` can
 /// target and that supersedes earlier undos for `ord redo`.
-fn is_undoable_op(op: &IndexedOp) -> bool {
+pub fn is_undoable_op(op: &IndexedOp) -> bool {
     match op.op_type {
         op_type::SNAPSHOT
         | op_type::SAVE

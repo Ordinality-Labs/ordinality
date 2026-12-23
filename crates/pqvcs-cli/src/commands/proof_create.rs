@@ -1129,6 +1129,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
     .and_then(|rendered| super::save::write_stdout(&rendered))
     .map_err(|source| CliError::RecordedThenFailed {
         op: super::save::id_prefix(&save_op),
+        undoable: true,
         source: Box::new(source),
     });
 

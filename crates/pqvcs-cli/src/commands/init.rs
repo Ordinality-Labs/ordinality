@@ -109,6 +109,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
             op: id_prefix(&op),
+            undoable: false,
             source: Box::new(source),
         });
     }

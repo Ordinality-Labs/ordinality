@@ -314,10 +314,11 @@ impl KeyStore {
     }
 
     fn load_with_pair(&self, entry: &str) -> Result<Option<(SecretKey, KeyPair)>, KeyStoreError> {
-        match fs::symlink_metadata(self.path(entry)) {
+        let path = self.path(entry);
+        match fs::symlink_metadata(&path) {
             Ok(_) => self.load_existing(entry).map(Some),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(source) => Err(unreadable(entry, source)),
+            Err(source) => Err(unreadable(entry, &path, source)),
         }
     }
 
@@ -351,6 +352,7 @@ impl KeyStore {
         let path = self.path(entry);
         let damaged = || KeyStoreError::Damaged {
             entry: entry.to_owned(),
+            path: path.clone(),
         };
         let bytes = read_private_entry(&self.dir, entry, &path)?.ok_or_else(damaged)?;
         let text = std::str::from_utf8(&bytes).map_err(|_| damaged())?;
@@ -578,9 +580,10 @@ fn io_error(path: &Path, source: io::Error) -> KeyStoreError {
     }
 }
 
-fn unreadable(entry: &str, source: io::Error) -> KeyStoreError {
+fn unreadable(entry: &str, path: &Path, source: io::Error) -> KeyStoreError {
     KeyStoreError::Unreadable {
         entry: entry.to_owned(),
+        path: path.to_path_buf(),
         source,
     }
 }
@@ -713,15 +716,15 @@ fn read_private_entry(
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|source| unreadable(entry, source.into()))?,
+        .map_err(|source| unreadable(entry, path, source.into()))?,
     );
     let metadata = file
         .metadata()
-        .map_err(|source| unreadable(entry, source))?;
+        .map_err(|source| unreadable(entry, path, source))?;
     let (mut file, meta) =
-        require_regular_file(file, metadata).map_err(|source| unreadable(entry, source))?;
+        require_regular_file(file, metadata).map_err(|source| unreadable(entry, path, source))?;
     check_private(path, &meta)?;
-    read_key_from_file(&mut file).map_err(|source| unreadable(entry, source))
+    read_key_from_file(&mut file).map_err(|source| unreadable(entry, path, source))
 }
 
 #[cfg(not(unix))]
@@ -732,7 +735,7 @@ fn read_private_entry(
 ) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreError> {
     check_private_dir(dir)?;
     read_private_key_file(path).map_err(|err| match err {
-        KeyStoreError::Io { source, .. } => unreadable(entry, source),
+        KeyStoreError::Io { source, .. } => unreadable(entry, path, source),
         other => other,
     })
 }

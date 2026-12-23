@@ -28,7 +28,7 @@ use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
 use crate::keys::LazySigner;
-use crate::ops::OpIndex;
+use crate::ops::{is_undoable_op, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
 use crate::wc::conflict;
@@ -64,23 +64,9 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
-    let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
-    let snapshot_op = if idx.ops().len() == ops_before {
-        None
-    } else {
-        idx.ops().last().map(|op| op.op_id.clone())
-    };
-    let (report, mut bridge) = match snapshot {
+    let (report, mut bridge) = match super::prepare(&repo, &mut idx, &signer, &key_store, &[]) {
         Ok(prepared) => prepared,
-        Err(source) => {
-            return Err(match snapshot_op {
-                Some(op) => CliError::RecordedThenFailed {
-                    op: revision_prefix(&op),
-                    source: Box::new(source),
-                },
-                None => source,
-            });
-        }
+        Err(source) => return Err(wrap_recorded_error(&idx, ops_before, source)),
     };
     let result = (|| {
         for warning in &report.warnings {
@@ -106,15 +92,23 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
     if let Err(source) = result {
-        return Err(match snapshot_op {
-            Some(op) => CliError::RecordedThenFailed {
-                op: revision_prefix(&op),
-                source: Box::new(source),
-            },
-            None => source,
-        });
+        return Err(wrap_recorded_error(&idx, ops_before, source));
     }
     Ok(())
+}
+
+fn wrap_recorded_error(idx: &OpIndex, ops_before: usize, source: CliError) -> CliError {
+    if idx.ops().len() == ops_before {
+        return source;
+    }
+    match idx.ops().last() {
+        Some(op) => CliError::RecordedThenFailed {
+            op: revision_prefix(&op.op_id),
+            undoable: is_undoable_op(op),
+            source: Box::new(source),
+        },
+        None => source,
+    }
 }
 
 struct ConflictItem {

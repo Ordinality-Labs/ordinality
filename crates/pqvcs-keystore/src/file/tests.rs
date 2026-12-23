@@ -57,8 +57,12 @@ fn symlinked_key_file_is_refused() {
     let store = KeyStore::file(&dir);
     let load_err = store.load("link").unwrap_err();
     assert!(
-        matches!(&load_err, KeyStoreError::Unreadable { entry, .. } if entry == "link"),
+        matches!(&load_err, KeyStoreError::Unreadable { entry, path, .. } if entry == "link" && *path == link),
         "{load_err:?}"
+    );
+    assert!(
+        load_err.to_string().contains(&link.display().to_string()),
+        "{load_err}"
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -72,7 +76,7 @@ fn dangling_symlink_key_file_is_refused() {
     let store = KeyStore::file(&dir);
     let load_err = store.load("dangling").unwrap_err();
     assert!(
-        matches!(&load_err, KeyStoreError::Unreadable { entry, .. } if entry == "dangling"),
+        matches!(&load_err, KeyStoreError::Unreadable { entry, path, .. } if entry == "dangling" && *path == link),
         "{load_err:?}"
     );
     let _ = fs::remove_dir_all(&dir);
@@ -120,7 +124,7 @@ fn non_regular_key_files_are_refused() {
     let store = KeyStore::file(&dir);
     let store_dir_err = store.load("subdir").unwrap_err();
     assert!(
-        matches!(&store_dir_err, KeyStoreError::Unreadable { entry, source } if entry == "subdir" && source.kind() == io::ErrorKind::InvalidData),
+        matches!(&store_dir_err, KeyStoreError::Unreadable { entry, path, source } if entry == "subdir" && *path == subdir && source.kind() == io::ErrorKind::InvalidData),
         "{store_dir_err:?}"
     );
 
@@ -137,7 +141,7 @@ fn non_regular_key_files_are_refused() {
         );
         let store_fifo_err = store.load("pipe").unwrap_err();
         assert!(
-            matches!(&store_fifo_err, KeyStoreError::Unreadable { entry, source } if entry == "pipe" && source.kind() == io::ErrorKind::InvalidData),
+            matches!(&store_fifo_err, KeyStoreError::Unreadable { entry, path, source } if entry == "pipe" && *path == fifo && source.kind() == io::ErrorKind::InvalidData),
             "{store_fifo_err:?}"
         );
     }

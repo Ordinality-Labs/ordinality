@@ -71,6 +71,7 @@ pub(crate) fn after_snapshot(snapshot_op: Option<&ObjectId>, err: CliError) -> C
     match snapshot_op {
         Some(op) => CliError::RecordedThenFailed {
             op: id_prefix(op),
+            undoable: true,
             source: Box::new(err),
         },
         None => err,

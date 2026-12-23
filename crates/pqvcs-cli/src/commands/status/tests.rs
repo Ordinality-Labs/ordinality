@@ -490,3 +490,169 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
     assert!(rendered.contains("\"status\":\"active\""));
     assert!(rendered.contains("\"branch\":\"main\""));
 }
+
+#[test]
+fn wrap_recorded_error_matches_undoability_of_trailing_prepare_ops() {
+    use pqvcs_kernel::git::GitSyncRecord;
+    use pqvcs_kernel::history::ChangeId;
+
+    use crate::ops::record;
+    use crate::ops::test_support::{init, revision, snapshot, view};
+
+    let mut f = fixture();
+    let _init_op = init(&mut f);
+
+    // 1. No new op recorded -> original error returned unwrapped.
+    let before = f.idx.ops().len();
+    let unchanged = wrap_recorded_error(&f.idx, before, CliError::GitBusy);
+    assert!(matches!(unchanged, CliError::GitBusy), "{unchanged:?}");
+
+    // 2. Trailing SNAPSHOT -> undoable.
+    let before = f.idx.ops().len();
+    let (snap_op, snap_rev) = snapshot(&mut f, ChangeId::random().unwrap(), b"snap");
+    let err = wrap_recorded_error(&f.idx, before, CliError::GitBusy);
+    assert!(
+        matches!(&err, CliError::RecordedThenFailed { op, undoable: true, .. } if op == &revision_prefix(&snap_op)),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("run 'ord undo' to take it back"));
+
+    // Helper to store a minimal GitSyncRecord.
+    let make_sync = |repo: &Repo| -> ObjectId {
+        let sync = GitSyncRecord::new(
+            ObjectFormat::Sha1,
+            HeadState::Unborn(b"refs/heads/main".to_vec()),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+        repo.store().put(&sync.encode().unwrap()).unwrap()
+    };
+
+    // 3. Trailing GIT_EXPORT (same view) -> non-undoable.
+    let current_view = load_view(f.repo.store(), f.idx.current_view().unwrap()).unwrap();
+    let export_sync = make_sync(&f.repo);
+    let before = f.idx.ops().len();
+    let export_op = record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::GIT_EXPORT,
+        &current_view,
+        std::slice::from_ref(&export_sync),
+        None,
+    )
+    .unwrap();
+    let err = wrap_recorded_error(&f.idx, before, CliError::GitBusy);
+    assert!(
+        matches!(&err, CliError::RecordedThenFailed { op, undoable: false, .. } if op == &revision_prefix(&export_op)),
+        "{err:?}"
+    );
+    assert!(!err.to_string().contains("ord undo"), "{err}");
+
+    // 4. Trailing view-unchanged GIT_IMPORT -> non-undoable.
+    let import_sync_same = make_sync(&f.repo);
+    let before = f.idx.ops().len();
+    let import_same_op = record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::GIT_IMPORT,
+        &current_view,
+        std::slice::from_ref(&import_sync_same),
+        None,
+    )
+    .unwrap();
+    let err = wrap_recorded_error(&f.idx, before, CliError::GitBusy);
+    assert!(
+        matches!(&err, CliError::RecordedThenFailed { op, undoable: false, .. } if op == &revision_prefix(&import_same_op)),
+        "{err:?}"
+    );
+    assert!(!err.to_string().contains("ord undo"), "{err}");
+
+    // 5. Trailing view-changing GIT_IMPORT -> undoable.
+    let imported_rev = revision(
+        &f.repo,
+        ChangeId::random().unwrap(),
+        Some(&snap_rev),
+        b"import",
+    );
+    let imported_view = view(&current_view.working_copy, Some(&imported_rev));
+    let import_sync_changed = make_sync(&f.repo);
+    let before = f.idx.ops().len();
+    let import_changed_op = record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::GIT_IMPORT,
+        &imported_view,
+        std::slice::from_ref(&import_sync_changed),
+        None,
+    )
+    .unwrap();
+    let err = wrap_recorded_error(&f.idx, before, CliError::GitBusy);
+    assert!(
+        matches!(&err, CliError::RecordedThenFailed { op, undoable: true, .. } if op == &revision_prefix(&import_changed_op)),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("run 'ord undo' to take it back"));
+
+    // 6. Trailing RUN_CLOSED -> non-undoable.
+    let agent_key =
+        pqvcs_kernel::crypto::KeyPair::generate(pqvcs_kernel::crypto::Profile::Default).unwrap();
+    let run = [9u8; 16];
+    let delegation_record = pqvcs_kernel::record::DelegationRecord {
+        delegator: f.device.key().key_id(),
+        agent_public_key: agent_key.public().clone(),
+        workload: b"local:agent".to_vec(),
+        agent_run: run.to_vec(),
+        scopes: vec![pqvcs_kernel::record::DelegationScope {
+            repository: f.repo.config().repository.to_vec(),
+            patterns: vec![b"**".to_vec()],
+            actions: vec![pqvcs_kernel::record::ActionType::Land],
+        }],
+        not_before: 0,
+        expiry: u64::MAX,
+    };
+    let delegation = pqvcs_kernel::record::SignedRecord::sign(
+        &delegation_record,
+        f.device.key(),
+        pqvcs_kernel::crypto::Profile::Default,
+    )
+    .unwrap();
+    let delegation_id = delegation.entry_id(f.repo.config().hash);
+    let agent_signer = crate::keys::Signer::Agent {
+        key: agent_key,
+        delegation,
+        delegation_id,
+        run,
+    };
+    let run_start_op = record(
+        &f.repo,
+        &mut f.idx,
+        &agent_signer,
+        op_type::RUN_START,
+        &imported_view,
+        &[],
+        None,
+    )
+    .unwrap();
+    let before = f.idx.ops().len();
+    let run_closed_op = record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::RUN_CLOSED,
+        &imported_view,
+        &[],
+        Some(&run_start_op),
+    )
+    .unwrap();
+    let err = wrap_recorded_error(&f.idx, before, CliError::GitBusy);
+    assert!(
+        matches!(&err, CliError::RecordedThenFailed { op, undoable: false, .. } if op == &revision_prefix(&run_closed_op)),
+        "{err:?}"
+    );
+    assert!(!err.to_string().contains("ord undo"), "{err}");
+}

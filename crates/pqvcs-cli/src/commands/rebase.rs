@@ -129,6 +129,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         )
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
+            undoable: true,
             source: Box::new(source),
         })?;
     }
@@ -153,6 +154,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
+            undoable: true,
             source: Box::new(source),
         })
 }

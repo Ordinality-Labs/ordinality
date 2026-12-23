@@ -208,10 +208,12 @@ pub enum CliError {
     #[error("invalid proof bundle: {0}")]
     ProofShowInvalid(String),
     /// A command failed after it appended an Operation (Requirement 18.4).
-    #[error("recorded operation {op}; run 'ord undo' to take it back: {source}")]
+    #[error("{}", format_recorded_then_failed(.op, *.undoable, .source))]
     RecordedThenFailed {
         /// The recorded Operation's Op_ID prefix.
         op: String,
+        /// Whether `ord undo` can target the recorded Operation.
+        undoable: bool,
         /// What failed afterwards.
         source: Box<CliError>,
     },
@@ -353,6 +355,16 @@ fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
 }
 
+fn format_recorded_then_failed(op: &str, undoable: bool, source: &CliError) -> String {
+    if undoable {
+        format!("recorded operation {op}; run 'ord undo' to take it back: {source}")
+    } else {
+        format!(
+            "recorded operation {op}; operation is already recorded (resolve the error below or inspect 'ord log --ops'): {source}"
+        )
+    }
+}
+
 fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
     if conflicted.is_empty() {
         format!("{path} is not conflicted (there are no conflicted paths)")
@@ -482,5 +494,49 @@ mod tests {
         assert!(shown.contains("assets/logo\\x1b[31m\\x0a.png"), "{shown}");
         assert!(!shown.contains(['\n', '\x1b']));
         assert_eq!(err.stable_kind(), "binary_file");
+    }
+
+    #[test]
+    fn recorded_then_failed_formats_undoable_and_non_undoable_differently() {
+        let undoable = CliError::RecordedThenFailed {
+            op: "sha384:0123456789ab".to_owned(),
+            undoable: true,
+            source: Box::new(CliError::GitBusy),
+        };
+        let undoable_msg = undoable.to_string();
+        assert!(
+            undoable_msg.contains("recorded operation sha384:0123456789ab"),
+            "{undoable_msg}"
+        );
+        assert!(
+            undoable_msg.contains("run 'ord undo' to take it back"),
+            "{undoable_msg}"
+        );
+        assert_eq!(undoable.stable_kind(), "recorded_then_failed");
+
+        let non_undoable = CliError::RecordedThenFailed {
+            op: "sha384:fedcba987654".to_owned(),
+            undoable: false,
+            source: Box::new(CliError::GitBusy),
+        };
+        let non_undoable_msg = non_undoable.to_string();
+        assert!(
+            non_undoable_msg.contains("recorded operation sha384:fedcba987654"),
+            "{non_undoable_msg}"
+        );
+        assert!(
+            !non_undoable_msg.contains("run 'ord undo' to take it back"),
+            "{non_undoable_msg}"
+        );
+        assert!(!non_undoable_msg.contains("ord undo"), "{non_undoable_msg}");
+        assert!(
+            non_undoable_msg.contains("operation is already recorded"),
+            "{non_undoable_msg}"
+        );
+        assert!(
+            non_undoable_msg.contains("ord log --ops"),
+            "{non_undoable_msg}"
+        );
+        assert_eq!(non_undoable.stable_kind(), "recorded_then_failed");
     }
 }

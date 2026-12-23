@@ -453,7 +453,11 @@ fn a_checkout_failure_after_the_operation_is_recorded_reports_the_operation() {
         "stderr: {stderr}"
     );
     assert!(
-        stderr.contains("run 'ord undo' to take it back"),
+        !stderr.contains("run 'ord undo' to take it back"),
+        "non-undoable UNDO must not suggest 'ord undo', stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("operation is already recorded") && stderr.contains("ord log --ops"),
         "stderr: {stderr}"
     );
     inspect(&ord, |_, idx| {

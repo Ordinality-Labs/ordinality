@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, ValueEnum};
 use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, PERMISSIONS, WRONG_OWNER};
+use pqvcs_keystore::error::{NO_ATOMIC_CREATE, PERMISSIONS, WRONG_OWNER};
 use pqvcs_keystore::file::read_private_key_file;
 use pqvcs_keystore::{Created, KeyStore, KeyStoreError};
 use zeroize::Zeroizing;
@@ -365,6 +365,11 @@ fn laptop_key(
     })
 }
 
+/// The on-ramp's message for a damaged laptop key (on-ramp Requirement 3.5).
+const LAPTOP_KEY_DAMAGED: &str = "this key file is damaged or incomplete. If no release was ever \
+                                  signed with it, delete it and run again; otherwise restore it \
+                                  from a backup";
+
 /// The on-ramp's error for a key store failure. `key_path` is the key file
 /// the failure is about.
 fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError {
@@ -376,7 +381,7 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
         KeyStoreError::Unreadable { source, .. } => io_error(key_path, source),
         KeyStoreError::Damaged { .. } => ToolError::KeyStore {
             path: key_path.to_path_buf(),
-            reason: DAMAGED,
+            reason: LAPTOP_KEY_DAMAGED,
         },
         KeyStoreError::Permissions { path } => ToolError::KeyStore {
             path,

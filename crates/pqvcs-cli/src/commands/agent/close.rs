@@ -285,6 +285,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
         crate::commands::finish(&repo, &mut idx, &device).map_err(|source| {
             CliError::RecordedThenFailed {
                 op: crate::commands::save::id_prefix(&last.op_id),
+                undoable: false,
                 source: Box::new(source),
             }
         })?;

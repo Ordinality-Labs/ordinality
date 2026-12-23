@@ -186,6 +186,7 @@ pub(crate) fn apply_undo_operation(
         .and_then(|_| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
+            undoable: false,
             source: Box::new(source),
         })
 }
@@ -287,8 +288,13 @@ mod tests {
         let snapshot = ObjectId::of_encoded(HashAlgorithm::Sha384, b"snapshot");
         let error = after_snapshot(Some(&snapshot), CliError::NothingToUndo);
         match error {
-            CliError::RecordedThenFailed { op, source } => {
+            CliError::RecordedThenFailed {
+                op,
+                undoable,
+                source,
+            } => {
                 assert_eq!(op, id_prefix(&snapshot));
+                assert!(undoable);
                 assert!(matches!(*source, CliError::NothingToUndo));
             }
             other => panic!("expected RecordedThenFailed, got {other:?}"),

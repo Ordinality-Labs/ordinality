@@ -747,6 +747,7 @@ fn apply_resolution(
             )
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
+                undoable: true,
                 source: Box::new(source),
             })?,
         )
@@ -759,6 +760,7 @@ fn apply_resolution(
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
+            undoable: true,
             source: Box::new(source),
         })
 }
@@ -1140,6 +1142,7 @@ fn commit_tool_resolution(
             )
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
+                undoable: true,
                 source: Box::new(source),
             })?,
         )
@@ -1148,6 +1151,7 @@ fn commit_tool_resolution(
     };
     super::finish(&repo, &mut idx, &signer).map_err(|source| CliError::RecordedThenFailed {
         op: id_prefix(&op),
+        undoable: true,
         source: Box::new(source),
     })?;
     Ok((rewrite.resolved_id, checkout_report))

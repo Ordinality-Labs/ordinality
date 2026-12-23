@@ -447,6 +447,50 @@ mod tests {
     }
 
     #[test]
+    fn undo_export_failure_reports_recorded_op_without_suggesting_ord_undo() {
+        let ord = OrdHarness::shared("undo-export-failure-no-undo-hint");
+        let mut init = ord_command(&ord, &["init"]);
+        init.env("GIT_DEFAULT_REF_FORMAT", "files");
+        ok(init);
+        save(&ord, "first\n");
+        save(&ord, "second\n");
+
+        let lock_path = ord.work().join(".git/refs/heads/main.lock");
+        fs::write(lock_path, "external Git ref lock\n").unwrap();
+
+        let out = ord_command(&ord, &["undo"]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("Git command 'update-ref' failed (exit status 128)"),
+            "{stderr}"
+        );
+
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let (index, _) = OpIndex::open_read_only(&repo).unwrap();
+        let undone = index.ops().last().unwrap();
+        assert_eq!(undone.op_type, op_type::UNDO);
+        let id = undone.op_id.render();
+        let prefix = id.split_once(':').unwrap().1.get(..12).unwrap();
+        assert!(
+            stderr.contains(&format!("recorded operation sha384:{prefix}")),
+            "{stderr}"
+        );
+        assert!(
+            !stderr.contains("run 'ord undo' to take it back"),
+            "UNDO post-record failure must not suggest 'ord undo': {stderr}"
+        );
+        assert!(
+            !stderr.contains("ord undo"),
+            "UNDO post-record failure must not mention 'ord undo': {stderr}"
+        );
+        assert!(
+            stderr.contains("operation is already recorded") && stderr.contains("ord log --ops"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
     fn recovery_warns_and_keeps_a_ref_whose_target_commit_is_missing() {
         let ord = OrdHarness::shared("export-missing-target-warning");
         struct ReleaseOnDrop(PathBuf);

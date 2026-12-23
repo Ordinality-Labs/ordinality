@@ -218,6 +218,7 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
+            undoable: true,
             source: Box::new(source),
         })
 }
@@ -266,6 +267,7 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
+            undoable: true,
             source: Box::new(source),
         })
 }

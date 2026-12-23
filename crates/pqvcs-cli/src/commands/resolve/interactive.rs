@@ -421,11 +421,13 @@ fn commit_wizard_resolution(
     let checkout_report = checkout::checkout(&repo, &mut idx, &signer, &current.tree, &target_tree)
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
+            undoable: true,
             source: Box::new(source),
         })?;
     crate::commands::finish(&repo, &mut idx, &signer).map_err(|source| {
         CliError::RecordedThenFailed {
             op: id_prefix(&op),
+            undoable: true,
             source: Box::new(source),
         }
     })?;

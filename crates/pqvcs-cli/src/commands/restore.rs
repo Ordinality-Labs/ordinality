@@ -112,6 +112,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         Err(source) => {
             return Err(CliError::RecordedThenFailed {
                 op: id_prefix(&op),
+                undoable: true,
                 source: Box::new(source),
             })
         }
@@ -121,6 +122,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
+            undoable: true,
             source: Box::new(source),
         })
 }

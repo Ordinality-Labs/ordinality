@@ -307,3 +307,78 @@ fn init_colocated_reports_active_status_and_next_steps() {
     );
     assert!(ord.work().join(".ord/git/config").is_file());
 }
+
+#[test]
+fn init_reports_exact_key_path_and_neutral_guidance_for_damaged_mismatched_and_symlinked_key() {
+    use pqvcs_cli::display::escape;
+    use pqvcs_kernel::crypto::{KeyPair, Profile};
+
+    // 1. Corrupted device-key-default.
+    let ord = OrdHarness::new("init-damaged-device-key");
+    let key_path = ord.key_dir().join("device-key-default");
+    fs::write(&key_path, b"corrupted-secret-payload-do-not-echo\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let out = ord.run(["init", "--no-git"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = text(&out.stderr);
+    let escaped_path = escape(key_path.as_os_str().as_encoded_bytes());
+    assert!(
+        stderr.contains(&escaped_path),
+        "expected path {escaped_path} in stderr: {stderr}"
+    );
+    assert!(stderr.contains("damaged or incomplete"), "{stderr}");
+    assert!(!stderr.contains("release"), "{stderr}");
+    assert!(!stderr.contains("corrupted-secret-payload"), "{stderr}");
+
+    // 2. Algorithm-mismatched device-key-default (strict ML-DSA-87 key in default slot).
+    let ord_mismatch = OrdHarness::new("init-mismatched-device-key");
+    let mismatch_path = ord_mismatch.key_dir().join("device-key-default");
+    let (_pair, strict_secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
+    let strict_text = strict_secret.to_text().unwrap();
+    fs::write(&mismatch_path, format!("{}\n", strict_text.as_str())).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&mismatch_path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let out_mismatch = ord_mismatch.run(["init", "--no-git"]);
+    assert_eq!(out_mismatch.status.code(), Some(1));
+    let stderr_mismatch = text(&out_mismatch.stderr);
+    let escaped_mismatch = escape(mismatch_path.as_os_str().as_encoded_bytes());
+    assert!(
+        stderr_mismatch.contains(&escaped_mismatch),
+        "expected path {escaped_mismatch} in stderr: {stderr_mismatch}"
+    );
+    assert!(
+        stderr_mismatch.contains("damaged or incomplete"),
+        "{stderr_mismatch}"
+    );
+    assert!(!stderr_mismatch.contains("release"), "{stderr_mismatch}");
+    assert!(
+        !stderr_mismatch.contains("pqvcs-secret-key-v1"),
+        "{stderr_mismatch}"
+    );
+
+    // 3. Symlinked device-key-default (Unix).
+    #[cfg(unix)]
+    {
+        let ord_link = OrdHarness::new("init-symlinked-device-key");
+        let target_path = ord_link.key_dir().join("other-file");
+        fs::write(&target_path, b"target\n").unwrap();
+        let link_path = ord_link.key_dir().join("device-key-default");
+        std::os::unix::fs::symlink(&target_path, &link_path).unwrap();
+        let out_link = ord_link.run(["init", "--no-git"]);
+        assert_eq!(out_link.status.code(), Some(1));
+        let stderr_link = text(&out_link.stderr);
+        let escaped_link = escape(link_path.as_os_str().as_encoded_bytes());
+        assert!(
+            stderr_link.contains(&escaped_link),
+            "expected path {escaped_link} in stderr: {stderr_link}"
+        );
+        assert!(!stderr_link.contains("release"), "{stderr_link}");
+    }
+}

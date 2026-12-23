@@ -200,6 +200,7 @@ fn apply_merge_locked(
         checkout::checkout(repo, idx, signer, &old_wc_tree, &new_wc_tree).map_err(|source| {
             CliError::RecordedThenFailed {
                 op: id_prefix(&op),
+                undoable: true,
                 source: Box::new(source),
             }
         })?;
@@ -217,6 +218,7 @@ fn apply_merge_locked(
         .and_then(|()| super::finish(repo, idx, signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
+            undoable: true,
             source: Box::new(source),
         })
 }

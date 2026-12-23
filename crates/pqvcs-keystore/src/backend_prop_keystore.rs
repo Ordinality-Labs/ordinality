@@ -243,7 +243,7 @@ proptest! {
                 Call::LoadOrCreate => store.load_or_create(entry, p).map(|_| ()).unwrap_err(),
             };
             prop_assert!(
-                matches!(&err, KeyStoreError::Damaged { entry: e } if e == entry),
+                matches!(&err, KeyStoreError::Damaged { entry: e, path: p } if e == entry && *p == path),
                 "{:?}",
                 err
             );
