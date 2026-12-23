@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pqvcs/m9-corpus-manifest/v1",
+  "title": "M9 replay and benchmark corpus manifest",
+  "type": "object",
+  "required": ["schema", "repo", "seed", "generator", "trail", "current_snapshot", "synthetic", "bundle"],
+  "properties": {
+    "schema": {"const": "pqvcs/m9-corpus-manifest/v1"},
+    "repo": {"type": "string"},
+    "seed": {"type": "integer"},
+    "generator": {
+      "type": "object",
+      "required": ["script", "command"],
+      "properties": {"script": {"type": "string"}, "command": {"type": "string"}}
+    },
+    "trail": {
+      "type": "object",
+      "required": ["base", "created_at", "published_totals", "reproduced_totals", "differences", "prs"],
+      "properties": {
+        "base": {"$ref": "#/$defs/pin"},
+        "created_at": {"type": "string"},
+        "published_totals": {"type": "object"},
+        "reproduced_totals": {"type": "object"},
+        "differences": {"type": "object"},
+        "prs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["pr", "recovered"],
+            "properties": {
+              "pr": {"type": "integer"},
+              "recovered": {"type": "boolean"},
+              "head": {"$ref": "#/$defs/pin"},
+              "reason": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "current_snapshot": {
+      "type": "object",
+      "required": ["taken_at", "base", "listing_sha384", "prs"],
+      "properties": {
+        "taken_at": {"type": "string"},
+        "base": {"$ref": "#/$defs/pin"},
+        "listing_sha384": {"type": "string", "pattern": "^[0-9a-f]{96}$"},
+        "prs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["pr", "base_ref", "head"],
+            "properties": {
+              "pr": {"type": "integer"},
+              "base_ref": {"type": "string"},
+              "head": {"$ref": "#/$defs/pin"}
+            }
+          }
+        }
+      }
+    },
+    "synthetic": {
+      "type": "object",
+      "required": ["seed", "cases"],
+      "properties": {
+        "seed": {"type": "integer"},
+        "cases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "feature", "intended", "heads", "observed"],
+            "properties": {
+              "name": {"type": "string"},
+              "feature": {"type": "string"},
+              "intended": {"enum": ["clean", "conflict", "any", "group", "unavailable"]},
+              "heads": {"type": "object"},
+              "observed": {"type": "object"}
+            }
+          }
+        }
+      }
+    },
+    "bundle": {
+      "type": "object",
+      "required": ["path", "size", "limit", "prerequisites", "refs", "committed", "sha384", "scans"],
+      "properties": {
+        "path": {"type": "string"},
+        "size": {"type": "integer"},
+        "limit": {"type": "integer"},
+        "prerequisites": {"type": "array", "items": {"type": "string"}},
+        "refs": {"type": "object"},
+        "committed": {"type": "boolean"},
+        "sha384": {"type": "string", "pattern": "^[0-9a-f]{96}$"},
+        "scans": {"type": "object"}
+      }
+    }
+  },
+  "$defs": {
+    "pin": {
+      "type": "object",
+      "required": ["oid", "tree", "sha384"],
+      "properties": {
+        "oid": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "tree": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "sha384": {"type": "string", "pattern": "^[0-9a-f]{96}$"}
+      }
+    }
+  }
+}

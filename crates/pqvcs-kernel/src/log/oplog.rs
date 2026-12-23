@@ -1,4 +1,4 @@
-//! M2's Operation_Log file, `.sor/oplog` (M2 Requirement 4).
+//! M2's Operation_Log file, `.ord/oplog` (M2 Requirement 4).
 //!
 //! One file of frames, shared with M1's file log ([`super::frames`]): each
 //! frame body is a [`StoredRecord`] whose payload is a `pqvcs/localop/v1`

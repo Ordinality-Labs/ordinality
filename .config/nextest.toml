@@ -36,6 +36,16 @@ priority = 90
 filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable)::/)'
 priority = 80
 
+# Schedule slow pqvcs-server-sim M6 offline integration and tail fault/history
+# modules early so local runs match CI tail scheduling.
+[[profile.default.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(m6_journey|m6_export|m6_pilot)::m6_(journey|export|pilot)_/)'
+priority = 95
+
+[[profile.default.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(at09_group_hwm|at15_floor_custody|atc12_at09_real_os_fault_runner|atc12_at09_windows_history_matrix)::/)'
+priority = 90
+
 # Property tests in pqvcs-cli spawn hundreds of `ord` and `git` subprocesses,
 # which legitimately take several minutes on Windows. Warn every 60s and allow
 # up to 20m before terminating so valid Windows checks are never cut short.
@@ -55,6 +65,12 @@ threads-required = 1
 filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_git_clean|prop_git_objects|prop_git_verify|prop_git_wc|prop_ignore|prop_portable|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
 threads-required = 1
 
+# Bounded worker-pool real-OS matrix tests in pqvcs-server-sim call `common::workers()`
+# and default to at most 2 threads under `cargo-nextest`.
+[[profile.default.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(atc12_at09_real_os_fault_runner::positive_real_os_process_kill_matrix_matches_crash_oracle|atc12_at09_windows_history_matrix::positive_real_process_history_matrix_matches_mland_model_and_bounded_witnesses)$/)'
+threads-required = 2
+
 [profile.ci]
 status-level = "retry"
 final-status-level = "slow"
@@ -70,11 +86,16 @@ priority = 100
 filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|ignore|no_panic|smudge|undo)|prop_no_escape|prop_undo|prop_undo_run)::/)'
 priority = 95
 
-# Schedule M6 offline integration tests and slow kernel durability/recovery
-# property tests early so they never clump at the tail of a shard.
+# Schedule M6 offline integration tests, slow pqvcs-server-sim tail modules,
+# and slow kernel durability/recovery property tests early so they never clump
+# at the tail of a shard.
 [[profile.ci.overrides]]
 filter = 'package(=pqvcs-server-sim) & test(/^(m6_journey|m6_export|m6_pilot)::m6_(journey|export|pilot)_/)'
 priority = 95
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(at09_group_hwm|at15_floor_custody|atc12_at09_real_os_fault_runner|atc12_at09_windows_history_matrix)::/)'
+priority = 90
 
 [[profile.ci.overrides]]
 filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_checkout_safety|prop_git_(clean|objects|verify|wc)|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
@@ -99,6 +120,10 @@ threads-required = 1
 [[profile.ci.overrides]]
 filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_git_clean|prop_git_objects|prop_git_verify|prop_git_wc|prop_ignore|prop_portable|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
 threads-required = 1
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(atc12_at09_real_os_fault_runner::positive_real_os_process_kill_matrix_matches_crash_oracle|atc12_at09_windows_history_matrix::positive_real_process_history_matrix_matches_mland_model_and_bounded_witnesses)$/)'
+threads-required = 2
 
 [profile.ci.junit]
 path = "junit.xml"
@@ -133,7 +158,7 @@ priority = 100
 # Start heavy non-sharded Git import tests early in their assigned shard so
 # they backfill the non-property slots instead of landing in the shard tail.
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(git::import::tests|cli_git_import)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(git::import::tests|cli_git_import|unit_git_import)::/)'
 priority = 80
 
 [[profile.ci-windows-shard.overrides]]
@@ -143,3 +168,7 @@ test-group = "windows-subprocess-heavy"
 [[profile.ci-windows-shard.overrides]]
 filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_undo|prop_undo_run)::/)'
 test-group = "windows-ord-property"
+
+[[profile.ci-windows-shard.overrides]]
+filter = 'package(=pqvcs-server-sim) & test(/^(atc12_at09_real_os_fault_runner::positive_real_os_process_kill_matrix_matches_crash_oracle|atc12_at09_windows_history_matrix::positive_real_process_history_matrix_matches_mland_model_and_bounded_witnesses)$/)'
+threads-required = 1

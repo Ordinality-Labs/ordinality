@@ -21,21 +21,28 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+mod cli;
 pub mod commands;
 pub mod display;
 pub(crate) mod env;
 pub mod error;
+pub(crate) mod executable;
 pub mod git;
 pub(crate) mod helpers;
 pub mod hooks;
 pub mod json;
 pub mod keys;
 pub mod ops;
+pub mod prefs;
 pub mod proof;
 pub mod protected_compose;
+pub(crate) mod rehearse;
 pub mod repo;
 pub mod revset;
-#[cfg(any(test, feature = "test-utils"))]
+pub(crate) mod temp_name;
+pub mod term;
+pub mod trust;
+#[cfg(any(test, debug_assertions))]
 pub mod test_env {
     //! Thread-local environment overrides for isolated tests.
 
@@ -47,4 +54,5 @@ pub mod wc;
 #[cfg(windows)]
 mod windows_owner;
 
+pub use cli::run_binary;
 pub use error::CliError;

@@ -14,23 +14,21 @@ use pqvcs_hosted_service::{payload, ControlPlaneService};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::{
+use pqvcs_server_foundation::rec_codec::Reader;
+use pqvcs_server_hosted::hosted_scope::{HostedCaller, HostedOperation};
+use pqvcs_server_proofs::change_proof::{
     canonical_policy_digest, decode as proof_decode, encode as proof_encode, evaluate, sha384,
     PccValue, ProofVerdict, RecordKind,
 };
-use pqvcs_server_core::hosted_enrollment::HostedScope;
-use pqvcs_server_core::hosted_scope::{HostedCaller, HostedOperation};
-use pqvcs_server_core::rec_codec::Reader;
+use pqvcs_wire::hosted_enrollment::HostedScope;
 
-#[path = "support/control_plane_harness.rs"]
-mod control_plane_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
+mod support;
 
-use control_plane_harness::{
+use support::control_plane_harness::{
     client, enroll, exchange, preview, scope_for_proof, start, start_with_service, wire, FileStore,
     Server, SharedControlPlane,
 };
+use support::real_proof;
 
 const PROOF: &[u8] = include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
 
@@ -611,13 +609,17 @@ fn start_with_clock(
     start_with_service(service)
 }
 
-fn set_field(record: &mut pqvcs_server_core::change_proof::ProofRecord, id: u64, value: PccValue) {
+fn set_field(
+    record: &mut pqvcs_server_proofs::change_proof::ProofRecord,
+    id: u64,
+    value: PccValue,
+) {
     if let Some(field) = record.fields.iter_mut().find(|field| field.id == id) {
         field.value = value;
     } else {
         record
             .fields
-            .push(pqvcs_server_core::change_proof::PccField { id, value });
+            .push(pqvcs_server_proofs::change_proof::PccField { id, value });
         record.fields.sort_by_key(|field| field.id);
     }
 }
@@ -635,7 +637,7 @@ fn signed_agent_proof_with_window(
         compute_use_key, sign_warrant, AgentChangeWarrant,
     };
     use pqvcs_kernel::record::delegation::{DelegationRecord, DelegationScope};
-    use pqvcs_server_core::change_proof::{
+    use pqvcs_server_proofs::change_proof::{
         authorization_digest, durability_digest, proposal_digest, warrant_digest, A_AGENT_RUN_ID,
         A_DELEGATION_BYTES, A_DELEGATION_ID, A_DIGEST, D_DIGEST, POLICY_DIGEST, POLICY_EPOCH,
         P_AGENT_RUN_ID, P_DELEGATION_ID, P_DIGEST, P_INPUT_OBJECTS, P_OUTPUT_OBJECTS, P_PATHS,

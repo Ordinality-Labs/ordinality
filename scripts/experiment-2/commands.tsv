@@ -22,7 +22,7 @@ checkout-index	change	prepare_staged	git ls-files -z | xargs -0 rm -f --; git ch
 cherry	inspect	prepare_diverged	git cherry main topic	0	-
 cherry-pick	change	prepare_topic	git cherry-pick topic	0	-
 citool	service	-	test -x "$(git --exec-path)/git-citool"	0	-
-clean	change	-	printf "junk\n" > junk.txt; printf "ignored\n" > ignored.tmp; git clean -fdx; if [ "$EXPERIMENT_SIDE" = colocated ]; then test -d .sor; fi	0	#git-clean-and-the-ord-repository
+clean	change	-	printf "junk\n" > junk.txt; printf "ignored\n" > ignored.tmp; git clean -fdx; if [ "$EXPERIMENT_SIDE" = colocated ]; then test -d .ord; fi	0	#git-clean-and-the-ord-repository
 clone	remote	-	git clone -q "$EXPERIMENT_REMOTE" clone-out; git -C clone-out log --oneline -1	0	-
 column	inspect	-	printf "one\ntwo\nthree\n" | git column --mode=column	0	-
 commit	change	-	printf "matrix commit\n" >> README.md; git add README.md; git commit -q -m "matrix commit"	0	-
@@ -62,7 +62,7 @@ format-rev	inspect	-	printf "HEAD\n" | git format-rev --stdin-mode=revs --format
 fsck	inspect	-	git fsck --strict	0	-
 fsck-objects	inspect	-	git fsck-objects --strict	0	-
 fsmonitor--daemon	helper	-	git_help	0	-
-gc	maintain	prepare_sor_undo	git gc --prune=now	0	#git-gc-after-ord-undo
+gc	maintain	prepare_ord_undo	git gc --prune=now	0	#git-gc-after-ord-undo
 get-tar-commit-id	remote	-	git archive --format=tar -o head.tar HEAD; git get-tar-commit-id < head.tar	0	-
 grep	inspect	-	git grep -n alpha HEAD -- src/app.txt	0	-
 gui	service	-	test -x "$(git --exec-path)/git-gui"	0	-
@@ -185,5 +185,5 @@ verify-tag	inspect	prepare_tag	git cat-file -e "v1^{tag}"; git verify-tag v1	1	-
 version	inspect	-	git version	0	-
 web--browse	service	-	git_help	0	-
 whatchanged	inspect	-	whatchanged_opt=; if git whatchanged --i-still-use-this -1 HEAD >/dev/null 2>&1; then whatchanged_opt=--i-still-use-this; fi; git whatchanged $whatchanged_opt -1 HEAD	0	-
-worktree	setup	-	git worktree add "$PWD-wt" HEAD; git worktree list; if [ "$EXPERIMENT_SIDE" = colocated ]; then test ! -e "$PWD-wt/.sor"; fi	0	#git-worktree-add
+worktree	setup	-	git worktree add "$PWD-wt" HEAD; git worktree list; if [ "$EXPERIMENT_SIDE" = colocated ]; then test ! -e "$PWD-wt/.ord"; fi	0	#git-worktree-add
 write-tree	change	-	git write-tree	0	-

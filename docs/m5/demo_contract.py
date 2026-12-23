@@ -148,7 +148,7 @@ def main():
             return 76
         if time.monotonic() >= deadline:
             return 75
-        time.sleep(0.05)
+        time.sleep(0.005)
 
     write_change(root, "demo/out-of-scope.txt", "refused Ordinality Proof demo change\n")
     negative = subprocess.run(
@@ -496,7 +496,7 @@ class ProductionDriver:
         require_success(self.run_git(["config", "user.name", "Ordinality Demo"]), "git.config")
         require_success(self.run_git(["config", "user.email", "demo@ord.invalid"]), "git.config")
         require_success(self.run_ord(["init", "--git"]), "ord.init")
-        config = (self.repo / ".sor" / "config").read_text(encoding="utf-8")
+        config = (self.repo / ".ord" / "config").read_text(encoding="utf-8")
         match = re.search(r"^repository\s*=\s*([0-9a-f]{32})\s*$", config, re.MULTILINE)
         if not match:
             fail("ERR_M5_REPOSITORY_ID", "ord.init.repository", "could not read the fresh repository ID")
@@ -557,7 +557,7 @@ class ProductionDriver:
             if time.monotonic() >= deadline:
                 self.abort_agent()
                 fail("ERR_M5_COMMAND_TIMEOUT", "positive.agent", "positive proof creation did not finish within 90s")
-            time.sleep(0.05)
+            time.sleep(0.005)
 
         if not positive_capture.is_file():
             self.abort_agent()
@@ -629,19 +629,19 @@ class ProductionDriver:
             fail("ERR_M5_PROOF_MISSING", "positive.proof_path", f"proof file does not exist: {proof}")
         if not warrant.is_file():
             fail("ERR_M5_WARRANT_MISSING", "positive.warrant_path", f"warrant file does not exist: {warrant}")
-        proofs_dir = (self.repo / ".sor" / "proofs").resolve()
-        if not value["proof_path"].startswith(".sor/proofs/") or not value["proof_path"].endswith(".ocp") or proofs_dir not in proof.resolve().parents:
+        proofs_dir = (self.repo / ".ord" / "proofs").resolve()
+        if not value["proof_path"].startswith(".ord/proofs/") or not value["proof_path"].endswith(".ocp") or proofs_dir not in proof.resolve().parents:
             fail(
                 "ERR_M5_PROOF_LOCATION",
                 "positive.proof_path",
-                "proof must be an .ocp file published below .sor/proofs",
+                "proof must be an .ocp file published below .ord/proofs",
             )
         warrants_dir = (proofs_dir / "warrants").resolve()
-        if not value["warrant_path"].startswith(".sor/proofs/warrants/") or not value["warrant_path"].endswith(".acw") or warrants_dir not in warrant.resolve().parents:
+        if not value["warrant_path"].startswith(".ord/proofs/warrants/") or not value["warrant_path"].endswith(".acw") or warrants_dir not in warrant.resolve().parents:
             fail(
                 "ERR_M5_WARRANT_LOCATION",
                 "positive.warrant_path",
-                "warrant must be an .acw file published below .sor/proofs/warrants",
+                "warrant must be an .acw file published below .ord/proofs/warrants",
             )
 
     def output_path(self, raw: Any, field: str) -> Path:
@@ -719,8 +719,8 @@ class ProductionDriver:
             "ordinal_head_revision": self.head_revision(revision_text),
             "save_operations": count_operation(lines, "save"),
             "git_export_operations": count_operation(lines, "git export"),
-            "proof_tree_digest": digest_tree(self.repo / ".sor" / "proofs"),
-            "object_tree_digest": digest_tree(self.repo / ".sor" / "objects"),
+            "proof_tree_digest": digest_tree(self.repo / ".ord" / "proofs"),
+            "object_tree_digest": digest_tree(self.repo / ".ord" / "objects"),
             "git_head": git_head,
             "git_refs_digest": sha384_hex(refs_text.encode("utf-8")),
             "git_commit_count": commit_count,
@@ -756,7 +756,7 @@ class SelfTestDriver:
         self.offline_isolation = "self-test-socket-denied"
 
     def setup(self) -> None:
-        (self.repo / ".sor" / "proofs" / "warrants").mkdir(parents=True)
+        (self.repo / ".ord" / "proofs" / "warrants").mkdir(parents=True)
         (self.repo / ".git").mkdir(parents=True)
         self.work.mkdir(parents=True)
 
@@ -765,7 +765,7 @@ class SelfTestDriver:
         allowed.parent.mkdir(parents=True, exist_ok=True)
         allowed.write_text("accepted Ordinality Proof demo change\n", encoding="utf-8")
         warrant_id = random_digest("warrant")
-        warrant_path = self.repo / ".sor" / "proofs" / "warrants" / f"{warrant_id}.acw"
+        warrant_path = self.repo / ".ord" / "proofs" / "warrants" / f"{warrant_id}.acw"
         warrant_body = {
             "schema": "pqvcs/m5-demo-harness-self-test-warrant/v1",
             "not_production_evidence": True,
@@ -783,7 +783,7 @@ class SelfTestDriver:
         }
         proof_bytes = canonical_json(payload)
         proof_digest = sha384_hex(proof_bytes)
-        proof_path = self.repo / ".sor" / "proofs" / f"{proof_digest}.ocp"
+        proof_path = self.repo / ".ord" / "proofs" / f"{proof_digest}.ocp"
         proof_path.write_bytes(proof_bytes)
         capsule_digest = sha384_hex(
             canonical_json({"self_test_capsule_placeholder": True, "proof_digest": proof_digest})
@@ -885,8 +885,8 @@ class SelfTestDriver:
             "ordinal_head_revision": self.ordinal_head,
             "save_operations": self.save_operations,
             "git_export_operations": self.git_export_operations,
-            "proof_tree_digest": digest_tree(self.repo / ".sor" / "proofs"),
-            "object_tree_digest": digest_tree(self.repo / ".sor" / "objects"),
+            "proof_tree_digest": digest_tree(self.repo / ".ord" / "proofs"),
+            "object_tree_digest": digest_tree(self.repo / ".ord" / "objects"),
             "git_head": self.git_head,
             "git_refs_digest": sha384_hex(refs_text.encode("utf-8")),
             "git_commit_count": self.git_commits,

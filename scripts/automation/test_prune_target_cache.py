@@ -424,11 +424,11 @@ class PruneTargetCacheTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
     def test_manifest_and_restore_skip_symlinks(self) -> None:
         repo = self.tmp_root / "repo"
-        repo.mkdir(parents=True)
+        (repo / "crates").mkdir(parents=True)
         (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
-        real_file = repo / "real.txt"
+        real_file = repo / "crates" / "real.txt"
         real_file.write_text("hello\n", encoding="utf-8")
-        link_file = repo / "link.txt"
+        link_file = repo / "crates" / "link.txt"
         try:
             os.symlink("real.txt", link_file)
         except (OSError, NotImplementedError):
@@ -444,8 +444,8 @@ class PruneTargetCacheTest(unittest.TestCase):
 
         manifest_path = target / ".ci-source-mtimes.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        self.assertIn("real.txt", manifest["files"])
-        self.assertNotIn("link.txt", manifest["files"])
+        self.assertIn("crates/real.txt", manifest["files"])
+        self.assertNotIn("crates/link.txt", manifest["files"])
 
         # Even if a manifest is manually crafted with an entry for the symlink,
         # --restore-mtimes must skip the symlink and leave the target untouched.
@@ -456,7 +456,7 @@ class PruneTargetCacheTest(unittest.TestCase):
         crafted = {
             "version": 1,
             "files": {
-                "link.txt": {
+                "crates/link.txt": {
                     "sha256": hashlib.sha256(real_file.read_bytes()).hexdigest(),
                     "mtime_ns": 1_700_000_000_000_000_000,
                 }
@@ -1028,6 +1028,114 @@ class PruneTargetCacheTest(unittest.TestCase):
         self.assertNotIn("Checking sample_bs", warm_after.stderr)
         self.assertNotIn("Compiling sample_bs", warm_after.stderr)
 
+    def test_dry_run_with_valid_active_units_reports_summary_without_modifying_target(self) -> None:
+        repo = self.tmp_root / "repo-dry-run"
+        repo.mkdir()
+        _init_git_repo(repo)
+        (repo / "lib.rs").write_text("pub fn x() -> u32 { 1 }\n", encoding="utf-8")
+        _git_commit_all(repo, "init")
+
+        target = repo / "target"
+        marker = self.tmp_root / "dry-run-marker.json"
+        active_units = self.tmp_root / "dry-run-active-units.jsonl"
+
+        now = time.time()
+        recent = now - 300.0
+        marker.write_text(
+            json.dumps({"build_start": now - 10.0, "atime_supported": False}),
+            encoding="utf-8",
+        )
+
+        # Non-reusable directory that real prune would remove.
+        doc_file = target / "doc" / "index.html"
+        doc_file.parent.mkdir(parents=True)
+        doc_file.write_bytes(b"docs")
+
+        # Active and stale modern units.
+        active_file = target / "debug" / "build" / "dep_a" / "0123456789abcdef" / "out" / "libdep_a.rlib"
+        stale_file = target / "debug" / "build" / "dep_a" / "fedcba9876543210" / "out" / "libdep_a.rlib"
+        active_file.parent.mkdir(parents=True)
+        stale_file.parent.mkdir(parents=True)
+        active_file.write_bytes(b"active-bytes")
+        stale_file.write_bytes(b"stale-bytes")
+        os.utime(active_file, (recent, recent))
+        os.utime(stale_file, (recent, recent))
+
+        active_units.write_text(
+            json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "fresh": True,
+                    "filenames": [str(active_file)],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        proc = self.run_script(
+            "--target",
+            str(target),
+            "--repo",
+            str(repo),
+            "--marker",
+            str(marker),
+            "--active-units",
+            str(active_units),
+            "--dry-run",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("[dry-run] would remove", proc.stdout)
+        self.assertIn("mode=cargo-units, active_units=1, retained_units=1", proc.stdout)
+
+        # Nothing in target/ should be deleted or written.
+        self.assertTrue(doc_file.exists())
+        self.assertTrue(active_file.exists())
+        self.assertTrue(stale_file.exists())
+        self.assertFalse((target / ".ci-source-mtimes.json").exists())
+
+    def test_dry_run_exits_nonzero_when_active_units_has_no_valid_units(self) -> None:
+        target = self.tmp_root / "target-dry-empty"
+        marker = self.tmp_root / "marker-dry-empty.json"
+
+        unit_file = target / "debug" / "build" / "dep_a" / "0123456789abcdef" / "out" / "libdep_a.rlib"
+        unit_file.parent.mkdir(parents=True)
+        unit_file.write_bytes(b"keep-me")
+        marker.write_text(
+            json.dumps({"build_start": time.time() - 10.0, "atime_supported": False}),
+            encoding="utf-8",
+        )
+
+        missing = self.tmp_root / "missing.jsonl"
+        empty = self.tmp_root / "empty.jsonl"
+        empty.write_text("", encoding="utf-8")
+        malformed = self.tmp_root / "malformed.jsonl"
+        malformed.write_text("{bad json\nnot-a-hash\n", encoding="utf-8")
+
+        for label, path in (("missing", missing), ("empty", empty), ("malformed", malformed)):
+            with self.subTest(case=label):
+                proc = self.run_script(
+                    "--target",
+                    str(target),
+                    "--marker",
+                    str(marker),
+                    "--active-units",
+                    str(path),
+                    "--dry-run",
+                )
+                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("no active Cargo units loaded", proc.stderr)
+                self.assertTrue(unit_file.exists())
+                self.assertFalse((target / ".ci-source-mtimes.json").exists())
+
+    def test_dry_run_rejects_prepare_and_restore_mtimes(self) -> None:
+        marker = self.tmp_root / "m.json"
+        for extra in (["--prepare", "--marker", str(marker)], ["--restore-mtimes"]):
+            with self.subTest(extra=extra):
+                proc = self.run_script("--dry-run", *extra)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("--dry-run cannot be combined", proc.stderr)
+
     def test_prunes_stale_and_retains_active_rcgu_dwo_in_modern_and_classic_layouts(self) -> None:
         now = time.time()
         old = now - 3600.0
@@ -1134,6 +1242,171 @@ class PruneTargetCacheTest(unittest.TestCase):
                 self.assertFalse(modern_stale.exists())
                 self.assertFalse(c_dwo_stale.exists())
                 self.assertFalse(classic_fp_stale.exists())
+
+    @unittest.skipUnless(shutil.which("git"), "manifest tests require git")
+    def test_cargo_pathspecs_skip_non_cargo_files_and_keep_include_str_inputs(self) -> None:
+        mod = _load_prune_module()
+        repo = self.tmp_root / "scoped-repo"
+        (repo / "crates" / "demo" / "src").mkdir(parents=True)
+        (repo / ".cargo").mkdir(parents=True)
+        (repo / "artifacts" / "public-release-gate").mkdir(parents=True)
+        (repo / "docs" / "m4").mkdir(parents=True)
+        (repo / "scripts").mkdir(parents=True)
+        (repo / ".github" / "workflows").mkdir(parents=True)
+        (repo / ".gitignore").write_text("/target/\n", encoding="utf-8")
+
+        # Cargo build inputs + compile-time include_str! references (must be kept).
+        # Note: optional pathspecs like `src` and `sidecars` intentionally match zero files.
+        kept_files = {
+            "Cargo.toml": '[workspace]\nmembers = ["crates/demo"]\n',
+            "Cargo.lock": "# lockfile\n",
+            "rust-toolchain.toml": '[toolchain]\nchannel = "1.100.1"\n',
+            ".cargo/config.toml": "[build]\n",
+            "crates/demo/src/lib.rs": "pub fn f() -> u32 { 1 }\n",
+            "artifacts/public-release-gate/public-release-packet.schema.json": "{}\n",
+            "docs/m4/operations-guide.md": "# Operations Guide\n",
+            "scripts/check.sh": "#!/usr/bin/env bash\n",
+        }
+        # Non-Cargo tracked files (must be skipped).
+        skipped_files = {
+            "docs/readme.md": "# Readme\n",
+            "scripts/helper.py": "print('helper')\n",
+            ".github/workflows/ci.yml": "name: ci\n",
+        }
+
+        for rel, content in {**kept_files, **skipped_files}.items():
+            p = repo.joinpath(*rel.split("/"))
+            p.write_text(content, encoding="utf-8")
+
+        _init_git_repo(repo)
+        _git_commit_all(repo, "initial")
+
+        old_ns = 1_700_000_000_333_444_500
+        for rel in {**kept_files, **skipped_files}:
+            os.utime(repo.joinpath(*rel.split("/")), ns=(old_ns, old_ns))
+        recorded_ns = {
+            rel: repo.joinpath(*rel.split("/")).stat().st_mtime_ns for rel in kept_files
+        }
+
+        target = repo / "target"
+        target.mkdir(parents=True)
+        prune_proc = self.run_script("--target", str(target), cwd=repo)
+        self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
+
+        manifest_path = target / ".ci-source-mtimes.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        files = manifest["files"]
+
+        for rel in kept_files:
+            self.assertIn(rel, files, f"{rel} should be included in manifest")
+        for rel in skipped_files:
+            self.assertNotIn(rel, files, f"{rel} should be excluded from manifest")
+
+        # Touch all files to fresh timestamps and verify restore updates only kept files.
+        fresh_ns = int(time.time() * 1_000_000_000)
+        for rel in {**kept_files, **skipped_files}:
+            os.utime(repo.joinpath(*rel.split("/")), ns=(fresh_ns, fresh_ns))
+        skipped_fresh_ns = {
+            rel: repo.joinpath(*rel.split("/")).stat().st_mtime_ns for rel in skipped_files
+        }
+
+        restore_proc = self.run_script("--restore-mtimes", "--target", str(target), cwd=repo)
+        self.assertEqual(restore_proc.returncode, 0, restore_proc.stdout + restore_proc.stderr)
+
+        for rel, expected_ns in recorded_ns.items():
+            self.assertEqual(repo.joinpath(*rel.split("/")).stat().st_mtime_ns, expected_ns)
+        for rel, expected_fresh in skipped_fresh_ns.items():
+            self.assertEqual(repo.joinpath(*rel.split("/")).stat().st_mtime_ns, expected_fresh)
+
+        # Optional pathspecs parameter supports custom filters, empty sequence, and None (unscoped).
+        custom = mod.discover_clean_tracked_files(repo, pathspecs=("docs/readme.md",))
+        self.assertIsNotNone(custom)
+        assert custom is not None
+        self.assertEqual(custom[1], ["docs/readme.md"])
+
+        empty = mod.discover_clean_tracked_files(repo, pathspecs=())
+        self.assertIsNotNone(empty)
+        assert empty is not None
+        self.assertEqual(empty[1], [])
+        self.assertEqual(empty[2], 0)
+
+        unscoped = mod.discover_clean_tracked_files(repo, pathspecs=None)
+        self.assertIsNotNone(unscoped)
+        assert unscoped is not None
+        self.assertIn("docs/readme.md", unscoped[1])
+        self.assertIn("scripts/helper.py", unscoped[1])
+        self.assertIn("crates/demo/src/lib.rs", unscoped[1])
+
+    def test_remove_tree_single_pass_counts_handles_symlinks_and_oserror(self) -> None:
+        mod = _load_prune_module()
+
+        # 1. Nested tree with regular files, empty subdir, and symlink to outside directory.
+        outside_dir = self.tmp_root / "outside-target"
+        outside_dir.mkdir(parents=True)
+        outside_file = outside_dir / "keep.bin"
+        outside_file.write_bytes(b"0123456789")
+
+        tree = self.tmp_root / "prune-me"
+        nested = tree / "a" / "b"
+        empty_sub = tree / "empty"
+        nested.mkdir(parents=True)
+        empty_sub.mkdir(parents=True)
+
+        f1 = tree / "root.bin"
+        f2 = nested / "deep.bin"
+        f1.write_bytes(b"abc")       # 3 bytes
+        f2.write_bytes(b"defghij")   # 7 bytes
+
+        has_symlinks = True
+        dir_link = tree / "a" / "link-to-outside"
+        file_link = tree / "link-to-file"
+        try:
+            os.symlink(outside_dir, dir_link, target_is_directory=True)
+            os.symlink(outside_file, file_link)
+        except (OSError, NotImplementedError):
+            has_symlinks = False
+
+        stats = mod.PruneStats()
+        with mock.patch.object(os, "walk", side_effect=AssertionError("remove_tree must not call os.walk")):
+            mod.remove_tree(tree, stats)
+
+        self.assertFalse(tree.exists())
+        # Outside directory and its file must remain completely untouched.
+        self.assertTrue(outside_dir.is_dir())
+        self.assertTrue(outside_file.is_file())
+        self.assertEqual(outside_file.read_bytes(), b"0123456789")
+
+        expected_files = 4 if has_symlinks else 2
+        self.assertEqual(stats.files_removed, expected_files)
+        self.assertEqual(stats.bytes_freed, 10)
+        # Directories removed: tree, tree/a, tree/a/b, tree/empty -> 4 dirs.
+        self.assertEqual(stats.dirs_removed, 4)
+
+        # 2. Failed unlink/rmdir on OSError must not increment stats for failed items.
+        busy_tree = self.tmp_root / "busy-tree"
+        busy_tree.mkdir(parents=True)
+        ok_file = busy_tree / "ok.bin"
+        locked_file = busy_tree / "locked.bin"
+        ok_file.write_bytes(b"1234")
+        locked_file.write_bytes(b"56789")
+
+        real_unlink = os.unlink
+
+        def flaky_unlink(p: str | os.PathLike[str]) -> None:
+            if Path(p) == locked_file:
+                raise PermissionError("file in use")
+            real_unlink(p)
+
+        busy_stats = mod.PruneStats()
+        with mock.patch.object(os, "unlink", side_effect=flaky_unlink):
+            mod.remove_tree(busy_tree, busy_stats)
+
+        self.assertFalse(ok_file.exists())
+        self.assertTrue(locked_file.exists())
+        self.assertTrue(busy_tree.exists())
+        self.assertEqual(busy_stats.files_removed, 1)
+        self.assertEqual(busy_stats.bytes_freed, 4)
+        self.assertEqual(busy_stats.dirs_removed, 0)
 
 
 if __name__ == "__main__":

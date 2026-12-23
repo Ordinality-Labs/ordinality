@@ -35,7 +35,7 @@ git() {
 }
 
 ord() {
-    "$E2E_SOR_BIN" "$@"
+    "$E2E_ORD_BIN" "$@"
 }
 
 # Runs a command that a fragment expects to end with a given exit status; any
@@ -175,20 +175,20 @@ prepare_pack() {
     git repack -a -d -q
 }
 
-prepare_sor_undo() {
+prepare_ord_undo() {
     printf 'undone\n' > undone.txt
     ord save -m 'experiment: undone commit'
     ord undo
 }
 
-prepare_sor_paths_source() {
-    local source="$EXPERIMENT_ROW/sor-path-source"
+prepare_ord_paths_source() {
+    local source="$EXPERIMENT_ROW/ord-path-source"
     git init -q --template= -b main "$source"
     (
         cd "$source" || exit 1
-        mkdir -p .sor
-        printf 'hostile\n' > .sor/poison.txt
-        git add .sor/poison.txt
+        mkdir -p .ord
+        printf 'hostile\n' > .ord/poison.txt
+        git add .ord/poison.txt
         git commit -q -m 'commit holding ord paths'
     )
 }
@@ -205,7 +205,7 @@ dr_make_parked_ref() {
     local commit
     commit="$(git rev-parse HEAD)"
     git reset --hard -q HEAD~1
-    git update-ref refs/sor/parked/main/1 "$commit"
+    git update-ref refs/ord/parked/main/1 "$commit"
 }
 
 dr_capture_commit_for_retention() {
@@ -215,19 +215,19 @@ dr_capture_commit_for_retention() {
     printf '%s\n' "$commit" >> "$EXPERIMENT_ROW/commits-explicit"
 }
 
-sor_fault() {
+ord_fault() {
     # Run the fault-injection ord build (feature `fault-injection`) with
     # ORD_TEST_FAULT=<spec>. The fault fires inside ord at the named export
     # point, so it lands at the same code boundary on every platform and Git
     # runs unwrapped. `<point>.reached` in <dir> proves the point was hit.
     local spec="$1" dir="$2"
     shift 2
-    if [ -z "${E2E_SOR_FAULT_BIN:-}" ] || [ ! -x "$E2E_SOR_FAULT_BIN" ]; then
+    if [ -z "${E2E_ORD_FAULT_BIN:-}" ] || [ ! -x "$E2E_ORD_FAULT_BIN" ]; then
         printf 'no fault-injection ord binary (set ORD_EXPERIMENT_2_FAULT_BIN or let the harness build it)\n' >&2
         return 90
     fi
     mkdir -p "$dir" || return 90
-    ORD_TEST_FAULT="$spec" ORD_TEST_FAULT_DIR="$(e2e_native_path "$dir")" "$E2E_SOR_FAULT_BIN" "$@"
+    ORD_TEST_FAULT="$spec" ORD_TEST_FAULT_DIR="$(e2e_native_path "$dir")" "$E2E_ORD_FAULT_BIN" "$@"
 }
 
 run_export_fault_case() {
@@ -255,15 +255,15 @@ run_export_fault_case() {
         printf 'fault trigger (unstaged)\n' > "fault-$point.txt"
     fi
     if [ "$point" = head-written ]; then
-        sor_fault "$point" "$dir" undo || code=$?
+        ord_fault "$point" "$dir" undo || code=$?
     else
-        sor_fault "$point" "$dir" save -m "fault injection at $point" || code=$?
+        ord_fault "$point" "$dir" save -m "fault injection at $point" || code=$?
     fi
     if [ ! -f "$dir/$point.reached" ] || [ "$code" != "$E2E_FAULT_EXIT" ]; then
         printf 'ord did not stop at export point %s (reached=%s exit=%s)\n' "$point" "$([ -f "$dir/$point.reached" ] && printf yes || printf no)" "$code" >&2
         return 90
     fi
-    if [ ! -f .sor/git/export-pending ]; then
+    if [ ! -f .ord/git/export-pending ]; then
         printf 'ord stopped at %s but left no export marker to recover from\n' "$point" >&2
         return 90
     fi
@@ -294,7 +294,7 @@ run_ref_transaction_injection() {
     local dir="$EXPERIMENT_ROW/ref-injection" pid code=0 waited=0
     mkdir -p "$dir" || return 90
     printf 'trigger\n' > injected-trigger.txt
-    sor_fault marker-written:pause "$dir" save -m 'injected sync race' &
+    ord_fault marker-written:pause "$dir" save -m 'injected sync race' &
     pid=$!
     while [ ! -f "$dir/marker-written.reached" ]; do
         if ! kill -0 "$pid" 2>/dev/null || [ "$waited" -ge 6000 ]; then

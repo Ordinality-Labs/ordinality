@@ -21,8 +21,8 @@ from qualify_common import expect_condition as _expect  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = REPO / "docs" / "m7" / "incident-contract.json"
-RUST_MODULE_PATH = REPO / "crates" / "pqvcs-server-core" / "src" / "hosted_incident.rs"
-RUST_TEST_PATH = REPO / "crates" / "pqvcs-server-core" / "src" / "hosted_incident" / "tests.rs"
+RUST_MODULE_PATH = REPO / "crates" / "pqvcs-server-ops" / "src" / "hosted_incident.rs"
+RUST_TEST_PATH = REPO / "crates" / "pqvcs-server-ops" / "src" / "hosted_incident" / "tests.rs"
 RUNBOOK_PATH = REPO / "docs" / "m7" / "incident-response-runbook.md"
 
 CONTRACT_SCHEMA = "pqvcs/m7-incident-contract/v1"
@@ -142,8 +142,8 @@ def _common_errors(contract: dict[str, Any]) -> list[str]:
     _equal(errors, contract.get("acceptanceCriteria"), ["AC-01", "AC-11", "AC-13"], "incident acceptance criteria")
     _equal(errors, contract.get("verificationLabels"), ["INCIDENT", "SIGNALS", "FIREWALL"], "incident verification labels")
     implementation = contract.get("implementation", {})
-    _equal(errors, implementation.get("rustModule"), "crates/pqvcs-server-core/src/hosted_incident.rs", "incident Rust module")
-    _equal(errors, implementation.get("rustPackage"), "pqvcs-server-core", "incident Rust package")
+    _equal(errors, implementation.get("rustModule"), "crates/pqvcs-server-ops/src/hosted_incident.rs", "incident Rust module")
+    _equal(errors, implementation.get("rustPackage"), "pqvcs-server-ops", "incident Rust package")
     _equal(errors, implementation.get("testPrefix"), "m7inc", "incident test prefix")
     _equal(errors, implementation.get("sansIo"), True, "incident sans-I/O flag")
     _expect(errors, "never satisfies real incident mode" in implementation.get("realEvidenceBoundary", ""), "real evidence boundary missing")
@@ -270,8 +270,8 @@ def _artifact_errors(contract: dict[str, Any], repo: Path) -> list[str]:
     for label, relative in expected.items():
         _expect(errors, (repo / relative).is_file(), f"{label} missing")
     try:
-        source = (repo / "crates/pqvcs-server-core/src/hosted_incident.rs").read_text(encoding="utf-8")
-        tests = (repo / "crates/pqvcs-server-core/src/hosted_incident/tests.rs").read_text(encoding="utf-8")
+        source = (repo / "crates/pqvcs-server-ops/src/hosted_incident.rs").read_text(encoding="utf-8")
+        tests = (repo / "crates/pqvcs-server-ops/src/hosted_incident/tests.rs").read_text(encoding="utf-8")
         runbook = (repo / "docs/m7/incident-response-runbook.md").read_text(encoding="utf-8")
     except OSError:
         return errors + ["incident source or runbook artifact unreadable"]

@@ -57,6 +57,7 @@ fail_open_all() {
     needs_deps=true
     needs_action_pins=true
     needs_automation=true
+    needs_m8_lab=true
 }
 
 classify_diff() {
@@ -69,15 +70,17 @@ classify_diff() {
     parsed_deps=""
     parsed_action_pins=""
     parsed_automation=""
+    parsed_m8_lab=""
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
             deps=true|deps=false) parsed_deps="${line#deps=}" ;;
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
+            m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
         esac
     done
-    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ]; then
+    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ]; then
         return 1
     fi
     if [ "$parsed_rust" = "true" ]; then
@@ -91,6 +94,9 @@ classify_diff() {
     fi
     if [ "$parsed_automation" = "true" ]; then
         needs_automation=true
+    fi
+    if [ "$parsed_m8_lab" = "true" ]; then
+        needs_m8_lab=true
     fi
     return 0
 }
@@ -125,6 +131,7 @@ needs_rust=false
 needs_deps=false
 needs_action_pins=false
 needs_automation=false
+needs_m8_lab=false
 
 if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
     fail_open_all
@@ -213,8 +220,8 @@ if [ "$has_non_delete_push" = "true" ]; then
     run_privacy_guard
 fi
 
-if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, or automation files changed; skipping remaining checks\n'
+if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, or M8 lab files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -225,7 +232,7 @@ if [ -z "${python_bin:-}" ]; then
     fi
 fi
 
-if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ]; then
+if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ] || [ "$needs_m8_lab" = "true" ]; then
     if [ "$needs_action_pins" = "true" ]; then
         step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
     fi
@@ -235,6 +242,8 @@ if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ]; then
         else
             step "automation unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/automation
         fi
+    fi
+    if [ "$needs_m8_lab" = "true" ]; then
         step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
     fi
 fi
@@ -292,7 +301,7 @@ done | sort -u)"
 set --
 if [ "$rust_fail_open" = "false" ] && [ -n "$changed_crates" ]; then
     for crate in $changed_crates; do
-        set -- "$@" -p "$crate"
+        set -- "$@" --package "$crate"
     done
 else
     set -- --workspace

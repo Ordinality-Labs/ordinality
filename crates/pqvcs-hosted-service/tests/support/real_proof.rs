@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
-use pqvcs_server_core::change_proof::{
+use pqvcs_server_hosted::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
+use pqvcs_server_proofs::change_proof::{
     object_closure_roots, sha384, ProofTrustAnchors, RecordKind, TrustedProofKey,
 };
-use pqvcs_server_core::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
-use pqvcs_server_core::hosted_enrollment::EvidenceClass;
-use pqvcs_server_core::offline_bundle::{
+use pqvcs_server_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
+use pqvcs_wire::hosted_enrollment::EvidenceClass;
 
 #[allow(dead_code)]
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -118,10 +118,10 @@ pub(crate) struct ProducedProof {
 
 #[allow(dead_code)]
 pub(crate) fn load_repo_trust_anchors(work: &Path) -> (ProofTrustAnchors, Vec<RawTrustKey>) {
-    let signers_dir = work.join(".sor/signers");
+    let signers_dir = work.join(".ord/signers");
     let mut keys = Vec::new();
     let mut raw_keys = Vec::new();
-    for entry in fs::read_dir(&signers_dir).expect("read .sor/signers") {
+    for entry in fs::read_dir(&signers_dir).expect("read .ord/signers") {
         let entry = entry.expect("signer entry");
         if !entry.file_type().expect("file type").is_file() {
             continue;
@@ -237,7 +237,7 @@ fn archive_objects_for_proof(work: &Path, proof_bytes: &[u8]) -> Vec<ArchiveObje
     for object_id in &roots {
         let hex = hex_bytes(object_id);
         let store_path = work
-            .join(".sor/objects/sha384")
+            .join(".ord/objects/sha384")
             .join(&hex[..2])
             .join(&hex[2..]);
         let bytes = fs::read(&store_path).unwrap_or_else(|error| {

@@ -12,8 +12,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use pqvcs_kernel::history::ChangeId;
-
 use crate::display::escape;
 use crate::error::CliError;
 use crate::wc::merge;
@@ -54,7 +52,13 @@ impl TempMergeDir {
     fn create() -> Result<Self, CliError> {
         let base_tmp = std::env::temp_dir();
         for _ in 0..16u8 {
-            let nonce = ChangeId::random()?.render();
+            let mut nonce_bytes = [0u8; 16];
+            getrandom::fill(&mut nonce_bytes).map_err(|err| {
+                CliError::Resolve(format!(
+                    "could not generate random bytes for merge tool directory: {err}"
+                ))
+            })?;
+            let nonce = hex::encode(nonce_bytes);
             let dir_name = format!("ord-merge-{}-{nonce}", std::process::id());
             let candidate = base_tmp.join(dir_name);
             match create_private_dir(&candidate) {
@@ -222,17 +226,107 @@ fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> String {
     }
 }
 
-/// Validates `--tool <tool>` and `$ORD_MERGETOOL` up front without creating
-/// temporary files or mutating repository state.
-pub(crate) fn validate_tool(tool: &str) -> Result<(), CliError> {
-    let env_template = crate::env::var(MERGETOOL_ENV).ok();
+/// Returns `true` when `name` is a supported preset name or `custom`/`env`.
+pub(crate) fn is_valid_tool_selector(name: &str) -> bool {
+    PRESET_NAMES.contains(&name) || matches!(name, "custom" | "env")
+}
+
+/// Resolves the effective merge tool selector in priority order:
+/// 1. Explicit `--tool <TOOL>` argument
+/// 2. Repository `mergetool` configuration key
+/// 3. `$ORD_MERGETOOL` environment variable (resolved as `"env"`)
+/// 4. First installed preset found in `PATH` from [`PRESET_NAMES`]
+pub(crate) fn resolve_tool_name(
+    explicit: Option<&str>,
+    config_mergetool: Option<&str>,
+    env_template: Option<&str>,
+) -> Result<String, CliError> {
+    if let Some(name) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(name.to_owned());
+    }
+    if let Some(name) = config_mergetool.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(name.to_owned());
+    }
+    if env_template.map(str::trim).is_some_and(|s| !s.is_empty()) {
+        return Ok("env".to_owned());
+    }
+    if let Some(preset) = detect_installed_preset() {
+        return Ok(preset.to_owned());
+    }
+    Err(CliError::Resolve(format!(
+        "no merge tool configured or found in PATH; pass --tool <TOOL>, run 'ord config set mergetool <preset>', or set ${MERGETOOL_ENV} (supported presets: {})",
+        PRESET_NAMES.join(", ")
+    )))
+}
+
+/// Searches `PATH` in order for the first installed preset from [`PRESET_NAMES`].
+pub(crate) fn detect_installed_preset() -> Option<&'static str> {
+    let path_var = crate::env::var_os("PATH")?;
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+    PRESET_NAMES
+        .iter()
+        .copied()
+        .find(|&preset| dirs.iter().any(|dir| is_executable_in_dir(dir, preset)))
+}
+
+#[cfg(unix)]
+fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let candidate = dir.join(program);
+    fs::metadata(&candidate)
+        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+}
+
+#[cfg(windows)]
+fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
+    let direct = dir.join(program);
+    if fs::metadata(&direct).is_ok_and(|meta| meta.is_file()) {
+        return true;
+    }
+    let pathext = crate::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
+    for ext in pathext.split(';').filter(|e| !e.is_empty()) {
+        let candidate = dir.join(format!("{program}{ext}"));
+        if fs::metadata(&candidate).is_ok_and(|meta| meta.is_file()) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(any(unix, windows)))]
+fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
+    let candidate = dir.join(program);
+    fs::metadata(&candidate).is_ok_and(|meta| meta.is_file())
+}
+
+/// Validates `--tool <tool>` and `$ORD_MERGETOOL` (or optional configured
+/// `merge.tool_cmd`) up front without creating temporary files or mutating
+/// repository state.
+pub(crate) fn validate_tool(tool: &str, configured_cmd: Option<&str>) -> Result<(), CliError> {
+    let env_template = crate::env::var(MERGETOOL_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let effective_template = env_template.as_deref().or(configured_cmd);
     let dummy = MergePaths {
         base: PathBuf::from("base"),
         current: PathBuf::from("current"),
         other: PathBuf::from("other"),
         output: PathBuf::from("output"),
     };
-    let _ = build_launch_spec(tool, env_template.as_deref(), &dummy)?;
+    let _ = build_launch_spec(tool, effective_template, &dummy)?;
+    Ok(())
+}
+
+/// Validates a custom merge tool command template (`merge.tool_cmd`) without
+/// requiring `$ORD_MERGETOOL` to be set.
+pub(crate) fn validate_tool_cmd(cmd: &str) -> Result<(), CliError> {
+    let dummy = MergePaths {
+        base: PathBuf::from("base"),
+        current: PathBuf::from("current"),
+        other: PathBuf::from("other"),
+        output: PathBuf::from("output"),
+    };
+    let _ = build_launch_spec("custom", Some(cmd), &dummy)?;
     Ok(())
 }
 
@@ -511,13 +605,17 @@ fn substitute_placeholders(token: &str, paths: &MergePaths) -> (OsString, bool) 
 /// The temporary directory is always removed before this function returns.
 pub(crate) fn run_merge_tool(
     tool: &str,
+    configured_cmd: Option<&str>,
     repo_path: &[u8],
     base_bytes: &[u8],
     current_bytes: &[u8],
     other_bytes: &[u8],
     initial_output: &[u8],
 ) -> Result<Vec<u8>, CliError> {
-    let env_template = crate::env::var(MERGETOOL_ENV).ok();
+    let env_template = crate::env::var(MERGETOOL_ENV)
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let effective_template = env_template.as_deref().or(configured_cmd);
     let tmp = TempMergeDir::create()?;
     let ext = safe_extension(repo_path);
     let stem = safe_stem(repo_path);
@@ -530,14 +628,16 @@ pub(crate) fn run_merge_tool(
     };
 
     // Validate the tool specification before writing temp files or spawning.
-    let spec = build_launch_spec(tool, env_template.as_deref(), &paths)?;
+    let spec = build_launch_spec(tool, effective_template, &paths)?;
 
     write_private_file(&paths.base, base_bytes)?;
     write_private_file(&paths.current, current_bytes)?;
     write_private_file(&paths.other, other_bytes)?;
     write_private_file(&paths.output, initial_output)?;
 
-    let mut cmd = Command::new(&spec.program);
+    let resolved_program = crate::executable::resolve_executable(&spec.program, None)
+        .unwrap_or_else(|| PathBuf::from(&spec.program));
+    let mut cmd = Command::new(&resolved_program);
     crate::env::apply_to_command(&mut cmd);
     cmd.args(&spec.args)
         .env("BASE", &paths.base)
@@ -704,5 +804,75 @@ mod tests {
             "Makefile.base"
         );
         assert_eq!(temp_file_name(None, "base", Some("rs")), "base.rs");
+    }
+
+    #[test]
+    fn valid_tool_selector_matches_presets_custom_and_env() {
+        for preset in PRESET_NAMES {
+            assert!(is_valid_tool_selector(preset));
+        }
+        assert!(is_valid_tool_selector("custom"));
+        assert!(is_valid_tool_selector("env"));
+        assert!(!is_valid_tool_selector(""));
+        assert!(!is_valid_tool_selector("unknown"));
+    }
+
+    #[test]
+    fn resolve_tool_name_respects_priority_and_path_detection() {
+        let mut env = crate::test_env::EnvGuard::new();
+        let tmp = TempMergeDir::create().unwrap();
+        let fake_meld = tmp.path().join("meld");
+        write_private_file(&fake_meld, b"#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&fake_meld, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        env.set("PATH", tmp.path());
+
+        // 1. Explicit wins over config, env, and PATH.
+        assert_eq!(
+            resolve_tool_name(Some("kdiff3"), Some("vimdiff"), Some("mytool")).unwrap(),
+            "kdiff3"
+        );
+        // 2. Config wins over env and PATH.
+        assert_eq!(
+            resolve_tool_name(None, Some("vimdiff"), Some("mytool")).unwrap(),
+            "vimdiff"
+        );
+        // 3. $ORD_MERGETOOL wins over PATH.
+        assert_eq!(
+            resolve_tool_name(None, None, Some("mytool $BASE $LOCAL $REMOTE $MERGED")).unwrap(),
+            "env"
+        );
+        // 4. PATH auto-detection finds installed preset.
+        assert_eq!(resolve_tool_name(None, None, None).unwrap(), "meld");
+
+        // 5. Empty PATH with no config/env fails actionably.
+        let empty = TempMergeDir::create().unwrap();
+        env.set("PATH", empty.path());
+        let err = resolve_tool_name(None, None, None).unwrap_err();
+        assert!(err.to_string().contains("no merge tool"), "{err}");
+    }
+
+    #[test]
+    fn temp_merge_dir_creates_distinct_directories_in_system_temp_and_cleans_up() {
+        let first = TempMergeDir::create().unwrap();
+        let second = TempMergeDir::create().unwrap();
+        assert_ne!(first.path(), second.path());
+        assert!(first.path().is_dir());
+        assert!(second.path().is_dir());
+        assert_eq!(first.path().parent(), Some(std::env::temp_dir().as_path()));
+        let first_path = first.path().to_path_buf();
+        let second_path = second.path().to_path_buf();
+        let prefix = format!("ord-merge-{}-", std::process::id());
+        let name = first_path.file_name().unwrap().to_str().unwrap();
+        let hex_part = name.strip_prefix(&prefix).unwrap();
+        assert_eq!(hex_part.len(), 32);
+        assert!(hex_part.bytes().all(|b| b.is_ascii_hexdigit()));
+        drop(first);
+        drop(second);
+        assert!(!first_path.exists());
+        assert!(!second_path.exists());
     }
 }

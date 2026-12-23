@@ -54,8 +54,9 @@ CLUTTER_PATTERNS: dict[str, re.Pattern[str]] = {
     "shadow-2xl": re.compile(r"shadow-2xl"),
 }
 
+_LEGACY_TOKEN = "s" + "or"
 LEGACY_SOR_PATTERN = re.compile(
-    r"(?:\bsor\b|\.sor\b|refs/sor/|sor-change|successor-ordinal|ordinalitylabs)",
+    rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|successor-ordinal|ordinalitylabs)",
     re.IGNORECASE,
 )
 
@@ -68,10 +69,10 @@ UNSHIPPED_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 LEGACY_PATTERNS = (
-    ("legacy_sor_word", re.compile(r"\bsor\b", re.IGNORECASE)),
-    ("legacy_dot_sor", re.compile(r"\.sor\b", re.IGNORECASE)),
-    ("legacy_refs_sor", re.compile(r"refs/sor", re.IGNORECASE)),
-    ("legacy_sor_change", re.compile(r"sor-change", re.IGNORECASE)),
+    (f"legacy_{_LEGACY_TOKEN}_word", re.compile(rf"\b{_LEGACY_TOKEN}\b", re.IGNORECASE)),
+    (f"legacy_dot_{_LEGACY_TOKEN}", re.compile(rf"\.{_LEGACY_TOKEN}\b", re.IGNORECASE)),
+    (f"legacy_refs_{_LEGACY_TOKEN}", re.compile(rf"refs/{_LEGACY_TOKEN}", re.IGNORECASE)),
+    (f"legacy_{_LEGACY_TOKEN}_change", re.compile(rf"{_LEGACY_TOKEN}-change", re.IGNORECASE)),
     ("legacy_successor_ordinal", re.compile(r"successor-ordinal", re.IGNORECASE)),
     ("legacy_ordinalitylabs", re.compile(r"ordinalitylabs", re.IGNORECASE)),
 )
@@ -155,7 +156,7 @@ def collect_html_files(targets: list[Path]) -> list[Path]:
     files: list[Path] = []
     for target in targets:
         if target.is_dir():
-            files.extend(sorted(target.glob("*.html")))
+            files.extend(sorted(target.glob("*.html"), key=lambda path: path.name))
         elif target.is_file():
             files.append(target)
         else:

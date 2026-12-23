@@ -8,23 +8,23 @@ use pqvcs_hosted_service::payload;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::{
+use pqvcs_server_foundation::rec_codec::Reader;
+use pqvcs_server_proofs::change_proof::{
     canonical_policy_digest, decode as proof_decode, encode as proof_encode, evaluate,
     publication_digest, sha384, PccValue, ProofVerdict, RecordKind,
 };
-use pqvcs_server_core::hosted_enrollment::{HostedPolicyPin, HostedScope};
-use pqvcs_server_core::hosted_policy::{
+use pqvcs_wire::hosted_enrollment::{HostedPolicyPin, HostedScope};
+use pqvcs_wire::hosted_policy::{
     evaluate_policy_activation, AuthenticatedPolicyRelease, HostedPolicyReleaseFacts,
     PolicyActivationDecision, PolicyActivationPins,
 };
-use pqvcs_server_core::rec_codec::Reader;
 
-#[path = "support/control_plane_harness.rs"]
-mod control_plane_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
+mod support;
 
-use control_plane_harness::{client, enroll, exchange, scope_for_proof, start, wire, Server};
+use support::control_plane_harness::{
+    client, enroll, exchange, scope_for_proof, start, wire, Server,
+};
+use support::real_proof;
 
 fn tempdir(name: &str) -> PathBuf {
     let nanos = SystemTime::now()

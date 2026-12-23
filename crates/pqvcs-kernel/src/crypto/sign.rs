@@ -148,25 +148,35 @@ pub fn verify_with(
     payload: &[u8],
     sig: &Signature,
 ) -> Result<(), SigError> {
-    if sig.alg != pk.alg() {
+    verify_with_bytes(backend, pk, payload, sig.alg, &sig.bytes)
+}
+
+/// [`verify_signature`] over borrowed signature bytes with an explicit backend.
+pub(crate) fn verify_with_bytes(
+    backend: &dyn MlDsaBackend,
+    pk: &PublicKey,
+    payload: &[u8],
+    alg: SigAlgorithm,
+    sig_bytes: &[u8],
+) -> Result<(), SigError> {
+    if alg != pk.alg() {
         return Err(SigError::AlgorithmMismatch);
     }
-    if sig.alg.is_composite() {
+    if alg.is_composite() {
         let ecdsa_pk = pk.ecdsa().ok_or(SigError::Malformed)?;
-        let (mldsa_sig, ecdsa_sig) = sig
-            .bytes
+        let (mldsa_sig, ecdsa_sig) = sig_bytes
             .split_at_checked(MLDSA87_SIGNATURE_LEN)
             .ok_or(SigError::Malformed)?;
         if ecdsa_sig.is_empty() || ecdsa_sig.len() > MAX_ECDSA_P384_DER_LEN {
             return Err(SigError::Malformed);
         }
         let m = composite_message(payload);
-        backend.verify(pk.mldsa(), &m, mldsa_sig, mldsa_context(sig.alg))?;
+        backend.verify(pk.mldsa(), &m, mldsa_sig, mldsa_context(alg))?;
         UnparsedPublicKey::new(&ECDSA_P384_SHA384_ASN1, ecdsa_pk)
             .verify(&m, ecdsa_sig)
             .map_err(|_| SigError::EcdsaFailed)
     } else {
-        match backend.verify(pk.mldsa(), payload, &sig.bytes, b"") {
+        match backend.verify(pk.mldsa(), payload, sig_bytes, b"") {
             Ok(()) => Ok(()),
             Err(SigError::MlDsaFailed) => Err(SigError::StrictFailed),
             Err(e) => Err(e),
@@ -181,7 +191,7 @@ const PARALLEL_THRESHOLD: usize = 4;
 ///
 /// Under `mldsa-context`, holds one `EVP_MD_CTX` reused across all ML-DSA-87
 /// verifications on a worker thread.
-pub(crate) struct VerifyScratch {
+pub struct VerifyScratch {
     #[cfg(feature = "mldsa-context")]
     mldsa_ctx: MlDsa87VerifyCtx,
 }
@@ -193,7 +203,8 @@ impl fmt::Debug for VerifyScratch {
 }
 
 impl VerifyScratch {
-    pub(crate) fn new() -> Result<Self, SigError> {
+    /// Allocates reusable verification scratch state for one thread.
+    pub fn new() -> Result<Self, SigError> {
         #[cfg(feature = "mldsa-context")]
         {
             Ok(Self {
@@ -218,7 +229,7 @@ enum ParsedMlDsaKey {
 /// A public key with precomputed Key_IDs and parsed cryptographic verification
 /// handles (`Send + Sync`), avoiding per-entry SHA-384 hashing and FFI key
 /// parsing during offline verification.
-pub(crate) struct ParsedVerifyKey {
+pub struct ParsedVerifyKey {
     alg: SigAlgorithm,
     key_id: KeyId,
     mldsa_key_id: KeyId,
@@ -238,7 +249,7 @@ impl fmt::Debug for ParsedVerifyKey {
 
 impl ParsedVerifyKey {
     /// Parses `pk` once into reusable cryptographic verification handles.
-    pub(crate) fn from_public_key(pk: &PublicKey) -> Self {
+    pub fn from_public_key(pk: &PublicKey) -> Self {
         let (mldsa_key_id, ecdsa_key_id) = pk.component_key_id_pair();
         #[cfg(feature = "mldsa-context")]
         let mldsa = ParsedMlDsaKey::Context(MlDsa87PublicKey::from_raw(pk.mldsa()).ok());
@@ -258,7 +269,7 @@ impl ParsedVerifyKey {
     }
 
     /// The precomputed Key_ID of this key.
-    pub(crate) fn key_id(&self) -> KeyId {
+    pub fn key_id(&self) -> KeyId {
         self.key_id
     }
 
@@ -311,25 +322,36 @@ impl ParsedVerifyKey {
         payload: &[u8],
         sig: &Signature,
     ) -> Result<(), SigError> {
-        if sig.alg != self.alg {
+        self.verify_signature_bytes(scratch, payload, sig.alg, &sig.bytes)
+    }
+
+    /// Verifies borrowed signature bytes over `payload` using the cached parsed
+    /// key handles and `scratch`, preserving exact `verify_signature` semantics.
+    pub(crate) fn verify_signature_bytes(
+        &self,
+        scratch: &mut VerifyScratch,
+        payload: &[u8],
+        alg: SigAlgorithm,
+        sig_bytes: &[u8],
+    ) -> Result<(), SigError> {
+        if alg != self.alg {
             return Err(SigError::AlgorithmMismatch);
         }
-        if sig.alg.is_composite() {
+        if alg.is_composite() {
             let ecdsa_pk = self.ecdsa.as_ref().ok_or(SigError::Malformed)?;
-            let (mldsa_sig, ecdsa_sig) = sig
-                .bytes
+            let (mldsa_sig, ecdsa_sig) = sig_bytes
                 .split_at_checked(MLDSA87_SIGNATURE_LEN)
                 .ok_or(SigError::Malformed)?;
             if ecdsa_sig.is_empty() || ecdsa_sig.len() > MAX_ECDSA_P384_DER_LEN {
                 return Err(SigError::Malformed);
             }
             let m = composite_message(payload);
-            self.verify_mldsa(scratch, &m, mldsa_sig, mldsa_context(sig.alg))?;
+            self.verify_mldsa(scratch, &m, mldsa_sig, mldsa_context(alg))?;
             ecdsa_pk
                 .verify_sig(&m, ecdsa_sig)
                 .map_err(|_| SigError::EcdsaFailed)
         } else {
-            match self.verify_mldsa(scratch, payload, &sig.bytes, b"") {
+            match self.verify_mldsa(scratch, payload, sig_bytes, b"") {
                 Ok(()) => Ok(()),
                 Err(SigError::MlDsaFailed) => Err(SigError::StrictFailed),
                 Err(e) => Err(e),

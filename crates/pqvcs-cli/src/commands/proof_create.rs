@@ -33,7 +33,8 @@ use crate::json::Json;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::proof::{self, AuthorityScope, CaptureInput};
-use crate::repo::{LockMode, Repo};
+use crate::repo::{flush_dir, LockMode, Repo};
+use crate::temp_name;
 
 /// Arguments of `ord proof create`.
 #[derive(Debug, Args)]
@@ -124,7 +125,7 @@ fn parse_run_hex(text: &str) -> Result<[u8; 16], CliError> {
 
 /// Issues a device-signed `AgentChangeWarrant` for an active agent run from
 /// outside the agent environment using the existing delegating device key.
-pub fn warrant(args: &ProofWarrantArgs) -> Result<(), CliError> {
+pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError> {
     let in_agent = env::var_os(crate::keys::AGENT_RUN_VAR)
         .filter(|v| !v.is_empty())
         .is_some()
@@ -136,12 +137,8 @@ pub fn warrant(args: &ProofWarrantArgs) -> Result<(), CliError> {
             "proof warrant must be run outside an active agent run".to_owned(),
         ));
     }
-    let cwd = env::current_dir().map_err(|source| CliError::Io {
-        path: PathBuf::from("<current directory>"),
-        source,
-    })?;
-    let repo = Repo::open(&cwd, LockMode::Read)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let idx = super::open_index_read_only(&repo)?;
     let run = parse_run_hex(&args.run)?;
     let delegation = crate::keys::read_delegation(&repo, &run)?;
     let delegation_id = delegation.entry_id(repo.config().hash);
@@ -219,8 +216,9 @@ pub fn warrant(args: &ProofWarrantArgs) -> Result<(), CliError> {
         )?,
     };
     let signed_warrant = sign_warrant(&record, &device_key, repo.config().profile)?;
+    let output_path = ctx.resolve_external(&args.output);
     let stored_warrant = StoredRecord::from_signed(&signed_warrant).encode()?;
-    write_atomic(&args.output, &stored_warrant, false)?;
+    write_atomic(&output_path, &stored_warrant, false)?;
     if args.json {
         let output = Json::Object(vec![
             ("warrant_id", Json::text(hex::encode(&warrant_id))),
@@ -367,26 +365,28 @@ fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), 
             path.display()
         )));
     }
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|source| CliError::Io {
-                path: parent.to_path_buf(),
-                source,
-            })?;
-        }
-    }
-    let temp = path.with_extension(format!("tmp-{}", hex::encode(ChangeId::random()?.0)));
-    {
-        let mut file = fs::File::create(&temp).map_err(|source| CliError::Io {
-            path: temp.clone(),
+    let parent = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    if parent != Path::new(".") {
+        fs::create_dir_all(parent).map_err(|source| CliError::Io {
+            path: parent.to_path_buf(),
             source,
         })?;
-        let result = file.write_all(bytes).and_then(|()| file.sync_all());
-        if let Err(source) = result {
-            drop(file);
-            let _ = fs::remove_file(&temp);
-            return Err(CliError::Io { path: temp, source });
-        }
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("proof");
+    let (temp, mut file) =
+        temp_name::create_temp_file(parent, |suffix| format!("{file_name}.tmp-{suffix}"))
+            .map_err(|(path, source)| CliError::Io { path, source })?;
+    let result = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(source) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(CliError::Io { path: temp, source });
     }
     if fs::symlink_metadata(path).is_ok() {
         let _ = fs::remove_file(&temp);
@@ -402,10 +402,14 @@ fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), 
             path.display()
         )));
     }
-    fs::rename(&temp, path).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
+    if let Err(source) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(CliError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    flush_dir(parent)
 }
 
 fn capture_working_copy_for_proof<'a>(
@@ -443,7 +447,7 @@ fn capture_working_copy_for_proof<'a>(
 /// object store or Git publication state.
 pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = crate::keys::current_signer(&repo, &key_store, SystemClock.now())?;
     let human = matches!(signer, Signer::Device(_));
@@ -983,14 +987,14 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         }
         let envelope_bytes =
             change_proof::encode(&envelope).map_err(|error| CliError::Proof(error.to_string()))?;
-        let default_relative_proof_path = format!(".sor/proofs/{}.ocp", hex::encode(proof_digest));
+        let default_relative_proof_path = format!(".ord/proofs/{}.ocp", hex::encode(proof_digest));
         let proof_path = resolved_output
             .clone()
             .unwrap_or_else(|| repo.root().join(&default_relative_proof_path));
         write_atomic(&proof_path, &envelope_bytes, false)?;
         let warrant_file = warrant_object.as_ref().map(|object| {
             repo.root()
-                .join(".sor")
+                .join(".ord")
                 .join("proofs")
                 .join("warrants")
                 .join(format!("{}.acw", hex::encode(object.digest())))
@@ -1020,7 +1024,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                 "warrant_path",
                 warrant_object.as_ref().map_or(Json::Null, |object| {
                     Json::text(format!(
-                        ".sor/proofs/warrants/{}.acw",
+                        ".ord/proofs/warrants/{}.acw",
                         hex::encode(object.digest())
                     ))
                 }),

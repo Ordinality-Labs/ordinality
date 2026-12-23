@@ -19,7 +19,7 @@ use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
 use crate::error::{DecodeError, KernelError};
 use crate::git::{GitCommitRecord, GitLink, GitSyncRecord};
 use crate::hash::ObjectId;
-use crate::history::{Change, Conflict, Tree, View};
+use crate::history::{Change, Conflict, MultiConflict, Tree, View};
 use crate::record::{AgentChangeWarrant, Payload, Signable};
 
 /// A whole small file (under the 1 MiB chunking threshold).
@@ -49,17 +49,47 @@ pub struct FileManifest {
     pub chunks: Vec<(ObjectId, u64)>,
 }
 
-fn encode_content(tag: DomainTag, content: &[u8]) -> Result<Vec<u8>, KernelError> {
-    let mut e = Encoder::new(tag);
+/// Exact encoded size for a single-bytes record (`tag`, NUL, 4-byte length, `content`),
+/// or `0` if `content_len` exceeds `u32::MAX` (so `Encoder::bytes` reports
+/// [`KernelError::InvalidParams`] without an oversized allocation).
+fn content_encoded_capacity(tag: DomainTag, content_len: usize) -> usize {
+    if u32::try_from(content_len).is_ok() {
+        tag.name()
+            .len()
+            .checked_add(5)
+            .and_then(|n| n.checked_add(content_len))
+            .unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+pub(crate) fn encode_content(tag: DomainTag, content: &[u8]) -> Result<Vec<u8>, KernelError> {
+    let mut e = Encoder::with_capacity(tag, content_encoded_capacity(tag, content.len()));
     e.bytes(content);
     e.finish()
 }
 
-fn decode_content(bytes: &[u8], tag: DomainTag) -> Result<Vec<u8>, DecodeError> {
+pub(crate) fn decode_content_slice(bytes: &[u8], tag: DomainTag) -> Result<&[u8], DecodeError> {
     let mut d = Decoder::new(bytes, tag)?;
-    let content = d.bytes()?.to_vec();
+    let content = d.bytes()?;
     d.finish()?;
     Ok(content)
+}
+
+fn decode_content(bytes: &[u8], tag: DomainTag) -> Result<Vec<u8>, DecodeError> {
+    decode_content_slice(bytes, tag).map(<[u8]>::to_vec)
+}
+
+pub(crate) fn has_tag(encoded: &[u8], tag: DomainTag) -> bool {
+    encoded
+        .strip_prefix(tag.name().as_bytes())
+        .is_some_and(|rest| rest.first() == Some(&0))
+}
+
+fn inspect_content_len(bytes: &[u8], tag: DomainTag) -> Result<u64, DecodeError> {
+    let content = decode_content_slice(bytes, tag)?;
+    u64::try_from(content.len()).map_err(|_| DecodeError::LengthExceedsInput)
 }
 
 impl Canonical for Blob {
@@ -162,6 +192,100 @@ pub enum ObjectKind {
     AgentChangeWarrant,
 }
 
+/// The result of validating and inspecting a canonical stored object in one pass.
+///
+/// Payload-heavy [`Blob`] and [`Chunk`] objects are validated in place without
+/// copying their byte slices; only their validated payload lengths are returned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InspectedObject {
+    /// A validated [`Blob`] and its payload length in bytes.
+    Blob {
+        /// The blob's byte length.
+        len: u64,
+    },
+    /// A validated [`Chunk`] and its payload length in bytes.
+    Chunk {
+        /// The chunk's byte length.
+        len: u64,
+    },
+    /// A decoded [`FileManifest`].
+    FileManifest(FileManifest),
+    /// A decoded [`Tree`].
+    Tree(Tree),
+    /// A decoded [`Change`].
+    Change(Change),
+    /// A decoded [`View`].
+    View(View),
+    /// A decoded [`Conflict`].
+    Conflict(Conflict),
+    /// A decoded [`MultiConflict`].
+    MultiConflict(MultiConflict),
+    /// A decoded [`GitCommitRecord`].
+    GitCommit(GitCommitRecord),
+    /// A decoded [`GitSyncRecord`].
+    GitSync(GitSyncRecord),
+    /// A decoded [`GitLink`].
+    GitLink(GitLink),
+    /// A decoded [`AgentChangeWarrant`] payload.
+    AgentChangeWarrant(Box<Payload<AgentChangeWarrant>>),
+}
+
+impl InspectedObject {
+    /// Returns the [`ObjectKind`] of this inspected object.
+    pub fn kind(&self) -> ObjectKind {
+        match self {
+            Self::Blob { .. } => ObjectKind::Blob,
+            Self::Chunk { .. } => ObjectKind::Chunk,
+            Self::FileManifest(_) => ObjectKind::FileManifest,
+            Self::Tree(_) => ObjectKind::Tree,
+            Self::Change(_) => ObjectKind::Change,
+            Self::View(_) => ObjectKind::View,
+            Self::Conflict(_) | Self::MultiConflict(_) => ObjectKind::Conflict,
+            Self::GitCommit(_) => ObjectKind::GitCommit,
+            Self::GitSync(_) => ObjectKind::GitSync,
+            Self::GitLink(_) => ObjectKind::GitLink,
+            Self::AgentChangeWarrant(_) => ObjectKind::AgentChangeWarrant,
+        }
+    }
+}
+
+/// Validates that `encoded` is a complete, canonical object of a known kind
+/// and returns its inspected representation in a single pass.
+///
+/// The kind is chosen by the domain tag. Bytes that start with no object tag
+/// fail as [`DecodeError::UnknownRecord`] (or [`DecodeError::Truncated`] if
+/// they are a cut-off blob tag). [`Blob`] and [`Chunk`] payloads are validated
+/// in place without copying their bytes.
+pub fn inspect_object(encoded: &[u8]) -> Result<InspectedObject, DecodeError> {
+    let has_tag = |tag: DomainTag| has_tag(encoded, tag);
+    if has_tag(Chunk::TAG) {
+        inspect_content_len(encoded, Chunk::TAG).map(|len| InspectedObject::Chunk { len })
+    } else if has_tag(FileManifest::TAG) {
+        FileManifest::decode(encoded).map(InspectedObject::FileManifest)
+    } else if has_tag(Tree::TAG) {
+        Tree::decode(encoded).map(InspectedObject::Tree)
+    } else if has_tag(Change::TAG) {
+        Change::decode(encoded).map(InspectedObject::Change)
+    } else if has_tag(View::TAG) || has_tag(DomainTag::VIEW_V2) {
+        View::decode(encoded).map(InspectedObject::View)
+    } else if has_tag(Conflict::TAG) {
+        Conflict::decode(encoded).map(InspectedObject::Conflict)
+    } else if has_tag(MultiConflict::TAG) {
+        MultiConflict::decode(encoded).map(InspectedObject::MultiConflict)
+    } else if has_tag(GitCommitRecord::TAG) {
+        GitCommitRecord::decode(encoded).map(InspectedObject::GitCommit)
+    } else if has_tag(GitSyncRecord::TAG) {
+        GitSyncRecord::decode(encoded).map(InspectedObject::GitSync)
+    } else if has_tag(GitLink::TAG) {
+        GitLink::decode(encoded).map(InspectedObject::GitLink)
+    } else if has_tag(AgentChangeWarrant::TAG) {
+        Payload::<AgentChangeWarrant>::decode(encoded)
+            .map(|p| InspectedObject::AgentChangeWarrant(Box::new(p)))
+    } else {
+        inspect_content_len(encoded, Blob::TAG).map(|len| InspectedObject::Blob { len })
+    }
+}
+
 /// Checks that `encoded` is a complete, valid object of a known kind, and returns its kind.
 ///
 /// The kind is chosen by the domain tag. Bytes that start with no object tag
@@ -169,34 +293,7 @@ pub enum ObjectKind {
 /// they are a cut-off blob tag). That is how an M2 reader fails cleanly on an
 /// object kind a later version adds (E11).
 pub fn check_object(encoded: &[u8]) -> Result<ObjectKind, DecodeError> {
-    let has_tag = |tag: DomainTag| {
-        encoded
-            .strip_prefix(tag.name().as_bytes())
-            .is_some_and(|rest| rest.first() == Some(&0))
-    };
-    if has_tag(Chunk::TAG) {
-        Chunk::decode(encoded).map(|_| ObjectKind::Chunk)
-    } else if has_tag(FileManifest::TAG) {
-        FileManifest::decode(encoded).map(|_| ObjectKind::FileManifest)
-    } else if has_tag(Tree::TAG) {
-        Tree::decode(encoded).map(|_| ObjectKind::Tree)
-    } else if has_tag(Change::TAG) {
-        Change::decode(encoded).map(|_| ObjectKind::Change)
-    } else if has_tag(View::TAG) || has_tag(DomainTag::VIEW_V2) {
-        View::decode(encoded).map(|_| ObjectKind::View)
-    } else if has_tag(Conflict::TAG) {
-        Conflict::decode(encoded).map(|_| ObjectKind::Conflict)
-    } else if has_tag(GitCommitRecord::TAG) {
-        GitCommitRecord::decode(encoded).map(|_| ObjectKind::GitCommit)
-    } else if has_tag(GitSyncRecord::TAG) {
-        GitSyncRecord::decode(encoded).map(|_| ObjectKind::GitSync)
-    } else if has_tag(GitLink::TAG) {
-        GitLink::decode(encoded).map(|_| ObjectKind::GitLink)
-    } else if has_tag(AgentChangeWarrant::TAG) {
-        Payload::<AgentChangeWarrant>::decode(encoded).map(|_| ObjectKind::AgentChangeWarrant)
-    } else {
-        Blob::decode(encoded).map(|_| ObjectKind::Blob)
-    }
+    inspect_object(encoded).map(|obj| obj.kind())
 }
 
 #[cfg(test)]
@@ -233,6 +330,55 @@ mod tests {
         let mut extra = blob.clone();
         extra.push(0);
         assert_eq!(check_object(&extra), Err(DecodeError::TrailingBytes));
+    }
+
+    #[test]
+    fn check_object_validates_blob_and_chunk_framing_without_copying() {
+        let payload = vec![0xAB; 256 * 1024];
+        let blob = Blob {
+            content: payload.clone(),
+        }
+        .encode()
+        .unwrap();
+        let chunk = Chunk {
+            content: payload.clone(),
+        }
+        .encode()
+        .unwrap();
+
+        assert_eq!(check_object(&blob), Ok(ObjectKind::Blob));
+        assert_eq!(check_object(&chunk), Ok(ObjectKind::Chunk));
+
+        // Borrowed decoder returns a slice inside the input buffer (zero copy).
+        let borrowed_blob = decode_content_slice(&blob, Blob::TAG).unwrap();
+        assert_eq!(borrowed_blob, payload.as_slice());
+        assert!(blob.as_ptr_range().contains(&borrowed_blob.as_ptr()));
+
+        let borrowed_chunk = decode_content_slice(&chunk, Chunk::TAG).unwrap();
+        assert_eq!(borrowed_chunk, payload.as_slice());
+        assert!(chunk.as_ptr_range().contains(&borrowed_chunk.as_ptr()));
+
+        // Truncated tag, truncated length prefix, truncated payload, and trailing bytes.
+        assert_eq!(check_object(b"pqvcs/blob"), Err(DecodeError::Truncated));
+        assert_eq!(
+            check_object(b"pqvcs/blob/v1\0\0\0"),
+            Err(DecodeError::Truncated)
+        );
+        assert_eq!(
+            check_object(b"pqvcs/chunk/v1\0\0\0"),
+            Err(DecodeError::Truncated)
+        );
+        assert_eq!(
+            check_object(&blob[..blob.len() - 1]),
+            Err(DecodeError::LengthExceedsInput)
+        );
+        assert_eq!(
+            check_object(&chunk[..chunk.len() - 1]),
+            Err(DecodeError::LengthExceedsInput)
+        );
+        let mut chunk_extra = chunk.clone();
+        chunk_extra.push(0);
+        assert_eq!(check_object(&chunk_extra), Err(DecodeError::TrailingBytes));
     }
 
     #[test]
@@ -354,6 +500,278 @@ mod tests {
             Err(DecodeError::InvalidValue {
                 field: "chunker id"
             })
+        );
+    }
+
+    #[test]
+    fn encode_content_pre_sizes_and_matches_canonical_wire_format() {
+        for payload in [vec![], b"hello".to_vec(), vec![0xAB; 65_536]] {
+            for tag in [Blob::TAG, Chunk::TAG] {
+                let encoded = encode_content(tag, &payload).unwrap();
+                let expected_len = tag.name().len() + 1 + 4 + payload.len();
+                assert_eq!(encoded.len(), expected_len);
+                assert_eq!(encoded.capacity(), expected_len);
+
+                let mut expected = Vec::with_capacity(expected_len);
+                expected.extend_from_slice(tag.name().as_bytes());
+                expected.push(0);
+                expected.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+                expected.extend_from_slice(&payload);
+                assert_eq!(encoded, expected);
+                assert_eq!(
+                    decode_content_slice(&encoded, tag).unwrap(),
+                    payload.as_slice()
+                );
+            }
+        }
+        assert_eq!(content_encoded_capacity(Blob::TAG, usize::MAX), 0);
+        if usize::BITS > 32 {
+            assert_eq!(
+                content_encoded_capacity(Chunk::TAG, (u32::MAX as usize) + 1),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn decode_content_slice_and_check_object_reject_malformed_inputs() {
+        // Cut-off blob tag.
+        for truncated in [&b""[..], b"pqvcs", b"pqvcs/blob/v1"] {
+            assert_eq!(check_object(truncated), Err(DecodeError::Truncated));
+            assert_eq!(
+                decode_content_slice(truncated, Blob::TAG),
+                Err(DecodeError::Truncated)
+            );
+        }
+
+        // Truncated 4-byte length prefix.
+        for truncated_len in [
+            &b"pqvcs/blob/v1\0"[..],
+            b"pqvcs/blob/v1\0\x00\x00",
+            b"pqvcs/chunk/v1\0\x00\x00\x01",
+        ] {
+            assert_eq!(check_object(truncated_len), Err(DecodeError::Truncated));
+        }
+
+        // Oversized length prefix.
+        for oversized in [
+            &b"pqvcs/blob/v1\0\xff\xff\xff\xff"[..],
+            b"pqvcs/blob/v1\0\x00\x00\x00\x05abc",
+            b"pqvcs/chunk/v1\0\xff\xff\xff\xff",
+            b"pqvcs/chunk/v1\0\x00\x00\x00\x04xyz",
+        ] {
+            assert_eq!(
+                check_object(oversized),
+                Err(DecodeError::LengthExceedsInput)
+            );
+        }
+
+        // Trailing bytes on chunk and blob.
+        let mut chunk_extra = encode_content(Chunk::TAG, b"abc").unwrap();
+        chunk_extra.push(0x42);
+        assert_eq!(check_object(&chunk_extra), Err(DecodeError::TrailingBytes));
+        assert_eq!(
+            decode_content_slice(&chunk_extra, Chunk::TAG),
+            Err(DecodeError::TrailingBytes)
+        );
+    }
+
+    #[test]
+    fn inspect_object_validates_blob_and_chunk_lengths_without_copying() {
+        let blob_bytes = Blob {
+            content: vec![0xAB; 4096],
+        }
+        .encode()
+        .unwrap();
+        let chunk_bytes = Chunk {
+            content: vec![0xCD; 128 * 1024],
+        }
+        .encode()
+        .unwrap();
+
+        assert_eq!(
+            inspect_object(&blob_bytes),
+            Ok(InspectedObject::Blob { len: 4096 })
+        );
+        assert_eq!(
+            inspect_object(&chunk_bytes),
+            Ok(InspectedObject::Chunk { len: 128 * 1024 })
+        );
+        assert_eq!(check_object(&blob_bytes), Ok(ObjectKind::Blob));
+        assert_eq!(check_object(&chunk_bytes), Ok(ObjectKind::Chunk));
+
+        // Empty payloads are valid and report length 0.
+        let empty_blob = Blob { content: vec![] }.encode().unwrap();
+        let empty_chunk = Chunk { content: vec![] }.encode().unwrap();
+        assert_eq!(
+            inspect_object(&empty_blob),
+            Ok(InspectedObject::Blob { len: 0 })
+        );
+        assert_eq!(
+            inspect_object(&empty_chunk),
+            Ok(InspectedObject::Chunk { len: 0 })
+        );
+    }
+
+    #[test]
+    fn inspect_object_matches_decode_errors_on_malformed_inputs() {
+        let blob = Blob {
+            content: b"hello".to_vec(),
+        }
+        .encode()
+        .unwrap();
+        let chunk = Chunk {
+            content: b"world!".to_vec(),
+        }
+        .encode()
+        .unwrap();
+
+        // Truncated tag prefix for Blob.
+        assert_eq!(inspect_object(b"pqvcs/blob"), Err(DecodeError::Truncated));
+        assert_eq!(check_object(b"pqvcs/blob"), Err(DecodeError::Truncated));
+
+        // Truncated length prefix.
+        assert_eq!(
+            inspect_object(b"pqvcs/chunk/v1\0\x00\x00"),
+            Err(DecodeError::Truncated)
+        );
+        assert_eq!(
+            Chunk::decode(b"pqvcs/chunk/v1\0\x00\x00"),
+            Err(DecodeError::Truncated)
+        );
+
+        // Declared length exceeds input.
+        assert_eq!(
+            inspect_object(&blob[..blob.len() - 1]),
+            Err(DecodeError::LengthExceedsInput)
+        );
+        assert_eq!(
+            inspect_object(&chunk[..chunk.len() - 1]),
+            Err(DecodeError::LengthExceedsInput)
+        );
+
+        // Trailing bytes.
+        let mut blob_trailing = blob.clone();
+        blob_trailing.push(0);
+        let mut chunk_trailing = chunk.clone();
+        chunk_trailing.push(0);
+        assert_eq!(
+            inspect_object(&blob_trailing),
+            Err(DecodeError::TrailingBytes)
+        );
+        assert_eq!(
+            inspect_object(&chunk_trailing),
+            Err(DecodeError::TrailingBytes)
+        );
+
+        // Unknown record tag.
+        assert!(matches!(
+            inspect_object(b"pqvcs/future/v9\0\0\0\0\0"),
+            Err(DecodeError::UnknownRecord { .. })
+        ));
+    }
+
+    #[test]
+    fn inspect_object_returns_decoded_structured_objects() {
+        use crate::git::{git_object_id, GitObjectType, HeadState, ObjectFormat, Origin};
+        use crate::history::{ChangeId, ConflictOrigin, ConflictSide, EntryKind, TreeEntry};
+
+        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"ref");
+        let manifest = FileManifest {
+            chunker_id: "fastcdc-2020".into(),
+            params: ChunkerParams {
+                min: 1,
+                avg: 2,
+                max: 3,
+                normalization: 1,
+            },
+            total_length: 10,
+            chunks: vec![(id.clone(), 10)],
+        };
+        let tree = Tree::new(vec![TreeEntry {
+            name: b"file".to_vec(),
+            kind: EntryKind::File,
+            target: id.clone(),
+        }])
+        .unwrap();
+        let change = Change {
+            id: ChangeId([7; 16]),
+            parents: vec![id.clone()],
+            predecessors: vec![],
+            tree: id.clone(),
+            description: b"desc".to_vec(),
+            time: 42,
+        };
+        let view = View::new(id.clone(), vec![]).unwrap();
+        let conflict = Conflict {
+            origin: ConflictOrigin::UndoRun,
+            base: ConflictSide::absent(),
+            current: ConflictSide::entry(EntryKind::File, id.clone()),
+            other: ConflictSide::absent(),
+        };
+        let multi_conflict = MultiConflict {
+            origin: ConflictOrigin::Merge,
+            bases: vec![ConflictSide::absent(), ConflictSide::absent()],
+            adds: vec![
+                ConflictSide::entry(EntryKind::File, id.clone()),
+                ConflictSide::absent(),
+                ConflictSide::absent(),
+            ],
+        };
+        let git_id = git_object_id(ObjectFormat::Sha1, GitObjectType::Commit, b"");
+        let commit =
+            GitCommitRecord::new(git_id.clone(), vec![], id.clone(), Origin::Exported, vec![])
+                .unwrap();
+        let sync = GitSyncRecord::new(
+            ObjectFormat::Sha1,
+            HeadState::Unborn(b"refs/heads/main".to_vec()),
+            vec![],
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        let link = GitLink { id: git_id };
+
+        assert_eq!(
+            inspect_object(&manifest.encode().unwrap()),
+            Ok(InspectedObject::FileManifest(manifest))
+        );
+        assert_eq!(
+            inspect_object(&tree.encode().unwrap()),
+            Ok(InspectedObject::Tree(tree))
+        );
+        assert_eq!(
+            inspect_object(&change.encode().unwrap()),
+            Ok(InspectedObject::Change(change))
+        );
+        assert_eq!(
+            inspect_object(&view.encode().unwrap()),
+            Ok(InspectedObject::View(view))
+        );
+        assert_eq!(
+            inspect_object(&conflict.encode().unwrap()),
+            Ok(InspectedObject::Conflict(conflict))
+        );
+        let multi_conflict_bytes = multi_conflict.encode().unwrap();
+        assert_eq!(
+            inspect_object(&multi_conflict_bytes),
+            Ok(InspectedObject::MultiConflict(multi_conflict))
+        );
+        assert_eq!(
+            check_object(&multi_conflict_bytes),
+            Ok(ObjectKind::Conflict)
+        );
+        assert_eq!(
+            inspect_object(&commit.encode().unwrap()),
+            Ok(InspectedObject::GitCommit(commit))
+        );
+        assert_eq!(
+            inspect_object(&sync.encode().unwrap()),
+            Ok(InspectedObject::GitSync(sync))
+        );
+        assert_eq!(
+            inspect_object(&link.encode().unwrap()),
+            Ok(InspectedObject::GitLink(link))
         );
     }
 }

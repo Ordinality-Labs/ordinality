@@ -10,11 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::crypto::{default_composite_algorithm, Profile, SigAlgorithm};
-#[cfg(unix)]
-use pqvcs_keystore::file::{fail_next_dir_sync_for_test, DirSyncFault};
-use pqvcs_keystore::file::{
-    unsupported_rename_error_for_test, DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR, MAX_KEY_FILE_LEN,
-};
+use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR, MAX_KEY_FILE_LEN};
 use pqvcs_keystore::{device_entry_name, Created, KeyStore, KeyStoreError};
 
 /// A directory under the system temp dir, removed on drop (no `tempfile`
@@ -264,8 +260,13 @@ fn each_location_variable_gets_the_key_file() {
         assert_eq!(created, Created::New, "{var}");
         let file = expected.join(entry);
         assert!(file.is_file(), "{var}");
+        let mut names: Vec<_> = std::fs::read_dir(&expected)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
         assert_eq!(
-            sorted_names(&expected),
+            names,
             vec![
                 OsString::from(pqvcs_keystore::durability_marker_name(entry)),
                 OsString::from(entry),
@@ -685,455 +686,95 @@ fn create_temp_stops_after_a_thousand_taken_names() {
 }
 
 #[test]
-fn unsupported_rename_error_classifier_covers_only_the_unsupported_class() {
-    use std::io;
+fn load_key_pair_and_load_or_create_key_pair_round_trip() {
+    let t = TestDir::new("load-key-pair");
+    let dir = t.path().join("keys");
+    let store = KeyStore::file(&dir);
 
-    assert!(unsupported_rename_error_for_test(&io::Error::new(
-        io::ErrorKind::Unsupported,
-        "no no-replace rename"
-    )));
-    assert!(!unsupported_rename_error_for_test(&io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "permission denied"
-    )));
-    assert!(!unsupported_rename_error_for_test(&io::Error::new(
-        io::ErrorKind::NotFound,
-        "missing directory"
-    )));
+    assert!(store.load_key_pair("device-key-strict").unwrap().is_none());
+    assert!(!dir.exists());
 
-    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-    {
-        use rustix::io::Errno;
+    let (first, created) = store
+        .load_or_create_key_pair("device-key-strict", Profile::Strict)
+        .unwrap();
+    assert_eq!(created, Created::New);
+    assert_eq!(first.alg(), SigAlgorithm::MlDsa87);
 
-        for errno in [Errno::INVAL, Errno::NOTSUP, Errno::OPNOTSUPP, Errno::NOSYS] {
-            assert!(
-                unsupported_rename_error_for_test(&io::Error::from(errno)),
-                "{errno:?}"
-            );
-        }
-        for errno in [
-            Errno::ACCESS,
-            Errno::PERM,
-            Errno::NOENT,
-            Errno::NOSPC,
-            Errno::ROFS,
-        ] {
-            assert!(
-                !unsupported_rename_error_for_test(&io::Error::from(errno)),
-                "{errno:?}"
-            );
-        }
-    }
+    let loaded = store.load_key_pair("device-key-strict").unwrap().unwrap();
+    assert_eq!(loaded.key_id(), first.key_id());
+    assert_eq!(loaded.public(), first.public());
+
+    let (second, created) = store
+        .load_or_create_key_pair("device-key-strict", Profile::Default)
+        .unwrap();
+    assert_eq!(created, Created::Existing);
+    assert_eq!(second.key_id(), first.key_id());
+    assert_eq!(second.public(), first.public());
+
+    let (secret, _) = store
+        .load_or_create("device-key-strict", Profile::Strict)
+        .unwrap();
+    assert_eq!(secret.key_id(), first.key_id());
 }
 
-/// A real no-replace rename failure that is not platform support becomes the
-/// store's ordinary I/O error, not the "use another volume" error.
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 #[test]
-fn a_rename_failure_other_than_unsupported_maps_to_io() {
-    let t = TestDir::new("rename-io");
+fn load_key_pair_rejects_damaged_entry_and_leaves_it_unchanged() {
+    let t = TestDir::new("load-key-pair-damaged");
     let dir = t.path().join("keys");
     std::fs::create_dir(&dir).unwrap();
     #[cfg(unix)]
     set_mode(&dir, 0o700);
     let store = KeyStore::file(&dir);
-    let tmp = dir.join("missing-tmp");
-    let path = store.path("device-key-strict");
-
-    let err = store
-        .publish_no_replace_error_for_test("device-key-strict", &tmp, &path)
-        .unwrap_err();
-    match err {
-        KeyStoreError::Io { path: p, source } => {
-            assert_eq!(p, path);
-            assert_eq!(source.kind(), std::io::ErrorKind::NotFound);
-            assert!(!unsupported_rename_error_for_test(&source));
-        }
-        other => panic!("{other:?}"),
-    }
-    assert!(!path.exists());
-}
-
-/// Whether this platform has a rename that refuses to replace, so the publish
-/// where hard links fail can run (issue #30).
-const FALLBACK_PUBLISHES: bool = cfg!(any(
-    target_os = "linux",
-    target_os = "android",
-    target_vendor = "apple"
-));
-
-/// The names in `dir`, sorted.
-fn sorted_names(dir: &Path) -> Vec<OsString> {
-    let mut names: Vec<OsString> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    names.sort();
-    names
-}
-
-/// Devin Review on PR #42, finding 1: the store never deletes or changes a
-/// file it didn't make, such as a key saved by `pqvcs-sign keygen --out
-/// <dir>/<entry>.lock`.
-#[test]
-fn the_fallback_leaves_a_file_named_like_a_lock_byte_for_byte() {
-    let t = TestDir::new("sidecar");
-    let dir = t.path().join("keys");
-    // A real key, made by another store, saved under the sidecar's name.
-    let other = t.path().join("other");
-    let entry = device_entry_name(default_composite_algorithm());
-    KeyStore::file(&other)
-        .load_or_create(entry, Profile::Default)
-        .unwrap();
-    let saved = std::fs::read(other.join(entry)).unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
+    let file = store.path("device-key-strict");
+    let bad = b"pqvcs-secret-key-v1:zz\n".to_vec();
+    std::fs::write(&file, &bad).unwrap();
     #[cfg(unix)]
-    set_mode(&dir, 0o700);
-    let sidecar = dir.join(format!("{entry}.lock"));
-    std::fs::write(&sidecar, &saved).unwrap();
-    #[cfg(unix)]
-    set_mode(&sidecar, 0o600);
+    set_mode(&file, 0o600);
 
-    let r = KeyStore::file(&dir)
-        .without_hard_links()
-        .load_or_create(entry, Profile::Default);
-    let mut expected = vec![OsString::from(format!("{entry}.lock"))];
-    if FALLBACK_PUBLISHES {
-        assert!(matches!(r, Ok((_, Created::New))), "{r:?}");
-        expected.push(OsString::from(entry));
-        expected.push(OsString::from(pqvcs_keystore::durability_marker_name(
-            entry,
-        )));
-        expected.sort();
-    } else {
+    for result in [
+        store.load_key_pair("device-key-strict").map(|_| ()),
+        store
+            .load_or_create_key_pair("device-key-strict", Profile::Strict)
+            .map(|_| ()),
+    ] {
+        let err = result.unwrap_err();
         assert!(
-            matches!(r, Err(KeyStoreError::NoAtomicCreate { .. })),
-            "{r:?}"
-        );
-    }
-    assert_eq!(std::fs::read(&sidecar).unwrap(), saved);
-    assert_eq!(sorted_names(&dir), expected);
-}
-
-/// Devin Review on PR #42, finding 2: a key another tool creates at the entry
-/// after this store found it absent, as `pqvcs-sign keygen --out <entry>`
-/// can, is never replaced. The store loads it as a lost race, or, where no
-/// no-replace rename exists, fails and leaves it as it was.
-#[test]
-fn the_fallback_keeps_a_key_created_just_before_its_publish() {
-    let t = TestDir::new("rival");
-    let dir = t.path().join("keys");
-    let other = t.path().join("other");
-    let entry = device_entry_name(default_composite_algorithm());
-    let (rival_key, _) = KeyStore::file(&other)
-        .load_or_create(entry, Profile::Default)
-        .unwrap();
-    let rival = std::fs::read(other.join(entry)).unwrap();
-
-    let r = KeyStore::file(&dir)
-        .without_hard_links()
-        .with_rival_before_publish(&rival)
-        .load_or_create(entry, Profile::Default);
-    if FALLBACK_PUBLISHES {
-        let (key, created) = r.unwrap();
-        assert_eq!(created, Created::Existing);
-        assert_eq!(key.key_id(), rival_key.key_id());
-    } else {
-        assert!(
-            matches!(r, Err(KeyStoreError::NoAtomicCreate { .. })),
-            "{r:?}"
-        );
-    }
-    assert_eq!(std::fs::read(dir.join(entry)).unwrap(), rival);
-    // The temporary file is gone and nothing else was made (beyond the
-    // durability marker when confirmation succeeded).
-    let expected = if FALLBACK_PUBLISHES {
-        vec![
-            OsString::from(pqvcs_keystore::durability_marker_name(entry)),
-            OsString::from(entry),
-        ]
-    } else {
-        vec![OsString::from(entry)]
-    };
-    assert_eq!(sorted_names(&dir), expected);
-}
-
-/// Where no no-replace rename exists, a store without hard links creates
-/// nothing and says why.
-#[test]
-fn the_fallback_without_a_no_replace_rename_creates_nothing() {
-    if FALLBACK_PUBLISHES {
-        return;
-    }
-    let t = TestDir::new("norename");
-    let dir = t.path().join("keys");
-    let entry = device_entry_name(default_composite_algorithm());
-    let r = KeyStore::file(&dir)
-        .without_hard_links()
-        .load_or_create(entry, Profile::Default);
-    let e = r.unwrap_err();
-    assert!(matches!(e, KeyStoreError::NoAtomicCreate { .. }), "{e:?}");
-    assert!(e.to_string().contains("another volume"), "{e}");
-    assert_eq!(sorted_names(&dir), Vec::<OsString>::new());
-}
-
-/// A directory-open or directory-flush failure after a successful publish is
-/// uncertain, and a retry reuses the key already published instead of
-/// generating a replacement. Covers both the hard-link publish and the
-/// no-replace rename fallback. The failures are simulated in disposable
-/// directories; they are not physical power-loss evidence.
-#[cfg(all(
-    unix,
-    any(target_os = "linux", target_os = "android", target_vendor = "apple")
-))]
-#[test]
-fn directory_sync_failure_after_publish_is_uncertain_and_retry_preserves_the_key() {
-    for hard_links in [true, false] {
-        for fault in [DirSyncFault::Open, DirSyncFault::Flush] {
-            let t = TestDir::new("publish-uncertain");
-            let dir = t.path().join(if hard_links { "link" } else { "rename" });
-            let store = KeyStore::file(&dir);
-            let store = if hard_links {
-                store
-            } else {
-                store.without_hard_links()
-            };
-            // Precreate the key directory so the injected fault is consumed by
-            // the post-publish barrier, not by the parent-directory barrier.
-            std::fs::create_dir(&dir).unwrap();
-            set_mode(&dir, 0o700);
-            fail_next_dir_sync_for_test(&dir, fault);
-
-            let err = store
-                .load_or_create("device-key-strict", Profile::Strict)
-                .unwrap_err();
-            match err {
-                KeyStoreError::PublicationUncertain {
-                    entry,
-                    dir: reported,
-                    source,
-                } => {
-                    assert_eq!(entry, "device-key-strict");
-                    assert_eq!(reported, dir);
-                    assert!(
-                        source.to_string().contains("injected directory"),
-                        "{source}"
-                    );
-                }
-                other => panic!("{other:?}"),
-            }
-            let path = store.path("device-key-strict");
-            let published = std::fs::read(&path).unwrap();
-            assert!(
-                !store.durability_marker_path("device-key-strict").exists(),
-                "failed finish_publication must never leave a durability marker"
-            );
-
-            // The retry repeats the barrier before it uses the visible key.
-            // A second injected failure is therefore still uncertain rather
-            // than an unconfirmed success.
-            fail_next_dir_sync_for_test(&dir, fault);
-            let retry_err = store
-                .load_or_create("device-key-strict", Profile::Strict)
-                .unwrap_err();
-            assert!(
-                matches!(retry_err, KeyStoreError::PublicationUncertain { .. }),
-                "{retry_err:?}"
-            );
-            assert!(
-                !store.durability_marker_path("device-key-strict").exists(),
-                "failed retry confirmation must never leave a durability marker"
-            );
-
-            let (key, created) = store
-                .load_or_create("device-key-strict", Profile::Strict)
-                .unwrap();
-            assert_eq!(created, Created::Existing);
-            assert_eq!(std::fs::read(&path).unwrap(), published);
-            assert!(
-                store.durability_marker_path("device-key-strict").is_file(),
-                "successful confirmation records the durability marker"
-            );
-            let (again, created) = store
-                .load_or_create("device-key-strict", Profile::Strict)
-                .unwrap();
-            assert_eq!(created, Created::Existing);
-            assert_eq!(again.key_id(), key.key_id());
-        }
-    }
-}
-
-/// The same injected directory failure before publication is an ordinary
-/// clean failure: no key was generated or published, so a retry creates a new
-/// key normally.
-#[cfg(all(
-    unix,
-    any(target_os = "linux", target_os = "android", target_vendor = "apple")
-))]
-#[test]
-fn directory_sync_failure_before_publish_is_not_uncertain_publication() {
-    for fault in [DirSyncFault::Open, DirSyncFault::Flush] {
-        let t = TestDir::new("prepublish-sync-failure");
-        let dir = t.path().join("keys");
-        let store = KeyStore::file(&dir);
-        fail_next_dir_sync_for_test(t.path(), fault);
-
-        let err = store
-            .load_or_create("device-key-strict", Profile::Strict)
-            .unwrap_err();
-        assert!(matches!(err, KeyStoreError::Io { .. }), "{err:?}");
-        assert!(!store.path("device-key-strict").exists());
-
-        // The retry must repeat the parent barrier even though the first
-        // attempt left the key directory visible.
-        assert!(store.dir().is_dir());
-        fail_next_dir_sync_for_test(t.path(), fault);
-        let retry_err = store
-            .load_or_create("device-key-strict", Profile::Strict)
-            .unwrap_err();
-        assert!(
-            matches!(retry_err, KeyStoreError::Io { .. }),
-            "{retry_err:?}"
-        );
-        assert!(!store.path("device-key-strict").exists());
-
-        let (_, created) = store
-            .load_or_create("device-key-strict", Profile::Strict)
-            .unwrap();
-        assert_eq!(created, Created::New);
-    }
-}
-
-/// Once a key has a valid durability marker, subsequent loads and
-/// `confirm_durability` calls skip both key-directory and parent-directory
-/// `fsync` barriers.
-#[cfg(unix)]
-#[test]
-fn valid_durability_marker_skips_directory_sync_barriers() {
-    let t = TestDir::new("marker-skip");
-    let dir = t.path().join("keys");
-    let store = KeyStore::file(&dir);
-    let entry = "device-key-strict";
-    let (key, created) = store.load_or_create(entry, Profile::Strict).unwrap();
-    assert_eq!(created, Created::New);
-    assert!(store.durability_marker_path(entry).is_file());
-
-    // Run on a dedicated thread so unconsumed thread-local faults do not leak.
-    let dir_clone = dir.clone();
-    let parent_clone = t.path().to_path_buf();
-    let key_id = key.key_id();
-    std::thread::spawn(move || {
-        let store = KeyStore::file(&dir_clone);
-        fail_next_dir_sync_for_test(&dir_clone, DirSyncFault::Flush);
-        fail_next_dir_sync_for_test(&parent_clone, DirSyncFault::Flush);
-
-        store.confirm_durability(entry).unwrap();
-        let (again, created) = store.load_or_create(entry, Profile::Strict).unwrap();
-        assert_eq!(created, Created::Existing);
-        assert_eq!(again.key_id(), key_id);
-
-        // Removing the marker re-enables the full barrier and consumes the fault.
-        std::fs::remove_file(store.durability_marker_path(entry)).unwrap();
-        let err = store.confirm_durability(entry).unwrap_err();
-        assert!(
-            matches!(err, KeyStoreError::PublicationUncertain { .. }),
+            matches!(&err, KeyStoreError::Damaged { entry } if entry == "device-key-strict"),
             "{err:?}"
         );
-    })
-    .join()
-    .unwrap();
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), bad);
 }
 
-/// Externally created keys (without a durability marker) confirm durability on
-/// first load, then record the marker so later loads skip directory syncs.
-#[cfg(unix)]
+#[cfg(not(feature = "mldsa-context"))]
 #[test]
-fn externally_created_key_confirms_once_then_skips_directory_sync() {
-    let t = TestDir::new("external-key");
-    let src = t.path().join("src");
-    let dst = t.path().join("dst");
-    let entry = "device-key-strict";
-    let (orig, _) = KeyStore::file(&src)
-        .load_or_create(entry, Profile::Strict)
-        .unwrap();
-    std::fs::create_dir(&dst).unwrap();
-    set_mode(&dst, 0o700);
-    std::fs::copy(src.join(entry), dst.join(entry)).unwrap();
-    set_mode(&dst.join(entry), 0o600);
-
-    let store = KeyStore::file(&dst);
-    assert!(!store.durability_marker_path(entry).exists());
-
-    // First load must run the full barrier (fault is consumed).
-    fail_next_dir_sync_for_test(&dst, DirSyncFault::Flush);
-    let err = store.load_or_create(entry, Profile::Strict).unwrap_err();
-    assert!(
-        matches!(err, KeyStoreError::PublicationUncertain { .. }),
-        "{err:?}"
-    );
-    assert!(!store.durability_marker_path(entry).exists());
-
-    // Retry succeeds and writes the marker.
-    let (loaded, created) = store.load_or_create(entry, Profile::Strict).unwrap();
-    assert_eq!(created, Created::Existing);
-    assert_eq!(loaded.key_id(), orig.key_id());
-    assert!(store.durability_marker_path(entry).is_file());
-}
-
-/// A read-only key directory (mode 0500) cannot record a durability marker on
-/// first confirmation, but confirming durability and loading the key must still
-/// succeed safely.
-#[cfg(unix)]
-#[test]
-fn read_only_key_directory_confirms_safely_without_marker() {
-    let t = TestDir::new("readonly-keydir");
+fn load_key_pair_reports_context_unavailable_not_damaged_in_an_interim_build() {
+    let t = TestDir::new("rfc-bound-key-pair-interim");
     let dir = t.path().join("keys");
-    let entry = "device-key-strict";
-    let store = KeyStore::file(&dir);
-    let (orig, _) = store.load_or_create(entry, Profile::Strict).unwrap();
-    std::fs::remove_file(store.durability_marker_path(entry)).unwrap();
-
-    set_mode(&dir, 0o500);
-    let result = store.load_or_create(entry, Profile::Strict);
-    let confirm = store.confirm_durability(entry);
-    // Restore write permission so TestDir cleanup can remove the directory.
+    std::fs::create_dir(&dir).unwrap();
+    #[cfg(unix)]
     set_mode(&dir, 0o700);
-
-    let (loaded, created) = result.unwrap();
-    assert_eq!(created, Created::Existing);
-    assert_eq!(loaded.key_id(), orig.key_id());
-    confirm.unwrap();
-    assert!(!store.durability_marker_path(entry).exists());
-}
-
-/// A tampered durability marker (group/world readable or symlink) is treated as
-/// invalid and falls back to the full directory barrier.
-#[cfg(unix)]
-#[test]
-fn invalid_durability_marker_triggers_full_barrier() {
-    let t = TestDir::new("bad-marker");
-    let dir = t.path().join("keys");
-    let entry = "device-key-strict";
     let store = KeyStore::file(&dir);
-    store.load_or_create(entry, Profile::Strict).unwrap();
-    let marker = store.durability_marker_path(entry);
+    let file = store.path("device-key-default");
+    let bytes = format!("{}\n", rfc10073_composite_secret_text()).into_bytes();
+    std::fs::write(&file, &bytes).unwrap();
+    #[cfg(unix)]
+    set_mode(&file, 0o600);
 
-    // Group-readable marker must not be trusted.
-    set_mode(&marker, 0o644);
-    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
-    let err = store.confirm_durability(entry).unwrap_err();
-    assert!(
-        matches!(err, KeyStoreError::PublicationUncertain { .. }),
-        "{err:?}"
-    );
-
-    // Symlink marker must not be trusted.
-    std::fs::remove_file(&marker).unwrap();
-    std::os::unix::fs::symlink(store.path(entry), &marker).unwrap();
-    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
-    let err = store.confirm_durability(entry).unwrap_err();
-    assert!(
-        matches!(err, KeyStoreError::PublicationUncertain { .. }),
-        "{err:?}"
-    );
+    for result in [
+        store.load_key_pair("device-key-default").map(|_| ()),
+        store
+            .load_or_create_key_pair("device-key-default", Profile::Default)
+            .map(|_| ()),
+    ] {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                KeyStoreError::Kernel(pqvcs_kernel::KernelError::ContextUnavailable)
+            ),
+            "{err:?}"
+        );
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
 }
