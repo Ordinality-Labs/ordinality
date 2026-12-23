@@ -8,11 +8,13 @@ helpers, secret-detection rules, and coded path errors.
 
 from __future__ import annotations
 
+import copy
 import hashlib
+import importlib.util
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 SHA384_RE = re.compile(r"^sha384:[0-9a-f]{96}$")
 
@@ -316,3 +318,97 @@ def bind_validators(
         "scan_for_secrets": _scan_for_secrets,
         "safe_error_json": _safe_error_json,
     }
+
+
+def extract_m7_case_ids(m7_manifest: dict[str, Any], code: str) -> set[str]:
+    return {
+        require_string(m7_case.get("caseId"), "$.m7Baseline.cases[].caseId", code)
+        for m7_case in require_array(m7_manifest.get("cases"), "$.m7Baseline.cases", code)
+    }
+
+
+def file_stat_key(path: Path) -> tuple[str, int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return (str(path.resolve()), st.st_mtime_ns, st.st_size)
+
+
+def paths_stat_key(paths: tuple[Path, ...]) -> tuple[tuple[str, int, int], ...] | None:
+    keys: list[tuple[str, int, int]] = []
+    for path in paths:
+        key = file_stat_key(path)
+        if key is None:
+            return None
+        keys.append(key)
+    return tuple(keys)
+
+
+def load_cached_python_module(
+    path: Path,
+    module_name: str,
+    cache: dict[str, Any],
+    *,
+    error_code: str,
+    rel_path: str,
+) -> Any:
+    if not path.is_file():
+        cache.clear()
+        fail(error_code, "M8 case registry validator is missing", rel_path)
+    stat_key = file_stat_key(path)
+    if stat_key is not None and cache.get("key") == stat_key and "module" in cache:
+        return cache["module"]
+    cache.clear()
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        fail(error_code, "M8 case registry validator cannot be loaded", rel_path)
+    module = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        fail(error_code, "M8 case registry validator failed to initialize", rel_path)
+    if stat_key is not None:
+        cache["key"] = stat_key
+        cache["module"] = module
+    return module
+
+
+def load_cached_m8_bundle(
+    module: Any,
+    check_path: Path,
+    registry_path: Path,
+    loader: Callable[[], dict[str, Any]],
+    cache: dict[str, Any],
+) -> dict[str, Any]:
+    if cache.get("module") is module and cache.get("registry_path") == registry_path:
+        tracked = cache.get("paths")
+        if tracked is not None:
+            current_key = paths_stat_key(tracked)
+            if current_key is not None and current_key == cache.get("key"):
+                return copy.deepcopy(cache["bundle"])
+    cache.clear()
+    bundle = loader()
+    fragment_paths = tuple(module.REPO / ref["path"] for ref in bundle["registry"]["caseFragments"])
+    tracked_paths = (
+        check_path,
+        registry_path,
+        module.EVIDENCE_SCHEMA_PATH,
+        module.M7_MANIFEST_PATH,
+        module.TOPOLOGY_CONTRACT_PATH,
+        module.TASKS_PATH,
+        module.REPO / "docs" / "m8" / "test_qualification_cases.py",
+        *fragment_paths,
+    )
+    new_key = paths_stat_key(tracked_paths)
+    if new_key is not None:
+        cache.update(
+            {
+                "module": module,
+                "registry_path": registry_path,
+                "paths": tracked_paths,
+                "key": new_key,
+                "bundle": copy.deepcopy(bundle),
+            }
+        )
+    return bundle

@@ -402,9 +402,15 @@ flush_bg_step() {
 }
 
 run_cargo_deny() {
+    local metadata_path="${1:-}"
+    local deny_args=()
+    if [[ -n "$metadata_path" ]]; then
+        deny_args+=(--metadata-path "$metadata_path")
+    fi
+    deny_args+=(--locked --all-features check)
     local attempt rc=0
     for attempt in 1 2 3; do
-        if cargo deny --locked --all-features check; then
+        if cargo deny "${deny_args[@]}"; then
             return 0
         else
             rc=$?
@@ -416,6 +422,22 @@ run_cargo_deny() {
         fi
     done
     return "$rc"
+}
+
+generate_static_cargo_metadata() {
+    local out_path="$1"
+    local tmp_path="${out_path}.tmp.$$"
+    if cargo metadata --locked --format-version 1 --all-features --offline > "$tmp_path" 2>/dev/null; then
+        mv "$tmp_path" "$out_path"
+        return 0
+    fi
+    rm -f "$tmp_path"
+    if cargo metadata --locked --format-version 1 --all-features > "$tmp_path"; then
+        mv "$tmp_path" "$out_path"
+        return 0
+    fi
+    rm -f "$tmp_path"
+    return 1
 }
 
 run_qualification_adapter() {
@@ -687,11 +709,13 @@ if [[ -n "$ci_static" ]]; then
     target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
     step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall --no-default-features
     firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
+    static_metadata_json="$static_tmp/cargo-metadata.json"
+    step "cargo metadata (shared static graph)" generate_static_cargo_metadata "$static_metadata_json"
 
-    # Worker A: formatting and cargo-deny policy checks (do not lock target/).
+    # Worker A: formatting and cargo-deny policy checks (do not lock target/ or package cache).
     (
-        run_bg_step "$static_tmp/fmt" "$python" scripts/check_fmt.py
-        run_bg_step "$static_tmp/deny" run_cargo_deny
+        run_bg_step "$static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$static_metadata_json"
+        run_bg_step "$static_tmp/deny" run_cargo_deny "$static_metadata_json"
     ) &
     pid_a=$!
 
@@ -710,7 +734,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/experiment2" bash scripts/experiment-2/selftest.sh
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" .
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" --metadata-path "$static_metadata_json" .
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m5" "$python" -m unittest discover -s docs/m5 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m6" "$python" -m unittest discover -s docs/m6 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py

@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::env;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -22,7 +21,8 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = env::temp_dir().join(format!("sor-refs-{name}-{}-{stamp}", std::process::id()));
+        let root = pqvcs_cli_core::test_tmp::temp_root()
+            .join(format!("sor-refs-{name}-{}-{stamp}", std::process::id()));
         let home = root.join("home");
         let work = root.join("work");
         fs::create_dir_all(&home).unwrap();
@@ -157,6 +157,7 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         ignorecase: false,
         name: None,
         email: None,
+        editor: None,
         excludes_file: None,
         attributes_file: None,
         object_format: format,
@@ -2521,8 +2522,9 @@ fn symbolic_head_update_on_git_2_34_to_2_45_invokes_no_rev_parse() {
         log_path.display(),
         real_exe
     );
+    let _bin_dir = crate::git::binary::test_support::TestDir::new_executable("refs-2-45-wrap");
     let wrapper = crate::git::binary::test_support::fake_git(
-        &scratch.root,
+        _bin_dir.path(),
         "git-2-45-wrap",
         &unix_script,
         "@echo off\r\n",
@@ -2592,8 +2594,9 @@ fn unified_transaction_updates_refs_and_head_in_one_subprocess_and_detects_move(
         log_path.display(),
         real_exe
     );
+    let _bin_dir = crate::git::binary::test_support::TestDir::new_executable("refs-unified-wrap");
     let wrapper = crate::git::binary::test_support::fake_git(
-        &scratch.root,
+        _bin_dir.path(),
         "git-unified-wrap",
         &unix_script,
         "@echo off\r\n",
