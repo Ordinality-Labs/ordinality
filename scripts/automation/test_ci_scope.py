@@ -4045,6 +4045,80 @@ elif "files" in payload:
                     install_lines,
                 )
 
+    def test_macos_rust_scope_and_workflow_contract(self) -> None:
+        cases = (
+            ("crates/pqvcs-cli/src/main.rs\n", "true"),
+            ("Cargo.toml\n", "true"),
+            ("Cargo.lock\n", "true"),
+            ("scripts/check.sh\n", "true"),
+            ("scripts/cargo-env.sh\n", "true"),
+            (".github/workflows/check.yml\n", "true"),
+            ("actions/setup-rust-toolchain/action.yml\n", "true"),
+            ("scripts/check.ps1\n", "false"),
+            ("scripts/sccache-probe.sh\n", "false"),
+            ("README.md\n", "false"),
+            ("docs/onramp/README.md\n", "false"),
+            ("", "true"),
+        )
+        for paths, expected_macos_rust in cases:
+            with self.subTest(paths=paths.strip() or "<empty>"):
+                out = self.run_classify_stdin(paths, mode="check", include_metadata=True)
+                self.assertEqual(out["macos_rust"], expected_macos_rust)
+
+        # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
+        repo, base_sha = self.init_repo()
+        (repo / "deny.toml").write_text("# test\n", encoding="utf-8")
+        git(repo, "add", "deny.toml")
+        git(repo, "commit", "-m", "touch deny.toml")
+        head_sha = git(repo, "rev-parse", "HEAD")
+        gha_out = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": base_sha,
+                "HEAD_SHA": head_sha,
+            },
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(gha_out["macos_rust"], "true")
+
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        scope_match = re.search(
+            r"^  scope:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(scope_match)
+        assert scope_match is not None
+        self.assertIn(
+            "macos_rust: ${{ steps.scope.outputs.macos_rust }}",
+            scope_match.group(1),
+        )
+
+        macos_match = re.search(
+            r"^  macos:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(macos_match, "missing macos job in check.yml")
+        assert macos_match is not None
+        macos_body = macos_match.group(1)
+        self.assertIn("runs-on: macos-15", macos_body)
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'",
+            macos_body,
+        )
+        self.assertNotIn("mold", macos_body)
+        self.assertIn("--no-default-features", macos_body)
+        self.assertIn("--features fault-injection", macos_body)
+
+        toolchain_action = (
+            ROOT / "actions" / "setup-rust-toolchain" / "action.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("aarch64-apple-darwin", toolchain_action)
+        self.assertIn("x86_64-apple-darwin", toolchain_action)
+
     def test_compile_jobs_disable_debuginfo(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         compile_jobs = (
@@ -4054,6 +4128,7 @@ elif "files" in payload:
             "windows_build",
             "windows_static",
             "windows_secondary",
+            "macos",
         )
         for job_name in compile_jobs:
             with self.subTest(job=job_name):

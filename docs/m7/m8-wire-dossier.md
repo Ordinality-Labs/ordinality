@@ -59,7 +59,7 @@ evidence never substitutes for Windows evidence.
 
 | Artifact/input | SHA-384 |
 | --- | --- |
-| `docs/m7/wire-vectors/manifest.json` | `sha384:e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001` |
+| `docs/m7/wire-vectors/manifest.json` | `sha384:3cb0e833aaeea518b59dc458b283a703f761299413fbf6a7b20924687774c1ce00a8a7bb5353f7a5d721ec241ec81447` |
 | `docs/m7/roster-transition-vectors/manifest.json` | `sha384:5f7236aed5ec2e41ac75877bb6f024961e625d22781e858176a62ffaae2b7e3bcace21d4e652a09874ffa8f4309cf9f9` |
 | `docs/m7/candidate-wire-table.json` | `sha384:90597cd97ae94049d01870586685dc9f113f2f00f5b49084de6469d233744615f9d1bc63ef50cac181569d3f9cbc1fbc` |
 | `docs/m7/candidate-wire-table.md` | `sha384:829a824dbe7de4249ca3681b597f6b838239475cd23d8e8594280c81aaa204d7acc8cae60b31a9e04f85ccd5975d5b8b` |
@@ -78,7 +78,7 @@ SHA-384 `sha384:1b9490e0490f18ec9e1bdaab9f2855cae65a2142da789e1f13d21d0ec2d82981
 
 | Pin | Path | SHA-384 |
 | --- | --- | --- |
-| `legacy/m4-approved-wire-table` | `docs/m4/approved-wire-table.md` | `sha384:c273a694daf57d6f1896915131df1130a6b0b2a7623a1962fdea20ed667c29a4e41158d52addab3e67cadef25fc5c541` |
+| `legacy/m4-approved-wire-table` | `docs/m4/approved-wire-table.md` | `sha384:a448c04f750284d6d40d52bbcbc8047a9b9714471f0b92174523b6d1f211e05598b2ca6b4c943652f5636d7ad5f9a365` |
 | `legacy/m5-positive-agent-change-ocp` | `crates/pqvcs-cli/tests/fixtures/positive-agent-change.ocp` | `sha384:b8de236ecd07a082f72ff07e1e39d8274a37375596b398bcf8212796cc672b9b4680f95d035904b7d1ea3c1402b3bab3` |
 | `legacy/m5-proof-fixture-manifest` | `docs/m5/proof-fixtures/manifest.json` | `sha384:1dd5851767d33ae39772af18ea731c1c7c43960ae39773574348ab209a112a1355a0f5836510251776e9a33f907e1a64` |
 | `legacy/m6-hosted-fixture-contract` | `docs/m6/hosted-fixture-contract.md` | `sha384:2180baa7d3a63c53828869fed0aed316f706b3d4eb8f387801fdeca15edd80c3b766a0da4a285fd3314334e3b62298f0` |
