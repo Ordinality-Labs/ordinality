@@ -1296,8 +1296,10 @@ mod export {
 
         let log_path = scratch.fixture.repo.dir().join("rehydrate-spawns.log");
         let real_git_path = crate::git::binary::find_on_path().unwrap();
+        let _wrapper_dir =
+            crate::git::binary::test_support::TestDir::new_executable("export-rehydrate-log");
         let wrapper = crate::git::binary::test_support::fake_git(
-            scratch.fixture.repo.dir(),
+            _wrapper_dir.path(),
             "git-rehydrate-log",
             &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
@@ -1784,11 +1786,11 @@ mod export {
         scratch.git(&["config", "filter.upper.required", "true"]);
 
         let log_path = scratch.fixture.repo.dir().join("export-git.log");
-        let wrapper_dir = scratch.fixture.repo.dir().join("wrapper-bin");
-        fs::create_dir(&wrapper_dir).unwrap();
+        let _wrapper_dir =
+            crate::git::binary::test_support::TestDir::new_executable("export-wrapper-bin");
         let real_git_path = crate::git::binary::find_on_path().unwrap();
         let wrapper = crate::git::binary::test_support::fake_git(
-            &wrapper_dir,
+            _wrapper_dir.path(),
             "git",
             &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
