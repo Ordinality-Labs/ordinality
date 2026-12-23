@@ -5,7 +5,10 @@
 - `crates/pqvcs-kernel/` - domain types, canonical records, authorization primitives.
 - `crates/pqvcs-sign/` - signing CLI and signature operations.
 - `crates/pqvcs-keystore/` - key storage and key lifecycle.
-- `crates/pqvcs-cli/` - `ord` command orchestration, repository, working copy, Git bridge.
+- `crates/pqvcs-cli-core/` - shared CLI foundation: repository layout, keys, operation index, preferences, errors, and core working-copy tree/state/conflict/ignore data models.
+- `crates/pqvcs-cli-wc/` - working-copy checkout, overlay, scanner, and 3-way tree merge.
+- `crates/pqvcs-cli-git/` - colocated Git bridge, hooks, and `BridgeContext`.
+- `crates/pqvcs-cli/` - `ord` binary, CLI command orchestration, revsets, proofs, and compatibility re-exports.
 - `crates/pqvcs-wire/` - sans-I/O portable wire, policy, enrollment, and proof-carrying change codecs and verifiers.
 - `crates/pqvcs-wire-test-support/` - dev-only independent byte encoders for `pqvcs-wire` and `pqvcs-server-core` tests.
 - `crates/pqvcs-server-admission/` - sans-I/O server admission, object transfer, status routing, fault runners, and release closure.

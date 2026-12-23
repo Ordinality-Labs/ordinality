@@ -1119,28 +1119,17 @@ fn crate_source_files<'a>(package: &Package, sources: &'a [SourceFile]) -> Vec<&
 }
 
 fn is_production_scan_target(name: &str) -> bool {
-    matches!(
-        name,
-        "pqvcs-kernel"
-            | "pqvcs-keystore"
-            | "pqvcs-sign"
-            | "pqvcs-cli"
-            | "pqvcs-server-admission"
-            | "pqvcs-server-concealment"
-            | "pqvcs-server-core"
-            | "pqvcs-server-error"
-            | "pqvcs-server-foundation"
-            | "pqvcs-server-governance"
-            | "pqvcs-server-hosted"
-            | "pqvcs-server-identity"
-            | "pqvcs-server-ops"
-            | "pqvcs-server-proofs"
-            | "pqvcs-server-qualification"
-            | "pqvcs-server"
-            | "pqvcs-client"
-            | "pqvcs-witness"
-            | "pqvcs-wire"
-    )
+    #[rustfmt::skip]
+    const TARGETS: &[&str] = &[
+        "pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign",
+        "pqvcs-cli-core", "pqvcs-cli-git", "pqvcs-cli-wc", "pqvcs-cli",
+        "pqvcs-server-admission", "pqvcs-server-concealment", "pqvcs-server-core",
+        "pqvcs-server-error", "pqvcs-server-foundation", "pqvcs-server-governance",
+        "pqvcs-server-hosted", "pqvcs-server-identity", "pqvcs-server-ops",
+        "pqvcs-server-proofs", "pqvcs-server-qualification", "pqvcs-server",
+        "pqvcs-client", "pqvcs-witness", "pqvcs-wire",
+    ];
+    TARGETS.contains(&name)
 }
 
 fn check_test_doubles(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {

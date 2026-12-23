@@ -20,7 +20,7 @@ use crate::wc::merge;
 pub const MERGETOOL_ENV: &str = "ORD_MERGETOOL";
 
 /// Supported built-in merge tool preset names.
-pub const PRESET_NAMES: &[&str] = &["vimdiff", "meld", "kdiff3", "code", "smerge", "opendiff"];
+pub use pqvcs_cli_core::helpers::MERGETOOL_PRESET_NAMES as PRESET_NAMES;
 
 /// Temporary file paths passed to an external 3-way merge tool.
 #[derive(Debug, Clone)]
@@ -227,9 +227,7 @@ fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> String {
 }
 
 /// Returns `true` when `name` is a supported preset name or `custom`/`env`.
-pub(crate) fn is_valid_tool_selector(name: &str) -> bool {
-    PRESET_NAMES.contains(&name) || matches!(name, "custom" | "env")
-}
+pub(crate) use pqvcs_cli_core::helpers::is_valid_tool_selector;
 
 /// Resolves the effective merge tool selector in priority order:
 /// 1. Explicit `--tool <TOOL>` argument

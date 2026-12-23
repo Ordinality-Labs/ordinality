@@ -831,7 +831,7 @@ try {
     }
 
     # Check all four interim-backend packages in one invocation to unify dependencies.
-    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
+    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli-core", "-p", "pqvcs-cli-wc", "-p", "pqvcs-cli-git", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
     $clippyMessageFormatArgs = @()
     if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
         $clippyMessageFormatArgs = @("--message-format=json-render-diagnostics")
@@ -959,7 +959,7 @@ try {
         Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
         if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         if ($fgExit -eq 0) {
-            Record-CargoJsonUnits "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client @clippyMessageFormatArgs -- -D warnings } -NoExit
+            Record-CargoJsonUnits "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features pqvcs-cli/fault-injection,pqvcs-cli/hosted-client @clippyMessageFormatArgs -- -D warnings } -NoExit
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
         if ($fgExit -eq 0) {
@@ -1097,7 +1097,7 @@ try {
     # Extend these target lists if new fault-injection, hosted-client, or
     # interim-backend binaries, crates, or integration tests are added.
     if (Test-StepEnabled "ClippyFaultHostedClient") {
-        Record-CargoJsonUnits "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client @clippyMessageFormatArgs -- -D warnings }
+        Record-CargoJsonUnits "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features pqvcs-cli/fault-injection,pqvcs-cli/hosted-client @clippyMessageFormatArgs -- -D warnings }
     }
     if (Test-StepEnabled "ClippyNoDefault") {
         Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings }

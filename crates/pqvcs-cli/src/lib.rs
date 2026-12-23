@@ -23,36 +23,25 @@
 
 mod cli;
 pub mod commands;
-pub mod display;
-pub(crate) mod env;
-pub mod error;
-pub(crate) mod executable;
-pub mod git;
-pub(crate) mod helpers;
-pub mod hooks;
+#[cfg(feature = "hosted-client")]
+pub mod hosted_transport;
 pub mod json;
-pub mod keys;
-pub mod ops;
-pub mod prefs;
 pub mod proof;
 pub mod protected_compose;
 pub(crate) mod rehearse;
-pub mod repo;
 pub mod revset;
-pub(crate) mod temp_name;
 pub mod term;
 pub mod trust;
-#[cfg(any(test, debug_assertions))]
-pub mod test_env {
-    //! Thread-local environment overrides for isolated tests.
-
-    pub use crate::env::{apply_to_command, EnvGuard};
-}
-#[cfg(feature = "hosted-client")]
-pub mod hosted_transport;
 pub mod wc;
-#[cfg(windows)]
-mod windows_owner;
+
+pub(crate) use pqvcs_cli_core::env;
+pub(crate) use pqvcs_cli_core::executable;
+pub(crate) use pqvcs_cli_core::helpers;
+pub(crate) use pqvcs_cli_core::temp_name;
+#[cfg(any(test, debug_assertions))]
+pub use pqvcs_cli_core::test_env;
+pub use pqvcs_cli_core::{display, error, keys, ops, prefs, repo};
+pub use pqvcs_cli_git::{git, hooks};
 
 pub use cli::run_binary;
 pub use error::CliError;
