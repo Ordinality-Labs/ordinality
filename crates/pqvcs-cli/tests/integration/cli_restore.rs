@@ -1,40 +1,25 @@
 //! CLI integration tests for `ord restore` (Requirements 11.5, 11.6).
 
 use std::fs;
-use std::process::Output;
 
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::common::fixture::Hist;
 use crate::common::{
-    init_repo_with_snapshot as init_repo, inspect, ok_output as ok, set_case_insensitive,
-    write_work as write, OrdHarness,
+    init_repo_with_snapshot as init_repo, inspect, load as get, ok_output as ok, read_work as read,
+    set_case_insensitive, stdout, write_work as write, OrdHarness,
 };
-
-fn read(ord: &OrdHarness, path: &str) -> Vec<u8> {
-    fs::read(ord.work().join(path)).unwrap()
-}
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
 
 fn save(ord: &OrdHarness, message: &str) {
     let mut hist = Hist::open_ord(ord);
     hist.save_worktree(message);
     hist.close();
-}
-
-fn get<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn saved_revisions(ord: &OrdHarness) -> Vec<(ObjectId, Change)> {

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use pqvcs_kernel::crypto::keys::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;
 use pqvcs_kernel::history::ChangeId;
-use pqvcs_kernel::store::FsStore;
+use pqvcs_kernel::store::{FsStore, FsStoreBatch};
 
 use crate::error::CliError;
 use crate::temp_name;
@@ -548,6 +548,30 @@ impl Repo {
     /// The Object_Store, `.ord/objects`.
     pub fn store(&self) -> &FsStore {
         &self.store
+    }
+
+    /// Runs `f` against a scoped [`FsStoreBatch`] under the repository's write
+    /// lock, flushing all staged objects via [`FsStoreBatch::finish`] before
+    /// returning `Ok`.
+    ///
+    /// Returns [`KernelError::InvalidParams`](pqvcs_kernel::KernelError::InvalidParams)
+    /// without invoking `f` when `self` was not opened with [`LockMode::Write`].
+    /// If `f` returns an error, the batch is dropped without calling `finish()`,
+    /// removing uncommitted temporary files.
+    pub fn with_store_batch<T>(
+        &self,
+        f: impl FnOnce(&FsStoreBatch<'_>) -> Result<T, CliError>,
+    ) -> Result<T, CliError> {
+        if self.mode != LockMode::Write {
+            return Err(pqvcs_kernel::KernelError::InvalidParams(
+                "batched object store writes require LockMode::Write",
+            )
+            .into());
+        }
+        let batch = self.store.batch();
+        let value = f(&batch)?;
+        batch.finish()?;
+        Ok(value)
     }
 
     /// How this repository handle holds `.ord/lock`.

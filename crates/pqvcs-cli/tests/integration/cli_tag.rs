@@ -3,28 +3,23 @@
 //! Git tag sync (lightweight + annotated tags).
 
 use std::fs;
-use std::process::Output;
+use std::process::{Command, Output};
 
-use crate::common::git::{git_ok, ok, ord_command};
-use crate::common::OrdHarness;
+use pqvcs_cli::keys::current_signer;
+use pqvcs_cli::ops::{record, OpIndex};
+use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::history::View;
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_keystore::KeyStore;
+
+use crate::common::git::{git_ok, git_text as git_stdout, ok, ord_command};
+use crate::common::{stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     ord_command(ord, args).output().unwrap()
-}
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
-}
-
-fn git_stdout(ord: &OrdHarness, args: &[&str]) -> String {
-    String::from_utf8(git_ok(ord, args))
-        .unwrap()
-        .trim()
-        .to_owned()
 }
 
 #[test]
@@ -280,4 +275,278 @@ fn colocated_git_sync_exports_imports_and_preserves_annotated_tags() {
 
     // Full offline repository verification passes.
     ok(ord_command(&ord, &["verify"]));
+}
+
+fn git_supports_reftable() -> bool {
+    let version_out = Command::new("git").arg("version").output().unwrap();
+    assert!(version_out.status.success(), "{version_out:?}");
+    let version_text = String::from_utf8_lossy(&version_out.stdout);
+    let version = version_text.strip_prefix("git version ").unwrap();
+    let mut parts = version.split('.');
+    let major = parts.next().unwrap().parse::<u32>().unwrap();
+    let minor = parts.next().unwrap().parse::<u32>().unwrap();
+    (major, minor) >= (2, 45)
+}
+
+fn init_colocated_with_backend(ord: &OrdHarness, ref_format: &str) {
+    git_ok(
+        ord,
+        &[
+            "init",
+            "--quiet",
+            "--template=",
+            &format!("--ref-format={ref_format}"),
+            "-b",
+            "main",
+        ],
+    );
+    git_ok(ord, &["config", "--local", "core.autocrlf", "false"]);
+    fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
+    git_ok(ord, &["add", "app.txt"]);
+    git_ok(ord, &["commit", "-q", "-m", "commit one"]);
+    ok(ord_command(ord, &["init"]));
+    ok(ord_command(ord, &["git", "sync"]));
+}
+
+fn op_count(ord: &OrdHarness) -> usize {
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    idx.ops().len()
+}
+
+/// Seeds an unexportable colliding tag directly into the operation log and
+/// triggers Git export so `.ord/git/export-pending` is left on disk.
+fn seed_colliding_tag_export_pending(ord: &OrdHarness, existing_tag: &str, colliding_tag: &str) {
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let key_store = KeyStore::file(ord.key_dir().to_path_buf());
+    let signer = current_signer(&repo, &key_store, SystemClock.now()).unwrap();
+    let view_id = idx.current_view().unwrap().clone();
+    let view = View::decode(&repo.store().get(&view_id).unwrap()).unwrap();
+    let target = view
+        .tag(existing_tag.as_bytes())
+        .expect("existing tag must be present")
+        .clone();
+    let mut tags = view.tags().to_vec();
+    tags.push((colliding_tag.as_bytes().to_vec(), target));
+    let next_view =
+        View::new_with_tags(view.working_copy.clone(), view.branches().to_vec(), tags).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::TAG,
+        &next_view,
+        &[],
+        None,
+    )
+    .unwrap();
+    let mapping = pqvcs_cli::git::mapping::load(&repo, &idx).unwrap();
+    let err = pqvcs_cli::git::sync::export(&repo, &mut idx, &signer, &mapping)
+        .expect_err("colliding tag export must fail");
+    assert!(
+        ord.work().join(".ord/git/export-pending").is_file(),
+        "expected .ord/git/export-pending after failed export ({err})"
+    );
+}
+
+fn assert_tag_df_collisions_rejected(name: &str, ref_format: &str) {
+    let ord = OrdHarness::new(name);
+    init_colocated_with_backend(&ord, ref_format);
+
+    // 1. Existing prefix `v1`, candidate descendant `v1/rc1`.
+    ok(ord_command(&ord, &["tag", "set", "v1"]));
+    let ops_before = op_count(&ord);
+    for args in [
+        &["tag", "set", "v1/rc1"][..],
+        &["tag", "set", "v1/rc1", "--force"][..],
+    ] {
+        let out = run_ord(&ord, args);
+        assert_eq!(out.status.code(), Some(1), "{ref_format}: {args:?}");
+        let err = stderr(&out);
+        assert!(err.contains("v1/rc1"), "{ref_format}: {err}");
+        assert!(err.contains("'v1'"), "{ref_format}: {err}");
+        assert_eq!(
+            op_count(&ord),
+            ops_before,
+            "{ref_format}: colliding tag must fail before recording an operation"
+        );
+        assert!(
+            !ord.work().join(".ord/git/export-pending").exists(),
+            "{ref_format}: export-pending must not be created"
+        );
+    }
+
+    // Non-colliding sibling names sharing a non-slash prefix are still allowed.
+    ok(ord_command(&ord, &["tag", "set", "v10"]));
+    ok(ord_command(&ord, &["tag", "set", "v1-rc1"]));
+
+    // Repository stays completely healthy for status and git sync.
+    ok(ord_command(&ord, &["status"]));
+    ok(ord_command(&ord, &["git", "sync"]));
+
+    // 2. Existing descendant `rel/v2`, candidate prefix `rel`.
+    ok(ord_command(&ord, &["tag", "set", "rel/v2"]));
+    let ops_before = op_count(&ord);
+    for args in [
+        &["tag", "set", "rel"][..],
+        &["tag", "set", "rel", "--force"][..],
+    ] {
+        let out = run_ord(&ord, args);
+        assert_eq!(out.status.code(), Some(1), "{ref_format}: {args:?}");
+        let err = stderr(&out);
+        assert!(err.contains("'rel'"), "{ref_format}: {err}");
+        assert!(err.contains("rel/v2"), "{ref_format}: {err}");
+        assert_eq!(
+            op_count(&ord),
+            ops_before,
+            "{ref_format}: colliding prefix tag must fail before recording an operation"
+        );
+        assert!(
+            !ord.work().join(".ord/git/export-pending").exists(),
+            "{ref_format}: export-pending must not be created"
+        );
+    }
+
+    ok(ord_command(&ord, &["status"]));
+    ok(ord_command(&ord, &["git", "sync"]));
+    ok(ord_command(&ord, &["verify"]));
+}
+
+#[test]
+fn tag_set_rejects_df_collisions_on_files_backend() {
+    assert_tag_df_collisions_rejected("tag-df-files", "files");
+}
+
+#[test]
+fn tag_set_rejects_df_collisions_on_reftable_backend() {
+    if !git_supports_reftable() {
+        eprintln!("skipping reftable tag collision test: installed git is older than 2.45");
+        return;
+    }
+    assert_tag_df_collisions_rejected("tag-df-reftable", "reftable");
+}
+
+fn assert_recovery_from_wedged_export_pending(name: &str, ref_format: &str) {
+    // 1. Recovery via `ord undo`.
+    {
+        let ord = OrdHarness::new(&format!("{name}-undo"));
+        init_colocated_with_backend(&ord, ref_format);
+        ok(ord_command(&ord, &["tag", "set", "v1"]));
+        seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
+
+        // Normal sync is blocked by the unexportable pending export.
+        let blocked = run_ord(&ord, &["git", "sync"]);
+        assert_eq!(blocked.status.code(), Some(1), "{ref_format}");
+
+        // `ord undo` reports the deferred blocked export, undoes the conflict,
+        // and clears `.ord/git/export-pending`.
+        let undo_out = ok(ord_command(&ord, &["undo"]));
+        assert!(
+            stderr(&undo_out).contains("deferred blocked pending Git export"),
+            "{ref_format}: {}",
+            stderr(&undo_out)
+        );
+        assert!(
+            !ord.work().join(".ord/git/export-pending").exists(),
+            "{ref_format}: export-pending must be cleared after undo recovery"
+        );
+        let tags = stdout(&ok(ord_command(&ord, &["tag", "list"])));
+        assert!(tags.contains("v1"), "{ref_format}: {tags}");
+        assert!(!tags.contains("v1/rc1"), "{ref_format}: {tags}");
+        ok(ord_command(&ord, &["status"]));
+        ok(ord_command(&ord, &["git", "sync"]));
+        ok(ord_command(&ord, &["verify"]));
+    }
+
+    // 2. Recovery via `ord tag delete <colliding>` while preserving a concurrent
+    //    Git-side update on a non-conflicting ref, and keeping export-pending
+    //    when an unrelated tag deletion does not resolve the conflict.
+    {
+        let ord = OrdHarness::new(&format!("{name}-delete-child"));
+        init_colocated_with_backend(&ord, ref_format);
+        ok(ord_command(&ord, &["tag", "set", "v1"]));
+        ok(ord_command(&ord, &["tag", "set", "keep-other"]));
+        seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
+
+        // Deleting an unrelated tag still fails export and must NOT clear export-pending.
+        let still_blocked = run_ord(&ord, &["tag", "delete", "keep-other"]);
+        assert_eq!(still_blocked.status.code(), Some(1), "{ref_format}");
+        assert!(
+            ord.work().join(".ord/git/export-pending").is_file(),
+            "{ref_format}: export-pending must remain while replacement export fails"
+        );
+
+        // Concurrent non-conflicting Git-side commit on `main`.
+        fs::write(ord.work().join("app.txt"), b"two-from-git\n").unwrap();
+        git_ok(&ord, &["add", "app.txt"]);
+        git_ok(&ord, &["commit", "-q", "-m", "commit two from git"]);
+        let git_main = git_stdout(&ord, &["rev-parse", "refs/heads/main"]);
+
+        let del_out = ok(ord_command(&ord, &["tag", "delete", "v1/rc1"]));
+        assert!(
+            stderr(&del_out).contains("deferred blocked pending Git export"),
+            "{ref_format}: {}",
+            stderr(&del_out)
+        );
+        assert!(
+            !ord.work().join(".ord/git/export-pending").exists(),
+            "{ref_format}: export-pending must be cleared after tag delete recovery"
+        );
+        assert_eq!(
+            git_stdout(&ord, &["rev-parse", "refs/heads/main"]),
+            git_main,
+            "{ref_format}: concurrent Git-side branch commit must be preserved"
+        );
+        ok(ord_command(&ord, &["status"]));
+        ok(ord_command(&ord, &["git", "sync"]));
+        ok(ord_command(&ord, &["verify"]));
+    }
+
+    // 3. Recovery via `ord tag delete <existing>` (deleting the parent tag in
+    //    Git so the pending child tag can be exported via D/F swap).
+    {
+        let ord = OrdHarness::new(&format!("{name}-delete-parent"));
+        init_colocated_with_backend(&ord, ref_format);
+        let commit_one = git_stdout(&ord, &["rev-parse", "HEAD"]);
+        ok(ord_command(&ord, &["tag", "set", "v1"]));
+        seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
+
+        let del_out = ok(ord_command(&ord, &["tag", "delete", "v1"]));
+        assert!(
+            stderr(&del_out).contains("deferred blocked pending Git export"),
+            "{ref_format}: {}",
+            stderr(&del_out)
+        );
+        assert!(
+            !ord.work().join(".ord/git/export-pending").exists(),
+            "{ref_format}: export-pending must be cleared after parent tag delete recovery"
+        );
+        assert!(
+            git_stdout(&ord, &["tag", "-l", "v1"]).is_empty(),
+            "{ref_format}: v1 should be deleted from Git"
+        );
+        assert_eq!(
+            git_stdout(&ord, &["rev-parse", "refs/tags/v1/rc1"]),
+            commit_one,
+            "{ref_format}: v1/rc1 should now be exported to Git"
+        );
+        ok(ord_command(&ord, &["status"]));
+        ok(ord_command(&ord, &["git", "sync"]));
+        ok(ord_command(&ord, &["verify"]));
+    }
+}
+
+#[test]
+fn recovery_from_wedged_export_pending_on_files_backend() {
+    assert_recovery_from_wedged_export_pending("tag-recover-files", "files");
+}
+
+#[test]
+fn recovery_from_wedged_export_pending_on_reftable_backend() {
+    if !git_supports_reftable() {
+        eprintln!("skipping reftable tag recovery test: installed git is older than 2.45");
+        return;
+    }
+    assert_recovery_from_wedged_export_pending("tag-recover-reftable", "reftable");
 }
