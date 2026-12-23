@@ -1206,3 +1206,52 @@ fn pack_cache_preserves_error_parity_on_corrupt_index_and_pack() {
         Err(KernelError::Integrity(ref got)) if *got == id2
     ));
 }
+
+#[test]
+fn list_packs_and_remove_packs_invalidate_cache_after_consolidation() {
+    let dir = TestDir::new("fs-pack-consolidate");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let b1 = encoded_blob(b"consolidate-one");
+    let b2 = encoded_blob(b"consolidate-two");
+    let id1 = store.put(&b1).unwrap();
+    store.pack_objects(std::slice::from_ref(&id1)).unwrap();
+    store
+        .remove_loose_objects(std::slice::from_ref(&id1))
+        .unwrap();
+
+    let id2 = store.put(&b2).unwrap();
+    store.pack_objects(std::slice::from_ref(&id2)).unwrap();
+    store
+        .remove_loose_objects(std::slice::from_ref(&id2))
+        .unwrap();
+
+    // Warm the cache handles on both existing packs.
+    assert_eq!(store.get(&id1).unwrap(), b1);
+    assert_eq!(store.get(&id2).unwrap(), b2);
+    assert_eq!(store.pack_cache().open_handle_count(), 2);
+
+    let old_packs = store.list_packs().unwrap();
+    assert_eq!(old_packs.len(), 2);
+
+    // Consolidate both objects into one new packfile, then remove old packs.
+    let consolidated = store.pack_objects(&[id1.clone(), id2.clone()]).unwrap();
+    let superseded: Vec<_> = old_packs
+        .into_iter()
+        .filter(|p| p.idx_path != consolidated.idx_path)
+        .collect();
+    let removed = store.remove_packs(&superseded).unwrap();
+    assert_eq!(removed.files_removed, 4);
+    assert!(removed.bytes_removed > 0);
+
+    let remaining = store.list_packs().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].idx_path, consolidated.idx_path);
+
+    // Reads after consolidation succeed using the new packfile.
+    assert!(store.pack_contains(&id1).unwrap());
+    assert!(store.pack_contains(&id2).unwrap());
+    assert_eq!(store.get(&id1).unwrap(), b1);
+    assert_eq!(store.get(&id2).unwrap(), b2);
+    assert_eq!(store.pack_cache().open_handle_count(), 1);
+}

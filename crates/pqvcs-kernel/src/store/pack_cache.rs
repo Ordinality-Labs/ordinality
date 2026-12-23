@@ -127,6 +127,19 @@ impl PackCache {
         self.generation.fetch_add(1, Ordering::Release);
     }
 
+    /// Drops any cached open handles for `paths` before those `.pack` files are unlinked.
+    ///
+    /// On Windows, an open file handle prevents `fs::remove_file` from succeeding.
+    pub(super) fn evict_pack_paths(&self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        for path in paths {
+            state.handles.remove(path);
+        }
+    }
+
     /// Returns whether `id` exists in any published packfile.
     pub(super) fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         Ok(self.lookup_hit(id, false)?.is_some())
@@ -137,7 +150,20 @@ impl PackCache {
         let Some((pack_path, hit)) = self.lookup_hit(id, true)? else {
             return Ok(None);
         };
-        let pack = self.get_or_open_pack(&pack_path, id)?;
+        let (pack, hit) = match self.get_or_open_pack(&pack_path, id) {
+            Ok(pack) => (pack, hit),
+            Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::NotFound => {
+                // Another process may have consolidated and removed this packfile
+                // between index lookup and open. Refresh once and retry.
+                self.evict_pack_paths(std::slice::from_ref(&pack_path));
+                self.notify_pack_published();
+                let Some((retry_path, retry_hit)) = self.lookup_hit(id, false)? else {
+                    return Ok(None);
+                };
+                (self.get_or_open_pack(&retry_path, id)?, retry_hit)
+            }
+            Err(e) => return Err(e),
+        };
         let bytes = pack::read_pack_entry_from_file(&pack, id, hit)?;
         Ok(Some(bytes))
     }
@@ -399,7 +425,7 @@ mod tests {
         let objects: Vec<(ObjectId, Vec<u8>)> = (0..16)
             .map(|i| make_blob(format!("cached-object-{i}-payload").as_bytes()))
             .collect();
-        pack::write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
+        pack::write_pack_from_vec(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
 
         let cache = PackCache::new(packs);
         for (id, expected) in &objects {
@@ -424,7 +450,7 @@ mod tests {
         let (id1, b1) = make_blob(b"first-pack-blob");
         let (id2, b2) = make_blob(b"second-pack-blob");
 
-        pack::write_pack(
+        pack::write_pack_from_vec(
             &packs,
             HashAlgorithm::Sha384,
             vec![(id1.clone(), b1.clone())],
@@ -436,7 +462,7 @@ mod tests {
         assert_eq!(cache.pack_open_count(), 1);
 
         // External writer publishes a second pack without calling notify_pack_published.
-        pack::write_pack(
+        pack::write_pack_from_vec(
             &packs,
             HashAlgorithm::Sha384,
             vec![(id2.clone(), b2.clone())],
@@ -459,7 +485,7 @@ mod tests {
         let mut items = Vec::new();
         for i in 0..4 {
             let (id, bytes) = make_blob(format!("pack-{i}-object").as_bytes());
-            pack::write_pack(
+            pack::write_pack_from_vec(
                 &packs,
                 HashAlgorithm::Sha384,
                 vec![(id.clone(), bytes.clone())],
@@ -494,7 +520,8 @@ mod tests {
         let packs = dir.path().join("packs");
         let (id, bytes) = make_blob(b"corrupt-idx-blob");
         let summary =
-            pack::write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), bytes)]).unwrap();
+            pack::write_pack_from_vec(&packs, HashAlgorithm::Sha384, vec![(id.clone(), bytes)])
+                .unwrap();
 
         let mut idx = fs::read(&summary.idx_path).unwrap();
         idx[17] ^= 0x01;
@@ -520,7 +547,8 @@ mod tests {
         let packs = dir.path().join("packs");
         let (id, bytes) = make_blob(&b"corrupt-pack-payload ".repeat(64));
         let summary =
-            pack::write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), bytes)]).unwrap();
+            pack::write_pack_from_vec(&packs, HashAlgorithm::Sha384, vec![(id.clone(), bytes)])
+                .unwrap();
 
         let mut data = fs::read(&summary.pack_path).unwrap();
         let mid = data.len() / 2;
@@ -541,7 +569,7 @@ mod tests {
         let objects: Vec<(ObjectId, Vec<u8>)> = (0..32)
             .map(|i| make_blob(format!("concurrent-blob-{i}-{}", "x".repeat(256)).as_bytes()))
             .collect();
-        pack::write_pack(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
+        pack::write_pack_from_vec(&packs, HashAlgorithm::Sha384, objects.clone()).unwrap();
 
         let cache = Arc::new(PackCache::new(packs));
         std::thread::scope(|scope| {
@@ -557,5 +585,51 @@ mod tests {
         });
         assert_eq!(cache.index_load_count(), 1);
         assert_eq!(cache.open_handle_count(), 1);
+    }
+
+    #[test]
+    fn evict_pack_paths_and_retry_recover_after_external_consolidation() {
+        let dir = TestDir::new("pack-cache-consolidate-retry");
+        let packs = dir.path().join("packs");
+        let (id1, b1) = make_blob(b"old-pack-object-one");
+        let (id2, b2) = make_blob(b"old-pack-object-two");
+
+        let s1 = pack::write_pack_from_vec(
+            &packs,
+            HashAlgorithm::Sha384,
+            vec![(id1.clone(), b1.clone())],
+        )
+        .unwrap();
+        let s2 = pack::write_pack_from_vec(
+            &packs,
+            HashAlgorithm::Sha384,
+            vec![(id2.clone(), b2.clone())],
+        )
+        .unwrap();
+
+        // Load both indexes without opening s2's pack handle yet (evict handles via limit=1).
+        let cache = PackCache::with_max_open_handles(packs.clone(), 1);
+        assert!(cache.contains(&id1).unwrap());
+        assert!(cache.contains(&id2).unwrap());
+        assert_eq!(cache.get(&id1).unwrap(), Some(b1.clone()));
+        assert_eq!(cache.open_handle_count(), 1);
+
+        // Simulate external consolidation: publish combined pack, then remove old packs.
+        pack::write_pack_from_vec(
+            &packs,
+            HashAlgorithm::Sha384,
+            vec![(id1.clone(), b1.clone()), (id2.clone(), b2.clone())],
+        )
+        .unwrap();
+        cache.evict_pack_paths(&[s1.pack_path.clone(), s2.pack_path.clone()]);
+        assert_eq!(cache.open_handle_count(), 0);
+        fs::remove_file(&s1.idx_path).unwrap();
+        fs::remove_file(&s1.pack_path).unwrap();
+        fs::remove_file(&s2.idx_path).unwrap();
+        fs::remove_file(&s2.pack_path).unwrap();
+
+        // Reading both objects succeeds from the consolidated pack.
+        assert_eq!(cache.get(&id1).unwrap(), Some(b1));
+        assert_eq!(cache.get(&id2).unwrap(), Some(b2));
     }
 }

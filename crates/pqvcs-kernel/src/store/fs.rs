@@ -90,6 +90,17 @@ pub struct CleanupStats {
     pub bytes_removed: u64,
 }
 
+/// Metadata for a published packfile pair (`.idx` + `.pack`) under `objects/packs/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackFileInfo {
+    /// Path of the published `.idx` file.
+    pub idx_path: PathBuf,
+    /// Path of the companion `.pack` file.
+    pub pack_path: PathBuf,
+    /// Combined size in bytes of the `.idx` and `.pack` files.
+    pub bytes: u64,
+}
+
 /// An object store in a directory tree. IDs are computed with the store's hash algorithm.
 #[derive(Debug, Clone)]
 pub struct FsStore {
@@ -249,22 +260,86 @@ impl FsStore {
         Ok(out)
     }
 
+    /// Lists all published packfile pairs (`.idx` + `.pack`) under `objects/packs/`
+    /// in deterministic order.
+    pub fn list_packs(&self) -> Result<Vec<PackFileInfo>, KernelError> {
+        let packs_dir = self.packs_dir();
+        let idx_paths = pack::list_index_files(&packs_dir)?;
+        let mut out = Vec::with_capacity(idx_paths.len());
+        for idx_path in idx_paths {
+            let pack_path = idx_path.with_extension("pack");
+            let idx_len = match fs::symlink_metadata(&idx_path) {
+                Ok(m) if m.is_file() => m.len(),
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let pack_len = match fs::symlink_metadata(&pack_path) {
+                Ok(m) if m.is_file() => m.len(),
+                Ok(_) => 0,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+                Err(e) => return Err(e.into()),
+            };
+            out.push(PackFileInfo {
+                idx_path,
+                pack_path,
+                bytes: idx_len.saturating_add(pack_len),
+            });
+        }
+        Ok(out)
+    }
+
     /// Packs the specified objects into a new compressed packfile and sorted
     /// index under `objects/packs/`, publishing both atomically with fsync.
     ///
-    /// Each object is read and verified against its [`ObjectId`] before being
-    /// written to the packfile. Loose files are NOT deleted by this method;
-    /// callers may unlink superseded loose copies via [`remove_loose_objects`](Self::remove_loose_objects)
-    /// only after this method returns `Ok`.
+    /// Objects are streamed one at a time via [`ObjectStore::get`], verifying
+    /// each object against its [`ObjectId`] before writing and dropping its
+    /// buffer before loading the next object. Loose files are NOT deleted by
+    /// this method; callers may unlink superseded loose copies via
+    /// [`remove_loose_objects`](Self::remove_loose_objects) only after this
+    /// method returns `Ok`.
     pub fn pack_objects(&self, ids: &[ObjectId]) -> Result<PackSummary, KernelError> {
-        let mut loaded = Vec::with_capacity(ids.len());
-        for id in ids {
-            let bytes = self.get(id)?;
-            loaded.push((id.clone(), bytes));
-        }
-        let summary = pack::write_pack(&self.packs_dir(), self.alg, loaded)?;
+        let summary = pack::write_pack(&self.packs_dir(), self.alg, ids, |id| self.get(id))?;
         self.pack_cache.notify_pack_published();
         Ok(summary)
+    }
+
+    /// Removes superseded packfile pairs (`.idx` first, then `.pack`) and
+    /// refreshes the in-process pack cache.
+    ///
+    /// Cached `.pack` handles are dropped before unlinking so removal succeeds
+    /// on Windows as well as Unix. Callers must ensure a replacement packfile
+    /// containing all reachable objects has already been durably published
+    /// before calling this method.
+    pub fn remove_packs(&self, packs: &[PackFileInfo]) -> Result<CleanupStats, KernelError> {
+        if packs.is_empty() {
+            return Ok(CleanupStats::default());
+        }
+        let pack_paths: Vec<PathBuf> = packs.iter().map(|p| p.pack_path.clone()).collect();
+        self.pack_cache.evict_pack_paths(&pack_paths);
+
+        let mut stats = CleanupStats::default();
+        for info in packs {
+            for path in [&info.idx_path, &info.pack_path] {
+                let meta = match fs::symlink_metadata(path) {
+                    Ok(m) => m,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e.into()),
+                };
+                if !meta.is_file() {
+                    continue;
+                }
+                let len = meta.len();
+                fs::remove_file(path)?;
+                stats.files_removed = stats.files_removed.saturating_add(1);
+                stats.bytes_removed = stats.bytes_removed.saturating_add(len);
+            }
+        }
+        if stats.files_removed > 0 {
+            sync_dir(&self.packs_dir())?;
+            self.pack_cache.notify_pack_published();
+        }
+        Ok(stats)
     }
 
     /// Removes the loose object files for `ids` and prunes any shard
@@ -304,6 +379,14 @@ impl FsStore {
     pub fn remove_files(&self, paths: &[PathBuf]) -> Result<CleanupStats, KernelError> {
         let mut stats = CleanupStats::default();
         let packs_dir = self.packs_dir();
+        let pack_paths: Vec<PathBuf> = paths
+            .iter()
+            .filter(|p| p.starts_with(&packs_dir))
+            .cloned()
+            .collect();
+        if !pack_paths.is_empty() {
+            self.pack_cache.evict_pack_paths(&pack_paths);
+        }
         let mut touched_packs = false;
         for path in paths {
             let meta = match fs::symlink_metadata(path) {

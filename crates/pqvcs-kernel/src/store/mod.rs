@@ -9,7 +9,7 @@ mod memory;
 mod pack;
 mod pack_cache;
 
-pub use fs::{CleanupStats, FsStore, FsStoreBatch};
+pub use fs::{CleanupStats, FsStore, FsStoreBatch, PackFileInfo};
 pub use memory::MemoryStore;
 pub use pack::PackSummary;
 

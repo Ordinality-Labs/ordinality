@@ -28,6 +28,10 @@ use crate::wc::state::WcState;
 /// Default retention window (in days) for `<log>.discarded-<unix-ms>-<offset>` sidecars.
 pub const DEFAULT_KEEP_DISCARDED_DAYS: u64 = 7;
 
+/// Maximum number of active packfiles before `ord gc` consolidates all reachable
+/// objects into a single packfile.
+pub const DEFAULT_PACK_CONSOLIDATION_THRESHOLD: usize = 4;
+
 const MS_PER_DAY: u64 = 86_400_000;
 
 /// Arguments of `ord gc`.
@@ -62,6 +66,10 @@ pub struct GcSummary {
     pub packed_uncompressed_bytes: u64,
     /// Compressed `.pack` + `.idx` bytes written (0 on `--dry-run` or when nothing was packed).
     pub pack_bytes_written: u64,
+    /// Superseded packfile pairs removed (or to be removed) during pack consolidation.
+    pub packs_removed: u64,
+    /// Bytes of superseded `.pack` + `.idx` files removed (or to be removed) during consolidation.
+    pub pack_bytes_removed: u64,
     /// Redundant loose copies removed (or to be removed) after packing.
     pub loose_removed: u64,
     /// Bytes of redundant loose copies removed (or to be removed).
@@ -124,9 +132,10 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
     };
 
     let (metadata_bytes_before, metadata_files_before) = dir_usage(repo.dir())?;
-    let reachable = collect_reachable(repo, &ops)?;
+    let (reachable, reachable_bytes) = collect_reachable(repo, &ops)?;
 
     let store = repo.store();
+    let existing_packs = store.list_packs()?;
     let loose = store.list_loose_objects()?;
 
     let mut to_pack: Vec<ObjectId> = Vec::new();
@@ -163,13 +172,39 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
         .iter()
         .fold(0u64, |acc, (_, len)| acc.saturating_add(*len));
 
+    let projected_packs = existing_packs
+        .len()
+        .saturating_add(usize::from(!to_pack.is_empty()));
+    let consolidate_packs =
+        projected_packs > DEFAULT_PACK_CONSOLIDATION_THRESHOLD && !reachable.is_empty();
+
     if args.dry_run {
+        let (
+            planned_packed_objects,
+            planned_packed_bytes,
+            planned_packs_removed,
+            planned_pack_bytes,
+        ) = if consolidate_packs {
+            let pack_bytes = existing_packs
+                .iter()
+                .fold(0u64, |acc, p| acc.saturating_add(p.bytes));
+            (
+                to_u64(reachable.len()),
+                reachable_bytes,
+                to_u64(existing_packs.len()),
+                pack_bytes,
+            )
+        } else {
+            (to_u64(to_pack.len()), to_pack_bytes, 0, 0)
+        };
         return Ok(GcSummary {
             dry_run: true,
             reachable_objects: to_u64(reachable.len()),
-            packed_objects: to_u64(to_pack.len()),
-            packed_uncompressed_bytes: to_pack_bytes,
+            packed_objects: planned_packed_objects,
+            packed_uncompressed_bytes: planned_packed_bytes,
             pack_bytes_written: 0,
+            packs_removed: planned_packs_removed,
+            pack_bytes_removed: planned_pack_bytes,
             loose_removed: to_u64(to_pack.len().saturating_add(redundant_loose.len())),
             loose_bytes_removed: to_pack_bytes.saturating_add(redundant_loose_bytes),
             unreachable_removed: to_u64(unreachable_loose.len()),
@@ -185,15 +220,43 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
         });
     }
 
-    // Phase 1: Pack all reachable unpacked loose objects atomically (fsynced .pack + .idx)
-    // BEFORE removing any superseded loose object file.
+    // Phase 1: Pack reachable objects atomically (fsynced .pack + .idx)
+    // BEFORE removing any superseded packfile or loose object file.
     let mut packed_objects: u64 = 0;
     let mut packed_uncompressed_bytes: u64 = 0;
     let mut pack_bytes_written: u64 = 0;
+    let mut packs_removed: u64 = 0;
+    let mut pack_bytes_removed: u64 = 0;
     let mut loose_removed: u64 = 0;
     let mut loose_bytes_removed: u64 = 0;
 
-    if !to_pack.is_empty() {
+    if consolidate_packs {
+        let reachable_ids: Vec<ObjectId> = reachable.iter().cloned().collect();
+        let pack_summary = store.pack_objects(&reachable_ids)?;
+        packed_objects = pack_summary.object_count;
+        packed_uncompressed_bytes = pack_summary.uncompressed_bytes;
+        pack_bytes_written = pack_summary
+            .pack_bytes
+            .saturating_add(pack_summary.idx_bytes);
+
+        let superseded: Vec<_> = existing_packs
+            .into_iter()
+            .filter(|p| {
+                p.idx_path != pack_summary.idx_path && p.pack_path != pack_summary.pack_path
+            })
+            .collect();
+        if !superseded.is_empty() {
+            let pack_stats = store.remove_packs(&superseded)?;
+            packs_removed = to_u64(superseded.len());
+            pack_bytes_removed = pack_stats.bytes_removed;
+        }
+
+        if !to_pack.is_empty() {
+            let stats = store.remove_loose_objects(&to_pack)?;
+            loose_removed = loose_removed.saturating_add(stats.files_removed);
+            loose_bytes_removed = loose_bytes_removed.saturating_add(stats.bytes_removed);
+        }
+    } else if !to_pack.is_empty() {
         let pack_summary = store.pack_objects(&to_pack)?;
         packed_objects = pack_summary.object_count;
         packed_uncompressed_bytes = pack_summary.uncompressed_bytes;
@@ -240,6 +303,8 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
         packed_objects,
         packed_uncompressed_bytes,
         pack_bytes_written,
+        packs_removed,
+        pack_bytes_removed,
         loose_removed,
         loose_bytes_removed,
         unreachable_removed: unreachable_stats.files_removed,
@@ -256,13 +321,15 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
 }
 
 /// Walks the full `oplog` reachability graph (matching `ord verify`) plus any
-/// objects referenced by `.ord/wc-state`.
+/// objects referenced by `.ord/wc-state`, returning reachable IDs and their
+/// total uncompressed size in bytes.
 fn collect_reachable(
     repo: &Repo,
     ops: &[LocalOperationRecord],
-) -> Result<HashSet<ObjectId>, CliError> {
+) -> Result<(HashSet<ObjectId>, u64), CliError> {
     let store = repo.store();
     let mut seen: HashSet<ObjectId> = HashSet::new();
+    let mut total_bytes: u64 = 0;
     let mut stack: Vec<ObjectId> = Vec::new();
 
     for op in ops {
@@ -286,6 +353,7 @@ fn collect_reachable(
             continue;
         }
         let bytes = store.get(&id)?;
+        total_bytes = total_bytes.saturating_add(to_u64(bytes.len()));
         let kind = match check_object(&bytes) {
             Ok(kind) => Some(kind),
             Err(DecodeError::UnknownRecord { .. }) => None,
@@ -344,7 +412,7 @@ fn collect_reachable(
         }
     }
 
-    Ok(seen)
+    Ok((seen, total_bytes))
 }
 
 /// Lists orphaned `wc-state.tmp-*` and `config.tmp-*` staging files directly inside `.ord/`.
@@ -550,6 +618,11 @@ pub fn summary_json(summary: &GcSummary) -> Json {
         (
             "pack_bytes_written",
             Json::Number(summary.pack_bytes_written),
+        ),
+        ("packs_removed", Json::Number(summary.packs_removed)),
+        (
+            "pack_bytes_removed",
+            Json::Number(summary.pack_bytes_removed),
         ),
         ("loose_removed", Json::Number(summary.loose_removed)),
         (

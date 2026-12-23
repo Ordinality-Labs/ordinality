@@ -526,35 +526,37 @@ pub(crate) mod publish_hook {
     }
 }
 
-/// Writes `objects` into a new compressed `.pack` and sorted `.idx` under `packs_dir`,
+/// Streams `ids` into a new compressed `.pack` and sorted `.idx` under `packs_dir`,
 /// publishing `.pack` then `.idx` atomically with fsync.
 ///
-/// Every object in `objects` must use `alg`. Duplicate `ObjectId`s are deduplicated.
-pub(crate) fn write_pack(
+/// Every ID in `ids` must use `alg`. Duplicate `ObjectId`s are sorted and deduplicated
+/// before streaming, and `load_object` is invoked once per unique object so only one
+/// uncompressed payload and its compressed buffer are held in memory at a time.
+pub(crate) fn write_pack<F>(
     packs_dir: &Path,
     alg: HashAlgorithm,
-    mut objects: Vec<(ObjectId, Vec<u8>)>,
-) -> Result<PackSummary, KernelError> {
-    if objects.is_empty() {
+    ids: &[ObjectId],
+    mut load_object: F,
+) -> Result<PackSummary, KernelError>
+where
+    F: FnMut(&ObjectId) -> Result<Vec<u8>, KernelError>,
+{
+    if ids.is_empty() {
         return Err(KernelError::InvalidParams("cannot write an empty packfile"));
     }
-    for (id, bytes) in &objects {
+    for id in ids {
         if id.alg() != alg {
             return Err(KernelError::InvalidParams(
                 "packfile objects must share one hash algorithm",
             ));
         }
-        if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_OBJECT_LEN) {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB").into(),
-            );
-        }
     }
 
-    objects.sort_by(|a, b| a.0.digest().cmp(b.0.digest()));
-    objects.dedup_by(|a, b| a.0 == b.0);
+    let mut sorted_ids: Vec<&ObjectId> = ids.iter().collect();
+    sorted_ids.sort_by(|a, b| a.digest().cmp(b.digest()));
+    sorted_ids.dedup_by(|a, b| *a == *b);
 
-    let count_u32 = u32::try_from(objects.len())
+    let count_u32 = u32::try_from(sorted_ids.len())
         .map_err(|_| KernelError::InvalidParams("too many objects for one packfile"))?;
 
     create_dirs_durably(packs_dir)?;
@@ -604,20 +606,26 @@ pub(crate) fn write_pack(
             &pack_header,
         )?;
 
-        let mut index_entries = Vec::with_capacity(objects.len());
+        let mut index_entries = Vec::with_capacity(sorted_ids.len());
         let mut total_uncompressed: u64 = 0;
 
-        for (id, raw) in &objects {
+        for id in &sorted_ids {
+            let raw = load_object(id)?;
+            if u64::try_from(raw.len()).map_or(true, |n| n > MAX_OBJECT_LEN) {
+                return Err(
+                    io::Error::new(io::ErrorKind::InvalidData, "object exceeds 256 MiB").into(),
+                );
+            }
             let entry_offset = offset;
             let uncompressed_len =
                 u32::try_from(raw.len()).map_err(|_| invalid_data("object length exceeds u32"))?;
             total_uncompressed = total_uncompressed.saturating_add(u64::from(uncompressed_len));
 
-            let compressed = lz4_flex::block::compress(raw);
+            let compressed = lz4_flex::block::compress(&raw);
             let (comp, payload): (u8, &[u8]) = if compressed.len() < raw.len() {
                 (COMP_LZ4, &compressed)
             } else {
-                (COMP_RAW, raw)
+                (COMP_RAW, &raw)
             };
             let stored_len = u32::try_from(payload.len())
                 .map_err(|_| invalid_data("stored length exceeds u32"))?;
@@ -770,6 +778,24 @@ pub(crate) fn write_pack(
 }
 
 #[cfg(test)]
+pub(super) fn write_pack_from_vec(
+    packs_dir: &Path,
+    alg: HashAlgorithm,
+    objects: Vec<(ObjectId, Vec<u8>)>,
+) -> Result<PackSummary, KernelError> {
+    let mut map = std::collections::HashMap::with_capacity(objects.len());
+    let mut ids = Vec::with_capacity(objects.len());
+    for (id, bytes) in objects {
+        ids.push(id.clone());
+        map.entry(id).or_insert(bytes);
+    }
+    write_pack(packs_dir, alg, &ids, |id| {
+        map.remove(id)
+            .ok_or_else(|| KernelError::NotFound(id.clone()))
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::encoding::Canonical;
@@ -807,7 +833,7 @@ mod tests {
         .unwrap();
         let id3 = ObjectId::of_encoded(HashAlgorithm::Sha384, &random_blob);
 
-        let summary = write_pack(
+        let summary = write_pack_from_vec(
             &packs,
             HashAlgorithm::Sha384,
             vec![
@@ -852,7 +878,8 @@ mod tests {
         .unwrap();
         let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob);
 
-        let summary = write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).unwrap();
+        let summary =
+            write_pack_from_vec(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).unwrap();
 
         // Flip a byte inside the pack payload
         let mut data = fs::read(&summary.pack_path).unwrap();
@@ -878,7 +905,8 @@ mod tests {
         .unwrap();
         let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob);
 
-        let summary = write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).unwrap();
+        let summary =
+            write_pack_from_vec(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).unwrap();
 
         let mut idx = fs::read(&summary.idx_path).unwrap();
         idx[HEADER_LEN + 1] ^= 0x01;
@@ -903,7 +931,9 @@ mod tests {
         let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &blob);
 
         publish_hook::fail_before_idx();
-        assert!(write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).is_err());
+        assert!(
+            write_pack_from_vec(&packs, HashAlgorithm::Sha384, vec![(id.clone(), blob)]).is_err()
+        );
 
         // No published index exists, so readers ignore the orphaned .pack.
         assert!(!contains_in_packs(&packs, &id).unwrap());
@@ -912,5 +942,55 @@ mod tests {
         // Orphaned .pack is discoverable for GC cleanup.
         let orphans = list_orphaned_packs(&packs).unwrap();
         assert_eq!(orphans.len(), 1);
+    }
+
+    #[test]
+    fn write_pack_streams_sorted_deduped_objects_and_cleans_temp_on_loader_error() {
+        let dir = TestDir::new("pack-streaming");
+        let packs = dir.path().join("packs");
+        let b1 = Blob {
+            content: b"stream-one".to_vec(),
+        }
+        .encode()
+        .unwrap();
+        let b2 = Blob {
+            content: b"stream-two".to_vec(),
+        }
+        .encode()
+        .unwrap();
+        let id1 = ObjectId::of_encoded(HashAlgorithm::Sha384, &b1);
+        let id2 = ObjectId::of_encoded(HashAlgorithm::Sha384, &b2);
+
+        let mut seen = Vec::new();
+        let summary = write_pack(
+            &packs,
+            HashAlgorithm::Sha384,
+            &[id1.clone(), id2.clone(), id1.clone()],
+            |id| {
+                seen.push(id.clone());
+                if id == &id1 {
+                    Ok(b1.clone())
+                } else {
+                    Ok(b2.clone())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.object_count, 2);
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].digest() < seen[1].digest());
+
+        // Loader error aborts before publish and removes the temp pack file.
+        let packs_err = dir.path().join("packs-err");
+        let err = write_pack(
+            &packs_err,
+            HashAlgorithm::Sha384,
+            &[id1.clone(), id2.clone()],
+            |id| Err(KernelError::NotFound(id.clone())),
+        );
+        assert!(matches!(err, Err(KernelError::NotFound(_))));
+        assert!(list_index_files(&packs_err).unwrap().is_empty());
+        assert!(list_orphaned_packs(&packs_err).unwrap().is_empty());
+        assert_eq!(fs::read_dir(&packs_err).unwrap().count(), 0);
     }
 }
