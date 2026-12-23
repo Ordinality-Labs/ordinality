@@ -112,6 +112,13 @@ fail_open_all() {
     rust_fail_open=true
 }
 
+is_windows_host() {
+    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
+        MINGW*|MSYS*|CYGWIN*|Windows_NT) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 classify_diff() {
     diff_output="$1"
     if [ -z "$diff_output" ]; then
@@ -119,6 +126,8 @@ classify_diff() {
     fi
     scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')" || return 1
     parsed_rust=""
+    parsed_linux_rust=""
+    parsed_windows_rust=""
     parsed_deps=""
     parsed_action_pins=""
     parsed_automation=""
@@ -126,6 +135,8 @@ classify_diff() {
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
+            linux_rust=true|linux_rust=false) parsed_linux_rust="${line#linux_rust=}" ;;
+            windows_rust=true|windows_rust=false) parsed_windows_rust="${line#windows_rust=}" ;;
             deps=true|deps=false) parsed_deps="${line#deps=}" ;;
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
@@ -135,7 +146,12 @@ classify_diff() {
     if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ]; then
         return 1
     fi
-    if [ "$parsed_rust" = "true" ]; then
+    if is_windows_host; then
+        host_rust="${parsed_windows_rust:-$parsed_rust}"
+    else
+        host_rust="${parsed_linux_rust:-$parsed_rust}"
+    fi
+    if [ "$host_rust" = "true" ]; then
         needs_rust=true
     fi
     if [ "$parsed_deps" = "true" ]; then
