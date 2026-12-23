@@ -21,7 +21,7 @@ use super::MAX_ATTRIBUTES_FILE_BYTES;
 use crate::repo::Repo;
 use crate::wc::ignore::IgnoreRules;
 use crate::wc::portable::is_hfs_repository_alias;
-use crate::wc::tree::{join, TreeBudget, TreeStats};
+use crate::wc::tree::{join, validate_ord_tree_budget_cached, TreeBudget, TreeCache, TreeStats};
 use crate::CliError;
 
 /// Parsed attribute rules for one tree.
@@ -352,6 +352,45 @@ impl Attributes {
     /// Loads rules from the tree and Git's attribute files.
     pub fn from_tree(repo: &Repo, tree: &ObjectId, cfg: &GitConfig) -> Result<Self, CliError> {
         AttributesLoader::new(repo, cfg).build_for_tree(repo, tree)
+    }
+
+    /// Loads rules from the tree and Git's attribute files, reusing `cache` so
+    /// each unique [`Tree`](pqvcs_kernel::history::Tree) is decoded at most once.
+    pub(crate) fn from_tree_cached(
+        repo: &Repo,
+        cache: &mut TreeCache<'_>,
+        tree: &ObjectId,
+        cfg: &GitConfig,
+    ) -> Result<Self, CliError> {
+        validate_ord_tree_budget_cached(cache, tree, b"")?;
+        let mut attrs = Self::new(cfg.ignorecase);
+        if let Some(file) = &cfg.attributes_file {
+            attrs.add_file(b"", &read_optional(&repo.root().join(file), true)?);
+        }
+        let mut pending = vec![(Vec::new(), tree.clone())];
+        let mut budget = TreeBudget::default();
+        while let Some((dir, id)) = pending.pop() {
+            let tree = cache.load(&id)?;
+            budget.enter(&tree, &dir)?;
+            for entry in tree.entries() {
+                match entry.kind {
+                    EntryKind::Directory => {
+                        pending.push((join(&dir, &entry.name), entry.target.clone()));
+                    }
+                    EntryKind::File | EntryKind::Executable if entry.name == b".gitattributes" => {
+                        let contents = read_file(repo.store(), &entry.target)?;
+                        attrs.add_file(&dir, &contents);
+                        attrs.tree_files.push((dir.clone(), contents));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        attrs.info = attrs.parse(
+            &read_optional(&repo.root().join(".git/info/attributes"), false)?,
+            true,
+        );
+        Ok(attrs)
     }
 
     /// Loads rules from a raw Git tree (such as a staged index tree) and Git's

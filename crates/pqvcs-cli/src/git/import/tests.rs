@@ -1546,6 +1546,79 @@ fn filtered_import_batches_cat_file_and_skips_config_list() {
 }
 
 #[test]
+fn flatten_tree_cached_reads_each_unique_tree_once() {
+    struct CountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        gets: std::cell::RefCell<Vec<ObjectId>>,
+    }
+    impl ObjectStore for CountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let f = fixture();
+    let file_id = ObjectId::of_encoded(f.repo.config().hash, b"leaf");
+    let shared = f
+        .repo
+        .store()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"leaf.txt".to_vec(),
+                kind: EntryKind::File,
+                target: file_id.clone(),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let root = f
+        .repo
+        .store()
+        .put(
+            &Tree::new(vec![
+                TreeEntry {
+                    name: b"a".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: shared.clone(),
+                },
+                TreeEntry {
+                    name: b"b".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: shared.clone(),
+                },
+            ])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    let counting = CountingStore {
+        inner: f.repo.store(),
+        gets: std::cell::RefCell::new(Vec::new()),
+    };
+    let mut cache = TreeCache::new(&counting);
+    let mut out = BTreeMap::new();
+    flatten_tree_cached(&mut cache, &root, b"", &mut out).unwrap();
+    assert_eq!(out.get(b"a/leaf.txt".as_slice()).unwrap().target, file_id);
+    assert_eq!(out.get(b"b/leaf.txt".as_slice()).unwrap().target, file_id);
+    assert_eq!(
+        counting.gets.borrow().as_slice(),
+        &[root, shared],
+        "each unique Tree must be read from the object store at most once"
+    );
+}
+
+#[test]
 fn checkout_tree_for_move_skips_unchanged_subtrees_on_single_file_head_move() {
     let (mut f, _env) = start_repo("move-read-count");
     let root = root(&f);

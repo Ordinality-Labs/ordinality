@@ -383,3 +383,60 @@ fn has_delegated_rules_detects_direct_macro_and_info_rules() {
     info_only.info = info_only.parse(b"*.i ident\n", true);
     assert!(info_only.has_delegated_rules());
 }
+
+#[test]
+fn from_tree_cached_reads_each_unique_tree_once() {
+    struct CountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        gets: std::cell::RefCell<Vec<ObjectId>>,
+    }
+    impl ObjectStore for CountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, pqvcs_kernel::KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, pqvcs_kernel::KernelError> {
+            self.gets.borrow_mut().push(id.clone());
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, pqvcs_kernel::KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let shared_sub = tree(
+        &repo,
+        vec![attr_entry(&repo, EntryKind::File, b"*.txt text\n")],
+    );
+    let root = tree(
+        &repo,
+        vec![
+            TreeEntry {
+                name: b"a".to_vec(),
+                kind: EntryKind::Directory,
+                target: shared_sub.clone(),
+            },
+            TreeEntry {
+                name: b"b".to_vec(),
+                kind: EntryKind::Directory,
+                target: shared_sub.clone(),
+            },
+        ],
+    );
+
+    let counting = CountingStore {
+        inner: repo.store(),
+        gets: std::cell::RefCell::new(Vec::new()),
+    };
+    let mut cache = TreeCache::new(&counting);
+    let cfg = config(AutoCrlf::False, Eol::Lf);
+    let attrs = Attributes::from_tree_cached(&repo, &mut cache, &root, &cfg).unwrap();
+    assert_eq!(attrs.for_path(b"a/note.txt").unwrap().text, Text::Set);
+    assert_eq!(attrs.for_path(b"b/note.txt").unwrap().text, Text::Set);
+    assert_eq!(
+        counting.gets.borrow().as_slice(),
+        &[root, shared_sub],
+        "each unique Tree must be read from the object store at most once"
+    );
+}

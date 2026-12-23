@@ -479,6 +479,51 @@ fn check_repo_config_regular_rejects_oversized_and_non_regular_files() {
 }
 
 #[test]
+fn find_and_read_reuses_cache_without_git_and_refreshes_on_change() {
+    let dir = TestDir::new("find-and-read-cache");
+    let root = dir.path().join("repo");
+    let mut env = EnvGuard::new();
+    isolate_git_env(&mut env, dir.path());
+    env.remove("ORD_GIT");
+
+    let repo = init_repos(&root);
+    let real = Git::find(&root).unwrap().exe().to_path_buf();
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir(&bin_dir).unwrap();
+    let marker = dir.path().join("git-disabled");
+    let wrapped = cached_probe_git(&bin_dir, &real, &marker);
+    env.set("ORD_GIT", &wrapped);
+
+    let FoundGitConfig::Ready(first_git, first_cfg) = find_and_read(&repo).unwrap() else {
+        panic!("expected Git to be ready");
+    };
+    assert!(repo.dir().join("git").join("config-cache").exists());
+
+    // Disable the wrapped binary; find_and_read must succeed from config-cache
+    // without invoking Git at all.
+    fs::write(&marker, b"disabled").unwrap();
+    let FoundGitConfig::Ready(second_git, second_cfg) = find_and_read(&repo).unwrap() else {
+        panic!("expected cached Git to be ready");
+    };
+    assert_eq!(second_git.version(), first_git.version());
+    assert_eq!(format!("{first_cfg:?}"), format!("{second_cfg:?}"));
+
+    // Mutating .git/config invalidates the cache and forces a fresh Git call.
+    let config_path = root.join(".git").join("config");
+    let mut changed = fs::read(&config_path).unwrap();
+    changed.extend_from_slice(b"\n; changed\n");
+    fs::write(&config_path, changed).unwrap();
+    assert!(matches!(find_and_read(&repo), Err(CliError::Git { .. })));
+
+    // Unavailable Git is reported via FoundGitConfig::Unavailable.
+    env.set("ORD_GIT", dir.path().join("missing-git"));
+    assert!(matches!(
+        find_and_read(&repo).unwrap(),
+        FoundGitConfig::Unavailable(Unavailable("git not found"))
+    ));
+}
+
+#[test]
 fn filter_commands_are_parsed_with_case_preserved_and_cached() {
     let cfg = effective_from(&[
         (b"filter.MyFilter.clean", b"sh tools/clean.sh --mode=1"),
@@ -547,6 +592,10 @@ fn config_read_and_cache_reject_bare_and_worktree_layouts() {
         read(&git, &repo),
         Err(CliError::NotColocatable(_))
     ));
+    assert!(matches!(
+        find_and_read(&repo),
+        Err(CliError::NotColocatable(_))
+    ));
 
     // Tampering the cached config to set worktree fails on both read_cache_valid and read.
     let wt_cache = valid_cache.replacen("worktree = none\n", "worktree = some /tmp/wt\n", 1);
@@ -558,6 +607,10 @@ fn config_read_and_cache_reject_bare_and_worktree_layouts() {
     ));
     assert!(matches!(
         read(&git, &repo),
+        Err(CliError::NotColocatable(_))
+    ));
+    assert!(matches!(
+        find_and_read(&repo),
         Err(CliError::NotColocatable(_))
     ));
 

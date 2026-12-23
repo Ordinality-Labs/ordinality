@@ -1028,6 +1028,114 @@ class PruneTargetCacheTest(unittest.TestCase):
         self.assertNotIn("Checking sample_bs", warm_after.stderr)
         self.assertNotIn("Compiling sample_bs", warm_after.stderr)
 
+    def test_dry_run_with_valid_active_units_reports_summary_without_modifying_target(self) -> None:
+        repo = self.tmp_root / "repo-dry-run"
+        repo.mkdir()
+        _init_git_repo(repo)
+        (repo / "lib.rs").write_text("pub fn x() -> u32 { 1 }\n", encoding="utf-8")
+        _git_commit_all(repo, "init")
+
+        target = repo / "target"
+        marker = self.tmp_root / "dry-run-marker.json"
+        active_units = self.tmp_root / "dry-run-active-units.jsonl"
+
+        now = time.time()
+        recent = now - 300.0
+        marker.write_text(
+            json.dumps({"build_start": now - 10.0, "atime_supported": False}),
+            encoding="utf-8",
+        )
+
+        # Non-reusable directory that real prune would remove.
+        doc_file = target / "doc" / "index.html"
+        doc_file.parent.mkdir(parents=True)
+        doc_file.write_bytes(b"docs")
+
+        # Active and stale modern units.
+        active_file = target / "debug" / "build" / "dep_a" / "0123456789abcdef" / "out" / "libdep_a.rlib"
+        stale_file = target / "debug" / "build" / "dep_a" / "fedcba9876543210" / "out" / "libdep_a.rlib"
+        active_file.parent.mkdir(parents=True)
+        stale_file.parent.mkdir(parents=True)
+        active_file.write_bytes(b"active-bytes")
+        stale_file.write_bytes(b"stale-bytes")
+        os.utime(active_file, (recent, recent))
+        os.utime(stale_file, (recent, recent))
+
+        active_units.write_text(
+            json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "fresh": True,
+                    "filenames": [str(active_file)],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        proc = self.run_script(
+            "--target",
+            str(target),
+            "--repo",
+            str(repo),
+            "--marker",
+            str(marker),
+            "--active-units",
+            str(active_units),
+            "--dry-run",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("[dry-run] would remove", proc.stdout)
+        self.assertIn("mode=cargo-units, active_units=1, retained_units=1", proc.stdout)
+
+        # Nothing in target/ should be deleted or written.
+        self.assertTrue(doc_file.exists())
+        self.assertTrue(active_file.exists())
+        self.assertTrue(stale_file.exists())
+        self.assertFalse((target / ".ci-source-mtimes.json").exists())
+
+    def test_dry_run_exits_nonzero_when_active_units_has_no_valid_units(self) -> None:
+        target = self.tmp_root / "target-dry-empty"
+        marker = self.tmp_root / "marker-dry-empty.json"
+
+        unit_file = target / "debug" / "build" / "dep_a" / "0123456789abcdef" / "out" / "libdep_a.rlib"
+        unit_file.parent.mkdir(parents=True)
+        unit_file.write_bytes(b"keep-me")
+        marker.write_text(
+            json.dumps({"build_start": time.time() - 10.0, "atime_supported": False}),
+            encoding="utf-8",
+        )
+
+        missing = self.tmp_root / "missing.jsonl"
+        empty = self.tmp_root / "empty.jsonl"
+        empty.write_text("", encoding="utf-8")
+        malformed = self.tmp_root / "malformed.jsonl"
+        malformed.write_text("{bad json\nnot-a-hash\n", encoding="utf-8")
+
+        for label, path in (("missing", missing), ("empty", empty), ("malformed", malformed)):
+            with self.subTest(case=label):
+                proc = self.run_script(
+                    "--target",
+                    str(target),
+                    "--marker",
+                    str(marker),
+                    "--active-units",
+                    str(path),
+                    "--dry-run",
+                )
+                self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("no active Cargo units loaded", proc.stderr)
+                self.assertTrue(unit_file.exists())
+                self.assertFalse((target / ".ci-source-mtimes.json").exists())
+
+    def test_dry_run_rejects_prepare_and_restore_mtimes(self) -> None:
+        marker = self.tmp_root / "m.json"
+        for extra in (["--prepare", "--marker", str(marker)], ["--restore-mtimes"]):
+            with self.subTest(extra=extra):
+                proc = self.run_script("--dry-run", *extra)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("--dry-run cannot be combined", proc.stderr)
+
     def test_prunes_stale_and_retains_active_rcgu_dwo_in_modern_and_classic_layouts(self) -> None:
         now = time.time()
         old = now - 3600.0

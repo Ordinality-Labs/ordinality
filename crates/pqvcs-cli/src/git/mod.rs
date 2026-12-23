@@ -9,9 +9,11 @@ pub mod drift;
 pub mod export;
 pub mod import;
 pub mod index;
+pub mod lfs;
 pub mod mapping;
 pub mod objects;
 pub mod refs;
+pub mod submodule;
 pub mod sync;
 pub mod validate;
 

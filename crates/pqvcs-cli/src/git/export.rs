@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
-    HeadState, Origin,
+    Origin,
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, MultiConflict, Tree, TreeEntry, View};
@@ -1244,10 +1244,13 @@ fn plan_refs(
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     report.updates = updates;
     let (target, head_commit) = match head_parent {
-        None => (Some(HeadState::Unborn(MAIN_REF.to_vec())), None),
+        None => (
+            Some(unborn_head(&report.observed.head, mapping.sync_point())),
+            None,
+        ),
         Some(revision) => match planned(resolved, revision)? {
             Ok(git) => (
-                Some(target_head(mapping, &branches, git)),
+                Some(target_head(&report.observed, mapping, &branches, git)),
                 Some(git.clone()),
             ),
             Err(reason) => {
@@ -1264,23 +1267,8 @@ fn plan_refs(
 mod rehydrate;
 pub(crate) use rehydrate::rehydrate_commits;
 
-fn target_head(
-    mapping: &Mapping,
-    branches: &BTreeMap<Vec<u8>, Option<GitId>>,
-    git: &GitId,
-) -> HeadState {
-    let points_to_head = |name: &[u8]| branches.get(name).and_then(Option::as_ref) == Some(git);
-    if let Some(HeadState::Attached(name)) = mapping.sync_point().map(|sync| &sync.head) {
-        if points_to_head(name) {
-            return HeadState::Attached(name.clone());
-        }
-    }
-    if points_to_head(MAIN_REF) {
-        HeadState::Attached(MAIN_REF.to_vec())
-    } else {
-        HeadState::Detached(git.clone())
-    }
-}
+mod head;
+use head::{target_head, unborn_head};
 
 fn warn_unchanged(report: &mut ExportReport, name: &[u8], reason: &str) {
     report.warnings.push(format!(
