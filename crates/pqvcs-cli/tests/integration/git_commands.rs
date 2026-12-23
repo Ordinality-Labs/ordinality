@@ -14,16 +14,12 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::git::{colocated_repo, colocated_with_save_repo};
+use crate::common::git::{colocated_repo, colocated_with_save_repo as colocated_with_save};
 use crate::common::{binary, shared_keys, OrdHarness};
 use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     ord_command(ord, args).output().unwrap()
-}
-
-fn colocated_with_save(name: &str) -> OrdHarness {
-    colocated_with_save_repo(name)
 }
 
 fn merge_in_progress(ord: &OrdHarness) {
@@ -451,32 +447,20 @@ fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
         other => panic!("unexpected ref_format: {other}"),
     };
     cell.get_or_init(|| {
-        RepoTemplate::sharing_keys(
-            &format!("git-commands-{ref_format}-template"),
-            shared_keys(),
-            |sor| {
-                git_ok(
-                    sor,
-                    &[
-                        "init",
-                        "--quiet",
-                        "--template=",
-                        &format!("--ref-format={ref_format}"),
-                        "-b",
-                        "main",
-                    ],
-                );
-                append_git_config(
-                    sor,
-                    "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
-                );
-                fs::write(sor.work().join("note.txt"), b"one\n").unwrap();
-                git_ok(sor, &["add", "note.txt"]);
-                git_ok(sor, &["commit", "-q", "-m", "one"]);
-                ok(ord_command(sor, &["init"]));
-                ok(ord_command(sor, &["git", "sync"]));
-            },
-        )
+        let tpl = format!("git-commands-{ref_format}-template");
+        let fmt = format!("--ref-format={ref_format}");
+        RepoTemplate::sharing_keys(&tpl, shared_keys(), |sor| {
+            let init = ["init", "--quiet", "--template=", &fmt, "-b", "main"];
+            git_ok(sor, &init);
+            let cfg =
+                "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n";
+            append_git_config(sor, cfg);
+            fs::write(sor.work().join("note.txt"), b"one\n").unwrap();
+            git_ok(sor, &["add", "note.txt"]);
+            git_ok(sor, &["commit", "-q", "-m", "one"]);
+            ok(ord_command(sor, &["init"]));
+            ok(ord_command(sor, &["git", "sync"]));
+        })
     })
     .instantiate(name)
 }
