@@ -165,6 +165,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
             format: LogFormat::Text,
             render_options: RenderOptions::ascii_plain(),
             grep: None,
+            diff_filter: None,
             author: None,
             template: None,
             since_ms: None,
@@ -187,6 +188,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
             format: LogFormat::Text,
             render_options: RenderOptions::ascii_plain(),
             grep: None,
+            diff_filter: None,
             author: Some("bad@example.invalid"),
             template: None,
             since_ms: None,
@@ -209,6 +211,7 @@ fn author_filter_matches_unverified_git_author_and_verified_signer() {
             format: LogFormat::Text,
             render_options: RenderOptions::ascii_plain(),
             grep: None,
+            diff_filter: None,
             author: None,
             template: None,
             since_ms: None,
@@ -409,6 +412,7 @@ fn log_and_who_read_each_git_record_at_most_once() {
             format: LogFormat::Text,
             render_options: RenderOptions::ascii_plain(),
             grep: None,
+            diff_filter: None,
             author: Some("bad@example.invalid"),
             since_ms: None,
             until_ms: None,
@@ -536,6 +540,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             format: LogFormat::Text,
             render_options: RenderOptions::ascii_plain(),
             grep: None,
+            diff_filter: None,
             author: None,
             since_ms: None,
             until_ms: None,
@@ -570,6 +575,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             format: LogFormat::Text,
             render_options: RenderOptions::ascii_plain(),
             grep: None,
+            diff_filter: None,
             author: None,
             since_ms: None,
             until_ms: None,
@@ -601,6 +607,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             format: LogFormat::Text,
             render_options: RenderOptions::ascii_plain(),
             grep: Some("milestone"),
+            diff_filter: None,
             author: None,
             since_ms: None,
             until_ms: None,
@@ -635,6 +642,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             format: LogFormat::Text,
             render_options: RenderOptions::ascii_plain(),
             grep: None,
+            diff_filter: None,
             author: None,
             since_ms: None,
             until_ms: None,
@@ -671,6 +679,7 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
             format: LogFormat::Text,
             render_options: RenderOptions::ascii_plain(),
             grep: None,
+            diff_filter: None,
             author: None,
             since_ms: None,
             until_ms: None,
@@ -687,4 +696,70 @@ fn bounded_log_decodes_each_visited_change_once_and_stops_early() {
         let c = counted.count(rev);
         assert!(c <= 1, "custom revset decoded Change {c} times");
     }
+
+    // 6. `ord log -n 2 -S v95` stops early once 2 matching revisions are found.
+    let pickaxe = DiffFilter::compile(Some("v95"), None).unwrap();
+    let counted = CountingStore::new(f.repo.store());
+    let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
+    let pickaxe_out = listing
+        .revisions(&RevisionQuery {
+            limit: 2,
+            revision: None,
+            all: false,
+            no_graph: true,
+            format: LogFormat::Text,
+            render_options: RenderOptions::ascii_plain(),
+            grep: None,
+            diff_filter: pickaxe.as_ref(),
+            author: None,
+            since_ms: None,
+            until_ms: None,
+            stat: false,
+            name_status: false,
+            reverse: false,
+            paths: &[],
+            template: None,
+        })
+        .unwrap();
+    assert_eq!(pickaxe_out.lines().count(), 2, "{pickaxe_out}");
+    assert!(pickaxe_out.contains("rev-099"), "{pickaxe_out}");
+    assert!(pickaxe_out.contains("rev-095"), "{pickaxe_out}");
+    let decoded_pickaxe: usize = chain.iter().map(|rev| counted.count(rev)).sum();
+    assert!(
+        decoded_pickaxe <= 6,
+        "expected <= 6 Change reads for bounded -S, got {decoded_pickaxe}"
+    );
+
+    // 7. `ord log -n 2 -G "v9[59]"` stops early once 2 matching revisions are found.
+    let regex_filter = DiffFilter::compile(None, Some("v9[59]")).unwrap();
+    let counted = CountingStore::new(f.repo.store());
+    let mut listing = Listing::open_with_store(&f.repo, &counted, &f.idx, |_| None).unwrap();
+    let regex_out = listing
+        .revisions(&RevisionQuery {
+            limit: 2,
+            revision: None,
+            all: false,
+            no_graph: true,
+            format: LogFormat::Text,
+            render_options: RenderOptions::ascii_plain(),
+            grep: None,
+            diff_filter: regex_filter.as_ref(),
+            author: None,
+            since_ms: None,
+            until_ms: None,
+            stat: false,
+            name_status: false,
+            reverse: false,
+            paths: &[],
+            template: None,
+        })
+        .unwrap();
+    assert_eq!(regex_out.lines().count(), 2, "{regex_out}");
+    assert!(regex_out.contains("rev-099"), "{regex_out}");
+    assert!(regex_out.contains("rev-095"), "{regex_out}");
+    let decoded_regex: usize = chain.iter().map(|rev| counted.count(rev)).sum();
+    assert!(
+        decoded_regex <= 6,
+        "expected <= 6 Change reads for bounded -G, got {decoded_regex}"
+    );
 }

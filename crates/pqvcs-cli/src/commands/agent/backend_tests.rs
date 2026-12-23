@@ -1168,3 +1168,121 @@ fn build_delegation_patterns_defaults_to_wildcard_only_when_scope_omitted() {
         vec![b"**".to_vec(), b"!Cargo.lock".to_vec()]
     );
 }
+
+#[test]
+fn run_metadata_atomic_write_read_missing_and_malformed_handling() {
+    let mut f = fixture();
+    init(&mut f);
+    let run = [0x42; 16];
+    let run_dir = f.repo.dir().join("runs").join(hex::encode(run));
+    fs::create_dir_all(&run_dir).unwrap();
+
+    // Missing metadata file returns default (all None).
+    assert_eq!(read_run_metadata(&f.repo, &run), RunMetadata::default());
+
+    // Initial write without exit code, then atomic update with exit code.
+    let initial = RunMetadata {
+        description: Some("Fix tests".to_owned()),
+        command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
+        exit_code: None,
+    };
+    write_run_metadata(&f.repo, &run, &initial).unwrap();
+    assert_eq!(read_run_metadata(&f.repo, &run), initial);
+
+    let updated = RunMetadata {
+        exit_code: Some(-1_073_741_819),
+        ..initial
+    };
+    write_run_metadata(&f.repo, &run, &updated).unwrap();
+    assert_eq!(read_run_metadata(&f.repo, &run), updated);
+
+    // No temp files left behind in run directory.
+    let entries: Vec<String> = fs::read_dir(&run_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec!["metadata".to_owned()]);
+
+    // Malformed metadata file returns default cleanly.
+    fs::write(run_dir.join("metadata"), b"corrupt-metadata-bytes").unwrap();
+    assert_eq!(read_run_metadata(&f.repo, &run), RunMetadata::default());
+
+    // Oversized metadata file returns default cleanly.
+    fs::write(run_dir.join("metadata"), vec![b'x'; 70_000]).unwrap();
+    assert_eq!(read_run_metadata(&f.repo, &run), RunMetadata::default());
+}
+
+#[test]
+fn expired_delegation_retains_metadata_exit_code_in_run_summary() {
+    let mut f = fixture();
+    init(&mut f);
+    let run = [0x99; 16];
+    let agent = agent_within(&f, run, 0, 1);
+    let Signer::Agent { delegation, .. } = &agent else {
+        panic!("expected agent signer");
+    };
+    publish_delegation(&f.repo, &run, delegation, f.device.key().public()).unwrap();
+    let view_id = f.idx.current_view().unwrap().clone();
+    let start_id = append_raw_op(
+        &f.repo,
+        &agent,
+        op_type::RUN_START,
+        Some(run),
+        vec![view_id.clone()],
+        vec![view_id],
+    );
+    let (mut idx, _) = OpIndex::open(&f.repo).unwrap();
+
+    let meta = RunMetadata {
+        description: Some("Long-running task".to_owned()),
+        command: Some(vec!["cargo".to_owned(), "test".to_owned()]),
+        exit_code: Some(9),
+    };
+    write_run_metadata(&f.repo, &run, &meta).unwrap();
+
+    // Delegation already expired, so end_run records nothing.
+    end_run(&f.repo, &mut idx, &agent).unwrap();
+    assert!(idx.run_is_open(&start_id));
+
+    let start = idx
+        .ops()
+        .iter()
+        .find(|op| op.op_id == start_id)
+        .expect("start op");
+    let end = run_end(&idx, start);
+    let summary = summarize_run(&f.repo, &idx, start, end).unwrap();
+    assert_eq!(summary.status, RunStatus::Dead);
+    assert_eq!(summary.description.as_deref(), Some("Long-running task"));
+    assert_eq!(
+        summary.command.as_deref(),
+        Some(&["cargo".to_owned(), "test".to_owned()][..])
+    );
+    assert_eq!(summary.exit_code, Some(9));
+}
+
+#[test]
+fn check_args_validates_message_length_bounds() {
+    let base_args = |message: Option<String>| AgentArgs {
+        subcommand: None,
+        profile: None,
+        name: None,
+        hours: None,
+        scope: vec![],
+        deny_path: vec![],
+        message,
+        no_default_deny: false,
+        check: None,
+        command: vec![OsString::from("true")],
+    };
+    assert!(check_args(&base_args(None)).is_ok());
+    assert!(check_args(&base_args(Some("Fix tests".to_owned()))).is_ok());
+    assert!(check_args(&base_args(Some("x".repeat(4096)))).is_ok());
+    assert!(matches!(
+        check_args(&base_args(Some(String::new()))),
+        Err(CliError::BadAgentArgs(_))
+    ));
+    assert!(matches!(
+        check_args(&base_args(Some("x".repeat(4097)))),
+        Err(CliError::BadAgentArgs(_))
+    ));
+}

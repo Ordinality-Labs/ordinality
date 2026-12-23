@@ -33,11 +33,16 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 mod close;
+mod metadata;
 mod policy;
 mod scope;
 mod verify;
 use close::agent_close;
 pub use close::{close_dead_runs, AgentCloseArgs};
+use metadata::{
+    append_metadata_json, format_list_summary, format_run_status_label, read_run_metadata,
+    write_metadata_lines, write_run_metadata, RunMetadata,
+};
 pub use policy::AgentPolicyArgs;
 use policy::{agent_policy, check_args, resolve_agent_policy};
 use scope::{
@@ -47,7 +52,7 @@ use scope::{
 pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
 use verify::finish_agent_run;
 
-use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
+use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
@@ -59,8 +64,6 @@ use crate::ops::{record, IndexedOp, OpIndex};
 use crate::prefs::LayeredPreferences;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
-use crate::wc::merge::is_utf8_text;
-use crate::wc::portable::fold_key;
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
@@ -113,6 +116,9 @@ pub struct AgentListArgs {
     /// Filter by run status.
     #[arg(long, value_enum)]
     pub status: Option<RunStatus>,
+    /// Show only runs that exited with a non-zero exit code.
+    #[arg(long)]
+    pub failed: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -174,6 +180,9 @@ pub struct AgentArgs {
     /// Denied repository-relative path glob(s) overriding `--scope` (repeatable; merged additively with configured deny paths).
     #[arg(long = "deny-path", value_name = "GLOB")]
     pub deny_path: Vec<String>,
+    /// Optional human-readable description or task label for this agent run.
+    #[arg(short = 'm', long = "message", value_name = "TEXT")]
+    pub message: Option<String>,
     /// Clear inherited preference and profile deny paths for this run only.
     #[arg(long = "no-default-deny")]
     pub no_default_deny: bool,
@@ -287,6 +296,17 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     let signed = SignedRecord::sign(&delegation, device_key, profile)?;
     publish_delegation(&repo, &run, &signed, device_key.public())?;
     let active = create_locked_active(&repo, &run)?;
+    let run_metadata = RunMetadata {
+        description: args.message.clone(),
+        command: Some(
+            args.command
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect(),
+        ),
+        exit_code: None,
+    };
+    write_run_metadata(&repo, &run, &run_metadata)?;
 
     // Step 4: the start Operation, signed by the Agent_Key.
     let agent = Signer::Agent {
@@ -351,6 +371,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         expiry,
         status,
         args.check.as_deref(),
+        run_metadata,
         agent,
         active,
         signal_guard,
@@ -602,6 +623,9 @@ struct RunSummary {
     end_op: Option<ObjectId>,
     operations: u64,
     undone: bool,
+    description: Option<String>,
+    command: Option<Vec<String>>,
+    exit_code: Option<i32>,
 }
 
 /// Net file-level action for a path touched during an agent run.
@@ -877,6 +901,9 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         if args.status.is_some_and(|want| summary.status != want) {
             continue;
         }
+        if args.failed && !summary.exit_code.is_some_and(|code| code != 0) {
+            continue;
+        }
         runs.push(summary);
     }
 
@@ -898,6 +925,16 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         runs.iter().map(|r| r.run_id.as_str()),
         crate::term::MIN_UNIQUE_PREFIX,
     );
+    let status_labels: Vec<String> = runs
+        .iter()
+        .map(|run| format_run_status_label(run.status, run.exit_code))
+        .collect();
+    let status_w = status_labels
+        .iter()
+        .map(String::len)
+        .max()
+        .unwrap_or(6)
+        .max(6);
     let started_strings: Vec<String> = runs
         .iter()
         .map(|run| crate::term::format_timestamp(run.started_at, presentation.time, now_ms))
@@ -920,7 +957,11 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         .max(20);
 
     let mut out = String::new();
-    for ((run, started_plain), ended_plain) in runs.iter().zip(&started_strings).zip(&ended_strings)
+    for (((run, status_plain), started_plain), ended_plain) in runs
+        .iter()
+        .zip(&status_labels)
+        .zip(&started_strings)
+        .zip(&ended_strings)
     {
         let displayed = super::log::prefix(&run.run_id, super::log::RUN_PREFIX);
         let unique_len = run_unique
@@ -929,8 +970,8 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
             .unwrap_or(crate::term::MIN_UNIQUE_PREFIX);
         let prefix_styled =
             style.format_unique_prefix(displayed, unique_len, crate::term::Style::change_id_unique);
-        let status_padded = format!("{:<6}", run.status.as_str());
-        let status_styled = style_run_status(run.status, &status_padded, style);
+        let status_padded = format!("{status_plain:<status_w$}");
+        let status_styled = style_run_status(run.status, run.exit_code, &status_padded, style);
         let started_padded = format!("{started_plain:<started_w$}");
         let started_styled = style.timestamp(&started_padded);
         let ended_padded = format!("{ended_plain:<ended_w$}");
@@ -951,18 +992,30 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         } else {
             String::new()
         };
+        let summary_suffix =
+            match format_list_summary(run.description.as_deref(), run.command.as_deref()) {
+                Some((text, true)) => format!("  {}", style.dim(&text)),
+                Some((text, false)) => format!("  {text}"),
+                None => String::new(),
+            };
         let _ = writeln!(
             out,
-            "{prefix_styled}  {status_styled}  {started_styled}  {ended_styled}  {duration_styled}  {} {ops_word}  {workload}{undone}",
+            "{prefix_styled}  {status_styled}  {started_styled}  {ended_styled}  {duration_styled}  {} {ops_word}  {workload}{undone}{summary_suffix}",
             run.operations,
         );
     }
     super::log::print_paged(&out, ctx)
 }
 
-fn style_run_status(status: RunStatus, text: &str, style: crate::term::Style) -> String {
+fn style_run_status(
+    status: RunStatus,
+    exit_code: Option<i32>,
+    text: &str,
+    style: crate::term::Style,
+) -> String {
     match status {
         RunStatus::Active => style.branch_badge(text),
+        RunStatus::Ended if exit_code.is_some_and(|code| code != 0) => style.conflict(text),
         RunStatus::Ended => style.ok(text),
         RunStatus::Closed => style.warning(text),
         RunStatus::Dead => style.conflict(text),
@@ -1085,11 +1138,19 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         String::new()
     };
+    let status_label = format_run_status_label(summary.status, summary.exit_code);
     let _ = writeln!(
         out,
         "{}     {}{undone_suffix}",
         style.header("status:"),
-        style_run_status(summary.status, summary.status.as_str(), style)
+        style_run_status(summary.status, summary.exit_code, &status_label, style)
+    );
+    write_metadata_lines(
+        &mut out,
+        summary.description.as_deref(),
+        summary.command.as_deref(),
+        summary.exit_code,
+        style,
     );
     write_scope_lines(&mut out, scope_patterns.as_ref(), style);
     let _ = writeln!(
@@ -1247,7 +1308,7 @@ fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
 }
 
 fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {
-    vec![
+    let mut members = vec![
         ("run_id", Json::text(summary.run_id.clone())),
         (
             "workload",
@@ -1281,7 +1342,14 @@ fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {
             "duration_secs",
             summary.duration_secs.map_or(Json::Null, Json::Number),
         ),
-    ]
+    ];
+    append_metadata_json(
+        &mut members,
+        summary.description.as_deref(),
+        summary.command.as_deref(),
+        summary.exit_code,
+    );
+    members
 }
 
 fn run_is_undone(idx: &OpIndex, start_op: &ObjectId) -> bool {
@@ -1348,6 +1416,7 @@ fn summarize_run_with_precomputed(
             .unwrap_or(0)
     });
     let end_op = closed.then(|| end.op_id.clone());
+    let metadata = read_run_metadata(repo, run);
     Ok(RunSummary {
         run_id: hex::encode(run),
         workload,
@@ -1359,6 +1428,9 @@ fn summarize_run_with_precomputed(
         end_op,
         operations,
         undone,
+        description: metadata.description,
+        command: metadata.command,
+        exit_code: metadata.exit_code,
     })
 }
 

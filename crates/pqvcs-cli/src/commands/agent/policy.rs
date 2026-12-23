@@ -14,6 +14,7 @@ use crate::prefs::{
 };
 use crate::repo::Repo;
 
+use super::metadata::MAX_RUN_MESSAGE_BYTES;
 use super::scope::normalize_scope_pattern;
 use super::AgentArgs;
 
@@ -49,6 +50,13 @@ pub(super) fn check_args(args: &AgentArgs) -> Result<(), CliError> {
     if let Some(check) = args.check.as_deref() {
         if check.trim().is_empty() {
             return Err(CliError::BadAgentArgs("--check command must not be empty"));
+        }
+    }
+    if let Some(message) = args.message.as_deref() {
+        if message.is_empty() || message.len() > MAX_RUN_MESSAGE_BYTES {
+            return Err(CliError::BadAgentArgs(
+                "--message must be 1 to 4096 UTF-8 bytes",
+            ));
         }
     }
     if args.command.is_empty() {

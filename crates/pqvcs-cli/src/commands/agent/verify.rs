@@ -7,6 +7,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::op_type;
 
+use super::metadata::{exit_code_for_metadata, write_run_metadata, RunMetadata};
 use super::{current_view, delegation_expired, end_run, Signer};
 use crate::commands::{integrate, open_index_read_only, open_index_write, RunContext};
 use crate::error::CliError;
@@ -24,6 +25,7 @@ pub(super) fn finish_agent_run(
     expiry: u64,
     status: ExitStatus,
     check_cmd: Option<&str>,
+    mut run_metadata: RunMetadata,
     agent: Signer,
     active: File,
     signal_guard: Option<crate::signal::SignalGuard>,
@@ -40,6 +42,8 @@ pub(super) fn finish_agent_run(
     // the child ran, nothing more is recorded and the next writing command
     // closes the run as dead.
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    run_metadata.exit_code = Some(exit_code_for_metadata(status));
+    write_run_metadata(&repo, run, &run_metadata)?;
     let mut idx = open_index_write(&repo)?;
     let end_result = if SystemClock.now() < expiry {
         end_run(&repo, &mut idx, &agent)
