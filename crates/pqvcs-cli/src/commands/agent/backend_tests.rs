@@ -1,5 +1,6 @@
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 
+use super::scope::normalize_scope_pattern;
 use super::*;
 use crate::ops::test_support::*;
 

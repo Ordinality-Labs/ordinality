@@ -37,8 +37,6 @@ use close::agent_close;
 pub use close::{close_dead_runs, AgentCloseArgs};
 pub use policy::AgentPolicyArgs;
 use policy::{agent_policy, check_args, resolve_agent_policy};
-#[cfg(test)]
-use scope::normalize_scope_pattern;
 use scope::{
     append_scope_json, build_delegation_patterns, delegation_scope_patterns,
     enforce_view_diff_scope, write_scope_lines,

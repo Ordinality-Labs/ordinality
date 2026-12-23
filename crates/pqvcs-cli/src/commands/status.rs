@@ -27,7 +27,7 @@ use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
-use crate::keys::{current_signer, ensure_key_store_outside_repo};
+use crate::keys::LazySigner;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
@@ -79,8 +79,7 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
     let key_store = KeyStore::device_default()?;
-    ensure_key_store_outside_repo(repo.root(), &key_store)?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let ops_before = idx.ops().len();
     let snapshot = super::prepare(&repo, &mut idx, &signer, &key_store, &[]);
     let snapshot_op = (idx.ops().len() != ops_before)

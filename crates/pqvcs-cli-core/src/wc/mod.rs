@@ -1,149 +1,53 @@
-//! The working copy: scanning, ignore rules, portability, the WC_State cache,
-//! checkout and conflict files (Requirements 8, 9, 10).
+//! Core working-copy data structures: portability, tree building, WC_State,
+//! conflict rendering, 3-way text merge, ignore rules, and file-kind checks.
 
-pub mod checkout;
 pub mod conflict;
 pub mod file_kind;
 pub mod ignore;
 pub mod merge;
 pub mod myers;
-pub mod overlay;
 pub mod portable;
-pub mod scan;
 pub mod state;
 /// Cached Merkle tree flattening, diffing, and splicing helpers.
 pub mod tree;
 mod tree_empty_diff;
 mod tree_inspect;
-pub mod tree_merge;
 
 /// Builds a hierarchical [`Tree`](pqvcs_kernel::history::Tree) from a flat
 /// path map.
 pub use tree::build_tree;
 
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) mod test_support {
-    //! Shared working-copy test fixtures for `src/wc/**/tests.rs`.
+/// Description written on rescue commits created before destructive checkout
+/// or bridge sync operations.
+pub const RESCUE_DESCRIPTION: &[u8] = b"rescued by ord before checkout";
 
-    use std::fs;
-    use std::path::{Path, PathBuf};
+/// Maximum size for Git configuration files (`.git/config`, global/system configs).
+pub const MAX_GIT_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 
-    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-    use pqvcs_kernel::encoding::Canonical;
-    use pqvcs_kernel::hash::ObjectId;
-    use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
-    use pqvcs_kernel::record::op_type;
-    use pqvcs_kernel::store::ObjectStore;
+/// Maximum size for Git exclude files (`.git/info/exclude`, `core.excludesFile`).
+pub const MAX_EXCLUDE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
-    use crate::ops::record;
-    use crate::ops::test_support::{fixture, init, Fixture};
-    use crate::wc::checkout::{self, CheckoutReport};
-    use crate::wc::scan::{snapshot_with, SnapshotReport};
-    use crate::wc::state::Entry;
+/// Git's working-copy rules for one Snapshot (Requirements 11.1, 11.3).
+///
+/// Computed by `pqvcs-cli-git` when a repository is colocated and passed into
+/// `pqvcs-cli-wc`'s scanner so the working-copy engine has zero dependency on
+/// the Git bridge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitWcRules {
+    /// Read a plain file whose bytes equal a symlink's target back as that
+    /// symlink: always on Windows, elsewhere when `core.symlinks` is false.
+    pub symlinks_as_files: bool,
+    /// Skip-worktree paths Git's sparse checkout marked, excluding the
+    /// Bridge's own marks.
+    pub sparse: Vec<Vec<u8>>,
+}
 
-    pub(crate) fn setup() -> Fixture {
-        let mut f = fixture();
-        init(&mut f);
-        f
-    }
-
-    pub(crate) fn root(f: &Fixture) -> PathBuf {
-        f.repo.root().to_path_buf()
-    }
-
-    pub(crate) fn write(f: &Fixture, path: &str, bytes: &[u8]) {
-        let p = root(f).join(path);
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::write(p, bytes).unwrap();
-    }
-
-    pub(crate) fn read(f: &Fixture, path: &str) -> Option<Vec<u8>> {
-        fs::read(root(f).join(path)).ok()
-    }
-
-    pub(crate) fn snap_report(f: &mut Fixture) -> SnapshotReport {
-        snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap()
-    }
-
-    pub(crate) fn snap_changed(f: &mut Fixture) -> bool {
-        snap_report(f).op.is_some()
-    }
-
-    pub(crate) fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
-        store_file(
-            f.repo.store(),
-            f.repo.config().hash,
-            bytes,
-            &ChunkerParams::default(),
-        )
-        .unwrap()
-    }
-
-    pub(crate) fn file(f: &Fixture, bytes: &[u8]) -> Entry {
-        Entry {
-            kind: EntryKind::File,
-            target: blob(f, bytes),
+#[allow(clippy::derivable_impls)]
+impl Default for GitWcRules {
+    fn default() -> Self {
+        Self {
+            symlinks_as_files: cfg!(windows),
+            sparse: Vec::new(),
         }
-    }
-
-    pub(crate) fn current_tree(f: &Fixture) -> ObjectId {
-        let store = f.repo.store();
-        let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-        Change::decode(
-            &store
-                .get(view.working_copy(f.repo.workspace()).unwrap())
-                .unwrap(),
-        )
-        .unwrap()
-        .tree
-    }
-
-    pub(crate) fn record_restore(f: &mut Fixture, to: &ObjectId) -> ObjectId {
-        let from = current_tree(f);
-        checkout::begin(&f.repo, &from, to).unwrap();
-        let store = f.repo.store();
-        let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-        let change = Change {
-            id: ChangeId::random().unwrap(),
-            parents: vec![],
-            predecessors: vec![view.working_copy(f.repo.workspace()).unwrap().clone()],
-            tree: to.clone(),
-            description: vec![],
-            time: 0,
-        };
-        let rev = store.put(&change.encode().unwrap()).unwrap();
-        let v = View::new(rev.clone(), vec![]).unwrap();
-        record(
-            &f.repo,
-            &mut f.idx,
-            &f.device,
-            op_type::RESTORE,
-            &v,
-            &[rev],
-            None,
-        )
-        .unwrap();
-        from
-    }
-
-    pub(crate) fn assert_no_temp_files(dir: &Path) {
-        for e in fs::read_dir(dir).unwrap() {
-            let e = e.unwrap();
-            let name = e.file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".ord-tmp-"), "temporary file left: {name}");
-            let ft = e.file_type().unwrap();
-            if ft.is_dir() && !ft.is_symlink() && name != ".ord" {
-                assert_no_temp_files(&e.path());
-            }
-        }
-    }
-
-    pub(crate) fn go(f: &mut Fixture, to: &ObjectId) -> CheckoutReport {
-        let from = record_restore(f, to);
-        let report = checkout::checkout(&f.repo, &mut f.idx, &f.device, &from, to).unwrap();
-        assert!(!checkout::marker_path(&f.repo).exists());
-        assert_no_temp_files(&root(f));
-        report
     }
 }

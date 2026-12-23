@@ -774,6 +774,8 @@ dependencies = [
  "hex",
  "libc",
  "pqvcs-cli-core",
+ "pqvcs-cli-git",
+ "pqvcs-cli-wc",
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
@@ -790,16 +792,44 @@ name = "pqvcs-cli-core"
 version = "0.1.0"
 dependencies = [
  "fs-mac-unicode",
+ "getrandom 0.4.3",
  "hex",
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire",
+ "rand",
  "rustix",
  "thiserror",
  "unicode-normalization",
  "windows-sys 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-cli-git"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-dev-feature-unify",
+ "pqvcs-kernel",
+ "rand",
+ "rustix",
+]
+
+[[package]]
+name = "pqvcs-cli-wc"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-dev-feature-unify",
+ "pqvcs-kernel",
+ "rand",
+ "rustix",
 ]
 
 [[package]]

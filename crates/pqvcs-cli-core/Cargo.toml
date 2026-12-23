@@ -1,6 +1,6 @@
 [package]
 name = "pqvcs-cli-core"
-description = "Lower-level repository, working-copy, Git bridge, key, operation-log, and revset engine for pqvcs-cli"
+description = "Shared foundation types, storage, keys, ops, prefs, revset, protected_compose, and core working-copy data structures for pqvcs-cli"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -14,11 +14,6 @@ doctest = false
 # --no-default-features gives the Interim_Build (interim algorithm ID).
 default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-keystore/default"]
 mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context"]
-# Test-only hooks that stop a Checkout or an export at chosen points
-# (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
-# Experiment 2 uses. Off by default; never in a release build.
-fault-injection = []
-
 [dependencies]
 # A path dependency, not the workspace entry: that one keeps the kernel's
 # default features on for pqvcs-bench, and this crate must be able to turn
@@ -28,6 +23,7 @@ pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-wire.workspace = true
 fs-mac-unicode = "=0.2.1"
+getrandom.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 unicode-normalization = "=0.1.26"
@@ -41,3 +37,4 @@ windows-sys.workspace = true
 
 [dev-dependencies]
 pqvcs-dev-feature-unify.workspace = true
+rand.workspace = true

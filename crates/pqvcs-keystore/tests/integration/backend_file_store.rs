@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_kernel::crypto::{default_composite_algorithm, Profile, SigAlgorithm};
 use pqvcs_keystore::file::{DEVICE_KEY_DIR_NAME, DEVICE_KEY_DIR_VAR, MAX_KEY_FILE_LEN};
-use pqvcs_keystore::{device_entry_name, Created, KeyStore, KeyStoreError};
+use pqvcs_keystore::{device_entry_name, durability_marker_name, Created, KeyStore, KeyStoreError};
 
 /// A directory under the system temp dir, removed on drop (no `tempfile`
 /// crate is pinned; as in `crates/pqvcs-kernel/tests/test_dir.rs`).
@@ -265,14 +265,12 @@ fn each_location_variable_gets_the_key_file() {
             .map(|e| e.unwrap().file_name())
             .collect();
         names.sort();
-        assert_eq!(
-            names,
-            vec![
-                OsString::from(pqvcs_keystore::durability_marker_name(entry)),
-                OsString::from(entry),
-            ],
-            "{var}"
-        );
+        let mut expected_names = vec![
+            OsString::from(entry),
+            OsString::from(durability_marker_name(entry)),
+        ];
+        expected_names.sort();
+        assert_eq!(names, expected_names, "{var}");
         let again = store.load(entry).unwrap().unwrap();
         assert_eq!(again.key_id(), key.key_id(), "{var}");
     }

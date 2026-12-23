@@ -730,10 +730,10 @@ if [[ -n "$ci_static" ]]; then
     # Extend these target lists if new fault-injection or interim-backend
     # binaries, crates, or integration tests are added.
     if [[ "$fg_rc" -eq 0 ]]; then
-        step_rc "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-core -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || fg_rc=$?
+        step_rc "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || fg_rc=$?
     fi
     if [[ "$fg_rc" -eq 0 ]]; then
-        step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings || fg_rc=$?
+        step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings || fg_rc=$?
     fi
 
     onramp_launched=0
@@ -1140,13 +1140,13 @@ if not fail_closed:
     fi
 
     if [[ "$worker_clippy_fault" -eq 1 ]]; then
-        step "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-core -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings
+        step "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings
     else
         printf '\033[36m==> cargo clippy (fault-injection) (skipped; outside fault closure)\033[0m\n'
     fi
 
     if [[ "$worker_clippy_no_default" -eq 1 ]]; then
-        step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
+        step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
     else
         printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
     fi
@@ -1175,23 +1175,24 @@ step "locked dependency qualification and build firewall" cargo run -q --locked 
 step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
 # The default pass above already lints every workspace target (including
 # pqvcs-hosted-client). Scope secondary feature passes to feature-affected
-# targets: pqvcs-cli-core/pqvcs-cli's additive fault-injection feature (lib
-# hooks and fault_integration), and the five interim-backend libs, binaries
-# (pqvcs-sign, ord), and backend/integration tests below. Extend these target
-# lists if new fault-injection or interim-backend targets are added.
-step "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-core -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings
+# targets: pqvcs-cli-wc/pqvcs-cli-git/pqvcs-cli's additive fault-injection
+# feature (lib hooks and fault_integration), and the seven interim-backend
+# libs, binaries (pqvcs-sign, ord), and backend/integration tests below. Extend
+# these target lists if new fault-injection or interim-backend targets are
+# added.
+step "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings
 # The interim (no context-string) backend must keep building and linting
 # in the kernel, the signing tool (on-ramp Requirement 1.7), the ord CLI
-# (M2 Requirement 1.6) and the key-file crate (M2 task 4.1).
-# Run all five packages in one Cargo invocation so dependency features unify
+# crates (M2 Requirement 1.6) and the key-file crate (M2 task 4.1).
+# Run all seven packages in one Cargo invocation so dependency features unify
 # instead of rebuilding aws-lc-sys and syn per crate.
-step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
+step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
 # The interim build reruns only the tests whose behavior depends on the active
 # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
 # module named `backend_tests` (unit tests) or `backend_*` (modules of
 # tests/integration/main.rs). Both runners match `backend_` anywhere in the
 # test's path.
-interim=(-p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli -p pqvcs-keystore --no-default-features)
+interim=(-p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features)
 if command -v cargo-nextest >/dev/null 2>&1; then
     if [[ -n "$compile_only" ]]; then
         step "cargo nextest run (compile only)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}

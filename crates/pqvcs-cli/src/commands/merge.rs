@@ -27,7 +27,7 @@ use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -104,7 +104,7 @@ fn merge_with_terminal(
             let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
             refuse_git_in_progress(&repo, args.force)?;
             let mut idx = super::open_index_write(&repo)?;
-            let signer = current_signer(&repo, key_store, SystemClock.now())?;
+            let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
 
             let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
             print_snapshot_warnings(&report);
@@ -134,7 +134,7 @@ fn merge_with_terminal(
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = current_signer(&repo, key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
 
     let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
     print_snapshot_warnings(&report);
@@ -153,7 +153,7 @@ fn merge_with_terminal(
 fn apply_merge_locked(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &crate::keys::Signer,
+    signer: &LazySigner<'_>,
     args: &MergeArgs,
     message: Option<&str>,
     snapshot_op: Option<&ObjectId>,
@@ -182,10 +182,13 @@ fn apply_merge_locked(
             .map_err(|e| after_snapshot(snapshot_op, e))?;
     }
 
+    let resolved_signer = signer
+        .resolve()
+        .map_err(|e| after_snapshot(snapshot_op, e))?;
     let op = record(
         repo,
         idx,
-        signer,
+        resolved_signer,
         op_type::MERGE,
         &next_view,
         &created,

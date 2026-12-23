@@ -1,7 +1,7 @@
-//! Crate-private shared helpers for `pqvcs-cli` modules.
+//! Shared helpers for `pqvcs-cli` workspace crates.
 
 use std::ffi::OsStr;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 
@@ -13,6 +13,40 @@ use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::wc::portable::fold_key;
+
+/// Returns whether `meta` (from `fs::symlink_metadata`) represents a Windows
+/// reparse point (such as a symlink or directory junction).
+#[cfg(windows)]
+pub fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+/// Non-Windows platforms do not have Windows reparse points; symlinks are
+/// already identified by `fs::symlink_metadata`.
+#[cfg(not(windows))]
+pub fn is_reparse_point(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// Returns whether `meta` (from `fs::symlink_metadata`) describes a real
+/// directory and not a symlink or Windows reparse point.
+pub fn is_real_dir_metadata(meta: &fs::Metadata) -> bool {
+    meta.is_dir() && !is_reparse_point(meta)
+}
+
+/// Returns whether `path` is a real directory without following symlinks or
+/// Windows reparse points.
+pub fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| is_real_dir_metadata(&meta))
+}
+
+/// Returns whether `path` is a real regular file without following symlinks or
+/// Windows reparse points.
+pub fn is_real_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !is_reparse_point(&meta))
+}
 
 /// Loads one [`View`] object from `store`.
 pub fn load_view(store: &dyn ObjectStore, id: &ObjectId) -> Result<View, CliError> {
