@@ -9,23 +9,9 @@ use pqvcs_kernel::record::op_type;
 
 use crate::common::git::{git, init_git, isolate_git};
 use crate::common::{
-    binary, init_repo_with_snapshot as init_repo, inspect, ok_output as ok, write_work as write,
-    OrdHarness, TestDir,
+    binary, init_repo_with_snapshot as init_repo, ok_output as ok, op_types, stderr, stdout,
+    write_work as write, OrdHarness, TestDir,
 };
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stdout).into_owned()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
-}
-
-fn op_types(ord: &OrdHarness) -> Vec<u64> {
-    inspect(ord, |_, idx| {
-        idx.ops().iter().map(|op| op.op_type).collect()
-    })
-}
 
 fn write_executable_hook(path: &Path, unix: &str, windows: &str) {
     if let Some(parent) = path.parent() {
