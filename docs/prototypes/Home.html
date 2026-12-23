@@ -60,6 +60,7 @@
       font-family: inherit;
     }
 
+    a:focus-visible,
     button:focus-visible,
     input:focus-visible,
     select:focus-visible,
@@ -150,7 +151,6 @@
     }
 
     .repo-selector:focus {
-      outline: none;
       border-color: var(--cobalt);
     }
 
@@ -162,30 +162,34 @@
     }
 
     .command-palette-wrap {
-      position: relative;
       width: 100%;
       display: flex;
       align-items: center;
+      gap: 6px;
     }
 
     .command-input {
-      width: 100%;
+      flex: 1;
+      min-width: 0;
       font-family: var(--font-mono);
       font-size: 12px;
       background: var(--canvas);
       border: 1px solid var(--hairline);
       color: var(--ink);
-      padding: 6px 64px 6px 12px;
+      padding: 6px 12px;
     }
 
     .command-input:focus {
-      outline: none;
       border-color: var(--cobalt);
     }
 
     .command-run-btn {
-      position: absolute;
-      right: 4px;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      min-height: 24px;
       padding: 3px 10px;
       font-family: var(--font-mono);
       font-size: 11px;
@@ -280,9 +284,21 @@
       min-width: 0;
     }
 
+    .stage-checkbox-target {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      min-height: 24px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
     .stage-checkbox {
-      width: 14px;
-      height: 14px;
+      width: 24px;
+      height: 24px;
+      min-width: 24px;
+      min-height: 24px;
       margin: 0;
       accent-color: var(--cobalt);
       cursor: pointer;
@@ -458,6 +474,11 @@
     }
 
     .btn-hunk {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      min-height: 24px;
       padding: 2px 8px;
       font-family: var(--font-mono);
       font-size: 11px;
