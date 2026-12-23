@@ -292,6 +292,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
     </div>
   </footer>
 
+  <script src="./live-announcer.js"></script>
   <script>
     var menuBtn = document.getElementById('mobile-menu-btn');
     var mobileMenu = document.getElementById('mobile-menu');
@@ -319,6 +320,9 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
         card.classList.add('border-[#2151DA]');
         if (readout && stageCopy[s]) {
           readout.innerHTML = '<div class="font-body text-body-sm text-ink-secondary"><span class="font-label text-[#2151DA] mr-2">' + stageCopy[s][0] + '</span> ' + stageCopy[s][1] + '</div><span class="px-2.5 py-0.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] font-label text-label-sm text-[#0F172A]">' + stageCopy[s][2] + '</span>';
+          if (window.OrdLiveAnnouncer) {
+            window.OrdLiveAnnouncer.announceStatus(readout.textContent.replace(/\s+/g, ' ').trim());
+          }
         }
       });
     });
@@ -329,16 +333,36 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
           b.className = 'filter-btn w-full flex items-center justify-between px-3 py-2 rounded border border-transparent text-ink-secondary hover:bg-[#FFFFFF] hover:border-[#E2E8F0] font-label text-label-md';
         });
         btn.className = 'filter-btn w-full flex items-center justify-between px-3 py-2 rounded bg-[#FFFFFF] border border-[#2151DA] text-[#2151DA] font-label text-label-md';
+        var visibleCount = 0;
         document.querySelectorAll('.action-card').forEach(function (c) {
-          c.classList.toggle('hidden', f !== 'all' && c.getAttribute('data-type') !== f);
+          var hide = f !== 'all' && c.getAttribute('data-type') !== f;
+          c.classList.toggle('hidden', hide);
+          if (!hide) {
+            visibleCount += 1;
+          }
         });
+        if (window.OrdLiveAnnouncer) {
+          var filterLabelEl = btn.querySelector('span:first-child');
+          var filterLabel = filterLabelEl ? filterLabelEl.textContent.trim() : f;
+          window.OrdLiveAnnouncer.announceStatus(
+            'Showing ' + visibleCount + ' action' + (visibleCount === 1 ? '' : 's') + ' for ' + filterLabel + '.'
+          );
+        }
       });
     });
     var verifyBtn = document.getElementById('verify-offline-btn');
     var verifyDrawer = document.getElementById('verify-drawer');
     if (verifyBtn && verifyDrawer) {
       verifyBtn.addEventListener('click', function () {
-        verifyDrawer.classList.toggle('hidden');
+        var isHidden = verifyDrawer.classList.toggle('hidden');
+        if (window.OrdLiveAnnouncer) {
+          if (!isHidden) {
+            var verifyText = verifyDrawer.textContent.replace(/\s+/g, ' ').trim().replace(/^✓\s*/, '');
+            window.OrdLiveAnnouncer.announceStatus(verifyText);
+          } else {
+            window.OrdLiveAnnouncer.announceStatus('Offline verification details hidden.');
+          }
+        }
       });
     }
   </script>
