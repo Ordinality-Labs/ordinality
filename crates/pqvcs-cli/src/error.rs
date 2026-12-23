@@ -153,6 +153,15 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord key` or local trust store handling failed.
+    #[error("{0}")]
+    Key(String),
+    /// `ord verify --trusted-only` found one or more untrusted signers or delegators.
+    #[error("untrusted signer key(s): {}", .key_ids.join(", "))]
+    UntrustedSigner {
+        /// Hex-encoded `Key_ID` values of the untrusted device signers or delegators.
+        key_ids: Vec<String>,
+    },
     /// `ord rehearse` was given an argument it cannot use.
     #[error("{0}")]
     Rehearse(String),
@@ -308,6 +317,8 @@ impl CliError {
             Self::Integrate(_) => "integration_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Key(_) => "key_error",
+            Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::Rehearse(_) => "rehearse_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",

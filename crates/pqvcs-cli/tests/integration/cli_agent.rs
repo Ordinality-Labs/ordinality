@@ -88,7 +88,7 @@ fn init_repository(ord: &OrdHarness) {
 /// Every Operation as indexed.
 fn indexed_ops(work: &Path) -> Vec<IndexedOp> {
     let repo = Repo::open(work, LockMode::Read).unwrap();
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     idx.ops().to_vec()
 }
 
@@ -699,6 +699,10 @@ fn child_helper() {
         "scope-deny-save-and-exit" => {
             let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
             scope_deny_save_and_exit_child(&work);
+        }
+        "proof-warrant-torn-tail" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            proof_warrant_torn_tail_child(&work);
         }
         other => panic!("unknown child mode {other}"),
     }
@@ -1419,6 +1423,77 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
     assert!(!types.contains(&op_type::SAVE), "{types:?}");
     assert!(!types.contains(&op_type::RUN_END), "{types:?}");
     assert_eq!(types.last(), Some(&op_type::RUN_START), "{types:?}");
+}
+
+fn proof_warrant_torn_tail_child(work: &Path) {
+    fs::write(work.join("warrant-change.txt"), b"warrant scope change\n").unwrap();
+    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let repo_dir = work.join(".sor");
+    let oplog_path = repo_dir.join("oplog");
+    let mut torn = fs::read(&oplog_path).unwrap();
+    let tail: Vec<u8> = torn.iter().take(40).copied().collect();
+    torn.extend_from_slice(&tail);
+    fs::write(&oplog_path, &torn).unwrap();
+
+    let dir_entries = || {
+        let mut names: Vec<String> = fs::read_dir(&repo_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let before_entries = dir_entries();
+
+    let out_dir = crate::common::TestDir::new("proof-warrant-torn-tail-out");
+    let warrant_path = out_dir.path().join("torn-tail.acw");
+    let issue = Command::new(binary())
+        .args(["proof", "warrant", "--run", &run_hex, "--output"])
+        .arg(&warrant_path)
+        .current_dir(work)
+        .env_remove(AGENT_RUN_VAR)
+        .env_remove(AGENT_KEY_VAR)
+        .output()
+        .unwrap();
+    assert!(
+        issue.status.success(),
+        "proof warrant failed: {}{}",
+        String::from_utf8_lossy(&issue.stdout),
+        String::from_utf8_lossy(&issue.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&issue.stderr);
+    assert!(
+        stderr.contains("warning: the operation log ends in 40 bytes"),
+        "expected torn-tail warning on stderr, got: {stderr}"
+    );
+    assert!(warrant_path.is_file());
+    assert_eq!(fs::read(&oplog_path).unwrap(), torn);
+    assert_eq!(dir_entries(), before_entries);
+}
+
+#[test]
+fn proof_warrant_preserves_torn_tail_and_warns() {
+    let ord = ord_with_private_key_dir("proof-warrant-torn-tail");
+    init_repository(&ord);
+    let out = agent_command(&ord, "proof-warrant-torn-tail")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // When `ord agent` closes the run under LockMode::Write, it recovers the
+    // 40-byte torn tail into a sidecar and emits the write-recovery warning.
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(
+            "ord: warning: discarded 40 bytes of an unacknowledged operation log tail into a sidecar file"
+        ),
+        "expected write-recovery warning from ord agent exit, got: {stderr}"
+    );
 }
 
 #[test]

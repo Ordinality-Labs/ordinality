@@ -6,7 +6,8 @@ use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::log::ReadReport;
 use pqvcs_kernel::object::ObjectKind;
 
-use super::verify::{SignerKind, Summary};
+use super::verify::{SignerKind, Summary, VerifiedSigner};
+use crate::display::escape;
 use crate::json::Json;
 use crate::term::Style;
 
@@ -103,12 +104,22 @@ pub fn summary_json(summary: &Summary) -> Json {
                 SignerKind::Device => Json::Object(vec![
                     ("key_id", Json::text(key_id)),
                     ("kind", Json::text("device")),
+                    ("label", Json::opt_text(signer.label.as_deref())),
+                    ("trusted", Json::Bool(signer.trusted)),
                 ]),
-                SignerKind::Agent { run } => Json::Object(vec![
-                    ("key_id", Json::text(key_id)),
-                    ("kind", Json::text("agent")),
-                    ("run", Json::text(hex::encode(run))),
-                ]),
+                SignerKind::Agent { run } => {
+                    let mut fields = vec![
+                        ("key_id", Json::text(key_id)),
+                        ("kind", Json::text("agent")),
+                        ("run", Json::text(hex::encode(run))),
+                    ];
+                    if let Some(delegator) = &signer.delegator {
+                        fields.push(("delegator", Json::text(hex::encode(delegator.as_bytes()))));
+                    }
+                    fields.push(("label", Json::opt_text(signer.label.as_deref())));
+                    fields.push(("trusted", Json::Bool(signer.trusted)));
+                    Json::Object(fields)
+                }
             }
         })
         .collect();
@@ -186,19 +197,23 @@ pub fn render_styled(summary: &Summary, style: Style) -> String {
             continue;
         }
         let id = hex::encode(s.key_id.as_bytes());
+        let suffix = format_signer_trust_suffix(s);
         out.push_str(&format!(
-            "  {} {}\n",
+            "  {} {}{}\n",
             style.revision_id_unique(&id),
-            style.signer_you("device")
+            style.signer_you("device"),
+            style.dim(&suffix)
         ));
         for agent in &summary.signers {
             if let SignerKind::Agent { run } = &agent.kind {
                 if agent.delegator == Some(s.key_id) {
                     let agent_id = hex::encode(agent.key_id.as_bytes());
+                    let agent_suffix = format_signer_trust_suffix(agent);
                     out.push_str(&format!(
-                        "    {} {}\n",
+                        "    {} {}{}\n",
                         style.revision_id_unique(&agent_id),
-                        style.signer_agent(&format!("agent run {}", hex::encode(run)))
+                        style.signer_agent(&format!("agent run {}", hex::encode(run))),
+                        style.dim(&agent_suffix)
                     ));
                 }
             }
@@ -210,6 +225,7 @@ pub fn render_styled(summary: &Summary, style: Style) -> String {
                 continue;
             }
             let agent_id = hex::encode(agent.key_id.as_bytes());
+            let agent_suffix = format_signer_trust_suffix(agent);
             let delegator_prefix = match agent.delegator {
                 Some(delegator) => hex::encode(delegator.as_bytes())
                     .chars()
@@ -218,12 +234,22 @@ pub fn render_styled(summary: &Summary, style: Style) -> String {
                 None => "unknown".to_owned(),
             };
             out.push_str(&format!(
-                "  {} {} {}\n",
+                "  {} {} {}{}\n",
                 style.revision_id_unique(&agent_id),
                 style.signer_agent(&format!("agent run {}", hex::encode(run))),
-                style.dim(&format!("(delegated by {delegator_prefix})"))
+                style.dim(&format!("(delegated by {delegator_prefix})")),
+                style.dim(&agent_suffix)
             ));
         }
     }
     out
+}
+
+fn format_signer_trust_suffix(signer: &VerifiedSigner) -> String {
+    match (&signer.label, signer.trusted) {
+        (None, false) => String::new(),
+        (None, true) => " (trusted)".to_owned(),
+        (Some(label), true) => format!(" ({}, trusted)", escape(label.as_bytes())),
+        (Some(label), false) => format!(" ({}, untrusted)", escape(label.as_bytes())),
+    }
 }

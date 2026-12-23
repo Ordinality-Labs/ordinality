@@ -55,6 +55,7 @@ use crate::term::{
     format_timestamp, format_utc_time, print_direct, print_paged as term_print_paged,
     shortest_unique_prefixes, Presentation, Style, MIN_UNIQUE_PREFIX,
 };
+use crate::trust::TrustStore;
 use crate::wc::state::Entry;
 use crate::wc::tree::{self, EmptyDirs};
 
@@ -157,7 +158,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             Ok::<_, CliError>(revset::parse_date_spec(raw)?.to_millis(now_ms, DateBound::End))
         })
         .transpose()?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let mut listing =
         Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
@@ -233,22 +234,6 @@ struct OpsQuery<'a> {
     since_ms: Option<u64>,
     until_ms: Option<u64>,
     reverse: bool,
-}
-
-/// Replays the Operation_Log for a listing without changing it, so it works
-/// on a read-only repository. A missing or unreadable log is an error, not an
-/// empty listing that would hide a damaged repository. A torn tail is left
-/// for the next writing command to recover, with a warning.
-pub(crate) fn open_index(repo: &Repo) -> Result<OpIndex, CliError> {
-    let (idx, report) = OpIndex::open_read_only(repo)?;
-    if report.unrecovered_tail_bytes > 0 {
-        eprintln!(
-            "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
-             the next command that writes moves them to a sidecar",
-            report.unrecovered_tail_bytes
-        );
-    }
-    Ok(idx)
 }
 
 /// What an Operation type is called in listings.
@@ -379,6 +364,8 @@ pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     idx: &'a OpIndex,
     /// This computer's Device_Key, when it has one.
     you: Option<KeyId>,
+    /// Merged user-global and repo-local signer labels and trust state.
+    trust: TrustStore,
     /// Per Operation position: its client time, Delegation's Entry_ID and outputs.
     details: Vec<OperationDetails>,
     /// Workload IDs by Run_ID, `None` when the run's Delegation can't vouch
@@ -454,11 +441,13 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 delegation,
             });
         }
+        let trust = TrustStore::load_merged_or_warn(repo);
         Ok(Self {
             repo,
             store,
             idx,
             you: find_you(repo),
+            trust,
             details,
             workloads: HashMap::new(),
             git: None,
@@ -1238,7 +1227,15 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             };
         }
         let key = hex_prefix(op.signer.as_bytes(), HEX_PREFIX);
-        if self.you.as_ref() == Some(&op.signer) {
+        let is_you = self.you.as_ref() == Some(&op.signer);
+        if let Some(label) = self.trust.label(&op.signer) {
+            let escaped = escape(label.as_bytes());
+            if is_you {
+                format!("you ({escaped}) {key}")
+            } else {
+                format!("{escaped} {key}")
+            }
+        } else if is_you {
             format!("you {key}")
         } else {
             format!("other device {key}")

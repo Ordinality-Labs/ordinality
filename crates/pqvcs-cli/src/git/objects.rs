@@ -300,9 +300,11 @@ fn read_cat_file_response(
             "invalid or oversized cat-file object size",
         ));
     }
+    let capacity = usize::try_from(size)
+        .map_err(|_| CliError::GitData("invalid or oversized cat-file object size"))?;
 
     // shortcut: whole-file buffer, as M2's snapshot does; stream when tracked files over a few hundred MiB matter.
-    let mut body = Vec::new();
+    let mut body = Vec::with_capacity(capacity);
     let mut contents = Read::take(&mut *input, size);
     contents
         .read_to_end(&mut body)
@@ -703,5 +705,32 @@ mod tests {
             flushed.contains(&shard),
             "object entry was not flushed in {flushed:?}"
         );
+    }
+
+    #[test]
+    fn cat_file_response_presizes_body_buffer() {
+        let id = "1234567890abcdef1234567890abcdef12345678";
+
+        let empty_payload = format!("{id} blob 0\n\n");
+        let mut empty_input = empty_payload.as_bytes();
+        let (ty, empty_body) = read_cat_file_response(&mut empty_input, id.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(ty, GitObjectType::Blob);
+        assert!(empty_body.is_empty());
+        assert!(empty_input.is_empty());
+
+        let data = vec![b'z'; 65_536];
+        let mut payload = format!("{id} blob {}\n", data.len()).into_bytes();
+        payload.extend_from_slice(&data);
+        payload.push(b'\n');
+        let mut input = payload.as_slice();
+        let (ty, body) = read_cat_file_response(&mut input, id.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(ty, GitObjectType::Blob);
+        assert_eq!(body, data);
+        assert!(body.capacity() >= data.len());
+        assert!(input.is_empty());
     }
 }
