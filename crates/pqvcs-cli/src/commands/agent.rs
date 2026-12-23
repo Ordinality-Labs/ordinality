@@ -14,7 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -30,6 +30,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
+use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -41,7 +43,9 @@ use crate::keys::{
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
-use crate::wc::state::{PathState, WcState};
+use crate::wc::merge::is_utf8_text;
+use crate::wc::portable::fold_key;
+use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Lifecycle status of an agent run.
@@ -76,6 +80,8 @@ pub enum AgentCommand {
     List(AgentListArgs),
     /// Show metadata and changed files for one agent run.
     Show(AgentShowArgs),
+    /// Show unified diffs or file stats for one agent run.
+    Diff(AgentDiffArgs),
 }
 
 /// Arguments of `ord agent list`.
@@ -98,16 +104,39 @@ pub struct AgentShowArgs {
     /// The agent run to inspect (a Run_ID hex prefix).
     #[arg(value_name = "PREFIX")]
     pub run: String,
+    /// Include per-file change kinds and line counts.
+    #[arg(long)]
+    pub stat: bool,
+    /// Include unified patch diffs for changed files.
+    #[arg(long)]
+    pub patch: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
+}
+
+/// Arguments of `ord agent diff`.
+#[derive(Debug, Args)]
+pub struct AgentDiffArgs {
+    /// The agent run to inspect (a Run_ID hex prefix).
+    #[arg(value_name = "PREFIX")]
+    pub run: String,
+    /// Show per-file change kinds and line counts instead of unified hunks.
+    #[arg(long)]
+    pub stat: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+    /// Limit diff output to these file or directory paths.
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord agent`.
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct AgentArgs {
-    /// Optional inspection subcommand (`list` or `show`).
+    /// Optional inspection subcommand (`list`, `show`, or `diff`).
     #[command(subcommand)]
     pub subcommand: Option<AgentCommand>,
     /// The agent's name, recorded as the workload ID `local:<name>`.
@@ -135,7 +164,7 @@ pub(crate) fn in_agent_shell() -> bool {
 }
 
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// read-only agent run inspection (`list` / `show`). The child's exit
+/// read-only agent run inspection (`list` / `show` / `diff`). The child's exit
 /// status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -143,6 +172,7 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
         return match subcommand {
             AgentCommand::List(list_args) => agent_list(list_args, ctx),
             AgentCommand::Show(show_args) => agent_show(show_args, ctx),
+            AgentCommand::Diff(diff_args) => agent_diff(diff_args, ctx),
         };
     }
     let status = run_agent(args, ctx)?;
@@ -171,7 +201,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         .ok_or(CliError::BadAgentArgs("the command is empty"))?;
     let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
         .map_err(|e| io_err(Path::new(program), e))?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let mut stderr = io::stderr();
     let device = device_signer(&repo, &key_store, &mut stderr)?;
@@ -327,7 +357,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         .as_ref()
         .map_or_else(|| ctx.repo_dir(), |ws| ws.root.as_path());
     let repo = Repo::open(reopen_dir, LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     if SystemClock.now() < expiry {
         end_run(&repo, &mut idx, &agent)?;
     } else {
@@ -347,8 +377,6 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
                 added.name,
                 escape(added.root.to_string_lossy().as_bytes())
             );
-            drop(idx);
-            drop(repo);
         } else {
             let mut cleanup_stderr = io::stderr();
             let cleanup_device = device_signer(&repo, &key_store, &mut cleanup_stderr)?;
@@ -358,14 +386,10 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
                 &cleanup_device,
                 &added.name,
             );
-            drop(idx);
-            drop(repo);
+            drop((idx, repo));
             let _ = fs::remove_dir_all(&added.root);
             forget_result?;
         }
-    } else {
-        drop(idx);
-        drop(repo);
     }
 
     Ok(status.code().unwrap_or(1))
@@ -941,7 +965,7 @@ fn format_duration(secs: Option<u64>) -> String {
 /// Lists recorded agent runs under a shared read lock without mutating state.
 fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = super::log::open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
 
     let run_index = RunListIndex::build(&idx);
 
@@ -1073,13 +1097,27 @@ fn style_run_status(status: RunStatus, text: &str, style: crate::term::Style) ->
 /// agent run under a shared read lock.
 fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = super::log::open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
 
     let start = resolve_run(&idx, &args.run)?;
     let end = run_end(&idx, start);
     let summary = summarize_run(&repo, &idx, start, end)?;
     let changes = changed_summary_by_run(&repo, &idx, start, end)?;
     let timeline = run_timeline(&repo, &idx, start, end)?;
+    let diffs = if args.stat || args.patch {
+        let mut tree_cache = TreeCache::new(repo.store());
+        let changed = changed_by_run_with_cache(repo.store(), &idx, start, end, &mut tree_cache)?;
+        Some(compute_run_diffs(
+            repo.store(),
+            start,
+            end,
+            &changed,
+            &mut tree_cache,
+            args.patch,
+        )?)
+    } else {
+        None
+    };
 
     if args.json {
         let mut members = run_summary_fields(&summary);
@@ -1135,6 +1173,10 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             })
             .collect();
         members.push(("timeline", Json::Array(timeline_items)));
+        if let Some(diffs) = &diffs {
+            members.push(("files", diff_files_json(diffs, args.patch)));
+            members.push(("summary", diff_summary_json(diffs)));
+        }
         return super::log::print(&json::success("agent show", Json::Object(members)));
     }
 
@@ -1224,6 +1266,16 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             style.header("changed:"),
             style.dim("(none)")
         );
+    } else if args.stat {
+        if let Some(diffs) = &diffs {
+            let _ = writeln!(
+                out,
+                "{}",
+                style.header(&format!("changed ({}):", diffs.len()))
+            );
+            render_stat_entries(&mut out, diffs, "  ");
+            render_stat_summary(&mut out, diffs);
+        }
     } else {
         let _ = writeln!(
             out,
@@ -1248,6 +1300,14 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 DiffStat::Unavailable => {
                     let _ = writeln!(out, "  {code}  {escaped}");
                 }
+            }
+        }
+    }
+    if args.patch {
+        if let Some(diffs) = &diffs {
+            if !diffs.is_empty() {
+                out.push('\n');
+                render_patches(&mut out, diffs);
             }
         }
     }
@@ -1293,6 +1353,14 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     super::log::print(&out)
 }
+
+#[path = "agent_diff.rs"]
+mod diff;
+pub(crate) use diff::filter_changed_paths;
+use diff::{
+    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches,
+    render_stat_entries, render_stat_summary,
+};
 
 fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
     match action {

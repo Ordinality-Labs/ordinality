@@ -257,6 +257,95 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn prepare_tool_file_reads_torn_tail_without_modifying_oplog() {
+    let (dir, repo) = temp_repo("prepare-torn-tail");
+    let mut idx = super::super::open_index_write(&repo).unwrap();
+    let signer = crate::keys::Signer::Device(
+        pqvcs_kernel::crypto::KeyPair::generate(Profile::Default).unwrap(),
+    );
+
+    let base_blob = store_bytes(&repo, b"base\n");
+    let cur_blob = store_bytes(&repo, b"current\n");
+    let oth_blob = store_bytes(&repo, b"other\n");
+    let conflict = Conflict {
+        base: side(EntryKind::File, base_blob),
+        current: side(EntryKind::File, cur_blob),
+        other: side(EntryKind::File, oth_blob),
+        origin: ConflictOrigin::Merge,
+    };
+    let conflict_id = repo.store().put(&conflict.encode().unwrap()).unwrap();
+    let tree = Tree::new(vec![pqvcs_kernel::history::TreeEntry {
+        name: b"a.txt".to_vec(),
+        kind: EntryKind::Conflict,
+        target: conflict_id.clone(),
+    }])
+    .unwrap();
+    let tree_id = repo.store().put(&tree.encode().unwrap()).unwrap();
+    let change = Change {
+        id: pqvcs_kernel::history::ChangeId::random().unwrap(),
+        parents: Vec::new(),
+        predecessors: Vec::new(),
+        tree: tree_id,
+        description: Vec::new(),
+        time: SystemClock.now(),
+    };
+    let rev_id = repo.store().put(&change.encode().unwrap()).unwrap();
+    let view = View::new(rev_id.clone(), Vec::new()).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::INIT,
+        &view,
+        std::slice::from_ref(&rev_id),
+        None,
+    )
+    .unwrap();
+
+    fs::write(dir.join("a.txt"), b"current\n").unwrap();
+
+    let repo_dir = repo.dir().to_path_buf();
+    drop(idx);
+    drop(repo);
+
+    // Append 40 bytes of an unfinished frame to simulate a crash tail.
+    let oplog_path = repo_dir.join("oplog");
+    let mut torn = fs::read(&oplog_path).unwrap();
+    let prefix: Vec<u8> = torn.iter().take(40).copied().collect();
+    torn.extend_from_slice(&prefix);
+    fs::write(&oplog_path, &torn).unwrap();
+
+    let entries_before = || {
+        let mut names: Vec<String> = fs::read_dir(&repo_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let before_names = entries_before();
+
+    let ctx = RunContext::resolve_from(&dir, &[], None).unwrap();
+    let prepared = prepare_tool_file(&ctx, &rev_id, true, b"a.txt").unwrap();
+    assert_eq!(prepared.conflict_id, conflict_id);
+    assert_eq!(prepared.base_bytes, b"base\n");
+    assert_eq!(prepared.current_bytes, b"current\n");
+    assert_eq!(prepared.other_bytes, b"other\n");
+    assert_eq!(
+        fs::read(&oplog_path).unwrap(),
+        torn,
+        "prepare_tool_file must not truncate or rewrite .sor/oplog"
+    );
+    assert_eq!(
+        entries_before(),
+        before_names,
+        "prepare_tool_file must not create sidecar files in .sor"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 struct TempDir {
     path: PathBuf,
 }
@@ -746,7 +835,7 @@ fn wizard_tty_handles_base_theirs_mark_resolved_and_quit() {
 
     // d.txt must still be conflicted after quitting safely.
     let repo = Repo::open(&work.path, LockMode::Read).unwrap();
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let wc = load_working_copy(&repo, &idx).unwrap();
     assert_eq!(
         wc.flat.get(b"d.txt".as_slice()).map(|e| e.kind),

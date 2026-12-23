@@ -125,7 +125,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn list(args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = super::log::open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "workspace list needs the init operation first",
     ))?;

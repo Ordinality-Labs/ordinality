@@ -101,6 +101,7 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 - `ord agent list` and `ord agent show`;
 - `ord config list`, `ord config get`, and `ord config path`;
 - `ord tag list`;
+- `ord key list` and `ord key export`;
 - `ord git mapping`;
 - `ord resolve --list` and `ord resolve --extract`;
 - `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`) and `ord gc --dry-run`;
@@ -172,6 +173,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 - `ord gc --json`: packfile compaction and stale-artifact cleanup counts (or planned counts under `--dry-run`);
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
+- `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
 - `ord file <annotate|list|search> --json` and `ord blame --json` (which emits `"command":"file annotate"`): read-only line attribution, tree listing, and text search results;
 - `ord agent <list|show> --json`: recorded agent runs and per-run metadata/changed files;
@@ -258,7 +260,7 @@ The private key is not stored in the repository. See [Device keys and backups](#
 
 Snapshots the working copy, then shows the working-copy change and its parent.
 
-Changed paths are listed as `added`, `modified`, `deleted` or `kind changed`. A modified file whose bytes differ only in CRLF against LF line endings is labeled `(line endings only)`. The output also lists every conflict, every unmaterialized path with its reason, every pending path with its reason, files too large to add automatically, rescues and portability warnings.
+Changed paths are listed as `added`, `modified`, `deleted` or `kind changed`. A modified file whose bytes differ only in CRLF against LF line endings is labeled `(line endings only)`. The output also lists every conflict, every unmaterialized path with its reason, every pending path with its reason, files too large to add automatically, rescues and portability warnings. In a colocated repository it also lists submodules that are not at their recorded commit (`submodules (read-only; ord never writes them):`, with the `git submodule update` command to run) and Git LFS pointer files whose object is absent from `.git/lfs/objects` (`lfs objects missing (pointer kept as is):`, with `git lfs pull`). Ord never writes a submodule path and never fetches an LFS object.
 
 A file too large to add automatically is shown with the command that adds it:
 
@@ -711,6 +713,20 @@ Subcommands:
 - `ord workspace forget <name>`: opens with an exclusive write lock (`LockMode::Write`), removes `<name>` from the current view, records a signed workspace-forget operation, and removes its per-workspace metadata without deleting user files or recorded revisions. Refuses to forget `default`, an unknown workspace, or a workspace with an active agent run.
 
 Workspaces can be referenced in revsets as `@` (current workspace) or `<workspace>@`. To run an agent in a temporary linked workspace without contending with the current workspace, pass `--isolated` (and optionally `--keep-workspace`) to `ord agent`. To inspect status without taking a snapshot, pass `--read-only` to `ord status`.
+
+### `ord key <export | list | label | trust | untrust>`
+
+Manages signer public key export, human-readable labels, and local trust decisions backed by a two-tier local-first trust store (user-global `<device_key_dir>/key-trust` honoring `PQVCS_KEY_DIR`, with optional repo-local overrides in `<repo_dir>/key-trust`).
+
+Subcommands:
+
+- `ord key export [<KEY_ID>] [--output <PATH>]`: exports the active device public key (or a specified repository signer `Key_ID`) in `pqvcs/publickey/v1` format without exposing secret key bytes.
+- `ord key list [--json]`: lists the active device key, repository signers, and local trust store entries with `Key_ID`, label, trust status, and scope. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"key list"`).
+- `ord key label <KEY_ID> <LABEL> [--local]`: assigns a human-readable label in user-global or repo-local (`--local`) scope. Labels are displayed in `ord log`, `ord who`, `ord file annotate`, `ord blame`, and `ord verify`.
+- `ord key trust <KEY_FILE_OR_KEY_ID> [--label <NAME>] [--local]`: marks a signer key as locally trusted from either a `pqvcs/publickey/v1` file path (installing it into the repository `signers/` directory when run inside a repository) or a 96-character hex `Key_ID`, optionally assigning a label at the same time.
+- `ord key untrust <KEY_ID> [--local]`: clears local trust (or records a repo-local untrust override with `--local`) without deleting signer files in `signers/`.
+
+Use `ord verify --trusted-only` to fail verification (exit status `1`) when any verified device signer or agent delegator is not locally trusted.
 
 ### `ord rehearse inventory`
 

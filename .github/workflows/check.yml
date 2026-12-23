@@ -33,6 +33,7 @@ jobs:
       linux_rust: ${{ steps.scope.outputs.linux_rust }}
       windows_rust: ${{ steps.scope.outputs.windows_rust }}
       actions: ${{ steps.scope.outputs.actions }}
+      cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
@@ -171,7 +172,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
@@ -210,8 +211,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -297,7 +305,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Check preinstalled cargo-deny
         id: preinstalled
@@ -320,8 +328,15 @@ jobs:
       - name: Run Linux static checks
         run: scripts/check.sh --ci-static
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -412,7 +427,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Check preinstalled cargo-nextest
         id: preinstalled
@@ -441,8 +456,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -634,7 +656,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard, linux_sign_action]
+    needs: [scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard, linux_sign_action, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -643,10 +665,12 @@ jobs:
         id: gate
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           SCOPE_RESULT: ${{ needs.scope.result }}
           SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
           SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
           SCOPE_ACTIONS: ${{ needs.scope.outputs.actions }}
+          SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
@@ -658,17 +682,25 @@ jobs:
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
           LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
+          PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, actions=$SCOPE_ACTIONS, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
           echo "linux_shard result: $LINUX_SHARD_RESULT"
           echo "linux_sign_action result: $LINUX_SIGN_ACTION_RESULT"
+          echo "prune_target_caches_dry_run result: $PRUNE_TARGET_CACHES_DRY_RUN_RESULT"
           if [[ "$SCOPE_RESULT" != "success" ]]; then
             echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
+          fi
+          if [[ "$EVENT_NAME" == "pull_request" && "$SCOPE_SKIP" != "true" && "$SCOPE_CACHE_PRUNING" == "true" ]]; then
+            if [[ "$PRUNE_TARGET_CACHES_DRY_RUN_RESULT" != "success" ]]; then
+              echo "prune_target_caches_dry_run failed, was cancelled, or did not complete (result=$PRUNE_TARGET_CACHES_DRY_RUN_RESULT)."
+              exit 1
+            fi
           fi
           need_sign_action=false
           if [[ "$SCOPE_ACTIONS" == "true" || "$SCOPE_SIGN_ACTION" == "true" ]]; then
@@ -875,7 +907,7 @@ jobs:
         shell: pwsh
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
         run: |
           $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
@@ -912,9 +944,16 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $pruneArgs = @("--target", "target", "--marker", "$env:RUNNER_TEMP\target-cache-marker.json", "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
+          if ($env:EVENT_NAME -eq "pull_request") {
+            $pruneArgs += "--dry-run"
+          }
+          python scripts/prune-target-cache.py @pruneArgs
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1012,7 +1051,7 @@ jobs:
         shell: pwsh
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
         run: |
           $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
@@ -1049,9 +1088,16 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $pruneArgs = @("--target", "target", "--marker", "$env:RUNNER_TEMP\target-cache-marker.json", "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
+          if ($env:EVENT_NAME -eq "pull_request") {
+            $pruneArgs += "--dry-run"
+          }
+          python scripts/prune-target-cache.py @pruneArgs
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1147,7 +1193,7 @@ jobs:
         shell: pwsh
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
         run: |
           $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
@@ -1177,9 +1223,16 @@ jobs:
         shell: pwsh
         run: ./scripts/check.ps1 -CiStatic -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $pruneArgs = @("--target", "target", "--marker", "$env:RUNNER_TEMP\target-cache-marker.json", "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
+          if ($env:EVENT_NAME -eq "pull_request") {
+            $pruneArgs += "--dry-run"
+          }
+          python scripts/prune-target-cache.py @pruneArgs
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1279,7 +1332,7 @@ jobs:
         shell: pwsh
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
         run: |
           $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
@@ -1302,9 +1355,16 @@ jobs:
         shell: pwsh
         run: ./scripts/check.ps1 -CiLane ${{ matrix.lane }} -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $pruneArgs = @("--target", "target", "--marker", "$env:RUNNER_TEMP\target-cache-marker.json", "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
+          if ($env:EVENT_NAME -eq "pull_request") {
+            $pruneArgs += "--dry-run"
+          }
+          python scripts/prune-target-cache.py @pruneArgs
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1617,3 +1677,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1
+
+  prune_target_caches_dry_run:
+    name: prune target caches (dry-run)
+    needs: [scope]
+    if: github.event_name == 'pull_request' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.cache_pruning == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Dry-run prune superseded caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run

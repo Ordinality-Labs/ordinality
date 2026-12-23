@@ -21,8 +21,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::log::{
-    hex_prefix, open_index, prefix, print, read_workload, warn_unreadable_key, Listing,
-    CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX,
+    hex_prefix, prefix, print, read_workload, warn_unreadable_key, Listing, CHANGE_PREFIX,
+    HEX_PREFIX, RUN_PREFIX,
 };
 use super::verify::{self, Summary as VerifySummary};
 use super::RunContext;
@@ -127,7 +127,7 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     if let Some(warning) = verify::tail_warning(&verification.report) {
         eprintln!("ord: warning: {warning}");
     }
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let you = warn_unreadable_key(&repo);
     let mut listing = Listing::open(&repo, &idx, |_| you)?;
     let selected = revset::resolve_set(&repo, &idx, &args.revset, &mut listing)?;

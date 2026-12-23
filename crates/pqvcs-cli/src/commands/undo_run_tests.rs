@@ -179,12 +179,24 @@ fn prepare_skips_untouched_sibling_directories() {
         yes: false,
         force: false,
         dry_run: true,
+        exclude: Vec::new(),
+        paths: Vec::new(),
     };
     let counting = CountingStore {
         inner: f.repo.store(),
         gets: std::cell::RefCell::new(Vec::new()),
     };
-    let prepared = prepare(&counting, &f.idx, f.repo.workspace(), &args, None).unwrap();
+    let prepared = prepare(
+        &counting,
+        &f.idx,
+        f.repo.workspace(),
+        &args,
+        None,
+        &[],
+        &[],
+        false,
+    )
+    .unwrap();
     assert_eq!(prepared.plans.len(), 1);
     assert_eq!(prepared.plans[0].path, b"touched/item.txt");
     assert_eq!(prepared.plans[0].action, Action::Revert);

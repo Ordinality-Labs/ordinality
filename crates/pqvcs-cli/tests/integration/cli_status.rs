@@ -268,7 +268,7 @@ fn crlf_bytes_are_stored_exactly_and_a_crlf_only_change_is_labelled() {
     );
 
     let repo = open_repo(&ord, LockMode::Read);
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let (view, _) = current(&repo, &idx);
     let change = load_change(&repo, view.default_working_copy().unwrap());
     let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
@@ -360,7 +360,7 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
 
     // Confirm the key file was never snapshotted into the operation log.
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
     let change = Change::decode(
         &repo

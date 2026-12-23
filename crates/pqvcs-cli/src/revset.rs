@@ -11,10 +11,16 @@
 //! - A Revision prefix (lowercase hex, at least 6, optionally after the
 //!   Repository's hash name and a colon, such as `sha384:`) names the
 //!   Revision whose digest starts with it.
+//! - `run:<prefix>` resolves an Agent_Run by Run_ID hex prefix to the run's
+//!   after-run working-copy Revision (and `run:<prefix>:before` resolves to
+//!   the pre-run working-copy Revision, useful when a run spans multiple
+//!   changes). Exact branch matching runs first, so branches literally named
+//!   `run:...` still win.
 //! - Any base revision may be followed by repeated `-` suffixes (such as `@-`,
-//!   `@--`, `topic-`), `~N` offsets with `N >= 1` (such as `@~2`, `main~3`)
-//!   walking `Change.parents.first()`, or `^` / `^N` parent selectors with
-//!   `N >= 1` (such as `@^`, `@^1`, `@^2`) selecting the 1-indexed parent.
+//!   `@--`, `topic-`, `run:<prefix>-`), `~N` offsets with `N >= 1` (such as
+//!   `@~2`, `main~3`, `run:<prefix>~2`) walking `Change.parents.first()`, or
+//!   `^` / `^N` parent selectors with `N >= 1` (such as `@^`, `@^1`, `@^2`)
+//!   selecting the 1-indexed parent.
 //!
 //! An unknown name or out-of-bounds parent walk is [`CliError::UnknownRevision`];
 //! a prefix that matches more than one is [`CliError::AmbiguousRevision`] with
@@ -268,7 +274,7 @@ fn strip_caret_offset(expr: &str) -> Option<(&str, usize)> {
     (parent_idx > 0).then_some((prefix, parent_idx))
 }
 
-/// Resolves a Change_ID or Revision prefix base.
+/// Resolves a `run:<prefix>`, Change_ID, or Revision prefix base.
 fn resolve_prefix_base(
     store: &dyn ObjectStore,
     hash: HashAlgorithm,
@@ -278,6 +284,9 @@ fn resolve_prefix_base(
     full_expr: &str,
     cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<ObjectId, CliError> {
+    if let Some(run_spec) = base.strip_prefix("run:") {
+        return by_run_prefix(store, idx, run_spec, full_expr);
+    }
     if let Some(nibbles) = ChangeId::parse_prefix(base) {
         if nibbles.len() >= MIN_CHANGE_PREFIX {
             return by_change_prefix(store, idx, view, base, full_expr, &nibbles, cache);
@@ -286,6 +295,46 @@ fn resolve_prefix_base(
         return by_revision_prefix(idx, view, base, full_expr, digits);
     }
     Err(CliError::UnknownRevision(full_expr.to_owned()))
+}
+
+/// Resolves `run:<prefix>` to the run's after-run working-copy Revision, or
+/// `run:<prefix>:before` to its pre-run working-copy Revision.
+fn by_run_prefix(
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    run_spec: &str,
+    full_expr: &str,
+) -> Result<ObjectId, CliError> {
+    let (prefix, before) = match run_spec.strip_suffix(":before") {
+        Some(prefix) => (prefix, true),
+        None => (run_spec, false),
+    };
+    let start = crate::commands::agent::resolve_run(idx, prefix)?;
+    let end = crate::commands::agent::run_end(idx, start);
+    let after_view = View::decode(&store.get(&end.output_view)?).map_err(KernelError::from)?;
+    let before_view = match start.input_view.as_ref() {
+        Some(view_id) => Some(View::decode(&store.get(view_id)?).map_err(KernelError::from)?),
+        None => None,
+    };
+    let changed_ws = before_view.as_ref().and_then(|bv| {
+        after_view.workspaces().iter().find_map(|(ws, after_rev)| {
+            (bv.workspace(ws) != Some(after_rev)).then_some(ws.as_slice())
+        })
+    });
+    if before {
+        let bv = before_view.ok_or_else(|| CliError::UnknownRevision(full_expr.to_owned()))?;
+        let rev = changed_ws
+            .and_then(|ws| bv.workspace(ws))
+            .or_else(|| bv.default_working_copy())
+            .ok_or_else(|| CliError::UnknownRevision(full_expr.to_owned()))?;
+        Ok(rev.clone())
+    } else {
+        let rev = changed_ws
+            .and_then(|ws| after_view.workspace(ws))
+            .or_else(|| after_view.default_working_copy())
+            .ok_or_else(|| CliError::UnknownRevision(full_expr.to_owned()))?;
+        Ok(rev.clone())
+    }
 }
 
 /// Applies parent steps (stored in reverse right-to-left strip order) starting
