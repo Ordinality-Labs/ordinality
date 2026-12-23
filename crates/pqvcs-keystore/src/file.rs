@@ -417,7 +417,7 @@ impl KeyStore {
     /// Reports durable creation only after the directory entry is flushed.
     /// Once the link or rename has succeeded, a flush failure means the key
     /// file exists but its durability is uncertain; it must not be retried by
-    /// generating another key.
+    /// generating another key, and no durability marker is written.
     fn finish_publication(&self, entry: &str) -> Result<Written, KeyStoreError> {
         sync_dir(&self.dir).map_err(|source| KeyStoreError::PublicationUncertain {
             entry: entry.to_owned(),

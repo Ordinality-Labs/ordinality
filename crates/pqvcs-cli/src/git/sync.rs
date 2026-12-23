@@ -143,8 +143,12 @@ fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
+fn store_in<T: Canonical>(store: &dyn ObjectStore, object: &T) -> Result<ObjectId, CliError> {
+    Ok(store.put(&object.encode()?)?)
+}
+
 fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
-    Ok(repo.store().put(&object.encode()?)?)
+    store_in(repo.store(), object)
 }
 
 fn render_head(head: &HeadState) -> String {

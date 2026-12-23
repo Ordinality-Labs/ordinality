@@ -13,7 +13,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
+use pqvcs_kernel::chunk::{read_file, read_file_prefix, store_file, ChunkerParams};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{
@@ -937,6 +937,12 @@ fn try_merge_text_sides(
         || !matches!(o_kind, EntryKind::File | EntryKind::Executable)
     {
         return Ok(None);
+    }
+    for id in [b_target, o_target, t_target] {
+        let prefix = read_file_prefix(store, id, merge::MERGE_BINARY_SNIFF_LEN)?;
+        if !merge::is_utf8_text_prefix(&prefix, prefix.len() == merge::MERGE_BINARY_SNIFF_LEN) {
+            return Ok(None);
+        }
     }
     let b_bytes = read_file(store, b_target)?;
     let o_bytes = read_file(store, o_target)?;

@@ -283,6 +283,10 @@ fn directory_sync_failure_after_publish_is_uncertain_and_retry_preserves_the_key
             }
             let path = store.path("device-key-strict");
             let published = std::fs::read(&path).unwrap();
+            assert!(
+                !store.durability_marker_path("device-key-strict").exists(),
+                "failed finish_publication must never leave a durability marker"
+            );
 
             // The retry repeats the barrier before it uses the visible key.
             // A second injected failure is therefore still uncertain rather
@@ -295,12 +299,20 @@ fn directory_sync_failure_after_publish_is_uncertain_and_retry_preserves_the_key
                 matches!(retry_err, KeyStoreError::PublicationUncertain { .. }),
                 "{retry_err:?}"
             );
+            assert!(
+                !store.durability_marker_path("device-key-strict").exists(),
+                "failed retry confirmation must never leave a durability marker"
+            );
 
             let (key, created) = store
                 .load_or_create("device-key-strict", Profile::Strict)
                 .unwrap();
             assert_eq!(created, Created::Existing);
             assert_eq!(std::fs::read(&path).unwrap(), published);
+            assert!(
+                store.durability_marker_path("device-key-strict").is_file(),
+                "successful confirmation records the durability marker"
+            );
             let (again, created) = store
                 .load_or_create("device-key-strict", Profile::Strict)
                 .unwrap();
@@ -542,4 +554,65 @@ fn load_or_create_key_pair_lost_race_returns_rival_key_pair() {
     }
     assert_eq!(std::fs::read(dir.join(entry)).unwrap(), rival);
     assert_eq!(sorted_names(&dir), expected);
+}
+
+/// A read-only key directory (mode 0500) cannot record a durability marker on
+/// first confirmation, but confirming durability and loading the key must still
+/// succeed safely.
+#[cfg(unix)]
+#[test]
+fn read_only_key_directory_confirms_safely_without_marker() {
+    let t = TestDir::new("readonly-keydir");
+    let dir = t.path().join("keys");
+    let entry = "device-key-strict";
+    let store = KeyStore::file(&dir);
+    let (orig, _) = store.load_or_create(entry, Profile::Strict).unwrap();
+    std::fs::remove_file(store.durability_marker_path(entry)).unwrap();
+
+    set_mode(&dir, 0o500);
+    let result = store.load_or_create(entry, Profile::Strict);
+    let confirm = store.confirm_durability(entry);
+    // Restore write permission so TestDir cleanup can remove the directory.
+    set_mode(&dir, 0o700);
+
+    let (loaded, created) = result.unwrap();
+    assert_eq!(created, Created::Existing);
+    assert_eq!(loaded.key_id(), orig.key_id());
+    confirm.unwrap();
+    assert!(!store.durability_marker_path(entry).exists());
+}
+
+/// A tampered durability marker (group/world readable or symlink) is treated as
+/// invalid and falls back to the full directory barrier.
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+#[test]
+fn invalid_durability_marker_triggers_full_barrier() {
+    let t = TestDir::new("bad-marker");
+    let dir = t.path().join("keys");
+    let entry = "device-key-strict";
+    let store = KeyStore::file(&dir);
+    store.load_or_create(entry, Profile::Strict).unwrap();
+    let marker = store.durability_marker_path(entry);
+
+    // Group-readable marker must not be trusted.
+    set_mode(&marker, 0o644);
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    let err = store.confirm_durability(entry).unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::PublicationUncertain { .. }),
+        "{err:?}"
+    );
+
+    // Symlink marker must not be trusted.
+    std::fs::remove_file(&marker).unwrap();
+    std::os::unix::fs::symlink(store.path(entry), &marker).unwrap();
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    let err = store.confirm_durability(entry).unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::PublicationUncertain { .. }),
+        "{err:?}"
+    );
 }
