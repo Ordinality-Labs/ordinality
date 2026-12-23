@@ -10,7 +10,7 @@ use pqvcs_wire::hosted_enrollment::{HostedPolicyPin, LocalEnrollmentPin, SyncHea
 use pqvcs_wire::policy::{Policy, Rule, Voter};
 use pqvcs_wire::rec_codec::put_b;
 
-use crate::common::OrdHarness;
+use crate::common::{text, OrdHarness};
 
 const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
 
@@ -87,10 +87,6 @@ fn init() -> OrdHarness {
         String::from_utf8_lossy(&init.stderr)
     );
     ord
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
 }
 
 fn preview_digest(output: &str) -> String {

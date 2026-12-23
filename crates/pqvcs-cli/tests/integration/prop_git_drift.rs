@@ -14,15 +14,14 @@ use std::process::{Command, Output};
 use pqvcs_cli::git::mapping;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitId;
 use pqvcs_kernel::history::View;
-use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
 use crate::common::fixture::copy_dir_linking_objects;
-use crate::common::{checked, OrdHarness};
-use crate::git_common::{git, init_git, isolate_git, test_git_shim};
+use crate::common::git::{git_ok, ord_command, ord_ok};
+use crate::common::{current_view as load_view, trimmed_text as text, OrdHarness};
+use crate::git_common::{init_git, isolate_git, test_git_shim};
 use crate::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
 };
@@ -144,25 +143,6 @@ fn case_input() -> impl Strategy<Value = CaseInput> {
                 injected_parent_parked,
             },
         )
-}
-
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked(git(ord, args), "git", args)
-}
-
-fn text(bytes: &[u8]) -> String {
-    std::str::from_utf8(bytes).unwrap().trim().to_owned()
-}
-
-fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
-    let mut command = ord.command(args);
-    isolate_git(&mut command, ord);
-    command.env_remove("ORD_GIT");
-    command
-}
-
-fn ord_ok(ord: &OrdHarness, args: &[&str]) {
-    checked(ord_command(ord, args).output().unwrap(), "ord", args);
 }
 
 fn write(ord: &OrdHarness, path: &str, bytes: &[u8]) {
@@ -352,10 +332,6 @@ fn git_id(hex: &str) -> GitId {
         len => panic!("unexpected Git id length {len}"),
     };
     GitId::new(format, &bytes).unwrap()
-}
-
-fn load_view(repo: &Repo, idx: &OpIndex) -> View {
-    View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap()
 }
 
 fn head_disk(ord: &OrdHarness) -> String {

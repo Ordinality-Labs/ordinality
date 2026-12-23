@@ -21,7 +21,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use super::{checked_args, OrdHarness, TestDir};
+use super::{checked, checked_args, OrdHarness, TestDir};
 
 /// Isolates Git configuration for a Git command or an ord command that runs Git.
 pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
@@ -190,9 +190,7 @@ pub fn ok(mut command: Command) -> Output {
 }
 
 pub fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    let out = git(ord, args);
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    out.stdout
+    checked(git(ord, args), "git", args)
 }
 
 pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {

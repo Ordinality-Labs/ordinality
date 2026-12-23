@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
-use pqvcs_cli::keys::{device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
+use pqvcs_cli::keys::{device_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
@@ -20,14 +20,15 @@ use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
-use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{
     disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
 };
 use crate::common::{
-    self, inspect_read_only, key_store, run_ok, with_write_repo, write_work, OrdHarness, Rng,
+    self, agent_signer_with_key, inspect_read_only, key_store, load_view, run_ok, with_write_repo,
+    write_work, OrdHarness, Rng,
 };
 use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
@@ -64,38 +65,15 @@ fn init_repo(ord: &OrdHarness) {
     assert!(report.op.is_none());
 }
 
-fn load_view(repo: &Repo, id: &ObjectId) -> View {
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
 fn agent_for(repo: &Repo, device: &Signer, agent_secret: &SecretKey, run: [u8; 16]) -> Signer {
-    let Signer::Device(device_key) = device else {
-        panic!("the fixture signer is the device key");
-    };
-    let key = agent_secret.key_pair().unwrap();
-    let now = SystemClock.now();
-    let delegation = DelegationRecord {
-        delegator: device_key.key_id(),
-        agent_public_key: key.public().clone(),
-        workload: b"local:undo-run-property".to_vec(),
-        agent_run: run.to_vec(),
-        scopes: vec![DelegationScope {
-            repository: repo.config().repository.to_vec(),
-            patterns: vec![b"**".to_vec()],
-            actions: vec![ActionType::Land],
-        }],
-        not_before: now,
-        expiry: now + 3_600_000,
-    };
-    let delegation = SignedRecord::sign(&delegation, device_key, repo.config().profile).unwrap();
-    publish_delegation(repo, &run, &delegation, device_key.public()).unwrap();
-    let delegation_id = delegation.entry_id(repo.config().hash);
-    Signer::Agent {
-        key,
-        delegation,
-        delegation_id,
+    agent_signer_with_key(
+        repo,
+        device,
+        agent_secret.key_pair().unwrap(),
         run,
-    }
+        b"local:undo-run-property",
+        true,
+    )
 }
 
 fn record_boundary(repo: &Repo, idx: &mut OpIndex, agent: &Signer, kind: u64) {

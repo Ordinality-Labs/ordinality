@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use super::pack::{self, PackSummary};
 use super::pack_cache::PackCache;
-use super::{try_map_parallel, verified, ObjectStore};
+use super::{try_map_parallel, verified, ObjectStore, PreparedObject};
 use crate::atomic_rename;
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
@@ -733,6 +733,31 @@ impl ObjectStore for FsStoreBatch<'_> {
         Ok(ids)
     }
 
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        for obj in &objects {
+            if obj.id().alg() != self.store.alg {
+                return Err(KernelError::InvalidParams(
+                    "the store's hash algorithm differs from the one requested",
+                ));
+            }
+            check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ids = Vec::with_capacity(objects.len());
+        for obj in objects {
+            let (id, bytes) = obj.into_parts();
+            let target = self.store.object_path(&id);
+            ids.push(self.stage_prepared(&mut state, id, target, &bytes)?);
+        }
+        Ok(ids)
+    }
+
     fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
         match ids {
             [] => return Ok(Vec::new()),
@@ -1188,6 +1213,33 @@ impl ObjectStore for FsStore {
         for ((id, path), bytes) in prepared.into_iter().zip(encoded.iter()) {
             if !path.try_exists()? && !self.pack_contains(&id)? {
                 write_atomically(&path, bytes)?;
+            }
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        for obj in &objects {
+            if obj.id().alg() != self.alg {
+                return Err(KernelError::InvalidParams(
+                    "the store's hash algorithm differs from the one requested",
+                ));
+            }
+            check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
+        }
+        let mut ids = Vec::with_capacity(objects.len());
+        for obj in objects {
+            let (id, bytes) = obj.into_parts();
+            let path = self.object_path(&id);
+            if !path.try_exists()? && !self.pack_contains(&id)? {
+                write_atomically(&path, &bytes)?;
             }
             ids.push(id);
         }

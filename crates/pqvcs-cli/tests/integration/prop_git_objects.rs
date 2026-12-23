@@ -693,16 +693,12 @@ const OBJECT_SHARD_SEEDS: [u64; 8] = [
 ];
 
 fn shard_case_count(shard: usize) -> u32 {
-    u32::try_from(
-        crate::common::shard_indices_with_offset(
-            crate::common::cases(100),
-            shard,
-            OBJECT_SHARD_SEEDS.len(),
-            crate::common::shard_offset("prop_git_objects"),
-        )
-        .len(),
+    crate::common::shard_case_count(
+        100,
+        shard,
+        OBJECT_SHARD_SEEDS.len(),
+        crate::common::shard_offset("prop_git_objects"),
     )
-    .expect("shard case count fits in u32")
 }
 
 fn git_objects_config(shard: usize, cases: u32) -> ProptestConfig {

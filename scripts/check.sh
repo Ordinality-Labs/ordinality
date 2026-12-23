@@ -4,19 +4,20 @@
 # in step. Usage (from anywhere):
 #   scripts/check.sh [--compile-only] [features]
 #   scripts/check.sh --worker <nextest args...>
-#   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [features]
+#   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [features]
 #   scripts/check.sh --ci-static [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--evidence-dir <dir>] [features]
-#   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [features]
+#   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --worker         local static checks plus targeted tests, not full CI
-#   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, and the qualification adapter
+#   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, and the qualification adapter
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
 #   --ci-lane        run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
 #   --ci-shard       run a Linux CI shard (1-4) of DefaultWorkspace (plus ProductionRefusals and optional EvidenceGate on shard 1)
 #   --archive-file   path to the nextest .tar.zst archive for --ci-build or --ci-shard
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build or --ci-shard
+#   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
 #   --evidence-dir   directory for serialized qualification lane evidence JSON files
 
 set -euo pipefail
@@ -38,6 +39,7 @@ ci_lane=
 ci_shard=
 archive_file=
 test_list_json=
+firewall_graph_json=
 evidence_dir=
 positional=()
 
@@ -126,6 +128,23 @@ else
                 test_list_json="$(resolve_path "$val")"
                 shift
                 ;;
+            --firewall-graph-json)
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                    echo "--firewall-graph-json requires a path." >&2
+                    exit 2
+                fi
+                firewall_graph_json="$(resolve_path "$2")"
+                shift 2
+                ;;
+            --firewall-graph-json=*)
+                val="${1#--firewall-graph-json=}"
+                if [[ -z "$val" ]]; then
+                    echo "--firewall-graph-json requires a path." >&2
+                    exit 2
+                fi
+                firewall_graph_json="$(resolve_path "$val")"
+                shift
+                ;;
             --evidence-dir)
                 if [[ $# -lt 2 || -z "${2:-}" ]]; then
                     echo "--evidence-dir requires a directory path." >&2
@@ -192,6 +211,10 @@ if [[ -n "$archive_file" && -z "$ci_build" && -z "$ci_shard" ]]; then
 fi
 if [[ -n "$test_list_json" && -z "$ci_build" && -z "$ci_shard" ]]; then
     echo "--test-list-json requires --ci-build or --ci-shard <1-4>." >&2
+    exit 2
+fi
+if [[ -n "$firewall_graph_json" && -z "$ci_build" && -z "$ci_shard" ]]; then
+    echo "--firewall-graph-json requires --ci-build or --ci-shard <1-4>." >&2
     exit 2
 fi
 if [[ -n "$ci_build" && -z "$archive_file" ]]; then
@@ -463,8 +486,35 @@ run_binary_conformance_suites() {
     step "conformance suites (docs/m8 binary)" run_m8_binary_conformance_suite
 }
 
+resolve_onramp_bash() {
+    local os candidate major
+    os="$(uname -s)"
+    case "$os" in
+        Linux)
+            printf '%s\n' "bash"
+            return 0
+            ;;
+        Darwin)
+            command -v jq >/dev/null 2>&1 || return 1
+            for candidate in "${BASH:-}" "$(command -v bash 2>/dev/null || true)" /opt/homebrew/bin/bash /usr/local/bin/bash; do
+                [[ -n "$candidate" && -x "$candidate" ]] || continue
+                major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
+                if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
+                    printf '%s\n' "$candidate"
+                    return 0
+                fi
+            done
+            return 1
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 run_onramp_action_tests() {
-    if [[ "$(uname -s)" != Linux ]]; then
+    local onramp_bash
+    if ! onramp_bash="$(resolve_onramp_bash)"; then
         return 0
     fi
     local sign_bin="${PQVCS_SIGN_BIN:-}"
@@ -477,9 +527,9 @@ run_onramp_action_tests() {
     local default_log strict_log default_pid strict_pid default_rc=0 strict_rc=0
     default_log="$(mktemp)" || exit 1
     strict_log="$(mktemp)" || exit 1
-    env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh default >"$default_log" 2>&1 &
+    env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh default >"$default_log" 2>&1 &
     default_pid=$!
-    env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh strict >"$strict_log" 2>&1 &
+    env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh strict >"$strict_log" 2>&1 &
     strict_pid=$!
     wait "$default_pid" || default_rc=$?
     wait "$strict_pid" || strict_rc=$?
@@ -518,11 +568,13 @@ step_tests_rc() {
     total=0
     # Piped cargo output is normally plain already; strip CSI sequences anyway
     # so a caller-forced color mode cannot hide the passed-test count.
+    local esc
+    esc="$(printf '\033')"
     while IFS= read -r line; do
         if [[ "$line" =~ ([0-9]+)[[:space:]]+passed ]]; then
             total=$((total + BASH_REMATCH[1]))
         fi
-    done < <(sed -E 's/\x1B\[[0-9;?]*[A-Za-z]//g' "$log")
+    done < <(sed -E "s/${esc}\[[0-9;?]*[A-Za-z]//g" "$log")
     rm -f "$log"
 
     if [[ "$rc" -ne 0 ]]; then
@@ -574,10 +626,14 @@ if [[ -n "$ci_build" ]]; then
         echo "cargo-nextest is required for --ci-build." >&2
         exit 1
     fi
+    restore_sparse_registry_config
     mkdir -p "$(dirname "$archive_file")"
     step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
+    fi
+    if [[ -n "$firewall_graph_json" ]]; then
+        step "generate precomputed firewall graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json"
     fi
     step "cargo build (pqvcs-feature-qualification-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter
     printf '\033[32mLinux CI build checks passed.\033[0m\n'
@@ -669,7 +725,8 @@ if [[ -n "$ci_static" ]]; then
     fi
 
     onramp_launched=0
-    if [[ "$fg_rc" -eq 0 && "$(uname -s)" == Linux ]]; then
+    onramp_bash=""
+    if [[ "$fg_rc" -eq 0 ]] && onramp_bash="$(resolve_onramp_bash)"; then
         sign_bin="${PQVCS_SIGN_BIN:-}"
         if [[ -z "$sign_bin" ]]; then
             step_rc "cargo build (pqvcs-sign)" cargo build --locked -q -p pqvcs-sign || fg_rc=$?
@@ -677,11 +734,11 @@ if [[ -n "$ci_static" ]]; then
         fi
         if [[ "$fg_rc" -eq 0 ]]; then
             (
-                run_bg_step "$static_tmp/onramp_default" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh default
+                run_bg_step "$static_tmp/onramp_default" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh default
             ) &
             pid_onramp_default=$!
             (
-                run_bg_step "$static_tmp/onramp_strict" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh strict
+                run_bg_step "$static_tmp/onramp_strict" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh strict
             ) &
             pid_onramp_strict=$!
             onramp_launched=1
@@ -791,15 +848,29 @@ if [[ -n "$ci_shard" ]]; then
         extract_dir="$(mktemp -d "${extract_base%/}/nextest-extract-XXXXXX")"
         trap 'rm -rf "$extract_dir"' EXIT
     fi
-    restore_sparse_registry_config
-    # Offline AT-C20 firewall tests read the full locked crate graph.
-    # Probe offline metadata first so warm shard caches skip fetching.
-    if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
-        printf '\033[36m==> offline cargo metadata cache warm; skipping cargo fetch\033[0m\n'
-    elif [[ -n "$archive_file" && "$ci_shard" != "1" ]]; then
-        if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "count:${ci_shard}/4")"; then
-            archive_extracted=1
-            if printf '%s' "$list_json" | "$python" -c '
+    if [[ -n "$firewall_graph_json" ]]; then
+        if [[ ! -f "$firewall_graph_json" ]]; then
+            echo "Precomputed firewall graph not found: $firewall_graph_json" >&2
+            exit 1
+        fi
+        export PQVCS_FIREWALL_PRECOMPUTED_GRAPH="$firewall_graph_json"
+    fi
+    if [[ -n "$archive_file" && -n "${PQVCS_FIREWALL_PRECOMPUTED_GRAPH:-}" ]]; then
+        if [[ ! -f "$PQVCS_FIREWALL_PRECOMPUTED_GRAPH" ]]; then
+            echo "Precomputed firewall graph not found: $PQVCS_FIREWALL_PRECOMPUTED_GRAPH" >&2
+            exit 1
+        fi
+        printf '\033[36m==> using precomputed firewall graph; skipping offline cargo metadata check\033[0m\n'
+    else
+        restore_sparse_registry_config
+        # Offline AT-C20 firewall tests read the full locked crate graph.
+        # Probe offline metadata first so warm shard caches skip fetching.
+        if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
+            printf '\033[36m==> offline cargo metadata cache warm; skipping cargo fetch\033[0m\n'
+        elif [[ -n "$archive_file" && "$ci_shard" != "1" ]]; then
+            if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "count:${ci_shard}/4")"; then
+                archive_extracted=1
+                if printf '%s' "$list_json" | "$python" -c '
 import json, sys
 data = json.load(sys.stdin)
 for suite_name, suite in (data.get("rust-suites") or {}).items():
@@ -815,15 +886,16 @@ for suite_name, suite in (data.get("rust-suites") or {}).items():
             sys.exit(0)
 sys.exit(1)
 '; then
-                step "fetch locked dependencies for offline tests" cargo fetch --locked
+                    step "fetch locked dependencies for offline tests" cargo fetch --locked
+                else
+                    printf '\033[36m==> shard %s/4 has no pqvcs-build-firewall tests; skipping cargo fetch\033[0m\n' "$ci_shard"
+                fi
             else
-                printf '\033[36m==> shard %s/4 has no pqvcs-build-firewall tests; skipping cargo fetch\033[0m\n' "$ci_shard"
+                step "fetch locked dependencies for offline tests" cargo fetch --locked
             fi
         else
             step "fetch locked dependencies for offline tests" cargo fetch --locked
         fi
-    else
-        step "fetch locked dependencies for offline tests" cargo fetch --locked
     fi
     test_list_args=()
     if [[ -n "$test_list_json" ]]; then

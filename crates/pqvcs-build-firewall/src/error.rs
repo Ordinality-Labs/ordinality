@@ -38,6 +38,13 @@ pub enum FirewallError {
     },
     /// Locked dependency qualification refused the candidate graph.
     LockedGraphQualification(crate::QualificationRefusal),
+    /// A precomputed graph bundle could not be loaded or failed verification.
+    PrecomputedGraph {
+        /// Bundle path or environment variable name.
+        path: String,
+        /// Verification or read failure detail.
+        detail: String,
+    },
 }
 
 impl fmt::Display for FirewallError {
@@ -57,6 +64,9 @@ impl fmt::Display for FirewallError {
             Self::LockedGraphQualification(refusal) => {
                 write!(f, "locked dependency qualification refused: {refusal}")
             }
+            Self::PrecomputedGraph { path, detail } => {
+                write!(f, "precomputed firewall graph ({path}): {detail}")
+            }
         }
     }
 }
@@ -69,7 +79,8 @@ impl std::error::Error for FirewallError {
             Self::CargoMetadata { .. }
             | Self::MetadataUtf8
             | Self::Json { .. }
-            | Self::MetadataShape { .. } => None,
+            | Self::MetadataShape { .. }
+            | Self::PrecomputedGraph { .. } => None,
         }
     }
 }
