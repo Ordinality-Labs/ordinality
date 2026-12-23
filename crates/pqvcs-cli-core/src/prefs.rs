@@ -62,6 +62,7 @@ const TEMP_TRIES: u32 = 16;
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
     "status",
+    "diff",
     "save",
     "rebase",
     "merge",

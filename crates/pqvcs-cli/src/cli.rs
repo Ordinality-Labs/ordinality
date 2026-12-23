@@ -9,6 +9,7 @@ use clap::{ArgAction, Parser, Subcommand};
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
+use crate::commands::diff::{self, DiffArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
@@ -93,6 +94,8 @@ enum Command {
     Init(InitArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
+    /// Show line-level changes in the working copy or between revisions.
+    Diff(DiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
@@ -258,6 +261,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
+        Command::Diff(a) => diff::diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
@@ -291,6 +295,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Status(args) if args.json => Some("status"),
+        Command::Diff(args) if args.json => Some("diff"),
         Command::Evolog(args) if args.json => Some("evolog"),
         Command::Op(command) => match command {
             OpCommand::Log(args) if args.json => Some("op log"),
