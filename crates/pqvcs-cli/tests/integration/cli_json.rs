@@ -12,7 +12,7 @@ fn stderr(out: &std::process::Output) -> String {
 
 #[test]
 fn version_identifies_ordinality_in_text_and_json() {
-    let ord = OrdHarness::new("json-version");
+    let ord = OrdHarness::shared("json-version");
     let human = ord.run(["version"]);
     assert_eq!(human.status.code(), Some(0));
     assert_eq!(stdout(&human), "ord 0.1.0 (Ordinality)\n");
@@ -28,7 +28,7 @@ fn version_identifies_ordinality_in_text_and_json() {
 
 #[test]
 fn verify_json_has_the_stable_counts_schema() {
-    let ord = OrdHarness::new("json-verify");
+    let ord = OrdHarness::shared("json-verify");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -59,7 +59,7 @@ fn verify_json_has_the_stable_counts_schema() {
 
 #[test]
 fn git_mapping_json_is_an_empty_entries_list_before_any_bridge_sync() {
-    let ord = OrdHarness::new("json-mapping");
+    let ord = OrdHarness::shared("json-mapping");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -73,7 +73,7 @@ fn git_mapping_json_is_an_empty_entries_list_before_any_bridge_sync() {
 
 #[test]
 fn json_runtime_errors_are_enveloped_on_stderr_with_exit_one() {
-    let ord = OrdHarness::new("json-error");
+    let ord = OrdHarness::shared("json-error");
     let out = ord.run(["verify", "--json"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(out.stdout, b"");
@@ -85,7 +85,7 @@ fn json_runtime_errors_are_enveloped_on_stderr_with_exit_one() {
 
 #[test]
 fn json_and_usage_failures_keep_their_distinct_exit_codes() {
-    let ord = OrdHarness::new("json-exit-codes");
+    let ord = OrdHarness::shared("json-exit-codes");
     let runtime = ord.run(["verify", "--json"]);
     assert_eq!(runtime.status.code(), Some(1));
     let usage = ord.run(["verify", "--json", "--no-such-flag"]);
@@ -94,7 +94,7 @@ fn json_and_usage_failures_keep_their_distinct_exit_codes() {
 
 #[test]
 fn json_output_is_byte_stable_when_color_is_forced() {
-    let ord = OrdHarness::new("json-no-color");
+    let ord = OrdHarness::shared("json-no-color");
     let plain = ord.run(["version", "--json"]);
     let mut forced_command = ord.command(["version", "--json"]);
     forced_command
@@ -122,7 +122,7 @@ fn json_output_is_byte_stable_when_color_is_forced() {
 
 #[test]
 fn verbs_without_stable_json_do_not_advertise_or_accept_it() {
-    let ord = OrdHarness::new("json-inactive-verbs");
+    let ord = OrdHarness::shared("json-inactive-verbs");
     for args in [
         vec!["status", "--help"],
         vec!["save", "--help"],
