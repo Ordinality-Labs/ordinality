@@ -1,5 +1,6 @@
 //! `ord init [--git | --no-git] [--strict] [--sha512] [<directory>]` (Requirement 6).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -17,12 +18,17 @@ use pqvcs_keystore::KeyStore;
 
 use super::save::id_prefix;
 use super::RunContext;
+use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::write_warning;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
+use crate::temp_name;
 use crate::wc::scan;
+use crate::wc::tree::{flatten, EmptyDirs};
+
+const KEY_PREFIX_CHARS: usize = 12;
 
 /// Arguments of `ord init`.
 #[derive(Debug, Args)]
@@ -62,15 +68,17 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => ctx.repo_dir().to_path_buf(),
     };
     prepare_target_dir(&root)?;
-    let target = root.join(".sor");
+    let target = root.join(".ord");
     if exists(&target)? {
         return Err(CliError::RepositoryExists(target));
     }
     let key_store = KeyStore::device_default()?;
     ensure_key_store_outside_repo(&root, &key_store)?;
-    if !args.no_git {
-        crate::git::colocate::preflight_init(&root)?;
-    }
+    let preflight = if !args.no_git {
+        crate::git::colocate::preflight_init(&root)?
+    } else {
+        None
+    };
     let staging = make_staging_dir(&root)?;
     let op = match build_repository(&staging, &key_store, hash, profile) {
         Ok(op) => op,
@@ -79,7 +87,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
             return Err(error);
         }
     };
-    let staged_repo = staging.join(".sor");
+    let staged_repo = staging.join(".ord");
     if let Err(error) = validate_repo_owner(&staged_repo) {
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
@@ -96,7 +104,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &key_store, !args.no_git)
+        finish_snapshot(&root, &key_store, !args.no_git, preflight)
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -126,8 +134,8 @@ fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
     }
 }
 
-/// Builds the complete `.sor` inside a temporary root. `Repo::init` owns the
-/// empty-layout dance; closing it here lets the finished `.sor` be renamed to
+/// Builds the complete `.ord` inside a temporary root. `Repo::init` owns the
+/// empty-layout dance; closing it here lets the finished `.ord` be renamed to
 /// the real root as one atomic directory entry.
 fn build_repository(
     staging_root: &Path,
@@ -136,7 +144,7 @@ fn build_repository(
     profile: Profile,
 ) -> Result<ObjectId, CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
 
@@ -167,16 +175,30 @@ fn build_repository(
 /// out, runs the first Snapshot and lets `finish` record the first sync.
 /// When the Git binary cannot run, initialization still succeeds and the one
 /// warning names the explicit retry command (Requirement 4).
-fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(), CliError> {
+fn finish_snapshot(
+    cwd: &Path,
+    key_store: &KeyStore,
+    colocate: bool,
+    preflight: Option<crate::git::colocate::PreflightGit>,
+) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
+    let mut bridge = super::BridgeContext::default();
     if colocate {
-        colocate_after_init(&repo)?;
-        crate::git::sync::import_before_snapshot(&repo, &mut idx, &signer)?;
+        if let Some((git, config)) = colocate_after_init(&repo, preflight)? {
+            bridge.set_git(git);
+            bridge.set_config(config);
+        }
+        crate::git::sync::import_before_snapshot_with_context(
+            &repo,
+            &mut idx,
+            &signer,
+            &mut bridge,
+        )?;
     }
-    let report = scan::snapshot_with(&repo, &mut idx, &signer, &[])?;
+    let report = scan::snapshot_with_context(&repo, &mut idx, &signer, &[], &mut bridge)?;
     for warning in &report.warnings {
         write_warning(&warning.to_string());
     }
@@ -187,36 +209,63 @@ fn finish_snapshot(cwd: &Path, key_store: &KeyStore, colocate: bool) -> Result<(
     } else {
         "off (git unavailable)"
     };
-    write_stdout(&format!(
-        "initialized ord repository\ngit colocation: {git_status}\nnext: ord status, ord save -m \"<message>\", ord verify\n"
-    ))?;
-    super::finish(&repo, &mut idx, &signer)
+    let profile = match repo.config().profile {
+        Profile::Default => "default",
+        Profile::Strict => "strict",
+    };
+    let key_prefix: String = hex::encode(signer.key().key_id().as_bytes())
+        .chars()
+        .take(KEY_PREFIX_CHARS)
+        .collect();
+    let tracked_files = count_tracked_files(&repo, &idx)?;
+    let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
+    let text = format!(
+        "initialized ord repository at {root_shown}\n\
+         \x20 git colocation: {git_status}\n\
+         \x20 signing profile: {profile}\n\
+         \x20 device key: {key_prefix}\n\
+         \x20 tracked files: {tracked_files}\n\
+         next: ord status, ord save -m \"<message>\", ord verify\n"
+    );
+    write_stdout(&text)?;
+    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+}
+
+fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
+    let Some(view_id) = idx.current_view() else {
+        return Ok(0);
+    };
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let change =
+        Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
+    let tree = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
+    let mut entries = BTreeMap::new();
+    flatten(repo.store(), &tree, &mut entries, None, EmptyDirs::Omit)?;
+    Ok(entries.len())
 }
 
 /// Preflights Git discovery for `ord init` so an unusable Git binary leaves
 /// the bridge off with a warning instead of making initialization fail.
-fn colocate_after_init(repo: &Repo) -> Result<(), CliError> {
-    if let Err(unavailable) = crate::git::binary::Git::find(repo.root()) {
-        write_warning(&format!(
-            "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
-            unavailable.0
-        ));
-        return Ok(());
+fn colocate_after_init(
+    repo: &Repo,
+    preflight: Option<crate::git::colocate::PreflightGit>,
+) -> Result<Option<(crate::git::binary::Git, crate::git::config::GitConfig)>, CliError> {
+    if preflight.is_none() {
+        if let Err(unavailable) = crate::git::binary::Git::find(repo.root()) {
+            write_warning(&format!(
+                "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
+                unavailable.0
+            ));
+            return Ok(None);
+        }
     }
-    crate::git::colocate::colocate(repo).map(|_| ())
+    let (_, git, config) = crate::git::colocate::colocate_with_preflight(repo, preflight)?;
+    Ok(git.zip(config))
 }
 
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
-    for _ in 0..16 {
-        let random = ChangeId::random()?;
-        let path = root.join(format!(".sor-init-{}", hex::encode(random.0)));
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
-            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(io_error(&path, source)),
-        }
-    }
-    Err(KernelError::InvalidParams("no free temporary directory name").into())
+    temp_name::create_temp_dir(root, |suffix| format!(".ord-init-{suffix}"))
+        .map_err(|(path, source)| io_error(&path, source))
 }
 
 fn exists(path: &Path) -> Result<bool, CliError> {

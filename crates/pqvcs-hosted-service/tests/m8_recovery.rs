@@ -12,17 +12,16 @@ use pqvcs_hosted_store::recovery::{
     ReconciliationEvidence, RecoveryError, SafetyFloor, SafetyFloors, SealedJournalEntry,
     SealedSnapshot,
 };
-use pqvcs_server_core::hosted_incident::{
+use pqvcs_server_ops::hosted_incident::{
     ChecklistItemStatus, DeploymentCutoverState, EvidenceState, HostedIncidentError, IncidentRole,
     PromotionDecision, PromotionHaltReason, PromotionStage, RecoveryApproval, RecoveryStrategy,
     RecoveryStrategyDecision,
 };
 
-#[path = "support/recovery_harness.rs"]
-mod recovery_harness;
+mod support;
 
-use recovery_harness::{
-    sign_floors, AllowAccess, MemoryCustodian, MemoryRecoveryStore, TestFloorAuth, TestKeys,
+use support::recovery_harness::{
+    self, sign_floors, AllowAccess, MemoryCustodian, MemoryRecoveryStore, TestFloorAuth, TestKeys,
     TestManifestAuth,
 };
 

@@ -222,8 +222,8 @@ integration, durability, and publication.
 
 **What to run:** still the harness. The agent action invokes
 `ord proof create --json` in the same run. The proof is an `.ocp` file under
-`.sor/proofs`; the one-time permission slip is an `.acw` file under
-`.sor/proofs/warrants`.
+`.ord/proofs`; the one-time permission slip is an `.acw` file under
+`.ord/proofs/warrants`.
 
 **What the prospect sees:** `3. Proof-producing save/sync flow: passed` and
 a proof fingerprint in the presenter transcript. Explain that the fingerprint is

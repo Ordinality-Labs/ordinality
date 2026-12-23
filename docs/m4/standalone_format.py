@@ -31,9 +31,9 @@ WIRE_JSON = Path("docs/m4/approved-wire-table.json")
 FIXTURE_MANIFEST = Path("docs/m4/df09-vectors/manifest.json")
 PREREQUISITE_SOURCES: tuple[tuple[str, str], ...] = (
     ("1.48", "crates/pqvcs-server-qualification/src/conformance_index.rs"),
-    ("4.11", "crates/pqvcs-server-core/src/offline_bundle.rs"),
-    ("4.32", "crates/pqvcs-server-core/src/artifact_warm.rs"),
-    ("4.32-test", "crates/pqvcs-server-sim/tests/integration/at06_at18_warm_artifact.rs"),
+    ("4.11", "crates/pqvcs-server-proofs/src/offline_bundle.rs"),
+    ("4.32", "crates/pqvcs-server-hosted/src/artifact_warm.rs"),
+    ("4.32-test", "crates/pqvcs-server-sim/tests/sim_atc/at06_at18_warm_artifact.rs"),
 )
 
 REQUIRED_CANONICAL_ERRORS = (
@@ -70,7 +70,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "land subject: exactly one S(land-receipt/v1); artifact subject: empty",
         "canonicalOrder": "single optional item selected by manifest subjectKind",
         "binding": "receipt entry/tree/sequence/index are exactly the manifest subject/result/seq/index and the adjacent type-10 issuance seal",
-        "evidence": "crates/pqvcs-server-core/src/manifest_subject_replay.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/manifest_subject_replay.rs",
     },
     {
         "section": 2,
@@ -78,7 +78,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "exactly one B(storedProjectedRecord) || B(Jheader); storedProjectedRecord = B(envelope/v2) || B(subjectPayload) || L(package)",
         "canonicalOrder": "exactly one pair",
         "binding": "the stored projection hashes to the manifest subject and is byte-equal to its selected form-1 section-6 preimage",
-        "evidence": "crates/pqvcs-server-core/src/manifest_subject_replay.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/manifest_subject_replay.rs",
     },
     {
         "section": 3,
@@ -86,7 +86,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "item = U(role) || D(log) || U(pubPos) || B(signedNativeHead); signedNativeHead = B(checkpoint/v2 payload) || B(sigAlg) || B(sig)",
         "canonicalOrder": "strictly increasing encoded item order: byte length first, then lexicographic bytes",
         "binding": "role-specific log, certificate usage, checkpoint kind, exact signature and publication position must match caller-pinned scope",
-        "evidence": "crates/pqvcs-server-core/src/native_role_paths.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/native_role_paths.rs",
     },
     {
         "section": 4,
@@ -94,7 +94,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "item = U(role) || U(kind) || ID(toHeadPayload) || B(fromCommitment) || B(proof); Path = D(log) || U(index) || U(size) || L(B(sibling_digest)); Cons = D(log) || U(oldSize) || U(newSize) || L(B(sibling_digest))",
         "canonicalOrder": "strictly increasing encoded item order: byte length first, then lexicographic bytes; paths are capped at 64 nodes",
         "binding": "role, kind, endpoints, log, index/size, source commitment and destination head payload ID must match the exact section-3 census",
-        "evidence": "crates/pqvcs-server-core/src/native_role_paths.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/native_role_paths.rs",
     },
     {
         "section": 5,
@@ -102,7 +102,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "item = U(seq) || B(header)",
         "canonicalOrder": "strictly contiguous journal sequence order, at most 65,536 rows",
         "binding": "rows hash-chain from the authenticated cold genesis or warm cut and expose exact positions consumed by section 6",
-        "evidence": "crates/pqvcs-server-core/src/suffix_preimages.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/suffix_preimages.rs",
     },
     {
         "section": 6,
@@ -110,7 +110,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "item = U(seq) || U(form) || ID(subject) || B(payload) || B(envelope) || L(package) || L(ID(evidence)); form5 payload = L(ID(object)) || B(decisionTuple) || B(timeMaterial) || B(policyPayload)",
         "canonicalOrder": "sorted by (seq, form, encoded ID); empty B/L values are encoded, never omitted",
         "binding": "exact occurrence census: missing input is Incomplete, absent manifest registry input is RegistryIncomplete, and orphan input is UnusedInput",
-        "evidence": "crates/pqvcs-server-core/src/proof_preimage.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/proof_preimage.rs",
     },
     {
         "section": 7,
@@ -118,7 +118,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "item = U(kind) || B(body); kind 0 bootstrap package; kind 1 body = B(certPackage) || U(activationSeq) || B(lifecycleHeaderHash); kind 2 body = U(seq) || ID(type11Header) || K(oldRoot) || K(newRoot) || U(nextEpoch)",
         "canonicalOrder": "kind, then certificate payload ID for kind 1, then transition sequence for kind 2",
         "binding": "kind-1 certificates bind exact type-7 activations and kind-2 transitions bind exact type-11 events in ascending journal sequence",
-        "evidence": "crates/pqvcs-server-core/src/cold_trust.rs and crates/pqvcs-server-core/src/root_transition.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/cold_trust.rs and crates/pqvcs-server-identity/src/root_transition.rs",
     },
     {
         "section": 8,
@@ -126,7 +126,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "item = U(variant) || B(body); variants: 1 prior note, 2 covering note, 3 roster, 4 time material, 5 monitor/intake evidence, 6 reserved-refused, 7 root-transition note",
         "canonicalOrder": "sorted by (variant, exact body bytes)",
         "binding": "publisher and witness quorum are counted by distinct roster operator; monitor items bind signed intake responses, tickets, inclusion paths and consistency nodes",
-        "evidence": "crates/pqvcs-server-core/src/note_time.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/note_time.rs",
     },
     {
         "section": 9,
@@ -134,7 +134,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "item = U(pos) || B(S(checkpoint/v2 payload))",
         "canonicalOrder": "contiguous origin-specific publication positions",
         "binding": "every position belongs to the pinned origin/log and links the exact authorized suffix used for warm or cold coverage",
-        "evidence": "crates/pqvcs-server-core/src/publication_roles.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/publication_roles.rs",
     },
     {
         "section": 10,
@@ -142,7 +142,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "item = U(role) || B(origin) || D(pubLog) || B(oldNoteBodyDigest) || B(newNoteBodyDigest) || B(Path or Cons); role 1 leaf inclusion, role 2 note-to-note extension; Path/Cons use SHA-256 RFC-9162 32-byte nodes",
         "canonicalOrder": "section wire order after strict decoding; proof paths are capped at 64 nodes",
         "binding": "proof endpoints name SHA-256 digests of unsigned note bodies verified in section 8; unused or cross-scope proofs are invalid",
-        "evidence": "crates/pqvcs-server-core/src/publication_roles.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/publication_roles.rs",
     },
     {
         "section": 11,
@@ -150,7 +150,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "item = B(strict-witness/v1 payload) || B(sigAlg) || B(sig)",
         "canonicalOrder": "strictly increasing encoded item order: byte length first, then lexicographic bytes",
         "binding": "each statement binds the exact native head payload, tree/cut roots, origin and publication position; distinct roster operators count independently",
-        "evidence": "crates/pqvcs-server-core/src/strict_heads.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/strict_heads.rs",
     },
     {
         "section": 12,
@@ -158,7 +158,7 @@ PROOF_SECTIONS: tuple[Mapping[str, Any], ...] = (
         "grammar": "item = ID(original) || U(variant) || B(content)",
         "canonicalOrder": "sorted by encoded original object ID",
         "binding": "the manifest object set closes exactly: raw content hashes to its object ID; markers are authenticated redacted/v1 commitments and never prove raw content or global erasure",
-        "evidence": "crates/pqvcs-server-core/src/object_role_closure.rs and crates/pqvcs-server-core/src/proof_preimage.rs",
+        "evidence": "crates/pqvcs-server-proofs/src/object_role_closure.rs and crates/pqvcs-server-proofs/src/proof_preimage.rs",
     },
 )
 

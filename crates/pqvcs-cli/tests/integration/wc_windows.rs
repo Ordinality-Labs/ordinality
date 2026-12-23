@@ -250,7 +250,7 @@ fn root_listing(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name != ".sor")
+        .filter(|name| name != ".ord")
         .collect();
     names.sort();
     names
@@ -362,10 +362,10 @@ fn repository_alias_trees_are_refused_before_anything_is_written() {
     let f = fixture("repository-aliases");
     let target = blob(&f, b"must never be written");
     for (name, child) in [
-        (".SOR", "config"),
-        ("sor~1", "config"),
+        (".ORD", "config"),
+        ("ord~1", "config"),
         (".git.", "hooks/x"),
-        (".ſor", "config"),
+        ("ORD~12", "config"),
         (".gıt", "hooks/x"),
     ] {
         let entry = TreeEntry {
@@ -425,15 +425,15 @@ fn repository_alias_trees_are_refused_before_anything_is_written() {
         );
     }
 
-    let probe = TestDir::new("sor-fold-probe");
-    let sor = probe.path().join(".sor");
-    fs::write(&sor, b"probe").unwrap();
-    let folded = match fs::symlink_metadata(probe.path().join(".ſor")) {
+    let probe = TestDir::new("git-fold-probe");
+    let git_dir = probe.path().join(".git");
+    fs::write(&git_dir, b"probe").unwrap();
+    let folded = match fs::symlink_metadata(probe.path().join(".gıt")) {
         Ok(_) => true,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-        Err(e) => panic!("could not probe .ſor on this volume: {e}"),
+        Err(e) => panic!("could not probe .gıt on this volume: {e}"),
     };
-    println!("NTFS fold probe: .ſor resolves to .sor = {folded}");
+    println!("NTFS fold probe: .gıt resolves to .git = {folded}");
 }
 
 #[test]

@@ -115,7 +115,7 @@ fi
 
 missing_fault_binary_fails() {
     local code=0
-    E2E_SOR_FAULT_BIN='' sor_fault index-done "$tmp/fault" save 2>/dev/null || code=$?
+    E2E_ORD_FAULT_BIN='' ord_fault index-done "$tmp/fault" save 2>/dev/null || code=$?
     [ "$code" = 90 ]
 }
 check 'fault rows fail without a fault-injection ord binary' missing_fault_binary_fails
@@ -206,19 +206,19 @@ check 'e2e_normalize_file matches baseline on empty, POSIX, and Windows paths' n
 
 file_manifest_parity() {
     local dir="$tmp/manifest-repo"
-    mkdir -p "$dir/sub/deep" "$dir/.git" "$dir/.sor"
+    mkdir -p "$dir/sub/deep" "$dir/.git" "$dir/.ord"
     printf 'hello\n' > "$dir/README.md"
     printf '#!/bin/sh\necho hi\n' > "$dir/sub/run.sh"
     chmod +x "$dir/sub/run.sh" 2>/dev/null || true
     printf 'nested file\n' > "$dir/sub/deep/a b.txt"
     printf 'ignored git\n' > "$dir/.git/HEAD"
-    printf 'ignored sor\n' > "$dir/.sor/state"
+    printf 'ignored ord\n' > "$dir/.ord/state"
     ln -s README.md "$dir/link-to-readme" 2>/dev/null || true
 
     # Reference per-file baseline
     (
         cd "$dir" || exit 1
-        find . \( -name .git -o -name .sor \) -prune -o -print0 2>/dev/null \
+        find . \( -name .git -o -name .ord \) -prune -o -print0 2>/dev/null \
             | LC_ALL=C sort -z \
             | while IFS= read -r -d '' path; do
                 local_rel="${path#./}"

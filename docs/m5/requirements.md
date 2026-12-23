@@ -197,7 +197,7 @@ durability facts are complete. An interrupted operation leaves the existing
 checkout and bridge recovery markers for the current M4/M3 recovery path.
 
 **R25. Portable proof location.** The default local location is
-`.sor/proofs/<proof-id>.ocp`. A proof may be copied beside a Git commit or
+`.ord/proofs/<proof-id>.ocp`. A proof may be copied beside a Git commit or
 attached to a review without copying private keys. The bundle must remain
 verifiable after the repository is moved or the working tree is absent.
 

@@ -15,14 +15,14 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use super::log::{hex_prefix, open_index, prefix, CHANGE_PREFIX, HEX_PREFIX};
+use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
 use crate::json::{self, Json};
 use crate::keys::current_signer;
-use crate::ops::{record, OpIndex};
+use crate::ops::record;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::scan::SnapshotReport;
@@ -95,7 +95,7 @@ fn validate_tag_name(name: &str) -> Result<(), CliError> {
 
 fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let view = match idx.current_view() {
         Some(view_id) => Some(load_view(&repo, view_id)?),
         None => None,
@@ -142,10 +142,10 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     validate_tag_name(&args.name)?;
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
     let view_id = idx
@@ -196,7 +196,7 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         hex_prefix(target.digest(), HEX_PREFIX),
     );
     write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
             source: Box::new(source),
@@ -205,10 +205,10 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
-    let report = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
     let view_id = idx
@@ -243,7 +243,7 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let text = format!("deleted tag {}\n", escape(name_bytes));
     write_stdout(&text)
-        .and_then(|()| super::finish(&repo, &mut idx, &signer))
+        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
             source: Box::new(source),

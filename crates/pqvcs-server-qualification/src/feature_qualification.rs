@@ -176,19 +176,19 @@ pub const PRODUCTION_REFUSAL_TESTS: &[PinnedRefusalTest] = &[
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-core::pqvcs_server_core$differential_harness::tests::production_compile_refuses_simulation_case_provenance",
+        test_id: "pqvcs-server-governance::pqvcs_server_governance$differential_harness::tests::production_compile_refuses_simulation_case_provenance",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-core::pqvcs_server_core$differential_harness::tests::production_profile_refuses_simulation_comparator_before_scan",
+        test_id: "pqvcs-server-governance::pqvcs_server_governance$differential_harness::tests::production_profile_refuses_simulation_comparator_before_scan",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-core::pqvcs_server_core$differential_harness::tests::production_profile_refuses_simulation_selected_provider_before_scan",
+        test_id: "pqvcs-server-governance::pqvcs_server_governance$differential_harness::tests::production_profile_refuses_simulation_selected_provider_before_scan",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-sim::integration$at19_determinism_seams::at19_positive_production_profile_refuses_every_simulation_adapter_before_use",
+        test_id: "pqvcs-server-sim::sim_atc$at19_determinism_seams::at19_positive_production_profile_refuses_every_simulation_adapter_before_use",
         kind: RefusalEvidenceKind::Feature,
     },
     PinnedRefusalTest {
@@ -196,7 +196,7 @@ pub const PRODUCTION_REFUSAL_TESTS: &[PinnedRefusalTest] = &[
         kind: RefusalEvidenceKind::Startup,
     },
     PinnedRefusalTest {
-        test_id: "pqvcs-server-sim::integration$atc21_atc11_profile_promotion::atc21_wrong_profile_predecessor_refuses_before_startup_and_never_enables_production",
+        test_id: "pqvcs-server-sim::sim_atc$atc21_atc11_profile_promotion::atc21_wrong_profile_predecessor_refuses_before_startup_and_never_enables_production",
         kind: RefusalEvidenceKind::Startup,
     },
 ];

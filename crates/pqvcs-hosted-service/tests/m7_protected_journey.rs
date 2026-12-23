@@ -25,37 +25,32 @@ use pqvcs_hosted_service::{payload, ExpectedArchiveInventory, LifecycleWorker};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::{
-    self, canonical_policy_digest, object_closure_roots, ProofTrustAnchors, RecordKind,
-};
-use pqvcs_server_core::hosted_archive::{
+use pqvcs_server_foundation::rec_codec::{put_b, Reader};
+use pqvcs_server_hosted::hosted_archive::{
     preview_proof_set, ArchiveObjectInput, ArchiveObjectKind, ProofSetInput,
 };
-use pqvcs_server_core::hosted_enrollment::{
+use pqvcs_server_hosted::hosted_scope::{
+    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
+};
+use pqvcs_server_ops::protected_proof::{
+    EvidenceKind, WitnessEvidenceDescriptor, WitnessTrustAnchors,
+};
+use pqvcs_server_proofs::change_proof::{
+    self, canonical_policy_digest, object_closure_roots, ProofTrustAnchors, RecordKind,
+};
+use pqvcs_server_proofs::hosted_witness::{HostedWitnessReceipt, HostedWitnessRequest};
+use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,
 };
-use pqvcs_server_core::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
-};
-use pqvcs_server_core::hosted_witness::{HostedWitnessReceipt, HostedWitnessRequest};
-use pqvcs_server_core::protected_proof::{
-    EvidenceKind, WitnessEvidenceDescriptor, WitnessTrustAnchors,
-};
-use pqvcs_server_core::rec_codec::{put_b, Reader};
 
-#[path = "support/control_plane_harness.rs"]
-mod control_plane_harness;
-#[path = "support/ord_harness.rs"]
-mod ord_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
+mod support;
 
-use control_plane_harness::{
+use support::control_plane_harness::{
     exchange_with_timeout, start as start_control, FileStore, Server as ControlServer,
 };
-use ord_harness::{binary, git as git_test, Sor};
-use real_proof::load_repo_trust_anchors;
+use support::ord_harness::{binary, git as git_test, Sor};
+use support::real_proof::load_repo_trust_anchors;
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     let digest = digest::digest(&digest::SHA256, bytes);
@@ -350,8 +345,8 @@ fn git_stdout(work: &Path, args: &[&str]) -> String {
 }
 
 fn proof_scope_negative(work: &Path, first_warrant: &str, artifacts: &Path) {
-    let proofs = work.join(".sor/proofs");
-    let before_oplog = fs::read(work.join(".sor/oplog")).unwrap();
+    let proofs = work.join(".ord/proofs");
+    let before_oplog = fs::read(work.join(".ord/oplog")).unwrap();
     let before_proofs: BTreeSet<_> = fs::read_dir(&proofs)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -374,7 +369,7 @@ fn proof_scope_negative(work: &Path, first_warrant: &str, artifacts: &Path) {
     }
     assert!(!refusal.contains("\"proof_path\""));
     fs::write(artifacts.join("epoch0-acw-refusal.json"), &refusal).unwrap();
-    assert_eq!(fs::read(work.join(".sor/oplog")).unwrap(), before_oplog);
+    assert_eq!(fs::read(work.join(".ord/oplog")).unwrap(), before_oplog);
     let after_proofs: BTreeSet<_> = fs::read_dir(&proofs)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -1293,7 +1288,7 @@ fn process_proof(
         root,
         &proof_path,
         &git_evidence,
-        &sor.work().join(".sor/objects/sha384"),
+        &sor.work().join(".ord/objects/sha384"),
         &artifact,
         epoch,
         tree_size,

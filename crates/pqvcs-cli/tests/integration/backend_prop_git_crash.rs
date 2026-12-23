@@ -16,8 +16,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use crate::common::git::{git, sor_ok};
-use crate::common::{self, checked_args, Sor};
+use crate::common::git::{git, ord_ok, RepoTemplate};
+use crate::common::{self, checked_args, OrdHarness};
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::commands::verify::verify_repo;
 use pqvcs_cli::git::{colocate, mapping, sync};
@@ -41,19 +41,19 @@ const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 /// Points every Git read the in-process bridge makes at the scratch home and
 /// key directories. The external helpers also use command-scoped isolation;
 /// this guard covers the Git children spawned inside `sync::export`.
-fn isolate_process_environment(sor: &Sor) -> EnvGuard {
+fn isolate_process_environment(ord: &OrdHarness) -> EnvGuard {
     let mut env = EnvGuard::new();
-    env.set("HOME", sor.dir());
-    env.set("USERPROFILE", sor.dir());
-    env.set("XDG_CONFIG_HOME", sor.dir().join(".config"));
-    env.set("PQVCS_KEY_DIR", sor.key_dir());
-    env.set("PQVCS_SIGN_KEY_DIR", sor.sign_key_dir());
+    env.set("HOME", ord.dir());
+    env.set("USERPROFILE", ord.dir());
+    env.set("XDG_CONFIG_HOME", ord.dir().join(".config"));
+    env.set("PQVCS_KEY_DIR", ord.key_dir());
+    env.set("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir());
     env.set("GIT_CONFIG_NOSYSTEM", "1");
     env.set("GIT_ATTR_NOSYSTEM", "1");
     env.set("LC_ALL", "C");
-    env.set("GIT_AUTHOR_NAME", "Sor Crash Author");
+    env.set("GIT_AUTHOR_NAME", "Ord Crash Author");
     env.set("GIT_AUTHOR_EMAIL", "author@ord.invalid");
-    env.set("GIT_COMMITTER_NAME", "Sor Crash Committer");
+    env.set("GIT_COMMITTER_NAME", "Ord Crash Committer");
     env.set("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
     for variable in [
         "GIT_DIR",
@@ -84,13 +84,13 @@ fn isolate_process_environment(sor: &Sor) -> EnvGuard {
     env
 }
 
-fn git_ok(sor: &Sor, args: &[&str]) -> Vec<u8> {
-    checked_args(git(sor, args), args)
+fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+    checked_args(git(ord, args), args)
 }
 
 /// Initializes a non-colocated repository in-process, matching `ord init --no-git`.
-fn init_repo_in_process(sor: &Sor, signer: &Signer) {
-    let repo = Repo::init(&sor.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+fn init_repo_in_process(ord: &OrdHarness, signer: &Signer) {
+    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     let tree_id = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
     let change = Change {
@@ -121,8 +121,8 @@ fn init_repo_in_process(sor: &Sor, signer: &Signer) {
 /// Snapshots the working copy and records `op_type::SAVE` in-process without
 /// running `sync::export`, matching `ord save` on a non-colocated repository or
 /// an unexported follow-up save while Git is unavailable.
-fn save_in_process(sor: &Sor, signer: &Signer, message: &[u8]) {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+fn save_in_process(ord: &OrdHarness, signer: &Signer, message: &[u8]) {
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     scan::snapshot_with(&repo, &mut idx, signer, &[]).unwrap();
     let view_id = idx.current_view().unwrap().clone();
@@ -144,8 +144,8 @@ fn save_in_process(sor: &Sor, signer: &Signer, message: &[u8]) {
 
 /// Verifies the repository in-process under a read lock and asserts a clean
 /// operation log tail, matching `ord verify`.
-fn verify_in_process(sor: &Sor, seed: u64) {
-    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+fn verify_in_process(ord: &OrdHarness, seed: u64) {
+    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let summary = verify_repo(&repo).unwrap();
     assert_eq!(
         summary.report.unrecovered_tail_bytes, 0,
@@ -204,9 +204,9 @@ fn repository_payloads(repo: &Repo, idx: &OpIndex) -> BTreeSet<(Vec<u8>, Vec<u8>
 
 /// All objects in the scratch `.git`, keyed by type. `cat-file` reads Git's
 /// own object database, so this is the independent no-deletion oracle.
-fn git_objects(sor: &Sor) -> BTreeMap<String, String> {
+fn git_objects(ord: &OrdHarness) -> BTreeMap<String, String> {
     let out = git_ok(
-        sor,
+        ord,
         &[
             "cat-file",
             "--batch-all-objects",
@@ -223,8 +223,8 @@ fn git_objects(sor: &Sor) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn reachable_commits(sor: &Sor) -> BTreeSet<String> {
-    let out = git_ok(sor, &["rev-list", "--all"]);
+fn reachable_commits(ord: &OrdHarness) -> BTreeSet<String> {
+    let out = git_ok(ord, &["rev-list", "--all"]);
     String::from_utf8(out)
         .unwrap()
         .lines()
@@ -249,13 +249,13 @@ fn crash_point(seed: u64) -> sync::fault::Point {
     }
 }
 
-fn write_case_files(sor: &Sor, seed: u64) {
+fn write_case_files(ord: &OrdHarness, seed: u64) {
     let count = 1 + usize::try_from(seed % 3).unwrap();
     for i in 0..count {
         let path = if i == 1 && seed.is_multiple_of(2) {
-            sor.work().join("nested/case-file.txt")
+            ord.work().join("nested/case-file.txt")
         } else {
-            sor.work().join(format!("case-file-{i}.txt"))
+            ord.work().join(format!("case-file-{i}.txt"))
         };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();
@@ -276,41 +276,29 @@ struct StagedInput {
     blob: String,
 }
 
-fn initialize_case_history(sor: &Sor, signer: &Signer, seed: u64) {
-    git_ok(
-        sor,
-        &[
-            "init",
-            "--quiet",
-            "--template=",
-            "--object-format=sha1",
-            "-b",
-            "main",
-        ],
-    );
-    init_repo_in_process(sor, signer);
-    write_case_files(sor, seed);
-    save_in_process(sor, signer, b"crash property input");
+fn initialize_case_history(ord: &OrdHarness, signer: &Signer, seed: u64) {
+    write_case_files(ord, seed);
+    save_in_process(ord, signer, b"crash property input");
 
     // Some cases put a commit and file state solely on the Git side before
     // colocation. The export then follows an import, and recovery must keep
     // both sides of that imported history as well as the export it interrupted.
     if (seed / 7) % 2 == 1 {
         fs::write(
-            sor.work().join("git-only.txt"),
+            ord.work().join("git-only.txt"),
             format!("git-side input for seed {seed:#x}\n"),
         )
         .unwrap();
-        git_ok(sor, &["add", "--", "git-only.txt"]);
+        git_ok(ord, &["add", "--", "git-only.txt"]);
         git_ok(
-            sor,
+            ord,
             &["commit", "-q", "-m", "git-side input before colocation"],
         );
     }
 }
 
-fn complete_prior_export(sor: &Sor, signer: &Signer) {
-    let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+fn complete_prior_export(ord: &OrdHarness, signer: &Signer) {
+    let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
     let (mut idx, _) = OpIndex::open(&repo).unwrap();
     colocate::colocate(&repo).unwrap();
     let mapping = mapping::load(&repo, &idx).unwrap();
@@ -319,7 +307,7 @@ fn complete_prior_export(sor: &Sor, signer: &Signer) {
     drop(repo);
 }
 
-fn prepare_unexported_follow_up(sor: &Sor, signer: &Signer, seed: u64) {
+fn prepare_unexported_follow_up(ord: &OrdHarness, signer: &Signer, seed: u64) {
     // Half of the cases crash the first export (`from = none`). The other
     // half first complete an export and then record another save without
     // exporting, so the crashed export has a previous Sync_Point and
@@ -328,32 +316,32 @@ fn prepare_unexported_follow_up(sor: &Sor, signer: &Signer, seed: u64) {
     if !second_export {
         return;
     }
-    complete_prior_export(sor, signer);
+    complete_prior_export(ord, signer);
     fs::write(
-        sor.work().join("later-case-file.txt"),
+        ord.work().join("later-case-file.txt"),
         format!("later save for seed {seed:#x}\n"),
     )
     .unwrap();
-    save_in_process(sor, signer, b"unexported follow-up");
+    save_in_process(ord, signer, b"unexported follow-up");
 }
 
-fn stage_rescue_input(sor: &Sor, seed: u64) -> StagedInput {
+fn stage_rescue_input(ord: &OrdHarness, seed: u64) -> StagedInput {
     // A staged tree that is neither HEAD nor the ord working copy. It must
     // survive as a rescue if export resets the index, or remain staged when
     // Git interference makes recovery leave the index alone.
     let path = b"staged-rescue.txt".to_vec();
     let bytes = format!("staged bytes for seed {seed:#x}\n").into_bytes();
     let path_text = std::str::from_utf8(&path).unwrap();
-    fs::write(sor.work().join(path_text), &bytes).unwrap();
-    git_ok(sor, &["add", "--", path_text]);
-    let blob = String::from_utf8(git_ok(sor, &["hash-object", "--", path_text]))
+    fs::write(ord.work().join(path_text), &bytes).unwrap();
+    git_ok(ord, &["add", "--", path_text]);
+    let blob = String::from_utf8(git_ok(ord, &["hash-object", "--", path_text]))
         .unwrap()
         .trim()
         .to_owned();
     StagedInput { path, bytes, blob }
 }
 
-fn position_head_for_point(sor: &Sor, point: &sync::fault::Point) {
+fn position_head_for_point(ord: &OrdHarness, point: &sync::fault::Point) {
     if point != &sync::fault::Point::HeadWritten {
         return;
     }
@@ -361,18 +349,18 @@ fn position_head_for_point(sor: &Sor, point: &sync::fault::Point) {
     // move only its branch and never reach the HEAD write point. Start
     // from another unborn branch so every generated case really crashes
     // at the point it names.
-    git_ok(sor, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+    git_ok(ord, &["symbolic-ref", "HEAD", "refs/heads/other"]);
 }
 
 fn interrupt_export(
-    sor: &Sor,
+    ord: &OrdHarness,
     signer: &Signer,
     seed: u64,
     point: &sync::fault::Point,
 ) -> RepositoryPayloads {
     let before_repo_payloads;
     {
-        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let (mut idx, _) = OpIndex::open(&repo).unwrap();
         colocate::colocate(&repo).unwrap();
         before_repo_payloads = repository_payloads(&repo, &idx);
@@ -384,24 +372,24 @@ fn interrupt_export(
         let export_error =
             result.expect_err(&format!("seed {seed:#x}: export did not stop at {point:?}"));
         assert!(
-            sor.work().join(".sor/git/export-pending").is_file(),
+            ord.work().join(".ord/git/export-pending").is_file(),
             "seed {seed:#x}: no export marker after {point:?}: {export_error:?}"
         );
     }
     before_repo_payloads
 }
 
-fn interfere_while_marked(sor: &Sor, seed: u64) {
+fn interfere_while_marked(ord: &OrdHarness, seed: u64) {
     // Optional Git interference while the marker is present. One class moves
     // only HEAD; the other creates a real commit that recovery must preserve
     // by the drift rule rather than overwrite.
     match (seed / 8) % 4 {
         0 => {
-            git_ok(sor, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
+            git_ok(ord, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
         }
         1 => {
             git_ok(
-                sor,
+                ord,
                 &[
                     "commit",
                     "-q",
@@ -431,7 +419,7 @@ fn assert_git_objects_preserved(
 }
 
 fn recover_export(
-    sor: &Sor,
+    ord: &OrdHarness,
     signer: &Signer,
     seed: u64,
     point: &sync::fault::Point,
@@ -439,11 +427,11 @@ fn recover_export(
     let after_repo_payloads;
     let recovered_mapping;
     {
-        let repo = Repo::open(&sor.work(), LockMode::Write).unwrap();
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let (mut idx, _) = OpIndex::open(&repo).unwrap();
         sync::resume_export(&repo, &mut idx, signer).unwrap();
         assert!(
-            !sor.work().join(".sor/git/export-pending").exists(),
+            !ord.work().join(".ord/git/export-pending").exists(),
             "seed {seed:#x}: marker left after recovery at {point:?}"
         );
         after_repo_payloads = repository_payloads(&repo, &idx);
@@ -467,7 +455,7 @@ fn assert_repository_payloads_preserved(
 }
 
 fn assert_staged_input_preserved(
-    sor: &Sor,
+    ord: &OrdHarness,
     seed: u64,
     staged: &StagedInput,
     after_repo_payloads: &RepositoryPayloads,
@@ -475,7 +463,7 @@ fn assert_staged_input_preserved(
     let rescued = after_repo_payloads.contains(&(staged.path.clone(), staged.bytes.clone()));
     let path_text = std::str::from_utf8(&staged.path).unwrap();
     let index_entry =
-        String::from_utf8(git_ok(sor, &["ls-files", "--stage", "--", path_text])).unwrap();
+        String::from_utf8(git_ok(ord, &["ls-files", "--stage", "--", path_text])).unwrap();
     let still_staged = index_entry
         == format!(
             "100644 {} 0\t{}\n",
@@ -489,7 +477,7 @@ fn assert_staged_input_preserved(
 }
 
 fn assert_commits_preserved(
-    sor: &Sor,
+    ord: &OrdHarness,
     seed: u64,
     before_recovery: &BTreeMap<String, String>,
     recovered_mapping: &mapping::Mapping,
@@ -497,7 +485,7 @@ fn assert_commits_preserved(
     // A commit may survive either because a Git ref still reaches it or
     // because the bridge imported/exported its Git_Commit_Record into the
     // Repository. Reaching it only as a dangling object is not enough.
-    let reachable = reachable_commits(sor);
+    let reachable = reachable_commits(ord);
     for (id, kind) in before_recovery {
         if kind != "commit" || reachable.contains(id) {
             continue;
@@ -513,36 +501,36 @@ fn assert_commits_preserved(
 /// Runs one seeded crash case. The fault hook simulates the crash by making
 /// export stop at the write point; dropping and reopening the repository then
 /// exercises the same recovery path a fresh command takes.
-fn run_case(seed: u64, sor: Sor, signer: &Signer, cli_verify_smoke: bool) {
-    let _env = isolate_process_environment(&sor);
+fn run_case(seed: u64, ord: OrdHarness, signer: &Signer, cli_verify_smoke: bool) {
+    let _env = isolate_process_environment(&ord);
 
-    initialize_case_history(&sor, signer, seed);
-    prepare_unexported_follow_up(&sor, signer, seed);
-    let staged = stage_rescue_input(&sor, seed);
+    initialize_case_history(&ord, signer, seed);
+    prepare_unexported_follow_up(&ord, signer, seed);
+    let staged = stage_rescue_input(&ord, seed);
     let point = crash_point(seed);
-    position_head_for_point(&sor, &point);
-    let before_repo_payloads = interrupt_export(&sor, signer, seed, &point);
+    position_head_for_point(&ord, &point);
+    let before_repo_payloads = interrupt_export(&ord, signer, seed, &point);
 
     // Every object written before the crash, including the export objects that
     // Requirement 13.1 stores before the marker. Interference below may add
     // more objects before recovery; those are captured separately.
-    let after_crash = git_objects(&sor);
-    interfere_while_marked(&sor, seed);
-    let before_recovery = git_objects(&sor);
+    let after_crash = git_objects(&ord);
+    interfere_while_marked(&ord, seed);
+    let before_recovery = git_objects(&ord);
     assert_git_objects_preserved(seed, &after_crash, &before_recovery, "Git interference");
 
-    let (after_repo_payloads, recovered_mapping) = recover_export(&sor, signer, seed, &point);
+    let (after_repo_payloads, recovered_mapping) = recover_export(&ord, signer, seed, &point);
     assert_repository_payloads_preserved(seed, &before_repo_payloads, &after_repo_payloads);
-    assert_staged_input_preserved(&sor, seed, &staged, &after_repo_payloads);
+    assert_staged_input_preserved(&ord, seed, &staged, &after_repo_payloads);
 
-    let after_recovery = git_objects(&sor);
+    let after_recovery = git_objects(&ord);
     assert_git_objects_preserved(seed, &before_recovery, &after_recovery, "recovery");
-    assert_commits_preserved(&sor, seed, &before_recovery, &recovered_mapping);
+    assert_commits_preserved(&ord, seed, &before_recovery, &recovered_mapping);
 
-    git_ok(&sor, &["fsck", "--strict"]);
-    verify_in_process(&sor, seed);
+    git_ok(&ord, &["fsck", "--strict"]);
+    verify_in_process(&ord, seed);
     if cli_verify_smoke {
-        sor_ok(&sor, &["verify"]);
+        ord_ok(&ord, &["verify"]);
     }
 }
 
@@ -561,13 +549,27 @@ fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
     }
     let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
     let smoke_case = (shard == 0).then(|| cases[0]);
+    let template = RepoTemplate::new("git-crash-template", |ord| {
+        git_ok(
+            ord,
+            &[
+                "init",
+                "--quiet",
+                "--template=",
+                "--object-format=sha1",
+                "-b",
+                "main",
+            ],
+        );
+        init_repo_in_process(ord, &signer);
+    });
     common::run_parallel(
         &cases,
         |case| format!("bridge crash safety case seed {case} failed"),
         |&case| {
             run_case(
                 case,
-                Sor::new("git-crash-property"),
+                template.instantiate("git-crash-property"),
                 &signer,
                 smoke_case == Some(case),
             );

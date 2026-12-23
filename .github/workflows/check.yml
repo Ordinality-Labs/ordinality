@@ -20,8 +20,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  linux_scope:
-    name: check (linux scope)
+  scope:
+    name: check (scope)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -31,11 +31,16 @@ jobs:
       skip: ${{ steps.gate.outputs.skip }}
       rust: ${{ steps.scope.outputs.rust }}
       linux_rust: ${{ steps.scope.outputs.linux_rust }}
+      windows_rust: ${{ steps.scope.outputs.windows_rust }}
+      actions: ${{ steps.scope.outputs.actions }}
+      cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
+      sign_action: ${{ steps.scope.outputs.sign_action }}
       tier: ${{ steps.scope.outputs.tier }}
       fault: ${{ steps.scope.outputs.fault }}
       no_default: ${{ steps.scope.outputs.no_default }}
       e5: ${{ steps.scope.outputs.e5 }}
       linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}
+      windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
     steps:
       - name: Draft PR fast-exit
         id: gate
@@ -91,8 +96,8 @@ jobs:
 
   linux_build:
     name: check (linux build)
-    needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
@@ -132,7 +137,7 @@ jobs:
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
@@ -167,7 +172,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted'
@@ -183,16 +188,18 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Build Linux nextest archive
-        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst"
+        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json"
       - name: Upload Linux nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-nextest-archive
-          path: ${{ runner.temp }}/linux-nextest-archive.tar.zst
+          path: |
+            ${{ runner.temp }}/linux-nextest-archive.tar.zst
+            ${{ runner.temp }}/linux-nextest-list.json
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -204,8 +211,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -219,8 +233,8 @@ jobs:
 
   linux_static:
     name: check (linux static)
-    needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
@@ -256,7 +270,7 @@ jobs:
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
@@ -291,30 +305,38 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
-      - name: Cache cargo-deny
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny*
-          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Check preinstalled cargo-deny
         id: preinstalled
         run: |
           if [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
             echo "deny=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Cache cargo-deny
+        id: cargo_deny_cache
+        if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny*
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Install cargo-deny
-        if: steps.preinstalled.outputs.deny != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-deny@0.22.3
       - name: Run Linux static checks
         run: scripts/check.sh --ci-static
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -328,14 +350,14 @@ jobs:
 
   linux_secondary:
     name: check (linux ${{ matrix.lane }})
-    needs: [linux_scope]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true' && (needs.linux_scope.outputs.fault == 'true' || needs.linux_scope.outputs.no_default == 'true' || needs.linux_scope.outputs.e5 == 'true')
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        lane: ${{ fromJSON(needs.linux_scope.outputs.linux_secondary_lanes || '[]') }}
+        lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
       PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
@@ -370,7 +392,7 @@ jobs:
           fi
       - name: Install mold
         if: runner.environment == 'github-hosted' && steps.preinstalled_mold.outputs.mold != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: mold@3.0.0
       - name: Cache Cargo registry and tools
@@ -405,7 +427,7 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: python3 scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         run: python3 scripts/prune-target-cache.py --prepare --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
       - name: Check preinstalled cargo-nextest
         id: preinstalled
@@ -415,7 +437,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Run scripts/check.sh (--ci-lane ${{ matrix.lane }})
@@ -434,8 +456,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
-        run: python3 scripts/prune-target-cache.py --target target --marker "${RUNNER_TEMP}/target-cache-marker.json"
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          prune_args=(--target target --marker "${RUNNER_TEMP}/target-cache-marker.json")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            prune_args+=(--dry-run)
+          fi
+          python3 scripts/prune-target-cache.py "${prune_args[@]}"
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -449,8 +478,8 @@ jobs:
 
   linux_shard:
     name: check (linux shard ${{ matrix.shard }})
-    needs: [linux_scope, linux_build]
-    if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'
+    needs: [scope, linux_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 60
     strategy:
@@ -488,7 +517,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Download Linux nextest archive
@@ -508,6 +537,7 @@ jobs:
           chmod +x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"
           scripts/check.sh --ci-shard "${{ matrix.shard }}" \
             --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
+            --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" \
             --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
       - name: Upload Linux qualification evidence (shard ${{ matrix.shard }})
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -517,9 +547,116 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  linux_sign_action:
+    name: check (linux sign action)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.actions == 'true' || needs.scope.outputs.sign_action == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Setup pinned Rust toolchain
+        uses: ./actions/setup-rust-toolchain
+      - name: Prepare throwaway signing key and sample fixtures
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          key_file="$RUNNER_TEMP/smoke-key"
+          rm -f "$key_file"
+          keygen_out="$(cargo run --locked -q -p pqvcs-sign -- keygen --profile default --out "$key_file")"
+          key="$(cat "$key_file")"
+          echo "::add-mask::$key"
+          rm -f "$key_file"
+          key_id="$(printf '%s\n' "$keygen_out" | awk '/^Created CI signing key / { print $5 }')"
+          if [[ -z "$key" || -z "$key_id" ]]; then
+            echo "Failed to generate throwaway signing key or parse Key_ID." >&2
+            exit 1
+          fi
+
+          smoke_dir="$(mktemp -d "${GITHUB_WORKSPACE}/sign-action-smoke.XXXXXX")"
+          mkdir -p "$smoke_dir/nested"
+          printf 'ordinality smoke binary payload\n' > "$smoke_dir/sample.bin"
+          printf 'ordinality smoke nested fixture\n' > "$smoke_dir/nested/note.txt"
+          fixture_dir="$(basename "$smoke_dir")"
+
+          {
+            echo "key=$key"
+            echo "key-id=$key_id"
+            echo "fixture-dir=$fixture_dir"
+          } >> "$GITHUB_OUTPUT"
+      - name: Run actions/sign
+        id: sign
+        uses: ./actions/sign
+        with:
+          files: |
+            ${{ steps.prepare.outputs.fixture-dir }}/*.bin
+            ${{ steps.prepare.outputs.fixture-dir }}/**/*.txt
+          key: ${{ steps.prepare.outputs.key }}
+          upload: none
+      - name: Verify action outputs and signatures
+        shell: bash
+        env:
+          EXPECTED_KEY_ID: ${{ steps.prepare.outputs.key-id }}
+          ACTUAL_KEY_ID: ${{ steps.sign.outputs.key-id }}
+          SIGNATURES: ${{ steps.sign.outputs.signatures }}
+          DIGESTS: ${{ steps.sign.outputs.digests }}
+          FIXTURE_DIR: ${{ steps.prepare.outputs.fixture-dir }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$EXPECTED_KEY_ID" || "$ACTUAL_KEY_ID" != "$EXPECTED_KEY_ID" ]]; then
+            echo "key-id output mismatch: expected '$EXPECTED_KEY_ID', got '$ACTUAL_KEY_ID'" >&2
+            exit 1
+          fi
+
+          expected_files=(
+            "$FIXTURE_DIR/sample.bin"
+            "$FIXTURE_DIR/nested/note.txt"
+          )
+
+          mapfile -t sig_lines < <(printf '%s\n' "$SIGNATURES" | sed '/^$/d')
+          if [[ "${#sig_lines[@]}" -ne "${#expected_files[@]}" ]]; then
+            echo "Expected ${#expected_files[@]} signature outputs, got ${#sig_lines[@]}" >&2
+            printf '%s\n' "$SIGNATURES" >&2
+            exit 1
+          fi
+
+          mapfile -t digest_lines < <(printf '%s\n' "$DIGESTS" | sed '/^$/d')
+          if [[ "${#digest_lines[@]}" -ne "${#expected_files[@]}" ]]; then
+            echo "Expected ${#expected_files[@]} digest outputs, got ${#digest_lines[@]}" >&2
+            printf '%s\n' "$DIGESTS" >&2
+            exit 1
+          fi
+
+          pqvcs_sign_bin="$RUNNER_TEMP/pqvcs-sign-target/release/pqvcs-sign"
+          if [[ ! -x "$pqvcs_sign_bin" ]]; then
+            echo "Expected release pqvcs-sign binary at $pqvcs_sign_bin" >&2
+            exit 1
+          fi
+
+          for file in "${expected_files[@]}"; do
+            sig="${file}.pqsig"
+            if [[ ! -f "$sig" ]]; then
+              echo "Missing signature file on disk: $sig" >&2
+              exit 1
+            fi
+            if ! printf '%s\n' "${sig_lines[@]}" | grep -Fxq -- "$sig"; then
+              echo "signatures output missing expected entry: $sig" >&2
+              exit 1
+            fi
+            if ! printf '%s\n' "${digest_lines[@]}" | grep -Eq "^sha384:[0-9a-f]{96}  ${file}$"; then
+              echo "digests output missing sha384 entry for: $file" >&2
+              printf '%s\n' "$DIGESTS" >&2
+              exit 1
+            fi
+            "$pqvcs_sign_bin" verify --key "$EXPECTED_KEY_ID" -- "$file"
+          done
+
   linux:
     name: check (linux)
-    needs: [linux_scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard]
+    needs: [scope, linux_automation, linux_build, linux_static, linux_secondary, linux_shard, linux_sign_action, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -528,54 +665,93 @@ jobs:
         id: gate
         shell: bash
         env:
-          LINUX_SCOPE_RESULT: ${{ needs.linux_scope.result }}
-          LINUX_SCOPE_SKIP: ${{ needs.linux_scope.outputs.skip }}
-          LINUX_SCOPE_LINUX_RUST: ${{ needs.linux_scope.outputs.linux_rust }}
-          LINUX_SCOPE_FAULT: ${{ needs.linux_scope.outputs.fault }}
-          LINUX_SCOPE_NO_DEFAULT: ${{ needs.linux_scope.outputs.no_default }}
-          LINUX_SCOPE_E5: ${{ needs.linux_scope.outputs.e5 }}
-          LINUX_SECONDARY_LANES: ${{ needs.linux_scope.outputs.linux_secondary_lanes }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
+          SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}
+          SCOPE_ACTIONS: ${{ needs.scope.outputs.actions }}
+          SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
+          SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
+          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
+          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
+          SCOPE_E5: ${{ needs.scope.outputs.e5 }}
+          LINUX_SECONDARY_LANES: ${{ needs.scope.outputs.linux_secondary_lanes }}
           LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
           LINUX_SHARD_RESULT: ${{ needs.linux_shard.result }}
+          LINUX_SIGN_ACTION_RESULT: ${{ needs.linux_sign_action.result }}
+          PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "linux_scope result: $LINUX_SCOPE_RESULT (skip=$LINUX_SCOPE_SKIP, linux_rust=$LINUX_SCOPE_LINUX_RUST, fault=$LINUX_SCOPE_FAULT, no_default=$LINUX_SCOPE_NO_DEFAULT, e5=$LINUX_SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
           echo "linux_shard result: $LINUX_SHARD_RESULT"
-          if [[ "$LINUX_SCOPE_RESULT" != "success" ]]; then
-            echo "Linux scope classification failed, was cancelled, or did not complete."
+          echo "linux_sign_action result: $LINUX_SIGN_ACTION_RESULT"
+          echo "prune_target_caches_dry_run result: $PRUNE_TARGET_CACHES_DRY_RUN_RESULT"
+          if [[ "$SCOPE_RESULT" != "success" ]]; then
+            echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$LINUX_SCOPE_SKIP" == "true" ]]; then
+          if [[ "$EVENT_NAME" == "pull_request" && "$SCOPE_SKIP" != "true" && "$SCOPE_CACHE_PRUNING" == "true" ]]; then
+            if [[ "$PRUNE_TARGET_CACHES_DRY_RUN_RESULT" != "success" ]]; then
+              echo "prune_target_caches_dry_run failed, was cancelled, or did not complete (result=$PRUNE_TARGET_CACHES_DRY_RUN_RESULT)."
+              exit 1
+            fi
+          fi
+          need_sign_action=false
+          if [[ "$SCOPE_ACTIONS" == "true" || "$SCOPE_SIGN_ACTION" == "true" ]]; then
+            need_sign_action=true
+          fi
+          sign_action_ok=false
+          if [[ "$need_sign_action" == "true" ]]; then
+            if [[ "$LINUX_SIGN_ACTION_RESULT" == "success" ]]; then
+              sign_action_ok=true
+            fi
+          else
+            if [[ "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ]]; then
+              sign_action_ok=true
+            fi
+          fi
+          if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
-                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
+                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
+                  ( "$LINUX_SIGN_ACTION_RESULT" == "skipped" || "$LINUX_SIGN_ACTION_RESULT" == "success" ) ]]; then
               echo "Linux checks were skipped for draft pull request."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-          elif [[ "$LINUX_SCOPE_LINUX_RUST" != "true" ]]; then
+            echo "Draft pull request had unexpected Linux job result."
+            exit 1
+          elif [[ "$SCOPE_LINUX_RUST" != "true" ]]; then
             if [[ "$LINUX_AUTOMATION_RESULT" == "success" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
-                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) ]]; then
+                  ( "$LINUX_SHARD_RESULT" == "skipped" || "$LINUX_SHARD_RESULT" == "success" ) &&
+                  "$sign_action_ok" == "true" ]]; then
               echo "Linux Rust checks were skipped because this run did not require Linux Rust checks."
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            if [[ "$LINUX_AUTOMATION_RESULT" != "success" ]]; then
+              echo "linux_automation failed, was cancelled, or did not complete (result=$LINUX_AUTOMATION_RESULT)."
+            fi
+            if [[ "$sign_action_ok" != "true" ]]; then
+              echo "linux_sign_action failed, was cancelled, or did not complete (result=$LINUX_SIGN_ACTION_RESULT, required=$need_sign_action)."
+            fi
+            exit 1
           fi
           for flag_pair in \
-            "fault:$LINUX_SCOPE_FAULT" \
-            "no_default:$LINUX_SCOPE_NO_DEFAULT" \
-            "e5:$LINUX_SCOPE_E5"; do
+            "fault:$SCOPE_FAULT" \
+            "no_default:$SCOPE_NO_DEFAULT" \
+            "e5:$SCOPE_E5"; do
             flag_name="${flag_pair%%:*}"
             flag_val="${flag_pair#*:}"
             if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
@@ -596,7 +772,11 @@ jobs:
               failed=1
             fi
           done
-          if [[ "$LINUX_SCOPE_FAULT" == "true" || "$LINUX_SCOPE_NO_DEFAULT" == "true" || "$LINUX_SCOPE_E5" == "true" ]]; then
+          if [[ "$sign_action_ok" != "true" ]]; then
+            echo "linux_sign_action failed, was cancelled, or did not complete (result=$LINUX_SIGN_ACTION_RESULT, required=$need_sign_action)."
+            failed=1
+          fi
+          if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" || "$SCOPE_E5" == "true" ]]; then
             if [[ "$LINUX_SECONDARY_RESULT" != "success" ]]; then
               echo "linux_secondary failed, was cancelled, or was unexpectedly skipped (result=$LINUX_SECONDARY_RESULT)."
               failed=1
@@ -610,10 +790,10 @@ jobs:
           if [[ "$failed" -ne 0 ]]; then
             exit "$failed"
           fi
-          if [[ "$LINUX_SCOPE_FAULT" == "true" && "$LINUX_SCOPE_NO_DEFAULT" == "true" ]]; then
+          if [[ "$SCOPE_FAULT" == "true" && "$SCOPE_NO_DEFAULT" == "true" ]]; then
             echo "verify=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping four-lane feature-qualification merge verification because fault=$LINUX_SCOPE_FAULT and no_default=$LINUX_SCOPE_NO_DEFAULT are outside the changed crate closure."
+            echo "Skipping four-lane feature-qualification merge verification because fault=$SCOPE_FAULT and no_default=$SCOPE_NO_DEFAULT are outside the changed crate closure."
             echo "verify=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Download Linux qualification evidence
@@ -635,60 +815,10 @@ jobs:
           chmod +x "${RUNNER_TEMP}/adapter/pqvcs-feature-qualification-adapter"
           "${RUNNER_TEMP}/adapter/pqvcs-feature-qualification-adapter" --verify-evidence "${RUNNER_TEMP}/qualification-evidence"
 
-  windows_scope:
-    name: check (windows scope)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-    outputs:
-      skip: ${{ steps.gate.outputs.skip }}
-      rust: ${{ steps.scope.outputs.rust }}
-      windows_rust: ${{ steps.scope.outputs.windows_rust }}
-      tier: ${{ steps.scope.outputs.tier }}
-      fault: ${{ steps.scope.outputs.fault }}
-      no_default: ${{ steps.scope.outputs.no_default }}
-      e5: ${{ steps.scope.outputs.e5 }}
-      windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}
-    steps:
-      - name: Draft PR fast-exit
-        id: gate
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          IS_DRAFT: ${{ github.event.pull_request.draft }}
-        run: |
-          if [[ "$EVENT_NAME" == "pull_request" && "$IS_DRAFT" == "true" ]]; then
-            echo "Draft PR: skipping full check suite until marked ready for review."
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.gate.outputs.skip != 'true'
-        with:
-          fetch-depth: 1
-      - name: Classify changed paths
-        id: scope
-        if: steps.gate.outputs.skip != 'true'
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_FORCED: ${{ github.event.forced }}
-          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          GH_REPO: ${{ github.repository }}
-          GITHUB_TOKEN: ${{ github.token }}
-          WORKFLOW_FILE: check.yml
-          REF_NAME: ${{ github.ref_name }}
-          CURRENT_RUN_ID: ${{ github.run_id }}
-        run: scripts/ci-scope.sh
-
   windows_build:
     name: check (windows build)
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -777,7 +907,7 @@ jobs:
         shell: pwsh
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
         run: |
           $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
@@ -799,7 +929,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Build Windows nextest archive
@@ -814,9 +944,16 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $pruneArgs = @("--target", "target", "--marker", "$env:RUNNER_TEMP\target-cache-marker.json", "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
+          if ($env:EVENT_NAME -eq "pull_request") {
+            $pruneArgs += "--dry-run"
+          }
+          python scripts/prune-target-cache.py @pruneArgs
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -826,8 +963,8 @@ jobs:
 
   windows_fault_build:
     name: check (windows fault build)
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && needs.windows_scope.outputs.fault == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -914,7 +1051,7 @@ jobs:
         shell: pwsh
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
         run: |
           $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
@@ -936,7 +1073,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Build Windows fault nextest archive
@@ -951,9 +1088,16 @@ jobs:
           if-no-files-found: error
           compression-level: 0
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $pruneArgs = @("--target", "target", "--marker", "$env:RUNNER_TEMP\target-cache-marker.json", "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
+          if ($env:EVENT_NAME -eq "pull_request") {
+            $pruneArgs += "--dry-run"
+          }
+          python scripts/prune-target-cache.py @pruneArgs
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -963,8 +1107,8 @@ jobs:
 
   windows_static:
     name: check (windows static)
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true'
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -1049,19 +1193,13 @@ jobs:
         shell: pwsh
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
         run: |
           $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
           Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
           python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Cache cargo-deny
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny*
-          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Check preinstalled cargo-deny
         id: preinstalled
         shell: bash
@@ -1069,18 +1207,32 @@ jobs:
           if [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
             echo "deny=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Cache cargo-deny
+        id: cargo_deny_cache
+        if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny*
+          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
       - name: Install cargo-deny
-        if: steps.preinstalled.outputs.deny != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: cargo-deny@0.22.3
       - name: Run Windows static checks
         shell: pwsh
         run: ./scripts/check.ps1 -CiStatic -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $pruneArgs = @("--target", "target", "--marker", "$env:RUNNER_TEMP\target-cache-marker.json", "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
+          if ($env:EVENT_NAME -eq "pull_request") {
+            $pruneArgs += "--dry-run"
+          }
+          python scripts/prune-target-cache.py @pruneArgs
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1090,14 +1242,14 @@ jobs:
 
   windows_secondary:
     name: check (windows ${{ matrix.lane }})
-    needs: [windows_scope]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && (needs.windows_scope.outputs.no_default == 'true' || needs.windows_scope.outputs.e5 == 'true')
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        lane: ${{ fromJSON(needs.windows_scope.outputs.windows_secondary_lanes || '[]') }}
+        lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}
     env:
       CARGO_INCREMENTAL: 0
       RUSTC_WRAPPER: ""
@@ -1180,7 +1332,7 @@ jobs:
         shell: pwsh
         run: python scripts/prune-target-cache.py --restore-mtimes --target target
       - name: Prepare target cache pruning
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
         run: |
           $activeUnits = Join-Path $env:RUNNER_TEMP "cargo-active-units.jsonl"
@@ -1196,16 +1348,23 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Run scripts/check.ps1 (-CiLane ${{ matrix.lane }})
         shell: pwsh
         run: ./scripts/check.ps1 -CiLane ${{ matrix.lane }} -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Prune stale target artifacts
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         shell: pwsh
-        run: python scripts/prune-target-cache.py --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json" --active-units "$env:RUNNER_TEMP\cargo-active-units.jsonl"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          $pruneArgs = @("--target", "target", "--marker", "$env:RUNNER_TEMP\target-cache-marker.json", "--active-units", "$env:RUNNER_TEMP\cargo-active-units.jsonl")
+          if ($env:EVENT_NAME -eq "pull_request") {
+            $pruneArgs += "--dry-run"
+          }
+          python scripts/prune-target-cache.py @pruneArgs
       - name: Save target cache
         if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1215,8 +1374,8 @@ jobs:
 
   windows_fault:
     name: check (windows fault shard ${{ matrix.shard }})
-    needs: [windows_scope, windows_fault_build]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && needs.windows_scope.outputs.fault == 'true'
+    needs: [scope, windows_fault_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1286,7 +1445,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Download Windows fault nextest archive
@@ -1300,8 +1459,8 @@ jobs:
 
   windows_shard:
     name: check (windows shard ${{ matrix.shard }})
-    needs: [windows_scope, windows_build]
-    if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    needs: [scope, windows_build]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: windows-latest
     timeout-minutes: 60
     strategy:
@@ -1371,7 +1530,7 @@ jobs:
           fi
       - name: Install cargo-nextest
         if: steps.preinstalled.outputs.nextest != 'true'
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
         with:
           tool: nextest@0.9.152
       - name: Download Windows nextest archive
@@ -1385,7 +1544,7 @@ jobs:
 
   windows:
     name: check (windows)
-    needs: [windows_scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
+    needs: [scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1393,16 +1552,16 @@ jobs:
       - name: Require Windows checks to pass
         shell: bash
         env:
-          WINDOWS_SCOPE_RESULT: ${{ needs.windows_scope.result }}
-          WINDOWS_SCOPE_SKIP: ${{ needs.windows_scope.outputs.skip }}
-          WINDOWS_SCOPE_WINDOWS_RUST: ${{ needs.windows_scope.outputs.windows_rust }}
-          WINDOWS_SCOPE_TIER: ${{ needs.windows_scope.outputs.tier }}
+          SCOPE_RESULT: ${{ needs.scope.result }}
+          SCOPE_SKIP: ${{ needs.scope.outputs.skip }}
+          SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}
+          SCOPE_TIER: ${{ needs.scope.outputs.tier }}
           EVENT_NAME: ${{ github.event_name }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
-          WINDOWS_SCOPE_FAULT: ${{ needs.windows_scope.outputs.fault }}
-          WINDOWS_SCOPE_NO_DEFAULT: ${{ needs.windows_scope.outputs.no_default }}
-          WINDOWS_SCOPE_E5: ${{ needs.windows_scope.outputs.e5 }}
-          WINDOWS_SECONDARY_LANES: ${{ needs.windows_scope.outputs.windows_secondary_lanes }}
+          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
+          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
+          SCOPE_E5: ${{ needs.scope.outputs.e5 }}
+          WINDOWS_SECONDARY_LANES: ${{ needs.scope.outputs.windows_secondary_lanes }}
           WINDOWS_BUILD_RESULT: ${{ needs.windows_build.result }}
           WINDOWS_FAULT_BUILD_RESULT: ${{ needs.windows_fault_build.result }}
           WINDOWS_STATIC_RESULT: ${{ needs.windows_static.result }}
@@ -1410,18 +1569,18 @@ jobs:
           WINDOWS_FAULT_RESULT: ${{ needs.windows_fault.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
-          echo "windows_scope result: $WINDOWS_SCOPE_RESULT (skip=$WINDOWS_SCOPE_SKIP, windows_rust=$WINDOWS_SCOPE_WINDOWS_RUST, tier=$WINDOWS_SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$WINDOWS_SCOPE_FAULT, no_default=$WINDOWS_SCOPE_NO_DEFAULT, e5=$WINDOWS_SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_fault_build result: $WINDOWS_FAULT_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
           echo "windows_fault result: $WINDOWS_FAULT_RESULT"
           echo "windows_shard result: $WINDOWS_SHARD_RESULT"
-          if [[ "$WINDOWS_SCOPE_RESULT" != "success" ]]; then
-            echo "Windows scope classification failed, was cancelled, or did not complete."
+          if [[ "$SCOPE_RESULT" != "success" ]]; then
+            echo "Scope classification failed, was cancelled, or did not complete."
             exit 1
           fi
-          if [[ "$WINDOWS_SCOPE_SKIP" == "true" || "$WINDOWS_SCOPE_WINDOWS_RUST" != "true" ]]; then
+          if [[ "$SCOPE_SKIP" == "true" || "$SCOPE_WINDOWS_RUST" != "true" ]]; then
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_FAULT_BUILD_RESULT" == "skipped" || "$WINDOWS_FAULT_BUILD_RESULT" == "success" ) &&
                   ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
@@ -1433,9 +1592,9 @@ jobs:
             fi
           fi
           for flag_pair in \
-            "fault:$WINDOWS_SCOPE_FAULT" \
-            "no_default:$WINDOWS_SCOPE_NO_DEFAULT" \
-            "e5:$WINDOWS_SCOPE_E5"; do
+            "fault:$SCOPE_FAULT" \
+            "no_default:$SCOPE_NO_DEFAULT" \
+            "e5:$SCOPE_E5"; do
             flag_name="${flag_pair%%:*}"
             flag_val="${flag_pair#*:}"
             if [[ "$flag_val" != "true" && "$flag_val" != "false" ]]; then
@@ -1454,7 +1613,7 @@ jobs:
               failed=1
             fi
           done
-          if [[ "$WINDOWS_SCOPE_FAULT" == "true" ]]; then
+          if [[ "$SCOPE_FAULT" == "true" ]]; then
             for pair in \
               "windows_fault_build:$WINDOWS_FAULT_BUILD_RESULT" \
               "windows_fault:$WINDOWS_FAULT_RESULT"; do
@@ -1477,7 +1636,7 @@ jobs:
               fi
             done
           fi
-          if [[ "$WINDOWS_SCOPE_NO_DEFAULT" == "true" || "$WINDOWS_SCOPE_E5" == "true" ]]; then
+          if [[ "$SCOPE_NO_DEFAULT" == "true" || "$SCOPE_E5" == "true" ]]; then
             if [[ "$WINDOWS_SECONDARY_RESULT" != "success" ]]; then
               echo "windows_secondary failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_SECONDARY_RESULT)."
               failed=1
@@ -1518,3 +1677,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1
+
+  prune_target_caches_dry_run:
+    name: prune target caches (dry-run)
+    needs: [scope]
+    if: github.event_name == 'pull_request' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.cache_pruning == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Dry-run prune superseded caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run

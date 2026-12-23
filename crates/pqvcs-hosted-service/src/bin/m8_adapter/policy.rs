@@ -7,19 +7,19 @@ use pqvcs_hosted_store::HostedStateStore;
 use pqvcs_kernel::crypto::keys::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::canonical_policy_digest;
-use pqvcs_server_core::hosted_enrollment::{
+use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_hosted::hosted_scope::{
+    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService, ScopedPolicyRelease,
+};
+use pqvcs_server_proofs::change_proof::canonical_policy_digest;
+use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedPolicyPin, HostedScope as CoreScope,
     RetentionTerms, TransferChoices,
 };
-use pqvcs_server_core::hosted_policy::{
+use pqvcs_wire::hosted_policy::{
     evaluate_policy_activation, AuthenticatedPolicyRelease, HostedPolicyReleaseFacts,
     PolicyActivationDecision, PolicyActivationPins,
 };
-use pqvcs_server_core::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService, ScopedPolicyRelease,
-};
-use pqvcs_server_core::storage::FenceToken;
 use serde_json::{json, Value};
 
 use super::common::{
@@ -871,7 +871,7 @@ pub(crate) fn execute(
 
 #[cfg(test)]
 mod tests {
-    use pqvcs_server_core::hosted_enrollment::HostedRepositoryIdentity;
+    use pqvcs_wire::hosted_enrollment::HostedRepositoryIdentity;
     use serde_json::json;
 
     use super::super::test_support::empty_runtime;

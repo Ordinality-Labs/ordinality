@@ -255,7 +255,8 @@ impl SecretKey {
         }
     }
 
-    /// Loads a Secret_Key_Text (Requirements 2.5 to 2.7, 2.12).
+    /// Loads a Secret_Key_Text and returns both the decoded [`SecretKey`] and
+    /// its validated [`KeyPair`] (Requirements 2.5 to 2.7, 2.12).
     ///
     /// Accepts exactly [`SECRET_KEY_TEXT_PREFIX`], lowercase hex digits, and at
     /// most one trailing `\n` or `\r\n`. Then decodes the record and rebuilds
@@ -263,7 +264,7 @@ impl SecretKey {
     /// Key_ID. Every failure is [`KernelError::SecretKey`] with a fixed
     /// message, except [`KernelError::ContextUnavailable`] for an RFC-bound
     /// key in an Interim_Build.
-    pub fn from_text(text: &str) -> Result<Self, KernelError> {
+    pub fn from_text_with_key_pair(text: &str) -> Result<(Self, KeyPair), KernelError> {
         let rest = text
             .strip_prefix(SECRET_KEY_TEXT_PREFIX)
             .ok_or(KernelError::SecretKey("not a secret key text"))?;
@@ -290,7 +291,20 @@ impl SecretKey {
         hex::decode_to_slice(digits, bytes.as_mut_slice())
             .map_err(|_| KernelError::SecretKey("secret key text is not lowercase hexadecimal"))?;
         let key = Self::decode(bytes.as_slice()).map_err(secret_decode_error)?;
-        key.key_pair()?;
+        let pair = key.key_pair()?;
+        Ok((key, pair))
+    }
+
+    /// Loads a Secret_Key_Text (Requirements 2.5 to 2.7, 2.12).
+    ///
+    /// Accepts exactly [`SECRET_KEY_TEXT_PREFIX`], lowercase hex digits, and at
+    /// most one trailing `\n` or `\r\n`. Then decodes the record and rebuilds
+    /// the key pair with [`key_pair`](Self::key_pair), which checks the
+    /// Key_ID. Every failure is [`KernelError::SecretKey`] with a fixed
+    /// message, except [`KernelError::ContextUnavailable`] for an RFC-bound
+    /// key in an Interim_Build.
+    pub fn from_text(text: &str) -> Result<Self, KernelError> {
+        let (key, _pair) = Self::from_text_with_key_pair(text)?;
         Ok(key)
     }
 
@@ -396,16 +410,20 @@ impl KeyPair {
         } else {
             None
         };
+        if alg.is_composite() {
+            let ecdsa_form = private
+                .as_slice()
+                .get(MLDSA_SEED_LEN..)
+                .ok_or(KernelError::SecretKey("private key has the wrong length"))?;
+            check_ecdsa_form(ecdsa_form).map_err(KernelError::SecretKey)?;
+        }
         let generated = KeyPair::from_parts(alg, mldsa, ecdsa)?;
         let secret = SecretKey {
             alg,
             private: SecretBytes(private),
             key_id: generated.key_id(),
         };
-        // Load the exported bytes back, so a pair is only ever returned with a
-        // Secret_Key that reproduces it.
-        let pair = secret.key_pair()?;
-        Ok((pair, secret))
+        Ok((generated, secret))
     }
 }
 
@@ -803,6 +821,59 @@ mod backend_tests {
             assert!(matches!(err, KernelError::SecretKey(_)), "{err:?}");
             check(&format!("{err}"));
             check(&format!("{err:?}"));
+        }
+    }
+
+    #[test]
+    fn from_text_with_key_pair_matches_from_text_and_validates() {
+        for profile in Profile::ALL {
+            let (generated, secret) = KeyPair::generate_exportable(profile).unwrap();
+            let rebuilt = secret.key_pair().unwrap();
+            assert_eq!(rebuilt.alg(), generated.alg());
+            assert_eq!(rebuilt.profile(), generated.profile());
+            assert_eq!(rebuilt.key_id(), generated.key_id());
+            assert_eq!(rebuilt.public(), generated.public());
+
+            let text = secret.to_text().unwrap();
+            let (loaded_secret, loaded_pair) =
+                SecretKey::from_text_with_key_pair(text.as_str()).unwrap();
+            assert_eq!(loaded_secret, secret);
+            assert_eq!(loaded_pair.alg(), generated.alg());
+            assert_eq!(loaded_pair.key_id(), generated.key_id());
+            assert_eq!(loaded_pair.public(), generated.public());
+
+            let sig_generated = generated.sign(b"round-trip").unwrap();
+            verify_signature(loaded_pair.public(), b"round-trip", &sig_generated).unwrap();
+            let sig_loaded = loaded_pair.sign(b"round-trip").unwrap();
+            verify_signature(generated.public(), b"round-trip", &sig_loaded).unwrap();
+        }
+
+        // Corrupt text and mismatched Key_ID are rejected identically.
+        let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+        let mut id_changed = secret.encode().unwrap();
+        *id_changed.last_mut().unwrap() ^= 1;
+        for bad in [
+            "not-a-key".to_owned(),
+            format!("{SECRET_KEY_TEXT_PREFIX}zz"),
+            text_of(&id_changed),
+        ] {
+            assert!(is_secret_key_error(SecretKey::from_text_with_key_pair(
+                &bad
+            )));
+        }
+
+        // An RFC-bound composite key returns ContextUnavailable in an interim build.
+        let rfc_text = text_of(&rfc_composite_encoding(
+            SigAlgorithm::CompositeMlDsa87EcdsaP384,
+        ));
+        let loaded = SecretKey::from_text_with_key_pair(&rfc_text);
+        if cfg!(feature = "mldsa-context") {
+            let (key, pair) = loaded.unwrap();
+            assert_eq!(key.alg(), SigAlgorithm::CompositeMlDsa87EcdsaP384);
+            assert_eq!(pair.alg(), SigAlgorithm::CompositeMlDsa87EcdsaP384);
+            assert_eq!(pair.key_id(), key.key_id());
+        } else {
+            assert!(matches!(loaded, Err(KernelError::ContextUnavailable)));
         }
     }
 }

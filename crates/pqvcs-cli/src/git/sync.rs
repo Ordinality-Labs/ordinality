@@ -12,28 +12,24 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
-    parse_commit_body, GitCommitRecord, GitId, GitLink, GitObjectType, GitSyncRecord, HeadState,
+    parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord, HeadState,
 };
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::attributes::Attributes;
 use super::binary::Git;
-use super::config::{self, GitConfig};
-use super::convert::{self, AttributeScratch, Smudged};
+use super::config::{self, FoundGitConfig, GitConfig};
 use super::drift::{branch_for_ref, tag_for_ref};
 use super::export::ExportReport;
 use super::index::{self, CaptureOutcome, MarkOutcome, PendingReset, ResetOutcome, ResetTarget};
 use super::mapping::Mapping;
-use super::objects::{parse_tree, CatFile, GitTreeEntry};
+use super::objects::{loose_object_exists, CatFile, CatFileCheck};
 use super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
 use super::MAX_EXPORT_MARKER_BYTES;
 use crate::display::escape;
@@ -41,294 +37,28 @@ use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, Repo};
 use crate::wc::checkout::RESCUE_DESCRIPTION;
-use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::state::{PathState, WcState};
-use crate::wc::tree::TreeBudget;
 use crate::CliError;
 
-/// The marker's file name in `.sor/git` (Requirement 13.2).
+/// The marker's file name in `.ord/git` (Requirement 13.2).
 pub const MARKER: &str = "export-pending";
 
-/// Test-only: overrides each index-lock retry sleep in milliseconds in place of
-/// `INDEX_LOCK_BACKOFF_MS` when built with debug assertions or `test-utils`.
-#[cfg(any(debug_assertions, feature = "test-utils"))]
-pub const INDEX_RETRY_DELAY_ENV: &str = "ORD_TEST_INDEX_RETRY_MS";
-
-#[cfg(any(debug_assertions, feature = "test-utils"))]
-fn index_retry_delay_ms(default_ms: u64, var: Option<&str>) -> u64 {
-    var.and_then(|v| v.parse().ok()).unwrap_or(default_ms)
-}
-
-/// Waits between index-lock retry attempts in production; unit tests invoke
-/// the thread-local hook without sleeping so backoff schedules stay intact.
-#[cfg(not(test))]
-fn wait_for_index_retry(ms: u64) {
-    #[cfg(any(debug_assertions, feature = "test-utils"))]
-    let ms = index_retry_delay_ms(ms, std::env::var(INDEX_RETRY_DELAY_ENV).ok().as_deref());
-    if ms > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
-    }
-}
-
+mod retry;
+use retry::wait_for_index_retry;
+#[cfg(debug_assertions)]
+pub use retry::INDEX_RETRY_DELAY_ENV;
 #[cfg(test)]
-type IndexRetryWaitHook = Box<dyn FnMut(u64)>;
-
-#[cfg(test)]
-thread_local! {
-    static INDEX_RETRY_WAIT_HOOK: std::cell::RefCell<Option<IndexRetryWaitHook>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-fn wait_for_index_retry(ms: u64) {
-    INDEX_RETRY_WAIT_HOOK.with(|hook| {
-        if let Some(callback) = hook.borrow_mut().as_mut() {
-            callback(ms);
-        }
-    });
-}
+use retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
 
 /// The test-only fault-injection hook, in the same style as checkout's.
 /// Built only for unit tests and with the `fault-injection` feature, which is
 /// off by default.
 #[cfg(any(test, feature = "fault-injection"))]
-pub mod fault {
-    use std::cell::RefCell;
-
-    use pqvcs_kernel::KernelError;
-
-    use crate::error::CliError;
-
-    /// Where the hook is called.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum Point {
-        /// The export marker was written and flushed.
-        MarkerWritten,
-        /// The Managed_Ref transaction is about to start.
-        BeforeRefsTransaction,
-        /// The Managed_Ref transaction committed in Git, before its durability barrier.
-        BeforeRefsBarrier,
-        /// The Managed_Ref transaction committed, before `HEAD` was written.
-        RefsWritten,
-        /// `HEAD` was written in Git, before its durability barrier.
-        BeforeHeadBarrier,
-        /// `HEAD` was written, before the index update.
-        HeadWritten,
-        /// An index rescue Operation was appended.
-        RescueRecorded,
-        /// The staged tree was captured, before the index reset.
-        IndexCaptured,
-        /// The replacement index was written and flushed, before the lock.
-        IndexReplacementStaged,
-        /// The owned index lock was acquired, before the compare-and-swap.
-        IndexLockAcquired,
-        /// The replacement index was renamed over `.git/index`, before the
-        /// owned lock was removed.
-        IndexRenamed,
-        /// The index update finished, before the export Operation.
-        IndexDone,
-        /// The export Operation was appended, before marker removal.
-        OperationRecorded,
-    }
-
-    type Hook = Box<dyn FnMut(&Point) -> bool>;
-
-    thread_local! {
-        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
-    }
-
-    /// Installs `hook` for this thread. It returns `true` to stop the command
-    /// at that point with an error.
-    pub fn set(hook: impl FnMut(&Point) -> bool + 'static) {
-        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
-    }
-
-    /// Removes this thread's hook.
-    pub fn clear() {
-        HOOK.with(|h| *h.borrow_mut() = None);
-    }
-
-    pub(crate) fn hit(point: Point) -> Result<(), CliError> {
-        let stop = HOOK.with(|h| h.borrow_mut().as_mut().is_some_and(|f| f(&point)));
-        if stop {
-            return Err(CliError::Kernel(KernelError::InvalidParams(
-                "fault injected",
-            )));
-        }
-        #[cfg(feature = "fault-injection")]
-        process::hit(&point)?;
-        Ok(())
-    }
-
-    impl Point {
-        /// The point's name in [`process::FAULT_ENV`].
-        pub fn name(&self) -> &'static str {
-            match self {
-                Self::MarkerWritten => "marker-written",
-                Self::BeforeRefsTransaction => "before-refs-transaction",
-                Self::BeforeRefsBarrier => "before-refs-barrier",
-                Self::RefsWritten => "refs-written",
-                Self::BeforeHeadBarrier => "before-head-barrier",
-                Self::HeadWritten => "head-written",
-                Self::RescueRecorded => "rescue-recorded",
-                Self::IndexCaptured => "index-captured",
-                Self::IndexReplacementStaged => "index-replacement-staged",
-                Self::IndexLockAcquired => "index-lock-acquired",
-                Self::IndexRenamed => "index-renamed",
-                Self::IndexDone => "index-done",
-                Self::OperationRecorded => "operation-recorded",
-            }
-        }
-
-        /// The point named `name`, if there is one.
-        pub fn from_name(name: &str) -> Option<Self> {
-            [
-                Self::MarkerWritten,
-                Self::BeforeRefsTransaction,
-                Self::BeforeRefsBarrier,
-                Self::RefsWritten,
-                Self::BeforeHeadBarrier,
-                Self::HeadWritten,
-                Self::RescueRecorded,
-                Self::IndexCaptured,
-                Self::IndexReplacementStaged,
-                Self::IndexLockAcquired,
-                Self::IndexRenamed,
-                Self::IndexDone,
-                Self::OperationRecorded,
-            ]
-            .into_iter()
-            .find(|point| point.name() == name)
-        }
-    }
-
-    /// Process-level faults for harnesses that drive the `ord` binary
-    /// (Experiment 2), so a crash lands at the same code boundary on every
-    /// platform without wrapping Git. `ORD_TEST_FAULT=<point>` exits the
-    /// process at the first hit of `<point>` with [`FAULT_EXIT`], skipping
-    /// every destructor as a crash would; `<point>:pause` instead waits there
-    /// until `<point>.release` exists. Either way `<point>.reached` is written
-    /// to `ORD_TEST_FAULT_DIR` first.
-    #[cfg(feature = "fault-injection")]
-    pub mod process {
-        use std::fs::File;
-        use std::path::{Path, PathBuf};
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::thread;
-        use std::time::{Duration, Instant};
-
-        use pqvcs_kernel::KernelError;
-
-        use super::Point;
-        use crate::error::CliError;
-
-        /// Names the point and action.
-        pub const FAULT_ENV: &str = "ORD_TEST_FAULT";
-        /// The directory for the `.reached` and `.release` files.
-        pub const FAULT_DIR_ENV: &str = "ORD_TEST_FAULT_DIR";
-        /// The exit status of an injected exit.
-        pub const FAULT_EXIT: i32 = 86;
-        /// How long a pause waits for its release file.
-        pub const PAUSE_LIMIT: Duration = Duration::from_secs(120);
-
-        /// What to do at the point.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum Action {
-            /// Exit the process.
-            Exit,
-            /// Wait for the release file, then continue.
-            Pause,
-        }
-
-        /// Parses a [`FAULT_ENV`] value.
-        pub fn parse(spec: &str) -> Option<(Point, Action)> {
-            let (name, action) = match spec.split_once(':') {
-                None => (spec, Action::Exit),
-                Some((name, "pause")) => (name, Action::Pause),
-                Some((name, "exit")) => (name, Action::Exit),
-                Some(_) => return None,
-            };
-            Point::from_name(name).map(|point| (point, action))
-        }
-
-        static FIRED: AtomicBool = AtomicBool::new(false);
-
-        fn invalid(reason: &'static str) -> CliError {
-            CliError::Kernel(KernelError::InvalidParams(reason))
-        }
-
-        fn io(path: &Path, source: std::io::Error) -> CliError {
-            CliError::Io {
-                path: path.to_path_buf(),
-                source,
-            }
-        }
-
-        pub(in crate::git::sync) fn hit(point: &Point) -> Result<(), CliError> {
-            let Some(spec) = crate::env::var_os(FAULT_ENV) else {
-                return Ok(());
-            };
-            let (target, action) = spec
-                .to_str()
-                .and_then(parse)
-                .ok_or_else(|| invalid("ORD_TEST_FAULT names no export fault point"))?;
-            if target != *point || FIRED.swap(true, Ordering::SeqCst) {
-                return Ok(());
-            }
-            let dir = crate::env::var_os(FAULT_DIR_ENV)
-                .map(PathBuf::from)
-                .ok_or_else(|| invalid("ORD_TEST_FAULT needs ORD_TEST_FAULT_DIR"))?;
-            let reached = dir.join(format!("{}.reached", point.name()));
-            File::create(&reached)
-                .and_then(|file| file.sync_all())
-                .map_err(|source| io(&reached, source))?;
-            match action {
-                Action::Exit => {
-                    eprintln!("ord: test fault: exiting at {}", point.name());
-                    std::process::exit(FAULT_EXIT);
-                }
-                Action::Pause => {
-                    let release = dir.join(format!("{}.release", point.name()));
-                    let start = Instant::now();
-                    while !release.exists() {
-                        if start.elapsed() > PAUSE_LIMIT {
-                            return Err(invalid("ORD_TEST_FAULT pause was never released"));
-                        }
-                        thread::sleep(Duration::from_millis(10));
-                    }
-                    Ok(())
-                }
-            }
-        }
-    }
-}
+pub mod fault;
 
 /// Normal builds: the points exist and do nothing.
 #[cfg(not(any(test, feature = "fault-injection")))]
-pub(crate) mod fault {
-    use crate::error::CliError;
-
-    #[allow(dead_code)]
-    pub(crate) enum Point {
-        MarkerWritten,
-        BeforeRefsTransaction,
-        BeforeRefsBarrier,
-        RefsWritten,
-        BeforeHeadBarrier,
-        HeadWritten,
-        RescueRecorded,
-        IndexCaptured,
-        IndexReplacementStaged,
-        IndexLockAcquired,
-        IndexRenamed,
-        IndexDone,
-        OperationRecorded,
-    }
-
-    pub(crate) fn hit(_point: Point) -> Result<(), CliError> {
-        Ok(())
-    }
-}
+pub(crate) mod fault;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingStage {
@@ -413,8 +143,12 @@ fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
+fn store_in<T: Canonical>(store: &dyn ObjectStore, object: &T) -> Result<ObjectId, CliError> {
+    Ok(store.put(&object.encode()?)?)
+}
+
 fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
-    Ok(repo.store().put(&object.encode()?)?)
+    store_in(repo.store(), object)
 }
 
 fn render_head(head: &HeadState) -> String {
@@ -495,7 +229,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
         let _ = fs::remove_file(&temp);
         return Err(io_err(&temp, source));
     }
-    if let Err(source) = fs::rename(&temp, &path) {
+    if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &path) {
         let _ = fs::remove_file(&temp);
         return Err(io_err(&path, source));
     }
@@ -554,12 +288,12 @@ fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<
         }
         Ok(BoundedFile::NotRegular) => {
             return Err(CliError::GitData(
-                ".sor/git/export-pending is not a regular file",
+                ".ord/git/export-pending is not a regular file",
             ));
         }
         Ok(BoundedFile::TooLarge) => {
             return Err(CliError::GitData(
-                ".sor/git/export-pending exceeds size limit",
+                ".ord/git/export-pending exceeds size limit",
             ));
         }
         Err(e) => return Err(io_err(&path, e)),
@@ -726,9 +460,14 @@ fn print_git_ownership_refused(message: &str) {
     ));
 }
 
-/// Whether the Bridge's remembered skip-worktree marks differ from `WcState`.
-pub(crate) fn marks_need_update(repo: &Repo) -> Result<bool, CliError> {
-    Ok(mark_plan(repo)?.changed)
+/// Whether the Bridge's remembered skip-worktree marks differ from `WcState`,
+/// reusing cached `WcState` and `bridge_marked` sets when already loaded.
+pub(crate) fn marks_need_update_with_cache(
+    repo: &Repo,
+    wc_state: Option<&WcState>,
+    bridge_marked: Option<&BTreeSet<Vec<u8>>>,
+) -> Result<bool, CliError> {
+    Ok(mark_plan_with_cache(repo, wc_state, bridge_marked)?.changed)
 }
 
 fn sync_ref_map(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
@@ -762,8 +501,9 @@ fn filter_updates(
     let mut updates = Vec::new();
     let mut deferred = false;
     for update in planned {
-        let skip_for_operation =
-            operation.is_some() && attached.is_some_and(|name| name == update.name.as_slice());
+        let skip_for_operation = operation.is_some()
+            && (update.name.starts_with(b"refs/heads/")
+                || attached.is_some_and(|name| name == update.name.as_slice()));
         if skip_for_operation {
             deferred = true;
             print_warning(&format!(
@@ -822,6 +562,15 @@ fn apply_refs_and_head(
     head: Option<HeadUpdate>,
 ) -> Result<(), ApplyRefsError> {
     fault::hit(fault::Point::BeforeRefsTransaction).map_err(ApplyRefsError::Cli)?;
+    if !fault::split_refs_and_head()
+        && !updates.is_empty()
+        && head.is_some()
+        && refs::can_unify_transaction(git, updates, head.as_ref())
+    {
+        refs::transaction(cfg, git, updates, head.as_ref(), "export")
+            .map_err(ApplyRefsError::Refs)?;
+        return Ok(());
+    }
     refs::transaction(cfg, git, updates, None, "export").map_err(ApplyRefsError::Refs)?;
     fault::hit(fault::Point::RefsWritten).map_err(ApplyRefsError::Cli)?;
     if let Some(head) = head {
@@ -848,8 +597,15 @@ impl From<KernelError> for AttemptError {
     }
 }
 
-fn commit_tree(git: &Git, id: &GitId) -> Result<Option<GitId>, CliError> {
-    let mut reader = CatFile::start(git)?;
+fn commit_tree_with(
+    git: &Git,
+    reader: &mut Option<CatFile>,
+    id: &GitId,
+) -> Result<Option<GitId>, CliError> {
+    let reader = match reader {
+        Some(reader) => reader,
+        slot => slot.insert(CatFile::start(git)?),
+    };
     let Some((kind, body)) = reader.read(id)? else {
         return Ok(None);
     };
@@ -860,22 +616,62 @@ fn commit_tree(git: &Git, id: &GitId) -> Result<Option<GitId>, CliError> {
     Ok(Some(parsed.tree))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn resolve_commit_tree(
+    repo: &Repo,
+    mapping: &Mapping,
+    git: &Git,
+    cfg: &GitConfig,
+    planned: &GitSyncRecord,
+    reader: &mut Option<CatFile>,
+    allow_recorded: bool,
+    commit: &GitId,
+) -> Result<Option<GitId>, CliError> {
+    if allow_recorded {
+        if let Some(tree) = recorded_target_tree(
+            repo,
+            mapping,
+            cfg,
+            planned,
+            &ResetTarget::Commit(commit.clone()),
+        )? {
+            return Ok(Some(tree));
+        }
+    }
+    commit_tree_with(git, reader, commit)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_target_tree(
+    repo: &Repo,
+    mapping: &Mapping,
+    git: &Git,
+    cfg: &GitConfig,
+    planned: &GitSyncRecord,
+    reader: &mut Option<CatFile>,
+    allow_recorded: bool,
+    target: &ResetTarget,
+) -> Result<Option<GitId>, CliError> {
+    match target {
+        ResetTarget::Commit(commit) => resolve_commit_tree(
+            repo,
+            mapping,
+            git,
+            cfg,
+            planned,
+            reader,
+            allow_recorded,
+            commit,
+        ),
+        ResetTarget::Empty => Ok(Some(index::empty_tree(cfg.object_format))),
+    }
+}
+
 fn current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliError> {
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "Git export needs a current view",
     ))?;
     load(repo, view_id)
-}
-
-fn target_tree(
-    git: &Git,
-    cfg: &GitConfig,
-    target: &ResetTarget,
-) -> Result<Option<GitId>, CliError> {
-    match target {
-        ResetTarget::Commit(commit) => commit_tree(git, commit),
-        ResetTarget::Empty => Ok(Some(index::empty_tree(cfg.object_format))),
-    }
 }
 
 /// The tree of an index reset target already known through the operation
@@ -912,302 +708,18 @@ fn recorded_target_tree(
     Ok(None)
 }
 
-fn working_tree_for_comparison(
-    repo: &Repo,
-    idx: &OpIndex,
-    git: &Git,
-    cfg: &GitConfig,
-    target: &ResetTarget,
-) -> Result<Option<GitId>, CliError> {
+fn working_copy_matches_first_parent(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
     let view = current_view(repo, idx)?;
     let working: Change = load(repo, &view.working_copy)?;
     let Some(parent_id) = working.parents.first() else {
-        return Ok(None);
+        return Ok(false);
     };
     let parent: Change = load(repo, parent_id)?;
-    if parent.tree != working.tree {
-        return Ok(None);
-    }
-    target_tree(git, cfg, target)
+    Ok(parent.tree == working.tree)
 }
 
-fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
-    let mut e = Encoder::new(DomainTag::BLOB);
-    e.bytes(data);
-    Ok(store.put(&e.finish()?)?)
-}
-
-fn join_path(path: &[u8], name: &[u8]) -> Vec<u8> {
-    let mut out = path.to_vec();
-    if !out.is_empty() {
-        out.push(b'/');
-    }
-    out.extend_from_slice(name);
-    out
-}
-
-struct RescueFrame {
-    parent_name: Option<Vec<u8>>,
-    prefix: Vec<u8>,
-    depth: usize,
-    entries: std::vec::IntoIter<GitTreeEntry>,
-    converted: Vec<TreeEntry>,
-}
-
-struct RescueTreeImporter<'a> {
-    repo: &'a Repo,
-    git: &'a Git,
-    cfg: &'a GitConfig,
-    attrs: &'a Attributes,
-    reader: &'a mut CatFile,
-    scratch: AttributeScratch,
-    warnings: Vec<String>,
-}
-
-impl RescueTreeImporter<'_> {
-    fn object(&mut self, id: &GitId, expected: GitObjectType) -> Result<Vec<u8>, CliError> {
-        match self.reader.read(id)? {
-            Some((kind, body)) if kind == expected => Ok(body),
-            Some(_) => Err(CliError::GitData(
-                "unexpected object type in staged Git tree",
-            )),
-            None => Err(CliError::GitData("staged Git tree object is missing")),
-        }
-    }
-
-    fn enter_directory(
-        &mut self,
-        budget: &mut TreeBudget,
-        parent_name: Option<Vec<u8>>,
-        id: &GitId,
-        prefix: Vec<u8>,
-        depth: usize,
-    ) -> Result<RescueFrame, CliError> {
-        let body = self.object(id, GitObjectType::Tree)?;
-        let entries = parse_tree(self.cfg.object_format, &body)?;
-        budget.enter_raw(
-            depth,
-            prefix.len(),
-            entries.iter().map(|entry| entry.name.len()),
-        )?;
-        Ok(RescueFrame {
-            parent_name,
-            prefix,
-            depth,
-            entries: entries.into_iter(),
-            converted: Vec::new(),
-        })
-    }
-
-    fn tree(&mut self, id: &GitId, prefix: &[u8]) -> Result<ObjectId, CliError> {
-        let mut budget = TreeBudget::default();
-        let initial_depth = if prefix.is_empty() {
-            0
-        } else {
-            prefix.split(|&b| b == b'/').count()
-        };
-        let root = self.enter_directory(&mut budget, None, id, prefix.to_vec(), initial_depth)?;
-        let mut stack = vec![root];
-        loop {
-            let mut next_child = None;
-            {
-                let Some(frame) = stack.last_mut() else {
-                    return Err(CliError::GitData("empty staged Git tree rescue stack"));
-                };
-                for entry in frame.entries.by_ref() {
-                    let path = join_path(&frame.prefix, &entry.name);
-                    let valid_name = check_entry_name(&entry.name).is_ok()
-                        && !is_hfs_repository_alias(&entry.name);
-                    let supported_mode = matches!(
-                        entry.mode,
-                        0o040000 | 0o100644 | 0o100664 | 0o100755 | 0o120000 | 0o160000
-                    );
-                    if !valid_name || !supported_mode {
-                        self.warnings.push(format!(
-                            "skipped staged Git path '{}' that ord cannot represent during index rescue",
-                            escape(&path)
-                        ));
-                        continue;
-                    }
-                    if entry.mode == 0o040000 {
-                        next_child =
-                            Some((entry.name, entry.id, path, frame.depth.saturating_add(1)));
-                        break;
-                    }
-                    let converted_entry = match entry.mode {
-                        0o160000 => {
-                            let link = GitLink {
-                                id: entry.id.clone(),
-                            };
-                            let target = store(self.repo, &link)?;
-                            TreeEntry {
-                                name: entry.name,
-                                kind: EntryKind::Submodule,
-                                target,
-                            }
-                        }
-                        0o120000 => {
-                            let blob = self.object(&entry.id, GitObjectType::Blob)?;
-                            TreeEntry {
-                                name: entry.name,
-                                kind: EntryKind::Symlink,
-                                target: store_blob(self.repo.store(), &blob)?,
-                            }
-                        }
-                        0o100644 | 0o100664 | 0o100755 => {
-                            let blob = self.object(&entry.id, GitObjectType::Blob)?;
-                            let attrs = self.attrs.for_path(&path)?;
-                            let bytes = match convert::smudge(&attrs, self.cfg, &blob)? {
-                                Smudged::Bytes(bytes) => bytes,
-                                Smudged::AskGit => convert::smudge_with_attributes(
-                                    self.git,
-                                    &mut self.scratch,
-                                    self.attrs,
-                                    &path,
-                                    &entry.id,
-                                )?,
-                            };
-                            let kind = if entry.mode == 0o100755 {
-                                EntryKind::Executable
-                            } else {
-                                EntryKind::File
-                            };
-                            TreeEntry {
-                                name: entry.name,
-                                kind,
-                                target: store_file(
-                                    self.repo.store(),
-                                    self.repo.config().hash,
-                                    &bytes,
-                                    &ChunkerParams::default(),
-                                )?,
-                            }
-                        }
-                        _ => unreachable!("mode checked above"),
-                    };
-                    frame.converted.push(converted_entry);
-                }
-            }
-            if let Some((name, child_id, child_path, child_depth)) = next_child {
-                let child = self.enter_directory(
-                    &mut budget,
-                    Some(name),
-                    &child_id,
-                    child_path,
-                    child_depth,
-                )?;
-                stack.push(child);
-                continue;
-            }
-            let Some(mut frame) = stack.pop() else {
-                return Err(CliError::GitData("empty staged Git tree rescue stack"));
-            };
-            frame.converted.sort_by(|a, b| a.name.cmp(&b.name));
-            let tree = Tree::new(frame.converted)?;
-            let target = store(self.repo, &tree)?;
-            if let Some(parent) = stack.last_mut() {
-                let name = frame
-                    .parent_name
-                    .ok_or(CliError::GitData("missing rescued directory name"))?;
-                parent.converted.push(TreeEntry {
-                    name,
-                    kind: EntryKind::Directory,
-                    target,
-                });
-            } else {
-                return Ok(target);
-            }
-        }
-    }
-}
-
-fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, CliError> {
-    let op = idx
-        .ops()
-        .iter()
-        .rev()
-        .find(|op| op.op_type != op_type::RESCUE)
-        .ok_or(KernelError::InvalidParams(
-            "Git index rescue needs an earlier operation",
-        ))?;
-    let view = op.input_view.as_ref().unwrap_or(&op.output_view);
-    Ok(View::decode(&store.get(view)?)
-        .map_err(KernelError::from)?
-        .working_copy)
-}
-
-fn record_rescue_operation(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &Signer,
-    revision: &ObjectId,
-) -> Result<(), CliError> {
-    if idx.creator(revision).is_some() {
-        return Ok(());
-    }
-    let view = current_view(repo, idx)?;
-    record(
-        repo,
-        idx,
-        signer,
-        op_type::RESCUE,
-        &view,
-        std::slice::from_ref(revision),
-        None,
-    )?;
-    fault::hit(fault::Point::RescueRecorded)
-}
-
-fn ensure_rescue(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &Signer,
-    git: &Git,
-    cfg: &GitConfig,
-    staged_tree: &GitId,
-    marker: &mut Marker,
-) -> Result<(), CliError> {
-    if let Some(rescue) = marker.rescue.clone() {
-        if rescue.staged_tree.as_ref() == Some(staged_tree) {
-            return record_rescue_operation(repo, idx, signer, &rescue.revision);
-        }
-        // The index changed after this rescue was taken: keep the earlier
-        // rescue reachable, then rescue what is staged now.
-        record_rescue_operation(repo, idx, signer, &rescue.revision)?;
-    }
-
-    let mut reader = CatFile::start_without_replacements(git)?;
-    let attrs = Attributes::from_git_tree(repo, &mut reader, staged_tree, cfg)?;
-    let mut importer = RescueTreeImporter {
-        repo,
-        git,
-        cfg,
-        attrs: &attrs,
-        reader: &mut reader,
-        scratch: AttributeScratch::new(repo, cfg),
-        warnings: Vec::new(),
-    };
-    let tree = importer.tree(staged_tree, b"")?;
-    for warning in &importer.warnings {
-        print_warning(warning);
-    }
-    let parent = rescue_parent(repo.store(), idx)?;
-    let change = Change {
-        id: ChangeId::random()?,
-        parents: vec![parent],
-        predecessors: vec![],
-        tree,
-        description: RESCUE_DESCRIPTION.to_vec(),
-        time: SystemClock.now(),
-    };
-    let revision = store(repo, &change)?;
-    marker.rescue = Some(MarkerRescue {
-        revision: revision.clone(),
-        staged_tree: Some(staged_tree.clone()),
-    });
-    write_marker(repo, marker)?;
-    record_rescue_operation(repo, idx, signer, &revision)
-}
+mod rescue;
+use rescue::ensure_rescue;
 
 struct MarkPlan {
     mark: Vec<Vec<u8>>,
@@ -1216,7 +728,22 @@ struct MarkPlan {
 }
 
 fn mark_plan(repo: &Repo) -> Result<MarkPlan, CliError> {
-    let state = WcState::load(repo)?;
+    mark_plan_with_cache(repo, None, None)
+}
+
+fn mark_plan_with_cache(
+    repo: &Repo,
+    cached_state: Option<&WcState>,
+    cached_marked: Option<&BTreeSet<Vec<u8>>>,
+) -> Result<MarkPlan, CliError> {
+    let loaded_state;
+    let state = match cached_state {
+        Some(state) => state,
+        None => {
+            loaded_state = WcState::load(repo)?;
+            &loaded_state
+        }
+    };
     let wanted: BTreeSet<Vec<u8>> = state
         .records
         .iter()
@@ -1228,10 +755,17 @@ fn mark_plan(repo: &Repo) -> Result<MarkPlan, CliError> {
         })
         .map(|(path, _)| path.clone())
         .collect();
-    let marked = index::bridge_marked(repo)?;
+    let loaded_marked;
+    let marked = match cached_marked {
+        Some(marked) => marked,
+        None => {
+            loaded_marked = index::bridge_marked(repo)?;
+            &loaded_marked
+        }
+    };
     let unmark: Vec<Vec<u8>> = marked.difference(&wanted).cloned().collect();
     let mark: Vec<Vec<u8>> = wanted.iter().cloned().collect();
-    let changed = marked != wanted;
+    let changed = *marked != wanted;
     Ok(MarkPlan {
         mark,
         unmark,
@@ -1260,6 +794,17 @@ fn note_index_pending(
     Ok(())
 }
 
+fn head_matches_plan(
+    git: &Git,
+    cfg: &GitConfig,
+    planned_head: &HeadState,
+    new_commit: Option<&GitId>,
+) -> Result<bool, CliError> {
+    let (current_head, current_commit) = refs::read_head_and_commit(git.git_dir(), cfg, git)?;
+    Ok(current_commit.as_ref() == new_commit
+        && (new_commit.is_some() || current_head == *planned_head))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn perform_index_update(
     repo: &Repo,
@@ -1275,23 +820,33 @@ fn perform_index_update(
     const MAX_CHANGED_RETRIES: usize = 5;
 
     let planned_refs = sync_ref_map(planned);
-    let new_commit = head_commit(&planned.head, &planned_refs);
+    let new_commit = head_commit(&planned.head, &planned_refs).or_else(|| {
+        if matches!(&planned.head, HeadState::Attached(_)) && old_commit.is_some() {
+            // Export never writes to an unmanaged symbolic HEAD target; when it
+            // stays attached, its commit remains the observed pre-export commit.
+            old_commit.cloned()
+        } else {
+            None
+        }
+    });
     let stage = marker.index.as_ref().map(|pending| pending.stage);
     let reset_was_pending = matches!(stage, Some(PendingStage::Capture | PendingStage::Reset));
     let head_changed = old_commit != new_commit.as_ref();
 
     let head_still_matches = || -> Result<bool, CliError> {
-        let current = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
-        let current_commit = head_commit(&current.head, &current.refs);
-        Ok(current_commit == new_commit && (new_commit.is_some() || current.head == planned.head))
+        head_matches_plan(git, cfg, &planned.head, new_commit.as_ref())
     };
-    // An empty reset applies only to the unborn branch the plan targets.
-    let can_reset = head_still_matches()?;
     let target = new_commit
         .clone()
         .map_or(ResetTarget::Empty, ResetTarget::Commit);
+    let mut session = index::IndexSession::new();
 
-    if (head_changed || reset_was_pending) && can_reset {
+    if (head_changed || reset_was_pending)
+        && stage != Some(PendingStage::Mark)
+        && head_still_matches()?
+    {
+        let allow_recorded = !index::replacement_refs_may_apply(git, cfg);
+        let mut cat_file: Option<CatFile> = None;
         if stage == Some(PendingStage::Reset) {
             let pending = marker
                 .index
@@ -1304,17 +859,34 @@ fn perform_index_update(
                     .ok_or(CliError::GitData("pending reset is missing its head"))?,
                 sparse: pending.sparse.clone(),
             };
-            let reset_tree = target_tree(git, cfg, &reset.target)?;
+            let reset_tree = resolve_target_tree(
+                repo,
+                mapping,
+                git,
+                cfg,
+                planned,
+                &mut cat_file,
+                allow_recorded,
+                &reset.target,
+            )?;
             let mut checked = pending.staged.clone().or_else(|| reset_tree.clone());
-            let working_tree = working_tree_for_comparison(repo, idx, git, cfg, &reset.target)?;
+            let working_tree = if working_copy_matches_first_parent(repo, idx)? {
+                reset_tree.clone()
+            } else {
+                None
+            };
+            drop(cat_file);
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
             let mut changed_retries = 0usize;
+            let mut first_attempt = true;
             loop {
-                if !head_still_matches()? {
+                if !first_attempt && !head_still_matches()? {
                     marker.index = None;
                     break;
                 }
-                let captured = match index::capture_staged_once(
+                first_attempt = false;
+                let captured = match index::capture_staged_once_in_session(
+                    &mut session,
                     git,
                     checked.as_ref(),
                     working_tree.as_ref(),
@@ -1332,6 +904,7 @@ fn perform_index_update(
                     }
                     CaptureOutcome::Pending => match waits.next() {
                         Some(&ms) => {
+                            session.invalidate_in_progress();
                             wait_for_index_retry(ms);
                             continue;
                         }
@@ -1360,7 +933,8 @@ fn perform_index_update(
                     break;
                 }
                 let cache_tree = recorded_target_tree(repo, mapping, cfg, planned, &reset.target)?;
-                match index::retry_pending_reset(
+                match index::retry_pending_reset_in_session(
+                    &mut session,
                     git,
                     cfg,
                     &reset,
@@ -1379,6 +953,7 @@ fn perform_index_update(
                         }
                         match waits.next() {
                             Some(&ms) => {
+                                session.invalidate_in_progress();
                                 wait_for_index_retry(ms);
                                 continue;
                             }
@@ -1399,6 +974,7 @@ fn perform_index_update(
                         reset = next_pending;
                         match waits.next() {
                             Some(&ms) => {
+                                session.invalidate_in_progress();
                                 wait_for_index_retry(ms);
                                 continue;
                             }
@@ -1423,22 +999,48 @@ fn perform_index_update(
                     }
                 }
             }
-        } else if stage != Some(PendingStage::Mark) {
+        } else {
             let mut checked_tree = match old_commit {
-                Some(commit) => commit_tree(git, commit)?,
+                Some(commit) => resolve_commit_tree(
+                    repo,
+                    mapping,
+                    git,
+                    cfg,
+                    planned,
+                    &mut cat_file,
+                    allow_recorded,
+                    commit,
+                )?,
                 None => None,
             };
-            let working_tree = working_tree_for_comparison(repo, idx, git, cfg, &target)?;
+            let working_tree = if working_copy_matches_first_parent(repo, idx)? {
+                resolve_target_tree(
+                    repo,
+                    mapping,
+                    git,
+                    cfg,
+                    planned,
+                    &mut cat_file,
+                    allow_recorded,
+                    &target,
+                )?
+            } else {
+                None
+            };
+            drop(cat_file);
             let mut resume_reset: Option<PendingReset> = None;
             let mut last_staged: Option<GitId> = None;
             let mut waits = index::INDEX_LOCK_BACKOFF_MS.iter();
             let mut changed_retries = 0usize;
+            let mut first_attempt = true;
             loop {
-                if !head_still_matches()? {
+                if !first_attempt && !head_still_matches()? {
                     marker.index = None;
                     break;
                 }
-                let captured = match index::capture_staged_once(
+                first_attempt = false;
+                let captured = match index::capture_staged_once_in_session(
+                    &mut session,
                     git,
                     checked_tree.as_ref(),
                     working_tree.as_ref(),
@@ -1451,6 +1053,7 @@ fn perform_index_update(
                     }
                     CaptureOutcome::Pending => match waits.next() {
                         Some(&ms) => {
+                            session.invalidate_in_progress();
                             wait_for_index_retry(ms);
                             continue;
                         }
@@ -1500,14 +1103,16 @@ fn perform_index_update(
                     .map_or(&target, |pending| &pending.target);
                 let cache_tree = recorded_target_tree(repo, mapping, cfg, planned, reset_target)?;
                 let reset_result = match &resume_reset {
-                    Some(pending) => index::retry_pending_reset(
+                    Some(pending) => index::retry_pending_reset_in_session(
+                        &mut session,
                         git,
                         cfg,
                         pending,
                         &captured.snapshot,
                         cache_tree.as_ref(),
                     )?,
-                    None => index::reset_to_head(
+                    None => index::reset_to_head_in_session(
+                        &mut session,
                         git,
                         cfg,
                         &target,
@@ -1529,6 +1134,7 @@ fn perform_index_update(
                         }
                         match waits.next() {
                             Some(&ms) => {
+                                session.invalidate_in_progress();
                                 resume_reset = Some(pending);
                                 wait_for_index_retry(ms);
                                 continue;
@@ -1550,6 +1156,7 @@ fn perform_index_update(
                         last_staged = Some(captured.staged);
                         match waits.next() {
                             Some(&ms) => {
+                                session.invalidate_in_progress();
                                 resume_reset = Some(pending);
                                 wait_for_index_retry(ms);
                                 continue;
@@ -1586,7 +1193,13 @@ fn perform_index_update(
 
     {
         let plan = mark_plan(repo)?;
-        match index::mark_skip_worktree(git, repo, &plan.mark, &plan.unmark)? {
+        match index::mark_skip_worktree_in_session(
+            &mut session,
+            git,
+            repo,
+            &plan.mark,
+            &plan.unmark,
+        )? {
             MarkOutcome::Applied => {}
             MarkOutcome::Pending => {
                 note_index_pending(repo, marker, PendingStage::Mark, None, Vec::new(), None)?;
@@ -1676,46 +1289,11 @@ fn detect_interference(
     interference
 }
 
-fn copy_state(state: &GitState) -> GitState {
-    GitState {
-        head: state.head.clone(),
-        refs: state.refs.clone(),
-        raw_tag_oids: state.raw_tag_oids.clone(),
-    }
-}
-
-fn same_git_state(left: &GitState, right: &GitState) -> bool {
-    left.head == right.head && left.refs == right.refs
-}
-
-fn state_from_sync(sync: &GitSyncRecord) -> GitState {
-    GitState {
-        head: sync.head.clone(),
-        refs: sync.refs().iter().cloned().collect(),
-        raw_tag_oids: BTreeMap::new(),
-    }
-}
-
-fn sync_for_state(
-    format: pqvcs_kernel::git::ObjectFormat,
-    state: &GitState,
-) -> Result<GitSyncRecord, CliError> {
-    Ok(GitSyncRecord::new(
-        format,
-        state.head.clone(),
-        state
-            .refs
-            .iter()
-            .map(|(name, id)| (name.clone(), id.clone()))
-            .collect::<Vec<_>>(),
-        Vec::new(),
-        Vec::new(),
-    )?)
-}
-
-fn first_sync_has_unreconciled_commit(state: &GitState) -> bool {
-    !state.refs.is_empty() || head_commit(&state.head, &state.refs).is_some()
-}
+mod state;
+use state::{
+    copy_state, first_sync_has_unreconciled_commit, logical_sync_state, marker_observed_state,
+    same_git_state, state_from_sync, sync_for_state,
+};
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
     updates
@@ -1762,56 +1340,6 @@ fn apply_carried_deletions(
     }
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     Ok(())
-}
-
-fn set_logical_ref(logical: &mut GitState, name: &[u8], value: Option<&GitId>) {
-    if let Some(value) = value {
-        logical.refs.insert(name.to_vec(), value.clone());
-    } else {
-        logical.refs.remove(name);
-    }
-}
-
-/// The state Import compares against after a successful export with
-/// interference. It starts from the state Git actually has, then rolls back
-/// only the values Git interfered with. Rolling back an attached `HEAD` also
-/// rolls back the ref it resolves through: otherwise the ref map beside it
-/// makes the Repository's own export look like the old `HEAD` commit, while
-/// resolving through the post-export ref loses the attached/detached
-/// distinction when both commits are the same.
-fn logical_sync_state(
-    source: Option<&GitState>,
-    actual: &GitState,
-    interference: &Interference,
-) -> GitState {
-    let mut logical = copy_state(actual);
-    for name in &interference.refs {
-        let value = source.and_then(|state| state.refs.get(name));
-        set_logical_ref(&mut logical, name, value);
-    }
-    if interference.head {
-        if let Some(source) = source {
-            logical.head = source.head.clone();
-            if let HeadState::Attached(name) = &source.head {
-                set_logical_ref(&mut logical, name, source.refs.get(name));
-            }
-        }
-    }
-    logical
-}
-
-fn marker_observed_state(marker: &Marker) -> Option<GitState> {
-    let head = marker.before_head.clone()?;
-    let before_refs = marker.before_refs.as_ref()?;
-    let refs = before_refs
-        .iter()
-        .filter_map(|(name, id)| id.clone().map(|id| (name.clone(), id)))
-        .collect();
-    Some(GitState {
-        head,
-        refs,
-        raw_tag_oids: BTreeMap::new(),
-    })
 }
 
 fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -> Interference {
@@ -1895,69 +1423,10 @@ fn record_export_operation(
     Ok(sync_id)
 }
 
-/// Kind of Git ref change applied during export.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RefChangeKind {
-    /// A new Git ref was created.
-    Created,
-    /// An existing Git ref was moved to a new commit.
-    Updated,
-    /// An existing Git ref was deleted.
-    Deleted,
-}
+mod summary;
 
-/// One Git ref update applied during export.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExportRefChange {
-    /// The full Git ref name (for example, `refs/heads/main`).
-    pub name: Vec<u8>,
-    /// Whether the ref was created, updated, or deleted.
-    pub kind: RefChangeKind,
-}
-
-/// Summary of commits, refs, `HEAD` changes, and warnings from a Git export.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct ExportSummary {
-    /// Number of commits exported to Git.
-    pub commits: usize,
-    /// Git refs created, updated, or deleted during export.
-    pub updates: Vec<ExportRefChange>,
-    /// Applied `HEAD` update, if `HEAD` changed.
-    pub head: Option<HeadState>,
-    /// Warnings reported during export planning.
-    pub warnings: Vec<String>,
-    /// Commits and parked refs imported during export-retry loops.
-    pub reimported: super::import::ImportSummary,
-}
-
-impl ExportSummary {
-    /// Returns `true` when no commits, refs, `HEAD` changes, warnings, or
-    /// retry imports were produced.
-    pub fn is_empty(&self) -> bool {
-        self.commits == 0
-            && self.updates.is_empty()
-            && self.head.is_none()
-            && self.warnings.is_empty()
-            && self.reimported.is_empty()
-    }
-}
-
-fn summarize_ref_updates(updates: &[RefUpdate]) -> Vec<ExportRefChange> {
-    updates
-        .iter()
-        .map(|update| {
-            let kind = match (&update.old, &update.new) {
-                (None, Some(_)) => RefChangeKind::Created,
-                (Some(_), Some(_)) => RefChangeKind::Updated,
-                (_, None) => RefChangeKind::Deleted,
-            };
-            ExportRefChange {
-                name: update.name.clone(),
-                kind,
-            }
-        })
-        .collect()
-}
+use summary::summarize_ref_updates;
+pub use summary::{ExportRefChange, ExportSummary, RefChangeKind};
 
 enum AttemptOutcome {
     Unavailable,
@@ -1976,24 +1445,26 @@ fn export_once(
     signer: &Signer,
     mapping: &Mapping,
     expected: Option<&GitState>,
+    observed: Option<GitState>,
     carried_deletions: &BTreeSet<Vec<u8>>,
 ) -> Result<AttemptOutcome, AttemptError> {
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(unavailable) => {
+    super::colocate::validate_dot_git(repo.root())?;
+    let (git, cfg) = match config::find_and_read(repo) {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+        Ok(FoundGitConfig::Unavailable(unavailable)) => {
             print_git_unavailable(unavailable.0);
             return Ok(AttemptOutcome::Unavailable);
         }
-    };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
         Err(CliError::GitOwnershipRefused(message)) => {
             print_git_ownership_refused(&message);
             return Ok(AttemptOutcome::Unavailable);
         }
         Err(error) => return Err(error.into()),
     };
-    let report = super::export::export_with_config(repo, idx, signer, mapping, &git, &cfg)?;
+    let interrupted_export = marker_exists(repo);
+    let initial_state = if interrupted_export { None } else { observed };
+    let report =
+        super::export::export_with_config(repo, idx, signer, mapping, &git, &cfg, initial_state)?;
     for warning in &report.warnings {
         print_warning(warning);
     }
@@ -2006,7 +1477,6 @@ fn export_once(
     let mut updates = copy_updates(&report.updates);
     apply_carried_deletions(repo, idx, &report, &mut updates, carried_deletions)?;
     let (updates, mut deferred_for_operation) = filter_updates(updates, operation, attached);
-    let interrupted_export = marker_exists(repo);
     let stale_observation = !interrupted_export
         && match expected {
             Some(expected) => !same_git_state(&report.observed, expected),
@@ -2098,7 +1568,7 @@ fn export_once(
             None
         }
     } else {
-        head_commit(&report.observed.head, &report.observed.refs)
+        report.observed.head_commit().cloned()
     };
     let from = idx.git_syncs().last().cloned();
     let mut marker = Marker {
@@ -2191,6 +1661,16 @@ pub fn export(
     signer: &Signer,
     mapping: &Mapping,
 ) -> Result<ExportSummary, CliError> {
+    export_with_observed(repo, idx, signer, mapping, None)
+}
+
+pub(crate) fn export_with_observed(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    mapping: &Mapping,
+    observed: Option<GitState>,
+) -> Result<ExportSummary, CliError> {
     if idx.take_git_recovery_interference() {
         return Ok(ExportSummary::default());
     }
@@ -2201,6 +1681,7 @@ pub fn export(
         signer,
         mapping,
         expected.as_ref(),
+        observed,
         &BTreeSet::new(),
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
@@ -2267,9 +1748,11 @@ fn reimport_and_export(
         .as_ref()
         .map(|state| sync_for_state(format, state))
         .transpose()?;
+    let mut observed_for_retry = None;
     if let Some((observed, import_summary)) =
         super::import::import_transient(repo, idx, signer, baseline.as_ref(), publish.as_ref())?
     {
+        observed_for_retry = Some(copy_state(&observed));
         expected = Some(observed);
         reimported.extend(import_summary);
     }
@@ -2280,6 +1763,7 @@ fn reimport_and_export(
         signer,
         &mapping,
         expected.as_ref(),
+        observed_for_retry,
         &carried_deletions,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
@@ -2357,8 +1841,19 @@ fn restore_sync_point(
     Ok(())
 }
 
-fn commit_exists(reader: &mut CatFile, id: &GitId) -> Result<bool, CliError> {
-    Ok(matches!(reader.read(id)?, Some((GitObjectType::Commit, _))))
+fn commit_exists(
+    git: &Git,
+    checker: &mut Option<CatFileCheck>,
+    id: &GitId,
+) -> Result<bool, CliError> {
+    if loose_object_exists(git, id) {
+        return Ok(true);
+    }
+    let checker = match checker {
+        Some(checker) => checker,
+        slot => slot.insert(CatFileCheck::start(git)?),
+    };
+    Ok(checker.check(id)? == Some(GitObjectType::Commit))
 }
 
 /// Finishes the interrupted export's transaction under the compare-and-swap
@@ -2386,7 +1881,7 @@ fn finish_interrupted_refs(
         );
     }
     let planned_refs = sync_ref_map(planned);
-    let mut reader = CatFile::start(git)?;
+    let mut checker: Option<CatFileCheck> = None;
     let mut updates = Vec::new();
     let mut barrier_refs: BTreeSet<Vec<u8>> = BTreeSet::new();
     if let Some(before_refs) = &marker.before_refs {
@@ -2401,7 +1896,7 @@ fn finish_interrupted_refs(
             }
             if now == *before {
                 if let Some(target_id) = &target {
-                    if !commit_exists(&mut reader, target_id)? {
+                    if !commit_exists(git, &mut checker, target_id)? {
                         print_warning(&format!(
                             "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
                             escape(name),
@@ -2442,7 +1937,7 @@ fn finish_interrupted_refs(
             }
             if no_previous || now == before || now == target {
                 if let Some(target_id) = &target {
-                    if !commit_exists(&mut reader, target_id)? {
+                    if !commit_exists(git, &mut checker, target_id)? {
                         print_warning(&format!(
                             "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
                             escape(&name),
@@ -2468,10 +1963,10 @@ fn finish_interrupted_refs(
             updates.iter().any(|update| update.name == *name)
                 || current.refs.get(name) == planned_refs.get(name)
         }
-        HeadState::Detached(id) => commit_exists(&mut reader, id)?,
+        HeadState::Detached(id) => commit_exists(git, &mut checker, id)?,
         HeadState::Unborn(_) => true,
     };
-    drop(reader);
+    drop(checker);
     let mut head_update = None;
     let mut barrier_head = false;
     if current.head != planned.head {
@@ -2561,25 +2056,15 @@ fn recovery_interference_baseline(
     })
 }
 
-/// Imports Git-side changes after export recovery and before the Snapshot.
-/// Task 6.2 grows this seam into the bounded import-and-replan loop used when
-/// a Git ref transaction reports that the observed state moved.
-pub(crate) fn import_before_snapshot(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    signer: &Signer,
-) -> Result<(), CliError> {
-    super::import::import(repo, idx, signer)
-}
-
 /// Imports Git-side changes after export recovery and before the Snapshot,
-/// returning a summary of imported commits and parked refs.
-pub(crate) fn import_before_snapshot_with_summary(
+/// populating `ctx` with any Git state read during import.
+pub(crate) fn import_before_snapshot_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
+    ctx: &mut crate::commands::BridgeContext,
 ) -> Result<super::import::ImportSummary, CliError> {
-    super::import::import_with_summary(repo, idx, signer)
+    super::import::import_with_context(repo, idx, signer, ctx)
 }
 
 /// Resumes an interrupted export or pending Git index update before import.
@@ -2587,15 +2072,13 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
     if !marker_exists(repo) {
         return Ok(());
     }
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(unavailable) => {
+    super::colocate::validate_dot_git(repo.root())?;
+    let (git, cfg) = match config::find_and_read(repo) {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+        Ok(FoundGitConfig::Unavailable(unavailable)) => {
             print_git_unavailable(unavailable.0);
             return Ok(());
         }
-    };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
         Err(CliError::GitOwnershipRefused(message)) => {
             print_git_ownership_refused(&message);
             return Ok(());
@@ -2629,7 +2112,9 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
             ));
             return Ok(());
         }
-        for warning in super::export::rehydrate_commits(repo, &git, &cfg, &planned.commits)? {
+        for warning in
+            super::export::rehydrate_commits(repo, &git, &cfg, &_mapping, &planned.commits)?
+        {
             print_warning(&warning);
         }
         let current = refs::read_state(git.git_dir(), &cfg, &git)?;
@@ -2703,2653 +2188,4 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
 }
 
 #[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::sync::{Arc, Mutex};
-
-    use pqvcs_kernel::git::ObjectFormat;
-    use pqvcs_kernel::history::ChangeId;
-
-    use super::*;
-    use crate::git::binary::test_support::{fake_git, isolate_git_env, real_git, EnvGuard};
-    use crate::git::mapping;
-    use crate::ops::test_support::{fixture, init, undo, view, Fixture};
-
-    struct IndexRetryWaitGuard;
-
-    impl IndexRetryWaitGuard {
-        fn new(hook: impl FnMut(u64) + 'static) -> Self {
-            INDEX_RETRY_WAIT_HOOK.with(|slot| {
-                *slot.borrow_mut() = Some(Box::new(hook));
-            });
-            Self
-        }
-    }
-
-    impl Drop for IndexRetryWaitGuard {
-        fn drop(&mut self) {
-            INDEX_RETRY_WAIT_HOOK.with(|slot| {
-                *slot.borrow_mut() = None;
-            });
-        }
-    }
-
-    #[test]
-    fn index_retry_delay_override_parses_valid_values_and_falls_back() {
-        assert_eq!(index_retry_delay_ms(200, None), 200);
-        assert_eq!(index_retry_delay_ms(200, Some("0")), 0);
-        assert_eq!(index_retry_delay_ms(200, Some("15")), 15);
-        assert_eq!(index_retry_delay_ms(200, Some("")), 200);
-        assert_eq!(index_retry_delay_ms(200, Some("not-a-number")), 200);
-    }
-
-    struct Scratch {
-        fixture: Fixture,
-        _env: EnvGuard,
-    }
-
-    impl Scratch {
-        fn new() -> Self {
-            let mut env = EnvGuard::new();
-            let mut fixture = fixture();
-            let home = fixture.repo.dir().join("test-home");
-            fs::create_dir(&home).unwrap();
-            isolate_git_env(&mut env, &home);
-            env.remove("ORD_GIT");
-            init(&mut fixture);
-            let root = fixture.repo.root();
-            let out = real_git(root, &["init", "--template=", "-qb", "main"]);
-            assert!(out.status.success(), "git init: {out:?}");
-            Git::find(root).unwrap();
-            crate::git::colocate::colocate(&fixture.repo).unwrap();
-            let scratch = Self { fixture, _env: env };
-            scratch.git(&["config", "user.name", "Sync Test"]);
-            scratch.git(&["config", "user.email", "sync@ord.invalid"]);
-            scratch.git(&["config", "core.autocrlf", "false"]);
-            scratch
-        }
-
-        fn git(&self, args: &[&str]) -> Vec<u8> {
-            let out = real_git(self.fixture.repo.root(), args);
-            assert!(out.status.success(), "git {args:?}: {out:?}");
-            out.stdout
-        }
-
-        fn save_empty(&mut self, tag: u8) {
-            self.save_tree(tag, &Tree::empty());
-        }
-
-        fn save_tree(&mut self, tag: u8, tree: &Tree) -> ObjectId {
-            let tree = store(&self.fixture.repo, tree).unwrap();
-            let tip = store(
-                &self.fixture.repo,
-                &Change {
-                    id: ChangeId([tag; 16]),
-                    parents: vec![],
-                    predecessors: vec![],
-                    tree: tree.clone(),
-                    description: format!("tip {tag}\n").into_bytes(),
-                    time: 1_700_000_000_000,
-                },
-            )
-            .unwrap();
-            let wc = store(
-                &self.fixture.repo,
-                &Change {
-                    id: ChangeId([tag.wrapping_add(100); 16]),
-                    parents: vec![tip.clone()],
-                    predecessors: vec![],
-                    tree,
-                    description: b"working copy\n".to_vec(),
-                    time: 1_700_000_000_000,
-                },
-            )
-            .unwrap();
-            let view = view(&wc, Some(&tip));
-            record(
-                &self.fixture.repo,
-                &mut self.fixture.idx,
-                &self.fixture.device,
-                op_type::SAVE,
-                &view,
-                &[tip, wc],
-                None,
-            )
-            .unwrap()
-        }
-
-        fn save_file(&mut self, tag: u8, name: &[u8], data: &[u8]) -> ObjectId {
-            let repo = &self.fixture.repo;
-            let blob = store_file(
-                repo.store(),
-                repo.config().hash,
-                data,
-                &ChunkerParams::default(),
-            )
-            .unwrap();
-            let tree = Tree::new(vec![TreeEntry {
-                name: name.to_vec(),
-                kind: EntryKind::File,
-                target: blob,
-            }])
-            .unwrap();
-            self.save_tree(tag, &tree)
-        }
-
-        fn resume(&mut self) -> Result<(), CliError> {
-            resume_export(
-                &self.fixture.repo,
-                &mut self.fixture.idx,
-                &self.fixture.device,
-            )
-        }
-
-        fn git_dir(&self) -> PathBuf {
-            self.fixture.repo.root().join(".git")
-        }
-
-        fn main(&self) -> Option<String> {
-            let out = real_git(
-                self.fixture.repo.root(),
-                &["rev-parse", "--verify", "-q", "refs/heads/main"],
-            );
-            out.status
-                .success()
-                .then(|| String::from_utf8(out.stdout).unwrap().trim().to_owned())
-        }
-
-        fn export(&mut self) -> Result<(), CliError> {
-            let mapping = mapping::load(&self.fixture.repo, &self.fixture.idx).unwrap();
-            export(
-                &self.fixture.repo,
-                &mut self.fixture.idx,
-                &self.fixture.device,
-                &mapping,
-            )
-            .map(|_| ())
-        }
-
-        fn export_operations(&self) -> usize {
-            self.fixture
-                .idx
-                .ops()
-                .iter()
-                .filter(|op| op.op_type == op_type::GIT_EXPORT)
-                .count()
-        }
-    }
-
-    #[test]
-    fn first_export_writes_refs_head_index_operation_and_removes_marker() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-
-        let head = scratch.git(&["symbolic-ref", "HEAD"]);
-        assert_eq!(head, b"refs/heads/main\n");
-        let main = scratch.git(&["rev-parse", "--verify", "refs/heads/main"]);
-        assert_eq!(main.len(), 41, "sha-1 hex plus newline: {main:?}");
-        assert_eq!(scratch.git(&["ls-files"]), b"");
-        assert_eq!(scratch.export_operations(), 1);
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-        let last = scratch.fixture.idx.ops().last().unwrap();
-        assert_eq!(last.op_type, op_type::GIT_EXPORT);
-        assert!(
-            last.created.is_empty(),
-            "an export normally creates no ord revisions"
-        );
-    }
-
-    #[test]
-    fn repeated_export_with_no_changes_records_nothing() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        let operations = scratch.fixture.idx.ops().len();
-        scratch.export().unwrap();
-        assert_eq!(scratch.fixture.idx.ops().len(), operations);
-        assert_eq!(scratch.export_operations(), 1);
-    }
-
-    #[test]
-    fn ownership_refusal_turns_export_off_without_error_or_refs() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        let fake = fake_git(
-            scratch.fixture.repo.dir(),
-            "ownership-refusing-git",
-            "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: detected dubious ownership' >&2\n        exit 128\n    fi\ndone\nexit 0\n",
-            "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  >&2 echo fatal: detected dubious ownership\r\n  exit /b 128\r\n)\r\nshift\r\ngoto scan\r\n",
-        );
-        let mut env = EnvGuard::new();
-        env.set("ORD_GIT", &fake);
-        let operations = scratch.fixture.idx.ops().len();
-
-        scratch.export().unwrap();
-
-        assert_eq!(scratch.fixture.idx.ops().len(), operations);
-        assert_eq!(scratch.main(), None);
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn m7_git_publication_lost_acknowledgement_reconciles_without_a_duplicate_export() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        fault::set(|point| matches!(point, fault::Point::OperationRecorded));
-        assert!(scratch.export().is_err());
-        fault::clear();
-        assert!(marker_path(&scratch.fixture.repo).exists());
-        assert_eq!(scratch.export_operations(), 1);
-
-        resume_export(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-        assert_eq!(scratch.export_operations(), 1);
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn marker_round_trips_and_rejects_unknown_keys() {
-        let scratch = Scratch::new();
-        let sync = ObjectId::of(
-            scratch.fixture.repo.config().hash,
-            &GitSyncRecord::new(
-                ObjectFormat::Sha1,
-                HeadState::Unborn(b"refs/heads/main".to_vec()),
-                vec![],
-                vec![],
-                vec![],
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let marker = Marker {
-            sync: sync.clone(),
-            from: None,
-            before_head: Some(HeadState::Detached(
-                GitId::new(ObjectFormat::Sha1, &[8; 20]).unwrap(),
-            )),
-            before_head_commit: Some(Some(GitId::new(ObjectFormat::Sha1, &[8; 20]).unwrap())),
-            before_refs: Some(BTreeMap::from([
-                (b"refs/heads/main".to_vec(), None),
-                (
-                    b"refs/heads/topic".to_vec(),
-                    Some(GitId::new(ObjectFormat::Sha1, &[9; 20]).unwrap()),
-                ),
-            ])),
-            index: Some(PendingIndex {
-                stage: PendingStage::Reset,
-                target: Some(ResetTarget::Commit(
-                    GitId::new(ObjectFormat::Sha1, &[7; 20]).unwrap(),
-                )),
-                sparse: vec![b"dir/file".to_vec()],
-                staged: Some(GitId::new(ObjectFormat::Sha1, &[8; 20]).unwrap()),
-            }),
-            rescue: Some(MarkerRescue {
-                revision: sync.clone(),
-                staged_tree: Some(GitId::new(ObjectFormat::Sha1, &[6; 20]).unwrap()),
-            }),
-            exported: Some(sync),
-            operation_cursor: Some(17),
-        };
-        write_marker(&scratch.fixture.repo, &marker).unwrap();
-        let read = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        assert_eq!(read.sync, marker.sync);
-        assert_eq!(read.from, None);
-        assert_eq!(read.before_head, marker.before_head);
-        assert_eq!(read.before_refs, marker.before_refs);
-        assert_eq!(read.index, marker.index);
-        assert_eq!(read.rescue, marker.rescue);
-        assert_eq!(read.exported, marker.exported);
-        assert_eq!(read.operation_cursor, Some(17));
-
-        let empty = Marker {
-            index: Some(PendingIndex {
-                stage: PendingStage::Reset,
-                target: Some(ResetTarget::Empty),
-                sparse: vec![],
-                staged: None,
-            }),
-            exported: None,
-            ..marker.clone()
-        };
-        write_marker(&scratch.fixture.repo, &empty).unwrap();
-        let read = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        assert_eq!(read.index, empty.index);
-        assert_eq!(read.exported, None);
-
-        let path = marker_path(&scratch.fixture.repo);
-        let text = fs::read_to_string(&path).unwrap();
-        let legacy: String = text
-            .lines()
-            .filter(|line| {
-                !line.starts_with("before-head = ")
-                    && !line.starts_with("before-ref = ")
-                    && !line.starts_with("rescue-tree = ")
-            })
-            .map(|line| format!("{line}\n"))
-            .collect();
-        fs::write(&path, legacy).unwrap();
-        let read = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        assert_eq!(read.before_head, None, "legacy markers still parse");
-        assert_eq!(read.before_refs, None);
-        assert_eq!(
-            read.rescue
-                .as_ref()
-                .and_then(|rescue| rescue.staged_tree.as_ref()),
-            None
-        );
-        fs::write(&path, &text).unwrap();
-
-        let path = marker_path(&scratch.fixture.repo);
-        let mut bytes = fs::read(&path).unwrap();
-        bytes.extend_from_slice(b"surprise = no\n");
-        fs::write(&path, bytes).unwrap();
-        assert!(parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).is_err());
-    }
-    fn remove_marker_line(text: &str, prefix: &str) -> String {
-        text.lines()
-            .filter(|line| !line.starts_with(prefix))
-            .map(|line| format!("{line}\n"))
-            .collect()
-    }
-
-    fn assert_marker_rejected(repo: &Repo, bytes: &[u8], error: &str) {
-        fs::write(marker_path(repo), bytes).unwrap();
-        assert!(
-            matches!(
-                parse_marker(repo, ObjectFormat::Sha1),
-                Err(CliError::GitData(message)) if message == error
-            ),
-            "marker did not reject with {error}"
-        );
-    }
-
-    #[test]
-    fn ref_only_interference_keeps_the_exported_head_in_the_baseline() {
-        let before = GitId::new(ObjectFormat::Sha1, &[1; 20]).unwrap();
-        let exported = GitId::new(ObjectFormat::Sha1, &[2; 20]).unwrap();
-        let topic_before = GitId::new(ObjectFormat::Sha1, &[3; 20]).unwrap();
-        let topic_now = GitId::new(ObjectFormat::Sha1, &[4; 20]).unwrap();
-        let topic = b"refs/heads/topic".to_vec();
-        let source = GitState {
-            head: HeadState::Detached(before),
-            refs: BTreeMap::from([(topic.clone(), topic_before.clone())]),
-            raw_tag_oids: BTreeMap::new(),
-        };
-        let actual = GitState {
-            head: HeadState::Detached(exported),
-            refs: BTreeMap::from([(topic.clone(), topic_now)]),
-            raw_tag_oids: BTreeMap::new(),
-        };
-        let interference = Interference {
-            refs: BTreeSet::from([topic.clone()]),
-            head: false,
-        };
-
-        let logical = logical_sync_state(Some(&source), &actual, &interference);
-
-        assert_eq!(logical.head, actual.head);
-        assert_eq!(logical.refs.get(&topic), Some(&topic_before));
-    }
-
-    #[test]
-    fn head_interference_rolls_back_an_attached_head_with_its_ref() {
-        let before = GitId::new(ObjectFormat::Sha1, &[1; 20]).unwrap();
-        let exported = GitId::new(ObjectFormat::Sha1, &[2; 20]).unwrap();
-        let main = b"refs/heads/main".to_vec();
-        let source = GitState {
-            head: HeadState::Attached(main.clone()),
-            refs: BTreeMap::from([(main.clone(), before.clone())]),
-            raw_tag_oids: BTreeMap::new(),
-        };
-        let actual = GitState {
-            head: HeadState::Detached(before.clone()),
-            refs: BTreeMap::from([(main.clone(), exported)]),
-            raw_tag_oids: BTreeMap::new(),
-        };
-        let interference = Interference {
-            refs: BTreeSet::new(),
-            head: true,
-        };
-
-        let logical = logical_sync_state(Some(&source), &actual, &interference);
-
-        assert_eq!(logical.head, HeadState::Attached(main.clone()));
-        assert_eq!(logical.refs.get(&main), Some(&before));
-    }
-
-    #[test]
-    fn marker_parser_rejects_structurally_inconsistent_files() {
-        let scratch = Scratch::new();
-        let repo = &scratch.fixture.repo;
-        let object = ObjectId::of_encoded(repo.config().hash, b"marker object");
-        let git_id = GitId::new(ObjectFormat::Sha1, &[7; 20]).unwrap();
-        let marker = Marker {
-            sync: object.clone(),
-            from: Some(object.clone()),
-            before_head: Some(HeadState::Attached(b"refs/heads/main".to_vec())),
-            before_head_commit: Some(Some(git_id.clone())),
-            before_refs: Some(BTreeMap::from([(
-                b"refs/heads/main".to_vec(),
-                Some(git_id.clone()),
-            )])),
-            index: Some(PendingIndex {
-                stage: PendingStage::Reset,
-                target: Some(ResetTarget::Commit(git_id.clone())),
-                sparse: vec![b"dir/file".to_vec()],
-                staged: Some(git_id.clone()),
-            }),
-            rescue: Some(MarkerRescue {
-                revision: object,
-                staged_tree: Some(git_id),
-            }),
-            exported: None,
-            operation_cursor: None,
-        };
-        write_marker(repo, &marker).unwrap();
-        let path = marker_path(repo);
-        let valid = fs::read_to_string(&path).unwrap();
-
-        assert_marker_rejected(repo, b"\xff", "export marker is not UTF-8");
-        assert_marker_rejected(
-            repo,
-            format!("{valid}broken\n").as_bytes(),
-            "malformed export marker line",
-        );
-
-        let duplicate_ref = format!(
-            "{valid}before-ref = {} {}\n",
-            hex::encode(b"refs/heads/main"),
-            hex::encode([7; 20])
-        );
-        assert_marker_rejected(repo, duplicate_ref.as_bytes(), "repeated export marker ref");
-
-        let without_before_head = remove_marker_line(&valid, "before-head = ");
-        assert_marker_rejected(
-            repo,
-            without_before_head.as_bytes(),
-            "export marker has before-ref without before-head",
-        );
-
-        let without_rescue = remove_marker_line(&valid, "rescue = ");
-        assert_marker_rejected(
-            repo,
-            without_rescue.as_bytes(),
-            "export marker has rescue-tree without rescue",
-        );
-
-        let without_index_pending = remove_marker_line(&valid, "index = pending");
-        assert_marker_rejected(
-            repo,
-            without_index_pending.as_bytes(),
-            "export marker has index state without pending",
-        );
-
-        let without_stage = remove_marker_line(&valid, "index-stage = ");
-        assert_marker_rejected(repo, without_stage.as_bytes(), "pending index has no stage");
-
-        let without_head = remove_marker_line(&valid, "index-head = ");
-        assert_marker_rejected(
-            repo,
-            without_head.as_bytes(),
-            "pending index reset has no head",
-        );
-        let capture_without_head =
-            without_head.replace("index-stage = reset", "index-stage = capture");
-        assert_marker_rejected(
-            repo,
-            capture_without_head.as_bytes(),
-            "pending index reset has no head",
-        );
-
-        let without_sync = remove_marker_line(&valid, "sync = ");
-        assert_marker_rejected(
-            repo,
-            without_sync.as_bytes(),
-            "export marker has no sync record",
-        );
-        let without_from = remove_marker_line(&valid, "from = ");
-        assert_marker_rejected(
-            repo,
-            without_from.as_bytes(),
-            "export marker has no from record",
-        );
-
-        let wrong_length = valid.replacen(&hex::encode([7; 20]), "0123", 1);
-        assert_marker_rejected(repo, wrong_length.as_bytes(), "export marker Git ID length");
-
-        let empty_ref = valid.replacen(
-            &format!("before-ref = {} ", hex::encode(b"refs/heads/main")),
-            "before-ref =  ",
-            1,
-        );
-        assert_marker_rejected(
-            repo,
-            empty_ref.as_bytes(),
-            "malformed export marker ref name",
-        );
-    }
-
-    fn rescue_operations(scratch: &Scratch) -> Vec<ObjectId> {
-        scratch
-            .fixture
-            .idx
-            .ops()
-            .iter()
-            .filter(|op| op.op_type == op_type::RESCUE)
-            .flat_map(|op| op.created.clone())
-            .collect()
-    }
-
-    fn commit_on_ref_in(root: &Path, git_ref: &str, message: &str) -> String {
-        let parent_out = real_git(root, &["rev-parse", "--verify", git_ref]);
-        assert!(
-            parent_out.status.success(),
-            "parent rev-parse: {parent_out:?}"
-        );
-        let parent = String::from_utf8(parent_out.stdout)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let tree_spec = format!("{parent}^{{tree}}");
-        let tree_out = real_git(root, &["rev-parse", "--verify", &tree_spec]);
-        assert!(tree_out.status.success(), "tree rev-parse: {tree_out:?}");
-        let tree = String::from_utf8(tree_out.stdout)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let commit_out = real_git(root, &["commit-tree", &tree, "-p", &parent, "-m", message]);
-        assert!(commit_out.status.success(), "commit-tree: {commit_out:?}");
-        let commit = String::from_utf8(commit_out.stdout)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let update = real_git(root, &["update-ref", git_ref, &commit]);
-        assert!(update.status.success(), "update-ref: {update:?}");
-        commit
-    }
-
-    fn commit_on_ref(scratch: &Scratch, git_ref: &str, message: &str) -> String {
-        commit_on_ref_in(scratch.fixture.repo.root(), git_ref, message)
-    }
-
-    fn detach_head_in(root: &Path) -> String {
-        let head_out = real_git(root, &["rev-parse", "--verify", "HEAD"]);
-        assert!(head_out.status.success(), "HEAD rev-parse: {head_out:?}");
-        let head = String::from_utf8(head_out.stdout)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let update = real_git(root, &["update-ref", "--no-deref", "HEAD", &head]);
-        assert!(update.status.success(), "detach HEAD: {update:?}");
-        head
-    }
-
-    fn detach_head_on_unbranched_commit_in(root: &Path, message: &str) -> String {
-        let parent_out = real_git(root, &["rev-parse", "--verify", "HEAD"]);
-        assert!(
-            parent_out.status.success(),
-            "parent rev-parse: {parent_out:?}"
-        );
-        let parent = String::from_utf8(parent_out.stdout)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let tree_spec = format!("{parent}^{{tree}}");
-        let tree_out = real_git(root, &["rev-parse", "--verify", &tree_spec]);
-        assert!(tree_out.status.success(), "tree rev-parse: {tree_out:?}");
-        let tree = String::from_utf8(tree_out.stdout)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let commit_out = real_git(root, &["commit-tree", &tree, "-p", &parent, "-m", message]);
-        assert!(commit_out.status.success(), "commit-tree: {commit_out:?}");
-        let commit = String::from_utf8(commit_out.stdout)
-            .unwrap()
-            .trim()
-            .to_owned();
-        let update = real_git(root, &["update-ref", "--no-deref", "HEAD", &commit]);
-        assert!(update.status.success(), "detach HEAD: {update:?}");
-        commit
-    }
-
-    fn import_and_undo(scratch: &mut Scratch) {
-        crate::git::import::import(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-        let import_op = scratch
-            .fixture
-            .idx
-            .ops()
-            .iter()
-            .rev()
-            .find(|op| op.op_type == op_type::GIT_IMPORT)
-            .unwrap()
-            .op_id
-            .clone();
-        undo(&mut scratch.fixture, &import_op);
-    }
-
-    fn install_race_commits(scratch: &Scratch, limit: usize) -> Arc<Mutex<Vec<String>>> {
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let commits = Arc::new(Mutex::new(Vec::new()));
-        let seen = commits.clone();
-        fault::set(move |point| {
-            if *point != fault::Point::BeforeRefsTransaction {
-                return false;
-            }
-            let n = seen.lock().unwrap().len().saturating_add(1);
-            if n > limit {
-                return false;
-            }
-            let message = format!("race {n}");
-            let out = real_git(&root, &["commit", "--allow-empty", "-qm", &message]);
-            assert!(out.status.success(), "race commit: {out:?}");
-            let id = real_git(&root, &["rev-parse", "HEAD"]);
-            assert!(id.status.success(), "race rev-parse: {id:?}");
-            seen.lock()
-                .unwrap()
-                .push(String::from_utf8(id.stdout).unwrap().trim().to_owned());
-            false
-        });
-        commits
-    }
-
-    #[test]
-    fn a_ref_moved_before_the_transaction_is_imported_and_the_retry_succeeds() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        let raced = install_race_commits(&scratch, 1);
-
-        scratch.export().unwrap();
-        fault::clear();
-
-        let raced = raced.lock().unwrap().clone();
-        assert_eq!(raced.len(), 1);
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/main/1"]))
-                .unwrap()
-                .trim(),
-            raced[0]
-        );
-        assert_ne!(scratch.main().as_deref(), Some(raced[0].as_str()));
-        assert_eq!(scratch.export_operations(), 2);
-    }
-
-    #[test]
-    fn successful_ref_transaction_with_detached_head_interference_parks_and_restores() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        let before_view: View = load(
-            &scratch.fixture.repo,
-            scratch.fixture.idx.current_view().unwrap(),
-        )
-        .unwrap();
-        let before_working_copy = before_view.working_copy.clone();
-
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let detached = Arc::new(Mutex::new(String::new()));
-        let seen = detached.clone();
-        fault::set(move |point| {
-            if *point == fault::Point::BeforeRefsTransaction && seen.lock().unwrap().is_empty() {
-                let commit = detach_head_on_unbranched_commit_in(
-                    &root,
-                    "detached HEAD during successful ref transaction",
-                );
-                *seen.lock().unwrap() = commit;
-            }
-            false
-        });
-        scratch.export().unwrap();
-        fault::clear();
-        let detached = detached.lock().unwrap().clone();
-        assert!(!detached.is_empty(), "the HEAD race was injected");
-
-        let after_view: View = load(
-            &scratch.fixture.repo,
-            scratch.fixture.idx.current_view().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            after_view.working_copy, before_working_copy,
-            "the Repository's Working_Copy_Change must win the HEAD drift"
-        );
-        assert!(
-            after_view.branch(b"parked:HEAD:1").is_some(),
-            "the injected detached HEAD commit must be parked"
-        );
-
-        scratch.export().unwrap();
-        assert_eq!(scratch.git(&["symbolic-ref", "HEAD"]), b"refs/heads/main\n");
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/HEAD/1"]))
-                .unwrap()
-                .trim(),
-            detached
-        );
-    }
-
-    #[test]
-    fn successful_ref_transaction_detaching_at_an_abandoned_tip_parks_it() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        scratch.export().unwrap();
-        let save_two = scratch
-            .fixture
-            .idx
-            .ops()
-            .iter()
-            .rev()
-            .find(|op| op.op_type == op_type::SAVE)
-            .unwrap()
-            .op_id
-            .clone();
-        undo(&mut scratch.fixture, &save_two);
-
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let detached = Arc::new(Mutex::new(String::new()));
-        let seen = detached.clone();
-        fault::set(move |point| {
-            if *point == fault::Point::BeforeRefsTransaction && seen.lock().unwrap().is_empty() {
-                *seen.lock().unwrap() = detach_head_in(&root);
-            }
-            false
-        });
-        scratch.export().unwrap();
-        fault::clear();
-        let detached = detached.lock().unwrap().clone();
-        assert!(!detached.is_empty(), "the HEAD race was injected");
-
-        let view: View = load(
-            &scratch.fixture.repo,
-            scratch.fixture.idx.current_view().unwrap(),
-        )
-        .unwrap();
-        assert!(
-            view.branch(b"parked:HEAD:1").is_some(),
-            "detaching onto the abandoned tip must preserve it as a parked HEAD commit"
-        );
-
-        scratch.export().unwrap();
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/HEAD/1"]))
-                .unwrap()
-                .trim(),
-            detached
-        );
-    }
-
-    #[test]
-    fn a_git_move_before_planning_is_reimported_not_overwritten() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        let raced = commit_on_ref(&scratch, "refs/heads/main", "git moved before planning");
-
-        scratch.export().unwrap();
-
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/main/1"]))
-                .unwrap()
-                .trim(),
-            raced
-        );
-        assert_ne!(scratch.main().as_deref(), Some(raced.as_str()));
-    }
-
-    #[test]
-    fn a_branch_deletion_survives_export_retry() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.git(&["branch", "topic"]);
-        crate::git::import::import(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-        let import_op = scratch
-            .fixture
-            .idx
-            .ops()
-            .iter()
-            .rev()
-            .find(|op| op.op_type == op_type::GIT_IMPORT)
-            .unwrap()
-            .op_id
-            .clone();
-        undo(&mut scratch.fixture, &import_op);
-
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let moved = Arc::new(Mutex::new(String::new()));
-        let seen = moved.clone();
-        fault::set(move |point| {
-            if *point == fault::Point::BeforeRefsTransaction && seen.lock().unwrap().is_empty() {
-                let commit =
-                    commit_on_ref_in(&root, "refs/heads/topic", "topic moved during deletion");
-                *seen.lock().unwrap() = commit;
-            }
-            false
-        });
-        scratch.export().unwrap();
-        fault::clear();
-        let raced = moved.lock().unwrap().clone();
-        assert!(!raced.is_empty(), "the transaction race was injected");
-
-        let topic = real_git(
-            scratch.fixture.repo.root(),
-            &["rev-parse", "--verify", "-q", "refs/heads/topic"],
-        );
-        assert!(
-            !topic.status.success(),
-            "the retried export must still delete refs/heads/topic: {topic:?}"
-        );
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/topic/1"]))
-                .unwrap()
-                .trim(),
-            raced
-        );
-    }
-
-    #[test]
-    fn carried_branch_deletion_is_deferred_during_cherry_pick() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.git(&["branch", "topic"]);
-        crate::git::import::import(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-        let import_op = scratch
-            .fixture
-            .idx
-            .ops()
-            .iter()
-            .rev()
-            .find(|op| op.op_type == op_type::GIT_IMPORT)
-            .unwrap()
-            .op_id
-            .clone();
-        undo(&mut scratch.fixture, &import_op);
-        scratch.git(&["checkout", "-q", "topic"]);
-
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let moved = Arc::new(Mutex::new(String::new()));
-        let seen = moved.clone();
-        fault::set(move |point| {
-            if *point == fault::Point::BeforeRefsTransaction && seen.lock().unwrap().is_empty() {
-                let commit = commit_on_ref_in(&root, "refs/heads/topic", "first cherry-pick");
-                fs::write(
-                    root.join(".git").join("CHERRY_PICK_HEAD"),
-                    format!("{commit}\n"),
-                )
-                .unwrap();
-                *seen.lock().unwrap() = commit;
-            }
-            false
-        });
-        scratch.export().unwrap();
-        fault::clear();
-        let raced = moved.lock().unwrap().clone();
-        assert!(!raced.is_empty(), "the cherry-pick race was injected");
-
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/heads/topic"]))
-                .unwrap()
-                .trim(),
-            raced,
-            "the carried deletion must be deferred while the cherry-pick is in progress"
-        );
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/topic/1"]))
-                .unwrap()
-                .trim(),
-            raced
-        );
-    }
-
-    #[test]
-    fn a_no_write_retry_publishes_an_adopted_branch() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-
-        scratch.git(&["branch", "topic"]);
-        scratch.export().unwrap();
-        scratch.git(&["update-ref", "-d", "refs/heads/topic"]);
-        crate::git::import::import(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-        scratch.export().unwrap();
-
-        let topic = real_git(
-            scratch.fixture.repo.root(),
-            &["rev-parse", "--verify", "-q", "refs/heads/topic"],
-        );
-        assert!(
-            !topic.status.success(),
-            "a branch adopted by a no-write retry must stay deleted after its later Git deletion: {topic:?}"
-        );
-    }
-
-    #[test]
-    fn repeated_recovery_uses_the_latest_interference_baseline() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        let lock = scratch.git_dir().join("index.lock");
-        fs::write(&lock, b"").unwrap();
-        scratch.export().unwrap();
-        scratch.git(&["branch", "topic"]);
-        let first = commit_on_ref(&scratch, "refs/heads/topic", "topic first recovery edit");
-        scratch.resume().unwrap();
-        let second = commit_on_ref(&scratch, "refs/heads/topic", "topic second recovery edit");
-        scratch.resume().unwrap();
-        assert_ne!(first, second);
-
-        fs::remove_file(&lock).unwrap();
-        let (idx, _) = OpIndex::open(&scratch.fixture.repo).unwrap();
-        scratch.fixture.idx = idx;
-        scratch.resume().unwrap();
-        let (idx, _) = OpIndex::open(&scratch.fixture.repo).unwrap();
-        scratch.fixture.idx = idx;
-        scratch.export().unwrap();
-
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/heads/topic"]))
-                .unwrap()
-                .trim(),
-            second,
-            "recovery must not roll the Git-only branch back to the first reconciled edit"
-        );
-    }
-
-    #[test]
-    fn failed_export_recovery_replays_and_preserves_branch_deletions() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.git(&["branch", "topic"]);
-        scratch.git(&["branch", "obsolete"]);
-        crate::git::import::import(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-        let import_op = scratch
-            .fixture
-            .idx
-            .ops()
-            .iter()
-            .rev()
-            .find(|op| op.op_type == op_type::GIT_IMPORT)
-            .unwrap()
-            .op_id
-            .clone();
-        undo(&mut scratch.fixture, &import_op);
-
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let moves = Arc::new(Mutex::new(0usize));
-        let seen = moves.clone();
-        fault::set(move |point| {
-            if *point != fault::Point::BeforeRefsTransaction {
-                return false;
-            }
-            let mut moves = seen.lock().unwrap();
-            if *moves < 4 {
-                let message = format!("topic busy {}", *moves);
-                commit_on_ref_in(&root, "refs/heads/topic", &message);
-                *moves = moves.saturating_add(1);
-            }
-            false
-        });
-        let error = scratch.export().unwrap_err();
-        fault::clear();
-        assert!(matches!(error, CliError::GitBusy), "{error:?}");
-        assert_eq!(*moves.lock().unwrap(), 4);
-        assert!(marker_path(&scratch.fixture.repo).exists());
-
-        scratch.resume().unwrap();
-        let obsolete = real_git(
-            scratch.fixture.repo.root(),
-            &["rev-parse", "--verify", "-q", "refs/heads/obsolete"],
-        );
-        assert!(
-            !obsolete.status.success(),
-            "recovery must replay the unmoved deletion after retry exhaustion: {obsolete:?}"
-        );
-
-        let (idx, _) = OpIndex::open(&scratch.fixture.repo).unwrap();
-        scratch.fixture.idx = idx;
-        scratch.export().unwrap();
-        for git_ref in ["refs/heads/obsolete", "refs/heads/topic"] {
-            let present = real_git(
-                scratch.fixture.repo.root(),
-                &["rev-parse", "--verify", "-q", git_ref],
-            );
-            assert!(
-                !present.status.success(),
-                "pending deletion intent must survive retry exhaustion for {git_ref}: {present:?}"
-            );
-        }
-        assert!(
-            real_git(
-                scratch.fixture.repo.root(),
-                &["rev-parse", "--verify", "-q", "refs/sor/parked/topic/1"],
-            )
-            .status
-            .success(),
-            "the interfered topic commits remain preserved on their parked ref"
-        );
-    }
-
-    #[test]
-    fn recovery_after_operation_recorded_keeps_a_recreated_deleted_branch() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.git(&["branch", "topic"]);
-        let original_tip = String::from_utf8(scratch.git(&["rev-parse", "refs/heads/topic"]))
-            .unwrap()
-            .trim()
-            .to_owned();
-        crate::git::import::import(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-        let import_op = scratch
-            .fixture
-            .idx
-            .ops()
-            .iter()
-            .rev()
-            .find(|op| op.op_type == op_type::GIT_IMPORT)
-            .unwrap()
-            .op_id
-            .clone();
-        undo(&mut scratch.fixture, &import_op);
-
-        fault::set(|point| matches!(point, fault::Point::OperationRecorded));
-        assert!(scratch.export().is_err());
-        fault::clear();
-        let deleted = real_git(
-            scratch.fixture.repo.root(),
-            &["rev-parse", "--verify", "-q", "refs/heads/topic"],
-        );
-        assert!(
-            !deleted.status.success(),
-            "the interrupted export should already have deleted topic: {deleted:?}"
-        );
-        scratch.git(&["update-ref", "refs/heads/topic", &original_tip]);
-
-        scratch.resume().unwrap();
-
-        let topic = real_git(
-            scratch.fixture.repo.root(),
-            &["rev-parse", "--verify", "-q", "refs/heads/topic"],
-        );
-        assert!(
-            topic.status.success(),
-            "recovery must not delete a branch Git recreated after the export operation: {topic:?}"
-        );
-        assert_eq!(
-            String::from_utf8(topic.stdout).unwrap().trim(),
-            original_tip
-        );
-    }
-
-    #[test]
-    fn recovery_appends_a_repeated_ref_only_export_record() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        let topic_tip = String::from_utf8(scratch.git(&["rev-parse", "refs/heads/main"]))
-            .unwrap()
-            .trim()
-            .to_owned();
-
-        scratch.git(&["branch", "topic"]);
-        import_and_undo(&mut scratch);
-        scratch.export().unwrap();
-        let exports_after_first_delete = scratch.export_operations();
-
-        scratch.git(&["update-ref", "refs/heads/topic", &topic_tip]);
-        import_and_undo(&mut scratch);
-        fault::set(|point| matches!(point, fault::Point::IndexDone));
-        assert!(scratch.export().is_err());
-        fault::clear();
-        assert!(marker_path(&scratch.fixture.repo).exists());
-        assert_eq!(scratch.export_operations(), exports_after_first_delete);
-
-        scratch.resume().unwrap();
-
-        assert_eq!(
-            scratch.export_operations(),
-            exports_after_first_delete.saturating_add(1),
-            "recovery must append the repeated export even when an older export names the same state"
-        );
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn recovery_after_operation_recorded_advances_a_branch_between_pending_index_retries() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        let lock = scratch.git_dir().join("index.lock");
-        fs::write(&lock, b"").unwrap();
-        fault::set(|point| matches!(point, fault::Point::OperationRecorded));
-        assert!(scratch.export().is_err());
-        fault::clear();
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        assert!(marker.index.is_some(), "the locked index stays pending");
-        assert!(marker.exported.is_none());
-        assert_eq!(scratch.export_operations(), 2);
-
-        scratch.git(&["branch", "topic"]);
-        commit_on_ref(
-            &scratch,
-            "refs/heads/topic",
-            "topic first pending recovery edit",
-        );
-        scratch.resume().unwrap();
-        assert!(marker_path(&scratch.fixture.repo).exists());
-
-        let second = commit_on_ref(
-            &scratch,
-            "refs/heads/topic",
-            "topic second pending recovery edit",
-        );
-        fs::remove_file(&lock).unwrap();
-        scratch.resume().unwrap();
-        let (idx, _) = OpIndex::open(&scratch.fixture.repo).unwrap();
-        scratch.fixture.idx = idx;
-        scratch.export().unwrap();
-
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/heads/topic"]))
-                .unwrap()
-                .trim(),
-            second,
-            "recovery must advance the branch it already imported, not roll it back"
-        );
-        let parked = real_git(
-            scratch.fixture.repo.root(),
-            &["rev-parse", "--verify", "-q", "refs/sor/parked/topic/1"],
-        );
-        assert!(
-            !parked.status.success(),
-            "the repeated recovery must not park the branch's next Git tip: {parked:?}"
-        );
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn recovery_after_operation_recorded_imports_interference_exactly_once() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let moved = Arc::new(Mutex::new(String::new()));
-        let seen = moved.clone();
-        fault::set(move |point| match point {
-            fault::Point::IndexDone => {
-                if seen.lock().unwrap().is_empty() {
-                    let commit = commit_on_ref_in(
-                        &root,
-                        "refs/heads/main",
-                        "interference after transaction",
-                    );
-                    *seen.lock().unwrap() = commit;
-                }
-                false
-            }
-            fault::Point::OperationRecorded => true,
-            _ => false,
-        });
-        assert!(scratch.export().is_err());
-        fault::clear();
-        let raced = moved.lock().unwrap().clone();
-        assert!(!raced.is_empty(), "the interference commit was injected");
-
-        scratch.resume().unwrap();
-        let (idx, _) = OpIndex::open(&scratch.fixture.repo).unwrap();
-        scratch.fixture.idx = idx;
-        scratch.export().unwrap();
-
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/main/1"]))
-                .unwrap()
-                .trim(),
-            raced
-        );
-        let view_id = scratch.fixture.idx.current_view().unwrap();
-        let view = View::decode(&scratch.fixture.repo.store().get(view_id).unwrap()).unwrap();
-        let parked = view
-            .branches()
-            .iter()
-            .filter(|(name, _)| name.starts_with(b"parked:main:"))
-            .count();
-        assert_eq!(
-            parked, 1,
-            "recovery must park the interference exactly once"
-        );
-    }
-
-    #[test]
-    fn recovery_uses_observed_values_for_refs_outside_the_transaction() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        scratch.git(&["branch", "topic"]);
-        crate::git::import::import(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let moved = Arc::new(Mutex::new(String::new()));
-        let seen = moved.clone();
-        fault::set(move |point| match point {
-            fault::Point::IndexDone => {
-                if seen.lock().unwrap().is_empty() {
-                    let commit = commit_on_ref_in(
-                        &root,
-                        "refs/heads/topic",
-                        "topic interference outside the transaction",
-                    );
-                    *seen.lock().unwrap() = commit;
-                }
-                false
-            }
-            fault::Point::OperationRecorded => true,
-            _ => false,
-        });
-        assert!(scratch.export().is_err());
-        fault::clear();
-        let raced = moved.lock().unwrap().clone();
-        assert!(!raced.is_empty(), "the interference commit was injected");
-
-        scratch.resume().unwrap();
-        let (idx, _) = OpIndex::open(&scratch.fixture.repo).unwrap();
-        scratch.fixture.idx = idx;
-        scratch.export().unwrap();
-
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/heads/topic"]))
-                .unwrap()
-                .trim(),
-            raced,
-            "a Git-only move outside the transaction must be imported, not treated as drift"
-        );
-        let parked = real_git(
-            scratch.fixture.repo.root(),
-            &["rev-parse", "--verify", "-q", "refs/sor/parked/topic/1"],
-        );
-        assert!(
-            !parked.status.success(),
-            "the untouched Repository branch must not park the Git-only move: {parked:?}"
-        );
-    }
-
-    #[test]
-    fn repeated_ref_moves_retry_three_imports_then_report_git_busy() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        let exports_before = scratch.export_operations();
-        let sync_before = scratch.fixture.idx.git_syncs().last().cloned();
-        scratch.save_empty(2);
-        let raced = install_race_commits(&scratch, usize::MAX);
-
-        let error = scratch.export().unwrap_err();
-        fault::clear();
-
-        assert!(matches!(error, CliError::GitBusy), "{error:?}");
-        let raced = raced.lock().unwrap().clone();
-        assert_eq!(
-            raced.len(),
-            4,
-            "the first failure plus three re-imported replans are attempted"
-        );
-        assert_eq!(scratch.main().as_deref(), raced.last().map(String::as_str));
-        assert_eq!(
-            scratch.export_operations(),
-            exports_before,
-            "no export Operation is recorded for the failed transaction"
-        );
-        assert_eq!(
-            scratch.fixture.idx.git_syncs().last(),
-            sync_before.as_ref(),
-            "retry exhaustion must keep the original Sync_Point ID"
-        );
-        let view_id = scratch.fixture.idx.current_view().unwrap();
-        let view = View::decode(&scratch.fixture.repo.store().get(view_id).unwrap()).unwrap();
-        assert!(
-            view.branches()
-                .iter()
-                .any(|(name, _)| name == b"parked:main:3"),
-            "the last successful re-import still parks the Git-side commit"
-        );
-    }
-
-    #[test]
-    fn recovery_keeps_a_git_reset_made_after_the_export_was_recorded() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        let before = scratch.main().unwrap();
-        scratch.save_empty(2);
-        let lock = scratch.git_dir().join("index.lock");
-        fs::write(&lock, b"").unwrap();
-        scratch.export().unwrap();
-        fs::remove_file(&lock).unwrap();
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        assert!(
-            marker.exported.is_some(),
-            "index work is pending after the export"
-        );
-        assert_ne!(scratch.main().as_ref(), Some(&before));
-        assert_eq!(scratch.export_operations(), 2);
-
-        scratch.git(&["reset", "-q", "--hard", &before]);
-        scratch.resume().unwrap();
-        assert_eq!(scratch.main().as_ref(), Some(&before));
-        assert_eq!(scratch.export_operations(), 2);
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn staged_tree_matching_replaced_head_original_tree_is_rescued() {
-        let mut scratch = Scratch::new();
-        let root = scratch.fixture.repo.root().to_path_buf();
-        fs::write(root.join("original.txt"), b"original\n").unwrap();
-        scratch.git(&["add", "original.txt"]);
-        scratch.save_file(1, b"original.txt", b"original\n");
-        scratch.export().unwrap();
-        assert_eq!(rescue_operations(&scratch).len(), 0);
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap().trim().to_owned();
-        let head = text(scratch.git(&["rev-parse", "HEAD"]));
-        let original_tree = text(scratch.git(&["rev-parse", "HEAD^{tree}"]));
-
-        fs::write(root.join("replacement.txt"), b"replacement\n").unwrap();
-        scratch.git(&["add", "replacement.txt"]);
-        let replacement_tree = text(scratch.git(&["write-tree"]));
-        let replacement =
-            text(scratch.git(&["commit-tree", &replacement_tree, "-m", "replacement"]));
-        assert_ne!(replacement, head);
-        scratch.git(&["replace", &head, &replacement]);
-        scratch.git(&["read-tree", &original_tree]);
-        assert_eq!(text(scratch.git(&["write-tree"])), original_tree);
-
-        scratch.save_empty(2);
-        scratch.export().unwrap();
-
-        let rescues = rescue_operations(&scratch);
-        assert_eq!(
-            rescues.len(),
-            1,
-            "staged work differing from the replacement-visible HEAD must be rescued"
-        );
-        assert_eq!(
-            rescued_file(&scratch, &rescues[0], b"original.txt"),
-            b"original\n"
-        );
-        assert_eq!(scratch.git(&["ls-files"]), b"");
-    }
-
-    #[test]
-    fn replaced_staged_tree_and_blob_keep_the_raw_staged_file_in_the_rescue() {
-        let mut scratch = Scratch::new();
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let attributes = b"notes.txt ident\n";
-        fs::write(root.join(".gitattributes"), attributes).unwrap();
-        scratch.git(&["add", ".gitattributes"]);
-        scratch.save_file(1, b".gitattributes", attributes);
-        scratch.export().unwrap();
-        assert_eq!(scratch.git(&["ls-files"]), b".gitattributes\n");
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap().trim().to_owned();
-        let base_tree = text(scratch.git(&["rev-parse", "HEAD^{tree}"]));
-
-        fs::write(root.join("notes.txt"), b"$Id$\n").unwrap();
-        scratch.git(&["add", "notes.txt"]);
-        let notes_blob = text(scratch.git(&["hash-object", "notes.txt"]));
-        let staged_tree = text(scratch.git(&["write-tree"]));
-        assert_ne!(staged_tree, base_tree);
-        fs::write(root.join("poison.txt"), b"poison\n").unwrap();
-        let poison = text(scratch.git(&["hash-object", "-w", "poison.txt"]));
-        fs::remove_file(root.join("poison.txt")).unwrap();
-        scratch.git(&["replace", &notes_blob, &poison]);
-        scratch.git(&["replace", &staged_tree, &base_tree]);
-        fs::remove_file(root.join("notes.txt")).unwrap();
-
-        scratch.save_file(2, b".gitattributes", attributes);
-        scratch.export().unwrap();
-
-        let rescues = rescue_operations(&scratch);
-        assert_eq!(rescues.len(), 1, "the raw staged tree must be rescued");
-        assert_eq!(
-            rescued_file(&scratch, &rescues[0], b"notes.txt"),
-            format!("$Id: {notes_blob} $\n").into_bytes()
-        );
-        assert_eq!(scratch.git(&["ls-files"]), b".gitattributes\n");
-    }
-
-    #[test]
-    fn restaging_after_a_pending_reset_is_rescued_before_the_retry() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        let lock = scratch.git_dir().join("index.lock");
-        let hook_lock = lock.clone();
-        fault::set(move |point| {
-            if matches!(point, fault::Point::IndexCaptured) {
-                fs::write(&hook_lock, b"").unwrap();
-            }
-            false
-        });
-        let exported = scratch.export();
-        fault::clear();
-        exported.unwrap();
-        fs::remove_file(&lock).unwrap();
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        let pending = marker.index.unwrap();
-        assert_eq!(pending.stage, PendingStage::Reset);
-        assert!(pending.staged.is_some());
-        let rescues = rescue_operations(&scratch).len();
-
-        fs::write(scratch.fixture.repo.root().join("staged.txt"), b"staged\n").unwrap();
-        scratch.git(&["add", "staged.txt"]);
-        scratch.resume().unwrap();
-
-        let rescued = rescue_operations(&scratch);
-        assert_eq!(rescued.len(), rescues + 1, "the new staging is rescued");
-        let change: Change = load(&scratch.fixture.repo, rescued.last().unwrap()).unwrap();
-        let tree: Tree = load(&scratch.fixture.repo, &change.tree).unwrap();
-        assert!(tree.get(b"staged.txt").is_some());
-        assert_eq!(scratch.git(&["ls-files"]), b"");
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn recovery_waits_for_a_merge_started_after_an_interrupted_export() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        let before = scratch.main().unwrap();
-        scratch.save_empty(2);
-        fault::set(|point| matches!(point, fault::Point::MarkerWritten));
-        let interrupted = scratch.export();
-        fault::clear();
-        assert!(interrupted.is_err());
-        let merge_head = scratch.git_dir().join("MERGE_HEAD");
-        fs::write(&merge_head, format!("{before}\n")).unwrap();
-
-        scratch.resume().unwrap();
-        assert_eq!(scratch.main().as_ref(), Some(&before));
-        assert!(marker_path(&scratch.fixture.repo).exists());
-        scratch.export().unwrap();
-        assert_eq!(
-            scratch.main().as_ref(),
-            Some(&before),
-            "a fresh export also leaves the merging branch alone"
-        );
-
-        fs::remove_file(&merge_head).unwrap();
-        scratch.resume().unwrap();
-        scratch.export().unwrap();
-        assert_ne!(scratch.main().as_ref(), Some(&before));
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn undo_of_the_first_save_leaves_the_index_empty() {
-        let mut scratch = Scratch::new();
-        let save = scratch.save_file(1, b"notes.txt", b"notes\n");
-        scratch.export().unwrap();
-        assert_eq!(scratch.git(&["ls-files"]), b"notes.txt\n");
-
-        undo(&mut scratch.fixture, &save);
-        scratch.export().unwrap();
-        assert_eq!(scratch.git(&["symbolic-ref", "HEAD"]), b"refs/heads/main\n");
-        assert_eq!(scratch.main(), None);
-        assert_eq!(scratch.git(&["ls-files"]), b"");
-    }
-
-    #[test]
-    fn pending_empty_reset_leaves_another_unborn_branch_alone() {
-        let mut scratch = Scratch::new();
-        let save = scratch.save_file(1, b"notes.txt", b"notes\n");
-        scratch.export().unwrap();
-        undo(&mut scratch.fixture, &save);
-        let lock = scratch.git_dir().join("index.lock");
-        let hook_lock = lock.clone();
-        fault::set(move |point| {
-            if matches!(point, fault::Point::IndexCaptured) {
-                fs::write(&hook_lock, b"").unwrap();
-            }
-            false
-        });
-        let exported = scratch.export();
-        fault::clear();
-        exported.unwrap();
-        fs::remove_file(&lock).unwrap();
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        assert_eq!(marker.index.unwrap().target, Some(ResetTarget::Empty));
-
-        scratch.git(&["symbolic-ref", "HEAD", "refs/heads/other"]);
-        scratch.resume().unwrap();
-        assert_eq!(scratch.git(&["ls-files"]), b"notes.txt\n");
-    }
-
-    #[test]
-    fn index_reset_skipped_during_a_bisect_is_retried_afterwards() {
-        let mut scratch = Scratch::new();
-        scratch.save_file(1, b"a.txt", b"one\n");
-        scratch.export().unwrap();
-        scratch.save_file(2, b"a.txt", b"two\n");
-        fault::set(|point| matches!(point, fault::Point::RefsWritten));
-        let interrupted = scratch.export();
-        fault::clear();
-        assert!(interrupted.is_err());
-        let bisect = scratch.git_dir().join("BISECT_LOG");
-        fs::write(&bisect, b"").unwrap();
-
-        scratch.resume().unwrap();
-        scratch.export().unwrap();
-        let head_tree = scratch.git(&["rev-parse", "HEAD^{tree}"]);
-        assert_ne!(
-            scratch.git(&["write-tree"]),
-            head_tree,
-            "the index waits for the bisect"
-        );
-
-        fs::remove_file(&bisect).unwrap();
-        scratch.resume().unwrap();
-        assert_eq!(scratch.git(&["write-tree"]), head_tree);
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn restaging_during_a_deferred_reset_is_rescued_again() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        let root = scratch.fixture.repo.root().to_path_buf();
-        fs::write(root.join("first.txt"), b"first\n").unwrap();
-        scratch.git(&["add", "first.txt"]);
-        let bisect = scratch.git_dir().join("BISECT_LOG");
-        let hook_bisect = bisect.clone();
-        fault::set(move |point| {
-            if matches!(point, fault::Point::IndexCaptured) {
-                fs::write(&hook_bisect, b"").unwrap();
-            }
-            false
-        });
-        let exported = scratch.export();
-        fault::clear();
-        exported.unwrap();
-        assert!(marker_path(&scratch.fixture.repo).exists());
-        fs::remove_file(&bisect).unwrap();
-
-        fs::write(root.join("second.txt"), b"second\n").unwrap();
-        scratch.git(&["add", "second.txt"]);
-        scratch.resume().unwrap();
-
-        let rescued = rescue_operations(&scratch);
-        let change: Change = load(&scratch.fixture.repo, rescued.last().unwrap()).unwrap();
-        let tree: Tree = load(&scratch.fixture.repo, &change.tree).unwrap();
-        assert!(
-            tree.get(b"second.txt").is_some(),
-            "the new staging is rescued"
-        );
-        assert_eq!(scratch.git(&["ls-files"]), b"");
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    fn rescued_file(scratch: &Scratch, revision: &ObjectId, name: &[u8]) -> Vec<u8> {
-        let repo = &scratch.fixture.repo;
-        let change: Change = load(repo, revision).unwrap();
-        let tree: Tree = load(repo, &change.tree).unwrap();
-        let entry = tree.get(name).expect("rescued path");
-        pqvcs_kernel::chunk::read_file(repo.store(), &entry.target).unwrap()
-    }
-
-    fn interrupt_export_at(scratch: &mut Scratch, stop: fault::Point) {
-        fault::set(move |point| *point == stop);
-        let result = scratch.export();
-        fault::clear();
-        assert!(result.is_err(), "export should stop at the fault point");
-        assert!(marker_path(&scratch.fixture.repo).exists());
-    }
-
-    fn planned_main_commit(scratch: &Scratch) -> GitId {
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        let planned: GitSyncRecord = load(&scratch.fixture.repo, &marker.sync).unwrap();
-        head_commit(&planned.head, &sync_ref_map(&planned)).expect("planned HEAD commit")
-    }
-
-    fn assert_main_head_at(scratch: &Scratch, expected: &GitId) {
-        let hex = format!("{}\n", hex::encode(expected.bytes()));
-        assert_eq!(scratch.git(&["symbolic-ref", "HEAD"]), b"refs/heads/main\n");
-        assert_eq!(scratch.git(&["rev-parse", "HEAD"]), hex.as_bytes());
-        assert_eq!(
-            scratch.git(&["rev-parse", "refs/heads/main"]),
-            hex.as_bytes()
-        );
-    }
-
-    #[test]
-    fn recovery_after_refs_written_replays_the_pending_head_move() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.git(&["symbolic-ref", "HEAD", "refs/heads/other"]);
-        interrupt_export_at(&mut scratch, fault::Point::RefsWritten);
-        let expected = planned_main_commit(&scratch);
-        let expected_hex = format!("{}\n", hex::encode(expected.bytes()));
-        assert_eq!(
-            scratch.git(&["rev-parse", "refs/heads/main"]),
-            expected_hex.as_bytes(),
-            "the ref transaction committed before the crash"
-        );
-        assert_eq!(
-            scratch.git(&["symbolic-ref", "HEAD"]),
-            b"refs/heads/other\n"
-        );
-
-        scratch.resume().unwrap();
-
-        assert_main_head_at(&scratch, &expected);
-        assert_eq!(scratch.export_operations(), 1);
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn recovery_after_head_written_can_replay_a_head_reset_to_its_observed_state() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.git(&["symbolic-ref", "HEAD", "refs/heads/other"]);
-        interrupt_export_at(&mut scratch, fault::Point::HeadWritten);
-        let expected = planned_main_commit(&scratch);
-        assert_main_head_at(&scratch, &expected);
-
-        scratch.git(&["symbolic-ref", "HEAD", "refs/heads/other"]);
-        scratch.resume().unwrap();
-
-        assert_main_head_at(&scratch, &expected);
-        assert_eq!(scratch.export_operations(), 1);
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn recovery_rescues_an_index_restaged_after_the_rescue_was_recorded() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        let path = scratch.fixture.repo.root().join("staged.txt");
-        fs::write(&path, b"first").unwrap();
-        scratch.git(&["add", "staged.txt"]);
-        interrupt_export_at(&mut scratch, fault::Point::RescueRecorded);
-        let first = rescue_operations(&scratch);
-        assert_eq!(first.len(), 1);
-        assert_eq!(rescued_file(&scratch, &first[0], b"staged.txt"), b"first");
-
-        fs::write(&path, b"second").unwrap();
-        scratch.git(&["add", "staged.txt"]);
-        scratch.resume().unwrap();
-
-        let rescues = rescue_operations(&scratch);
-        assert_eq!(rescues.len(), 2, "the restaged tree needs its own rescue");
-        assert_eq!(rescues[0], first[0]);
-        assert_eq!(
-            rescued_file(&scratch, &rescues[1], b"staged.txt"),
-            b"second"
-        );
-        assert_eq!(scratch.git(&["ls-files"]), b"", "index reset to HEAD");
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn recovery_reuses_the_rescue_when_the_index_is_unchanged() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        fs::write(scratch.fixture.repo.root().join("staged.txt"), b"first").unwrap();
-        scratch.git(&["add", "staged.txt"]);
-        interrupt_export_at(&mut scratch, fault::Point::RescueRecorded);
-        let first = rescue_operations(&scratch);
-        scratch.resume().unwrap();
-        assert_eq!(rescue_operations(&scratch), first);
-        assert_eq!(scratch.git(&["ls-files"]), b"");
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn first_export_recovery_finishes_an_untouched_transaction() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        assert_eq!(marker.from, None);
-        assert_eq!(
-            marker.before_head,
-            Some(HeadState::Unborn(b"refs/heads/main".to_vec()))
-        );
-        assert_eq!(
-            marker.before_refs,
-            Some(BTreeMap::from([(b"refs/heads/main".to_vec(), None)]))
-        );
-
-        scratch.resume().unwrap();
-        assert_eq!(scratch.git(&["symbolic-ref", "HEAD"]), b"refs/heads/main\n");
-        scratch.git(&["rev-parse", "--verify", "refs/heads/main"]);
-        assert_eq!(scratch.export_operations(), 1);
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    fn make_marker_legacy(scratch: &Scratch) {
-        let path = marker_path(&scratch.fixture.repo);
-        let text = fs::read_to_string(&path).unwrap();
-        let legacy: String = text
-            .lines()
-            .filter(|line| {
-                !line.starts_with("before-head = ")
-                    && !line.starts_with("before-head-commit = ")
-                    && !line.starts_with("before-ref = ")
-            })
-            .map(|line| format!("{line}\n"))
-            .collect();
-        fs::write(path, legacy).unwrap();
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        assert_eq!(marker.before_head, None);
-        assert_eq!(marker.before_head_commit, None);
-        assert_eq!(marker.before_refs, None);
-    }
-
-    #[test]
-    fn a_corrupt_marker_stops_resume_before_refs_are_touched() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        let before = scratch.main().unwrap();
-        scratch.save_empty(2);
-        interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-        let path = marker_path(&scratch.fixture.repo);
-        let mut marker = fs::read_to_string(&path).unwrap();
-        marker.push_str("broken\n");
-        fs::write(&path, marker).unwrap();
-
-        let result = scratch.resume();
-
-        assert!(
-            matches!(
-                result,
-                Err(CliError::GitData("malformed export marker line"))
-            ),
-            "corrupt marker did not fail resume: {result:?}"
-        );
-        assert_eq!(scratch.main().as_deref(), Some(before.as_str()));
-        assert!(path.exists());
-    }
-
-    #[test]
-    fn legacy_first_export_recovery_replays_refs_without_a_previous_sync() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-        make_marker_legacy(&scratch);
-        let expected = planned_main_commit(&scratch);
-
-        scratch.resume().unwrap();
-
-        assert_main_head_at(&scratch, &expected);
-        assert_eq!(scratch.export_operations(), 1);
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn legacy_recovery_replays_a_ref_still_at_the_previous_sync_point() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        let before = scratch.main().unwrap();
-        scratch.save_empty(2);
-        interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-        make_marker_legacy(&scratch);
-        let expected = planned_main_commit(&scratch);
-
-        scratch.resume().unwrap();
-
-        assert_ne!(scratch.main().as_deref(), Some(before.as_str()));
-        assert_main_head_at(&scratch, &expected);
-        assert_eq!(scratch.export_operations(), 2);
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn legacy_recovery_keeps_a_ref_git_moved() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-        make_marker_legacy(&scratch);
-        scratch.git(&["commit", "-q", "--allow-empty", "-m", "made in Git"]);
-        let moved = scratch.main().unwrap();
-
-        scratch.resume().unwrap();
-
-        assert_eq!(
-            scratch.main().as_deref(),
-            Some(moved.as_str()),
-            "a legacy recovery must not overwrite a ref moved in Git"
-        );
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn first_export_recovery_keeps_a_branch_git_created() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-        scratch.git(&["commit", "-q", "--allow-empty", "-m", "made in Git"]);
-        let git_main = scratch.git(&["rev-parse", "refs/heads/main"]);
-
-        scratch.resume().unwrap();
-        assert_eq!(scratch.git(&["rev-parse", "refs/heads/main"]), git_main);
-        assert_eq!(scratch.export_operations(), 1);
-        let view_id = scratch.fixture.idx.current_view().unwrap();
-        let view = View::decode(&scratch.fixture.repo.store().get(view_id).unwrap()).unwrap();
-        assert!(
-            view.branches()
-                .iter()
-                .any(|(name, _)| name == b"parked:main:1"),
-            "the Git-side branch is imported as a parked branch"
-        );
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn legacy_first_export_recovery_imports_a_branch_git_created() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-        make_marker_legacy(&scratch);
-        scratch.git(&["commit", "-q", "--allow-empty", "-m", "made in Git"]);
-        scratch.git(&["branch", "topic"]);
-        scratch.git(&["update-ref", "-d", "refs/heads/main"]);
-        let git_topic = scratch.git(&["rev-parse", "refs/heads/topic"]);
-
-        scratch.resume().unwrap();
-
-        assert_eq!(scratch.git(&["rev-parse", "refs/heads/topic"]), git_topic);
-        let view_id = scratch.fixture.idx.current_view().unwrap();
-        let view = View::decode(&scratch.fixture.repo.store().get(view_id).unwrap()).unwrap();
-        assert!(
-            view.branches().iter().any(|(name, _)| name == b"topic"),
-            "a legacy recovery must import a Git-side branch outside the export transaction"
-        );
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn recovery_leaves_head_off_a_branch_git_created() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.git(&["symbolic-ref", "HEAD", "refs/heads/other"]);
-        interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        assert_eq!(
-            marker.before_head,
-            Some(HeadState::Unborn(b"refs/heads/other".to_vec()))
-        );
-        scratch.git(&["commit", "-q", "--allow-empty", "-m", "made in Git"]);
-        let git_commit = scratch.git(&["rev-parse", "refs/heads/other"]);
-        let git_commit = String::from_utf8(git_commit).unwrap();
-        scratch.git(&["update-ref", "refs/heads/main", git_commit.trim()]);
-        scratch.git(&["update-ref", "-d", "refs/heads/other"]);
-
-        scratch.resume().unwrap();
-        assert_eq!(
-            scratch.git(&["symbolic-ref", "HEAD"]),
-            b"refs/heads/other\n"
-        );
-        assert_eq!(
-            scratch.git(&["rev-parse", "refs/heads/main"]),
-            git_commit.as_bytes()
-        );
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn first_export_recovery_keeps_a_head_git_moved() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-        scratch.git(&["symbolic-ref", "HEAD", "refs/heads/topic"]);
-
-        scratch.resume().unwrap();
-        assert_eq!(
-            scratch.git(&["symbolic-ref", "HEAD"]),
-            b"refs/heads/topic\n"
-        );
-        scratch.git(&["rev-parse", "--verify", "refs/heads/main"]);
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn index_reset_retries_when_lock_releases_within_backoff() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-
-        let lock = scratch.git_dir().join("index.lock");
-        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let hook_fired = std::sync::Arc::clone(&fired);
-        let hook_lock = lock.clone();
-        let release_lock = lock.clone();
-        let mut waits = 0usize;
-        let _wait_guard = IndexRetryWaitGuard::new(move |_| {
-            waits += 1;
-            if waits == 2 {
-                let _ = fs::remove_file(&release_lock);
-            }
-        });
-        fault::set(move |point| {
-            if matches!(point, fault::Point::IndexCaptured)
-                && !hook_fired.swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                fs::write(&hook_lock, b"").unwrap();
-            }
-            false
-        });
-        let exported = scratch.export();
-        fault::clear();
-        exported.unwrap();
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-        assert_eq!(scratch.git(&["diff", "--cached", "--name-only"]), b"");
-    }
-
-    #[test]
-    fn staging_completed_after_capture_is_rescued_before_reset() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        let rescues_before = rescue_operations(&scratch).len();
-
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let hook_fired = std::sync::Arc::clone(&fired);
-        fault::set(move |point| {
-            if matches!(point, fault::Point::IndexCaptured)
-                && !hook_fired.swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                fs::write(root.join("late-staged.txt"), b"staged after capture\n").unwrap();
-                let out = real_git(&root, &["add", "late-staged.txt"]);
-                assert!(out.status.success(), "git add: {out:?}");
-            }
-            false
-        });
-        let exported = scratch.export();
-        fault::clear();
-        exported.unwrap();
-
-        let rescued = rescue_operations(&scratch);
-        assert_eq!(
-            rescued.len(),
-            rescues_before + 1,
-            "staging completed between capture and reset must be rescued"
-        );
-        let change: Change = load(&scratch.fixture.repo, rescued.last().unwrap()).unwrap();
-        let tree: Tree = load(&scratch.fixture.repo, &change.tree).unwrap();
-        assert!(tree.get(b"late-staged.txt").is_some());
-        assert_eq!(scratch.git(&["ls-files"]), b"");
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    fn restage_changing_file(root: &Path, generation: usize) {
-        fs::write(
-            root.join("changing.txt"),
-            format!("generation {generation}\n"),
-        )
-        .unwrap();
-        let out = real_git(root, &["add", "changing.txt"]);
-        assert!(out.status.success(), "git add: {out:?}");
-    }
-
-    #[test]
-    fn constant_restaging_exhausts_export_retries_and_is_rescued_on_resume() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let hook_root = root.clone();
-        let generation = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let hook_generation = std::sync::Arc::clone(&generation);
-        fault::set(move |point| {
-            if matches!(point, fault::Point::IndexCaptured) {
-                let next = hook_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                restage_changing_file(&hook_root, next);
-            }
-            false
-        });
-        let exported = scratch.export();
-        fault::clear();
-        exported.unwrap();
-
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        let pending = marker
-            .index
-            .expect("constant restaging leaves a pending reset");
-        assert_eq!(pending.stage, PendingStage::Reset);
-        assert!(pending.staged.is_some());
-        assert!(marker.exported.is_some());
-        let final_generation = generation.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(final_generation > 5, "the retry loop was not exercised");
-
-        scratch.resume().unwrap();
-
-        let rescued = rescue_operations(&scratch);
-        assert_eq!(
-            rescued_file(&scratch, rescued.last().unwrap(), b"changing.txt"),
-            format!("generation {final_generation}\n").into_bytes(),
-            "resume must rescue the latest staged tree before resetting"
-        );
-        assert_eq!(scratch.git(&["ls-files"]), b"");
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn constant_restaging_exhausts_resume_retries_and_is_rescued_later() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        scratch.save_empty(2);
-        let lock = scratch.git_dir().join("index.lock");
-        let hook_lock = lock.clone();
-        fault::set(move |point| {
-            if matches!(point, fault::Point::IndexCaptured) {
-                fs::write(&hook_lock, b"").unwrap();
-            }
-            false
-        });
-        let exported = scratch.export();
-        fault::clear();
-        exported.unwrap();
-        fs::remove_file(&lock).unwrap();
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        assert_eq!(marker.index.unwrap().stage, PendingStage::Reset);
-
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let hook_root = root.clone();
-        let generation = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let hook_generation = std::sync::Arc::clone(&generation);
-        fault::set(move |point| {
-            if matches!(point, fault::Point::IndexCaptured) {
-                let next = hook_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                restage_changing_file(&hook_root, next);
-            }
-            false
-        });
-        scratch.resume().unwrap();
-        fault::clear();
-
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        let pending = marker
-            .index
-            .expect("constant restaging leaves the reset pending");
-        assert_eq!(pending.stage, PendingStage::Reset);
-        assert!(pending.staged.is_some());
-        let final_generation = generation.load(std::sync::atomic::Ordering::SeqCst);
-        assert!(
-            final_generation > 5,
-            "the resume retry loop was not exercised"
-        );
-
-        scratch.resume().unwrap();
-
-        let rescued = rescue_operations(&scratch);
-        assert_eq!(
-            rescued_file(&scratch, rescued.last().unwrap(), b"changing.txt"),
-            format!("generation {final_generation}\n").into_bytes(),
-            "the later resume must rescue the latest staged tree before resetting"
-        );
-        assert_eq!(scratch.git(&["ls-files"]), b"");
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn recovery_rehydrates_pruned_commits_before_replaying_refs() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        interrupt_export_at(&mut scratch, fault::Point::MarkerWritten);
-        let marker = parse_marker(&scratch.fixture.repo, ObjectFormat::Sha1).unwrap();
-        let planned: GitSyncRecord = load(&scratch.fixture.repo, &marker.sync).unwrap();
-        let expected_tip = planned
-            .refs()
-            .iter()
-            .find(|(name, _)| name == b"refs/heads/main")
-            .map(|(_, id)| id.clone())
-            .expect("planned main target");
-
-        scratch.git(&["gc", "--prune=now", "-q"]);
-        let expected_hex = hex::encode(expected_tip.bytes());
-        let check_missing = real_git(
-            scratch.fixture.repo.root(),
-            &["cat-file", "-e", &expected_hex],
-        );
-        assert!(
-            !check_missing.status.success(),
-            "git gc --prune=now should prune the unreferenced tip"
-        );
-
-        scratch.resume().unwrap();
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-        assert_eq!(
-            scratch.main().as_deref(),
-            Some(expected_hex.as_str()),
-            "recovery rehydrated the pruned commit and updated refs/heads/main"
-        );
-    }
-
-    #[test]
-    fn finish_clears_skip_worktree_when_pending_path_recovers_without_view_change() {
-        let mut scratch = Scratch::new();
-        crate::git::colocate::colocate(&scratch.fixture.repo).unwrap();
-        fs::write(scratch.fixture.repo.root().join("a.txt"), b"hello\n").unwrap();
-        let file_id = store_file(
-            scratch.fixture.repo.store(),
-            scratch.fixture.repo.config().hash,
-            b"hello\n",
-            &ChunkerParams::default(),
-        )
-        .unwrap();
-        let tree = Tree::new(vec![pqvcs_kernel::history::TreeEntry {
-            name: b"a.txt".to_vec(),
-            kind: pqvcs_kernel::history::EntryKind::File,
-            target: file_id.clone(),
-        }])
-        .unwrap();
-        scratch.save_tree(1, &tree);
-
-        let entry = crate::wc::state::Entry {
-            kind: pqvcs_kernel::history::EntryKind::File,
-            target: file_id.clone(),
-        };
-        let mut wc_state = WcState::new(1);
-        wc_state.records.insert(
-            b"a.txt".to_vec(),
-            crate::wc::state::WcRecord {
-                state: crate::wc::state::PathState::Pending {
-                    wanted: Some(entry.clone()),
-                    disk: file_id,
-                    reason: b"locked".to_vec(),
-                },
-                size: 6,
-                mtime_ns: 0,
-            },
-        );
-        wc_state.save(&scratch.fixture.repo).unwrap();
-
-        crate::commands::finish(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-        assert_eq!(
-            String::from_utf8(scratch.git(&["ls-files", "-v", "a.txt"])).unwrap(),
-            "S a.txt\n"
-        );
-
-        let mut recovered = WcState::new(2);
-        recovered.records.insert(
-            b"a.txt".to_vec(),
-            crate::wc::state::WcRecord {
-                state: crate::wc::state::PathState::Normal(entry),
-                size: 6,
-                mtime_ns: 0,
-            },
-        );
-        recovered.save(&scratch.fixture.repo).unwrap();
-
-        crate::commands::finish(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-        assert_eq!(
-            String::from_utf8(scratch.git(&["ls-files", "-v", "a.txt"])).unwrap(),
-            "H a.txt\n",
-            "finish must clear skip-worktree when pending path becomes normal without a View change"
-        );
-    }
-
-    #[test]
-    fn index_retry_does_not_overwrite_newer_git_checkout() {
-        let mut scratch = Scratch::new();
-        scratch.save_file(1, b"main.txt", b"main v1\n");
-        scratch.export().unwrap();
-
-        scratch.git(&["checkout", "-q", "-b", "other"]);
-        fs::write(scratch.fixture.repo.root().join("other.txt"), b"other\n").unwrap();
-        scratch.git(&["add", "other.txt"]);
-        scratch.git(&["commit", "-q", "-m", "other branch commit"]);
-        scratch.git(&["checkout", "-q", "main"]);
-
-        scratch.save_file(2, b"main.txt", b"main v2\n");
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let hook_fired = std::sync::Arc::clone(&fired);
-        fault::set(move |point| {
-            if matches!(point, fault::Point::IndexCaptured)
-                && !hook_fired.swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                let out = real_git(&root, &["checkout", "-q", "other"]);
-                assert!(out.status.success(), "git checkout: {out:?}");
-            }
-            false
-        });
-        let exported = scratch.export();
-        fault::clear();
-        exported.unwrap();
-
-        assert_eq!(
-            scratch.git(&["symbolic-ref", "HEAD"]),
-            b"refs/heads/other\n"
-        );
-        assert_eq!(
-            scratch.git(&["diff", "--cached", "--name-only"]),
-            b"",
-            "index retry must not stage the old export target onto the newly checked-out branch"
-        );
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn recovery_after_ref_write_before_barrier_flushes_planned_refs_and_deletions() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        let initial_main =
-            String::from_utf8(scratch.git(&["rev-parse", "refs/heads/main"])).unwrap();
-        let initial_main = initial_main.trim().to_string();
-
-        // Seed a branch to be deleted (`gone/old`) alongside a surviving sibling
-        // (`gone/sibling`, keeping `refs/heads/gone` present) and a branch that
-        // Git will move independently during the crash window (`keep/moved`).
-        scratch.git(&["update-ref", "refs/heads/gone/old", &initial_main]);
-        scratch.git(&["update-ref", "refs/heads/gone/sibling", &initial_main]);
-        scratch.git(&["update-ref", "refs/heads/keep/moved", &initial_main]);
-        crate::git::import::import(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-
-        // Build a View that creates `topic/new`, deletes `gone/old`, and keeps
-        // `main`, `gone/sibling`, and `keep/moved`.
-        let old_view_id = scratch.fixture.idx.current_view().unwrap().clone();
-        let old_view =
-            View::decode(&scratch.fixture.repo.store().get(&old_view_id).unwrap()).unwrap();
-        let main_tip = old_view
-            .branches()
-            .iter()
-            .find(|(name, _)| name == b"main")
-            .expect("main branch")
-            .1
-            .clone();
-        let wc = old_view.working_copy.clone();
-        let new_view = View::new(
-            wc.clone(),
-            vec![
-                (b"gone/sibling".to_vec(), main_tip.clone()),
-                (b"keep/moved".to_vec(), main_tip.clone()),
-                (b"main".to_vec(), main_tip.clone()),
-                (b"topic/new".to_vec(), main_tip.clone()),
-            ],
-        )
-        .unwrap();
-        record(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-            op_type::SAVE,
-            &new_view,
-            &[main_tip, wc],
-            None,
-        )
-        .unwrap();
-
-        // Fail after `git update-ref` commits, before `flush_transaction_dirs`.
-        interrupt_export_at(&mut scratch, fault::Point::BeforeRefsBarrier);
-        assert_eq!(
-            scratch.git(&["rev-parse", "refs/heads/topic/new"]),
-            format!("{initial_main}\n").as_bytes(),
-            "topic/new should already be committed in Git before the barrier fault"
-        );
-        let gone_check = real_git(
-            scratch.fixture.repo.root(),
-            &["rev-parse", "--verify", "refs/heads/gone/old"],
-        );
-        assert!(
-            !gone_check.status.success(),
-            "gone/old should already be deleted in Git before the barrier fault"
-        );
-
-        // Move `keep/moved` independently in Git while export is interrupted.
-        let moved_commit = String::from_utf8(scratch.git(&[
-            "commit-tree",
-            &format!("{initial_main}^{{tree}}"),
-            "-p",
-            &initial_main,
-            "-m",
-            "independent git move",
-        ]))
-        .unwrap();
-        let moved_commit = moved_commit.trim().to_string();
-        scratch.git(&["update-ref", "refs/heads/keep/moved", &moved_commit]);
-
-        crate::repo::dir_flush_log::take();
-        scratch.resume().unwrap();
-        let flushed = crate::repo::dir_flush_log::take();
-
-        let git_dir = Git::find(scratch.fixture.repo.root())
-            .unwrap()
-            .git_dir()
-            .to_path_buf();
-        let marker_dir_flush = flushed
-            .iter()
-            .rposition(|dir| *dir == scratch.fixture.repo.dir().join("git"))
-            .expect("marker removal must flush .sor/git");
-        for expected in [
-            git_dir.clone(),
-            git_dir.join("refs"),
-            git_dir.join("refs/heads"),
-            git_dir.join("refs/heads/gone"),
-            git_dir.join("refs/heads/topic"),
-        ] {
-            let pos = flushed.iter().position(|dir| *dir == expected);
-            assert!(
-                pos.is_some_and(|pos| pos < marker_dir_flush),
-                "{expected:?} was not flushed before marker removal on recovery: {flushed:?}"
-            );
-        }
-        assert_eq!(
-            scratch.git(&["rev-parse", "refs/heads/keep/moved"]),
-            format!("{moved_commit}\n").as_bytes(),
-            "recovery must not overwrite a ref that moved independently in Git"
-        );
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn recovery_after_head_write_before_barrier_flushes_git_dir() {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        let initial_main =
-            String::from_utf8(scratch.git(&["rev-parse", "refs/heads/main"])).unwrap();
-        let initial_main = initial_main.trim().to_string();
-
-        // Detach HEAD at the exact same commit so the next export changes ONLY
-        // HEAD (no ref updates, no index rewrite). That ensures `.git` is
-        // flushed solely because of the HEAD recovery barrier.
-        scratch.git(&["checkout", "-q", "--detach", &initial_main]);
-        crate::git::import::import(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-        )
-        .unwrap();
-
-        // Fail after `update_head` writes `.git/HEAD`, before its barrier.
-        interrupt_export_at(&mut scratch, fault::Point::BeforeHeadBarrier);
-        assert_eq!(
-            scratch.git(&["symbolic-ref", "HEAD"]),
-            b"refs/heads/main\n",
-            "HEAD should already be updated before the barrier fault"
-        );
-
-        crate::repo::dir_flush_log::take();
-        scratch.resume().unwrap();
-        let flushed = crate::repo::dir_flush_log::take();
-
-        let git_dir = Git::find(scratch.fixture.repo.root())
-            .unwrap()
-            .git_dir()
-            .to_path_buf();
-        assert!(
-            !flushed.contains(&git_dir.join("refs")),
-            "HEAD-only recovery should not rely on ref barriers: {flushed:?}"
-        );
-        let marker_dir_flush = flushed
-            .iter()
-            .rposition(|dir| *dir == scratch.fixture.repo.dir().join("git"))
-            .expect("marker removal must flush .sor/git");
-        let head_dir_flush = flushed.iter().position(|dir| *dir == git_dir);
-        assert!(
-            head_dir_flush.is_some_and(|pos| pos < marker_dir_flush),
-            "{git_dir:?} was not flushed for HEAD before marker removal: {flushed:?}"
-        );
-        assert!(!marker_path(&scratch.fixture.repo).exists());
-    }
-
-    #[test]
-    fn parse_marker_rejects_oversized_and_non_regular_files() {
-        let f = crate::ops::test_support::fixture();
-        fs::create_dir_all(f.repo.dir().join("git")).unwrap();
-        let path = marker_path(&f.repo);
-
-        // Oversized export-pending marker fails closed.
-        fs::File::create(&path)
-            .unwrap()
-            .set_len(MAX_EXPORT_MARKER_BYTES + 1)
-            .unwrap();
-        assert!(matches!(
-            parse_marker(&f.repo, pqvcs_kernel::git::ObjectFormat::Sha1),
-            Err(CliError::GitData(_))
-        ));
-        fs::remove_file(&path).unwrap();
-
-        #[cfg(unix)]
-        {
-            use rustix::fs::{mkfifoat, Mode, CWD};
-            use std::os::unix::fs::symlink;
-
-            // FIFO does not block and fails closed.
-            mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
-            assert!(matches!(
-                parse_marker(&f.repo, pqvcs_kernel::git::ObjectFormat::Sha1),
-                Err(CliError::GitData(_))
-            ));
-            fs::remove_file(&path).unwrap();
-
-            // Symlink to /dev/null fails closed.
-            symlink("/dev/null", &path).unwrap();
-            assert!(matches!(
-                parse_marker(&f.repo, pqvcs_kernel::git::ObjectFormat::Sha1),
-                Err(CliError::GitData(_))
-            ));
-            fs::remove_file(&path).unwrap();
-        }
-    }
-
-    #[test]
-    fn foreign_staged_index_entry_is_skipped_with_warning_and_export_completes() {
-        let mut scratch = Scratch::new();
-        let root = scratch.fixture.repo.root().to_path_buf();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-
-        fs::write(root.join("staged.txt"), b"keep me\n").unwrap();
-        scratch.git(&["add", "staged.txt"]);
-        let blob = String::from_utf8(scratch.git(&["hash-object", "-w", "staged.txt"]))
-            .unwrap()
-            .trim()
-            .to_owned();
-        // Stage an HFS repository alias path that ord cannot represent alongside a normal file.
-        let alias_cacheinfo = format!("100644,{blob},.git\u{200c}");
-        scratch.git(&["update-index", "--add", "--cacheinfo", &alias_cacheinfo]);
-
-        // Also verify RescueTreeImporter directly records a warning for both invalid names
-        // and unsupported modes without returning CliError::GitData.
-        let staged_tree_hex = String::from_utf8(scratch.git(&["write-tree"]))
-            .unwrap()
-            .trim()
-            .to_owned();
-        let staged_tree =
-            GitId::new(ObjectFormat::Sha1, &hex::decode(&staged_tree_hex).unwrap()).unwrap();
-        let git = Git::find(&root).unwrap();
-        let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
-        let mut reader = CatFile::start_without_replacements(&git).unwrap();
-        let attrs =
-            Attributes::from_git_tree(&scratch.fixture.repo, &mut reader, &staged_tree, &cfg)
-                .unwrap();
-        let mut importer = RescueTreeImporter {
-            repo: &scratch.fixture.repo,
-            git: &git,
-            cfg: &cfg,
-            attrs: &attrs,
-            reader: &mut reader,
-            scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
-            warnings: Vec::new(),
-        };
-        let direct_tree = importer.tree(&staged_tree, b"").unwrap();
-        assert_eq!(
-            importer.warnings.len(),
-            1,
-            "expected one warning for the skipped foreign path: {:?}",
-            importer.warnings
-        );
-        assert!(importer.warnings[0].contains("ord cannot represent"));
-        let direct_loaded: Tree = load(&scratch.fixture.repo, &direct_tree).unwrap();
-        assert!(direct_loaded.get(b"staged.txt").is_some());
-        assert!(direct_loaded.get(".git\u{200c}".as_bytes()).is_none());
-
-        // Now run the full export path (mirroring `ord save`) and verify the export marker
-        // is cleared, the representable file is rescued, and subsequent resume/status works.
-        scratch.save_empty(2);
-        scratch.export().unwrap();
-        assert!(
-            !marker_exists(&scratch.fixture.repo),
-            "export marker must not be stranded after rescuing a foreign index entry"
-        );
-        let rescues = rescue_operations(&scratch);
-        assert_eq!(rescues.len(), 1);
-        assert_eq!(
-            rescued_file(&scratch, &rescues[0], b"staged.txt"),
-            b"keep me\n"
-        );
-        let rescued_change: Change = load(&scratch.fixture.repo, &rescues[0]).unwrap();
-        let rescued_tree: Tree = load(&scratch.fixture.repo, &rescued_change.tree).unwrap();
-        assert!(rescued_tree.get(".git\u{200c}".as_bytes()).is_none());
-
-        // A subsequent resume (as run at the start of `ord status`) succeeds cleanly.
-        scratch.resume().unwrap();
-        assert!(!marker_exists(&scratch.fixture.repo));
-    }
-
-    #[test]
-    fn index_rescue_smudges_using_staged_gitattributes_instead_of_working_tree() {
-        let mut scratch = Scratch::new();
-        let root = scratch.fixture.repo.root().to_path_buf();
-        // Working tree starts with `.gitattributes` disabling text conversion and no `ident`.
-        let working_attrs = b"*.txt -text\n";
-        fs::write(root.join(".gitattributes"), working_attrs).unwrap();
-        scratch.git(&["add", ".gitattributes"]);
-        scratch.save_file(1, b".gitattributes", working_attrs);
-        scratch.export().unwrap();
-
-        // Stage a modified `.gitattributes` in `.git/index` enabling CRLF smudging and `ident`,
-        // while keeping the working tree's `.gitattributes` unchanged.
-        let staged_attrs = b"line.txt text eol=crlf\nnotes.txt ident\n";
-        let hash_stdin = |bytes: &[u8]| -> String {
-            let mut child = std::process::Command::new("git")
-                .current_dir(&root)
-                .args(["hash-object", "-w", "--stdin"])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            child.stdin.take().unwrap().write_all(bytes).unwrap();
-            let out = child.wait_with_output().unwrap();
-            assert!(out.status.success(), "{out:?}");
-            String::from_utf8(out.stdout).unwrap().trim().to_owned()
-        };
-        let staged_attrs_blob = hash_stdin(staged_attrs);
-        let line_blob = hash_stdin(b"one\ntwo\n");
-        let notes_blob = hash_stdin(b"$Id$\n");
-        scratch.git(&[
-            "update-index",
-            "--cacheinfo",
-            &format!("100644,{staged_attrs_blob},.gitattributes"),
-        ]);
-        scratch.git(&[
-            "update-index",
-            "--add",
-            "--cacheinfo",
-            &format!("100644,{line_blob},line.txt"),
-        ]);
-        scratch.git(&[
-            "update-index",
-            "--add",
-            "--cacheinfo",
-            &format!("100644,{notes_blob},notes.txt"),
-        ]);
-
-        // Advance ord without changing working-tree `.gitattributes`, triggering index rescue.
-        scratch.save_file(2, b".gitattributes", working_attrs);
-        scratch.export().unwrap();
-
-        let rescues = rescue_operations(&scratch);
-        assert_eq!(rescues.len(), 1, "staged index must be rescued");
-        assert_eq!(
-            rescued_file(&scratch, &rescues[0], b"line.txt"),
-            b"one\r\ntwo\r\n",
-            "rescued line.txt must be smudged with staged eol=crlf attributes"
-        );
-        assert_eq!(
-            rescued_file(&scratch, &rescues[0], b"notes.txt"),
-            format!("$Id: {notes_blob} $\n").into_bytes(),
-            "rescued notes.txt must be smudged with staged ident attributes via AttributeScratch"
-        );
-    }
-}
+mod tests;

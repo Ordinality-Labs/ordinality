@@ -12,7 +12,9 @@ from installed_tool import installed_tool
 
 REGISTRY = "crates/pqvcs-server-core/src/lib.rs"
 HEADER_END = "#![warn(missing_docs, missing_debug_implementations)]\n\n"
-MODULE = re.compile(r"(?:#\[cfg\(test\)\]\n)?(?:(?:pub )?mod |pub use [a-z][a-z0-9_]*::)([a-z][a-z0-9_]*);\n")
+MODULE = re.compile(
+    r"(?:#\[(?:cfg\(test\)|rustfmt::skip)\]\n)?(?:(?:pub )?mod |pub use [a-z][a-z0-9_]*::)([a-z][a-z0-9_]*);\n"
+)
 IDENT = r"[a-zA-Z_][a-zA-Z0-9_]*"
 NAME = rf"{IDENT}(?: as {IDENT})?"
 EXPORT = re.compile(
@@ -36,7 +38,19 @@ def parse(source):
         names.add(name)
         modules[name] = match[0]
         body = body[match.end():]
-    require(modules and list(modules) == sorted(modules))
+    uses = [v for v in modules.values() if v.startswith("pub use ")]
+    mods = [k for k, v in modules.items() if not v.startswith("pub use ")]
+    require(
+        modules
+        and (
+            list(modules) == sorted(modules)
+            or (
+                uses == sorted(uses)
+                and mods == sorted(mods)
+                and list(modules.values())[: len(uses)] == uses
+            )
+        )
+    )
     while body:
         match = EXPORT.match(body)
         require(match and match[1] in modules and match[1] not in exports)
