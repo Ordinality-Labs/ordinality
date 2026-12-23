@@ -259,9 +259,7 @@
     .file-row {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      padding: 10px 12px;
-      cursor: pointer;
+      padding: 0 0 0 12px;
       background: var(--panel);
       border-bottom: 1px solid var(--hairline);
       border-left: 2px solid transparent;
@@ -277,11 +275,20 @@
       border-left-color: var(--cobalt);
     }
 
-    .file-row-left {
+    .file-select-btn {
+      flex: 1;
+      min-width: 0;
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 8px;
-      min-width: 0;
+      padding: 10px 12px 10px 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
     }
 
     .stage-checkbox-target {
@@ -769,7 +776,6 @@
           class="file-tree-list"
           data-purpose="file-tree-list"
           id="file-tree-list"
-          role="listbox"
           aria-label="Working copy files"
         ></ul>
 
@@ -817,7 +823,7 @@
       </div>
 
       <div class="svg-dag-container" data-purpose="svg-dag-container">
-        <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="img" viewBox="0 0 1200 130">
+        <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
           <!-- Connector Edges -->
           <line stroke="#CBD5E1" stroke-width="2" x1="150" x2="450" y1="45" y2="45"></line>
           <line stroke="#CBD5E1" stroke-width="2" x1="450" x2="750" y1="45" y2="45"></line>
@@ -827,28 +833,28 @@
           <circle cx="750" cy="45" fill="none" id="active-ring" r="15" stroke="#2151DA" stroke-width="2"></circle>
 
           <!-- Node #4089: Init -->
-          <g class="dag-node" data-id="#4089" data-label="Init" data-rev="0" role="button" tabindex="0" aria-label="Select revision #4089 Init" aria-pressed="false">
+          <g class="dag-node" data-id="#4089" data-label="Init" data-rev="0" role="button" tabindex="0" aria-label="#4089 Init" aria-pressed="false">
             <rect x="75" y="22" width="150" height="62" fill="transparent" pointer-events="all"></rect>
             <circle class="dag-dot" cx="150" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
             <text class="dag-label" fill="#0F172A" text-anchor="middle" x="150" y="75">#4089 Init</text>
           </g>
 
           <!-- Node #4090: .git Sync -->
-          <g class="dag-node" data-id="#4090" data-label=".git Sync" data-rev="1" role="button" tabindex="0" aria-label="Select revision #4090 .git Sync" aria-pressed="false">
+          <g class="dag-node" data-id="#4090" data-label=".git Sync" data-rev="1" role="button" tabindex="0" aria-label="#4090 .git Sync" aria-pressed="false">
             <rect x="375" y="22" width="150" height="62" fill="transparent" pointer-events="all"></rect>
             <circle class="dag-dot" cx="450" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
             <text class="dag-label" fill="#0F172A" text-anchor="middle" x="450" y="75">#4090 .git Sync</text>
           </g>
 
           <!-- Node #4091: Agent Run #8f2a -->
-          <g class="dag-node is-selected" data-id="#4091" data-label="Agent Run #8f2a" data-rev="2" role="button" tabindex="0" aria-label="Select revision #4091 Agent Run #8f2a" aria-pressed="true">
+          <g class="dag-node is-selected" data-id="#4091" data-label="Agent Run #8f2a" data-rev="2" role="button" tabindex="0" aria-label="#4091 Agent Run #8f2a" aria-pressed="true">
             <rect x="660" y="22" width="180" height="62" fill="transparent" pointer-events="all"></rect>
             <circle class="dag-dot" cx="750" cy="45" fill="#2151DA" r="10" stroke="#FFFFFF" stroke-width="2"></circle>
             <text class="dag-label" fill="#2151DA" font-weight="600" text-anchor="middle" x="750" y="75">#4091 Agent Run #8f2a</text>
           </g>
 
           <!-- Node #4092: Human Checkpoint -->
-          <g class="dag-node" data-id="#4092" data-label="Human Checkpoint" data-rev="3" role="button" tabindex="0" aria-label="Select revision #4092 Human Checkpoint" aria-pressed="false">
+          <g class="dag-node" data-id="#4092" data-label="Human Checkpoint" data-rev="3" role="button" tabindex="0" aria-label="#4092 Human Checkpoint" aria-pressed="false">
             <rect x="960" y="22" width="180" height="62" fill="transparent" pointer-events="all"></rect>
             <circle class="dag-dot" cx="1050" cy="45" fill="#FFFFFF" r="10" stroke="#64748B" stroke-width="2"></circle>
             <text class="dag-label" fill="#0F172A" text-anchor="middle" x="1050" y="75">#4092 Human Checkpoint</text>
