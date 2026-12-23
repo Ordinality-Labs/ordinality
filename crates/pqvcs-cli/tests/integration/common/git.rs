@@ -64,6 +64,79 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
     }
 }
 
+/// Installs thread-local [`pqvcs_cli::test_env::EnvGuard`] overrides mirroring
+/// [`isolate_git`] so in-process colocated Git commands (`git/config.rs`,
+/// `wc/ignore.rs`, and child `git` processes) stay isolated from host Git
+/// configuration without mutating process-global environment variables.
+pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
+    let mut env = pqvcs_cli::test_env::EnvGuard::new();
+    env.set("HOME", ord.dir());
+    env.set("USERPROFILE", ord.dir());
+    env.set("XDG_CONFIG_HOME", ord.dir().join(".config"));
+    env.set("ORD_CONFIG_HOME", ord.dir().join("config-home"));
+    env.set("PQVCS_KEY_DIR", ord.key_dir());
+    env.set("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir());
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    env.set("GIT_ATTR_NOSYSTEM", "1");
+    env.set("LC_ALL", "C");
+    env.set("GIT_AUTHOR_NAME", "Ord Test Author");
+    env.set("GIT_AUTHOR_EMAIL", "author@ord.invalid");
+    env.set("GIT_COMMITTER_NAME", "Ord Test Committer");
+    env.set("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
+    for variable in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_DEFAULT_HASH",
+        "GIT_DEFAULT_REF_FORMAT",
+        "GIT_TEMPLATE_DIR",
+        "ORD_AGENT_KEY",
+        "ORD_AGENT_RUN",
+        "ORD_GIT",
+        "ORD_TEST_INDEX_RETRY_MS",
+    ] {
+        env.remove(variable);
+    }
+    env
+}
+
+/// Runs `ord save` in-process with isolated Git environment overrides.
+pub fn save_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::save::SaveArgs) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli::commands::save::save(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord save failed: {error}"));
+}
+
+/// Runs `ord restore` in-process with isolated Git environment overrides.
+pub fn restore_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::restore::RestoreArgs) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli::commands::restore::restore(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord restore failed: {error}"));
+}
+
+/// Runs `ord status` in-process with isolated Git environment overrides.
+pub fn status_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::status::StatusArgs) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli::commands::status::status(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord status failed: {error}"));
+}
+
 static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
     let path = pqvcs_cli::git::binary::find_on_path().expect("Git executable not found on PATH");
     if path.is_absolute() {

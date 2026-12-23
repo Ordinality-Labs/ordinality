@@ -365,3 +365,81 @@ fn bridge_context_invalidates_stale_mapping_and_after_export() {
     assert!(ctx.git_state().is_none());
     assert!(ctx.bridge_marked().is_none());
 }
+
+#[test]
+fn run_context_key_store_and_agent_credentials_injection_and_redaction() {
+    let f = crate::ops::test_support::fixture();
+    let key_dir = crate::ops::test_support::TestDir::new();
+    let explicit_store = KeyStore::file(key_dir.0.clone());
+
+    let default_ctx = RunContext::resolve_from(f.repo.root(), &[], None).unwrap();
+    assert_eq!(default_ctx.key_store_dir(), None);
+    assert_eq!(default_ctx.agent_credentials(), None);
+
+    let (agent_pair, agent_secret) =
+        pqvcs_kernel::crypto::KeyPair::generate_exportable(pqvcs_kernel::crypto::Profile::Default)
+            .unwrap();
+    let secret_text = agent_secret.to_text().unwrap();
+    let run_id = [0xabu8; 16];
+    let run_hex = hex::encode(run_id);
+    let not_before = 1_800_000_000_000u64;
+    let expiry = not_before + 3_600_000;
+    let now = not_before + 1;
+    let delegation_rec = pqvcs_kernel::record::DelegationRecord {
+        delegator: f.device.key().key_id(),
+        agent_public_key: agent_pair.public().clone(),
+        workload: b"local:run-context-test".to_vec(),
+        agent_run: run_id.to_vec(),
+        scopes: vec![pqvcs_kernel::record::DelegationScope {
+            repository: f.repo.config().repository.to_vec(),
+            patterns: vec![b"**".to_vec()],
+            actions: vec![pqvcs_kernel::record::ActionType::Land],
+        }],
+        not_before,
+        expiry,
+    };
+    let delegation = pqvcs_kernel::record::SignedRecord::sign(
+        &delegation_rec,
+        f.device.key(),
+        pqvcs_kernel::crypto::Profile::Default,
+    )
+    .unwrap();
+    crate::keys::publish_delegation(&f.repo, &run_id, &delegation, f.device.key().public())
+        .unwrap();
+
+    let agent_ctx = default_ctx
+        .clone()
+        .with_key_store(&explicit_store)
+        .with_agent_credentials(AgentCredentials::from_str_pair(
+            &run_hex,
+            secret_text.as_str(),
+        ));
+    assert_eq!(agent_ctx.key_store_dir(), Some(key_dir.0.as_path()));
+    assert_eq!(agent_ctx.key_store().unwrap().dir(), key_dir.0.as_path());
+
+    let debug = format!("{agent_ctx:?}");
+    assert!(
+        debug.contains("<redacted>"),
+        "RunContext Debug must show redaction marker: {debug}"
+    );
+    assert!(
+        !debug.contains(secret_text.as_str()),
+        "RunContext Debug must never expose Secret_Key_Text"
+    );
+
+    let resolved_store = agent_ctx.key_store().unwrap();
+    let signer = agent_ctx.signer(&f.repo, &resolved_store, now).unwrap();
+    assert_eq!(signer.key().key_id(), agent_pair.key_id());
+
+    let device_ctx = default_ctx
+        .with_key_store_dir(key_dir.0.clone())
+        .without_agent_credentials();
+    assert_eq!(
+        device_ctx.agent_credentials(),
+        Some(&AgentCredentials::DeviceOnly)
+    );
+    let device_lazy = device_ctx
+        .lazy_signer(&f.repo, &resolved_store, now)
+        .unwrap();
+    assert!(!device_lazy.is_agent());
+}

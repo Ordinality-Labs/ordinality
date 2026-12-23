@@ -62,7 +62,7 @@ use crate::error::CliError;
 use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync::ExportSummary;
-use crate::keys::SignerProvider;
+use crate::keys::{AgentCredentials, LazySigner, Signer, SignerProvider};
 use crate::ops::OpIndex;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 use crate::repo::Repo;
@@ -70,8 +70,9 @@ use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
 
-/// Explicit directory context for running an `ord` command without mutating the
-/// process working directory (`std::env::set_current_dir`).
+/// Explicit directory, key-store, and agent-credential context for running an
+/// `ord` command without mutating the process working directory
+/// (`std::env::set_current_dir`) or process-global environment variables.
 ///
 /// - Default (neither `-C` nor `-R`): `repo_dir` and `external_dir` both equal
 ///   the caller's current directory; child commands inherit the caller's cwd.
@@ -84,12 +85,18 @@ use crate::wc::scan::SnapshotReport;
 ///   while preserving the caller's current directory for external paths (such
 ///   as proof bundle outputs and `PQVCS_KEY_DIR`) and `ord agent` child
 ///   working directory.
+/// - Key store and agent credentials default to `None`, which falls back to
+///   [`KeyStore::device_default`] and process-global `ORD_AGENT_RUN` /
+///   `ORD_AGENT_KEY` environment variables. Explicit overrides are redacted in
+///   `Debug` output and keep secret key text in [`zeroize::Zeroizing`] buffers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunContext {
     repo_dir: PathBuf,
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
     presentation: Presentation,
+    key_store_dir: Option<PathBuf>,
+    agent_credentials: Option<AgentCredentials>,
 }
 
 impl RunContext {
@@ -144,6 +151,8 @@ impl RunContext {
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
                 presentation: Presentation::plain(),
+                key_store_dir: None,
+                agent_credentials: None,
             });
         }
         if let Some(repo_path) = repository {
@@ -162,6 +171,8 @@ impl RunContext {
                 external_dir: caller_abs,
                 child_dir: None,
                 presentation: Presentation::plain(),
+                key_store_dir: None,
+                agent_credentials: None,
             });
         }
         Ok(Self {
@@ -169,6 +180,8 @@ impl RunContext {
             external_dir: caller_abs,
             child_dir: None,
             presentation: Presentation::plain(),
+            key_store_dir: None,
+            agent_credentials: None,
         })
     }
 
@@ -212,6 +225,72 @@ impl RunContext {
     /// Resolved terminal presentation settings (color, pager, and timestamp format).
     pub const fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Attaches an explicit device key-store directory, bypassing
+    /// [`KeyStore::device_default`] environment lookup.
+    pub fn with_key_store_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.key_store_dir = Some(dir.into());
+        self
+    }
+
+    /// Attaches an explicit [`KeyStore`] by recording its directory, bypassing
+    /// [`KeyStore::device_default`] environment lookup.
+    pub fn with_key_store(mut self, store: &KeyStore) -> Self {
+        self.key_store_dir = Some(store.dir().to_path_buf());
+        self
+    }
+
+    /// Explicit key-store directory override, if configured.
+    pub fn key_store_dir(&self) -> Option<&Path> {
+        self.key_store_dir.as_deref()
+    }
+
+    /// Resolves the [`KeyStore`] for this run context, using the explicit
+    /// directory override when set and falling back to
+    /// [`KeyStore::device_default`] otherwise.
+    pub fn key_store(&self) -> Result<KeyStore, CliError> {
+        match &self.key_store_dir {
+            Some(dir) => Ok(KeyStore::file(dir.clone())),
+            None => Ok(KeyStore::device_default()?),
+        }
+    }
+
+    /// Attaches explicit agent credentials, bypassing process-global
+    /// `ORD_AGENT_RUN` and `ORD_AGENT_KEY` environment lookup.
+    pub fn with_agent_credentials(mut self, credentials: AgentCredentials) -> Self {
+        self.agent_credentials = Some(credentials);
+        self
+    }
+
+    /// Forces device-only signing for this run context, ignoring any
+    /// process-global `ORD_AGENT_RUN` or `ORD_AGENT_KEY` environment variables.
+    pub fn without_agent_credentials(self) -> Self {
+        self.with_agent_credentials(AgentCredentials::device_only())
+    }
+
+    /// Explicit agent-credential override, if configured.
+    pub fn agent_credentials(&self) -> Option<&AgentCredentials> {
+        self.agent_credentials.as_ref()
+    }
+
+    /// Builds a [`LazySigner`] using this run context's explicit agent
+    /// credentials when configured, falling back to process environment
+    /// variables otherwise.
+    pub fn lazy_signer<'a>(
+        &self,
+        repo: &'a Repo,
+        key_store: &'a KeyStore,
+        now: u64,
+    ) -> Result<LazySigner<'a>, CliError> {
+        LazySigner::with_credentials(repo, key_store, now, self.agent_credentials.as_ref())
+    }
+
+    /// Resolves a [`Signer`] using this run context's explicit agent
+    /// credentials when configured, falling back to process environment
+    /// variables otherwise.
+    pub fn signer(&self, repo: &Repo, key_store: &KeyStore, now: u64) -> Result<Signer, CliError> {
+        crate::keys::signer_with_credentials(repo, key_store, now, self.agent_credentials.as_ref())
     }
 }
 

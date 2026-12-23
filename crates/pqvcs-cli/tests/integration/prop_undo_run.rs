@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
-use pqvcs_cli::keys::{device_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
+use pqvcs_cli::commands::save::SaveArgs;
+use pqvcs_cli::commands::status::StatusArgs;
+use pqvcs_cli::commands::undo::UndoArgs;
+use pqvcs_cli::keys::{device_signer, Signer};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
@@ -27,7 +30,7 @@ use crate::common::fixture::{
     disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
 };
 use crate::common::{
-    self, agent_signer_with_key, inspect_read_only, key_store, load_view, run_ok, with_write_repo,
+    self, agent_signer_with_key, inspect_read_only, key_store, load_view, with_write_repo,
     write_work, OrdHarness, Rng,
 };
 use crate::reference::undo_run_model::{
@@ -416,7 +419,7 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
     });
 
     edit_work(&ord, &scenario.first_agent, &scenario.device);
-    run_ok(ord.run(["status"]), "ord status with active lock held");
+    common::status_in_process(&ord, &StatusArgs::default());
     model.record(OpKind::Device, &scenario.device);
     let interleaved = sync_model(&ord, &scenario.device, "interleaved device status");
     let [snapshot] = appended(&started, &interleaved) else {
@@ -425,13 +428,16 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
     assert_op(snapshot, op_type::SNAPSHOT, device_key, None, None, 1);
 
     edit_work(&ord, &scenario.device, &scenario.saved);
-    run_ok(
-        ord.command(["save", "--allow-empty", "-m", "undo run property"])
-            .env(AGENT_RUN_VAR, &run_hex)
-            .env(AGENT_KEY_VAR, agent_secret_text)
-            .output()
-            .unwrap(),
-        "agent-signed ord save",
+    common::save_in_process_as_agent(
+        &ord,
+        &SaveArgs {
+            message: Some("undo run property".to_owned()),
+            include: Vec::new(),
+            allow_empty: true,
+            no_verify: false,
+        },
+        &run_hex,
+        agent_secret_text,
     );
     model.record(OpKind::Agent, &scenario.saved);
     let saved = sync_model(&ord, &scenario.saved, "agent save");
@@ -469,7 +475,7 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
         }
         Ending::Dead => {
             drop(live.take());
-            run_ok(ord.run(["status"]), "ord status after wrapper death");
+            common::status_in_process(&ord, &StatusArgs::default());
             model.record(OpKind::RunClosed, &scenario.after);
             let closed = sync_model(&ord, &scenario.after, "dead run closure");
             let [close] = appended(&saved, &closed) else {
@@ -493,9 +499,17 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
     let objects = object_inventory(&ord.work());
     let log_path = ord.work().join(".ord/oplog");
     let log_before = fs::read(&log_path).unwrap();
-    run_ok(
-        ord.run(["undo", "--run", &run_hex, "--yes"]),
-        "ord undo --run",
+    common::undo_run_in_process(
+        &ord,
+        &UndoArgs {
+            op: None,
+            run: Some(run_hex),
+            yes: true,
+            force: false,
+            dry_run: false,
+            exclude: Vec::new(),
+            paths: Vec::new(),
+        },
     );
     drop(live);
     inspect_read_only(&ord, |repo, idx| {

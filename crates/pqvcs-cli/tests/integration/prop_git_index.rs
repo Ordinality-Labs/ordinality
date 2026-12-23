@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
+use pqvcs_cli::commands::restore::RestoreArgs;
+use pqvcs_cli::commands::save::SaveArgs;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::{reason, PathState, WcState};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
@@ -16,7 +18,7 @@ use proptest::prelude::*;
 
 #[cfg(feature = "fault-injection")]
 use crate::common::checked;
-use crate::common::git::{git_ok, ord_ok};
+use crate::common::git::{git_ok, ord_ok, restore_in_process, save_in_process};
 use crate::common::{self, inspect_read_only_clean, load, OrdHarness};
 #[cfg(feature = "fault-injection")]
 use crate::git_common::isolate_git;
@@ -117,7 +119,15 @@ fn check_unmoved_export(ord: &OrdHarness) {
     let before = fs::read(&index).unwrap();
     let diff = staged_diff(ord);
     assert!(!diff.is_empty());
-    ord_ok(ord, &["restore", "--from", "@", EDIT]);
+    restore_in_process(
+        ord,
+        &RestoreArgs {
+            from: Some("@".to_owned()),
+            force: false,
+            dry_run: false,
+            paths: vec![PathBuf::from(EDIT)],
+        },
+    );
     assert_eq!(
         fs::read(index).unwrap(),
         before,
@@ -319,7 +329,15 @@ fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
     }
     git_ok(&ord, &["add", "--", "."]);
     check_unmoved_export(&ord);
-    ord_ok(&ord, &["save", "-m", "base"]);
+    save_in_process(
+        &ord,
+        &SaveArgs {
+            message: Some("base".to_owned()),
+            include: Vec::new(),
+            allow_empty: false,
+            no_verify: false,
+        },
+    );
     let (old_head, old_tree) = head_and_tree(&ord);
     let sparse = set_sparse_checkout(&ord, case.cone);
     let read_only = leave_checkout_records(&ord, case);
@@ -367,7 +385,15 @@ fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
     if rescue {
         save_checking_rescue_order(&ord);
     } else {
-        ord_ok(&ord, &SAVE_ADVANCE);
+        save_in_process(
+            &ord,
+            &SaveArgs {
+                message: Some(SAVE_ADVANCE[2].to_owned()),
+                include: Vec::new(),
+                allow_empty: false,
+                no_verify: false,
+            },
+        );
     }
     let mut expected_skip = sparse.clone();
     expected_skip.insert(UNMATERIALIZED.to_owned());
@@ -385,7 +411,15 @@ fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
 
     drop(read_only);
     rematerialize(&ord, &base);
-    ord_ok(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
+    save_in_process(
+        &ord,
+        &SaveArgs {
+            message: Some("normal paths again".to_owned()),
+            include: Vec::new(),
+            allow_empty: true,
+            no_verify: false,
+        },
+    );
     check_index(&ord, &new_head, &sparse, case)?;
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     prop_assert!(
@@ -400,7 +434,15 @@ fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
 
 #[cfg(not(feature = "fault-injection"))]
 fn save_checking_rescue_order(ord: &OrdHarness) {
-    ord_ok(ord, &SAVE_ADVANCE);
+    save_in_process(
+        ord,
+        &SaveArgs {
+            message: Some(SAVE_ADVANCE[2].to_owned()),
+            include: Vec::new(),
+            allow_empty: false,
+            no_verify: false,
+        },
+    );
 }
 
 #[cfg(feature = "fault-injection")]

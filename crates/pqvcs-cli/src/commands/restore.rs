@@ -12,13 +12,11 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -60,8 +58,8 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);

@@ -869,3 +869,100 @@ where
         },
     )
 }
+
+/// Installs thread-local environment isolation for non-Git in-process `ord`
+/// commands so host user config and global ignore files cannot leak into tests.
+#[allow(dead_code)]
+pub fn isolate_ord_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
+    let mut env = pqvcs_cli::test_env::EnvGuard::new();
+    env.set("HOME", ord.dir());
+    env.set("USERPROFILE", ord.dir());
+    env.set("XDG_CONFIG_HOME", ord.dir().join(".config"));
+    env.set("ORD_CONFIG_HOME", ord.dir().join("config-home"));
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    env.set("GIT_ATTR_NOSYSTEM", "1");
+    env
+}
+
+/// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` pointing
+/// at `ord.work()` and `ord.key_dir()` with device-only signing.
+#[allow(dead_code)]
+pub fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
+    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir())
+        .without_agent_credentials()
+}
+
+/// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` with
+/// explicit agent credentials (`run` hex and `Secret_Key_Text`).
+#[allow(dead_code)]
+pub fn run_context_with_agent(
+    ord: &OrdHarness,
+    run: &str,
+    key: &str,
+) -> pqvcs_cli::commands::RunContext {
+    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir())
+        .with_agent_credentials(pqvcs_cli::keys::AgentCredentials::from_str_pair(run, key))
+}
+
+/// Runs `ord save` in-process as the device signer for `ord`.
+#[allow(dead_code)]
+pub fn save_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::save::SaveArgs) {
+    let _env = isolate_ord_env(ord);
+    let ctx = run_context(ord);
+    pqvcs_cli::commands::save::save(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord save failed: {error}"));
+}
+
+/// Runs `ord save` in-process as an agent signer for `ord`.
+#[allow(dead_code)]
+pub fn save_in_process_as_agent(
+    ord: &OrdHarness,
+    args: &pqvcs_cli::commands::save::SaveArgs,
+    run: &str,
+    key: &str,
+) {
+    let _env = isolate_ord_env(ord);
+    let ctx = run_context_with_agent(ord, run, key);
+    pqvcs_cli::commands::save::save(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process agent ord save failed: {error}"));
+}
+
+/// Runs `ord restore` in-process as the device signer for `ord`.
+#[allow(dead_code)]
+pub fn restore_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::restore::RestoreArgs) {
+    let _env = isolate_ord_env(ord);
+    let ctx = run_context(ord);
+    pqvcs_cli::commands::restore::restore(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord restore failed: {error}"));
+}
+
+/// Runs `ord undo` (plain or `--op`) in-process as the device signer for `ord`.
+#[allow(dead_code)]
+pub fn undo_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::undo::UndoArgs) {
+    let _env = isolate_ord_env(ord);
+    let ctx = run_context(ord);
+    pqvcs_cli::commands::undo::undo(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord undo failed: {error}"));
+}
+
+/// Runs `ord undo --run` in-process as the device signer for `ord`.
+#[allow(dead_code)]
+pub fn undo_run_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::undo::UndoArgs) {
+    let _env = isolate_ord_env(ord);
+    let ctx = run_context(ord);
+    pqvcs_cli::commands::undo_run::undo_run(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord undo --run failed: {error}"));
+}
+
+/// Runs `ord status` in-process as the device signer for `ord`.
+#[allow(dead_code)]
+pub fn status_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::status::StatusArgs) {
+    let _env = isolate_ord_env(ord);
+    let ctx = run_context(ord);
+    pqvcs_cli::commands::status::status(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord status failed: {error}"));
+}

@@ -6,8 +6,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use pqvcs_cli::commands::restore::RestoreArgs;
+use pqvcs_cli::commands::save::SaveArgs;
+use pqvcs_cli::commands::status::StatusArgs;
 use pqvcs_cli::git::objects::{parse_tree, tree_body, GitTreeEntry, LooseWriter};
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -28,7 +31,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
-use crate::common::git::{git_ok, ord_ok, sync_records};
+use crate::common::git::{
+    git_ok, ord_ok, restore_in_process, save_in_process, status_in_process, sync_records,
+};
 use crate::common::{self, load, OrdHarness};
 use crate::git_common::{cat_file_batch, RepoTemplate};
 
@@ -902,7 +907,15 @@ fn run_case_with_setup(
         trees: HashMap::new(),
     };
 
-    ord_ok(&ord, &["restore", "--from", "@"]);
+    restore_in_process(
+        &ord,
+        &RestoreArgs {
+            from: Some("@".to_owned()),
+            force: false,
+            dry_run: false,
+            paths: Vec::new(),
+        },
+    );
     oracle.check("initial restore");
     fs::create_dir(ord.work().join("stable")).unwrap();
     for (name, bytes) in [
@@ -915,7 +928,15 @@ fn run_case_with_setup(
         fs::write(ord.work().join(name), bytes).unwrap();
     }
     fs::write(ord.work().join(STORY), format!("first {seed:x}\r\n")).unwrap();
-    ord_ok(&ord, &["save", "-m", "first"]);
+    save_in_process(
+        &ord,
+        &SaveArgs {
+            message: Some("first".to_owned()),
+            include: Vec::new(),
+            allow_empty: false,
+            no_verify: false,
+        },
+    );
     let anchor = oracle.check("first save").unwrap();
 
     let mut story_in_parent = true;
@@ -925,7 +946,15 @@ fn run_case_with_setup(
         edit(&ord, position, input);
         match step {
             Save => {
-                ord_ok(&ord, &["save", "--allow-empty", "-m", "next"]);
+                save_in_process(
+                    &ord,
+                    &SaveArgs {
+                        message: Some("next".to_owned()),
+                        include: Vec::new(),
+                        allow_empty: true,
+                        no_verify: false,
+                    },
+                );
                 story_in_parent = ord.work().join(STORY).exists();
             }
             Restore => {
@@ -935,11 +964,19 @@ fn run_case_with_setup(
                 } else {
                     "stable/keep.txt"
                 };
-                ord_ok(&ord, &["restore", "--from", "@-", path]);
+                restore_in_process(
+                    &ord,
+                    &RestoreArgs {
+                        from: Some("@-".to_owned()),
+                        force: false,
+                        dry_run: false,
+                        paths: vec![PathBuf::from(path)],
+                    },
+                );
             }
             Move => {
                 move_branches(&ord, &anchor, input & 1 == 0);
-                ord_ok(&ord, &["status"]);
+                status_in_process(&ord, &StatusArgs::default());
             }
         }
         oracle.check(&format!("seed {seed:#018x}, step {position}: {step:?}"));

@@ -9,9 +9,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
-use std::process::Output;
+use std::path::{Path, PathBuf};
 
+use pqvcs_cli::commands::restore::RestoreArgs;
+use pqvcs_cli::commands::save::SaveArgs;
+use pqvcs_cli::commands::undo::UndoArgs;
 use pqvcs_cli::keys::{device_signer, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
@@ -136,17 +138,6 @@ fn inject_rescue_and_run_closed(ord: &OrdHarness, agent_secret: &SecretKey) {
         )
         .unwrap();
     });
-}
-
-fn run_ok(out: Output, command: &str) -> Output {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{command} failed\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out
 }
 
 fn path_bytes(path: &str) -> Vec<u8> {
@@ -358,9 +349,14 @@ fn do_save(
 ) {
     let expected = model.save();
     let message = format!("case {case} step {step}");
-    run_ok(
-        ord.run(["save", "--allow-empty", "-m", message.as_str()]),
-        "ord save",
+    common::save_in_process(
+        ord,
+        &SaveArgs {
+            message: Some(message),
+            include: Vec::new(),
+            allow_empty: true,
+            no_verify: false,
+        },
     );
     let context = format!("save at case {case} step {step}");
     sync_model(ord, model, op_ids, view_ids, &expected.positions, &context);
@@ -408,12 +404,19 @@ fn do_restore(
     let paths = choose_restore_paths(rng, model.disk(), &source);
     let expected = model.restore(save_point, &paths);
     let revision = save_revisions[save_point].clone();
-    let mut args = vec!["restore".to_string(), "--from".to_string(), revision];
-    for path in &paths {
-        args.push(String::from_utf8(path.clone()).unwrap());
-    }
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_ok(ord.run(arg_refs), "ord restore");
+    let restore_paths: Vec<PathBuf> = paths
+        .iter()
+        .map(|path| PathBuf::from(String::from_utf8(path.clone()).unwrap()))
+        .collect();
+    common::restore_in_process(
+        ord,
+        &RestoreArgs {
+            from: Some(revision),
+            force: false,
+            dry_run: false,
+            paths: restore_paths,
+        },
+    );
     sync_model(ord, model, op_ids, view_ids, &expected, context);
 }
 
@@ -432,7 +435,18 @@ fn do_plain_undo(
         OpKind::Undo,
         "the model produced no undo Operation"
     );
-    run_ok(ord.run(["undo"]), "ord undo");
+    common::undo_in_process(
+        ord,
+        &UndoArgs {
+            op: None,
+            run: None,
+            yes: false,
+            force: false,
+            dry_run: false,
+            exclude: Vec::new(),
+            paths: Vec::new(),
+        },
+    );
     let context = format!("plain undo at case {case} step {step}");
     sync_model(ord, model, op_ids, view_ids, &positions, &context);
     assert_objects_preserved(&before, ord, &context);
@@ -476,9 +490,17 @@ fn do_op_undo(
     let target_hex = inspect_read_only(ord, |_, idx| hex::encode(idx.ops()[target].op_id.digest()));
     let before = object_inventory(&ord.work());
     let positions = model.undo_op(target);
-    run_ok(
-        ord.run(["undo", "--op", target_hex.as_str()]),
-        "ord undo --op",
+    common::undo_in_process(
+        ord,
+        &UndoArgs {
+            op: Some(target_hex),
+            run: None,
+            yes: false,
+            force: false,
+            dry_run: false,
+            exclude: Vec::new(),
+            paths: Vec::new(),
+        },
     );
     let context = format!("undo --op at case {case} step {step}, target {target}");
     sync_model(ord, model, op_ids, view_ids, &positions, &context);
