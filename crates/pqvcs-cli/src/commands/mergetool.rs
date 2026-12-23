@@ -19,8 +19,9 @@ use crate::wc::merge;
 /// Environment variable holding a custom merge tool command template.
 pub const MERGETOOL_ENV: &str = "ORD_MERGETOOL";
 
+pub(crate) use crate::repo::is_valid_tool_selector;
 /// Supported built-in merge tool preset names.
-pub const PRESET_NAMES: &[&str] = &["vimdiff", "meld", "kdiff3", "code", "smerge", "opendiff"];
+pub use crate::repo::MERGETOOL_PRESET_NAMES as PRESET_NAMES;
 
 /// Temporary file paths passed to an external 3-way merge tool.
 #[derive(Debug, Clone)]
@@ -224,11 +225,6 @@ fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> String {
         (None, Some(ext)) => format!("{role}.{ext}"),
         (None, None) => role.to_owned(),
     }
-}
-
-/// Returns `true` when `name` is a supported preset name or `custom`/`env`.
-pub(crate) fn is_valid_tool_selector(name: &str) -> bool {
-    PRESET_NAMES.contains(&name) || matches!(name, "custom" | "env")
 }
 
 /// Resolves the effective merge tool selector in priority order:

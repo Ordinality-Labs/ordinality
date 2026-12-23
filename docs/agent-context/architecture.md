@@ -5,7 +5,9 @@
 - `crates/pqvcs-kernel/` - domain types, canonical records, authorization primitives.
 - `crates/pqvcs-sign/` - signing CLI and signature operations.
 - `crates/pqvcs-keystore/` - key storage and key lifecycle.
-- `crates/pqvcs-cli/` - `ord` command orchestration, repository, working copy, Git bridge.
+- `crates/pqvcs-cli-core/` - `ord` engine modules: repository, working copy, Git bridge, keys, ops, revsets, hooks, and preferences.
+- `crates/pqvcs-cli/` - `ord` CLI command shell, proof/rehearse orchestration, binaries (`ord`, `ord-fault`), and integration tests.
+- `crates/pqvcs-hosted-client/` - standalone hosted mTLS client transport (`pqvcs-hosted-net` + `pqvcs-wire`) kept out of `pqvcs-cli`.
 - `crates/pqvcs-wire/` - sans-I/O portable wire, policy, enrollment, and proof-carrying change codecs and verifiers.
 - `crates/pqvcs-wire-test-support/` - dev-only independent byte encoders for `pqvcs-wire` and `pqvcs-server-core` tests.
 - `crates/pqvcs-server-admission/` - sans-I/O server admission, object transfer, status routing, fault runners, and release closure.
@@ -35,6 +37,6 @@
 ## Entry points
 
 - Workspace dependencies and profiles: `Cargo.toml`.
-- CLI: `crates/pqvcs-cli/src/{main,lib,repo,ops}.rs`, `wc/`, `git/`.
+- CLI: `crates/pqvcs-cli/src/{main,lib,cli}.rs`, `crates/pqvcs-cli/src/commands/`, `crates/pqvcs-cli-core/src/{lib,repo,ops}.rs`, `wc/`, `git/`.
 - Kernel / server-core APIs: `crates/pqvcs-kernel/src/lib.rs`, `crates/pqvcs-server-core/src/lib.rs`.
 - Verification: `scripts/check.sh`, `scripts/check.ps1`, `.github/workflows/check.yml`.

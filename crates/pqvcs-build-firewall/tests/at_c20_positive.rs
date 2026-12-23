@@ -91,6 +91,8 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
         "-p",
         "pqvcs-sign",
         "-p",
+        "pqvcs-cli-core",
+        "-p",
         "pqvcs-cli",
         "-p",
         "pqvcs-keystore",
