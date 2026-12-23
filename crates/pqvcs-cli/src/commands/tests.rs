@@ -115,6 +115,7 @@ fn prepare_invalidates_cached_wc_state_after_recovery_and_git_import() {
                 },
                 size: 3,
                 mtime_ns: 1,
+                fingerprint: None,
             },
         );
         s.save(&f.repo).unwrap();
