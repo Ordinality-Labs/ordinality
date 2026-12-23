@@ -13,7 +13,7 @@ body:
         claimed.
 
         For general questions or open-ended preview feedback, please use
-        [GitHub Discussions](https://github.com/danielrwhitaker/ordinality/discussions).
+        [GitHub Discussions](https://github.com/Ordinality-Labs/ordinality/discussions).
   - type: textarea
     id: problem
     attributes:

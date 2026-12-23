@@ -23,7 +23,7 @@ FROM debian:12.11-slim AS runtime
 
 LABEL org.opencontainers.image.title="Ordinality Evaluation Container" \
       org.opencontainers.image.description="Local-first early developer preview of Ordinality (ord and pqvcs-sign). No server, no numbered release, no frozen file format, and no cryptographic certification." \
-      org.opencontainers.image.source="https://github.com/danielrwhitaker/ordinality" \
+      org.opencontainers.image.source="https://github.com/Ordinality-Labs/ordinality" \
       org.opencontainers.image.licenses="Apache-2.0"
 
 RUN apt-get update \

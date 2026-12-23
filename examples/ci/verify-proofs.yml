@@ -10,7 +10,7 @@
 # Setup:
 # 1. Copy this file to `.github/workflows/verify-proofs.yml` in your repository.
 # 2. Replace `<full commit SHA>` below with a full 40-character commit SHA from
-#    https://github.com/danielrwhitaker/ordinality (for example, `git ls-remote`
+#    https://github.com/Ordinality-Labs/ordinality (for example, `git ls-remote`
 #    or the latest commit on `main`).
 # 3. Adjust `files:` to match where your pull requests commit or stage `.ocp`
 #    proof bundles.
@@ -31,8 +31,8 @@ jobs:
 
       - name: Verify Ordinality proof bundles offline
         id: verify
-        # Pin to a full 40-character commit SHA from danielrwhitaker/ordinality.
-        uses: danielrwhitaker/ordinality/actions/verify-proof@<full commit SHA>
+        # Pin to a full 40-character commit SHA from Ordinality-Labs/ordinality.
+        uses: Ordinality-Labs/ordinality/actions/verify-proof@<full commit SHA>
         with:
           files: |
             proofs/**/*.ocp

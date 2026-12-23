@@ -2,7 +2,7 @@
 
 **Status:** founder-approved engineering scope; normative M7 acceptance contract.
 Not a pilot sign-off, external custody agreement, launch or 1.0 freeze.
-**Repository:** `danielrwhitaker/ordinality`
+**Repository:** `Ordinality-Labs/ordinality`
 **Scope:** opt-in operations for one existing repository and target at a time.
 See the [design](design.md) and [task DAG](tasks.md).
 

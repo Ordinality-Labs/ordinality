@@ -1,6 +1,6 @@
 # M9 requirements: integration rehearsal, native workspaces and everyday switching
 
-**Status:** draft acceptance contract for `danielrwhitaker/ordinality`, for
+**Status:** draft acceptance contract for `Ordinality-Labs/ordinality`, for
 Daniel Whitaker's review. Nothing here is approved scope.
 **Scope:** one local ord repository, its locally available candidates and,
 only when the user asks for it, an explicit Git or GitHub adapter.

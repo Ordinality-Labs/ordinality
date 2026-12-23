@@ -1,7 +1,7 @@
 # M5 requirements: Proof-Carrying Changes and Agent Change Warrants
 
 **Status:** formal product specification
-**Repository:** `danielrwhitaker/ordinality`
+**Repository:** `Ordinality-Labs/ordinality`
 **Scope:** the local, Git-first M5 slice. M5 keeps the existing Ordinality
 repository, signed operation log, agent runs, Git bridge, and M4 evidence
 contracts. It adds a proof artifact for one accepted change and a narrow

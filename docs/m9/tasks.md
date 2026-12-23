@@ -23,7 +23,7 @@ grep -c '^- \[x\] \*\*Done' docs/m9/tasks.md   # finished tasks, of 17
   tasks. Report missing infrastructure as blocked; never replace a real
   case with a simulation.
 - Use SpannerCG first for every code question (`spannercg explore "<q>"
-  --repo danielrwhitaker/ordinality`), then confirm on disk; the index can
+  --repo Ordinality-Labs/ordinality`), then confirm on disk; the index can
   lag `origin/main`. Use Codex CLI workers where feasible, one worktree per
   task under the conductor's `crew/` branch prefix.
 - One integrator owns shared files: `crates/pqvcs-cli/src/main.rs`,
@@ -457,7 +457,7 @@ does not count as evidence.
 | `CRASH` | `cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration m9_workspace_crash -- --test-threads=1` |
 | `BENCH` | `cargo test --locked -p pqvcs-bench` then `cargo run --locked -p pqvcs-bench -- m9-compare` (new subcommand) |
 | `FIREWALL` | `cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .` then `cargo deny --locked --all-features check` |
-| `DOGFOOD` | `ord rehearse --github danielrwhitaker/ordinality --json` (name pending D5) against a pinned snapshot, output saved under `docs/m9/evidence/`. |
+| `DOGFOOD` | `ord rehearse --github Ordinality-Labs/ordinality --json` (name pending D5) against a pinned snapshot, output saved under `docs/m9/evidence/`. |
 | `FROZEN` | `git diff --exit-code 8a1c4b5d -- docs/format-spec docs/m7/wire-vectors docs/m7/roster-transition-vectors docs/m8/compatibility-vectors crates/pqvcs-kernel/vectors`, then `cargo test --locked -p pqvcs-kernel m9_frozen_tags`, then the M8 `PINS`, `VECTORS`, `READER` and `LEGACY` commands from [M8 section 4](../m8/tasks.md#4-verification-commands). |
 
 Before any push run `git merge-tree --write-tree origin/main HEAD`; rebase

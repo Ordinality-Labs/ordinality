@@ -4,7 +4,7 @@ Verifies portable Ordinality `.ocp` proof bundles offline in GitHub Actions usin
 
 > **Early developer preview.** Ordinality is a local-first early developer preview with no server, no daemon, no multi-user landing service, no published release binaries, no release tags, and no GitHub Marketplace listings. File formats are drafts and not frozen, Git author and committer identities remain unverified claims, and neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. No FIPS-validated build, hardware-backed keys, or cryptographic certification is offered.
 
-**Availability.** Workflows in other repositories can reference `uses: danielrwhitaker/ordinality/actions/verify-proof@<full commit SHA>` because this repository is public. See the copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml) and the CLI reference in [`docs/guides/proofs-and-hosted.md`](../../docs/guides/proofs-and-hosted.md).
+**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/verify-proof@<full commit SHA>` because this repository is public. See the copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml) and the CLI reference in [`docs/guides/proofs-and-hosted.md`](../../docs/guides/proofs-and-hosted.md).
 
 ## Example pull-request workflow
 
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Verify .ocp proof bundles
         id: verify
-        uses: danielrwhitaker/ordinality/actions/verify-proof@<full commit SHA>
+        uses: Ordinality-Labs/ordinality/actions/verify-proof@<full commit SHA>
         with:
           files: |
             proofs/**/*.ocp

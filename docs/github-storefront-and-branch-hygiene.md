@@ -1,7 +1,7 @@
 # GitHub Storefront Settings and Remote Branch Hygiene Runbook
 
 This runbook documents maintainer-only GitHub repository administration tasks
-for `danielrwhitaker/ordinality`:
+for `Ordinality-Labs/ordinality`:
 
 1. Applying curated GitHub discovery topics and enabling GitHub Discussions.
 2. Auditing and pruning stale remote branches after an explicit dry-run review.
@@ -21,7 +21,7 @@ for `danielrwhitaker/ordinality`:
 
 - GitHub CLI (`gh`) authenticated as a repository administrator with `repo`
   scope (`gh auth status`).
-- Git 2.34+ and Python 3 in a local clone of `danielrwhitaker/ordinality`.
+- Git 2.34+ and Python 3 in a local clone of `Ordinality-Labs/ordinality`.
 
 ---
 
@@ -43,7 +43,7 @@ Use only accurate, preview-honest topics:
 
 ```bash
 # Replace repository topics with the curated list above.
-gh api --method PUT repos/danielrwhitaker/ordinality/topics \
+gh api --method PUT repos/Ordinality-Labs/ordinality/topics \
   -H "Accept: application/vnd.github+json" \
   --input - <<'EOF'
 {
@@ -60,13 +60,13 @@ gh api --method PUT repos/danielrwhitaker/ordinality/topics \
 EOF
 
 # Enable GitHub Discussions (referenced by .github/ISSUE_TEMPLATE/config.yml).
-gh api --method PATCH repos/danielrwhitaker/ordinality \
+gh api --method PATCH repos/Ordinality-Labs/ordinality \
   -H "Accept: application/vnd.github+json" \
   -F has_discussions=true
 
 # Optional: automatically delete head branches after pull requests merge to
 # prevent future branch accumulation.
-gh api --method PATCH repos/danielrwhitaker/ordinality \
+gh api --method PATCH repos/Ordinality-Labs/ordinality \
   -H "Accept: application/vnd.github+json" \
   -F delete_branch_on_merge=true
 ```
@@ -74,7 +74,7 @@ gh api --method PATCH repos/danielrwhitaker/ordinality \
 ### Verify settings
 
 ```bash
-gh api repos/danielrwhitaker/ordinality \
+gh api repos/Ordinality-Labs/ordinality \
   --jq '{default_branch, has_discussions, delete_branch_on_merge, topics}'
 ```
 
@@ -120,19 +120,19 @@ echo "Writing branch audit to $AUDIT_DIR"
 git fetch --prune origin
 
 # 1. All remote branches with protection flag.
-gh api --paginate repos/danielrwhitaker/ordinality/branches \
+gh api --paginate repos/Ordinality-Labs/ordinality/branches \
   --jq '.[] | "\(.name)\t\(.protected)"' > "$AUDIT_DIR/branches.tsv"
 
 # 2. All open PR head and base branches (must be excluded).
-gh pr list --repo danielrwhitaker/ordinality --state open --limit 500 \
+gh pr list --repo Ordinality-Labs/ordinality --state open --limit 500 \
   --json headRefName,baseRefName \
   --jq '.[] | .headRefName, .baseRefName' | sort -u > "$AUDIT_DIR/open-pr-refs.txt"
 
 # 3. Branches associated with merged or closed PRs (captures squash-merged refs).
-gh pr list --repo danielrwhitaker/ordinality --state merged --limit 1000 \
+gh pr list --repo Ordinality-Labs/ordinality --state merged --limit 1000 \
   --json headRefName --jq '.[].headRefName' | sort -u > "$AUDIT_DIR/merged-pr-refs.txt"
 
-gh pr list --repo danielrwhitaker/ordinality --state closed --limit 1000 \
+gh pr list --repo Ordinality-Labs/ordinality --state closed --limit 1000 \
   --json headRefName --jq '.[].headRefName' | sort -u > "$AUDIT_DIR/closed-pr-refs.txt"
 
 # 4. Branches reachable as git ancestors of origin/main.
@@ -215,7 +215,7 @@ while IFS= read -r branch; do
   [ -z "$branch" ] && continue
   encoded="$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$branch")"
   echo "Deleting origin/$branch"
-  gh api --method DELETE "repos/danielrwhitaker/ordinality/git/refs/heads/$encoded"
+  gh api --method DELETE "repos/Ordinality-Labs/ordinality/git/refs/heads/$encoded"
 done < "$AUDIT_DIR/approved-delete.txt"
 
 # Sync local tracking refs and confirm remaining branch count.
