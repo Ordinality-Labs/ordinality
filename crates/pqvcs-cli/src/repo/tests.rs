@@ -435,6 +435,107 @@ fn write_config_replaces_atomically_flushes_dir_and_leaves_no_temp_files() {
 }
 
 #[test]
+fn with_store_batch_refuses_read_lock_without_running_closure() {
+    let dir = TestDir::new();
+    let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    drop(writer);
+    let reader = Repo::open(&dir.0, LockMode::Read).unwrap();
+    let mut ran = false;
+    let err = reader
+        .with_store_batch(|_| {
+            ran = true;
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(!ran, "closure should not run under LockMode::Read");
+    assert!(matches!(
+        err,
+        CliError::Kernel(pqvcs_kernel::KernelError::InvalidParams(_))
+    ));
+}
+
+#[test]
+fn with_store_batch_flushes_staged_objects_and_reads_own_writes() {
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::store::ObjectStore;
+
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+
+    let (id1, id2, raw1, raw2) = repo
+        .with_store_batch(|batch| {
+            let id1 = store_file(
+                batch,
+                repo.config().hash,
+                b"alpha",
+                &ChunkerParams::default(),
+            )?;
+            let id2 = store_file(
+                batch,
+                repo.config().hash,
+                b"beta",
+                &ChunkerParams::default(),
+            )?;
+            // Read-your-own-writes inside the active batch before finish().
+            assert!(batch.contains(&id1)?);
+            let raw1 = batch.get(&id1)?;
+            let raw2 = batch.get(&id2)?;
+            Ok((id1, id2, raw1, raw2))
+        })
+        .unwrap();
+
+    assert!(repo.store().contains(&id1).unwrap());
+    assert!(repo.store().contains(&id2).unwrap());
+    assert_eq!(repo.store().get(&id1).unwrap(), raw1);
+    assert_eq!(repo.store().get(&id2).unwrap(), raw2);
+}
+
+#[test]
+fn with_store_batch_cleans_up_staged_temps_on_error() {
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::store::ObjectStore;
+
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let mut staged_id = None;
+
+    let err: Result<(), CliError> = repo.with_store_batch(|batch| {
+        let id = store_file(
+            batch,
+            repo.config().hash,
+            b"uncommitted",
+            &ChunkerParams::default(),
+        )?;
+        staged_id = Some(id);
+        Err(CliError::Kernel(pqvcs_kernel::KernelError::InvalidParams(
+            "simulated failure",
+        )))
+    });
+    assert!(err.is_err());
+    let expected_id = staged_id.expect("blob should have been staged before error");
+    assert!(!repo.store().contains(&expected_id).unwrap());
+
+    // Verify no leftover temporary files remain anywhere under .ord/objects.
+    let mut stack = vec![repo.dir().join("objects")];
+    let mut leftovers = Vec::new();
+    while let Some(path) = stack.pop() {
+        for entry in fs::read_dir(&path).unwrap() {
+            let entry = entry.unwrap();
+            let entry_path = entry.path();
+            if entry_path.is_dir() {
+                stack.push(entry_path);
+            } else {
+                leftovers.push(entry_path);
+            }
+        }
+    }
+    assert!(
+        leftovers.is_empty(),
+        "expected no published or temp files after failed batch, found: {leftovers:?}"
+    );
+}
+
+#[test]
 fn normalize_cwd_borrows_clean_absolute_paths_and_normalizes_dot_and_relative_paths() {
     let dir = TestDir::new();
     let clean = std::path::absolute(&dir.0).unwrap().join("a").join("b");
