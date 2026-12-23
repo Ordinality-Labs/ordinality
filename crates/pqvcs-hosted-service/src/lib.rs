@@ -558,7 +558,7 @@ fn operations_audit_outcome(outcome: &str) -> Result<AuditOutcome, TransportErro
 }
 
 fn operations_actor_alias(scope_digest: &[u8; 48], actor: &str) -> [u8; 16] {
-    let mut preimage = b"pqvcs/hosted-control-plane-operations-actor/v1 ".to_vec();
+    let mut preimage = b"pqvcs/hosted-control-plane-operations-actor/v1\0".to_vec();
     preimage.extend_from_slice(scope_digest);
     put_u64(&mut preimage, actor.len() as u64);
     preimage.extend_from_slice(actor.as_bytes());
@@ -569,7 +569,7 @@ fn operations_actor_alias(scope_digest: &[u8; 48], actor: &str) -> [u8; 16] {
 }
 
 fn control_plane_effect_digest(state: &[u8], result: &[u8]) -> [u8; 48] {
-    let mut preimage = b"pqvcs/hosted-control-plane-effect/v1 ".to_vec();
+    let mut preimage = b"pqvcs/hosted-control-plane-effect/v1\0".to_vec();
     for bytes in [state, result] {
         put_u64(&mut preimage, bytes.len() as u64);
         preimage.extend_from_slice(bytes);
@@ -1849,7 +1849,7 @@ impl<S: HostedStateStore> Plane<S> {
     }
 
     fn request_digest(request: &HostedRequest) -> [u8; 48] {
-        let mut preimage = b"pqvcs/hosted-control-plane-request/v1 ".to_vec();
+        let mut preimage = b"pqvcs/hosted-control-plane-request/v1\0".to_vec();
         for bytes in [
             request.operation.as_bytes(),
             request.request_id.as_slice(),

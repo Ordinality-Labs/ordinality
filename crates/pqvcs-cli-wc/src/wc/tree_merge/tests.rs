@@ -351,6 +351,36 @@ fn merges_non_overlapping_text_cleanly() {
 }
 
 #[test]
+fn nul_past_git_window_merges_as_text_and_inside_window_conflicts() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let pad = "x\n".repeat(4001);
+    let late = |first: &str, last: &str| format!("{first}\n{pad}b\0\n{last}\n").into_bytes();
+    let early = |first: &str, last: &str| format!("{first}\nb\0\n{last}\n").into_bytes();
+    for (make, clean) in [
+        (&late as &dyn Fn(&str, &str) -> Vec<u8>, true),
+        (&early as &dyn Fn(&str, &str) -> Vec<u8>, false),
+    ] {
+        let base = make("a", "c");
+        let ours = make("A", "c");
+        let theirs = make("a", "C");
+        let t = |b: &[u8]| store_tree(&store, &[(b"f.rs", EntryKind::File, b)]);
+        let res = assert_differential_eq(
+            &store,
+            &t(&base),
+            &t(&ours),
+            &t(&theirs),
+            ConflictOrigin::Merge,
+        );
+        assert_eq!(res.conflicts.is_empty(), clean);
+        if clean {
+            let flat = flatten_tree(&store, &res.tree).unwrap();
+            let bytes = read_file(&store, &flat[b"f.rs".as_slice()].target).unwrap();
+            assert_eq!(bytes, make("A", "C"));
+        }
+    }
+}
+
+#[test]
 fn records_text_binary_and_mode_conflicts() {
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let base = store_tree(
