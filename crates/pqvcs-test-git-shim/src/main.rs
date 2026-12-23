@@ -108,12 +108,12 @@ fn inject_once() {
     inject_ref(
         "TEST_INJECT_PARKED",
         "TEST_INJECT_PARKED_COMMIT",
-        "refs/sor/parked/main/1",
+        "refs/ord/parked/main/1",
     );
     inject_ref(
         "TEST_INJECT_UNMANAGED",
         "TEST_INJECT_UNMANAGED_COMMIT",
-        "refs/sor/other",
+        "refs/ord/other",
     );
     inject_head();
     append_trace("done");

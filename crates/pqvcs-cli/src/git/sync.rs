@@ -40,10 +40,9 @@ use crate::wc::checkout::RESCUE_DESCRIPTION;
 use crate::wc::state::{PathState, WcState};
 use crate::CliError;
 
-/// The marker's file name in `.sor/git` (Requirement 13.2).
+/// The marker's file name in `.ord/git` (Requirement 13.2).
 pub const MARKER: &str = "export-pending";
 
-#[path = "sync_retry.rs"]
 mod retry;
 use retry::wait_for_index_retry;
 #[cfg(debug_assertions)]
@@ -55,12 +54,10 @@ use retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
 /// Built only for unit tests and with the `fault-injection` feature, which is
 /// off by default.
 #[cfg(any(test, feature = "fault-injection"))]
-#[path = "sync_fault.rs"]
 pub mod fault;
 
 /// Normal builds: the points exist and do nothing.
 #[cfg(not(any(test, feature = "fault-injection")))]
-#[path = "sync_fault.rs"]
 pub(crate) mod fault;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,12 +288,12 @@ fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<
         }
         Ok(BoundedFile::NotRegular) => {
             return Err(CliError::GitData(
-                ".sor/git/export-pending is not a regular file",
+                ".ord/git/export-pending is not a regular file",
             ));
         }
         Ok(BoundedFile::TooLarge) => {
             return Err(CliError::GitData(
-                ".sor/git/export-pending exceeds size limit",
+                ".ord/git/export-pending exceeds size limit",
             ));
         }
         Err(e) => return Err(io_err(&path, e)),
@@ -2115,7 +2112,9 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
             ));
             return Ok(());
         }
-        for warning in super::export::rehydrate_commits(repo, &git, &cfg, &planned.commits)? {
+        for warning in
+            super::export::rehydrate_commits(repo, &git, &cfg, &_mapping, &planned.commits)?
+        {
             print_warning(&warning);
         }
         let current = refs::read_state(git.git_dir(), &cfg, &git)?;

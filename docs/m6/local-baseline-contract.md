@@ -29,7 +29,7 @@ configuration is isolated and uses synthetic author/committer identities.
 
 Each row writes exactly its pinned text input below `baseline/`. The input path
 and content SHA-384 are recorded as input pins. The selected `ord` binary is
-recorded only as a SHA-384 binary digest. The fresh `.sor/config` repository ID
+recorded only as a SHA-384 binary digest. The fresh `.ord/config` repository ID
 must equal the repository ID in the proof evidence. Local configuration is
 scanned for account, enrollment, subscription, tenant, or hosted-service state;
 finding any of it fails the baseline.
@@ -49,7 +49,7 @@ real `pqvcs/agent-change-warrant/v1` artifact and warrant evidence status
 For each row the harness verifies the proof once in a fresh process, copies only
 the `.ocp` proof bundle into a separate verifier-only directory, and verifies
 that copy in another fresh process with network access actually removed. Keys,
-the repository object root, `.sor` configuration, Git state, and hosted
+the repository object root, `.ord` configuration, Git state, and hosted
 configuration are not copied. The copied verification JSON object must be
 byte-for-byte equivalent as a JSON object to the first verification result. If
 strong network isolation is unavailable, the harness fails closed rather than

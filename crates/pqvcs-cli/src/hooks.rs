@@ -50,7 +50,7 @@ impl SignerKind {
 
 /// Runs all active pre-save hooks in deterministic order:
 /// 1. Native `.ord/hooks/pre-save` executable (when present).
-/// 2. Configured `pre_save_hook` shell command from `.sor/config` (when set).
+/// 2. Configured `pre_save_hook` shell command from `.ord/config` (when set).
 /// 3. Colocated Git `pre-commit` hook (when `config.git_pre_commit_hook` and
 ///    `colocated` are both `true`).
 pub fn run_pre_save(

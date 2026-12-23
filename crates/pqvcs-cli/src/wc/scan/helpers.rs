@@ -24,7 +24,7 @@ pub enum Warning {
         /// The error, as text.
         error: String,
     },
-    /// A directory below the root holds `.sor` or `.git`; its previous
+    /// A directory below the root holds `.ord` or `.git`; its previous
     /// entries were kept (Requirement 8.5).
     NestedRepository {
         /// The directory.
@@ -114,9 +114,9 @@ pub(super) fn list_dir(dir: &Path) -> io::Result<Vec<(Option<Vec<u8>>, OsString)
     Ok(names)
 }
 
-/// Whether the directory `dir` holds a `.sor` or `.git` entry of any kind.
+/// Whether the directory `dir` holds a `.ord` or `.git` entry of any kind.
 pub(super) fn nested_repository(dir: &Path) -> io::Result<bool> {
-    for name in [".sor", ".git"] {
+    for name in [".ord", ".git"] {
         match fs::symlink_metadata(dir.join(name)) {
             Ok(_) => return Ok(true),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}

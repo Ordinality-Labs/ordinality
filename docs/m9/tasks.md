@@ -38,7 +38,7 @@ grep -c '^- \[x\] \*\*Done' docs/m9/tasks.md   # finished tasks, of 17
 - Every task keeps the frozen wire (`FROZEN` below) green. No new domain
   tag, signed record, op code, Tree kind, View or Conflict version. A task
   that seems to need one stops and reports `question`.
-- Add no `.sor`-named path or identifier. New formats wait for D5.
+- Add no legacy-named path or identifier; use `.ord`. New formats wait for D5.
 - Do not run full suites by hand before pushing. Iterate with targeted
   checks (`cargo test -p <pkg> <filter>`,
   `bash scripts/check.sh --worker -p <pkg> -E '<filter>'`,
@@ -56,7 +56,7 @@ grep -c '^- \[x\] \*\*Done' docs/m9/tasks.md   # finished tasks, of 17
 | D2 repair-time protocol | SCRUM-331 | Open. |
 | D3 close SCRUM-349 | SCRUM-349 | Open; evidence on main (PR #716). |
 | D4 no Tree change for submodules | SCRUM-350 | Open. |
-| D5 naming and `.sor` rename | Every task that adds a format or command name | Open. Design and tests may start; format strings and command names land after D5. |
+| D5 naming and `.ord` rename | Every task that adds a format or command name | Open. Design and tests may start; format strings and command names land after D5. |
 | D6 workspace placement | SCRUM-332 to SCRUM-334 | Open. |
 | D7 PR #690 | None in M9 (no task depends on it) | Open. |
 | D8 post-freeze local versions | SCRUM-330 frozen-wire test baseline | Open. |

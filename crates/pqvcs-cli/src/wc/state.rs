@@ -1,7 +1,7 @@
 //! The WC_State cache, `pqvcs/wcstate/v1` (Requirements 8.7, 8.9, 8.10,
 //! 8.12, 10.5; design.md, "Data Models").
 //!
-//! `.sor/wc-state` holds, for each path the last Snapshot or Checkout saw,
+//! `.ord/wc-state` holds, for each path the last Snapshot or Checkout saw,
 //! what the Working_Copy_Change's Tree has there and what the disk had: its
 //! size and modification time, and its content where that differs from the
 //! Tree. It is a local file, never exchanged, and only a cache for normal
@@ -37,7 +37,7 @@ use crate::error::CliError;
 use crate::repo::{flush_dir, Repo};
 use crate::temp_name;
 
-/// The cache's file name in `.sor`.
+/// The cache's file name in `.ord`.
 pub const FILE_NAME: &str = "wc-state";
 
 /// Reasons recorded for Unmaterialized_Paths and Pending_Paths that don't
@@ -165,7 +165,7 @@ pub struct WcRecord {
     pub mtime_ns: u64,
 }
 
-/// The decoded `.sor/wc-state`.
+/// The decoded `.ord/wc-state`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WcState {
     /// When the records were taken, in ms since the Unix epoch: the time a
@@ -185,7 +185,7 @@ pub fn mtime_ns(meta: &Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// The path of `.sor/wc-state`.
+/// The path of `.ord/wc-state`.
 pub fn path(repo: &Repo) -> PathBuf {
     repo.dir().join(FILE_NAME)
 }
@@ -199,14 +199,14 @@ impl WcState {
         }
     }
 
-    /// Reads `.sor/wc-state`. A missing file is an empty cache (a repository
+    /// Reads `.ord/wc-state`. A missing file is an empty cache (a repository
     /// before its first Snapshot). A file that doesn't decode is an error:
     /// reading it as empty would record its Unmaterialized_Paths as deleted.
     pub fn load(repo: &Repo) -> Result<Self, CliError> {
         Self::load_from(&path(repo))
     }
 
-    /// Reads `.sor/wc-state`, returning `None` when the file does not yet exist
+    /// Reads `.ord/wc-state`, returning `None` when the file does not yet exist
     /// on disk.
     pub(crate) fn load_optional(repo: &Repo) -> Result<Option<Self>, CliError> {
         Self::load_from_optional(&path(repo))
@@ -234,7 +234,7 @@ impl WcState {
         })
     }
 
-    /// Writes `.sor/wc-state` atomically: a new temporary file in `.sor`,
+    /// Writes `.ord/wc-state` atomically: a new temporary file in `.ord`,
     /// written and flushed, renamed over the old file, then the directory
     /// flushed. A crash leaves the old file or the new one, never a mix.
     pub fn save(&self, repo: &Repo) -> Result<(), CliError> {
@@ -731,7 +731,7 @@ mod tests {
         };
         assert!(WcState::decode(&s.encode().unwrap()).is_err());
         // Paths with invalid names.
-        for p in [&b""[..], b"a//b", b"a/", b".sor", b"x/.."] {
+        for p in [&b""[..], b"a//b", b"a/", b".ord", b"x/.."] {
             assert!(
                 WcState::decode(&one(PathState::Normal(entry(EntryKind::File, 1)), p)).is_err()
             );

@@ -324,7 +324,7 @@ fn trust(args: &KeyTrustArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (id, public_key) = resolve_trust_target(&args.target, ctx)?;
 
     // When given a public key file inside a repository, install it into
-    // `.sor/signers/` via `ensure_signer_file`.
+    // `.ord/signers/` via `ensure_signer_file`.
     let repo_for_write = if args.local {
         Some(Repo::open(ctx.repo_dir(), LockMode::Write)?)
     } else if public_key.is_some() {

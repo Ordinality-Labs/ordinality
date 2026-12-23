@@ -2,7 +2,7 @@
 //! templates.
 //!
 //! Preferences are stored separately from the strict repository storage
-//! configuration in `.sor/config` so storage invariants remain unchanged.
+//! configuration in `.ord/config` so storage invariants remain unchanged.
 //!
 //! Precedence from lowest to highest:
 //! 1. Built-in defaults
@@ -98,7 +98,7 @@ pub enum PrefScope {
     Global,
     /// Repository-local preferences file.
     Local,
-    /// Repository storage configuration file (`.sor/config`).
+    /// Repository storage configuration file (`.ord/config`).
     Repo,
 }
 
@@ -859,5 +859,4 @@ impl LogTemplate {
 }
 
 #[cfg(test)]
-#[path = "prefs_tests.rs"]
 mod tests;
