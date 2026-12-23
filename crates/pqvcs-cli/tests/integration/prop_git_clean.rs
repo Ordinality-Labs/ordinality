@@ -569,15 +569,13 @@ fn run_clean_cases(
         .unwrap();
 }
 
-const CLEAN_SHARD_OFFSET: usize = 2;
-
 fn clean_conversion_matches_git_add_shard(shard: usize) {
     let cases = u32::try_from(
         crate::common::shard_indices_with_offset(
             crate::common::cases(CASES),
             shard,
             CLEAN_SHARD_SEEDS.len(),
-            CLEAN_SHARD_OFFSET,
+            crate::common::shard_offset("prop_git_clean"),
         )
         .len(),
     )

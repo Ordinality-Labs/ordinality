@@ -751,8 +751,6 @@ const SMUDGE_SHARD_SEEDS: [u64; 8] = [
     0x84b6_d029_f175_36ac,
 ];
 
-const SMUDGE_SHARD_OFFSET: usize = 6;
-
 /// Runs one deterministic shard of Property 6. Individual failing seeds can be
 /// replayed with `ORD_TEST_SEEDS=<seed>` via [`common::run_property_shard`].
 fn import_writes_what_git_checkout_writes_shard(shard: usize) {
@@ -761,7 +759,7 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
             common::cases(CASES),
             shard,
             SMUDGE_SHARD_SEEDS.len(),
-            SMUDGE_SHARD_OFFSET,
+            common::shard_offset("prop_git_smudge"),
         )
         .len(),
     )
