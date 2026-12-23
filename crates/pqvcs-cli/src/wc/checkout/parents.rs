@@ -168,7 +168,9 @@ impl<'a> Ctx<'a> {
             let root = self.root().to_path_buf();
             let ancs: Vec<Vec<u8>> = ancestors(path).map(<[u8]>::to_vec).collect();
             for a in ancs {
-                if self.dir_cache.is_verified(&a) {
+                if self.dir_cache.is_verified(&a)
+                    && (!self.folding.any() || self.other_case_name(&a)?.is_none())
+                {
                     continue;
                 }
                 let Some(abs) = abs_path(&root, &a) else {
