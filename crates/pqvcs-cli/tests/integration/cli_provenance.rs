@@ -14,10 +14,10 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
+use crate::common::git::colocated_repo;
 use crate::common::{
     agent_signer as build_agent_signer, current_view, key_store, stderr, stdout, OrdHarness,
 };
-use crate::git_common::init_git;
 
 fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16], workload: &[u8]) -> Signer {
     build_agent_signer(repo, device, run, workload, true)
@@ -249,10 +249,7 @@ fn provenance_fails_on_tampered_operation_log() {
 
 #[test]
 fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
-    let sor = OrdHarness::new("git-trailers");
-    let _ = key_store(&sor);
-    init_git(&sor, "false");
-    ok(ord_command(&sor, &["init"]));
+    let sor = colocated_repo("git-trailers");
 
     // Default config keeps git_provenance_trailers = false.
     let default_get = sor.run(["config", "get", "git_provenance_trailers"]);
