@@ -18,6 +18,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 
 use pqvcs_cli::keys::{device_signer, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
@@ -33,6 +34,15 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+static SHARED_KEYS: LazyLock<OrdHarness> = LazyLock::new(|| OrdHarness::key_holder("shared-keys"));
+
+/// Returns a process-wide read-only [`OrdHarness`] key holder initialized once
+/// per test binary, for tests that do not mutate or inspect device key
+/// creation.
+#[allow(dead_code)]
+pub fn shared_keys() -> &'static OrdHarness {
+    &SHARED_KEYS
+}
 
 /// A directory under the test temp root, unique to this process and call,
 /// removed on drop.
@@ -174,6 +184,13 @@ impl OrdHarness {
         let mut ord = Self::new(name);
         ord.keys = Some((holder.key_dir(), holder.sign_key_dir()));
         ord
+    }
+
+    /// A fresh environment sharing the process-wide read-only key directories
+    /// from [`shared_keys`].
+    #[allow(dead_code)]
+    pub fn shared(name: &str) -> Self {
+        Self::sharing_keys(name, shared_keys())
     }
 
     /// The directory everything happens in.
@@ -386,9 +403,9 @@ pub fn write_work(ord: &OrdHarness, name: &str, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
 }
 
-/// Toggles `case_insensitive` in `ord.work()/.sor/config`.
+/// Toggles `case_insensitive` in `ord.work()/.ord/config`.
 pub fn set_case_insensitive(ord: &OrdHarness, ci: bool) {
-    let path = ord.work().join(".sor/config");
+    let path = ord.work().join(".ord/config");
     let text = std::fs::read_to_string(&path).unwrap();
     let updated = if ci {
         text.replace("case_insensitive = false", "case_insensitive = true")

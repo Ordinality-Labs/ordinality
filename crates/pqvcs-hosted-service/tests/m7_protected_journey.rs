@@ -345,8 +345,8 @@ fn git_stdout(work: &Path, args: &[&str]) -> String {
 }
 
 fn proof_scope_negative(work: &Path, first_warrant: &str, artifacts: &Path) {
-    let proofs = work.join(".sor/proofs");
-    let before_oplog = fs::read(work.join(".sor/oplog")).unwrap();
+    let proofs = work.join(".ord/proofs");
+    let before_oplog = fs::read(work.join(".ord/oplog")).unwrap();
     let before_proofs: BTreeSet<_> = fs::read_dir(&proofs)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -369,7 +369,7 @@ fn proof_scope_negative(work: &Path, first_warrant: &str, artifacts: &Path) {
     }
     assert!(!refusal.contains("\"proof_path\""));
     fs::write(artifacts.join("epoch0-acw-refusal.json"), &refusal).unwrap();
-    assert_eq!(fs::read(work.join(".sor/oplog")).unwrap(), before_oplog);
+    assert_eq!(fs::read(work.join(".ord/oplog")).unwrap(), before_oplog);
     let after_proofs: BTreeSet<_> = fs::read_dir(&proofs)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -1288,7 +1288,7 @@ fn process_proof(
         root,
         &proof_path,
         &git_evidence,
-        &sor.work().join(".sor/objects/sha384"),
+        &sor.work().join(".ord/objects/sha384"),
         &artifact,
         epoch,
         tree_size,

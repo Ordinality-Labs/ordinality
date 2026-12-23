@@ -32,6 +32,13 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+mod scope;
+use scope::{
+    append_scope_json, build_delegation_patterns, delegation_scope_patterns,
+    enforce_view_diff_scope, normalize_scope_pattern, write_scope_lines,
+};
+pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
+
 use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
 use super::save::paths_for_repo;
 use super::RunContext;
@@ -147,6 +154,12 @@ pub struct AgentArgs {
     /// How long the agent's delegation lasts, 1 to 168 hours.
     #[arg(long, default_value_t = 8)]
     pub hours: u64,
+    /// Allowed repository-relative path glob(s) (repeatable; defaults to `**`).
+    #[arg(long = "scope", value_name = "GLOB")]
+    pub scope: Vec<String>,
+    /// Denied repository-relative path glob(s) overriding `--scope` (repeatable).
+    #[arg(long = "deny-path", value_name = "GLOB")]
+    pub deny_path: Vec<String>,
     /// The command to run, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
@@ -224,6 +237,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         .ok_or(CliError::BadAgentArgs("the delegation expiry overflows"))?;
     let mut workload = b"local:".to_vec();
     workload.extend_from_slice(args.name.as_bytes());
+    let patterns = build_delegation_patterns(&args.scope, &args.deny_path)?;
     let delegation = DelegationRecord {
         delegator: device_key.key_id(),
         agent_public_key: agent_key.public().clone(),
@@ -231,7 +245,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         agent_run: run.to_vec(),
         scopes: vec![DelegationScope {
             repository: repo.config().repository.to_vec(),
-            patterns: vec![b"**".to_vec()],
+            patterns,
             actions: vec![ActionType::Land],
         }],
         not_before: now,
@@ -325,6 +339,12 @@ fn check_args(args: &AgentArgs) -> Result<(), CliError> {
     if args.command.is_empty() {
         return Err(CliError::BadAgentArgs("the command is empty"));
     }
+    for pattern in &args.scope {
+        normalize_scope_pattern(pattern)?;
+    }
+    for pattern in &args.deny_path {
+        normalize_scope_pattern(pattern)?;
+    }
     Ok(())
 }
 
@@ -381,7 +401,17 @@ fn import_git_before_end_snapshot(
 /// Snapshot was refused, and the next writing command closes the run as dead.
 fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
     let ended = import_git_before_end_snapshot(repo, idx, agent)
-        .and_then(|()| wc::scan::snapshot(repo, idx, agent))
+        .and_then(|()| {
+            let scan = wc::scan::scan_revision(repo, idx, &[])?;
+            if let Some((ref new_view, _)) = scan.changed {
+                enforce_view_diff_scope(repo, idx, agent, new_view)?;
+            }
+            let report = wc::scan::record_scan(repo, idx, agent, scan)?;
+            for warning in &report.warnings {
+                eprintln!("ord: warning: {warning}");
+            }
+            Ok(report.op)
+        })
         .and_then(|_| {
             let view = current_view(repo, idx)?;
             record(repo, idx, agent, op_type::RUN_END, &view, &[], None)
@@ -399,7 +429,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
     }
 }
 
-/// Creates `.sor/runs/<Run_ID hex>/active` and holds its exclusive lock in
+/// Creates `.ord/runs/<Run_ID hex>/active` and holds its exclusive lock in
 /// the returned open file (Requirement 13.9).
 fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
     let path = repo
@@ -1001,9 +1031,17 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         None
     };
+    let start_record = decode_record(&idx, start.position)?;
+    let scope_patterns = start
+        .run
+        .as_deref()
+        .zip(start_record.delegation.as_deref())
+        .and_then(|(run, named)| super::log::read_delegation_record(&repo, run, named))
+        .map(|record| delegation_scope_patterns(&record, &repo.config().repository));
 
     if args.json {
         let mut members = run_summary_fields(&summary);
+        append_scope_json(&mut members, scope_patterns.as_ref());
         let paths = changes
             .iter()
             .map(|change| Json::text(escape(&change.path)))
@@ -1090,6 +1128,7 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         style.header("status:"),
         style_run_status(summary.status, summary.status.as_str(), style)
     );
+    write_scope_lines(&mut out, scope_patterns.as_ref(), style);
     let _ = writeln!(
         out,
         "{}    {}  {}",
@@ -1361,7 +1400,7 @@ fn summarize_run_with_precomputed(
 }
 
 /// Classifies an agent run using [`OpIndex::run_is_open`] and a non-mutating
-/// shared lock probe on `.sor/runs/<run>/active`.
+/// shared lock probe on `.ord/runs/<run>/active`.
 #[cfg_attr(not(test), allow(dead_code))]
 fn classify_run_status(
     repo: &Repo,

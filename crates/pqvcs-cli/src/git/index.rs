@@ -68,11 +68,11 @@ use lock::{
 };
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
-/// `.sor/git/skip-worktree`, NUL-separated sorted paths.
+/// `.ord/git/skip-worktree`, NUL-separated sorted paths.
 pub const SKIP_WORKTREE_FILE: &str = "skip-worktree";
 
 /// The state file remembering which index bytes the Bridge last installed and
-/// the Git tree those bytes represent: `.sor/git/last-index-state`.
+/// the Git tree those bytes represent: `.ord/git/last-index-state`.
 const LAST_INDEX_STATE_FILE: &str = "last-index-state";
 
 /// Reports the name of the Git operation in progress, if there is one.
@@ -350,7 +350,7 @@ pub enum MarkOutcome {
 /// earlier that are now normal in `unmark` (both computed from WC_State and
 /// [`bridge_marked`]). `mark` wins when a path is in both lists.
 ///
-/// The Bridge remembers exactly what it marked in `.sor/git/skip-worktree`
+/// The Bridge remembers exactly what it marked in `.ord/git/skip-worktree`
 /// (NUL-separated sorted paths), because the index itself cannot tell a
 /// Bridge mark from a sparse-checkout mark: clearing a sparse mark would
 /// make `git status` show the path as deleted. Paths not in the index are
@@ -375,7 +375,7 @@ pub(crate) fn mark_skip_worktree_in_session(
 }
 
 /// The paths the Bridge has marked skip-worktree, remembered in
-/// `.sor/git/skip-worktree`.
+/// `.ord/git/skip-worktree`.
 ///
 /// The caller subtracts the paths that are still Unmaterialized or Pending
 /// in WC_State to compute the `unmark` list of [`mark_skip_worktree`], and
@@ -846,7 +846,7 @@ fn retry_loop<T>(
 /// Whether a failed Git command failed because of `.git/index.lock`.
 fn last_index_state_path(git: &Git) -> PathBuf {
     git.work_tree()
-        .join(".sor")
+        .join(".ord")
         .join("git")
         .join(LAST_INDEX_STATE_FILE)
 }

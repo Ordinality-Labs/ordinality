@@ -12,9 +12,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use pqvcs_cli::commands::verify::verify_repo;
-use pqvcs_cli::keys::{delegation_path, Signer};
+use pqvcs_cli::keys::{delegation_path, device_signer, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::wc::scan;
 use pqvcs_cli::CliError;
 use pqvcs_kernel::chunk::{read_file, ChunkerParams, CHUNKER_ID};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -30,7 +31,7 @@ use pqvcs_kernel::record::{
     op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::device_entry_name;
+use pqvcs_keystore::{device_entry_name, KeyStore};
 
 use super::{join, key_store, OrdHarness};
 
@@ -100,6 +101,44 @@ impl Hist {
         self.device
     }
 
+    /// `Repo::init` in `ord.work()` using `ord`'s device key store, so
+    /// subsequent `ord` subprocesses share the same device identity.
+    pub(crate) fn for_ord(ord: &OrdHarness) -> Self {
+        Self::with_ord(ord, HashAlgorithm::Sha384, Profile::Default)
+    }
+
+    /// [`Hist::for_ord`] with explicit hash algorithm and profile.
+    pub(crate) fn with_ord(ord: &OrdHarness, hash: HashAlgorithm, profile: Profile) -> Self {
+        let repo = Repo::init(&ord.work(), hash, profile).unwrap();
+        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let keys = KeyStore::file(ord.key_dir());
+        let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+        Self {
+            root: ord.work(),
+            repo: Some(repo),
+            idx: Some(idx),
+            device,
+            profile,
+        }
+    }
+
+    /// Opens an existing repository in `ord.work()` under a write lock with
+    /// `ord`'s device key.
+    pub(crate) fn open_ord(ord: &OrdHarness) -> Self {
+        let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
+        let profile = repo.config().profile;
+        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let keys = KeyStore::file(ord.key_dir());
+        let device = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+        Self {
+            root: ord.work(),
+            repo: Some(repo),
+            idx: Some(idx),
+            device,
+            profile,
+        }
+    }
+
     pub(crate) fn repo(&self) -> &Repo {
         self.repo.as_ref().unwrap()
     }
@@ -108,8 +147,8 @@ impl Hist {
         self.idx.as_ref().unwrap()
     }
 
-    pub(crate) fn sor(&self) -> PathBuf {
-        self.root.join(".sor")
+    pub(crate) fn ord(&self) -> PathBuf {
+        self.root.join(".ord")
     }
 
     pub(crate) fn alg(&self) -> HashAlgorithm {
@@ -266,6 +305,49 @@ impl Hist {
             .unwrap()
     }
 
+    /// Records the init Operation and captures the initial working-copy state,
+    /// matching `ord init --no-git` in-process.
+    pub(crate) fn init_wc(&mut self) -> ObjectId {
+        let op = self.init();
+        let repo = self.repo.as_ref().unwrap();
+        let idx = self.idx.as_mut().unwrap();
+        scan::snapshot_with(repo, idx, &self.device, &[]).unwrap();
+        op
+    }
+
+    /// Scans the working copy, records a snapshot if changed, and saves the
+    /// current working-copy change with `message`, matching `ord save -m`
+    /// in-process (without Git export).
+    pub(crate) fn save_worktree(&mut self, message: &str) -> ObjectId {
+        {
+            let repo = self.repo.as_ref().unwrap();
+            let idx = self.idx.as_mut().unwrap();
+            scan::snapshot_with(repo, idx, &self.device, &[]).unwrap();
+        }
+        let view = self.view();
+        let current: Change = self.get(&view.working_copy);
+        let tree = current.tree.clone();
+        let described = self.put(&Change {
+            predecessors: vec![view.working_copy.clone()],
+            description: message.as_bytes().to_vec(),
+            ..current
+        });
+        let next = self.put(&Change {
+            id: ChangeId::random().unwrap(),
+            parents: vec![described.clone()],
+            predecessors: vec![],
+            tree,
+            description: vec![],
+            time: 0,
+        });
+        let mut branches = view.branches().to_vec();
+        branches.retain(|(name, _)| name.as_slice() != b"main");
+        branches.push((b"main".to_vec(), described.clone()));
+        let next_view = View::new(next.clone(), branches).unwrap();
+        self.record(None, op_type::SAVE, &next_view, &[described, next], None)
+            .unwrap()
+    }
+
     /// A new Revision of the Working_Copy_Change with a Tree of `items`.
     fn amend(&self, items: &[(Vec<u8>, Item)]) -> (View, ObjectId) {
         let view = self.view();
@@ -361,7 +443,7 @@ impl Hist {
     }
 
     /// An Agent signer for a new run, with its Delegation written to
-    /// `.sor/runs/<run>/delegation`, valid from an hour ago for `hours`.
+    /// `.ord/runs/<run>/delegation`, valid from an hour ago for `hours`.
     pub(crate) fn agent(&self, run: [u8; 16], hours: u64) -> Signer {
         let key = KeyPair::generate(self.profile).unwrap();
         let now = SystemClock.now();
@@ -425,7 +507,7 @@ impl Hist {
         self.idx = None;
         let key = signer.unwrap_or(&self.device).key();
         let signed = SignedRecord::sign(rec, key, self.profile).unwrap();
-        let (mut log, _) = pqvcs_kernel::log::OpLogFile::open(self.sor().join("oplog")).unwrap();
+        let (mut log, _) = pqvcs_kernel::log::OpLogFile::open(self.ord().join("oplog")).unwrap();
         log.append(&StoredRecord::from_signed(&signed)).unwrap();
         drop(log);
         self.idx = Some(OpIndex::open(self.repo()).unwrap().0);
@@ -501,18 +583,18 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// Copies a directory tree, hardlinking immutable object files inside
-/// `.sor/objects` and `.git/objects` (falling back to `fs::copy` if hardlinking
+/// `.ord/objects` and `.git/objects` (falling back to `fs::copy` if hardlinking
 /// fails, e.g. across filesystems or link-count limits) while copying all other
 /// files normally.
 pub(crate) fn copy_dir_linking_objects(from: &Path, to: &Path) {
     let parent_is_repo_meta = from
         .file_name()
-        .is_some_and(|name| name == ".sor" || name == ".git");
+        .is_some_and(|name| name == ".ord" || name == ".git");
     let link_files = from.file_name().is_some_and(|name| name == "objects")
         && from
             .parent()
             .and_then(Path::file_name)
-            .is_some_and(|name| name == ".sor" || name == ".git");
+            .is_some_and(|name| name == ".ord" || name == ".git");
     copy_dir_linking_objects_inner(from, to, parent_is_repo_meta, link_files);
 }
 
@@ -530,7 +612,7 @@ fn copy_dir_linking_objects_inner(
         let target = to.join(&name);
         if entry.file_type().unwrap().is_dir() {
             let next_link = link_files || (parent_is_repo_meta && name == "objects");
-            let next_meta = !next_link && (name == ".sor" || name == ".git");
+            let next_meta = !next_link && (name == ".ord" || name == ".git");
             copy_dir_linking_objects_inner(&src, &target, next_meta, next_link);
         } else if link_files {
             if fs::hard_link(&src, &target).is_err() {
@@ -548,20 +630,20 @@ pub(crate) type FileState = BTreeMap<Vec<u8>, Vec<u8>>;
 /// Which metadata directories [`disk_files`] skips when walking a working copy.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DiskSkip {
-    /// Skip `.sor` at the working-copy root only.
+    /// Skip `.ord` at the working-copy root only.
     RootSor,
-    /// Skip `.sor` and `.git` at the working-copy root.
+    /// Skip `.ord` and `.git` at the working-copy root.
     RootSorAndGit,
-    /// Skip `.sor` and `.git` at any depth.
+    /// Skip `.ord` and `.git` at any depth.
     AnySorAndGit,
 }
 
 impl DiskSkip {
     fn should_skip(self, prefix: &[u8], name: &[u8]) -> bool {
         match self {
-            Self::RootSor => prefix.is_empty() && name == b".sor",
-            Self::RootSorAndGit => prefix.is_empty() && matches!(name, b".sor" | b".git"),
-            Self::AnySorAndGit => matches!(name, b".sor" | b".git"),
+            Self::RootSor => prefix.is_empty() && name == b".ord",
+            Self::RootSorAndGit => prefix.is_empty() && matches!(name, b".ord" | b".git"),
+            Self::AnySorAndGit => matches!(name, b".ord" | b".git"),
         }
     }
 }
@@ -702,7 +784,7 @@ pub(crate) fn read_side<S, C>(
     }
 }
 
-/// Snapshot of `.sor`'s persisted store state (`oplog`, `wc-state`, and `objects/`).
+/// Snapshot of `.ord`'s persisted store state (`oplog`, `wc-state`, and `objects/`).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct OrdStoreSnapshot {
     pub(crate) oplog: Vec<u8>,
@@ -726,13 +808,13 @@ fn collect_dir_bytes(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8
     }
 }
 
-/// Reads `.sor/oplog`, `.sor/wc-state`, and every file under `.sor/objects`.
+/// Reads `.ord/oplog`, `.ord/wc-state`, and every file under `.ord/objects`.
 pub(crate) fn ord_store_snapshot(ord: &OrdHarness) -> OrdStoreSnapshot {
-    let sor_dir = ord.work().join(".sor");
-    let oplog = fs::read(sor_dir.join("oplog")).unwrap();
-    let wc_state = fs::read(sor_dir.join("wc-state")).ok();
+    let ord_dir = ord.work().join(".ord");
+    let oplog = fs::read(ord_dir.join("oplog")).unwrap();
+    let wc_state = fs::read(ord_dir.join("wc-state")).ok();
     let mut objects = BTreeMap::new();
-    let objects_dir = sor_dir.join("objects");
+    let objects_dir = ord_dir.join("objects");
     collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
     OrdStoreSnapshot {
         oplog,

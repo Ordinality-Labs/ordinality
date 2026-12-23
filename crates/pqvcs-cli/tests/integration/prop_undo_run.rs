@@ -148,7 +148,7 @@ pub(crate) fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
 }
 
 fn object_inventory(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let objects = root.join(".sor").join("objects");
+    let objects = root.join(".ord").join("objects");
     let mut out = BTreeMap::new();
     collect_objects(&objects, &mut out);
     out
@@ -513,7 +513,7 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secr
     edit_work(&ord, &scenario.after, &scenario.later);
     let expected = model.undo(&scenario.later);
     let objects = object_inventory(&ord.work());
-    let log_path = ord.work().join(".sor/oplog");
+    let log_path = ord.work().join(".ord/oplog");
     let log_before = fs::read(&log_path).unwrap();
     run_ok(
         ord.run(["undo", "--run", &run_hex, "--yes"]),

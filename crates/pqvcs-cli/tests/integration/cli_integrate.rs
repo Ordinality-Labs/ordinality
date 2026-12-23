@@ -17,8 +17,21 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
+use crate::common::fixture::Hist;
 use crate::common::{write_work, OrdHarness};
 use crate::git_common::init_git;
+
+fn init_repo(ord: &OrdHarness) {
+    let mut hist = Hist::for_ord(ord);
+    hist.init_wc();
+    hist.close();
+}
+
+fn save_repo(ord: &OrdHarness, message: &str) {
+    let mut hist = Hist::open_ord(ord);
+    hist.save_worktree(message);
+    hist.close();
+}
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
@@ -144,17 +157,17 @@ fn verify_ok(ord: &OrdHarness) {
 
 #[test]
 fn rebase_source_and_descendants_updates_branches_predecessors_and_undo() {
-    let ord = OrdHarness::new("rebase-source");
-    assert!(ord.run(["init"]).status.success());
+    let ord = OrdHarness::shared("rebase-source");
+    init_repo(&ord);
 
     write_work(&ord, "shared.txt", b"line1\nline2\nline3\n");
-    assert!(ord.run(["save", "-m", "base"]).status.success());
+    save_repo(&ord, "base");
     let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     // Advance main with a non-overlapping edit + new file.
     write_work(&ord, "shared.txt", b"line1-main\nline2\nline3\n");
     write_work(&ord, "main.txt", b"from main\n");
-    assert!(ord.run(["save", "-m", "main work"]).status.success());
+    save_repo(&ord, "main work");
     let main_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     // Create a 2-commit feature stack off base_id and switch working copy onto feat2.
@@ -234,19 +247,19 @@ fn rebase_source_and_descendants_updates_branches_predecessors_and_undo() {
 
 #[test]
 fn rebase_single_revision_extracts_from_stack_and_rebases_children() {
-    let ord = OrdHarness::new("rebase-rev");
-    assert!(ord.run(["init"]).status.success());
+    let ord = OrdHarness::shared("rebase-rev");
+    init_repo(&ord);
 
     write_work(&ord, "base.txt", b"base\n");
-    assert!(ord.run(["save", "-m", "base"]).status.success());
+    save_repo(&ord, "base");
     let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     write_work(&ord, "c1.txt", b"c1\n");
-    assert!(ord.run(["save", "-m", "c1"]).status.success());
+    save_repo(&ord, "c1");
     let c1_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     write_work(&ord, "c2.txt", b"c2\n");
-    assert!(ord.run(["save", "-m", "c2"]).status.success());
+    save_repo(&ord, "c2");
     let c2_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     // Sibling branch off base.
@@ -283,15 +296,15 @@ fn rebase_single_revision_extracts_from_stack_and_rebases_children() {
 
 #[test]
 fn rebase_branch_mode_and_multi_destination() {
-    let ord = OrdHarness::new("rebase-branch-multi");
-    assert!(ord.run(["init"]).status.success());
+    let ord = OrdHarness::shared("rebase-branch-multi");
+    init_repo(&ord);
 
     write_work(&ord, "base.txt", b"base\n");
-    assert!(ord.run(["save", "-m", "base"]).status.success());
+    save_repo(&ord, "base");
     let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     write_work(&ord, "m.txt", b"m\n");
-    assert!(ord.run(["save", "-m", "m"]).status.success());
+    save_repo(&ord, "m");
     let main_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     let extra_id = create_commit(
@@ -335,15 +348,15 @@ fn rebase_branch_mode_and_multi_destination() {
 
 #[test]
 fn rebase_refuses_cycle_and_existing_conflicts() {
-    let ord = OrdHarness::new("rebase-refusals");
-    assert!(ord.run(["init"]).status.success());
+    let ord = OrdHarness::shared("rebase-refusals");
+    init_repo(&ord);
 
     write_work(&ord, "a.txt", b"1\n");
-    assert!(ord.run(["save", "-m", "base"]).status.success());
+    save_repo(&ord, "base");
     let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     write_work(&ord, "a.txt", b"2\n");
-    assert!(ord.run(["save", "-m", "tip"]).status.success());
+    save_repo(&ord, "tip");
 
     let base_hex = hex::encode(base_id.digest());
     let cycle = ord.run(["rebase", "-s", &base_hex[..12], "-d", "main"]);
@@ -368,15 +381,15 @@ fn rebase_refuses_cycle_and_existing_conflicts() {
 
 #[test]
 fn merge_two_and_three_parents_fast_forward_and_undo() {
-    let ord = OrdHarness::new("merge-multi");
-    assert!(ord.run(["init"]).status.success());
+    let ord = OrdHarness::shared("merge-multi");
+    init_repo(&ord);
 
     write_work(&ord, "shared.txt", b"top\nmid\nbot\n");
-    assert!(ord.run(["save", "-m", "base"]).status.success());
+    save_repo(&ord, "base");
     let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     write_work(&ord, "shared.txt", b"top-main\nmid\nbot\n");
-    assert!(ord.run(["save", "-m", "main edit"]).status.success());
+    save_repo(&ord, "main edit");
     let main_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     let feat_id = create_commit(
@@ -455,11 +468,11 @@ fn merge_two_and_three_parents_fast_forward_and_undo() {
 
 #[test]
 fn merge_crisscross_records_conflict_instead_of_dropping_edits() {
-    let ord = OrdHarness::new("merge-crisscross");
-    assert!(ord.run(["init"]).status.success());
+    let ord = OrdHarness::shared("merge-crisscross");
+    init_repo(&ord);
 
     write_work(&ord, "x.txt", b"0\n");
-    assert!(ord.run(["save", "-m", "base"]).status.success());
+    save_repo(&ord, "base");
     let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     let a_id = create_commit(
@@ -506,15 +519,15 @@ fn merge_crisscross_records_conflict_instead_of_dropping_edits() {
 
 #[test]
 fn duplicate_preserves_source_generates_fresh_change_id_and_undoes() {
-    let ord = OrdHarness::new("duplicate-undo");
-    assert!(ord.run(["init"]).status.success());
+    let ord = OrdHarness::shared("duplicate-undo");
+    init_repo(&ord);
 
     write_work(&ord, "base.txt", b"base\n");
-    assert!(ord.run(["save", "-m", "base"]).status.success());
+    save_repo(&ord, "base");
     let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     write_work(&ord, "main.txt", b"main\n");
-    assert!(ord.run(["save", "-m", "main"]).status.success());
+    save_repo(&ord, "main");
     let main_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     let fix_id = create_commit(
@@ -565,17 +578,17 @@ fn duplicate_preserves_source_generates_fresh_change_id_and_undoes() {
 
 #[test]
 fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_aliases() {
-    let ord = OrdHarness::new("integrate-conflicts");
-    assert!(ord.run(["init"]).status.success());
+    let ord = OrdHarness::shared("integrate-conflicts");
+    init_repo(&ord);
 
     write_work(&ord, "conflict.txt", b"a\nbase\nc\n");
     write_work(&ord, "bin.dat", b"\x00\x01");
-    assert!(ord.run(["save", "-m", "base"]).status.success());
+    save_repo(&ord, "base");
     let base_id = load_view(&ord).branch(b"main").unwrap().clone();
 
     write_work(&ord, "conflict.txt", b"a\nours\nc\n");
     write_work(&ord, "bin.dat", b"\x00\x02");
-    assert!(ord.run(["save", "-m", "ours"]).status.success());
+    save_repo(&ord, "ours");
 
     let theirs_id = create_commit(
         &ord,
@@ -702,7 +715,7 @@ fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_alia
 
 #[test]
 fn colocated_git_exports_merge_commit_and_rebased_commits() {
-    let ord = OrdHarness::new("colocated-integrate");
+    let ord = OrdHarness::shared("colocated-integrate");
     init_git(&ord, "false");
     ok(ord_command(&ord, &["init"]));
     ok(ord_command(&ord, &["git", "colocate"]));
@@ -800,11 +813,11 @@ struct StoreSnapshot {
 }
 
 fn store_snapshot(ord: &OrdHarness) -> StoreSnapshot {
-    let sor_dir = ord.work().join(".sor");
-    let oplog = fs::read(sor_dir.join("oplog")).unwrap();
-    let wc_state = fs::read(sor_dir.join("wc-state")).ok();
+    let ord_dir = ord.work().join(".ord");
+    let oplog = fs::read(ord_dir.join("oplog")).unwrap();
+    let wc_state = fs::read(ord_dir.join("wc-state")).ok();
     let mut objects = std::collections::BTreeMap::new();
-    let objects_dir = sor_dir.join("objects");
+    let objects_dir = ord_dir.join("objects");
     collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
     StoreSnapshot {
         oplog,
@@ -827,7 +840,7 @@ fn run_ok<const N: usize>(ord: &OrdHarness, args: [&str; N]) -> std::process::Ou
 
 #[test]
 fn rebase_merge_and_duplicate_dry_run_preview_conflicts_and_unsaved_edits_without_mutation() {
-    let sor = OrdHarness::new("integrate-dry-run");
+    let sor = OrdHarness::shared("integrate-dry-run");
     run_ok(&sor, ["init"]);
 
     write_work(&sor, "shared.txt", b"base\n");
@@ -923,7 +936,7 @@ fn rebase_merge_and_duplicate_dry_run_preview_conflicts_and_unsaved_edits_withou
 
 #[test]
 fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_descendants() {
-    let sor = OrdHarness::new("rebase-stack-rev-resolve");
+    let sor = OrdHarness::shared("rebase-stack-rev-resolve");
     assert!(sor.run(["init"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
@@ -1049,7 +1062,7 @@ fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_de
 
 #[test]
 fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_and_undo() {
-    let sor = OrdHarness::new("octopus-multi-conflict-v2");
+    let sor = OrdHarness::shared("octopus-multi-conflict-v2");
     assert!(sor.run(["init"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
@@ -1203,7 +1216,7 @@ fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_
 
 #[test]
 fn merge_non_tty_without_message_records_empty_description_without_editor() {
-    let ord = OrdHarness::new("merge-non-tty-empty");
+    let ord = OrdHarness::shared("merge-non-tty-empty");
     assert!(ord.run(["init", "--no-git"]).status.success());
 
     write_work(&ord, "base.txt", b"base\n");
@@ -1244,7 +1257,7 @@ fn merge_non_tty_without_message_records_empty_description_without_editor() {
 fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = OrdHarness::new("duplicate-multi-tool-non-wc");
+    let sor = OrdHarness::shared("duplicate-multi-tool-non-wc");
     assert!(sor.run(["init"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
@@ -1312,7 +1325,7 @@ fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision()
 
 #[test]
 fn resolve_extract_uses_origin_aware_side_labels() {
-    let sor = OrdHarness::new("resolve-origin-labels");
+    let sor = OrdHarness::shared("resolve-origin-labels");
     assert!(sor.run(["init"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
@@ -1360,7 +1373,7 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     use pqvcs_cli::commands::RunContext;
     use pqvcs_cli::test_env::EnvGuard;
 
-    let ord = OrdHarness::new("merge-tty-editor");
+    let ord = OrdHarness::shared("merge-tty-editor");
     assert!(ord.run(["init", "--no-git"]).status.success());
 
     write_work(&ord, "shared.txt", b"a\nbase\nc\n");
@@ -1463,7 +1476,7 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
         ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
     };
 
-    let ord = OrdHarness::new("integrate-signer-revsets");
+    let ord = OrdHarness::shared("integrate-signer-revsets");
     assert!(ord.run(["init"]).status.success());
 
     write_work(&ord, "shared.txt", b"base\n");

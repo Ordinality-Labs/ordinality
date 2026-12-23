@@ -494,6 +494,7 @@ if [[ -n "$ci_static" ]]; then
 
     # Worker B: prebuilt firewall binary, Python suites, and experiment-2 selftest.
     (
+        run_bg_step "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
         run_bg_step "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         run_bg_step "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
         run_bg_step "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py
@@ -567,6 +568,7 @@ if [[ -n "$ci_static" ]]; then
 
     bg_rc=0
     flush_bg_step "cargo fmt --check" "$static_tmp/fmt" || bg_rc=$?
+    flush_bg_step "legacy naming guard" "$static_tmp/legacy_names" || bg_rc=$?
     flush_bg_step "no #[path] attributes" "$static_tmp/no_path_attrs" || bg_rc=$?
     flush_bg_step "wildcard re-export check" "$static_tmp/wildcard_reexports" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
@@ -712,6 +714,7 @@ fi
 
 if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" "$python" scripts/check_fmt.py
+    step "legacy naming guard" "$python" scripts/check-legacy-names.py
     step "no #[path] attributes" "$python" scripts/check-no-path-attrs.py
     step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py
 fi

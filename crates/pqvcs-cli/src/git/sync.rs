@@ -40,7 +40,7 @@ use crate::wc::checkout::RESCUE_DESCRIPTION;
 use crate::wc::state::{PathState, WcState};
 use crate::CliError;
 
-/// The marker's file name in `.sor/git` (Requirement 13.2).
+/// The marker's file name in `.ord/git` (Requirement 13.2).
 pub const MARKER: &str = "export-pending";
 
 mod retry;
@@ -143,8 +143,12 @@ fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
+fn store_in<T: Canonical>(store: &dyn ObjectStore, object: &T) -> Result<ObjectId, CliError> {
+    Ok(store.put(&object.encode()?)?)
+}
+
 fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
-    Ok(repo.store().put(&object.encode()?)?)
+    store_in(repo.store(), object)
 }
 
 fn render_head(head: &HeadState) -> String {
@@ -284,12 +288,12 @@ fn parse_marker(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Result<
         }
         Ok(BoundedFile::NotRegular) => {
             return Err(CliError::GitData(
-                ".sor/git/export-pending is not a regular file",
+                ".ord/git/export-pending is not a regular file",
             ));
         }
         Ok(BoundedFile::TooLarge) => {
             return Err(CliError::GitData(
-                ".sor/git/export-pending exceeds size limit",
+                ".ord/git/export-pending exceeds size limit",
             ));
         }
         Err(e) => return Err(io_err(&path, e)),

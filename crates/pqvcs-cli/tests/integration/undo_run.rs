@@ -147,7 +147,7 @@ fn root_entry(ord: &OrdHarness, name: &[u8]) -> Option<(EntryKind, ObjectId)> {
 
 #[test]
 fn undo_run_reverts_removes_conflicts_and_keeps_device_work() {
-    let ord = OrdHarness::new("undo-run-main");
+    let ord = OrdHarness::shared("undo-run-main");
     init_repo(&ord);
     let info = standard_run(&ord, [0x42; 16]);
     let prefix = run_hex_prefix(&info);
@@ -234,7 +234,7 @@ fn undo_run_reverts_removes_conflicts_and_keeps_device_work() {
 
 #[test]
 fn dead_run_is_closed_then_undo_uses_the_run_closed_operation() {
-    let ord = OrdHarness::new("undo-run-closed");
+    let ord = OrdHarness::shared("undo-run-closed");
     init_repo(&ord);
     let run = [0x51; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -285,7 +285,7 @@ fn dead_run_is_closed_then_undo_uses_the_run_closed_operation() {
 
 #[test]
 fn restored_file_colliding_with_a_later_directory_becomes_one_conflict() {
-    let ord = OrdHarness::new("undo-run-file-dir-collision");
+    let ord = OrdHarness::shared("undo-run-file-dir-collision");
     init_repo(&ord);
     let run = [0x63; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -333,7 +333,7 @@ fn restored_file_colliding_with_a_later_directory_becomes_one_conflict() {
 
 #[test]
 fn child_change_colliding_with_a_later_file_becomes_one_conflict() {
-    let ord = OrdHarness::new("undo-run-dir-file-collision");
+    let ord = OrdHarness::shared("undo-run-dir-file-collision");
     init_repo(&ord);
     let run = [0x64; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -382,7 +382,7 @@ fn child_change_colliding_with_a_later_file_becomes_one_conflict() {
 
 #[test]
 fn conflicted_collision_parent_is_refused_in_the_preview() {
-    let ord = OrdHarness::new("undo-run-conflicted-parent");
+    let ord = OrdHarness::shared("undo-run-conflicted-parent");
     init_repo(&ord);
     let run = [0x75; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -445,7 +445,7 @@ fn conflicted_collision_parent_is_refused_in_the_preview() {
 
 #[test]
 fn changed_file_replaced_by_a_later_directory_conflicts_with_that_directory() {
-    let ord = OrdHarness::new("undo-run-changed-file-later-dir");
+    let ord = OrdHarness::shared("undo-run-changed-file-later-dir");
     init_repo(&ord);
     let run = [0x65; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -492,7 +492,7 @@ fn changed_file_replaced_by_a_later_directory_conflicts_with_that_directory() {
 
 #[test]
 fn unknown_and_ambiguous_prefixes_are_refused() {
-    let ord = OrdHarness::new("undo-run-prefixes");
+    let ord = OrdHarness::shared("undo-run-prefixes");
     init_repo(&ord);
     let runs = [
         [0xab, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -522,7 +522,7 @@ fn unknown_and_ambiguous_prefixes_are_refused() {
 
 #[test]
 fn non_terminal_requires_yes_after_printing_the_preview() {
-    let ord = OrdHarness::new("undo-run-needs-yes");
+    let ord = OrdHarness::shared("undo-run-needs-yes");
     init_repo(&ord);
     let info = standard_run(&ord, [0x62; 16]);
     let count = operations(&ord).len();
@@ -540,7 +540,7 @@ fn non_terminal_requires_yes_after_printing_the_preview() {
 
 #[test]
 fn open_run_uses_its_last_agent_operation_as_the_after_tree() {
-    let ord = OrdHarness::new("undo-run-open");
+    let ord = OrdHarness::shared("undo-run-open");
     init_repo(&ord);
     let run = [0x71; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -574,7 +574,7 @@ fn open_run_uses_its_last_agent_operation_as_the_after_tree() {
 
 #[test]
 fn added_file_replaced_by_a_later_directory_conflicts_instead_of_nothing_to_undo() {
-    let ord = OrdHarness::new("undo-run-added-file-later-dir");
+    let ord = OrdHarness::shared("undo-run-added-file-later-dir");
     init_repo(&ord);
     let run = [0x66; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -640,7 +640,7 @@ fn added_file_replaced_by_a_later_directory_conflicts_instead_of_nothing_to_undo
 
 #[test]
 fn conflicted_child_below_a_collapsed_collision_is_still_refused() {
-    let ord = OrdHarness::new("undo-run-collapsed-child-refusal");
+    let ord = OrdHarness::shared("undo-run-collapsed-child-refusal");
     init_repo(&ord);
     let run_a = [0x67; 16];
     let run_b = [0x68; 16];
@@ -734,7 +734,7 @@ fn conflicted_child_below_a_collapsed_collision_is_still_refused() {
 
 #[test]
 fn second_undo_with_every_path_already_reverted_records_nothing() {
-    let ord = OrdHarness::new("undo-run-twice-clean");
+    let ord = OrdHarness::shared("undo-run-twice-clean");
     init_repo(&ord);
     let run = [0x73; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -793,7 +793,7 @@ fn second_undo_with_every_path_already_reverted_records_nothing() {
 
 #[test]
 fn existing_conflict_is_refused_in_the_preview_before_confirmation() {
-    let ord = OrdHarness::new("undo-run-existing-conflict");
+    let ord = OrdHarness::shared("undo-run-existing-conflict");
     init_repo(&ord);
     let info = standard_run(&ord, [0x74; 16]);
     let first = undo_yes(&ord, &run_hex_prefix(&info));
@@ -845,7 +845,7 @@ fn terminal_question_declined_applies_nothing() {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    let ord = OrdHarness::new("undo-run-tty-decline");
+    let ord = OrdHarness::shared("undo-run-tty-decline");
     init_repo(&ord);
     let info = standard_run(&ord, [0x72; 16]);
     let count = operations(&ord).len();
@@ -888,13 +888,13 @@ fn terminal_question_declined_applies_nothing() {
 
 #[test]
 fn undo_run_dry_run_previews_off_tty_without_yes_or_mutation() {
-    let ord = OrdHarness::new("undo-run-dry-run");
+    let ord = OrdHarness::shared("undo-run-dry-run");
     init_repo(&ord);
     let info = standard_run(&ord, [0x42; 16]);
     // Unsnapshotted working-copy file proves commands::prepare is not called.
     write_work(&ord, "untracked_unsaved.txt", b"must not be snapshotted\n");
 
-    let oplog_path = ord.work().join(".sor/oplog");
+    let oplog_path = ord.work().join(".ord/oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     for flag in ["--dry-run", "-n"] {
@@ -925,7 +925,7 @@ fn undo_run_dry_run_previews_off_tty_without_yes_or_mutation() {
 
 #[test]
 fn undo_run_dry_run_refuses_existing_conflict_without_mutation() {
-    let ord = OrdHarness::new("undo-run-dry-run-refuse");
+    let ord = OrdHarness::shared("undo-run-dry-run-refuse");
     init_repo(&ord);
     let info = standard_run(&ord, [0x79; 16]);
 
@@ -938,11 +938,11 @@ fn undo_run_dry_run_refuses_existing_conflict_without_mutation() {
         String::from_utf8_lossy(&first.stderr)
     );
 
-    let oplog_path = ord.work().join(".sor/oplog");
+    let oplog_path = ord.work().join(".ord/oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // Dry-run against the same run detects the existing conflict, prints the
-    // refusal preview, exits non-zero, and leaves .sor/oplog byte-identical.
+    // refusal preview, exits non-zero, and leaves .ord/oplog byte-identical.
     let dry = ord.run(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
     assert_eq!(dry.status.code(), Some(1));
     let stdout = String::from_utf8(dry.stdout).unwrap();
@@ -958,7 +958,7 @@ fn undo_run_dry_run_refuses_existing_conflict_without_mutation() {
 
 #[test]
 fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() {
-    let ord = OrdHarness::new("undo-run-3way-clean-merge");
+    let ord = OrdHarness::shared("undo-run-3way-clean-merge");
     init_repo(&ord);
     let run = [0x81; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -1005,11 +1005,11 @@ fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() 
                 }
             }
         }
-        walk(&ord.work().join(".sor/objects"), &mut paths);
+        walk(&ord.work().join(".ord/objects"), &mut paths);
         paths.sort();
         paths
     };
-    let oplog_before = fs::read(ord.work().join(".sor/oplog")).unwrap();
+    let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
 
     // Dry-run previews `merge` and writes zero objects.
     let dry = ord.run(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
@@ -1025,7 +1025,7 @@ fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() 
         "merge notes.txt\n1 path to undo: 0 revert, 0 remove, 0 restore, 1 merge, 0 conflict\n"
     );
     assert_eq!(
-        fs::read(ord.work().join(".sor/oplog")).unwrap(),
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
         oplog_before
     );
     let objects_after_dry: Vec<_> = {
@@ -1041,7 +1041,7 @@ fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() 
                 }
             }
         }
-        walk(&ord.work().join(".sor/objects"), &mut paths);
+        walk(&ord.work().join(".ord/objects"), &mut paths);
         paths.sort();
         paths
     };
@@ -1082,7 +1082,7 @@ fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() 
 
 #[test]
 fn overlapping_multiline_edit_writes_hunk_markers_and_status_detects_untouched_conflict() {
-    let ord = OrdHarness::new("undo-run-hunk-conflict");
+    let ord = OrdHarness::shared("undo-run-hunk-conflict");
     init_repo(&ord);
     let run = [0x82; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -1163,7 +1163,7 @@ line 6\n";
 fn mode_mismatch_with_non_overlapping_text_stays_conflict() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("undo-run-mode-mismatch");
+    let ord = OrdHarness::shared("undo-run-mode-mismatch");
     init_repo(&ord);
     let run = [0x83; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -1204,7 +1204,7 @@ fn mode_mismatch_with_non_overlapping_text_stays_conflict() {
 
 #[test]
 fn binary_non_overlapping_bytes_stay_conflict() {
-    let ord = OrdHarness::new("undo-run-binary-no-merge");
+    let ord = OrdHarness::shared("undo-run-binary-no-merge");
     init_repo(&ord);
     let run = [0x84; 16];
     let info = with_write_repo(&ord, |repo, idx, device| {
@@ -1242,7 +1242,7 @@ fn binary_non_overlapping_bytes_stay_conflict() {
 
 #[test]
 fn undo_run_dry_run_detects_unsaved_conflict_and_collision_without_mutation() {
-    let ord = OrdHarness::new("undo-run-dry-run-dirty-conflict");
+    let ord = OrdHarness::shared("undo-run-dry-run-dirty-conflict");
     init_repo(&ord);
     let info = standard_run(&ord, [0x51; 16]);
 
@@ -1297,7 +1297,7 @@ fn undo_run_dry_run_detects_unsaved_conflict_and_collision_without_mutation() {
 
 #[test]
 fn undo_run_dry_run_refuses_active_git_operation_unless_forced() {
-    let ord = OrdHarness::new("undo-run-dry-run-git-in-progress");
+    let ord = OrdHarness::shared("undo-run-dry-run-git-in-progress");
     crate::common::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = ord.command(args);
@@ -1343,7 +1343,7 @@ fn undo_run_dry_run_refuses_active_git_operation_unless_forced() {
 
 #[test]
 fn undo_run_path_scoped_and_exclude_preserve_unselected_changes_and_three_way_merge() {
-    let sor = OrdHarness::new("undo-run-path-scoped");
+    let sor = OrdHarness::shared("undo-run-path-scoped");
     init_repo(&sor);
     let info = standard_run(&sor, [0x73; 16]);
     let prefix = run_hex_prefix(&info);
@@ -1413,7 +1413,7 @@ fn undo_run_path_scoped_and_exclude_preserve_unselected_changes_and_three_way_me
 
 #[test]
 fn undo_run_path_scoped_preserves_clean_three_way_merge() {
-    let sor = OrdHarness::new("undo-run-scoped-merge");
+    let sor = OrdHarness::shared("undo-run-scoped-merge");
     init_repo(&sor);
     let run = [0x74; 16];
 
@@ -1453,7 +1453,7 @@ fn undo_run_path_scoped_preserves_clean_three_way_merge() {
 
 #[test]
 fn undo_rejects_paths_and_exclude_without_run() {
-    let sor = OrdHarness::new("undo-path-usage-errors");
+    let sor = OrdHarness::shared("undo-path-usage-errors");
     init_repo(&sor);
 
     for bad in [

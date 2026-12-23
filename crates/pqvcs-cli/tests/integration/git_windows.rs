@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn autocrlf_true_round_trips_with_a_clean_git_status() {
-        let ord = OrdHarness::new("windows-autocrlf-roundtrip");
+        let ord = OrdHarness::shared("windows-autocrlf-roundtrip");
         init_git(&ord, "true");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "a.txt", b"one\r\ntwo\r\n", "crlf one");
@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn filemode_false_keeps_executable_entries() {
-        let ord = OrdHarness::new("windows-filemode-executable");
+        let ord = OrdHarness::shared("windows-filemode-executable");
         init_git(&ord, "false");
         let config = git(&ord, ["config", "--local", "core.filemode", "false"]);
         assert!(config.status.success(), "{config:?}");
@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn symlinks_git_writes_as_files_stay_symlinks() {
-        let ord = OrdHarness::new("windows-symlink-file");
+        let ord = OrdHarness::shared("windows-symlink-file");
         init_git(&ord, "false");
         let config = git(&ord, ["config", "--local", "core.symlinks", "false"]);
         assert!(config.status.success(), "{config:?}");
@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn case_only_git_mv_imports_and_verifies() {
-        let ord = OrdHarness::new("windows-case-only-git-mv");
+        let ord = OrdHarness::shared("windows-case-only-git-mv");
         init_git(&ord, "false");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "Name.txt", b"case rename\n", "before rename");
@@ -129,7 +129,7 @@ mod tests {
 
     #[test]
     fn index_lock_held_by_a_second_process_retries_then_completes() {
-        let ord = OrdHarness::new("windows-index-lock-process");
+        let ord = OrdHarness::shared("windows-index-lock-process");
         init_git(&ord, "false");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "note.txt", b"first\r\n", "first");
@@ -182,24 +182,24 @@ mod tests {
 
     #[test]
     fn marker_repo_survives_git_clean_fdx_and_fd_x() {
-        let ord = OrdHarness::new("windows-marker-clean");
+        let ord = OrdHarness::shared("windows-marker-clean");
         init_git(&ord, "false");
         ok(ord_command(&ord, &["init"]));
-        let oplog = ord.work().join(".sor/oplog");
+        let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
 
         for flag in ["-fdx", "-fdX"] {
             let clean = git(&ord, ["clean", flag]);
             assert!(clean.status.success(), "git clean {flag}: {clean:?}");
             assert_eq!(fs::read(&oplog).unwrap(), before, "git clean {flag}");
-            assert!(ord.work().join(".sor/.git/HEAD").is_file(), "{flag}");
-            assert!(ord.work().join(".sor/git/config").is_file(), "{flag}");
+            assert!(ord.work().join(".ord/.git/HEAD").is_file(), "{flag}");
+            assert!(ord.work().join(".ord/git/config").is_file(), "{flag}");
         }
     }
 
     #[test]
     fn git_for_windows_reads_a_loose_object_written_by_ord() {
-        let ord = OrdHarness::new("windows-loose-object");
+        let ord = OrdHarness::shared("windows-loose-object");
         init_git(&ord, "false");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "loose.txt", b"loose object bytes\r\n", "loose object");
@@ -213,7 +213,7 @@ mod tests {
         );
 
         let body = git_ok(&ord, &["cat-file", "commit", &id]);
-        assert!(body.windows(10).any(|w| w == b"sor-change"), "{body:?}");
+        assert!(body.windows(10).any(|w| w == b"ord-change"), "{body:?}");
         let fsck = git(&ord, ["fsck", "--strict"]);
         assert!(fsck.status.success(), "{fsck:?}");
     }

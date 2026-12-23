@@ -270,10 +270,9 @@ means a recorded observation on the candidate, not a planned command.
   lines, the epic validation targets and the Trail.
 - Trail command names (`ord rehearse`, `ord workspace`, `ord workspace
   doctor`) are proposals, not current functionality.
-- The repository directory is still `.sor` on main (`REPO_DIR` in
-  `crates/pqvcs-cli/src/repo.rs`), while some comments already say `.ord/`
-  (`crates/pqvcs-cli/src/keys.rs`). This spec says "the ord repository
-  directory" and adds no `.sor`-named path or identifier.
+- The repository directory is `.ord` (`REPO_DIR` in
+  `crates/pqvcs-cli/src/repo.rs`). This spec uses "the ord repository
+  directory" and adds no legacy-named path or identifier.
 - The task map calls PR #664 the main start for SCRUM-332. #664 is
   conflicting with main and reuses `pqvcs/view/v2` and op code 16, which
   main already assigned to tags (PR #544). It cannot land as written.
@@ -302,11 +301,11 @@ These need Daniel's decision; engineering cannot settle them.
   approve "no Tree change in M9"; anything that needs one stops for a
   separate wire review.
   Decision (Dan, 2026-12-22): approved as recommended.
-- [x] **D5. Naming.** M9 formats and paths should land after the `.sor` to
-  `.ord` rename decision. Decide that rename, the schema prefix for new
+- [x] **D5. Naming.** M9 formats and paths land after the repository directory
+  rename to `.ord`. Decide that rename, the schema prefix for new
   local formats (`pqvcs/...` as today, or a new prefix) and the command
   names (`rehearse`, `workspace`).
-  Decision: rename .sor -> .ord before M9 formats land; schema prefix and command names follow the recommendation.
+  Decision: rename the repository directory to `.ord` before M9 formats land; schema prefix and command names follow the recommendation.
 - [x] **D6. Workspace placement.** Choose local-only workspace state with
   existing ops (recommended), or a new View version and op codes as PR
   #664 tried, which needs M8 change control and new numbers because

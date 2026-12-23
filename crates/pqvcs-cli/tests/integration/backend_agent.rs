@@ -115,7 +115,7 @@ fn reading_operation_records_leaves_an_incomplete_tail_untouched() {
     let ord = ord_with_private_key_dir("agent-log-read");
     init_repository(&ord);
     let work = ord.work();
-    let path = work.join(".sor/oplog");
+    let path = work.join(".ord/oplog");
     {
         let _repo = Repo::open(&work, LockMode::Write).unwrap();
         let mut log = fs::OpenOptions::new().append(true).open(&path).unwrap();
@@ -127,7 +127,7 @@ fn reading_operation_records_leaves_an_incomplete_tail_untouched() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].operation_type, op_type::INIT);
     assert_eq!(fs::read(&path).unwrap(), before);
-    assert!(!fs::read_dir(work.join(".sor")).unwrap().any(|entry| entry
+    assert!(!fs::read_dir(work.join(".ord")).unwrap().any(|entry| entry
         .unwrap()
         .file_name()
         .to_string_lossy()
@@ -136,7 +136,7 @@ fn reading_operation_records_leaves_an_incomplete_tail_untouched() {
 
 /// The Delegation stored for `run_hex`, and its Entry_ID.
 fn read_delegation(work: &Path, run_hex: &str) -> (DelegationRecord, Vec<u8>) {
-    let path = work.join(".sor/runs").join(run_hex).join("delegation");
+    let path = work.join(".ord/runs").join(run_hex).join("delegation");
     let bytes = fs::read(path).unwrap();
     let stored = StoredRecord::decode(&bytes).unwrap();
     let signed = stored.to_signed::<DelegationRecord>().unwrap();
@@ -330,7 +330,7 @@ fn mutation_oracle(work: &Path) -> String {
         .collect::<Vec<_>>()
         .join(",");
     [
-        format!("sor={}", tree_digest(&work.join(".sor"))),
+        format!("sor={}", tree_digest(&work.join(".ord"))),
         format!("ops={op_types}"),
         format!(
             "head={}",
@@ -528,7 +528,7 @@ fn proof_missing_warrant_child(work: &Path) {
     );
     assert_eq!(fs::read_dir(&empty_key_dir).unwrap().count(), 0);
     assert!(!proof_out.exists());
-    assert!(!work.join(".sor/proofs").exists());
+    assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
 }
 
@@ -595,7 +595,7 @@ fn proof_wrong_delegator_child(work: &Path) {
         stderr.contains("ERR_ACW_KEY_MISMATCH") || stderr.contains("delegatorKeyId"),
         "expected key mismatch error, got: {stderr}"
     );
-    assert!(!work.join(".sor/proofs").exists());
+    assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
 }
 
@@ -653,7 +653,7 @@ fn proof_tampered_signature_child(work: &Path) {
         stderr.contains("ERR_ACW_SIGNATURE_INVALID") || stderr.contains("warrant.signature"),
         "expected signature invalid error, got: {stderr}"
     );
-    assert!(!work.join(".sor/proofs").exists());
+    assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
 }
 
@@ -691,6 +691,14 @@ fn child_helper() {
         "proof-tampered-signature" => {
             let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
             proof_tampered_signature_child(&work);
+        }
+        "scope-docs-only" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            scope_docs_only_child(&work);
+        }
+        "scope-deny-save-and-exit" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            scope_deny_save_and_exit_child(&work);
         }
         "proof-warrant-torn-tail" => {
             let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
@@ -733,13 +741,13 @@ fn agent_child_operations_are_agent_signed_and_the_delegation_is_stored() {
     assert_eq!(middle.first().unwrap().op_type, op_type::SNAPSHOT);
     assert_eq!(middle.last().unwrap().op_type, op_type::SAVE);
     assert!(work
-        .join(".sor/signers")
+        .join(".ord/signers")
         .join(hex::encode(start.signer.as_bytes()))
         .is_file());
 
     let run_hex = hex::encode(&run);
     assert!(work
-        .join(".sor/runs")
+        .join(".ord/runs")
         .join(&run_hex)
         .join("active")
         .is_file());
@@ -1142,7 +1150,7 @@ fn save_reuse_child(work: &Path) {
     fs::remove_dir_all(work.join("nested/.git")).unwrap();
 
     // 3. Proof failure (UnchangedScan) must leave WcState and oplog untouched.
-    let wc_state_path = work.join(".sor/wc-state");
+    let wc_state_path = work.join(".ord/wc-state");
     let wc_before_unchanged = fs::read(&wc_state_path).unwrap();
     let ops_before_unchanged = operation_records(work).len();
     let save_unchanged = Command::new(binary())
@@ -1220,10 +1228,207 @@ fn agent_save_reuses_proof_scan_and_preserves_invariants() {
     assert!(types.contains(&op_type::SAVE));
 }
 
+fn scoped_agent_command(
+    ord: &OrdHarness,
+    mode: &str,
+    scopes: &[&str],
+    deny_paths: &[&str],
+) -> Command {
+    let helper = std::env::current_exe().unwrap();
+    let mut args: Vec<OsString> = ["agent", "--name", "scoped", "--hours", "1"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    for s in scopes {
+        args.push(OsString::from("--scope"));
+        args.push(OsString::from(s));
+    }
+    for d in deny_paths {
+        args.push(OsString::from("--deny-path"));
+        args.push(OsString::from(d));
+    }
+    args.push(OsString::from("--"));
+    args.push(helper.into_os_string());
+    for arg in [
+        "backend_agent::child_helper",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+    ] {
+        args.push(OsString::from(arg));
+    }
+    let mut command = ord.command(args);
+    command
+        .env("ORD_AGENT_CHILD_MODE", mode)
+        .env("ORD_AGENT_CHILD_WORK", ord.work())
+        .env("ORD_AGENT_CHILD_SCAN", ord.dir());
+    command
+}
+
+fn scope_docs_only_child(work: &Path) {
+    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let (delegation, _) = read_delegation(work, &run_hex);
+    assert_eq!(delegation.scopes.len(), 1);
+    assert_eq!(delegation.scopes[0].patterns, vec![b"docs/**".to_vec()]);
+
+    // In-scope edit succeeds.
+    fs::create_dir_all(work.join("docs")).unwrap();
+    fs::write(work.join("docs/guide.md"), b"# Guide\n").unwrap();
+    let ok_save = Command::new(binary())
+        .args(["save", "-m", "update docs"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert!(
+        ok_save.status.success(),
+        "in-scope save failed: {}",
+        String::from_utf8_lossy(&ok_save.stderr)
+    );
+
+    // Out-of-scope edit fails closed without modifying oplog.
+    let ops_before = operation_records(work).len();
+    fs::write(work.join("Cargo.toml"), b"[package]\nname = \"oops\"\n").unwrap();
+    let bad_save = Command::new(binary())
+        .args(["save", "-m", "out of scope"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert_eq!(bad_save.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&bad_save.stderr);
+    assert!(stderr.contains("Cargo.toml"), "{stderr}");
+    assert!(stderr.contains("docs/**"), "{stderr}");
+    assert!(stderr.contains("ord restore Cargo.toml"), "{stderr}");
+    assert_eq!(operation_records(work).len(), ops_before);
+
+    // Remove the out-of-scope file so end_run can close cleanly.
+    fs::remove_file(work.join("Cargo.toml")).unwrap();
+}
+
+fn scope_deny_save_and_exit_child(work: &Path) {
+    let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
+    let (delegation, _) = read_delegation(work, &run_hex);
+    assert_eq!(
+        delegation.scopes[0].patterns,
+        vec![b"crates/**".to_vec(), b"!crates/Cargo.lock".to_vec()]
+    );
+
+    // Edit a denied path inside an allowed glob: ord save must fail closed.
+    fs::create_dir_all(work.join("crates")).unwrap();
+    fs::write(work.join("crates/Cargo.lock"), b"locked\n").unwrap();
+    let ops_before = operation_records(work).len();
+    let bad_save = Command::new(binary())
+        .args(["save", "-m", "touch denied lockfile"])
+        .current_dir(work)
+        .output()
+        .unwrap();
+    assert_eq!(bad_save.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&bad_save.stderr);
+    assert!(stderr.contains("crates/Cargo.lock"), "{stderr}");
+    assert!(stderr.contains("crates/**"), "{stderr}");
+    assert!(stderr.contains("ord restore crates/Cargo.lock"), "{stderr}");
+    assert_eq!(operation_records(work).len(), ops_before);
+    // Deliberately leave crates/Cargo.lock on disk so end_run must also refuse it.
+}
+
+#[test]
+fn agent_rejects_invalid_scope_and_deny_path_arguments_before_creating_run() {
+    let ord = ord_with_private_key_dir("agent-bad-scope-args");
+    init_repository(&ord);
+    let ops_before = operation_records(&ord.work()).len();
+
+    for (flag, bad) in [
+        ("--scope", ""),
+        ("--scope", "../outside"),
+        ("--scope", "/etc/passwd"),
+        ("--scope", "C:/Windows"),
+        ("--scope", "!Cargo.lock"),
+        ("--deny-path", ""),
+        ("--deny-path", "../outside"),
+        ("--deny-path", "/etc/passwd"),
+    ] {
+        let out = ord.run(["agent", flag, bad, "--", "true"]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "expected failure for {flag} {bad:?}: stdout={}, stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("invalid agent arguments"),
+            "unexpected stderr for {flag} {bad:?}: {stderr}"
+        );
+    }
+    assert_eq!(operation_records(&ord.work()).len(), ops_before);
+    let runs_dir = ord.work().join(".ord/runs");
+    if runs_dir.exists() {
+        assert_eq!(fs::read_dir(&runs_dir).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn agent_scope_allows_in_scope_save_and_refuses_out_of_scope_edits() {
+    let ord = ord_with_private_key_dir("agent-scope-docs");
+    init_repository(&ord);
+
+    let out = scoped_agent_command(&ord, "scope-docs-only", &["docs/**"], &[])
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let verify = ord.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[test]
+fn agent_deny_path_refuses_save_and_end_run_snapshot() {
+    let ord = ord_with_private_key_dir("agent-deny-path");
+    init_repository(&ord);
+
+    let out = scoped_agent_command(
+        &ord,
+        "scope-deny-save-and-exit",
+        &["crates/**"],
+        &["crates/Cargo.lock"],
+    )
+    .output()
+    .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "expected end_run refusal: stdout={}, stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("crates/Cargo.lock"), "{stderr}");
+    assert!(stderr.contains("ord restore crates/Cargo.lock"), "{stderr}");
+
+    let types: Vec<u64> = indexed_ops(&ord.work())
+        .iter()
+        .map(|op| op.op_type)
+        .collect();
+    assert!(!types.contains(&op_type::SAVE), "{types:?}");
+    assert!(!types.contains(&op_type::RUN_END), "{types:?}");
+    assert_eq!(types.last(), Some(&op_type::RUN_START), "{types:?}");
+}
+
 fn proof_warrant_torn_tail_child(work: &Path) {
     fs::write(work.join("warrant-change.txt"), b"warrant scope change\n").unwrap();
     let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
-    let repo_dir = work.join(".sor");
+    let repo_dir = work.join(".ord");
     let oplog_path = repo_dir.join("oplog");
     let mut torn = fs::read(&oplog_path).unwrap();
     let tail: Vec<u8> = torn.iter().take(40).copied().collect();
@@ -1409,12 +1614,12 @@ fn agent_missing_command_fails_without_recording_unlaunched_run() {
     assert_eq!(ops.len(), 1, "expected only INIT op, got: {ops:?}");
     assert_eq!(ops[0].op_type, op_type::INIT);
 
-    let runs_dir = sor.work().join(".sor/runs");
+    let runs_dir = sor.work().join(".ord/runs");
     let run_entries = fs::read_dir(&runs_dir)
         .map(|entries| entries.count())
         .unwrap_or(0);
     assert_eq!(
         run_entries, 0,
-        "missing command must not create delegation or active lock under .sor/runs"
+        "missing command must not create delegation or active lock under .ord/runs"
     );
 }

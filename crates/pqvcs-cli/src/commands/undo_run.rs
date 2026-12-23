@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
-use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
+use pqvcs_kernel::chunk::{read_file, read_file_prefix, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -201,7 +201,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Read-only preview of `ord undo --run <prefix> --dry-run`. Opens under the
 /// shared lock and never calls `commands::prepare`, `confirm`, or mutates
-/// `.sor/oplog`, `.sor/objects`, `.sor/wc-state`, or the working copy.
+/// `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the working copy.
 fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord undo", |state| {
         let include = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
@@ -451,6 +451,12 @@ fn try_merge_text_entries(
         || !matches!(cur.kind, EntryKind::File | EntryKind::Executable)
     {
         return Ok(None);
+    }
+    for id in [&cur.target, &aft.target, &bef.target] {
+        let prefix = read_file_prefix(store, id, merge::MERGE_BINARY_SNIFF_LEN)?;
+        if !merge::is_utf8_text_prefix(&prefix, prefix.len() == merge::MERGE_BINARY_SNIFF_LEN) {
+            return Ok(None);
+        }
     }
     let cur_bytes = read_file(store, &cur.target)?;
     let aft_bytes = read_file(store, &aft.target)?;

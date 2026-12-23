@@ -471,18 +471,18 @@ Expected bytes come from the reference encoder in tests/reference/git.rs, not fr
 
 const T0: u64 = 1_796_536_800_000;
 
-const COMMIT_BODY_SHA1: &str = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A U Thor <author@example.com> 1700000000 +0000\ncommitter C O Mitter <committer@example.com> 1700000000 +0000\nsor-change zyxwvutsrqponmlkzyxwvutsrqponmlk\n\nM3 golden commit\n";
-const COMMIT_BODY_SHA256: &str = "tree 6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321\nauthor A U Thor <author@example.com> 1700000000 +0000\ncommitter C O Mitter <committer@example.com> 1700000000 +0000\nsor-change zyxwvutsrqponmlkzyxwvutsrqponmlk\n\nM3 golden commit\n";
+const COMMIT_BODY_SHA1: &str = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A U Thor <author@example.com> 1700000000 +0000\ncommitter C O Mitter <committer@example.com> 1700000000 +0000\nord-change zyxwvutsrqponmlkzyxwvutsrqponmlk\n\nM3 golden commit\n";
+const COMMIT_BODY_SHA256: &str = "tree 6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321\nauthor A U Thor <author@example.com> 1700000000 +0000\ncommitter C O Mitter <committer@example.com> 1700000000 +0000\nord-change zyxwvutsrqponmlkzyxwvutsrqponmlk\n\nM3 golden commit\n";
 
 const EMPTY_BLOB_SHA1: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 const HELLO_BLOB_SHA1: &str = "ce013625030ba8dba906f756967f9e9ca394464a";
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const FIXED_COMMIT_SHA1: &str = "3a7d9a73774c724831623954aa6f7b362e859710";
+const FIXED_COMMIT_SHA1: &str = "64ae1fb64118eb18ff1b9ba6924a86923bcf276e";
 const EMPTY_BLOB_SHA256: &str = "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813";
 const HELLO_BLOB_SHA256: &str = "2cf8d83d9ee29543b34a87727421fdecb7e3f3a183d337639025de576db9ebb4";
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 const FIXED_COMMIT_SHA256: &str =
-    "8fad349d2214641b893d2ce5cb37d4b3ec3077f9de96de0198c2f9239ea96ca6";
+    "7e998dcf5805813c48774ec4a3b9cfc712418bdf699ad84a4aa1ff41d8e0fc6a";
 
 fn format_name(format: spec::ObjectFormat) -> &'static str {
     match format {
@@ -518,7 +518,7 @@ fn foreign_entries(format: spec::ObjectFormat, present: bool) -> Vec<spec::Forei
     }
     vec![
         spec::ForeignEntry {
-            path: b".sor/notes".to_vec(),
+            path: b".ord/notes".to_vec(),
             mode: 0o100644,
             id: empty_blob_id(format),
         },
@@ -647,7 +647,7 @@ fn sync_fixture(format: spec::ObjectFormat, head_kind: u64) -> SyncFixtureParts 
     } else {
         vec![
             (b"refs/heads/main".to_vec(), head_id.clone()),
-            (b"refs/sor/parked/main/1".to_vec(), head_id),
+            (b"refs/ord/parked/main/1".to_vec(), head_id),
         ]
     };
     let (commits, revisions) = if head_kind == spec::HEAD_UNBORN {

@@ -137,7 +137,7 @@ fn put_main_elsewhere(ord: &OrdHarness, main: ObjectId) {
 }
 
 fn set_size_limit_zero(ord: &OrdHarness) {
-    let path = ord.work().join(".sor/config");
+    let path = ord.work().join(".ord/config");
     let text = fs::read_to_string(&path).unwrap();
     fs::write(
         path,
@@ -155,7 +155,7 @@ fn config_path_exists(ord: &OrdHarness, path: &str) -> bool {
 
 #[test]
 fn save_records_two_revisions_description_main_and_escaped_output() {
-    let ord = OrdHarness::new("save-two-revisions");
+    let ord = OrdHarness::shared("save-two-revisions");
     init_repo(&ord);
     write(&ord, "a.txt", b"one");
     let out = ok(ord.run(["save", "-m", "first\nmessage"]));
@@ -189,7 +189,7 @@ fn save_records_two_revisions_description_main_and_escaped_output() {
 
 #[test]
 fn save_moves_main_when_it_points_at_the_parent() {
-    let ord = OrdHarness::new("save-main-follows");
+    let ord = OrdHarness::shared("save-main-follows");
     init_repo(&ord);
     write(&ord, "a", b"one");
     ok(ord.run(["save", "-m", "one"]));
@@ -205,7 +205,7 @@ fn save_moves_main_when_it_points_at_the_parent() {
 
 #[test]
 fn save_leaves_main_when_it_points_elsewhere() {
-    let ord = OrdHarness::new("save-main-stays");
+    let ord = OrdHarness::shared("save-main-stays");
     init_repo(&ord);
     write(&ord, "a", b"one");
     ok(ord.run(["save", "-m", "one"]));
@@ -222,7 +222,7 @@ fn save_leaves_main_when_it_points_elsewhere() {
 
 #[test]
 fn nothing_to_save_and_allow_empty() {
-    let ord = OrdHarness::new("save-empty");
+    let ord = OrdHarness::shared("save-empty");
     init_repo(&ord);
     let out = ord.run(["save", "-m", "nothing"]);
     assert_eq!(out.status.code(), Some(1));
@@ -244,7 +244,7 @@ fn nothing_to_save_and_allow_empty() {
 
 #[test]
 fn include_adds_a_large_file_and_tracked_growth_needs_no_include() {
-    let ord = OrdHarness::new("save-include-large");
+    let ord = OrdHarness::shared("save-include-large");
     init_repo(&ord);
     let big = vec![7u8; 2 * 1024 * 1024];
     write(&ord, "big.bin", &big);
@@ -263,7 +263,7 @@ fn include_adds_a_large_file_and_tracked_growth_needs_no_include() {
 
 #[test]
 fn zero_size_limit_adds_a_large_file_without_include() {
-    let ord = OrdHarness::new("save-limit-zero");
+    let ord = OrdHarness::shared("save-limit-zero");
     init_repo(&ord);
     set_size_limit_zero(&ord);
     write(&ord, "big.bin", &vec![9u8; 2 * 1024 * 1024]);
@@ -273,7 +273,7 @@ fn zero_size_limit_adds_a_large_file_without_include() {
 
 #[test]
 fn include_is_relative_to_the_command_directory() {
-    let ord = OrdHarness::new("save-include-subdir");
+    let ord = OrdHarness::shared("save-include-subdir");
     init_repo(&ord);
     write(&ord, "dir/big.bin", &vec![5u8; 2 * 1024 * 1024]);
     let cwd = ord.work().join("dir");
@@ -286,7 +286,7 @@ fn include_is_relative_to_the_command_directory() {
 
 #[test]
 fn include_case_alias_follows_repo_case_sensitivity() {
-    let ord = OrdHarness::new("save-include-case-alias");
+    let ord = OrdHarness::shared("save-include-case-alias");
     init_repo(&ord);
     let big = vec![6u8; 2 * 1024 * 1024];
     write(&ord, "Big.bin", &big);
@@ -323,7 +323,7 @@ fn include_case_alias_follows_repo_case_sensitivity() {
 #[cfg(windows)]
 #[test]
 fn include_case_alias_works_on_ntfs_by_default() {
-    let ord = OrdHarness::new("save-include-ntfs-case-alias");
+    let ord = OrdHarness::shared("save-include-ntfs-case-alias");
     init_repo(&ord);
     let big = vec![4u8; 2 * 1024 * 1024];
     write(&ord, "Big.bin", &big);
@@ -346,11 +346,11 @@ fn include_case_alias_works_on_ntfs_by_default() {
 
 #[test]
 fn save_recovers_torn_tail_with_stderr_warning_and_sidecar() {
-    let ord = OrdHarness::new("save-torn-tail-warning");
+    let ord = OrdHarness::shared("save-torn-tail-warning");
     init_repo(&ord);
     write(&ord, "note.txt", b"hello\n");
 
-    let repo_dir = ord.work().join(".sor");
+    let repo_dir = ord.work().join(".ord");
     let oplog_path = repo_dir.join("oplog");
     let mut torn = fs::read(&oplog_path).unwrap();
     let tail: Vec<u8> = torn.iter().take(40).copied().collect();
@@ -379,14 +379,14 @@ fn save_recovers_torn_tail_with_stderr_warning_and_sidecar() {
             let name = entry.file_name().to_string_lossy().into_owned();
             name.starts_with("oplog.") && name != "oplog"
         });
-    assert!(has_sidecar, "expected sidecar file in .sor/");
+    assert!(has_sidecar, "expected sidecar file in .ord/");
 
     ok(ord.run(["verify"]));
 }
 
 #[test]
 fn save_prints_added_modified_and_deleted_counts() {
-    let ord = OrdHarness::new("save-counts");
+    let ord = OrdHarness::shared("save-counts");
     init_repo(&ord);
     write(&ord, "keep.txt", b"v1");
     write(&ord, "remove.txt", b"gone");
@@ -408,7 +408,7 @@ fn save_prints_added_modified_and_deleted_counts() {
 
 #[test]
 fn save_non_tty_without_message_records_empty_description_without_editor() {
-    let ord = OrdHarness::new("save-non-tty-empty");
+    let ord = OrdHarness::shared("save-non-tty-empty");
     init_repo(&ord);
     write(&ord, "a.txt", b"hello");
 
@@ -435,7 +435,7 @@ fn save_non_tty_without_message_records_empty_description_without_editor() {
 
 #[test]
 fn save_tty_checks_nothing_to_save_and_errors_when_no_editor_configured() {
-    let ord = OrdHarness::new("save-tty-no-editor");
+    let ord = OrdHarness::shared("save-tty-no-editor");
     init_repo(&ord);
     let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
     let key_store = KeyStore::file(ord.key_dir());
@@ -470,7 +470,7 @@ fn save_tty_checks_nothing_to_save_and_errors_when_no_editor_configured() {
 fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("save-tty-editor");
+    let ord = OrdHarness::shared("save-tty-editor");
     init_repo(&ord);
     write(&ord, "a.txt", b"first");
 

@@ -232,7 +232,7 @@ fn m9_rehearse_inventory_reports_a_git_mode_that_import_refuses() {
 fn object_file(ord: &OrdHarness, id: &str) -> PathBuf {
     let (alg, hex) = id.split_once(':').unwrap();
     ord.work()
-        .join(".sor")
+        .join(".ord")
         .join("objects")
         .join(alg)
         .join(&hex[..2])

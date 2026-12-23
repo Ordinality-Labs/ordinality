@@ -23,7 +23,7 @@ fn run_in(ord: &OrdHarness, cwd: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn assert_no_config_temps(repo_root: &Path) {
-    let temps: Vec<_> = fs::read_dir(repo_root.join(".sor"))
+    let temps: Vec<_> = fs::read_dir(repo_root.join(".ord"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with("config.tmp-"))
@@ -33,7 +33,7 @@ fn assert_no_config_temps(repo_root: &Path) {
 
 #[test]
 fn c_and_r_cannot_be_combined_and_exit_2() {
-    let ord = OrdHarness::new("ctx-conflict");
+    let ord = OrdHarness::shared("ctx-conflict");
     let out = ord.run(["-C", ".", "-R", ".", "status"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
 
@@ -43,7 +43,7 @@ fn c_and_r_cannot_be_combined_and_exit_2() {
 
 #[test]
 fn chained_c_flags_resolve_relative_to_previous_directory() {
-    let ord = OrdHarness::new("ctx-chain-c");
+    let ord = OrdHarness::shared("ctx-chain-c");
     let target = ord.work().join("a").join("b");
     fs::create_dir_all(&target).unwrap();
 
@@ -57,7 +57,7 @@ fn chained_c_flags_resolve_relative_to_previous_directory() {
 
 #[test]
 fn nonexistent_or_file_c_and_r_do_not_walk_up_to_ancestor_repo() {
-    let ord = OrdHarness::new("ctx-no-walk");
+    let ord = OrdHarness::shared("ctx-no-walk");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -82,7 +82,7 @@ fn nonexistent_or_file_c_and_r_do_not_walk_up_to_ancestor_repo() {
 
 #[test]
 fn init_with_directory_creates_parents_and_rejects_non_directory() {
-    let ord = OrdHarness::new("init-path");
+    let ord = OrdHarness::shared("init-path");
     let nested = ord.work().join("nested").join("new-repo");
 
     let out = ord.run(["init", "--no-git", "nested/new-repo"]);
@@ -101,10 +101,10 @@ fn init_with_directory_creates_parents_and_rejects_non_directory() {
         init_out.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
         "{init_out}"
     );
-    assert!(nested.join(".sor").is_dir());
-    assert!(nested.join(".sor/config").is_file());
+    assert!(nested.join(".ord").is_dir());
+    assert!(nested.join(".ord/config").is_file());
     assert!(
-        !ord.work().join(".sor").exists(),
+        !ord.work().join(".ord").exists(),
         "caller directory must not be initialized"
     );
 
@@ -116,7 +116,7 @@ fn init_with_directory_creates_parents_and_rejects_non_directory() {
     fs::create_dir_all(&parent).unwrap();
     let out = ord.run(["-C", "parent", "init", "--no-git", "child"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(parent.join("child").join(".sor").is_dir());
+    assert!(parent.join("child").join(".ord").is_dir());
 
     // Reject a regular file target.
     let file = ord.work().join("blocking-file");
@@ -128,7 +128,7 @@ fn init_with_directory_creates_parents_and_rejects_non_directory() {
 
 #[test]
 fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
-    let ord = OrdHarness::new("ctx-all-cmds");
+    let ord = OrdHarness::shared("ctx-all-cmds");
     let caller = TestDir::new("ctx-caller");
     let repo_dir = ord.work().join("target-repo");
     let sub_dir = repo_dir.join("sub");
@@ -432,7 +432,7 @@ fn relative_pqvcs_key_dir_resolves_against_caller_cwd_under_c_and_r() {
 
 #[test]
 fn config_list_get_set_unset_path_and_json_contract() {
-    let ord = OrdHarness::new("config-crud");
+    let ord = OrdHarness::shared("config-crud");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -461,12 +461,12 @@ fn config_list_get_set_unset_path_and_json_contract() {
     let size = ord.run(["config", "get", "max_new_file_size"]);
     assert_eq!(stdout(&size), "1048576\n");
 
-    // path prints .sor/config.
+    // path prints .ord/config.
     let path_out = ord.run(["config", "path"]);
     assert_eq!(path_out.status.code(), Some(0), "{}", stderr(&path_out));
     assert!(
-        stdout(&path_out).trim().ends_with(".sor/config")
-            || stdout(&path_out).trim().ends_with(".sor\\config"),
+        stdout(&path_out).trim().ends_with(".ord/config")
+            || stdout(&path_out).trim().ends_with(".ord\\config"),
         "{}",
         stdout(&path_out)
     );
@@ -476,7 +476,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
     assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
     assert_eq!(stdout(&set), "max_new_file_size = 0\n");
     assert_no_config_temps(&ord.work());
-    let disk = fs::read(ord.work().join(".sor/config")).unwrap();
+    let disk = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed_after_set = Config::parse(&disk).unwrap();
     assert_eq!(parsed_after_set.max_new_file_size, 0);
 
@@ -485,7 +485,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
     assert_eq!(stdout(&unset), "max_new_file_size = 1048576\n");
     assert_no_config_temps(&ord.work());
-    let disk = fs::read(ord.work().join(".sor/config")).unwrap();
+    let disk = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed_after_unset = Config::parse(&disk).unwrap();
     assert_eq!(
         parsed_after_unset.max_new_file_size,
@@ -526,11 +526,11 @@ fn config_list_get_set_unset_path_and_json_contract() {
 
 #[test]
 fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
-    let ord = OrdHarness::new("config-reject");
+    let ord = OrdHarness::shared("config-reject");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let before = fs::read(ord.work().join(".sor/config")).unwrap();
+    let before = fs::read(ord.work().join(".ord/config")).unwrap();
 
     for (key, value) in [
         ("format", "2"),
@@ -584,14 +584,14 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
         stderr(&unknown)
     );
 
-    let after = fs::read(ord.work().join(".sor/config")).unwrap();
-    assert_eq!(before, after, ".sor/config must remain unchanged on errors");
+    let after = fs::read(ord.work().join(".ord/config")).unwrap();
+    assert_eq!(before, after, ".ord/config must remain unchanged on errors");
     assert_no_config_temps(&ord.work());
 }
 
 #[test]
 fn config_mergetool_set_get_unset_list_and_validation() {
-    let sor = OrdHarness::new("config-mergetool");
+    let sor = OrdHarness::shared("config-mergetool");
     let init = sor.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -612,13 +612,13 @@ fn config_mergetool_set_get_unset_list_and_validation() {
         "{\"schema\":\"ordinality.cli.v1\",\"command\":\"config get\",\"ok\":true,\"data\":{\"key\":\"mergetool\",\"value\":null,\"mutable\":true}}\n"
     );
 
-    // Setting a valid preset persists to .sor/config and shows in list/get.
+    // Setting a valid preset persists to .ord/config and shows in list/get.
     let set = sor.run(["config", "set", "mergetool", "meld"]);
     assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
     assert_eq!(stdout(&set), "mergetool = meld\n");
     assert_no_config_temps(&sor.work());
 
-    let disk = fs::read(sor.work().join(".sor/config")).unwrap();
+    let disk = fs::read(sor.work().join(".ord/config")).unwrap();
     let parsed = Config::parse(&disk).unwrap();
     assert_eq!(parsed.mergetool.as_deref(), Some("meld"));
 
@@ -638,21 +638,21 @@ fn config_mergetool_set_get_unset_list_and_validation() {
         stdout(&list_json)
     );
 
-    // Invalid mergetool value is rejected without modifying .sor/config.
-    let before_bad = fs::read(sor.work().join(".sor/config")).unwrap();
+    // Invalid mergetool value is rejected without modifying .ord/config.
+    let before_bad = fs::read(sor.work().join(".ord/config")).unwrap();
     for bad_val in ["", "not_a_tool", "meld --flag"] {
         let bad = sor.run(["config", "set", "mergetool", bad_val]);
         assert_eq!(bad.status.code(), Some(1), "bad mergetool={bad_val}");
     }
     assert_eq!(
-        fs::read(sor.work().join(".sor/config")).unwrap(),
+        fs::read(sor.work().join(".ord/config")).unwrap(),
         before_bad
     );
 
-    // Unset clears mergetool from .sor/config.
+    // Unset clears mergetool from .ord/config.
     let unset = sor.run(["config", "unset", "mergetool"]);
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
-    let disk_after = fs::read(sor.work().join(".sor/config")).unwrap();
+    let disk_after = fs::read(sor.work().join(".ord/config")).unwrap();
     let parsed_after = Config::parse(&disk_after).unwrap();
     assert_eq!(parsed_after.mergetool, None);
     assert!(
@@ -719,7 +719,7 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     assert_eq!(unset_git.status.code(), Some(0), "{}", stderr(&unset_git));
     assert_eq!(stdout(&unset_git), "git_pre_commit_hook = false\n");
 
-    let disk = fs::read(ord.work().join(".sor/config")).unwrap();
+    let disk = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed = Config::parse(&disk).unwrap();
     assert_eq!(parsed.pre_save_hook, None);
     assert!(!parsed.git_pre_commit_hook);
@@ -728,7 +728,7 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
 
 #[test]
 fn proof_warrant_honors_c_and_r_from_external_directory() {
-    let ord = OrdHarness::new("ctx-proof-warrant");
+    let ord = OrdHarness::shared("ctx-proof-warrant");
     let caller = TestDir::new("ctx-warrant-caller");
     let repo_dir = ord.work().join("warrant-repo");
     let repo_str = repo_dir.to_str().unwrap();
@@ -746,7 +746,7 @@ fn proof_warrant_honors_c_and_r_from_external_directory() {
     let agent = run_in(&ord, caller.path(), &agent_args);
     assert_eq!(agent.status.code(), Some(0), "{}", stderr(&agent));
 
-    let run_hex = fs::read_dir(repo_dir.join(".sor/runs"))
+    let run_hex = fs::read_dir(repo_dir.join(".ord/runs"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .find(|name| name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit()))

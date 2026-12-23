@@ -346,7 +346,7 @@ pub struct NewCommit {
     pub email: Vec<u8>,
     /// The Change's UTC time in milliseconds since the Unix epoch.
     pub time_ms: u64,
-    /// The Change_ID to render in the `sor-change` header.
+    /// The Change_ID to render in the `ord-change` header.
     pub change_id: ChangeId,
     /// The Change description, copied verbatim as the commit message.
     pub message: Vec<u8>,
@@ -435,7 +435,7 @@ fn valid_identity_field(field: &[u8]) -> bool {
             .any(|&byte| matches!(byte, 0 | b'\n' | b'\r' | b'<' | b'>'))
 }
 
-/// Builds a commit body with a `sor-change` header and the exact message bytes.
+/// Builds a commit body with a `ord-change` header and the exact message bytes.
 pub fn commit_body(commit: &NewCommit) -> Result<Vec<u8>, CliError> {
     if !valid_identity_field(&commit.name) || !valid_identity_field(&commit.email) {
         return Err(CliError::GitData("commit identity"));
@@ -457,7 +457,7 @@ pub fn commit_body(commit: &NewCommit) -> Result<Vec<u8>, CliError> {
         body.extend_from_slice(&commit.email);
         body.extend_from_slice(date.as_bytes());
     }
-    body.extend_from_slice(format!("sor-change {}\n\n", commit.change_id.render()).as_bytes());
+    body.extend_from_slice(format!("ord-change {}\n\n", commit.change_id.render()).as_bytes());
     append_message_with_trailers(
         &mut body,
         &commit.message,
