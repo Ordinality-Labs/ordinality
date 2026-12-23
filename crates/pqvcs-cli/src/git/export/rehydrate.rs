@@ -17,6 +17,7 @@ pub(crate) fn rehydrate_commits(
     }
     let mut objects = Objects {
         repo,
+        store: repo.store(),
         git,
         cfg,
         writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),

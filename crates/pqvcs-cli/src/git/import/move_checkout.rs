@@ -53,6 +53,7 @@ struct ChildMoveStep {
 
 struct MoveCheckout<'a> {
     repo: &'a Repo,
+    store: &'a dyn ObjectStore,
     git: &'a Git,
     cfg: &'a GitConfig,
     attrs: &'a Attributes,
@@ -222,7 +223,7 @@ impl MoveCheckout<'_> {
         let old_wc_entries = if let Some(ref wc_id) = old_wc {
             #[cfg(test)]
             record_checkout_move_ord_tree_load();
-            let wc_tree: Tree = load(self.repo, wc_id)?;
+            let wc_tree: Tree = load(self.store, wc_id)?;
             self.wc_budget.enter(&wc_tree, &prefix)?;
             Some(wc_tree.entries().to_vec())
         } else {
@@ -369,6 +370,7 @@ impl MoveCheckout<'_> {
                             if is_supported_git_mode(new_e.mode) {
                                 let converted = convert_git_leaf(
                                     self.repo,
+                                    self.store,
                                     self.git,
                                     self.cfg,
                                     self.attrs,
@@ -435,6 +437,7 @@ impl MoveCheckout<'_> {
                                 if is_supported_git_mode(new_e.mode) {
                                     let converted = convert_git_leaf(
                                         self.repo,
+                                        self.store,
                                         self.git,
                                         self.cfg,
                                         self.attrs,
@@ -498,6 +501,7 @@ impl MoveCheckout<'_> {
                             if is_supported_git_mode(new_e.mode) {
                                 let converted = convert_git_leaf(
                                     self.repo,
+                                    self.store,
                                     self.git,
                                     self.cfg,
                                     self.attrs,
@@ -597,10 +601,10 @@ impl MoveCheckout<'_> {
                         if *wc_entries == frame.out_entries {
                             Some(wc_id.clone())
                         } else {
-                            Some(store(self.repo, &Tree::new(frame.out_entries)?)?)
+                            Some(store(self.store, &Tree::new(frame.out_entries)?)?)
                         }
                     } else {
-                        Some(store(self.repo, &Tree::new(frame.out_entries)?)?)
+                        Some(store(self.store, &Tree::new(frame.out_entries)?)?)
                     }
                 } else if frame.new_git_present && !frame.new_git_has_representable {
                     Some(self.empty_tree.clone())
@@ -638,10 +642,10 @@ impl MoveCheckout<'_> {
                     if *wc_entries == frame.out_entries {
                         wc_id.clone()
                     } else {
-                        store(self.repo, &Tree::new(frame.out_entries)?)?
+                        store(self.store, &Tree::new(frame.out_entries)?)?
                     }
                 } else {
-                    store(self.repo, &Tree::new(frame.out_entries)?)?
+                    store(self.store, &Tree::new(frame.out_entries)?)?
                 };
                 return Ok(MoveOutcome::Tree(root_target));
             }
@@ -657,6 +661,7 @@ impl MoveCheckout<'_> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn checkout_tree_for_move(
     repo: &Repo,
+    object_store: &dyn ObjectStore,
     git: &Git,
     cfg: &GitConfig,
     reader: &mut CatFile,
@@ -690,6 +695,7 @@ pub(super) fn checkout_tree_for_move(
         parse_commit_body(checkout.new_commit.format(), &body).map_err(KernelError::from)?;
     let probe = match attribute_probe_tree_inner(
         repo,
+        object_store,
         reader,
         cfg.object_format,
         &parsed.tree,
@@ -703,9 +709,10 @@ pub(super) fn checkout_tree_for_move(
         ProbeOutcome::MissingParentTree => return Ok(checkout.fallback_tree.clone()),
     };
     let attr_tree = probe.unwrap_or_else(|| empty_tree.clone());
-    let attrs = attrs_loader.load(repo, &attr_tree)?;
+    let attrs = attrs_loader.load_in(object_store, &attr_tree)?;
     let mut mover = MoveCheckout {
         repo,
+        store: object_store,
         git,
         cfg,
         attrs: &attrs,
