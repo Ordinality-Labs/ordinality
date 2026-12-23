@@ -91,12 +91,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let Some(plan) = (|| -> Result<Option<RebasePlan>, CliError> {
         let view = load_current_view(repo.store(), &idx)?;
-        let batch = repo.store().batch();
-        let plan = compute_rebase(&repo, &batch, &idx, &view, args)?;
-        if plan.is_some() {
-            batch.finish()?;
-        }
-        Ok(plan)
+        repo.with_store_batch(|batch| compute_rebase(&repo, batch, &idx, &view, args))
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
     else {
