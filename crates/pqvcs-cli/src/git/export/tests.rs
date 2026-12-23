@@ -2,7 +2,7 @@ mod export {
     use std::fs;
 
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-    use pqvcs_kernel::git::{GitSyncRecord, ObjectFormat};
+    use pqvcs_kernel::git::{GitSyncRecord, HeadState, ObjectFormat};
     use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide};
 
     use super::super::*;
