@@ -829,6 +829,9 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -838,6 +841,9 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -850,6 +856,9 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -859,6 +868,9 @@ class CiScopeTest(unittest.TestCase):
                     "actions": "false",
                     "action_pins": "false",
                     "automation": "true",
+                    "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
             ),
             (
