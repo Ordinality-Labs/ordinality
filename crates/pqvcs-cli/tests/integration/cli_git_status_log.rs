@@ -5,6 +5,7 @@ mod tests {
     use std::process::Command;
 
     use crate::cli_git_colocate::{git_ok, ok, ord_command};
+    use crate::common::git::{colocated_repo, colocated_with_save_repo};
     use crate::common::{stderr, stdout, OrdHarness};
     use crate::git_common::{git, init_git, isolate_git};
 
@@ -42,9 +43,7 @@ mod tests {
 
     #[test]
     fn status_shows_branch_detached_head_and_a_bridge_off_reason() {
-        let ord = OrdHarness::shared("git-status-head-state");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "base.txt", b"base\n", "base");
+        let ord = colocated_with_save_repo("git-status-head-state");
         let prefix = git_prefix(&ord, "HEAD");
 
         let attached = ok(ord_command(&ord, &["status"]));
@@ -75,9 +74,7 @@ mod tests {
 
     #[test]
     fn status_escapes_git_ref_names() {
-        let ord = OrdHarness::shared("git-status-escaped-ref");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "base.txt", b"base\n", "base");
+        let ord = colocated_with_save_repo("git-status-escaped-ref");
         let checkout = git(&ord, ["checkout", "-q", "-b", "feature-é"]);
         assert!(checkout.status.success(), "{checkout:?}");
 
@@ -99,9 +96,7 @@ mod tests {
 
     #[test]
     fn status_shows_a_pending_index_update() {
-        let ord = OrdHarness::shared("git-status-pending-index");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "note.txt", b"first\n", "first");
+        let ord = colocated_with_save_repo("git-status-pending-index");
         let lock = ord.work().join(".git/index.lock");
         fs::write(&lock, b"held by another Git process\n").unwrap();
         fs::write(ord.work().join("note.txt"), b"second\n").unwrap();
@@ -129,8 +124,7 @@ mod tests {
 
     #[test]
     fn status_lists_git_sparse_checkout_paths_without_deleting_them() {
-        let ord = OrdHarness::shared("git-status-sparse-paths");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("git-status-sparse-paths");
         save(&ord, "keep.txt", b"keep\n", "keep");
         save(&ord, "outside.txt", b"outside\n", "outside");
 
@@ -150,8 +144,6 @@ mod tests {
     }
 
     fn make_drift(ord: &OrdHarness) {
-        ok(ord_command(ord, &["init"]));
-        save(ord, "base.txt", b"base\n", "base");
         fs::write(ord.work().join("ord-side.txt"), b"ord side\n").unwrap();
         let mut save = ord_command(ord, &["save", "-m", "ord side"]);
         save.env("ORD_GIT", ord.dir().join("missing-git"));
@@ -166,7 +158,7 @@ mod tests {
 
     #[test]
     fn status_and_log_ops_show_parked_branches_and_sync_ref_changes() {
-        let ord = OrdHarness::shared("git-status-parked-log-ops");
+        let ord = colocated_with_save_repo("git-status-parked-log-ops");
         make_drift(&ord);
         let prefix = git_prefix(&ord, "refs/ord/parked/main/1");
 
@@ -190,9 +182,7 @@ mod tests {
 
     #[test]
     fn log_and_who_show_git_ids_and_unverified_git_identities_escaped() {
-        let ord = OrdHarness::shared("git-log-unverified");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "base.txt", b"base\n", "base");
+        let ord = colocated_with_save_repo("git-log-unverified");
         fs::write(ord.work().join("seen.txt"), b"seen in git\n").unwrap();
         let add = git(&ord, ["add", "seen.txt"]);
         assert!(add.status.success(), "{add:?}");
@@ -241,9 +231,7 @@ mod tests {
 
     #[test]
     fn log_matches_non_ascii_git_author_and_description() {
-        let ord = OrdHarness::shared("git-log-utf8-author");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "base.txt", b"base\n", "base");
+        let ord = colocated_with_save_repo("git-log-utf8-author");
         fs::write(ord.work().join("café.txt"), "héllo café\n").unwrap();
         let add = git(&ord, ["add", "café.txt"]);
         assert!(add.status.success(), "{add:?}");

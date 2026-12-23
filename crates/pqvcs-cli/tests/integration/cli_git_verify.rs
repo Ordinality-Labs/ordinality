@@ -2,6 +2,7 @@
 
 mod tests {
     use std::fs;
+    use std::sync::OnceLock;
 
     use pqvcs_cli::ops::OpIndex;
     use pqvcs_cli::repo::{LockMode, Repo};
@@ -12,20 +13,29 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use crate::cli_git_colocate::{ok, ord_command};
-    use crate::common::git::git_text as git_ok;
-    use crate::common::{stderr, stdout, OrdHarness};
+    use crate::common::git::{git_text as git_ok, init_git, init_git_on_branch, RepoTemplate};
+    use crate::common::{shared_keys, stderr, stdout, OrdHarness};
     use crate::git_common::git;
 
-    fn mixed_git_history(ord: &OrdHarness) {
-        ok(ord_command(ord, &["init"]));
-        fs::write(ord.work().join("exported.txt"), b"exported\n").unwrap();
-        ok(ord_command(ord, &["save", "-m", "exported save"]));
-        fs::write(ord.work().join("imported.txt"), b"imported\n").unwrap();
-        let add = git(ord, ["add", "imported.txt"]);
-        assert!(add.status.success(), "{add:?}");
-        let commit = git(ord, ["commit", "-q", "-m", "observed git commit"]);
-        assert!(commit.status.success(), "{commit:?}");
-        ok(ord_command(ord, &["git", "sync"]));
+    static MIXED_GIT_HISTORY: OnceLock<RepoTemplate> = OnceLock::new();
+
+    fn mixed_git_history(name: &str) -> OrdHarness {
+        MIXED_GIT_HISTORY
+            .get_or_init(|| {
+                RepoTemplate::sharing_keys("git-verify-mixed-template", shared_keys(), |ord| {
+                    init_git(ord, "false");
+                    ok(ord_command(ord, &["init"]));
+                    fs::write(ord.work().join("exported.txt"), b"exported\n").unwrap();
+                    ok(ord_command(ord, &["save", "-m", "exported save"]));
+                    fs::write(ord.work().join("imported.txt"), b"imported\n").unwrap();
+                    let add = git(ord, ["add", "imported.txt"]);
+                    assert!(add.status.success(), "{add:?}");
+                    let commit = git(ord, ["commit", "-q", "-m", "observed git commit"]);
+                    assert!(commit.status.success(), "{commit:?}");
+                    ok(ord_command(ord, &["git", "sync"]));
+                })
+            })
+            .instantiate(name)
     }
 
     fn move_git_away(ord: &OrdHarness) {
@@ -60,8 +70,7 @@ mod tests {
 
     #[test]
     fn verify_passes_offline_after_git_is_removed() {
-        let ord = OrdHarness::shared("git-verify-offline-pass");
-        mixed_git_history(&ord);
+        let ord = mixed_git_history("git-verify-offline-pass");
         let online = ok(ord_command(&ord, &["verify"]));
         assert!(stdout(&online).starts_with("verified "), "{online:?}");
 
@@ -73,8 +82,7 @@ mod tests {
 
     #[test]
     fn verify_without_git_fails_at_the_first_operation_naming_a_missing_bridge_object() {
-        let ord = OrdHarness::shared("git-verify-missing-object");
-        mixed_git_history(&ord);
+        let ord = mixed_git_history("git-verify-missing-object");
         let (position, commit_id) = observed_commit(&ord);
         {
             let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
@@ -99,8 +107,8 @@ mod tests {
 
     #[test]
     fn verify_passes_after_shallow_import_with_mapped_ancestor() {
-        let ord = OrdHarness::new("git-verify-shallow-mapped-ancestor");
-        git_ok(&ord, &["init", "-b", "main"]);
+        let ord = OrdHarness::shared("git-verify-shallow-mapped-ancestor");
+        init_git_on_branch(&ord, "main");
         fs::write(ord.work().join("file.txt"), b"base\n").unwrap();
         git_ok(&ord, &["add", "file.txt"]);
         git_ok(&ord, &["commit", "-q", "-m", "base commit"]);
@@ -167,8 +175,8 @@ mod tests {
 
     #[test]
     fn verify_passes_after_tips_only_reexport_and_preserves_git_commit_id() {
-        let ord = OrdHarness::new("git-verify-tips-only-reexport");
-        git_ok(&ord, &["init", "-b", "main"]);
+        let ord = OrdHarness::shared("git-verify-tips-only-reexport");
+        init_git_on_branch(&ord, "main");
         fs::write(ord.work().join("file.txt"), b"base\n").unwrap();
         git_ok(&ord, &["add", "file.txt"]);
         git_ok(&ord, &["commit", "-q", "-m", "base commit"]);
