@@ -434,7 +434,7 @@ fn opt(b: &[u8]) -> Option<Vec<u8>> {
 #[test]
 fn operation_vectors() {
     let cases = parse(OPERATIONS);
-    assert_eq!(cases.len(), 10);
+    assert_eq!(cases.len(), 14);
     let codes = [
         op_type::INIT,
         op_type::SNAPSHOT,
@@ -446,6 +446,10 @@ fn operation_vectors() {
         op_type::UNDO_RUN,
         op_type::RESCUE,
         op_type::RUN_CLOSED,
+        op_type::REBASE,
+        op_type::MERGE,
+        op_type::DUPLICATE,
+        op_type::TAG,
     ];
     for ((case, (code, name)), constant) in cases.iter().zip(spec::OP_TYPES).zip(codes) {
         assert_eq!(case.id, name);
@@ -514,6 +518,10 @@ fn operation_vectors() {
         "undo-run",
         "rescue",
         "run-closed",
+        "rebase",
+        "merge",
+        "duplicate",
+        "tag",
     ];
     let agent = ["run-start", "run-end"];
     for chain in [&device[..], &agent] {
@@ -967,9 +975,10 @@ Fields after the signed header (profile ID, algorithm ID, component Key_IDs): op
 repository ID (the config's 16 bytes), signer Key_ID, delegation Entry_ID and agent run ID (absent
 for people), previous operation hash, input Object_IDs, output Object_IDs, client time (u64).
 Types: 1 init, 2 snapshot, 3 save, 4 undo, 5 restore, 6 agent run start, 7 agent run end,
-8 undo by agent run, 9 rescue, 10 run closed. Inputs: [previous View], plus the undone Op_ID for
-undo and the run start's Op_ID for undo by agent run and run closed; init has none. Outputs: [the
-View after] followed by the Revisions the Operation created.
+8 undo by agent run, 9 rescue, 10 run closed, 13 rebase, 14 merge, 15 duplicate, 16 tag.
+Inputs: [previous View], plus the undone Op_ID for undo and the run start's Op_ID for undo by
+agent run and run closed; init has none. Outputs: [the View after] followed by the Revisions
+the Operation created (zero for undo, run start, run end, and tag).
 `sha384` and `sha512` are Op_IDs: the hash of the payload only, never of signature bytes. The device
 is the strict key of vectors/keys/key-ids.txt; the agent key's Key_ID (aa...) and the delegation
 Entry_ID (5d...) are illustrative, and so are the View (1x...) and Revision (4x...) digests. Each
@@ -983,16 +992,20 @@ zero hash for its first). Fields with an empty value are absent.
         let agent = matches!(name, "run-start" | "run-end");
         let op_ref = |of: &str| -> RefId { id_of("sha384", &encodings[of]) };
         let (comment, inputs, outputs): (&str, Vec<RefId>, Vec<RefId>) = match name {
-            "init" => ("sor init: no inputs; the first View and Revision.", vec![], vec![view(1), rev(1)]),
+            "init" => ("ord init: no inputs; the first View and Revision.", vec![], vec![view(1), rev(1)]),
             "snapshot" => ("A snapshot: a new Revision of the working-copy Change.", vec![view(1)], vec![view(2), rev(2)]),
-            "save" => ("sor save: the described Revision and the new working-copy Change's first Revision.", vec![view(2)], vec![view(3), rev(3), rev(4)]),
-            "undo" => ("sor undo of the save: its View is the save's input View; the second input is the save's Op_ID.", vec![view(3), op_ref("save")], vec![view(2)]),
-            "restore" => ("sor restore.", vec![view(2)], vec![view(5), rev(5)]),
+            "save" => ("ord save: the described Revision and the new working-copy Change's first Revision.", vec![view(2)], vec![view(3), rev(3), rev(4)]),
+            "undo" => ("ord undo of the save: its View is the save's input View; the second input is the save's Op_ID.", vec![view(3), op_ref("save")], vec![view(2)]),
+            "restore" => ("ord restore.", vec![view(2)], vec![view(5), rev(5)]),
             "run-start" => ("An agent run's start, signed by the agent key: the View is unchanged.", vec![view(5)], vec![view(5)]),
             "run-end" => ("The run's end, after the agent's own snapshots (not shown).", vec![view(6)], vec![view(6)]),
-            "undo-run" => ("sor undo --run: the second input is the run start's Op_ID.", vec![view(6), op_ref("run-start")], vec![view(8), rev(8)]),
+            "undo-run" => ("ord undo --run: the second input is the run start's Op_ID.", vec![view(6), op_ref("run-start")], vec![view(8), rev(8)]),
             "rescue" => ("A rescue before checkout: the View is unchanged; the output names the Rescue_Revision.", vec![view(8)], vec![view(8), rev(9)]),
             "run-closed" => ("A run closed by a later command after its wrapper died, signed by the device; the\nsecond input is the run start's Op_ID.", vec![view(8), op_ref("run-start")], vec![view(10), rev(10)]),
+            "rebase" => ("ord rebase: one or more created Revisions.", vec![view(10)], vec![view(11), rev(11), rev(12)]),
+            "merge" => ("ord merge: one or more created Revisions.", vec![view(11)], vec![view(12), rev(13)]),
+            "duplicate" => ("ord duplicate: one or more created Revisions.", vec![view(12)], vec![view(13), rev(14)]),
+            "tag" => ("ord tag: View output only, with zero created Revisions.", vec![view(13)], vec![view(14)]),
             _ => unreachable!(),
         };
         let previous = last.get(&agent).cloned().unwrap_or(vec![0; 48]);

@@ -25,12 +25,12 @@ use super::integrate::load_change;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::load_view;
+use crate::helpers::{load_view, strip_repo_prefix};
 use crate::keys::current_signer;
 use crate::ops::{record, OpIndex};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
-use crate::wc::portable::{fold_key, is_hfs_repository_alias};
+use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::scan::SnapshotReport;
 use crate::wc::tree::{flatten, EmptyDirs};
 
@@ -681,49 +681,6 @@ fn path_for_repo(repo: &Repo, cwd: &Path, path: &Path) -> Result<Vec<u8>, CliErr
         out.extend_from_slice(&part);
     }
     Ok(out)
-}
-
-fn strip_repo_prefix<'a>(path: &'a Path, root: &Path, case_insensitive: bool) -> Option<&'a Path> {
-    if let Ok(rel) = path.strip_prefix(root) {
-        return Some(rel);
-    }
-    if !case_insensitive {
-        return None;
-    }
-    let mut root_comps = root.components();
-    let mut path_comps = path.components();
-    let mut candidate_root = PathBuf::new();
-    for rc in &mut root_comps {
-        let pc = path_comps.next()?;
-        if !component_eq_ci(rc, pc) {
-            return None;
-        }
-        candidate_root.push(pc.as_os_str());
-    }
-    let canon_root = std::fs::canonicalize(root).ok()?;
-    let canon_candidate = std::fs::canonicalize(&candidate_root).ok()?;
-    if canon_candidate != canon_root {
-        return None;
-    }
-    Some(path_comps.as_path())
-}
-
-fn component_eq_ci(a: Component<'_>, b: Component<'_>) -> bool {
-    match (a, b) {
-        (Component::RootDir, Component::RootDir)
-        | (Component::CurDir, Component::CurDir)
-        | (Component::ParentDir, Component::ParentDir) => true,
-        (Component::Normal(a), Component::Normal(b)) => os_eq_ci(a, b),
-        (Component::Prefix(a), Component::Prefix(b)) => os_eq_ci(a.as_os_str(), b.as_os_str()),
-        _ => false,
-    }
-}
-
-fn os_eq_ci(a: &OsStr, b: &OsStr) -> bool {
-    match (os_bytes(a), os_bytes(b)) {
-        (Some(a), Some(b)) => fold_key(&a) == fold_key(&b),
-        _ => a == b,
-    }
 }
 
 fn add_components(path: &Path, parts: &mut Vec<Vec<u8>>) -> Result<(), CliError> {

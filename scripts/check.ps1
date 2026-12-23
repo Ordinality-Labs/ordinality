@@ -120,6 +120,7 @@ $offlineProbeReceiptPath = $null
 $startedSccache = $false
 $staticJobs = @()
 $staticTmpDir = $null
+$localBgTmpDir = $null
 $script:lastStepExitCode = 0
 
 function Read-CargoConfigRustcWrapper([string]$ConfigPath) {
@@ -422,10 +423,14 @@ try {
         # Combine all tests for this shard into a single cargo nextest run so
         # fast workspace tests can backfill idle cores during long property
         # tails. When CiShardCount is 8:
-        # 1. 8-way sharded property tests (_shard_0.._shard_7) are assigned
-        #    deterministically by suffix (_shard_<k-1> for runner k).
-        # 2. All other workspace tests are hash-partitioned via `cargo nextest
-        #    list --partition hash:k/8` and unioned into a temporary config's
+        # 1. List all workspace tests without `--partition`.
+        # 2. Pre-load each shard with its configured overhead (such as
+        #    EvidenceGate on shard 1) and pin 8-way sharded property tests
+        #    (_shard_0.._shard_7) 1:1 by suffix (_shard_<k-1> for runner k).
+        # 3. Assign all remaining workspace tests via deterministic
+        #    duration-weighted Longest Processing Time (LPT) bin-packing using
+        #    `.config/windows-shard-weights.json` (with deterministic hash
+        #    tie-breaking for unlisted tests) and emit the exact per-shard
         #    `default-filter` so the union across all 8 shards covers 100% of
         #    workspace tests with zero overlap or omissions.
         # When CiShardCount is not 8, run a single hash-partitioned pass.
@@ -440,9 +445,7 @@ try {
 
     # Single-owner Windows CI step assignments:
     # - windows_static (-CiStatic) runs static checks.
-    # - windows_secondary (-CiLane <lane>) runs NoDefaultTests and E5 (including doctests).
-    # - windows_fault_build (-CiBuild -CiLane FaultTests -ArchiveFile <path>) builds the FaultTests archive.
-    # - windows_fault (-CiLane FaultTests -CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs sharded FaultTests from the archive.
+    # - windows_secondary (-CiLane <lane>) runs NoDefaultTests, FaultTests, and E5 (including doctests).
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
@@ -561,6 +564,70 @@ try {
         return 0
     }
 
+    function Get-BoundedBgJobLimit {
+        $cpus = [Environment]::ProcessorCount
+        if ($cpus -lt 1) { return 1 }
+        if ($cpus -gt 4) { return 4 }
+        return $cpus
+    }
+
+    function Invoke-ParallelBgSteps([string]$root, [array]$steps, [int]$maxJobs) {
+        if ($null -eq $steps -or $steps.Count -eq 0) {
+            return
+        }
+        $boundedJobs = [Math]::Max(1, [Math]::Min($maxJobs, $steps.Count))
+        $pool = [runspacefactory]::CreateRunspacePool(1, $boundedJobs)
+        $pool.Open()
+        $handles = [System.Collections.Generic.List[object]]::new()
+        try {
+            foreach ($stepSpec in $steps) {
+                $ps = [powershell]::Create()
+                $ps.RunspacePool = $pool
+                $null = $ps.AddScript({
+                    param([string]$workRoot, [string]$prefix, [string]$exe, [string[]]$cmdArgs)
+                    $ErrorActionPreference = "Continue"
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    Set-Location -LiteralPath $workRoot
+
+                    function Invoke-BgStep([string]$stepPrefix, [scriptblock]$cmd) {
+                        $logPath = "$stepPrefix.log"
+                        $rcPath = "$stepPrefix.rc"
+                        $rc = 0
+                        try {
+                            $global:LASTEXITCODE = 0
+                            & $cmd *> $logPath
+                            if ($null -ne $LASTEXITCODE) {
+                                $rc = [int]$LASTEXITCODE
+                            }
+                        } catch {
+                            $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                            $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
+                        }
+                        [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+                    }
+
+                    Invoke-BgStep $prefix { & $exe @cmdArgs }
+                }).AddArgument($root).AddArgument([string]$stepSpec.Prefix).AddArgument([string]$stepSpec.Exe).AddArgument([string[]]$stepSpec.Args)
+                $async = $ps.BeginInvoke()
+                $handles.Add([pscustomobject]@{ PowerShell = $ps; Handle = $async })
+            }
+            foreach ($entry in $handles) {
+                try {
+                    $null = $entry.PowerShell.EndInvoke($entry.Handle)
+                } catch {
+                    # Per-step failures are already captured in .log/.rc by Invoke-BgStep.
+                }
+            }
+        } finally {
+            foreach ($entry in $handles) {
+                try { $entry.PowerShell.Stop() } catch {}
+                try { $entry.PowerShell.Dispose() } catch {}
+            }
+            try { $pool.Close() } catch {}
+            try { $pool.Dispose() } catch {}
+        }
+    }
+
     function Step([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
         $script:lastStepExitCode = 0
         Write-Host "==> $name" -ForegroundColor Cyan
@@ -642,9 +709,33 @@ try {
         }
     }
 
-    function Get-ShardPreflightRequirements([string]$listJson) {
+    function Get-ShardPreflightRequirements {
+        param(
+            [string]$listJson = "",
+            [AllowEmptyCollection()]
+            [object[]]$AssignedTests = $null
+        )
         $needsOfflineMetadata = $false
         $needsM7OfflineProbe = $false
+        if ($null -ne $AssignedTests) {
+            foreach ($entry in $AssignedTests) {
+                $packageName = if ($entry.PackageName) { [string]$entry.PackageName } else { "" }
+                $binaryId = if ($entry.BinaryId) { [string]$entry.BinaryId } else { "" }
+                $testName = if ($entry.TestName) { [string]$entry.TestName } else { "" }
+                $isBuildFirewall = ($packageName -eq "pqvcs-build-firewall" -or $binaryId -eq "pqvcs-build-firewall" -or $binaryId.StartsWith("pqvcs-build-firewall::"))
+                $isServerSim = ($packageName -eq "pqvcs-server-sim" -or $binaryId -eq "pqvcs-server-sim" -or $binaryId.StartsWith("pqvcs-server-sim::"))
+                if ($isBuildFirewall) {
+                    $needsOfflineMetadata = $true
+                }
+                if ($isServerSim -and ($testName -match '(^|::)(m6_export|m6_journey|m6_pilot)(::|_|$)')) {
+                    $needsM7OfflineProbe = $true
+                }
+            }
+            return @{
+                NeedsOfflineMetadata = $needsOfflineMetadata
+                NeedsM7OfflineProbe = $needsM7OfflineProbe
+            }
+        }
         $listed = $listJson | ConvertFrom-Json
         if ($null -ne $listed.'rust-suites') {
             foreach ($suiteProp in $listed.'rust-suites'.PSObject.Properties) {
@@ -797,23 +888,257 @@ try {
         return $value.Replace('\', '\\').Replace(')', '\)')
     }
 
-    function New-CombinedShardNextestConfig([string]$listJson, [string]$shardedPropertyFilter, [string]$workspaceRoot, [string]$outputPath) {
-        $listed = $listJson | ConvertFrom-Json
-        $clauses = [System.Collections.Generic.List[string]]::new()
-        $clauses.Add("($shardedPropertyFilter)")
-        if ($null -ne $listed.'rust-suites') {
-            foreach ($suiteProp in $listed.'rust-suites'.PSObject.Properties) {
-                $suite = $suiteProp.Value
-                if ($suite.status -ne "listed" -or $null -eq $suite.testcases) {
-                    continue
+    function ConvertTo-WeightMs([double]$seconds, [long]$minimumMs = 1) {
+        if ([double]::IsNaN($seconds) -or [double]::IsInfinity($seconds) -or $seconds -lt 0.0) {
+            return $minimumMs
+        }
+        $ms = [long][Math]::Round($seconds * 1000.0)
+        if ($ms -lt $minimumMs) {
+            return $minimumMs
+        }
+        return $ms
+    }
+
+    function Get-WindowsShardWeights([string]$workspaceRoot) {
+        $weightsPath = if (-not [string]::IsNullOrWhiteSpace($env:ORD_WINDOWS_SHARD_WEIGHTS_FILE)) {
+            $env:ORD_WINDOWS_SHARD_WEIGHTS_FILE
+        } else {
+            Join-Path (Join-Path $workspaceRoot ".config") "windows-shard-weights.json"
+        }
+        $testWeights = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
+        $moduleWeights = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
+        $shardOverhead = [System.Collections.Generic.Dictionary[int, long]]::new()
+        $defaultWeightMs = [long]250
+
+        if (-not (Test-Path -LiteralPath $weightsPath -PathType Leaf)) {
+            Write-Warning "Windows shard weights manifest not found at '$weightsPath'; falling back to default weight (0.25s) and deterministic hash tie-breaking."
+            return @{
+                DefaultWeightMs = $defaultWeightMs
+                TestWeights = $testWeights
+                ModuleWeights = $moduleWeights
+                ShardOverhead = $shardOverhead
+            }
+        }
+
+        $raw = [IO.File]::ReadAllText($weightsPath) | ConvertFrom-Json
+        if ($null -ne $raw.default_weight_secs) {
+            $defaultWeightMs = ConvertTo-WeightMs ([double]$raw.default_weight_secs) 1
+        }
+        if ($null -ne $raw.test_weights_secs) {
+            foreach ($prop in $raw.test_weights_secs.PSObject.Properties) {
+                $testWeights[[string]$prop.Name] = ConvertTo-WeightMs ([double]$prop.Value) 1
+            }
+        }
+        if ($null -ne $raw.module_weights_secs) {
+            foreach ($prop in $raw.module_weights_secs.PSObject.Properties) {
+                $moduleWeights[[string]$prop.Name] = ConvertTo-WeightMs ([double]$prop.Value) 1
+            }
+        }
+        if ($null -ne $raw.shard_overhead_secs) {
+            foreach ($prop in $raw.shard_overhead_secs.PSObject.Properties) {
+                $shardKey = 0
+                if ([int]::TryParse([string]$prop.Name, [ref]$shardKey) -and $shardKey -ge 1) {
+                    $shardOverhead[$shardKey] = ConvertTo-WeightMs ([double]$prop.Value) 0
                 }
-                $binaryId = if ($suite.'binary-id') { [string]$suite.'binary-id' } else { [string]$suiteProp.Name }
-                $matchedTests = [System.Collections.Generic.List[string]]::new()
-                foreach ($tcProp in $suite.testcases.PSObject.Properties) {
-                    $tc = $tcProp.Value
-                    if ($null -ne $tc.'filter-match' -and $tc.'filter-match'.status -eq "matches") {
-                        $matchedTests.Add("test(=" + (Format-NextestExactMatcher ([string]$tcProp.Name)) + ")")
+            }
+        }
+
+        return @{
+            DefaultWeightMs = $defaultWeightMs
+            TestWeights = $testWeights
+            ModuleWeights = $moduleWeights
+            ShardOverhead = $shardOverhead
+        }
+    }
+
+    function Get-WindowsShardTestWeightMs([string]$binaryId, [string]$packageName, [string]$testName, [hashtable]$weights) {
+        $testMap = $weights.TestWeights
+        $moduleMap = $weights.ModuleWeights
+        $weightVal = [long]0
+
+        $binaryFullKey = "${binaryId}::${testName}"
+        if ($testMap.TryGetValue($binaryFullKey, [ref]$weightVal)) {
+            return $weightVal
+        }
+        if (-not [string]::IsNullOrEmpty($packageName) -and $packageName -ne $binaryId) {
+            $pkgFullKey = "${packageName}::${testName}"
+            if ($testMap.TryGetValue($pkgFullKey, [ref]$weightVal)) {
+                return $weightVal
+            }
+        }
+
+        # Check longest matching module prefix under binaryId, then packageName.
+        $sepIdx = $testName.LastIndexOf("::")
+        while ($sepIdx -gt 0) {
+            $modPrefix = $testName.Substring(0, $sepIdx)
+            if ($moduleMap.TryGetValue("${binaryId}::${modPrefix}", [ref]$weightVal)) {
+                return $weightVal
+            }
+            if (-not [string]::IsNullOrEmpty($packageName) -and $packageName -ne $binaryId) {
+                if ($moduleMap.TryGetValue("${packageName}::${modPrefix}", [ref]$weightVal)) {
+                    return $weightVal
+                }
+            }
+            $sepIdx = $modPrefix.LastIndexOf("::")
+        }
+
+        if ($moduleMap.TryGetValue($binaryId, [ref]$weightVal)) {
+            return $weightVal
+        }
+        if (-not [string]::IsNullOrEmpty($packageName) -and $packageName -ne $binaryId) {
+            if ($moduleMap.TryGetValue($packageName, [ref]$weightVal)) {
+                return $weightVal
+            }
+        }
+
+        return [long]$weights.DefaultWeightMs
+    }
+
+    function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$shardCount, [string]$workspaceRoot) {
+        $weights = Get-WindowsShardWeights -workspaceRoot $workspaceRoot
+        $listed = $listJson | ConvertFrom-Json
+
+        $shardLoads = [long[]]::new($shardCount + 1)
+        $shardBuckets = [object[]]::new($shardCount + 1)
+        for ($s = 1; $s -le $shardCount; $s++) {
+            $overheadMs = [long]0
+            if ($weights.ShardOverhead.TryGetValue($s, [ref]$overheadMs)) {
+                $shardLoads[$s] = $overheadMs
+            } else {
+                $shardLoads[$s] = [long]0
+            }
+            $shardBuckets[$s] = [System.Collections.Generic.List[object]]::new()
+        }
+
+        $unpinned = [System.Collections.Generic.List[object]]::new()
+        $sha256 = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            if ($null -ne $listed.'rust-suites') {
+                foreach ($suiteProp in $listed.'rust-suites'.PSObject.Properties) {
+                    $suite = $suiteProp.Value
+                    if ($suite.status -ne "listed" -or $null -eq $suite.testcases) {
+                        continue
                     }
+                    $packageName = if ($suite.'package-name') { [string]$suite.'package-name' } else { "" }
+                    $binaryId = if ($suite.'binary-id') { [string]$suite.'binary-id' } else { [string]$suiteProp.Name }
+                    $isCliPackage = ($packageName -eq "pqvcs-cli" -or ([string]::IsNullOrEmpty($packageName) -and ($binaryId -eq "pqvcs-cli" -or $binaryId.StartsWith("pqvcs-cli::"))))
+
+                    foreach ($tcProp in $suite.testcases.PSObject.Properties) {
+                        $tc = $tcProp.Value
+                        if ($null -eq $tc.'filter-match' -or $tc.'filter-match'.status -ne "matches") {
+                            continue
+                        }
+                        $testName = [string]$tcProp.Name
+                        $weightMs = Get-WindowsShardTestWeightMs -binaryId $binaryId -packageName $packageName -testName $testName -weights $weights
+
+                        if ($shardCount -eq 8 -and $isCliPackage -and ($testName -cmatch '^(backend_)?prop_.*::.*_shard_([0-7])$')) {
+                            $pinnedShard = [int]$Matches[2] + 1
+                            $entry = [PSCustomObject]@{
+                                BinaryId = $binaryId
+                                PackageName = $packageName
+                                TestName = $testName
+                                WeightMs = $weightMs
+                                Pinned = $true
+                            }
+                            $shardBuckets[$pinnedShard].Add($entry)
+                            $shardLoads[$pinnedShard] += $weightMs
+                        } else {
+                            $hashInput = [System.Text.Encoding]::UTF8.GetBytes("${binaryId}::${testName}")
+                            $hashBytes = $sha256.ComputeHash($hashInput)
+                            $tieHex = ([System.BitConverter]::ToString($hashBytes, 0, 8)).Replace("-", "").ToLowerInvariant()
+                            [uint32]$bucketWord = (([uint32]$hashBytes[0] -shl 24) -bor ([uint32]$hashBytes[1] -shl 16) -bor ([uint32]$hashBytes[2] -shl 8) -bor [uint32]$hashBytes[3])
+                            $preferredShard = [int]($bucketWord % [uint32]$shardCount) + 1
+                            $unpinned.Add([PSCustomObject]@{
+                                BinaryId = $binaryId
+                                PackageName = $packageName
+                                TestName = $testName
+                                WeightMs = $weightMs
+                                TieHex = $tieHex
+                                PreferredShard = $preferredShard
+                                Pinned = $false
+                            })
+                        }
+                    }
+                }
+            }
+        } finally {
+            $sha256.Dispose()
+        }
+
+        # Deterministic LPT order: heaviest first, then SHA-256 tie-breaker, then ordinal binaryId/testName.
+        $unpinned.Sort([System.Comparison[object]]{
+            param($a, $b)
+            $cmp = $b.WeightMs.CompareTo($a.WeightMs)
+            if ($cmp -ne 0) { return $cmp }
+            $cmp = [System.StringComparer]::Ordinal.Compare($a.TieHex, $b.TieHex)
+            if ($cmp -ne 0) { return $cmp }
+            $cmp = [System.StringComparer]::Ordinal.Compare($a.BinaryId, $b.BinaryId)
+            if ($cmp -ne 0) { return $cmp }
+            return [System.StringComparer]::Ordinal.Compare($a.TestName, $b.TestName)
+        })
+
+        foreach ($entry in $unpinned) {
+            $bestShard = 1
+            $bestLoad = $shardLoads[1]
+            $bestDist = (1 - $entry.PreferredShard + $shardCount) % $shardCount
+            for ($s = 2; $s -le $shardCount; $s++) {
+                $candLoad = $shardLoads[$s]
+                $candDist = ($s - $entry.PreferredShard + $shardCount) % $shardCount
+                if ($candLoad -lt $bestLoad -or ($candLoad -eq $bestLoad -and $candDist -lt $bestDist)) {
+                    $bestShard = $s
+                    $bestLoad = $candLoad
+                    $bestDist = $candDist
+                }
+            }
+            $shardBuckets[$bestShard].Add($entry)
+            $shardLoads[$bestShard] += $entry.WeightMs
+        }
+
+        $minLoad = $shardLoads[1]
+        $maxLoad = $shardLoads[1]
+        for ($s = 2; $s -le $shardCount; $s++) {
+            if ($shardLoads[$s] -lt $minLoad) { $minLoad = $shardLoads[$s] }
+            if ($shardLoads[$s] -gt $maxLoad) { $maxLoad = $shardLoads[$s] }
+        }
+
+        return @{
+            AssignedTests = $shardBuckets[$shard]
+            EstimatedLoadMs = $shardLoads[$shard]
+            EstimatedSpreadMs = ($maxLoad - $minLoad)
+            ShardLoadsMs = $shardLoads
+        }
+    }
+
+    function New-CombinedShardNextestConfig {
+        param(
+            [AllowEmptyCollection()]
+            [object[]]$AssignedTests = $null,
+            [string]$listJson = "",
+            [string]$shardedPropertyFilter = "",
+            [string]$workspaceRoot,
+            [string]$outputPath
+        )
+        $clauses = [System.Collections.Generic.List[string]]::new()
+        if ($null -ne $AssignedTests) {
+            $byBinary = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[string]]]::new([System.StringComparer]::Ordinal)
+            foreach ($entry in $AssignedTests) {
+                $binaryId = [string]$entry.BinaryId
+                $testName = [string]$entry.TestName
+                $list = $null
+                if (-not $byBinary.TryGetValue($binaryId, [ref]$list)) {
+                    $list = [System.Collections.Generic.List[string]]::new()
+                    $byBinary[$binaryId] = $list
+                }
+                $list.Add($testName)
+            }
+            $binaryIds = [System.Collections.Generic.List[string]]::new($byBinary.Keys)
+            $binaryIds.Sort([System.StringComparer]::Ordinal)
+            foreach ($binaryId in $binaryIds) {
+                $testNames = $byBinary[$binaryId]
+                $testNames.Sort([System.StringComparer]::Ordinal)
+                $matchedTests = [System.Collections.Generic.List[string]]::new($testNames.Count)
+                foreach ($testName in $testNames) {
+                    $matchedTests.Add("test(=" + (Format-NextestExactMatcher $testName) + ")")
                 }
                 if ($matchedTests.Count -gt 0) {
                     $escapedBinaryId = Format-NextestExactMatcher $binaryId
@@ -821,8 +1146,34 @@ try {
                     $clauses.Add("(binary_id(=$escapedBinaryId) & ($testsExpr))")
                 }
             }
+        } else {
+            if (-not [string]::IsNullOrEmpty($shardedPropertyFilter)) {
+                $clauses.Add("($shardedPropertyFilter)")
+            }
+            $listed = $listJson | ConvertFrom-Json
+            if ($null -ne $listed.'rust-suites') {
+                foreach ($suiteProp in $listed.'rust-suites'.PSObject.Properties) {
+                    $suite = $suiteProp.Value
+                    if ($suite.status -ne "listed" -or $null -eq $suite.testcases) {
+                        continue
+                    }
+                    $binaryId = if ($suite.'binary-id') { [string]$suite.'binary-id' } else { [string]$suiteProp.Name }
+                    $matchedTests = [System.Collections.Generic.List[string]]::new()
+                    foreach ($tcProp in $suite.testcases.PSObject.Properties) {
+                        $tc = $tcProp.Value
+                        if ($null -ne $tc.'filter-match' -and $tc.'filter-match'.status -eq "matches") {
+                            $matchedTests.Add("test(=" + (Format-NextestExactMatcher ([string]$tcProp.Name)) + ")")
+                        }
+                    }
+                    if ($matchedTests.Count -gt 0) {
+                        $escapedBinaryId = Format-NextestExactMatcher $binaryId
+                        $testsExpr = [string]::Join(" | ", $matchedTests)
+                        $clauses.Add("(binary_id(=$escapedBinaryId) & ($testsExpr))")
+                    }
+                }
+            }
         }
-        $combinedFilter = [string]::Join(" | ", $clauses)
+        $combinedFilter = if ($clauses.Count -gt 0) { [string]::Join(" | ", $clauses) } else { "none()" }
         $escapedTomlFilter = $combinedFilter.Replace('\', '\\').Replace('"', '\"')
         $baseConfigPath = Join-Path (Join-Path $workspaceRoot ".config") "nextest.toml"
         $baseConfig = [IO.File]::ReadAllText($baseConfigPath)
@@ -913,45 +1264,85 @@ try {
         } -ArgumentList @($workspaceRoot, $staticTmpDir, $cargoWrapperArgs, $pythonCommand)
 
         # Worker B: prebuilt firewall binary and Python conformance/corpus/M8 lab suites.
+        # Run independent checks concurrently with a bounded RunspacePool (longest first)
+        # while flushing results in exact deterministic order below.
+        $workerBJobs = Get-BoundedBgJobLimit
         $workerB = Start-Job -ScriptBlock {
-            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$pyCmd)
+            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$pyCmd, [int]$maxJobs)
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
             Set-Location -LiteralPath $root
 
-            function Invoke-BgStep([string]$prefix, [scriptblock]$cmd) {
-                $logPath = "$prefix.log"
-                $rcPath = "$prefix.rc"
-                $rc = 0
-                try {
-                    $global:LASTEXITCODE = 0
-                    & $cmd *> $logPath
-                    if ($null -ne $LASTEXITCODE) {
-                        $rc = [int]$LASTEXITCODE
-                    }
-                } catch {
-                    $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
-                    $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
-                }
-                [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
-            }
+            $stepSpecs = @(
+                @{ Prefix = (Join-Path $tmpDir "m9_corpus"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") },
+                @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") },
+                @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
+                @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pyCmd; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
+                @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @(".") },
+                @{ Prefix = (Join-Path $tmpDir "m8_lab"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/m8-lab", "-p", "test_*.py") },
+                @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
+                @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
+                @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pyCmd; Args = @("scripts/check-legacy-names.py") },
+                @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pyCmd; Args = @("scripts/check-no-path-attrs.py") },
+                @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pyCmd; Args = @("scripts/check-wildcard-reexports.py") },
+                @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pyCmd; Args = @("scripts/check-file-size-ratchet.py") },
+                @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pyCmd; Args = @("scripts/check-cli-docs-coverage.py") },
+                @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pyCmd; Args = @("scripts/automation/stitch_snapshot.py", "check") },
+                @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") }
+            )
 
-            Invoke-BgStep (Join-Path $tmpDir "legacy_names") { & $pyCmd scripts/check-legacy-names.py }
-            Invoke-BgStep (Join-Path $tmpDir "no_path_attrs") { & $pyCmd scripts/check-no-path-attrs.py }
-            Invoke-BgStep (Join-Path $tmpDir "wildcard_reexports") { & $pyCmd scripts/check-wildcard-reexports.py }
-            Invoke-BgStep (Join-Path $tmpDir "file_size_ratchet") { & $pyCmd scripts/check-file-size-ratchet.py }
-            Invoke-BgStep (Join-Path $tmpDir "firewall") { & $fwBin . }
-            Invoke-BgStep (Join-Path $tmpDir "m4") { & $pyCmd -m unittest discover -s docs/m4 -p test_standalone_format.py }
-            Invoke-BgStep (Join-Path $tmpDir "cli_docs") { & $pyCmd scripts/check-cli-docs-coverage.py }
-            Invoke-BgStep (Join-Path $tmpDir "m5_m7") { & $pyCmd -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
-            Invoke-BgStep (Join-Path $tmpDir "m8_lab") { & $pyCmd -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
-            Invoke-BgStep (Join-Path $tmpDir "m9_corpus") { & $pyCmd -m unittest discover -s docs/m9 -p 'test_*.py' }
-            Invoke-BgStep (Join-Path $tmpDir "snapshot_tests") { & $pyCmd -m unittest discover -s scripts/automation -p 'test_stitch_snapshot.py' }
-            Invoke-BgStep (Join-Path $tmpDir "snapshot_drift") { & $pyCmd scripts/automation/stitch_snapshot.py check }
-            Invoke-BgStep (Join-Path $tmpDir "artifact_schemas") { & $pyCmd -m unittest scripts/test_artifact_schemas.py }
-            Invoke-BgStep (Join-Path $tmpDir "check_fmt_tests") { & $pyCmd -m unittest scripts/test_check_fmt.py }
-            Invoke-BgStep (Join-Path $tmpDir "doc_honesty") { & $pyCmd -m unittest discover -s scripts -p 'test_doc_honesty.py' }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $pythonCommand)
+            $boundedJobs = [Math]::Max(1, [Math]::Min($maxJobs, $stepSpecs.Count))
+            $pool = [runspacefactory]::CreateRunspacePool(1, $boundedJobs)
+            $pool.Open()
+            $handles = [System.Collections.Generic.List[object]]::new()
+            try {
+                foreach ($spec in $stepSpecs) {
+                    $ps = [powershell]::Create()
+                    $ps.RunspacePool = $pool
+                    $null = $ps.AddScript({
+                        param([string]$workRoot, [string]$prefix, [string]$exe, [string[]]$cmdArgs)
+                        $ErrorActionPreference = "Continue"
+                        $PSNativeCommandUseErrorActionPreference = $false
+                        Set-Location -LiteralPath $workRoot
+
+                        function Invoke-BgStep([string]$stepPrefix, [scriptblock]$cmd) {
+                            $logPath = "$stepPrefix.log"
+                            $rcPath = "$stepPrefix.rc"
+                            $rc = 0
+                            try {
+                                $global:LASTEXITCODE = 0
+                                & $cmd *> $logPath
+                                if ($null -ne $LASTEXITCODE) {
+                                    $rc = [int]$LASTEXITCODE
+                                }
+                            } catch {
+                                $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                                $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
+                            }
+                            [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+                        }
+
+                        Invoke-BgStep $prefix { & $exe @cmdArgs }
+                    }).AddArgument($root).AddArgument([string]$spec.Prefix).AddArgument([string]$spec.Exe).AddArgument([string[]]$spec.Args)
+                    $async = $ps.BeginInvoke()
+                    $handles.Add([pscustomobject]@{ PowerShell = $ps; Handle = $async })
+                }
+                foreach ($entry in $handles) {
+                    try {
+                        $null = $entry.PowerShell.EndInvoke($entry.Handle)
+                    } catch {
+                        # Per-step failures are already captured in .log/.rc by Invoke-BgStep.
+                    }
+                }
+            } finally {
+                foreach ($entry in $handles) {
+                    try { $entry.PowerShell.Stop() } catch {}
+                    try { $entry.PowerShell.Dispose() } catch {}
+                }
+                try { $pool.Close() } catch {}
+                try { $pool.Dispose() } catch {}
+            }
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $pythonCommand, $workerBJobs)
 
         $staticJobs = @($workerA, $workerB)
 
@@ -1135,15 +1526,19 @@ try {
             }
         }
     }
+    $localBgTmpDir = $null
+    $localStaticSteps = [System.Collections.Generic.List[object]]::new()
+    $localStaticPythonPurpose = $null
     if (Test-StepEnabled "WireTables") {
-        $pythonCommand = Resolve-PythonCommand "the M4 and M7 wire table checks"
-        Step "M4 wire table check" { & $pythonCommand docs/m4/gen_wire_table.py --check }
-        Step "M7 wire table check" { & $pythonCommand docs/m7/gen_wire_table.py --check }
+        $localStaticPythonPurpose = "the M4 and M7 wire table checks"
+        $localStaticSteps.Add(@{ Name = "M4 wire table check"; Key = "wire_m4"; Weight = 1; Args = @("docs/m4/gen_wire_table.py", "--check") })
+        $localStaticSteps.Add(@{ Name = "M7 wire table check"; Key = "wire_m7"; Weight = 1; Args = @("docs/m7/gen_wire_table.py", "--check") })
     }
     if (Test-StepEnabled "ConformanceStatic") {
-        $pythonCommand = Resolve-PythonCommand "the docs/m4..m8 static conformance suites"
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the docs/m4..m8 static conformance suites" }
         foreach ($suiteDir in @("docs/m4", "docs/m5", "docs/m6", "docs/m7")) {
-            Step "conformance suites ($suiteDir)" { & $pythonCommand -m unittest discover -s $suiteDir -p 'test_*.py' }
+            $suiteKey = "conformance_" + ($suiteDir -replace '[^A-Za-z0-9_]', '_')
+            $localStaticSteps.Add(@{ Name = "conformance suites ($suiteDir)"; Key = $suiteKey; Weight = 3; Args = @("-m", "unittest", "discover", "-s", $suiteDir, "-p", "test_*.py") })
         }
         $m8StaticSuites = @(
             Get-ChildItem -LiteralPath "docs/m8" -File -Filter "test_*.py" |
@@ -1154,39 +1549,75 @@ try {
         if ($m8StaticSuites.Count -eq 0) {
             throw "No static conformance suites found in docs/m8."
         }
-        Step "conformance suites (docs/m8 static)" { & $pythonCommand -m unittest @m8StaticSuites }
+        $localStaticSteps.Add(@{ Name = "conformance suites (docs/m8 static)"; Key = "conformance_m8_static"; Weight = 4; Args = (@("-m", "unittest") + $m8StaticSuites) })
     }
     if (Test-StepEnabled "CliDocsCoverage") {
-        $pythonCommand = Resolve-PythonCommand "the CLI user-guide documentation coverage check"
-        Step "CLI user-guide documentation coverage" { & $pythonCommand scripts/check-cli-docs-coverage.py }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the CLI user-guide documentation coverage check" }
+        $localStaticSteps.Add(@{ Name = "CLI user-guide documentation coverage"; Key = "cli_docs"; Weight = 1; Args = @("scripts/check-cli-docs-coverage.py") })
     }
     if (Test-StepEnabled "M8Lab") {
-        $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
-        Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the M8 lab harness unit tests" }
+        $localStaticSteps.Add(@{ Name = "M8 lab harness unit tests"; Key = "m8_lab"; Weight = 2; Args = @("-m", "unittest", "discover", "-s", "scripts/m8-lab", "-p", "test_*.py") })
     }
     if (Test-StepEnabled "M9Corpus") {
-        $pythonCommand = Resolve-PythonCommand "the M9 corpus, schema and byte-identical tests"
-        Step "M9 corpus, schema and byte-identical tests" { & $pythonCommand -m unittest discover -s docs/m9 -p 'test_*.py' }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the M9 corpus, schema and byte-identical tests" }
+        $localStaticSteps.Add(@{ Name = "M9 corpus, schema and byte-identical tests"; Key = "m9_corpus"; Weight = 10; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") })
     }
     if (Test-StepEnabled "SnapshotTests") {
-        $pythonCommand = Resolve-PythonCommand "the snapshot contract unit tests"
-        Step "snapshot contract unit tests" { & $pythonCommand -m unittest discover -s scripts/automation -p 'test_stitch_snapshot.py' }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the snapshot contract unit tests" }
+        $localStaticSteps.Add(@{ Name = "snapshot contract unit tests"; Key = "snapshot_tests"; Weight = 2; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") })
     }
     if (Test-StepEnabled "SnapshotDrift") {
-        $pythonCommand = Resolve-PythonCommand "the context doc and snapshot drift check"
-        Step "context doc and snapshot drift check" { & $pythonCommand scripts/automation/stitch_snapshot.py check }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the context doc and snapshot drift check" }
+        $localStaticSteps.Add(@{ Name = "context doc and snapshot drift check"; Key = "snapshot_drift"; Weight = 1; Args = @("scripts/automation/stitch_snapshot.py", "check") })
     }
     if (Test-StepEnabled "ArtifactSchemas") {
-        $pythonCommand = Resolve-PythonCommand "the artifact JSON Schema validation tests"
-        Step "artifact JSON Schema validation" { & $pythonCommand -m unittest scripts/test_artifact_schemas.py }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the artifact JSON Schema validation tests" }
+        $localStaticSteps.Add(@{ Name = "artifact JSON Schema validation"; Key = "artifact_schemas"; Weight = 6; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") })
     }
     if (Test-StepEnabled "CheckFmtTests") {
-        $pythonCommand = Resolve-PythonCommand "the parallel rustfmt helper unit tests"
-        Step "parallel rustfmt helper unit tests" { & $pythonCommand -m unittest scripts/test_check_fmt.py }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }
+        $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
     }
     if (Test-StepEnabled "DocHonesty") {
-        $pythonCommand = Resolve-PythonCommand "the documentation honesty checks"
-        Step "documentation honesty check" { & $pythonCommand -m unittest discover -s scripts -p 'test_doc_honesty.py' }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }
+        $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })
+    }
+    if ($localStaticSteps.Count -gt 0) {
+        $pythonCommand = Resolve-PythonCommand $localStaticPythonPurpose
+        $localBgTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+        $localBgTmpDir = Join-Path $localBgTmpBase ("ord-local-static-{0}" -f [Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Force -Path $localBgTmpDir | Out-Null
+        try {
+            $orderedSpecs = @(
+                foreach ($item in $localStaticSteps) {
+                    @{
+                        Name = $item.Name
+                        Prefix = (Join-Path $localBgTmpDir $item.Key)
+                        Weight = $item.Weight
+                        Exe = $pythonCommand
+                        Args = $item.Args
+                    }
+                }
+            )
+            $scheduledSpecs = @($orderedSpecs | Sort-Object -Property @{ Expression = { $_.Weight }; Descending = $true })
+            Invoke-ParallelBgSteps (Get-Location).Path $scheduledSpecs (Get-BoundedBgJobLimit)
+            $localStaticExit = 0
+            foreach ($spec in $orderedSpecs) {
+                $stepExit = Write-BgStepResult $spec.Name $spec.Prefix
+                if ($stepExit -ne 0) {
+                    $localStaticExit = $stepExit
+                }
+            }
+            if ($localStaticExit -ne 0) {
+                exit $localStaticExit
+            }
+        } finally {
+            if ($localBgTmpDir) {
+                Remove-Item -LiteralPath $localBgTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+                $localBgTmpDir = $null
+            }
+        }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
@@ -1288,6 +1719,9 @@ try {
                         Remove-Item Env:ORD_TEST_WORKERS -ErrorAction SilentlyContinue
                     }
                 }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                    Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
+                }
             }
         }
     } elseif ($CiShard -ne 0) {
@@ -1307,13 +1741,16 @@ try {
                 $cargoMetadataPath = Join-Path $extractedNextestDir "cargo-metadata.json"
                 $binariesMetadataPath = Join-Path $extractedNextestDir "binaries-metadata.json"
                 if ($CiShardCount -eq 8) {
-                    $nonShardedFilter = "not ($nextestShardedPropertyFilter)"
-                    $listJson = (cargo nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json --partition "hash:${CiShard}/${CiShardCount}" -E $nonShardedFilter | Out-String)
+                    $listJson = (cargo nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json | Out-String)
                     if ($LASTEXITCODE -ne 0) {
                         Write-Host "FAILED: cargo nextest list (archive)$nextestShardSuffix" -ForegroundColor Red
                         exit $LASTEXITCODE
                     }
-                    $preflight = Get-ShardPreflightRequirements -listJson $listJson
+                    $partition = Resolve-WindowsShardPartition -listJson $listJson -shard $CiShard -shardCount $CiShardCount -workspaceRoot $workspaceRoot
+                    $estLoadSecs = [Math]::Round($partition.EstimatedLoadMs / 1000.0, 2)
+                    $estSpreadSecs = [Math]::Round($partition.EstimatedSpreadMs / 1000.0, 2)
+                    Write-Host "==> shard $CiShard/$CiShardCount bin-packed: $($partition.AssignedTests.Count) tests (est. ${estLoadSecs}s; spread est. ${estSpreadSecs}s across $CiShardCount shards)" -ForegroundColor Cyan
+                    $preflight = Get-ShardPreflightRequirements -AssignedTests $partition.AssignedTests
                     if ($preflight.NeedsOfflineMetadata) {
                         Ensure-OfflineCargoMetadata
                     } else {
@@ -1325,7 +1762,7 @@ try {
                         Write-Host "==> shard $CiShard/$CiShardCount has no pqvcs-server-sim offline tests; skipping M7 offline isolation preflight probe" -ForegroundColor Cyan
                     }
                     $shardConfigPath = Join-Path $extractDir "nextest-shard.toml"
-                    New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
+                    New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     try {
                         $env:ORD_TEST_WORKERS = "1"
                         Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
@@ -1369,14 +1806,17 @@ try {
                 if ($CiShardCount -eq 8) {
                     $shardConfigDir = Join-Path $extractBase ("nextest-shard-config-" + [Guid]::NewGuid().ToString("N"))
                     New-Item -ItemType Directory -Force -Path $shardConfigDir | Out-Null
-                    $nonShardedFilter = "not ($nextestShardedPropertyFilter)"
-                    $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json --partition "hash:${CiShard}/${CiShardCount}" -E $nonShardedFilter | Out-String)
+                    $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json | Out-String)
                     if ($LASTEXITCODE -ne 0) {
                         Write-Host "FAILED: cargo nextest list$nextestShardSuffix" -ForegroundColor Red
                         exit $LASTEXITCODE
                     }
+                    $partition = Resolve-WindowsShardPartition -listJson $listJson -shard $CiShard -shardCount $CiShardCount -workspaceRoot $workspaceRoot
+                    $estLoadSecs = [Math]::Round($partition.EstimatedLoadMs / 1000.0, 2)
+                    $estSpreadSecs = [Math]::Round($partition.EstimatedSpreadMs / 1000.0, 2)
+                    Write-Host "==> shard $CiShard/$CiShardCount bin-packed: $($partition.AssignedTests.Count) tests (est. ${estLoadSecs}s; spread est. ${estSpreadSecs}s across $CiShardCount shards)" -ForegroundColor Cyan
                     $shardConfigPath = Join-Path $shardConfigDir "nextest-shard.toml"
-                    New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
+                    New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     $env:ORD_TEST_WORKERS = "1"
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --config-file $shardConfigPath --profile ci-windows-shard-combined @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
                 } else {
@@ -1504,6 +1944,7 @@ try {
         }
     }
     if ($staticTmpDir) { Remove-Item -LiteralPath $staticTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($localBgTmpDir) { Remove-Item -LiteralPath $localBgTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
     if ($denyMetadata) { Remove-Item -LiteralPath $denyMetadata -ErrorAction SilentlyContinue }
     if ($offlineProbeReceiptPath) { Remove-Item -LiteralPath $offlineProbeReceiptPath -Force -ErrorAction SilentlyContinue }
     $env:PATH = $originalPath

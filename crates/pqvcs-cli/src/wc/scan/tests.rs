@@ -571,6 +571,7 @@ fn symlink_fast_path_respects_racy_margin_and_non_symlink_records() {
                 state,
                 size: meta.len(),
                 mtime_ns: mtime,
+                fingerprint: None,
             },
         );
         s

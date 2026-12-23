@@ -170,8 +170,103 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         with_content: bool,
     ) -> Result<Disk, CliError> {
+        self.inspect_with_store_inner(store, path, with_content, true)
+    }
+
+    /// Attempts to satisfy Step 3 regular-file inspection via a single
+    /// `statat(SYMLINK_NOFOLLOW)` when `.ord/wc-state` recorded a settled
+    /// strong Unix fingerprint `(dev, ino, size, mtime_ns, ctime_ns, mode)` and
+    /// the recorded content object exists in the store.
+    #[cfg(unix)]
+    fn try_settled_prepass(
+        repo: &Repo,
+        old: &WcState,
+        observed_ns: u64,
+        prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
+        parent_fd: BorrowedFd<'_>,
+        name_os: &OsStr,
+        path: &[u8],
+    ) -> Result<Option<Disk>, CliError> {
+        let Some(rec) = old.records.get(path) else {
+            return Ok(None);
+        };
+        if matches!(
+            rec.state,
+            PathState::Normal(Entry {
+                kind: EntryKind::Symlink,
+                ..
+            })
+        ) {
+            return Ok(None);
+        }
+        let Some(rec_fp) = rec.fingerprint else {
+            return Ok(None);
+        };
+        let Some(recorded_id) = rec.state.disk_content() else {
+            return Ok(None);
+        };
+        if rec.mtime_ns == 0 || rec_fp.ctime_ns == 0 {
+            return Ok(None);
+        }
+        let old_written_ns = old.written_ms.checked_mul(1_000_000);
+        let threshold = rec_fp.ctime_ns.checked_add(FAST_PATH_MARGIN_NS);
+        let settled = matches!(
+            (threshold, old_written_ns),
+            (Some(t), Some(w)) if t < w && t < observed_ns
+        );
+        if !settled {
+            return Ok(None);
+        }
+        let Ok(st) = statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) else {
+            return Ok(None);
+        };
+        #[allow(clippy::unnecessary_cast)]
+        if FileType::from_raw_mode(st.st_mode as _) != FileType::RegularFile {
+            return Ok(None);
+        }
+        let fp = FileFingerprint::from_stat(&st);
+        if fp.dev != rec_fp.dev
+            || fp.ino != rec_fp.ino
+            || fp.size != rec.size
+            || fp.mtime_ns != rec.mtime_ns
+            || fp.ctime_ns != rec_fp.ctime_ns
+            || fp.mode != rec_fp.mode
+        {
+            return Ok(None);
+        }
+        let recorded_id = recorded_id.clone();
+        if !repo.store().contains(&recorded_id)? {
+            return Ok(None);
+        }
+        let stat = stat_of_unix(&st);
+        let exec = stat_exec_bit(&st);
+        let disk = Disk::File {
+            stat,
+            content: Some(recorded_id),
+            exec,
+        };
+        prepass_files.insert(
+            path.to_vec(),
+            PrepassFile {
+                fingerprint: fp,
+                observed_ns,
+                disk: disk.clone(),
+            },
+        );
+        note_settled_prepass_hit();
+        Ok(Some(disk))
+    }
+
+    fn inspect_with_store_inner(
+        &mut self,
+        store: &dyn ObjectStore,
+        path: &[u8],
+        with_content: bool,
+        allow_settled: bool,
+    ) -> Result<Disk, CliError> {
         #[cfg(not(unix))]
         {
+            let _ = allow_settled;
             self.inspect_via_path_with_store(store, path, with_content)
         }
         #[cfg(unix)]
@@ -209,6 +304,20 @@ impl<'a> Ctx<'a> {
                     Err(Errno::NOENT) => Ok(Disk::Absent),
                     Err(e) => Err(io_err(&abs_path_or_root(root, path), io::Error::from(e))),
                 };
+            }
+
+            if allow_settled {
+                if let Some(disk) = Self::try_settled_prepass(
+                    repo,
+                    &self.old,
+                    self.observed_ns,
+                    &mut self.prepass_files,
+                    parent_fd,
+                    name_os,
+                    path,
+                )? {
+                    return Ok(disk);
+                }
             }
 
             // Open regular files once via `openat(O_RDONLY | O_NOFOLLOW | O_CLOEXEC)`
@@ -410,7 +519,7 @@ impl<'a> Ctx<'a> {
             }
         }
         let batch = self.repo.store().batch();
-        let disk = self.inspect_with_store(&batch, path, true)?;
+        let disk = self.inspect_with_store_inner(&batch, path, true, false)?;
         match &disk {
             Disk::File { content, .. } | Disk::Link { content, .. } => {
                 let Some(id) = content.clone() else {

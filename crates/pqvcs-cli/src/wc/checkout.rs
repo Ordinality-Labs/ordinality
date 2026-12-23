@@ -33,6 +33,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::ops::Bound::{Excluded, Included};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 #[cfg(any(test, not(feature = "fault-injection")))]
 use std::time::Duration;
 
@@ -46,7 +47,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
 #[cfg(unix)]
-use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags};
+use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags, FileType};
 
 use crate::error::CliError;
 use crate::keys::Signer;
@@ -54,6 +55,10 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, Repo};
 use crate::wc::conflict;
 use crate::wc::portable::{is_hfs_repository_alias, windows_name_problem, NameFolding, Problem};
+#[cfg(not(target_os = "linux"))]
+use crate::wc::state::fingerprint_of_metadata;
+#[cfg(unix)]
+use crate::wc::state::WcFingerprint;
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
@@ -1282,6 +1287,9 @@ struct Ctx<'a> {
     /// conservative racy-clean reference for single-read Step 4 rechecks.
     #[cfg(unix)]
     observed_ns: u64,
+    /// Remaining Step 4 staging uses per target `ObjectId` so cached blobs can
+    /// serve duplicate paths and be freed immediately after their last use.
+    remaining_blob_uses: HashMap<ObjectId, usize>,
 }
 
 impl<'a> Ctx<'a> {
@@ -1351,6 +1359,7 @@ impl<'a> Ctx<'a> {
             prepass_files: HashMap::new(),
             #[cfg(unix)]
             observed_ns: now_ns(),
+            remaining_blob_uses: HashMap::new(),
         })
     }
 
@@ -1926,8 +1935,8 @@ impl<'a> Ctx<'a> {
 
     /// Records `state` at `path`, with the disk's size and modification time.
     fn set_record(&mut self, path: &[u8], state: PathState) {
-        let (size, mtime) = if matches!(&state, PathState::Unmaterialized { .. }) {
-            (0, 0)
+        let (size, mtime, fingerprint) = if matches!(&state, PathState::Unmaterialized { .. }) {
+            (0, 0, None)
         } else {
             #[cfg(unix)]
             {
@@ -1938,25 +1947,55 @@ impl<'a> Ctx<'a> {
                         Ok(DirLookup::Dir(parent_fd)) => {
                             match statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
                                 Ok(st) => {
-                                    (u64::try_from(st.st_size).unwrap_or(0), stat_mtime_ns(&st))
+                                    #[allow(clippy::unnecessary_cast)]
+                                    let fp = (FileType::from_raw_mode(st.st_mode as _)
+                                        == FileType::RegularFile)
+                                        .then(|| {
+                                            let f = FileFingerprint::from_stat(&st);
+                                            WcFingerprint {
+                                                dev: f.dev,
+                                                ino: f.ino,
+                                                ctime_ns: f.ctime_ns,
+                                                mode: f.mode,
+                                            }
+                                        });
+                                    (
+                                        u64::try_from(st.st_size).unwrap_or(0),
+                                        stat_mtime_ns(&st),
+                                        fp,
+                                    )
                                 }
-                                Err(_) => (0, 0),
+                                Err(_) => (0, 0, None),
                             }
                         }
                         #[cfg(not(target_os = "linux"))]
                         Ok(DirLookup::SearchOnly) => abs_path(root, path)
                             .and_then(|a| fs::symlink_metadata(a).ok())
-                            .map_or((0, 0), |m| (m.len(), mtime_ns(&m))),
-                        _ => (0, 0),
+                            .map_or((0, 0, None), |m| {
+                                let fp = m
+                                    .file_type()
+                                    .is_file()
+                                    .then(|| fingerprint_of_metadata(&m))
+                                    .flatten();
+                                (m.len(), mtime_ns(&m), fp)
+                            }),
+                        _ => (0, 0, None),
                     },
-                    None => (0, 0),
+                    None => (0, 0, None),
                 }
             }
             #[cfg(not(unix))]
             {
                 abs_path(self.root(), path)
                     .and_then(|a| fs::symlink_metadata(a).ok())
-                    .map_or((0, 0), |m| (m.len(), mtime_ns(&m)))
+                    .map_or((0, 0, None), |m| {
+                        let fp = m
+                            .file_type()
+                            .is_file()
+                            .then(|| fingerprint_of_metadata(&m))
+                            .flatten();
+                        (m.len(), mtime_ns(&m), fp)
+                    })
             }
         };
         match &state {
@@ -1974,6 +2013,7 @@ impl<'a> Ctx<'a> {
                 state,
                 size,
                 mtime_ns: mtime,
+                fingerprint,
             },
         );
     }
@@ -1993,6 +2033,7 @@ impl<'a> Ctx<'a> {
     fn leave(&mut self, path: &[u8]) {
         if let Some(r) = self.next.records.get_mut(path) {
             r.mtime_ns = 0;
+            r.fingerprint = None;
         }
         self.report.left.push(path.to_vec());
     }
@@ -2371,6 +2412,28 @@ impl<'a> Ctx<'a> {
         self.stage_write_with_mode(path, e, false)
     }
 
+    /// Returns cached decoded blob bytes for `target` from planning, releasing
+    /// the entry from `TreeCache` once its last Step 4 consumer takes it.
+    fn take_cached_blob(&mut self, target: &ObjectId) -> Option<Rc<[u8]>> {
+        let last_use = match self.remaining_blob_uses.get_mut(target) {
+            Some(n) => {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    self.remaining_blob_uses.remove(target);
+                    true
+                } else {
+                    false
+                }
+            }
+            None => true,
+        };
+        if last_use {
+            self.cache.take_blob(target)
+        } else {
+            self.cache.get_blob(target)
+        }
+    }
+
     fn stage_write_with_mode(
         &mut self,
         path: &[u8],
@@ -2391,13 +2454,17 @@ impl<'a> Ctx<'a> {
 
         match e.kind {
             EntryKind::File | EntryKind::Executable => {
-                let (temp, pending_sync) = match self.stage_object_file_recreating_parents(
-                    path,
-                    &abs,
-                    &e.target,
-                    e.kind == EntryKind::Executable,
-                    use_syncfs,
-                )? {
+                let exec = e.kind == EntryKind::Executable;
+                let staged = if let Some(bytes) = self.take_cached_blob(&e.target) {
+                    note_blob_handoff_hit();
+                    self.stage_file_recreating_parents(path, &abs, &bytes, exec, use_syncfs)?
+                } else {
+                    note_blob_handoff_miss();
+                    self.stage_object_file_recreating_parents(
+                        path, &abs, &e.target, exec, use_syncfs,
+                    )?
+                };
+                let (temp, pending_sync) = match staged {
                     Ok(staged) => staged,
                     Err(early) => return Ok(early),
                 };
@@ -2412,12 +2479,21 @@ impl<'a> Ctx<'a> {
                 })
             }
             EntryKind::Symlink => {
-                let bytes = read_file(self.store(), &e.target)?;
-                if cfg!(windows) && std::str::from_utf8(&bytes).is_err() {
+                let cached = self.take_cached_blob(&e.target);
+                let owned_bytes;
+                let bytes: &[u8] = if let Some(ref b) = cached {
+                    note_blob_handoff_hit();
+                    b
+                } else {
+                    note_blob_handoff_miss();
+                    owned_bytes = read_file(self.store(), &e.target)?;
+                    &owned_bytes
+                };
+                if cfg!(windows) && std::str::from_utf8(bytes).is_err() {
                     return Ok(PreparedWrite::Unmat(reason_of(Problem::NotUtf8)));
                 }
                 let (temp, dir_link, pending_sync) =
-                    match self.stage_link_recreating_parents(path, &abs, &bytes, use_syncfs)? {
+                    match self.stage_link_recreating_parents(path, &abs, bytes, use_syncfs)? {
                         Ok(v) => v,
                         Err(early) => return Ok(early),
                     };
@@ -2924,11 +3000,7 @@ impl Drop for BatchGuard {
 
 /// The Rescue_Revisions' parent: the Working_Copy_Change's Revision before
 /// the command's Operation (the last one that isn't a rescue).
-fn rescue_parent(
-    store: &dyn ObjectStore,
-    idx: &OpIndex,
-    workspace: &str,
-) -> Result<ObjectId, CliError> {
+fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex, ws: &str) -> Result<ObjectId, CliError> {
     let op = idx
         .ops()
         .iter()
@@ -2940,7 +3012,7 @@ fn rescue_parent(
     let view_id = op.input_view.as_ref().unwrap_or(&op.output_view);
     let view = View::decode(&store.get(view_id)?).map_err(KernelError::from)?;
     Ok(view
-        .workspace(workspace.as_bytes())
+        .workspace(ws.as_bytes())
         .or_else(|| view.default_working_copy())
         .ok_or(KernelError::InvalidParams("workspace not found in view"))?
         .clone())
@@ -2965,7 +3037,8 @@ fn run(
         .map(|(p, _)| p.clone())
         .collect();
     let parent = rescue_parent(store, idx, repo.workspace())?;
-    let mut cache = TreeCache::new(store);
+    let (blob_budget, max_blob_bytes) = configured_blob_cache_budget();
+    let mut cache = TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes);
     let to_root = cache.load(to)?;
     let from_root = cache.load(from)?;
     let mut plan = Plan::default();
@@ -3163,6 +3236,21 @@ fn run(
         }
     }
     ctx.rescue_with_batch(rescue_batch, rescue)?;
+    #[cfg(test)]
+    note_blob_cache_peak(ctx.cache.peak_blob_bytes());
+    for (p, e) in &writes {
+        if actions.get(p) == Some(&Action::Proceed)
+            && matches!(
+                e.kind,
+                EntryKind::File | EntryKind::Executable | EntryKind::Symlink
+            )
+        {
+            let count = ctx.remaining_blob_uses.entry(e.target.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+    }
+    ctx.cache
+        .retain_blobs(|id| ctx.remaining_blob_uses.contains_key(id));
 
     // Persist the parent directories of planned Step 4 mutations before
     // touching the working copy so recovery flushes only directories that may

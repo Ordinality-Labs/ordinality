@@ -1488,7 +1488,21 @@ fn prepare_import(
         )?;
         let attrs_tree = probe.tree.unwrap_or_else(|| empty_tree.clone());
         let mut attrs = attrs_loader.load_in(object_store, &attrs_tree)?;
-        if probe.pruned && attrs.has_delegated_rules() {
+        let parent_attrs =
+            if probe.pruned || !probe.changed_attr_dirs.is_empty() || attrs.has_delegated_rules() {
+                parent_tree
+                    .as_ref()
+                    .map(|tree| attrs_loader.load_in(object_store, tree))
+                    .transpose()?
+            } else {
+                None
+            };
+        if probe.pruned
+            && (attrs.has_delegated_rules()
+                || parent_attrs
+                    .as_deref()
+                    .is_some_and(Attributes::has_delegated_rules))
+        {
             let full_probe = probe_attributes(
                 repo,
                 object_store,
@@ -1504,14 +1518,6 @@ fn prepare_import(
             let full_attrs_tree = full_probe.tree.unwrap_or_else(|| empty_tree.clone());
             attrs = attrs_loader.load_in(object_store, &full_attrs_tree)?;
         }
-        let parent_attrs = if !probe.changed_attr_dirs.is_empty() || attrs.has_delegated_rules() {
-            parent_tree
-                .as_ref()
-                .map(|tree| attrs_loader.load_in(object_store, tree))
-                .transpose()?
-        } else {
-            None
-        };
         let mut conversion = Conversion {
             repo,
             store: object_store,

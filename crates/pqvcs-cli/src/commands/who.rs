@@ -149,7 +149,7 @@ fn path_report(
     limit: usize,
     presentation: Presentation,
 ) -> Result<String, CliError> {
-    let names = tree_path::repo_names(repo.root(), cwd, path)?;
+    let names = tree_path::repo_names(repo.root(), cwd, path, repo.config().case_insensitive)?;
     let idx = super::open_index_read_only(repo)?;
     crate::git::import::warn_if_git_stale(repo, &idx);
     let mut listing =

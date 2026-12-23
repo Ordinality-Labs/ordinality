@@ -71,10 +71,10 @@ pub const ORIGIN_MERGE: u64 = 2;
 /// Conflict origin: rebase or duplicate.
 pub const ORIGIN_REBASE: u64 = 3;
 
-/// Operation type codes (M2 Requirement 5.2), in order: init, snapshot,
-/// save, undo, restore, agent run start, agent run end, undo by agent run,
-/// rescue, run closed.
-pub const OP_TYPES: [(u64, &str); 10] = [
+/// Local operation type codes covered by `vectors/history/operations.txt`, in
+/// order: init, snapshot, save, undo, restore, agent run start, agent run end,
+/// undo by agent run, rescue, run closed, rebase, merge, duplicate, tag.
+pub const OP_TYPES: [(u64, &str); 14] = [
     (1, "init"),
     (2, "snapshot"),
     (3, "save"),
@@ -85,6 +85,10 @@ pub const OP_TYPES: [(u64, &str); 10] = [
     (8, "undo-run"),
     (9, "rescue"),
     (10, "run-closed"),
+    (13, "rebase"),
+    (14, "merge"),
+    (15, "duplicate"),
+    (16, "tag"),
 ];
 
 /// Frame overhead of the Operation_Log (M2 Requirement 4.2): a 4-byte length

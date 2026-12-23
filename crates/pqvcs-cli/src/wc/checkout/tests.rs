@@ -247,6 +247,7 @@ fn fixed_wc_records(f: &Fixture) -> BTreeMap<Vec<u8>, WcRecord> {
         state: PathState::Normal(file(f, b"normal")),
         size: 6,
         mtime_ns: 7,
+        fingerprint: None,
     };
     let unmaterialized = WcRecord {
         state: PathState::Unmaterialized {
@@ -255,6 +256,7 @@ fn fixed_wc_records(f: &Fixture) -> BTreeMap<Vec<u8>, WcRecord> {
         },
         size: 0,
         mtime_ns: 0,
+        fingerprint: None,
     };
     let pending_removal = WcRecord {
         state: PathState::Pending {
@@ -264,6 +266,7 @@ fn fixed_wc_records(f: &Fixture) -> BTreeMap<Vec<u8>, WcRecord> {
         },
         size: 7,
         mtime_ns: 9,
+        fingerprint: None,
     };
     let pending_write = WcRecord {
         state: PathState::Pending {
@@ -273,6 +276,7 @@ fn fixed_wc_records(f: &Fixture) -> BTreeMap<Vec<u8>, WcRecord> {
         },
         size: 4,
         mtime_ns: 11,
+        fingerprint: None,
     };
     let states = [normal, unmaterialized, pending_removal, pending_write];
     let keys: Vec<&[u8]> = vec![
@@ -523,6 +527,10 @@ fn canonical_wc_state(f: &Fixture) -> Vec<u8> {
     s.written_ms = 0;
     for r in s.records.values_mut() {
         r.mtime_ns = 0;
+        if let Some(fp) = &mut r.fingerprint {
+            fp.ino = 0;
+            fp.ctime_ns = 0;
+        }
     }
     s.encode().unwrap()
 }
@@ -568,6 +576,7 @@ fn drop_records_scan_only_descendants_and_exact_ancestors() {
         state: PathState::Normal(file(&f, b"scaling")),
         size: 7,
         mtime_ns: 8,
+        fingerprint: None,
     };
 
     let mut one = scaling_records(&record, 10_000);
@@ -587,6 +596,7 @@ fn drop_record_scaling_measurement() {
         state: PathState::Normal(file(&f, b"scaling")),
         size: 7,
         mtime_ns: 8,
+        fingerprint: None,
     };
     for n in [1_000, 10_000, 100_000] {
         for legacy in [true, false] {
@@ -2823,5 +2833,331 @@ fn rescue_batches_prepass_and_step4_objects_durably_before_record() {
     assert_eq!(
         content_in(&f, step4_rev, "src/d0/f0.txt").unwrap(),
         b"step4-late-edit"
+    );
+}
+
+#[test]
+fn blob_handoff_reuses_planning_reads_and_respects_budget_and_manifests() {
+    struct BudgetReset;
+    impl Drop for BudgetReset {
+        fn drop(&mut self) {
+            checkout_probe::set_blob_cache_budget(None);
+        }
+    }
+
+    let mut f = setup();
+    write(&f, "a.txt", b"initial-a");
+    write(&f, "b.txt", b"initial-b");
+    assert!(snap(&mut f));
+
+    // Part 1: Multiple changed Blob entries (including duplicate target ObjectId,
+    // an executable, and a symlink on Unix) fit within the default memory cap,
+    // so Step 4 stages every entry from the planning handoff cache without
+    // calling read_file / ObjectStore::get a second time.
+    let shared_blob = blob(&f, b"shared-payload-12345");
+    let unique_blob = blob(&f, b"unique-payload-67890");
+    let exec_blob = blob(&f, b"#!/bin/sh\necho hi\n");
+    let mut map = BTreeMap::new();
+    map.insert(
+        b"a.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: shared_blob.clone(),
+        },
+    );
+    map.insert(
+        b"b.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: shared_blob.clone(),
+        },
+    );
+    map.insert(
+        b"c.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: unique_blob.clone(),
+        },
+    );
+    map.insert(
+        b"run.sh".to_vec(),
+        Entry {
+            kind: EntryKind::Executable,
+            target: exec_blob.clone(),
+        },
+    );
+    #[cfg(unix)]
+    let expected_hits = {
+        let sym_blob = blob(&f, b"a.txt");
+        map.insert(
+            b"link".to_vec(),
+            Entry {
+                kind: EntryKind::Symlink,
+                target: sym_blob,
+            },
+        );
+        5u64
+    };
+    #[cfg(not(unix))]
+    let expected_hits = 4u64;
+
+    let to = tree_of(&f, &map);
+    checkout_probe::reset();
+    let r = go(&mut f, &to);
+    let counts = checkout_probe::counts();
+    assert_eq!(r.written.len(), expected_hits as usize);
+    assert_eq!(
+        counts.blob_handoff_hits, expected_hits,
+        "all blobs within budget should stage from handoff cache: {counts:?}"
+    );
+    assert_eq!(
+        counts.blob_handoff_misses, 0,
+        "no blob within budget should re-read from object store in Step 4: {counts:?}"
+    );
+    assert_eq!(read(&f, "a.txt").unwrap(), b"shared-payload-12345");
+    assert_eq!(read(&f, "b.txt").unwrap(), b"shared-payload-12345");
+    assert_eq!(read(&f, "c.txt").unwrap(), b"unique-payload-67890");
+    assert_eq!(read(&f, "run.sh").unwrap(), b"#!/bin/sh\necho hi\n");
+
+    // Part 2: Blobs exceeding the per-object or total cache budget and
+    // FileManifest targets must fall back to read_file / streaming without
+    // exceeding the configured byte budget.
+    let _reset = BudgetReset;
+    checkout_probe::set_blob_cache_budget(Some((16, 10)));
+
+    let small1 = file(&f, b"12345678"); // 8 bytes (fits: 8 <= 10, total 8 <= 16)
+    let small2 = file(&f, b"abcdefgh"); // 8 bytes (fits: 8 <= 10, total 16 <= 16)
+    let over_budget = file(&f, b"overflow"); // 8 bytes (exceeds remaining 0 budget)
+    let over_per_blob = file(&f, b"twelve-bytes"); // 12 bytes (exceeds max_blob_bytes 10)
+    let chunked_payload = vec![b'M'; 1_200_000]; // > 1 MiB -> stored as FileManifest
+    let manifest_id = store_file(
+        f.repo.store(),
+        f.repo.config().hash,
+        &chunked_payload,
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let manifest_entry = Entry {
+        kind: EntryKind::File,
+        target: manifest_id,
+    };
+
+    let mut map2 = BTreeMap::new();
+    map2.insert(b"s1.txt".to_vec(), small1);
+    map2.insert(b"s2.txt".to_vec(), small2);
+    map2.insert(b"over_budget.txt".to_vec(), over_budget);
+    map2.insert(b"over_single.txt".to_vec(), over_per_blob);
+    map2.insert(b"manifest.bin".to_vec(), manifest_entry);
+    let to2 = tree_of(&f, &map2);
+
+    checkout_probe::reset();
+    let r2 = go(&mut f, &to2);
+    let c2 = checkout_probe::counts();
+    assert_eq!(r2.written.len(), 5);
+    assert!(
+        c2.blob_cache_peak_bytes <= 16,
+        "blob cache must never exceed configured byte budget (16): {c2:?}"
+    );
+    assert_eq!(
+        c2.blob_handoff_hits, 2,
+        "only the two blobs fitting the 16-byte budget should hit: {c2:?}"
+    );
+    assert_eq!(
+        c2.blob_handoff_misses, 3,
+        "over-budget, oversized, and FileManifest targets must fall back: {c2:?}"
+    );
+    assert_eq!(read(&f, "s1.txt").unwrap(), b"12345678");
+    assert_eq!(read(&f, "s2.txt").unwrap(), b"abcdefgh");
+    assert_eq!(read(&f, "over_budget.txt").unwrap(), b"overflow");
+    assert_eq!(read(&f, "over_single.txt").unwrap(), b"twelve-bytes");
+    assert_eq!(read(&f, "manifest.bin").unwrap(), chunked_payload);
+}
+
+#[cfg(unix)]
+#[test]
+fn settled_prepass_skips_step3_read_and_falls_back_on_racy_or_modified_or_missing_object() {
+    let mut f = setup();
+    let initial_files = [
+        ("a.txt", b"alpha-01".as_slice()),
+        ("b.txt", b"bravo-02".as_slice()),
+        ("c.txt", b"charl-03".as_slice()),
+        ("d.txt", b"delta-04".as_slice()),
+        ("e.txt", b"echoo-05".as_slice()),
+        ("f.txt", b"foxtr-06".as_slice()),
+    ];
+    for (p, data) in initial_files {
+        write(&f, p, data);
+    }
+    // Let files settle past FAST_PATH_MARGIN_NS (2s), then snapshot (like `ord status`)
+    // so `.ord/wc-state` records settled Unix fingerprints with `written_ms > ctime_ns + 2s`.
+    std::thread::sleep(Duration::from_millis(2200));
+    assert!(snap(&mut f));
+
+    // Part 1: Settled regular files with matching wc-state fingerprints and
+    // present store objects skip Step 3 disk reads AND reuse Step 3 in Step 4.
+    let mut map1 = current_flat(&f);
+    map1 = with(map1, "a.txt", Some(file(&f, b"alpha-v2")));
+    map1 = with(map1, "b.txt", Some(file(&f, b"bravo-v2")));
+    let to1 = tree_of(&f, &map1);
+    checkout_probe::reset();
+    let r1 = go(&mut f, &to1);
+    let c1 = checkout_probe::counts();
+    assert_eq!(r1.written.len(), 2);
+    assert!(r1.rescues.is_empty());
+    assert_eq!(
+        c1.settled_prepass_hits, 2,
+        "settled files should hit Step 3 fast path: {c1:?}"
+    );
+    assert_eq!(
+        c1.recheck_hits, 2,
+        "settled files should also reuse Step 3 in Step 4: {c1:?}"
+    );
+    assert_eq!(
+        c1.file_reads, 0,
+        "settled files should require zero working-copy file reads: {c1:?}"
+    );
+    assert_eq!(read(&f, "a.txt").unwrap(), b"alpha-v2");
+    assert_eq!(read(&f, "b.txt").unwrap(), b"bravo-v2");
+
+    // Part 2: A file just written by Part 1 has a racy ctime_ns within
+    // FAST_PATH_MARGIN_NS, so it must fall back to full disk reads in Step 3
+    // and Step 4.
+    let mut map2 = current_flat(&f);
+    map2 = with(map2, "a.txt", Some(file(&f, b"alpha-v3")));
+    let to2 = tree_of(&f, &map2);
+    checkout_probe::reset();
+    let r2 = go(&mut f, &to2);
+    let c2 = checkout_probe::counts();
+    assert_eq!(r2.written.len(), 1);
+    assert_eq!(
+        c2.settled_prepass_hits, 0,
+        "racy file must not hit Step 3 settled fast path: {c2:?}"
+    );
+    assert_eq!(
+        c2.file_reads, 2,
+        "racy file must be read in both Step 3 and Step 4: {c2:?}"
+    );
+
+    // Part 3: Modified content with preserved mtime_ns and size still updates
+    // ctime_ns on Unix, forcing Step 3 fallback and rescue.
+    let c_path = root(&f).join("c.txt");
+    let c_mtime = fs::metadata(&c_path).unwrap().modified().unwrap();
+    fs::write(&c_path, b"MODIF-03").unwrap();
+    File::options()
+        .write(true)
+        .open(&c_path)
+        .unwrap()
+        .set_modified(c_mtime)
+        .unwrap();
+    let mut map3 = current_flat(&f);
+    map3 = with(map3, "c.txt", Some(file(&f, b"charl-v2")));
+    let to3 = tree_of(&f, &map3);
+    checkout_probe::reset();
+    let r3 = go(&mut f, &to3);
+    let c3 = checkout_probe::counts();
+    assert_eq!(c3.settled_prepass_hits, 0);
+    assert!(c3.file_reads >= 1);
+    assert_eq!(
+        r3.rescues.len(),
+        1,
+        "modified c.txt must be rescued: {r3:?}"
+    );
+    assert_eq!(
+        content_in(&f, &r3.rescues[0].revision, "c.txt").unwrap(),
+        b"MODIF-03"
+    );
+
+    // Part 4: Changed inode (atomic rename replacement with same size & mtime)
+    // must miss Step 3 settled fast path and rescue the replacement bytes.
+    let d_path = root(&f).join("d.txt");
+    let d_mtime = fs::metadata(&d_path).unwrap().modified().unwrap();
+    let d_tmp = root(&f).join(".tmp-replace-d");
+    fs::write(&d_tmp, b"INODE-04").unwrap();
+    File::options()
+        .write(true)
+        .open(&d_tmp)
+        .unwrap()
+        .set_modified(d_mtime)
+        .unwrap();
+    fs::rename(&d_tmp, &d_path).unwrap();
+    let mut map4 = current_flat(&f);
+    map4 = with(map4, "d.txt", Some(file(&f, b"delta-v2")));
+    let to4 = tree_of(&f, &map4);
+    checkout_probe::reset();
+    let r4 = go(&mut f, &to4);
+    let c4 = checkout_probe::counts();
+    assert_eq!(c4.settled_prepass_hits, 0);
+    assert!(c4.file_reads >= 1);
+    assert_eq!(
+        r4.rescues.len(),
+        1,
+        "replaced-inode d.txt must be rescued: {r4:?}"
+    );
+    assert_eq!(
+        content_in(&f, &r4.rescues[0].revision, "d.txt").unwrap(),
+        b"INODE-04"
+    );
+
+    // Part 5: Missing store object forces Step 3 fallback even when the disk
+    // fingerprint is settled and unchanged, re-storing the missing blob.
+    let old_e_id = WcState::load(&f.repo)
+        .unwrap()
+        .records
+        .get(b"e.txt".as_slice())
+        .unwrap()
+        .state
+        .disk_content()
+        .unwrap()
+        .clone();
+    let digest_hex = hex::encode(old_e_id.digest());
+    let obj_path = f
+        .repo
+        .dir()
+        .join("objects")
+        .join(old_e_id.alg().name())
+        .join(&digest_hex[..2])
+        .join(&digest_hex[2..]);
+    assert!(obj_path.exists(), "expected object file at {obj_path:?}");
+    fs::remove_file(&obj_path).unwrap();
+    assert!(!f.repo.store().contains(&old_e_id).unwrap());
+
+    let mut map5 = current_flat(&f);
+    map5 = with(map5, "e.txt", Some(file(&f, b"echoo-v2")));
+    let to5 = tree_of(&f, &map5);
+    checkout_probe::reset();
+    let r5 = go(&mut f, &to5);
+    let c5 = checkout_probe::counts();
+    assert_eq!(r5.written.len(), 1);
+    assert_eq!(
+        c5.settled_prepass_hits, 0,
+        "missing store object must disable Step 3 fast path: {c5:?}"
+    );
+    assert!(c5.file_reads >= 1);
+    assert!(
+        f.repo.store().contains(&old_e_id).unwrap(),
+        "fallback Step 3 read must re-store the missing object before replacing e.txt"
+    );
+
+    // Part 6: Older wc-state record without fingerprint metadata falls back to
+    // reading from disk in Step 3.
+    let mut state = WcState::load(&f.repo).unwrap();
+    state
+        .records
+        .get_mut(b"f.txt".as_slice())
+        .unwrap()
+        .fingerprint = None;
+    state.save(&f.repo).unwrap();
+
+    let mut map6 = current_flat(&f);
+    map6 = with(map6, "f.txt", Some(file(&f, b"foxtr-v2")));
+    let to6 = tree_of(&f, &map6);
+    checkout_probe::reset();
+    let r6 = go(&mut f, &to6);
+    let c6 = checkout_probe::counts();
+    assert_eq!(r6.written.len(), 1);
+    assert_eq!(c6.settled_prepass_hits, 0);
+    assert_eq!(
+        c6.file_reads, 1,
+        "record without fingerprint must read in Step 3 (and reuse in Step 4): {c6:?}"
     );
 }

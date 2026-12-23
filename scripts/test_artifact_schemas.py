@@ -8,8 +8,10 @@ Runs completely offline using the Python stdlib validator in
 
 from __future__ import annotations
 
+import concurrent.futures
 import copy
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -887,6 +889,30 @@ SCHEMA_BUILDERS = {
 }
 
 
+def _load_draft202012_validator() -> Any | None:
+    try:
+        from jsonschema import Draft202012Validator
+    except ImportError:
+        return None
+    return Draft202012Validator
+
+
+def _run_check_jsonschema(
+    check_jsonschema: str, schema_path: Path, fixture_path: Path
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            check_jsonschema,
+            "--schemafile",
+            str(schema_path),
+            str(fixture_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 class ArtifactSchemaValidationTests(unittest.TestCase):
     def test_discovers_exact_seven_artifact_schemas(self) -> None:
         discovered = tuple(
@@ -896,11 +922,20 @@ class ArtifactSchemaValidationTests(unittest.TestCase):
         self.assertEqual(discovered, EXPECTED_SCHEMAS)
 
     def test_all_seven_schemas_pass_draft_2020_12_metaschema(self) -> None:
+        loaded_schemas: list[tuple[str, dict[str, Any]]] = []
         for rel_path in EXPECTED_SCHEMAS:
             with self.subTest(schema=rel_path):
                 schema = load_json_strict(REPO_ROOT / rel_path)
+                loaded_schemas.append((rel_path, schema))
                 errors = validate_metaschema(schema, source=rel_path)
                 self.assertEqual(errors, [], f"{rel_path} metaschema errors: {errors}")
+
+        validator_cls = _load_draft202012_validator()
+        if validator_cls is not None:
+            for rel_path, schema in loaded_schemas:
+                with self.subTest(schema=rel_path, validator="jsonschema"):
+                    validator_cls.check_schema(schema)
+            return
 
         check_jsonschema = shutil.which("check-jsonschema")
         if check_jsonschema:
@@ -951,37 +986,71 @@ class ArtifactSchemaValidationTests(unittest.TestCase):
         self.assertTrue(validate_metaschema(unknown_keyword))
 
     def test_all_seven_schemas_accept_positive_fixtures(self) -> None:
-        check_jsonschema = shutil.which("check-jsonschema")
-        with tempfile.TemporaryDirectory(prefix="ord-schema-test-") as tmpdir:
-            for rel_path, builder in SCHEMA_BUILDERS.items():
-                with self.subTest(schema=rel_path):
-                    schema = load_json_strict(REPO_ROOT / rel_path)
-                    fixture = builder()
-                    errors = validate_instance(fixture, schema)
-                    self.assertEqual(
-                        errors, [], f"{rel_path} rejected positive fixture: {errors}"
+        validator_cls = _load_draft202012_validator()
+        check_jsonschema = (
+            None if validator_cls is not None else shutil.which("check-jsonschema")
+        )
+        prepared: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
+        for rel_path, builder in SCHEMA_BUILDERS.items():
+            with self.subTest(schema=rel_path):
+                schema = load_json_strict(REPO_ROOT / rel_path)
+                fixture = builder()
+                errors = validate_instance(fixture, schema)
+                self.assertEqual(
+                    errors, [], f"{rel_path} rejected positive fixture: {errors}"
+                )
+                prepared.append((rel_path, schema, fixture))
+
+        if validator_cls is not None:
+            for rel_path, schema, fixture in prepared:
+                with self.subTest(schema=rel_path, validator="jsonschema"):
+                    validator = validator_cls(
+                        schema, format_checker=validator_cls.FORMAT_CHECKER
                     )
-                    if check_jsonschema:
-                        fixture_path = Path(tmpdir) / f"{Path(rel_path).stem}.json"
-                        fixture_path.write_text(
-                            json.dumps(fixture, indent=2), encoding="utf-8"
-                        )
-                        proc = subprocess.run(
-                            [
+                    js_errors = sorted(
+                        validator.iter_errors(fixture), key=lambda err: list(err.path)
+                    )
+                    self.assertEqual(
+                        js_errors,
+                        [],
+                        f"jsonschema Draft202012Validator rejected {rel_path}: {js_errors}",
+                    )
+            return
+
+        if check_jsonschema:
+            with tempfile.TemporaryDirectory(prefix="ord-schema-test-") as tmpdir:
+                jobs: list[tuple[str, Path, Path]] = []
+                for rel_path, _schema, fixture in prepared:
+                    fixture_path = Path(tmpdir) / f"{Path(rel_path).stem}.json"
+                    fixture_path.write_text(
+                        json.dumps(fixture, indent=2), encoding="utf-8"
+                    )
+                    jobs.append((rel_path, REPO_ROOT / rel_path, fixture_path))
+
+                max_workers = max(1, min(len(jobs), os.cpu_count() or 1))
+                with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=max_workers
+                ) as executor:
+                    futures = [
+                        (
+                            rel_path,
+                            executor.submit(
+                                _run_check_jsonschema,
                                 check_jsonschema,
-                                "--schemafile",
-                                str(REPO_ROOT / rel_path),
-                                str(fixture_path),
-                            ],
-                            capture_output=True,
-                            text=True,
-                            check=False,
+                                schema_path,
+                                fixture_path,
+                            ),
                         )
-                        self.assertEqual(
-                            proc.returncode,
-                            0,
-                            f"check-jsonschema rejected {rel_path}:\n{proc.stdout}\n{proc.stderr}",
-                        )
+                        for rel_path, schema_path, fixture_path in jobs
+                    ]
+                    for rel_path, future in futures:
+                        with self.subTest(schema=rel_path, validator="check-jsonschema"):
+                            proc = future.result()
+                            self.assertEqual(
+                                proc.returncode,
+                                0,
+                                f"check-jsonschema rejected {rel_path}:\n{proc.stdout}\n{proc.stderr}",
+                            )
 
     def test_oneof_and_variant_positive_fixtures(self) -> None:
         # Public release gate: pending + refused signoffs, active naming hold.

@@ -141,7 +141,14 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let paths: Vec<Vec<Vec<u8>>> = args
         .paths
         .iter()
-        .map(|path| tree_path::repo_names(repo.root(), ctx.work_dir(), path))
+        .map(|path| {
+            tree_path::repo_names(
+                repo.root(),
+                ctx.work_dir(),
+                path,
+                repo.config().case_insensitive,
+            )
+        })
         .collect::<Result<_, _>>()?;
     let now_ms = SystemClock.now();
     let since_ms = args
@@ -626,18 +633,15 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             1
         });
         if query.all {
-            for (_, rev) in view.workspaces() {
-                roots.push(rev.clone());
-            }
-            for (_, rev) in view.branches() {
-                roots.push(rev.clone());
-            }
-            for (_, rev) in view.tags() {
-                roots.push(rev.clone());
-            }
-            for (_, rev) in self.ensure_git_metadata()?.mapping.remote_branches() {
-                roots.push(rev);
-            }
+            roots.extend(view.workspaces().iter().map(|(_, rev)| rev.clone()));
+            roots.extend(view.branches().iter().map(|(_, rev)| rev.clone()));
+            roots.extend(view.tags().iter().map(|(_, rev)| rev.clone()));
+            roots.extend(
+                self.ensure_git_metadata()?
+                    .mapping
+                    .remote_branches()
+                    .into_values(),
+            );
         } else {
             roots.push(current_wc.clone());
         }
