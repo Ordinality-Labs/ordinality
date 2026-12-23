@@ -641,7 +641,12 @@ if [[ -n "$ci_build" ]]; then
         exit 1
     fi
     mkdir -p "$(dirname "$archive_file")"
-    step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    if command -v zstd >/dev/null 2>&1; then
+        step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+        step "prune unreferenced archive binaries" "$python" scripts/prune_nextest_archive.py --archive "$archive_file"
+    else
+        step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    fi
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
@@ -689,9 +694,10 @@ if [[ -n "$ci_static" ]]; then
     # Run independent checks concurrently with a bounded worker pool (longest first
     # to avoid straggler tails) while flushing logs in exact deterministic order below.
     # Full scripts/automation and scripts/m8-lab suites already run in check (linux automation),
-    # so scope --ci-static to test_stitch_snapshot.py and stitch_snapshot.py check (matching check.ps1).
+    # so keep only stitch_snapshot.py check (snapshot_drift) in --ci-static.
     worker_b_jobs="$(bg_job_limit)"
     (
+        export PYTHONDONTWRITEBYTECODE=1
         bg_pool_pids=()
         trap bg_pool_cleanup EXIT INT TERM
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
@@ -704,7 +710,6 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" .
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m5" "$python" -m unittest discover -s docs/m5 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m6" "$python" -m unittest discover -s docs/m6 -p 'test_*.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_tests" "$python" -m unittest discover -s scripts/automation -p 'test_stitch_snapshot.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
@@ -790,7 +795,6 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "conformance suites (docs/m8 static)" "$static_tmp/conformance_m8_static" || bg_rc=$?
     flush_bg_step "CLI user-guide documentation coverage" "$static_tmp/cli_docs" || bg_rc=$?
     flush_bg_step "M9 corpus, schema and byte-identical tests" "$static_tmp/m9_corpus" || bg_rc=$?
-    flush_bg_step "snapshot contract unit tests" "$static_tmp/snapshot_tests" || bg_rc=$?
     flush_bg_step "context doc and snapshot drift check" "$static_tmp/snapshot_drift" || bg_rc=$?
     flush_bg_step "artifact JSON Schema validation" "$static_tmp/artifact_schemas" || bg_rc=$?
     flush_bg_step "parallel rustfmt helper unit tests" "$static_tmp/check_fmt_tests" || bg_rc=$?
@@ -880,7 +884,7 @@ if [[ -n "$ci_shard" ]]; then
         if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
             printf '\033[36m==> offline cargo metadata cache warm; skipping cargo fetch\033[0m\n'
         elif [[ -n "$archive_file" && "$ci_shard" != "1" ]]; then
-            if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "count:${ci_shard}/4")"; then
+            if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "hash:${ci_shard}/4")"; then
                 archive_extracted=1
                 if printf '%s' "$list_json" | "$python" -c '
 import json, sys
@@ -919,15 +923,15 @@ sys.exit(1)
     fi
     if [[ -n "$archive_file" ]]; then
         if [[ -n "$archive_extracted" ]]; then
-            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --extracted-archive-dir "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --extracted-archive-dir "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "hash:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         else
-            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "hash:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         fi
         if [[ "$ci_shard" == "1" ]]; then
             step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --extracted-archive-dir "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
         fi
     else
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "hash:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         if [[ "$ci_shard" == "1" ]]; then
             step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
         fi

@@ -48,20 +48,13 @@ class CheckShStaticContractTest(unittest.TestCase):
         self.assertLess(prebuild_pos, worker_b_pos)
         self.assertLess(prebuild_pos, m4_pos)
 
-    def test_ci_static_scopes_automation_to_snapshot_and_skips_duplicate_m8_lab(self) -> None:
-        self.assertIn(
-            '"$python" -m unittest discover -s scripts/automation -p \'test_stitch_snapshot.py\'',
-            self.ci_static_code,
-        )
+    def test_ci_static_omits_duplicate_automation_and_m8_lab_and_keeps_snapshot_drift(self) -> None:
         self.assertIn(
             '"$python" scripts/automation/stitch_snapshot.py check',
             self.ci_static_code,
         )
-        # Must not duplicate full scripts/automation discovery or scripts/m8-lab in --ci-static.
-        self.assertNotRegex(
-            self.ci_static_code,
-            r'unittest\s+discover\s+-s\s+scripts/automation(?:\s|$)(?!-p\s+\'test_stitch_snapshot\.py\')',
-        )
+        # Must not duplicate scripts/automation unittest discovery or scripts/m8-lab in --ci-static.
+        self.assertNotIn("discover -s scripts/automation", self.ci_static_code)
         self.assertNotIn("scripts/m8-lab", self.ci_static_code)
         self.assertNotIn("m8_lab", self.ci_static_code)
 
@@ -99,7 +92,7 @@ class CheckShStaticContractTest(unittest.TestCase):
             "conformance_m8_static",
             "m9_corpus",
             "check_fmt_tests",
-            "snapshot_tests",
+            "snapshot_drift",
         ):
             self.assertIn(suite, launched)
 
