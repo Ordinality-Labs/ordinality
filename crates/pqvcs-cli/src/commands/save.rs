@@ -26,7 +26,7 @@ use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_view, strip_repo_prefix};
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
@@ -78,10 +78,10 @@ fn save_with_terminal(
     is_terminal: bool,
 ) -> Result<(), CliError> {
     let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let signer = current_signer(&repo, key_store, SystemClock.now())?;
-    let signer_kind = match &signer {
-        crate::keys::Signer::Device(_) => crate::hooks::SignerKind::Device,
-        crate::keys::Signer::Agent { .. } => crate::hooks::SignerKind::Agent,
+    let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
+        crate::hooks::SignerKind::Agent
+    } else {
+        crate::hooks::SignerKind::Device
     };
     if args.no_verify {
         if signer_kind == crate::hooks::SignerKind::Agent {
@@ -103,6 +103,7 @@ fn save_with_terminal(
     let message = if args.message.is_none() && is_terminal {
         let template = {
             let mut idx = super::open_index_write(&repo)?;
+            let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
             let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
             let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &include)?;
             print_snapshot_warnings(&report);
@@ -145,6 +146,7 @@ fn save_with_terminal(
     };
 
     let mut idx = super::open_index_write(&repo)?;
+    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
     let batch = repo.store().batch();
@@ -155,33 +157,33 @@ fn save_with_terminal(
         &batch,
         Some(&mut bridge),
     )?;
-    let proof_path = match &signer {
-        crate::keys::Signer::Agent { .. } => {
-            let intent = message.as_deref().unwrap_or("").as_bytes();
-            let snapshot = proof::capture_scan_with_store(
-                &repo,
-                &idx,
-                &scan,
-                CaptureInput {
-                    authority: AuthorityScope {
-                        authority_domain: repo.config().repository,
-                        authority_journal_id: repo.config().repository,
-                        target_log_id: repo.config().repository,
-                    },
-                    signer: &signer,
-                    intent,
+    let proof_path = if signer.is_agent() {
+        let resolved = signer.resolve()?;
+        let intent = message.as_deref().unwrap_or("").as_bytes();
+        let snapshot = proof::capture_scan_with_store(
+            &repo,
+            &idx,
+            &scan,
+            CaptureInput {
+                authority: AuthorityScope {
+                    authority_domain: repo.config().repository,
+                    authority_journal_id: repo.config().repository,
+                    target_log_id: repo.config().repository,
                 },
-                &batch,
-            )
-            .map_err(|error| match error {
-                proof::ProofSnapshotError::Cli(error) => error,
-                error => CliError::Proof(error.to_string()),
-            })?;
-            Some(create_agent_proof(
-                &repo, &batch, &signer, key_store, &snapshot,
-            )?)
-        }
-        crate::keys::Signer::Device(_) => None,
+                signer: resolved,
+                intent,
+            },
+            &batch,
+        )
+        .map_err(|error| match error {
+            proof::ProofSnapshotError::Cli(error) => error,
+            error => CliError::Proof(error.to_string()),
+        })?;
+        Some(create_agent_proof(
+            &repo, &batch, resolved, key_store, &snapshot,
+        )?)
+    } else {
+        None
     };
     print_snapshot_warnings(&scan.report);
 
@@ -249,7 +251,7 @@ fn save_with_terminal(
         created: &save_created,
         second_input: None,
     });
-    let op_ids = record_batch(&repo, &mut idx, &signer, &pending_ops)?;
+    let op_ids = record_batch(&repo, &mut idx, signer.resolve()?, &pending_ops)?;
     let op = op_ids
         .last()
         .cloned()

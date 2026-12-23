@@ -1,5 +1,5 @@
 use super::*;
-use crate::keys::device_signer;
+use crate::keys::{current_signer, device_signer};
 use pqvcs_kernel::history::ChangeId;
 use std::io::{BufRead, Cursor};
 use std::sync::atomic::{AtomicU64, Ordering};

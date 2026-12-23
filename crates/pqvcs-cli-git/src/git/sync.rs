@@ -33,7 +33,7 @@ use super::objects::{loose_object_exists, CatFile, CatFileCheck};
 use super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
 use super::MAX_EXPORT_MARKER_BYTES;
 use pqvcs_cli_core::display::escape;
-use pqvcs_cli_core::keys::Signer;
+use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
 use pqvcs_cli_core::wc::state::{PathState, WcState};
@@ -852,7 +852,7 @@ fn head_matches_plan(
 fn perform_index_update(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     git: &Git,
     cfg: &GitConfig,
     old_commit: Option<&GitId>,
@@ -1402,7 +1402,7 @@ fn planned_interference(planned: &GitSyncRecord, actual: &GitState) -> Interfere
 fn import_interference_if_needed(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     cfg: &GitConfig,
     source: Option<&GitState>,
     actual: &GitState,
@@ -1440,7 +1440,7 @@ fn export_sync_already_recorded(idx: &OpIndex, sync_id: &ObjectId, cursor: usize
 fn record_export_operation(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     format: pqvcs_kernel::git::ObjectFormat,
     state: GitState,
     commits: &[ObjectId],
@@ -1456,7 +1456,7 @@ fn record_export_operation(
     record(
         repo,
         idx,
-        signer,
+        signer.resolve()?,
         op_type::GIT_EXPORT,
         &view,
         std::slice::from_ref(&sync_id),
@@ -1485,7 +1485,7 @@ enum AttemptOutcome {
 fn export_once(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     mapping: &Mapping,
     expected: Option<&GitState>,
     observed: Option<GitState>,
@@ -1712,7 +1712,7 @@ fn export_once(
 pub fn export(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     mapping: &Mapping,
 ) -> Result<ExportSummary, CliError> {
     export_with_observed(repo, idx, signer, mapping, None)
@@ -1722,7 +1722,7 @@ pub fn export(
 pub fn export_with_observed(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     mapping: &Mapping,
     observed: Option<GitState>,
 ) -> Result<ExportSummary, CliError> {
@@ -1779,7 +1779,7 @@ pub fn export_with_observed(
 fn reimport_and_export(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     imports_left: usize,
     format: pqvcs_kernel::git::ObjectFormat,
     mut expected: Option<GitState>,
@@ -1874,7 +1874,7 @@ fn reimport_and_export(
 fn restore_sync_point(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     sync_id: Option<&ObjectId>,
 ) -> Result<(), CliError> {
     let Some(sync_id) = sync_id else {
@@ -1887,7 +1887,7 @@ fn restore_sync_point(
     record(
         repo,
         idx,
-        signer,
+        signer.resolve()?,
         op_type::GIT_IMPORT,
         &view,
         std::slice::from_ref(sync_id),
@@ -2116,7 +2116,7 @@ fn recovery_interference_baseline(
 pub fn import_before_snapshot_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     ctx: &mut crate::bridge_context::BridgeContext,
 ) -> Result<super::import::ImportSummary, CliError> {
     super::import::import_with_context(repo, idx, signer, ctx)
@@ -2138,7 +2138,11 @@ fn is_supersedeable_ref_conflict(error: &CliError) -> bool {
 }
 
 /// Resumes an interrupted export or pending Git index update before import.
-pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn resume_export(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
     resume_export_with_policy(repo, idx, signer, false)
 }
 
@@ -2149,7 +2153,7 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
 pub fn resume_export_for_recovery(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
     resume_export_with_policy(repo, idx, signer, true)
 }
@@ -2157,7 +2161,7 @@ pub fn resume_export_for_recovery(
 fn resume_export_with_policy(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     allow_supersede_ref_conflict: bool,
 ) -> Result<(), CliError> {
     if !marker_exists(repo) {

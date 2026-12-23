@@ -28,7 +28,7 @@ use crate::wc::state::{
 };
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 use pqvcs_cli_core::error::CliError;
-use pqvcs_cli_core::keys::Signer;
+use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
@@ -43,7 +43,7 @@ pub use helpers::{RevisionScan, SnapshotReport, Warning};
 pub fn snapshot(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<Option<ObjectId>, CliError> {
     let report = snapshot_with(repo, idx, signer, &[])?;
     for w in &report.warnings {
@@ -69,7 +69,7 @@ pub fn snapshot(
 pub fn snapshot_with(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     include: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
     let (report, _) =
@@ -82,7 +82,7 @@ pub fn snapshot_with(
 pub fn snapshot_with_rules(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     include: &[Vec<u8>],
     preserve_conflicts: &[Vec<u8>],
     git_rules: GitWcRules,
@@ -106,7 +106,7 @@ pub fn snapshot_with_rules(
 pub fn snapshot_preserving_conflicts(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     preserve_conflicts: &[Vec<u8>],
 ) -> Result<SnapshotReport, CliError> {
     let (report, _) = snapshot_with_rules(
@@ -127,7 +127,7 @@ pub fn snapshot_preserving_conflicts(
 pub fn record_scan(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     scan: RevisionScan,
 ) -> Result<SnapshotReport, CliError> {
     let (report, _) = record_scan_returning_state(repo, idx, signer, scan)?;
@@ -139,7 +139,7 @@ pub fn record_scan(
 pub fn record_scan_returning_state(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     scan: RevisionScan,
 ) -> Result<(SnapshotReport, WcState), CliError> {
     let RevisionScan {
@@ -153,7 +153,7 @@ pub fn record_scan_returning_state(
         report.op = Some(record(
             repo,
             idx,
-            signer,
+            signer.resolve()?,
             op_type::SNAPSHOT,
             &view,
             std::slice::from_ref(&rev),

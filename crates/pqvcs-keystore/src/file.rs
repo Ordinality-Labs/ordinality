@@ -11,15 +11,13 @@
 //! key directory is flushed. A directory-open or directory-flush error there is
 //! [`KeyStoreError::PublicationUncertain`]: publication happened, durability is
 //! uncertain. A retry must load the published key rather than generate a
-//! replacement. After all directory barriers succeed (either at publication or
-//! on first confirmation), the store writes a private, empty per-entry
-//! durability marker (`<dir>/.<entry>.durable`, mode 0600 on Unix) on a
-//! best-effort basis so subsequent loads of an already-durable key can skip
-//! redundant ancestor-directory `fsync` calls. When the marker is absent or
-//! invalid (for example after an uncertain publication, for an externally
-//! created key, or in a read-only directory), `confirm_durability` runs the
-//! full directory and ancestry barriers before returning the key. Where hard
-//! links fail, the complete
+//! replacement. After a key's directory and ancestry barriers succeed, the
+//! store records a per-entry durability confirmation file (`<entry>.durable`)
+//! bound to that key's `Key_ID`. Subsequent loads of an already-confirmed key
+//! skip repeated ancestor directory `fsync` barriers; unconfirmed keys (such
+//! as after an earlier uncertain publication or an externally created key)
+//! still run the full barrier and record confirmation only after it succeeds.
+//! Where hard links fail, the complete
 //! temporary file is renamed into place with a rename that refuses to replace
 //! (`renameat2(RENAME_NOREPLACE)` on Linux and Android, `renameatx_np(RENAME_EXCL)`
 //! on Apple systems), so a reader never sees a partial key and `AlreadyExists`
@@ -28,7 +26,8 @@
 //! changed. Key directory creation flushes every parent directory on Unix,
 //! including on retries after a partial creation attempt. No call ever
 //! rewrites, renames or deletes an existing
-//! entry, and the store makes no file other than the entry and its own
+//! entry or rival file, and the store makes no file other than the entry, its
+//! per-entry durability confirmation marker, and its own
 //! temporary file. Windows has no portable directory fsync, so durability
 //! there remains the platform's best effort.
 //!
@@ -57,9 +56,6 @@ use pqvcs_kernel::KernelError;
 use zeroize::Zeroizing;
 
 use crate::error::KeyStoreError;
-
-mod durability;
-use durability::{has_valid_marker_file, record_marker_file};
 
 /// Which half of a directory synchronization fails in a test.
 #[cfg(all(test, unix))]
@@ -114,6 +110,8 @@ pub const DEVICE_KEY_DIR_NAME: &str = "pqvcs";
 /// composite vector is 428 bytes with `\r\n`. The 512-byte cap accepts both
 /// with headroom while refusing arbitrary large reads.
 pub const MAX_KEY_FILE_LEN: usize = 512;
+mod durability;
+pub use durability::durability_marker_name;
 
 /// The Device_Key entry name for an algorithm binding (Requirement 7.5).
 pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {
@@ -122,11 +120,6 @@ pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {
         SigAlgorithm::InterimMlDsa87EcdsaP384 => "device-key-default-interim",
         SigAlgorithm::MlDsa87 => "device-key-strict",
     }
-}
-
-/// The per-entry durability marker file name inside a key directory.
-pub fn durability_marker_name(entry: &str) -> String {
-    format!(".{entry}.durable")
 }
 
 /// Whether [`KeyStore::load_or_create`] created the key.
@@ -245,7 +238,7 @@ impl KeyStore {
         self.dir.join(entry)
     }
 
-    /// The per-entry durability marker file for `entry`.
+    /// The durability confirmation marker file for `entry`.
     pub fn durability_marker_path(&self, entry: &str) -> PathBuf {
         self.dir.join(durability_marker_name(entry))
     }
@@ -271,15 +264,13 @@ impl KeyStore {
     }
 
     /// Establishes the directory barriers for an existing `entry` before it
-    /// is used as a durable key. When a valid per-entry durability marker is
-    /// already present, the directory barriers were previously completed and
-    /// are skipped. Otherwise this flushes the key directory after its
-    /// ancestry, closing the window left by an earlier uncertain publication,
-    /// partially flushed directory creation, or externally created key, and
-    /// records the durability marker (best-effort) once the barrier succeeds.
+    /// is used as a durable key. Skips directory and ancestry `fsync` barriers
+    /// when `entry` already has a valid durability confirmation matching its
+    /// `Key_ID`; otherwise flushes the key directory after its ancestry and
+    /// records confirmation only after the flush succeeds.
     pub fn confirm_durability(&self, entry: &str) -> Result<(), KeyStoreError> {
-        if self.has_valid_durability_marker(entry) {
-            return Ok(());
+        if let Ok((key, _pair)) = self.load_existing(entry) {
+            return self.confirm_durability_for(entry, key.key_id());
         }
         sync_dir_and_parents(&self.dir).map_err(|(_path, source)| {
             KeyStoreError::PublicationUncertain {
@@ -287,36 +278,15 @@ impl KeyStore {
                 dir: self.dir.clone(),
                 source,
             }
-        })?;
-        self.record_durability_marker(entry);
-        Ok(())
-    }
-
-    /// Returns `true` when `entry` has a valid, private, empty durability
-    /// marker in `self.dir`. Any missing, symlinked, non-regular, non-empty,
-    /// or improperly permissioned marker returns `false` so the caller falls
-    /// back to the full directory barrier.
-    fn has_valid_durability_marker(&self, entry: &str) -> bool {
-        let marker_name = durability_marker_name(entry);
-        let marker_path = self.dir.join(&marker_name);
-        has_valid_marker_file(&self.dir, &marker_name, &marker_path)
-    }
-
-    /// Best-effort creation of the per-entry durability marker after all
-    /// directory barriers have succeeded. Never fails the caller if the key
-    /// directory is read-only or another process created the marker first.
-    fn record_durability_marker(&self, entry: &str) {
-        let marker_name = durability_marker_name(entry);
-        let marker_path = self.dir.join(&marker_name);
-        record_marker_file(&self.dir, &marker_name, &marker_path);
+        })
     }
 
     /// Loads `entry`, or creates it with a new `profile` key if it doesn't
     /// exist (Requirements 7.1, 7.3, 7.6). When two runs create it at once,
-    /// both return the one key that was kept. Before an existing key is
-    /// returned, the key directory and its ancestry are flushed: an earlier
-    /// uncertain publication is otherwise indistinguishable from a durable
-    /// key, so this retry path conservatively establishes the barrier.
+    /// both return the one key that was kept. Existing keys with a valid
+    /// durability confirmation skip repeated directory and ancestry flushes;
+    /// newly created, lost-race, or unconfirmed keys flush first and record
+    /// confirmation only after the barrier succeeds.
     pub fn load_or_create(
         &self,
         entry: &str,
@@ -329,11 +299,10 @@ impl KeyStore {
     /// Loads `entry` and returns its validated [`KeyPair`], or creates it with
     /// a new `profile` key if it doesn't exist (Requirements 7.1, 7.3, 7.6).
     /// Drops and zeroizes the [`SecretKey`] before returning. When two runs
-    /// create it at once, both return the one key that was kept. Before an
-    /// existing key is returned, the key directory and its ancestry are
-    /// flushed: an earlier uncertain publication is otherwise
-    /// indistinguishable from a durable key, so this retry path conservatively
-    /// establishes the barrier.
+    /// create it at once, both return the one key that was kept. Existing keys
+    /// with a valid durability confirmation skip repeated directory and
+    /// ancestry flushes; newly created, lost-race, or unconfirmed keys flush
+    /// first and record confirmation only after the barrier succeeds.
     pub fn load_or_create_key_pair(
         &self,
         entry: &str,
@@ -358,17 +327,20 @@ impl KeyStore {
         profile: Profile,
     ) -> Result<(SecretKey, KeyPair, Created), KeyStoreError> {
         if let Some((key, pair)) = self.load_with_pair(entry)? {
-            self.confirm_durability(entry)?;
+            self.confirm_durability_for(entry, key.key_id())?;
             return Ok((key, pair, Created::Existing));
         }
         self.create_dir()?;
         let (pair, secret) = KeyPair::generate_exportable(profile)?;
         let text = secret.to_text()?;
         match self.write_new(entry, &text)? {
-            Written::Created => Ok((secret, pair, Created::New)),
+            Written::Created => {
+                self.record_durability_confirmation(entry, secret.key_id());
+                Ok((secret, pair, Created::New))
+            }
             Written::LostRace => {
                 let (key, pair) = self.load_existing(entry)?;
-                self.confirm_durability(entry)?;
+                self.confirm_durability_for(entry, key.key_id())?;
                 Ok((key, pair, Created::Existing))
             }
         }
@@ -452,7 +424,6 @@ impl KeyStore {
             dir: self.dir.clone(),
             source,
         })?;
-        self.record_durability_marker(entry);
         Ok(Written::Created)
     }
 

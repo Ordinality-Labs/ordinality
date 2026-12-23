@@ -331,7 +331,7 @@ fn commit_wizard_resolution(
     crate::commands::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = crate::commands::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     crate::commands::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
 
     let pre_wc = load_working_copy(&repo, &idx)?;
@@ -405,10 +405,13 @@ fn commit_wizard_resolution(
 
     checkout::begin(&repo, &current.tree, &target_tree)
         .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
+    let resolved_signer = signer
+        .resolve()
+        .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        resolved_signer,
         op_type::RESTORE,
         &next_view,
         std::slice::from_ref(&resolved_id),
