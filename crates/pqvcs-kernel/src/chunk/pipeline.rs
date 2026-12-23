@@ -39,7 +39,7 @@ pub(super) fn slice_chunk(
 }
 
 /// Stores a batch of prepared objects and checks the store named every object with `alg`.
-fn put_prepared_batch_with(
+pub(super) fn put_prepared_batch_with(
     store: &dyn ObjectStore,
     alg: HashAlgorithm,
     objects: Vec<PreparedObject>,

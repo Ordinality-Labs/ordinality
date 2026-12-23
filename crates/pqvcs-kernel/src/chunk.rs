@@ -20,11 +20,13 @@ use crate::object::{
     check_object, decode_content_slice, encode_content, has_tag, Blob, Chunk, FileManifest,
     ObjectKind,
 };
-use crate::store::{available_parallel_workers, ObjectStore};
+use crate::store::{available_parallel_workers, try_map_parallel, ObjectStore};
 
 mod pipeline;
 
-use pipeline::{prepare_chunk, run_pipelined_chunks, slice_chunk, store_chunks_serial};
+use pipeline::{
+    prepare_chunk, put_prepared_batch_with, run_pipelined_chunks, slice_chunk, store_chunks_serial,
+};
 
 /// Maximum number of chunks processed in one parallel batch window.
 const MAX_BATCH_CHUNKS: usize = 64;
@@ -258,6 +260,30 @@ impl<R: io::Read> io::Read for RetryInterrupted<R> {
     }
 }
 
+/// Encodes, hashes, and stages one bounded window of streaming chunks in input order.
+fn flush_stream_window(
+    store: &dyn ObjectStore,
+    alg: HashAlgorithm,
+    window: &mut Vec<(Vec<u8>, u64)>,
+    chunks: &mut Vec<(ObjectId, u64)>,
+) -> Result<(), KernelError> {
+    if window.is_empty() {
+        return Ok(());
+    }
+    let batch = std::mem::take(window);
+    if let [(data, len)] = batch.as_slice() {
+        let id = put_with(store, alg, &encode_chunk(data)?)?;
+        chunks.push((id, *len));
+        return Ok(());
+    }
+    let prepared = try_map_parallel(&batch, |(data, _)| prepare_chunk(alg, data))?;
+    let ids = put_prepared_batch_with(store, alg, prepared)?;
+    for (id, (_, len)) in ids.into_iter().zip(batch) {
+        chunks.push((id, len));
+    }
+    Ok(())
+}
+
 /// Streams a file from `reader` into `store` and returns its Object_ID and
 /// total byte length.
 ///
@@ -293,10 +319,11 @@ pub fn store_file_reader<R: io::Read>(
         level,
     );
     let mut chunks = Vec::new();
+    let mut window: Vec<(Vec<u8>, u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
+    let mut window_bytes: u64 = 0;
     let mut total_length: u64 = 0;
     for chunk_res in cdc {
         let c = chunk_res.map_err(|e| KernelError::Io(io::Error::from(e)))?;
-        let id = put_with(store, alg, &encode_chunk(&c.data)?)?;
         let len = u64::try_from(c.length)
             .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
         total_length = total_length
@@ -304,8 +331,21 @@ pub fn store_file_reader<R: io::Read>(
             .ok_or(KernelError::InvalidParams(
                 "file longer than u64::MAX bytes",
             ))?;
-        chunks.push((id, len));
+        if !window.is_empty()
+            && (window.len() >= MAX_BATCH_CHUNKS
+                || window_bytes.saturating_add(len) > MAX_BATCH_BYTES)
+        {
+            flush_stream_window(store, alg, &mut window, &mut chunks)?;
+            window_bytes = 0;
+        }
+        window_bytes = window_bytes.saturating_add(len);
+        window.push((c.data, len));
+        if window.len() >= MAX_BATCH_CHUNKS {
+            flush_stream_window(store, alg, &mut window, &mut chunks)?;
+            window_bytes = 0;
+        }
     }
+    flush_stream_window(store, alg, &mut window, &mut chunks)?;
     let manifest = FileManifest {
         chunker_id: CHUNKER_ID.to_owned(),
         params: *params,

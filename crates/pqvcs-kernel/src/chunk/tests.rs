@@ -1030,3 +1030,123 @@ fn run_pipelined_chunks_propagates_worker_panic_without_deadlock() {
         "expected Io error for worker panic, got {err:?}"
     );
 }
+
+#[test]
+fn store_file_reader_multi_window_matches_store_file_bit_for_bit() {
+    use std::cell::RefCell;
+
+    struct NonSyncStore {
+        inner: MemoryStore,
+        puts: RefCell<usize>,
+    }
+
+    impl ObjectStore for NonSyncStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            *self.puts.borrow_mut() += 1;
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    // Small chunks over 2 MiB produce > MAX_BATCH_CHUNKS (64), exercising multiple windows.
+    let data = filler(2 * MIB + 313);
+    let params = ChunkerParams {
+        min: 8 << 10,
+        avg: 16 << 10,
+        max: 32 << 10,
+        normalization: 1,
+    };
+
+    let ref_store = MemoryStore::new(HashAlgorithm::Sha384);
+    let ref_id = store_file(&ref_store, HashAlgorithm::Sha384, &data, &params).unwrap();
+    let ref_manifest_bytes = ref_store.get(&ref_id).unwrap();
+    let ref_manifest = manifest_of(&ref_store, &ref_id);
+    assert!(
+        ref_manifest.chunks.len() > MAX_BATCH_CHUNKS,
+        "test input must span multiple MAX_BATCH_CHUNKS windows, got {} chunks",
+        ref_manifest.chunks.len()
+    );
+
+    // MemoryStore via ShortReader (exercises short reads + EINTR + multi-window batching).
+    let mem = MemoryStore::new(HashAlgorithm::Sha384);
+    let (mem_id, mem_len) = store_file_reader(
+        &mem,
+        HashAlgorithm::Sha384,
+        ShortReader::new(&data, 4099),
+        &params,
+    )
+    .unwrap();
+    assert_eq!(mem_id, ref_id);
+    assert_eq!(mem_len, data.len() as u64);
+    assert_eq!(mem.get(&mem_id).unwrap(), ref_manifest_bytes);
+    assert_eq!(read_file(&mem, &mem_id).unwrap(), data);
+
+    // FsStore.
+    let dir_fs = crate::store::test_dir::TestDir::new("chunk-stream-multi-fs");
+    let fs_store = crate::store::FsStore::new(dir_fs.path(), HashAlgorithm::Sha384);
+    let (fs_id, fs_len) = store_file_reader(
+        &fs_store,
+        HashAlgorithm::Sha384,
+        io::Cursor::new(&data),
+        &params,
+    )
+    .unwrap();
+    assert_eq!(fs_id, ref_id);
+    assert_eq!(fs_len, data.len() as u64);
+    assert_eq!(fs_store.get(&fs_id).unwrap(), ref_manifest_bytes);
+    assert_eq!(read_file(&fs_store, &fs_id).unwrap(), data);
+
+    // FsStoreBatch.
+    let dir_batch = crate::store::test_dir::TestDir::new("chunk-stream-multi-batch");
+    let fs_store_b = crate::store::FsStore::new(dir_batch.path(), HashAlgorithm::Sha384);
+    let batch = fs_store_b.batch();
+    let (batch_id, batch_len) = store_file_reader(
+        &batch,
+        HashAlgorithm::Sha384,
+        io::Cursor::new(&data),
+        &params,
+    )
+    .unwrap();
+    batch.finish().unwrap();
+    assert_eq!(batch_id, ref_id);
+    assert_eq!(batch_len, data.len() as u64);
+    assert_eq!(fs_store_b.get(&batch_id).unwrap(), ref_manifest_bytes);
+    assert_eq!(read_file(&fs_store_b, &batch_id).unwrap(), data);
+
+    // !Sync store.
+    let non_sync = NonSyncStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        puts: RefCell::new(0),
+    };
+    let (ns_id, ns_len) = store_file_reader(
+        &non_sync,
+        HashAlgorithm::Sha384,
+        io::Cursor::new(&data),
+        &params,
+    )
+    .unwrap();
+    assert_eq!(ns_id, ref_id);
+    assert_eq!(ns_len, data.len() as u64);
+    assert_eq!(non_sync.get(&ns_id).unwrap(), ref_manifest_bytes);
+    assert!(*non_sync.puts.borrow() > MAX_BATCH_CHUNKS);
+    assert_eq!(read_file(&non_sync, &ns_id).unwrap(), data);
+
+    // Mismatched hash algorithm on multi-window stream is rejected.
+    let wrong_alg = MemoryStore::new(HashAlgorithm::Sha512);
+    assert!(matches!(
+        store_file_reader(
+            &wrong_alg,
+            HashAlgorithm::Sha384,
+            io::Cursor::new(&data),
+            &params
+        ),
+        Err(KernelError::InvalidParams(_))
+    ));
+}

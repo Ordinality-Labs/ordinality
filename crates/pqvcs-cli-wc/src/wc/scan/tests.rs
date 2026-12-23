@@ -603,3 +603,170 @@ fn symlink_fast_path_respects_racy_margin_and_non_symlink_records() {
         (EntryKind::Symlink, b"real_target".to_vec())
     );
 }
+
+#[test]
+fn racy_clean_scan_skips_puts_and_mixed_batches_preserve_order() {
+    use pqvcs_kernel::object::Blob;
+
+    struct CountingStore<'a> {
+        inner: &'a dyn ObjectStore,
+        puts: std::cell::RefCell<Vec<Vec<u8>>>,
+        batch_calls: std::cell::Cell<usize>,
+    }
+    impl ObjectStore for CountingStore<'_> {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.puts.borrow_mut().push(encoded.to_vec());
+            self.inner.put(encoded)
+        }
+        fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+            self.batch_calls.set(self.batch_calls.get() + 1);
+            for bytes in encoded {
+                self.puts.borrow_mut().push(bytes.to_vec());
+            }
+            self.inner.put_batch(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let mut f = setup();
+    // Create more than MAX_PENDING_FILES (64) files to exercise multiple parallel batches.
+    for i in 0..80usize {
+        write(
+            &f,
+            &format!("dir{:02}/file_{i:03}.txt", i % 4),
+            format!("payload-{i:03}").as_bytes(),
+        );
+    }
+    snap(&mut f);
+
+    // Force every record inside the 2-second racy-clean window (`!is_fresh`).
+    let mut racy_state = WcState::load(&f.repo).unwrap();
+    let max_mtime_ms = racy_state
+        .records
+        .values()
+        .map(|r| r.mtime_ns / 1_000_000)
+        .max()
+        .unwrap_or(0);
+    racy_state.written_ms = max_mtime_ms;
+    assert!(racy_state
+        .records
+        .values()
+        .all(|r| !racy_state.is_fresh(r, r.size, r.mtime_ns)));
+    racy_state.save(&f.repo).unwrap();
+
+    // Racy-clean scan must hash in parallel and skip all ObjectStore puts.
+    let racy_counter = CountingStore {
+        inner: f.repo.store(),
+        puts: std::cell::RefCell::new(Vec::new()),
+        batch_calls: std::cell::Cell::new(0),
+    };
+    let racy = scan_revision_with_store(&f.repo, &f.idx, &[], &racy_counter, GitWcRules::default())
+        .unwrap();
+    assert!(racy.changed.is_none());
+    assert!(racy.report.warnings.is_empty());
+    assert_eq!(
+        racy_counter.puts.borrow().len(),
+        0,
+        "racy-clean scan must perform zero object-store puts"
+    );
+    assert_eq!(
+        racy_counter.batch_calls.get(),
+        0,
+        "racy-clean scan must not call put_batch when no files changed"
+    );
+
+    // Mixed batch: unchanged racy-clean files + modified + new + unreadable (on Unix).
+    for i in [5usize, 17, 33, 66, 75] {
+        write(
+            &f,
+            &format!("dir{:02}/file_{i:03}.txt", i % 4),
+            format!("modified-{i:03}").as_bytes(),
+        );
+    }
+    for i in 0..5usize {
+        write(
+            &f,
+            &format!("dir{:02}/new_{i:03}.txt", i % 4),
+            format!("brand-new-{i:03}").as_bytes(),
+        );
+    }
+
+    #[cfg(unix)]
+    let unreadable_paths: Vec<(std::path::PathBuf, Vec<u8>)> = {
+        use std::os::unix::fs::PermissionsExt;
+        let candidates = [
+            (
+                root(&f).join("dir01/file_001.txt"),
+                b"dir01/file_001.txt".to_vec(),
+            ),
+            (
+                root(&f).join("dir03/file_071.txt"),
+                b"dir03/file_071.txt".to_vec(),
+            ),
+        ];
+        let mut locked = Vec::new();
+        for (abs, rel) in candidates {
+            fs::set_permissions(&abs, fs::Permissions::from_mode(0o000)).unwrap();
+            if fs::File::open(&abs).is_err() {
+                locked.push((abs, rel));
+            } else {
+                // Running as root: chmod 000 does not deny read.
+                fs::set_permissions(&abs, fs::Permissions::from_mode(0o644)).unwrap();
+            }
+        }
+        locked
+    };
+
+    let mixed_counter = CountingStore {
+        inner: f.repo.store(),
+        puts: std::cell::RefCell::new(Vec::new()),
+        batch_calls: std::cell::Cell::new(0),
+    };
+    let mixed =
+        scan_revision_with_store(&f.repo, &f.idx, &[], &mixed_counter, GitWcRules::default())
+            .unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (abs, _) in &unreadable_paths {
+            fs::set_permissions(abs, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let warning_paths: Vec<Vec<u8>> = mixed
+            .report
+            .warnings
+            .iter()
+            .filter_map(|w| match w {
+                Warning::Unreadable { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let expected_paths: Vec<Vec<u8>> =
+            unreadable_paths.into_iter().map(|(_, rel)| rel).collect();
+        assert_eq!(
+            warning_paths, expected_paths,
+            "unreadable warnings in mixed parallel batches must preserve walk order"
+        );
+    }
+
+    assert!(mixed.changed.is_some());
+    let blob_puts = mixed_counter
+        .puts
+        .borrow()
+        .iter()
+        .filter(|bytes| Blob::decode(bytes).is_ok())
+        .count();
+    assert_eq!(
+        blob_puts, 10,
+        "expected only the 5 modified + 5 new blobs to be stored, got {blob_puts}"
+    );
+    assert!(
+        mixed_counter.batch_calls.get() > 0,
+        "modified/new files should be staged via put_batch"
+    );
+}

@@ -172,8 +172,8 @@ pub(super) fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
     s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
-/// Stores `data` as one Blob, never chunked: symlink targets (Requirement 8.4).
-pub(super) fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
+/// Encodes `data` as one Blob, never chunked.
+pub(super) fn encode_blob(data: &[u8]) -> Result<Vec<u8>, KernelError> {
     let cap = if u32::try_from(data.len()).is_ok() {
         DomainTag::BLOB
             .name()
@@ -186,7 +186,12 @@ pub(super) fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectI
     };
     let mut e = Encoder::with_capacity(DomainTag::BLOB, cap);
     e.bytes(data);
-    Ok(store.put(&e.finish()?)?)
+    e.finish()
+}
+
+/// Stores `data` as one Blob, never chunked: symlink targets (Requirement 8.4).
+pub(super) fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
+    Ok(store.put(&encode_blob(data)?)?)
 }
 
 #[cfg(test)]

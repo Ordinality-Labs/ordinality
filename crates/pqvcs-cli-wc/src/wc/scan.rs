@@ -5,18 +5,22 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, File, Metadata};
-use std::io::{self, BufReader};
+use std::fs::{self, Metadata};
+use std::io::{self, BufReader, Read as _};
+use std::num::NonZeroUsize;
 use std::ops::Bound;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
-use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
+use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams, CHUNK_THRESHOLD};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
+use pqvcs_kernel::regular_file::{
+    open_read_only, read_bounded, read_bounded_following_symlinks, BoundedFile,
+};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -322,6 +326,8 @@ pub fn scan_revision_with_store_and_rules(
         new_state: WcState::new(started),
         seen: HashSet::new(),
         kept,
+        pending_files: Vec::new(),
+        pending_bytes: 0,
         report: SnapshotReport::default(),
     };
     // Requirement 5.1: a Repository with a Colocated_Git also reads Git's own
@@ -330,6 +336,7 @@ pub fn scan_revision_with_store_and_rules(
     // Steps 1 to 3.
     if excludes_read {
         scan.walk(repo.root(), b"", false)?;
+        scan.flush_pending_files()?;
     }
     // Step 4.
     scan.add_back(&opaque);
@@ -393,6 +400,15 @@ pub fn scan_revision_with_store_and_rules(
 
 mod paths;
 use paths::*;
+/// Maximum number of non-fresh files queued in one parallel hashing batch.
+const MAX_PENDING_FILES: usize = 64;
+
+/// Soft byte cap per parallel hashing batch to keep peak memory bounded.
+const MAX_PENDING_BYTES: u64 = 32 << 20;
+
+/// Upper bound on worker threads used for parallel working-copy file hashing.
+const MAX_SCAN_WORKERS: usize = 16;
+
 /// What reading a file gave.
 enum Read {
     /// Stored, with the number of bytes read.
@@ -401,6 +417,91 @@ enum Read {
     Gone,
     /// It couldn't be read; already recorded as unreadable.
     Failed,
+}
+
+/// A non-fresh regular file (under `CHUNK_THRESHOLD`) or `SymlinkAsFile` queued
+/// for parallel reading, encoding, and hashing.
+struct PendingFile {
+    abs: PathBuf,
+    path: Vec<u8>,
+    meta_len: u64,
+    mtime: u64,
+    fingerprint: Option<WcFingerprint>,
+    kind: EntryKind,
+    git_link_target: Option<ObjectId>,
+    link: bool,
+    known_id: Option<ObjectId>,
+}
+
+/// Result of reading and encoding one [`PendingFile`] on a worker thread.
+enum PendingOutcome {
+    /// File bytes hashed to `known_id`; skip `ObjectStore::put`.
+    Unchanged { id: ObjectId, size: u64 },
+    /// Encoded `Blob` ready to stage via `ObjectStore::put_batch`.
+    Modified { encoded: Vec<u8>, size: u64 },
+    /// Non-link file grew to `>= CHUNK_THRESHOLD` before reading; stream on main thread.
+    GrewToChunked,
+    /// File vanished after it was listed.
+    Gone,
+    /// File could not be opened or read safely.
+    Unreadable(String),
+    /// Non-I/O encoding/parameter failure.
+    Fatal(CliError),
+}
+
+/// Reads and encodes a queued file on a worker thread, hashing it only when
+/// `known_id` is present so unchanged racy-clean files skip `ObjectStore::put`.
+fn read_pending_file(item: &PendingFile, alg: HashAlgorithm) -> PendingOutcome {
+    let mut file = match open_read_only(&item.abs) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return PendingOutcome::Gone,
+        Err(e) => return PendingOutcome::Unreadable(e.to_string()),
+    };
+    let mut data = Vec::new();
+    if item.link {
+        if let Ok(cap) = usize::try_from(item.meta_len) {
+            let _ = data.try_reserve(cap.saturating_add(1).min(64 << 10));
+        }
+        if let Err(e) = file.read_to_end(&mut data) {
+            if e.kind() == io::ErrorKind::NotFound {
+                return PendingOutcome::Gone;
+            }
+            return PendingOutcome::Unreadable(e.to_string());
+        }
+    } else {
+        let threshold = match usize::try_from(CHUNK_THRESHOLD) {
+            Ok(t) => t,
+            Err(_) => {
+                return PendingOutcome::Fatal(
+                    KernelError::InvalidParams("chunk threshold does not fit in usize").into(),
+                );
+            }
+        };
+        if let Ok(cap) = usize::try_from(item.meta_len) {
+            let _ = data.try_reserve(cap.saturating_add(1).min(threshold));
+        }
+        if let Err(e) = file.take(CHUNK_THRESHOLD).read_to_end(&mut data) {
+            if e.kind() == io::ErrorKind::NotFound {
+                return PendingOutcome::Gone;
+            }
+            return PendingOutcome::Unreadable(e.to_string());
+        }
+        if data.len() >= threshold {
+            return PendingOutcome::GrewToChunked;
+        }
+    }
+    let size = u64::try_from(data.len()).unwrap_or(u64::MAX);
+    let encoded = match encode_blob(&data) {
+        Ok(bytes) => bytes,
+        Err(err) => return PendingOutcome::Fatal(err.into()),
+    };
+    if let Some(known) = &item.known_id {
+        let id = ObjectId::of_encoded(alg, &encoded);
+        if id == *known {
+            return PendingOutcome::Unchanged { id, size };
+        }
+    }
+    PendingOutcome::Modified { encoded, size }
 }
 
 /// One Snapshot's working state.
@@ -431,6 +532,10 @@ struct Scan<'a> {
     seen: HashSet<Vec<u8>>,
     /// Paths whose previous entries and records are kept as they were.
     kept: Vec<Vec<u8>>,
+    /// Bounded queue of non-fresh files waiting for parallel reading/hashing.
+    pending_files: Vec<PendingFile>,
+    /// Total metadata byte size of `pending_files`.
+    pending_bytes: u64,
     report: SnapshotReport,
 }
 
@@ -548,11 +653,13 @@ impl Scan<'_> {
                 // and tracked-entry retention still fire.
                 if !rel.is_empty() && matches!(nested_repository(abs), Ok(true)) {
                     if self.tracked_under(rel) {
+                        self.flush_pending_files()?;
                         self.kept.push(rel.to_vec());
                         self.warn(Warning::NestedRepository { path: rel.to_vec() });
                     }
                     return Ok(());
                 }
+                self.flush_pending_files()?;
                 self.unreadable(rel, &e);
                 return Ok(());
             }
@@ -578,6 +685,7 @@ impl Scan<'_> {
                 match nested_repository(abs) {
                     Ok(nested) => nested,
                     Err(e) => {
+                        self.flush_pending_files()?;
                         self.unreadable(rel, &e);
                         return Ok(());
                     }
@@ -587,6 +695,7 @@ impl Scan<'_> {
             };
             if is_nested {
                 if self.tracked_under(rel) {
+                    self.flush_pending_files()?;
                     self.kept.push(rel.to_vec());
                     self.warn(Warning::NestedRepository { path: rel.to_vec() });
                 }
@@ -616,6 +725,7 @@ impl Scan<'_> {
                 Ok(None) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => {
+                    self.flush_pending_files()?;
                     self.unreadable(rel, &format_args!(".gitignore: {e}"));
                     return Ok(());
                 }
@@ -623,6 +733,7 @@ impl Scan<'_> {
         }
         for (name, os) in names {
             let Some(name) = name else {
+                self.flush_pending_files()?;
                 let lossy = os.to_string_lossy().into_owned().into_bytes();
                 self.warn(Warning::BadName {
                     path: join(rel, &lossy),
@@ -638,6 +749,7 @@ impl Scan<'_> {
             let path = join(rel, &name);
             let hfs_alias = is_hfs_repository_alias(&name);
             if check_entry_name(&name).is_err() || hfs_alias {
+                self.flush_pending_files()?;
                 if hfs_alias && self.tracked_under(&path) {
                     self.kept.push(path.clone());
                 }
@@ -676,6 +788,7 @@ impl Scan<'_> {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(e) => {
+                self.flush_pending_files()?;
                 self.seen.insert(path.clone());
                 self.unreadable(&path, &e);
                 return Ok(());
@@ -698,11 +811,15 @@ impl Scan<'_> {
                     Ok(false) => {}
                     Ok(true) => {
                         if self.tracked_under(&path) {
+                            self.flush_pending_files()?;
                             self.kept.push(path.clone());
                             self.warn(Warning::NestedRepository { path });
                         }
                     }
-                    Err(e) => self.unreadable(&path, &e),
+                    Err(e) => {
+                        self.flush_pending_files()?;
+                        self.unreadable(&path, &e);
+                    }
                 }
                 return Ok(());
             }
@@ -744,6 +861,7 @@ impl Scan<'_> {
         } else {
             // A socket, device or FIFO: nothing to read, so the previous
             // entry stays rather than reading as deleted.
+            self.flush_pending_files()?;
             self.kept.push(path.clone());
             self.warn(Warning::OtherKind { path });
             Ok(())
@@ -783,11 +901,13 @@ impl Scan<'_> {
                 return Ok(());
             }
             Err(e) => {
+                self.flush_pending_files()?;
                 self.unreadable(&path, &e);
                 return Ok(());
             }
         };
         let Some(bytes) = os_bytes(target.as_os_str()) else {
+            self.flush_pending_files()?;
             self.unreadable(&path, &"the link target isn't valid Unicode");
             return Ok(());
         };
@@ -807,41 +927,9 @@ impl Scan<'_> {
         Ok(())
     }
 
-    /// Reads and stores the file, unless the record `known` describes it
-    /// (Requirement 8.7), in which case `known_id` is its content.
-    fn content(
-        &mut self,
-        abs: &Path,
-        path: &[u8],
-        meta: &Metadata,
-        known: Option<(&WcRecord, &ObjectId)>,
-        link: bool,
-    ) -> Result<Read, CliError> {
-        if let Some((rec, id)) = known {
-            if self.old_state.is_fresh(rec, meta.len(), mtime_ns(meta)) {
-                return Ok(Read::Stored(id.clone(), meta.len()));
-            }
-        }
-        if link {
-            return match fs::read(abs) {
-                Ok(data) => {
-                    let id = store_blob(self.batch, &data)?;
-                    Ok(Read::Stored(
-                        id,
-                        u64::try_from(data.len()).unwrap_or(u64::MAX),
-                    ))
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.seen.remove(path);
-                    Ok(Read::Gone)
-                }
-                Err(e) => {
-                    self.unreadable(path, &e);
-                    Ok(Read::Failed)
-                }
-            };
-        }
-
+    /// Streams a large (or grown) regular file through [`store_file_reader`]
+    /// using [`open_read_only`] to preserve symlink-escape and FIFO safety.
+    fn read_chunked_file(&mut self, abs: &Path, path: &[u8]) -> Result<Read, CliError> {
         struct SourceReader<R> {
             inner: R,
             read_err: Option<io::Error>,
@@ -862,7 +950,7 @@ impl Scan<'_> {
             }
         }
 
-        let file = match File::open(abs) {
+        let file = match open_read_only(abs) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.seen.remove(path);
@@ -894,6 +982,168 @@ impl Scan<'_> {
         }
     }
 
+    /// Reads, encodes, and hashes all queued [`PendingFile`]s across bounded
+    /// worker threads, skips `ObjectStore::put` for unchanged racy-clean files,
+    /// stages modified blobs in one `put_batch` call, and applies results in
+    /// enqueue order.
+    fn flush_pending_files(&mut self) -> Result<(), CliError> {
+        if self.pending_files.is_empty() {
+            return Ok(());
+        }
+        let pending = std::mem::take(&mut self.pending_files);
+        self.pending_bytes = 0;
+        let alg = self.alg;
+
+        let worker_count = pending.len().min(
+            std::thread::available_parallelism()
+                .map(NonZeroUsize::get)
+                .unwrap_or(1)
+                .min(MAX_SCAN_WORKERS),
+        );
+
+        let outcomes: Vec<PendingOutcome> = if worker_count <= 1 {
+            pending
+                .iter()
+                .map(|item| read_pending_file(item, alg))
+                .collect()
+        } else {
+            let next = AtomicUsize::new(0);
+            let pending_ref = pending.as_slice();
+            let all = std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(worker_count);
+                for _ in 0..worker_count {
+                    handles.push(scope.spawn(|| {
+                        let mut local = Vec::new();
+                        loop {
+                            let idx = next.fetch_add(1, AtomicOrdering::Relaxed);
+                            let Some(item) = pending_ref.get(idx) else {
+                                break;
+                            };
+                            local.push((idx, read_pending_file(item, alg)));
+                        }
+                        local
+                    }));
+                }
+
+                let mut collected = Vec::with_capacity(worker_count);
+                let mut panicked = false;
+                for handle in handles {
+                    match handle.join() {
+                        Ok(local) => collected.push(local),
+                        Err(_) => panicked = true,
+                    }
+                }
+                if panicked {
+                    return Err(CliError::from(KernelError::Io(io::Error::other(
+                        "parallel scan worker thread panicked",
+                    ))));
+                }
+                Ok(collected)
+            })?;
+
+            let mut slots: Vec<Option<PendingOutcome>> = (0..pending.len()).map(|_| None).collect();
+            for local in all {
+                for (idx, outcome) in local {
+                    if let Some(slot) = slots.get_mut(idx) {
+                        *slot = Some(outcome);
+                    }
+                }
+            }
+            let mut ordered = Vec::with_capacity(pending.len());
+            for slot in slots {
+                ordered.push(slot.ok_or_else(|| {
+                    KernelError::Io(io::Error::other("missing parallel scan worker output"))
+                })?);
+            }
+            ordered
+        };
+
+        // Surface the lowest-indexed fatal error before staging any blobs.
+        let mut to_put: Vec<&[u8]> = Vec::new();
+        for outcome in &outcomes {
+            match outcome {
+                PendingOutcome::Modified { encoded, .. } => to_put.push(encoded.as_slice()),
+                PendingOutcome::Fatal(_) => break,
+                PendingOutcome::Unchanged { .. }
+                | PendingOutcome::GrewToChunked
+                | PendingOutcome::Gone
+                | PendingOutcome::Unreadable(_) => {}
+            }
+        }
+        let has_fatal = outcomes
+            .iter()
+            .any(|outcome| matches!(outcome, PendingOutcome::Fatal(_)));
+        let stored_ids = if has_fatal || to_put.is_empty() {
+            Vec::new()
+        } else {
+            let ids = self.batch.put_batch(&to_put)?;
+            if ids.len() != to_put.len() {
+                return Err(KernelError::InvalidParams(
+                    "the store returned a different number of object IDs than requested",
+                )
+                .into());
+            }
+            ids
+        };
+        let mut stored_iter = stored_ids.into_iter();
+
+        for (item, outcome) in pending.into_iter().zip(outcomes) {
+            match outcome {
+                PendingOutcome::Unchanged { id, size } => {
+                    self.finish_file(
+                        item.path,
+                        item.kind,
+                        item.git_link_target,
+                        item.meta_len,
+                        item.mtime,
+                        item.fingerprint,
+                        id,
+                        size,
+                    );
+                }
+                PendingOutcome::Modified { size, .. } => {
+                    let id = stored_iter.next().ok_or(KernelError::InvalidParams(
+                        "the store returned a different number of object IDs than requested",
+                    ))?;
+                    self.finish_file(
+                        item.path,
+                        item.kind,
+                        item.git_link_target,
+                        item.meta_len,
+                        item.mtime,
+                        item.fingerprint,
+                        id,
+                        size,
+                    );
+                }
+                PendingOutcome::GrewToChunked => {
+                    if let Read::Stored(id, size) = self.read_chunked_file(&item.abs, &item.path)? {
+                        self.finish_file(
+                            item.path,
+                            item.kind,
+                            item.git_link_target,
+                            item.meta_len,
+                            item.mtime,
+                            item.fingerprint,
+                            id,
+                            size,
+                        );
+                    }
+                }
+                PendingOutcome::Gone => {
+                    self.seen.remove(&item.path);
+                }
+                PendingOutcome::Unreadable(err) => {
+                    self.unreadable(&item.path, &err);
+                }
+                PendingOutcome::Fatal(err) => {
+                    return Err(err);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn record(
         &mut self,
         path: Vec<u8>,
@@ -915,55 +1165,19 @@ impl Scan<'_> {
         self.new.insert(path, entry);
     }
 
-    fn file(
+    #[allow(clippy::too_many_arguments)]
+    fn finish_file(
         &mut self,
-        abs: &Path,
         path: Vec<u8>,
-        meta: &Metadata,
-        old_entry: Option<&Entry>,
-        old_rec: Option<&WcRecord>,
-    ) -> Result<(), CliError> {
-        let mtime = mtime_ns(meta);
-        let rec = old_rec;
-        let state = rec.map(|r| &r.state);
-        let kind = file_kind::classify_regular_file(meta, old_entry.map(|e| e.kind));
-        let git_link_target =
-            if self.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
-                old_entry
-                    .filter(|entry| entry.kind == EntryKind::Symlink)
-                    .map(|entry| entry.target.clone())
-            } else {
-                None
-            };
-        let known = match (rec, state) {
-            (Some(r), Some(PathState::Normal(e))) if e.kind == kind => Some((r, &e.target)),
-            (Some(r), Some(s)) if !matches!(s, PathState::Normal(_)) => {
-                s.disk_content().map(|id| (r, id))
-            }
-            _ => None,
-        };
-        // Pending_Paths, conflicts and links written as files are Checkout's
-        // own, so the size cap is only for plain untracked files.
-        let has_nondirectory_entry =
-            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
-        if matches!(state, None | Some(PathState::Normal(_)))
-            && !has_nondirectory_entry
-            && self.max_new != 0
-            && meta.len() > self.max_new
-            && !self.include.iter().any(|p| under(&path, p))
-        {
-            self.report.too_large.push((path, meta.len()));
-            return Ok(());
-        }
-        // A link target is always one blob, whatever its size (Requirement 8.4).
-        let link = matches!(state, Some(PathState::SymlinkAsFile { .. }));
-        let (id, size) = match self.content(abs, &path, meta, known, link)? {
-            Read::Stored(id, size) => (id, size),
-            Read::Gone | Read::Failed => return Ok(()),
-        };
-        let fp = (size == meta.len())
-            .then(|| fingerprint_of_metadata(meta))
-            .flatten();
+        kind: EntryKind,
+        git_link_target: Option<ObjectId>,
+        meta_len: u64,
+        mtime: u64,
+        fingerprint: Option<WcFingerprint>,
+        id: ObjectId,
+        size: u64,
+    ) {
+        let fp = (size == meta_len).then_some(fingerprint).flatten();
         // On Windows, or when Git checks symlinks out as plain files, a file
         // holding exactly the symlink target is still that symlink
         // (Requirement 11.1).
@@ -984,8 +1198,9 @@ impl Scan<'_> {
                 mtime,
                 None,
             );
-            return Ok(());
+            return;
         }
+        let state = self.old_state.records.get(&path).map(|r| &r.state);
         match state {
             // Unchanged since Checkout couldn't replace it: keep what it wanted
             // (Requirement 8.12).
@@ -1052,6 +1267,118 @@ impl Scan<'_> {
                     fp,
                 );
             }
+        }
+    }
+
+    fn file(
+        &mut self,
+        abs: &Path,
+        path: Vec<u8>,
+        meta: &Metadata,
+        old_entry: Option<&Entry>,
+        old_rec: Option<&WcRecord>,
+    ) -> Result<(), CliError> {
+        let mtime = mtime_ns(meta);
+        let meta_len = meta.len();
+        let rec = old_rec;
+        let state = rec.map(|r| &r.state);
+        let kind = file_kind::classify_regular_file(meta, old_entry.map(|e| e.kind));
+        let git_link_target =
+            if self.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
+                old_entry
+                    .filter(|entry| entry.kind == EntryKind::Symlink)
+                    .map(|entry| entry.target.clone())
+            } else {
+                None
+            };
+        let known = match (rec, state) {
+            (Some(r), Some(PathState::Normal(e))) if e.kind == kind => Some((r, &e.target)),
+            (Some(r), Some(s)) if !matches!(s, PathState::Normal(_)) => {
+                s.disk_content().map(|id| (r, id))
+            }
+            _ => None,
+        };
+        // Pending_Paths, conflicts and links written as files are Checkout's
+        // own, so the size cap is only for plain untracked files.
+        let has_nondirectory_entry =
+            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+        if matches!(state, None | Some(PathState::Normal(_)))
+            && !has_nondirectory_entry
+            && self.max_new != 0
+            && meta_len > self.max_new
+            && !self.include.iter().any(|p| under(&path, p))
+        {
+            self.report.too_large.push((path, meta_len));
+            return Ok(());
+        }
+        let fingerprint = fingerprint_of_metadata(meta);
+        // Fast path: unchanged metadata outside the racy-clean window (Requirement 8.7).
+        if let Some((r, id)) = known {
+            if self.old_state.is_fresh(r, meta_len, mtime) {
+                self.finish_file(
+                    path,
+                    kind,
+                    git_link_target,
+                    meta_len,
+                    mtime,
+                    fingerprint,
+                    id.clone(),
+                    meta_len,
+                );
+                return Ok(());
+            }
+        }
+        // A link target is always one blob, whatever its size (Requirement 8.4).
+        let link = matches!(state, Some(PathState::SymlinkAsFile { .. }));
+        if !link && meta_len >= CHUNK_THRESHOLD {
+            self.flush_pending_files()?;
+            if let Read::Stored(id, size) = self.read_chunked_file(abs, &path)? {
+                self.finish_file(
+                    path,
+                    kind,
+                    git_link_target,
+                    meta_len,
+                    mtime,
+                    fingerprint,
+                    id,
+                    size,
+                );
+            }
+            return Ok(());
+        }
+        let known_id = known
+            .map(|(_, id)| id)
+            .or_else(|| {
+                old_entry
+                    .filter(|e| {
+                        matches!(
+                            e.kind,
+                            EntryKind::File | EntryKind::Executable | EntryKind::Symlink
+                        )
+                    })
+                    .map(|e| &e.target)
+            })
+            .cloned();
+        if !self.pending_files.is_empty()
+            && (self.pending_files.len() >= MAX_PENDING_FILES
+                || self.pending_bytes.saturating_add(meta_len) > MAX_PENDING_BYTES)
+        {
+            self.flush_pending_files()?;
+        }
+        self.pending_bytes = self.pending_bytes.saturating_add(meta_len);
+        self.pending_files.push(PendingFile {
+            abs: abs.to_path_buf(),
+            path,
+            meta_len,
+            mtime,
+            fingerprint,
+            kind,
+            git_link_target,
+            link,
+            known_id,
+        });
+        if self.pending_files.len() >= MAX_PENDING_FILES {
+            self.flush_pending_files()?;
         }
         Ok(())
     }
