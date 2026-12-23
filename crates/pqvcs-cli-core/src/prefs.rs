@@ -68,6 +68,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "duplicate",
     "resolve",
     "restore",
+    "apply",
     "undo",
     "log",
     "evolog",

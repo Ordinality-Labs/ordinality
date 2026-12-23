@@ -523,7 +523,7 @@ pub struct RecordedSave {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stage_save_objects_in_batch(
+pub(super) fn stage_save_objects_in_batch(
     repo: &Repo,
     idx: &OpIndex,
     store: &dyn ObjectStore,
