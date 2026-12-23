@@ -664,10 +664,12 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
     if let Some(output_path) = &resolved_output {
         validate_output_target(output_path)?;
     }
-    overlay.persist()?;
+    let batch = repo.store().batch();
+    overlay.persist_into(&batch)?;
     if let Some(signed_warrant) = &signed_warrant {
-        repo.store().put(&signed_warrant.payload)?;
+        batch.put(&signed_warrant.payload)?;
     }
+    batch.finish()?;
 
     let scan_change =
         Change::decode(&repo.store().get(&scan_revision)?).map_err(KernelError::from)?;

@@ -7,6 +7,7 @@
 mod fs;
 mod memory;
 mod pack;
+mod pack_cache;
 
 pub use fs::{CleanupStats, FsStore, FsStoreBatch};
 pub use memory::MemoryStore;

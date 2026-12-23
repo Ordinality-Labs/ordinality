@@ -59,62 +59,187 @@ e2e_command_available() {
 }
 
 e2e_validate_tables() {
-    local commands_file drift_file problems=0 duplicates missing extra actual table categories bad
+    local commands_file drift_file problems=0 git_ok=1 actual="" missing="" extra=""
+    local cmd_report drift_report tag val
     commands_file="$(e2e_commands_file)"
     drift_file="$(e2e_drift_file)"
     [ -f "$commands_file" ] || { e2e_error "missing $commands_file"; return 1; }
     [ -f "$drift_file" ] || { e2e_error "missing $drift_file"; return 1; }
 
-    bad="$(awk -F '\t' 'NR == 1 { if ($0 != "command\tcategory\tsetup\tscenario\texpected\tguide") print "header"; next } NF != 6 { print FNR }' "$commands_file")"
-    if [ -n "$bad" ]; then
-        e2e_error "commands.tsv must have a header and six tab-separated fields on every row (bad: $(printf '%s' "$bad" | tr '\n' ' '))"
-        problems=1
-    fi
-    bad="$(awk -F '\t' 'NR == 1 { if ($0 != "case\texpected\tsteps") print "header"; next } NF != 3 { print FNR }' "$drift_file")"
-    if [ -n "$bad" ]; then
-        e2e_error "drift.tsv must have a header and three tab-separated fields on every row (bad: $(printf '%s' "$bad" | tr '\n' ' '))"
-        problems=1
+    if actual="$(e2e_git_commands)"; then
+        E2E_GIT_INVENTORY="$actual"
+    else
+        unset E2E_GIT_INVENTORY
+        actual=""
+        git_ok=0
     fi
 
-    duplicates="$(tail -n +2 "$commands_file" | cut -f1 | sort | uniq -d | tr '\n' ' ')"
-    if [ -n "$duplicates" ]; then
-        e2e_error "commands.tsv has duplicate command rows: $duplicates"
-        problems=1
-    fi
-    duplicates="$(tail -n +2 "$drift_file" | cut -f1 | sort | uniq -d | tr '\n' ' ')"
-    if [ -n "$duplicates" ]; then
-        e2e_error "drift.tsv has duplicate case rows: $duplicates"
-        problems=1
+    cmd_report="$(LC_ALL=C E2E_ACTUAL="$actual" awk -F '\t' -v git_ok="$git_ok" '
+        function sort_join(arr, n, trail,    i, j, key, out) {
+            for (i = 2; i <= n; i++) {
+                key = arr[i]
+                j = i - 1
+                while (j >= 1 && arr[j] > key) {
+                    arr[j + 1] = arr[j]
+                    j--
+                }
+                arr[j + 1] = key
+            }
+            out = ""
+            for (i = 1; i <= n; i++) {
+                out = (i == 1 ? arr[i] : out " " arr[i])
+            }
+            if (n > 0 && trail) out = out " "
+            return out
+        }
+        NR == 1 {
+            if ($0 != "command\tcategory\tsetup\tscenario\texpected\tguide") {
+                shape = (shape == "" ? "header" : shape " header")
+            }
+            next
+        }
+        {
+            if (NF != 6) {
+                shape = (shape == "" ? FNR : shape " " FNR)
+            }
+            seen[$1]++
+            if (seen[$1] == 2) {
+                dups[++dup_n] = $1
+            }
+            if ($2 !~ /^(inspect|change|maintain|remote|service|setup|helper)$/) {
+                cats = cats $1 " "
+            }
+            if ($1 == "" || $4 == "" || $6 == "") {
+                empty_rows = empty_rows FNR " "
+            }
+            if ($5 !~ /^([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$/) {
+                exit_rows = exit_rows FNR " "
+            }
+        }
+        END {
+            if (shape != "") printf "shape\t%s\n", shape
+            if (dup_n > 0) printf "dup\t%s\n", sort_join(dups, dup_n, 1)
+            if (cats != "") printf "cat\t%s\n", cats
+            if (empty_rows != "") printf "empty\t%s\n", empty_rows
+            if (exit_rows != "") printf "exit\t%s\n", exit_rows
+            if (git_ok == 1) {
+                n_act = split(ENVIRON["E2E_ACTUAL"], act_list, "\n")
+                for (i = 1; i <= n_act; i++) {
+                    if (act_list[i] != "") {
+                        actual_set[act_list[i]] = 1
+                    }
+                }
+                for (c in actual_set) {
+                    if (!(c in seen)) {
+                        miss[++miss_n] = c
+                    }
+                }
+                for (c in seen) {
+                    if (!(c in actual_set)) {
+                        ext[++ext_n] = c
+                    }
+                }
+                if (miss_n > 0) printf "missing\t%s\n", sort_join(miss, miss_n, 1)
+                if (ext_n > 0) printf "extra\t%s\n", sort_join(ext, ext_n, 1)
+            }
+        }
+    ' "$commands_file")"
+
+    drift_report="$(LC_ALL=C awk -F '\t' '
+        function sort_join(arr, n, trail,    i, j, key, out) {
+            for (i = 2; i <= n; i++) {
+                key = arr[i]
+                j = i - 1
+                while (j >= 1 && arr[j] > key) {
+                    arr[j + 1] = arr[j]
+                    j--
+                }
+                arr[j + 1] = key
+            }
+            out = ""
+            for (i = 1; i <= n; i++) {
+                out = (i == 1 ? arr[i] : out " " arr[i])
+            }
+            if (n > 0 && trail) out = out " "
+            return out
+        }
+        NR == 1 {
+            if ($0 != "case\texpected\tsteps") {
+                shape = (shape == "" ? "header" : shape " header")
+            }
+            next
+        }
+        {
+            if (NF != 3) {
+                shape = (shape == "" ? FNR : shape " " FNR)
+            }
+            seen[$1]++
+            if (seen[$1] == 2) {
+                dups[++dup_n] = $1
+            }
+            if ($1 == "" || $2 == "" || $3 == "") {
+                empty_rows = empty_rows FNR " "
+            }
+        }
+        END {
+            if (shape != "") printf "shape\t%s\n", shape
+            if (dup_n > 0) printf "dup\t%s\n", sort_join(dups, dup_n, 1)
+            if (empty_rows != "") printf "empty\t%s\n", empty_rows
+        }
+    ' "$drift_file")"
+
+    if [ -n "$cmd_report" ]; then
+        while IFS=$'\t' read -r tag val; do
+            case "$tag" in
+                shape)
+                    e2e_error "commands.tsv must have a header and six tab-separated fields on every row (bad: $val)"
+                    problems=1
+                    ;;
+                dup)
+                    e2e_error "commands.tsv has duplicate command rows: $val"
+                    problems=1
+                    ;;
+                cat)
+                    e2e_error "commands.tsv has rows with an unknown category: $val"
+                    problems=1
+                    ;;
+                empty)
+                    e2e_error "commands.tsv has rows with an empty command, scenario or guide field: $val"
+                    problems=1
+                    ;;
+                exit)
+                    e2e_error "commands.tsv has rows whose expected exit status is not an integer from 0 to 255: $val"
+                    problems=1
+                    ;;
+                missing) missing="$val" ;;
+                extra) extra="$val" ;;
+            esac
+        done <<< "$cmd_report"
     fi
 
-    categories="$(awk -F '\t' 'NR > 1 && $2 !~ /^(inspect|change|maintain|remote|service|setup|helper)$/ { print $1 }' "$commands_file" | tr '\n' ' ')"
-    if [ -n "$categories" ]; then
-        e2e_error "commands.tsv has rows with an unknown category: $categories"
-        problems=1
-    fi
-    bad="$(awk -F '\t' 'NR > 1 && ($1 == "" || $4 == "" || $6 == "") { print FNR }' "$commands_file" | tr '\n' ' ')"
-    if [ -n "$bad" ]; then
-        e2e_error "commands.tsv has rows with an empty command, scenario or guide field: $bad"
-        problems=1
-    fi
-    bad="$(awk -F '\t' 'NR > 1 && $5 !~ /^([0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5])$/ { print FNR }' "$commands_file" | tr '\n' ' ')"
-    if [ -n "$bad" ]; then
-        e2e_error "commands.tsv has rows whose expected exit status is not an integer from 0 to 255: $bad"
-        problems=1
-    fi
-    bad="$(awk -F '\t' 'NR > 1 && ($1 == "" || $2 == "" || $3 == "") { print FNR }' "$drift_file" | tr '\n' ' ')"
-    if [ -n "$bad" ]; then
-        e2e_error "drift.tsv has rows with an empty case, expected rule or steps field: $bad"
-        problems=1
+    if [ -n "$drift_report" ]; then
+        while IFS=$'\t' read -r tag val; do
+            case "$tag" in
+                shape)
+                    e2e_error "drift.tsv must have a header and three tab-separated fields on every row (bad: $val)"
+                    problems=1
+                    ;;
+                dup)
+                    e2e_error "drift.tsv has duplicate case rows: $val"
+                    problems=1
+                    ;;
+                empty)
+                    e2e_error "drift.tsv has rows with an empty case, expected rule or steps field: $val"
+                    problems=1
+                    ;;
+            esac
+        done <<< "$drift_report"
     fi
 
-    if ! actual="$(e2e_git_commands)"; then
+    if [ "$git_ok" -eq 0 ]; then
         e2e_error "could not list commands with $E2E_GIT_BIN --list-cmds=main"
         return 1
     fi
-    table="$(tail -n +2 "$commands_file" | cut -f1)"
-    missing="$(comm -23 <(printf '%s\n' "$actual" | sort -u) <(printf '%s\n' "$table" | sort -u) | tr '\n' ' ')"
-    extra="$(comm -13 <(printf '%s\n' "$actual" | sort -u) <(printf '%s\n' "$table" | sort -u) | tr '\n' ' ')"
     if [ -n "$missing" ]; then
         e2e_error "commands.tsv is missing commands listed by this Git: $missing"
         problems=1
@@ -130,13 +255,14 @@ e2e_list_planned_rows() {
     local commands_file drift_file count cmd category setup scenario status guide case_name expected steps ide
     commands_file="$(e2e_commands_file)"
     drift_file="$(e2e_drift_file)"
-    local rows=""
+    local rows="" row
     count=0
     while IFS=$'\t' read -r cmd category setup scenario status guide; do
         [ "$cmd" = "command" ] && continue
         e2e_command_available "$cmd" || continue
         count=$((count + 1))
-        rows+="$(printf '  %s\t%s\texpected=%s\tguide=%s\tsetup=%s\tscenario=%s' "$cmd" "$category" "$status" "$guide" "$setup" "$scenario")"$'\n'
+        printf -v row '  %s\t%s\texpected=%s\tguide=%s\tsetup=%s\tscenario=%s\n' "$cmd" "$category" "$status" "$guide" "$setup" "$scenario"
+        rows+="$row"
     done < "$commands_file"
     printf 'Command matrix rows (%d):\n' "$count"
     printf '%s' "$rows"

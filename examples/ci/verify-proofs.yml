@@ -1,0 +1,55 @@
+# Starter GitHub Actions workflow for verifying Ordinality `.ocp` proof bundles
+# offline on pull requests.
+#
+# Early developer preview: Ordinality is local-first preview software with no
+# server, no daemon, no published release binaries, no release tags, and no
+# GitHub Marketplace listings. File formats are drafts and not frozen, and
+# Git author/committer identities remain unverified claims. Tested on Linux
+# runners (`ubuntu-latest`) only.
+#
+# Setup:
+# 1. Copy this file to `.github/workflows/verify-proofs.yml` in your repository.
+# 2. Replace `<full commit SHA>` below with a full 40-character commit SHA from
+#    https://github.com/danielrwhitaker/ordinality (for example, `git ls-remote`
+#    or the latest commit on `main`).
+# 3. Adjust `files:` to match where your pull requests commit or stage `.ocp`
+#    proof bundles.
+
+name: verify-proofs
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify Ordinality proof bundles offline
+        id: verify
+        # Pin to a full 40-character commit SHA from danielrwhitaker/ordinality.
+        uses: danielrwhitaker/ordinality/actions/verify-proof@<full commit SHA>
+        with:
+          files: |
+            proofs/**/*.ocp
+          # Caching is enabled by default (`cache: "true"`) because offline
+          # proof verification uses no signing secrets.
+          cache: "true"
+          # Optional inputs matching `ord proof verify`:
+          # repo: "."
+          # object-roots: |
+          #   .ord/objects
+          # witness-trust-anchors: trust-anchors.bin
+          # evaluation-time: "1766400000000"
+          # json: "false"
+
+      - name: Print verification verdict
+        if: always()
+        env:
+          STATUS: ${{ steps.verify.outputs.status }}
+          VERIFIED_COUNT: ${{ steps.verify.outputs.verified-count }}
+        run: echo "Ordinality proof verification status=$STATUS verified-count=$VERIFIED_COUNT"
