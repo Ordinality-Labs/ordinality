@@ -68,7 +68,8 @@ class SccacheProbeTest(unittest.TestCase):
             payload_file = bin_dir / "stats.json"
             if stats_payload is not None:
                 payload_file.write_text(stats_payload, encoding="utf-8")
-            bash_bin = shutil.which("bash")
+            # Git Bash resolves a Windows-path shebang poorly; use its own /usr/bin/bash.
+            bash_bin = "/usr/bin/bash" if os.name == "nt" else shutil.which("bash")
             write_executable(
                 bin_dir / "sccache",
                 f"""#!{bash_bin}
@@ -84,10 +85,24 @@ exit 0
 """,
             )
 
-        if include_jq and shutil.which("jq"):
-            os.symlink(shutil.which("jq"), bin_dir / "jq")
-        if include_python3:
-            os.symlink(sys.executable, bin_dir / "python3")
+        # Windows cannot run extensionless symlinks (and WinGet's jq is an app-link),
+        # so copy the resolved real binary as <name>.exe there.
+        for enabled, name, source in (
+            (include_jq and shutil.which("jq"), "jq", shutil.which("jq")),
+            (include_python3, "python3", sys.executable),
+        ):
+            if not enabled:
+                continue
+            if os.name == "nt" and name == "jq":
+                shutil.copy(os.path.realpath(source), bin_dir / "jq.exe")
+            elif os.name == "nt":
+                # python.exe needs its DLLs beside it, so a copy would not run: use a shim.
+                write_executable(
+                    bin_dir / name,
+                    f'#!/usr/bin/bash\nexec "{Path(source).as_posix()}" "$@"\n',
+                )
+            else:
+                os.symlink(source, bin_dir / name)
 
         # Keep PATH minimal so we can reliably test jq-absent and python3-fallback paths.
         env = {
@@ -213,18 +228,18 @@ class WarmCacheScriptTest(unittest.TestCase):
             patched = tmp_root / "warm-cache.sh"
             patched.write_text(
                 WARM_CACHE_SH.read_text(encoding="utf-8").replace(
-                    "/home/runner/work", str(fake_home / "work")
+                    "/home/runner/work", (fake_home / "work").as_posix()
                 ),
                 encoding="utf-8",
             )
             patched.chmod(0o755)
 
             env = os.environ.copy()
-            env["PATH"] = f"{fake_bin}:{env['PATH']}"
+            env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
             env["SCCACHE_DIR"] = str(tmp_root / "sccache")
             with open(tar_path, "rb") as stdin_handle:
                 result = subprocess.run(
-                    ["bash", str(patched), "ordinality"],
+                    [shutil.which("bash"), patched.as_posix(), "ordinality"],
                     stdin=stdin_handle,
                     env=env,
                     capture_output=True,

@@ -18,9 +18,17 @@ import sys
 import tomllib
 from pathlib import Path
 
-FAULT_ROOTS = frozenset({"pqvcs-cli-core", "pqvcs-cli"})
+FAULT_ROOTS = frozenset({"pqvcs-cli", "pqvcs-cli-wc", "pqvcs-cli-git"})
 NO_DEFAULT_ROOTS = frozenset(
-    {"pqvcs-kernel", "pqvcs-sign", "pqvcs-cli-core", "pqvcs-cli", "pqvcs-keystore"}
+    {
+        "pqvcs-kernel",
+        "pqvcs-sign",
+        "pqvcs-cli-core",
+        "pqvcs-cli-wc",
+        "pqvcs-cli-git",
+        "pqvcs-cli",
+        "pqvcs-keystore",
+    }
 )
 E5_STATIC_ROOTS = frozenset(
     {

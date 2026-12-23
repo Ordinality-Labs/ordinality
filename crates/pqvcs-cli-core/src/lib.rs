@@ -1,9 +1,6 @@
-//! `pqvcs-cli-core`: lower-level engine modules for the `ord` CLI.
-//!
-//! Owns the repository store wrapper, working-copy scanner/checkout, colocated
-//! Git bridge, key helpers, operation index, revset evaluator, hooks,
-//! preferences, protected composition, and fault-injection hooks so leaf
-//! edits in `pqvcs-cli/src/commands/` do not recompile the core engine.
+//! `pqvcs-cli-core`: shared foundation types, repository access, keys,
+//! operation log, preferences, revset, protected composition, and core
+//! working-copy data structures for the `ord` CLI.
 
 // No panics on input data (Requirements 1.2, 18.2). Tests may unwrap and index.
 #![cfg_attr(
@@ -21,20 +18,16 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
-pub mod bridge_context;
 pub mod display;
 pub mod env;
 pub mod error;
 pub mod executable;
-pub mod git;
 pub mod helpers;
-pub mod hooks;
 pub mod keys;
 pub mod ops;
 pub mod prefs;
 pub mod protected_compose;
 pub mod repo;
-pub mod revset;
 pub mod temp_name;
 pub mod tree_path;
 pub mod wc;
@@ -50,8 +43,12 @@ pub mod test_env {
 
 pub use error::CliError;
 
-#[cfg(all(test, unix))]
-pub(crate) fn mkfifo_for_test(path: &std::path::Path, mode: &str) {
+/// Creates a Unix FIFO at `path` with the given `mkfifo -m` mode for test
+/// fixtures.
+#[cfg(all(unix, any(test, debug_assertions)))]
+#[doc(hidden)]
+#[allow(clippy::expect_used, clippy::panic)]
+pub fn mkfifo_for_test(path: &std::path::Path, mode: &str) {
     let status = std::process::Command::new("mkfifo")
         .args(["-m", mode])
         .arg(path)

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 
 use crate::error::CliError;
-use crate::git::{MAX_EXCLUDE_FILE_BYTES, MAX_GIT_CONFIG_BYTES};
+use crate::wc::{MAX_EXCLUDE_FILE_BYTES, MAX_GIT_CONFIG_BYTES};
 
 /// Inline segment buffer capacity for multi-segment `**` patterns before
 /// spilling to a heap `Vec`.
@@ -741,8 +741,8 @@ fn file_patterns(contents: &[u8]) -> impl Iterator<Item = Pattern> + '_ {
 /// wrote `<sor_dir>/git/config` (Requirement 4.4). Until it did, no Repository
 /// is colocated and a Snapshot reads no Git file at all.
 pub fn git_excludes(root: &Path, sor_dir: &Path) -> Option<Vec<(ExcludeSource, PathBuf)>> {
-    if !crate::git::colocate::is_real_dir(&root.join(".git"))
-        || !crate::git::colocate::is_real_file(&sor_dir.join("git").join("config"))
+    if !crate::helpers::is_real_dir(&root.join(".git"))
+        || !crate::helpers::is_real_file(&sor_dir.join("git").join("config"))
     {
         return None;
     }
@@ -824,7 +824,7 @@ fn config_files(root: &Path) -> Vec<(PathBuf, bool)> {
         files.push((home.join(".gitconfig"), true));
     }
     let dot_git = root.join(".git");
-    if crate::git::colocate::is_real_dir(&dot_git) {
+    if crate::helpers::is_real_dir(&dot_git) {
         files.push((dot_git.join("config"), false));
     }
     files

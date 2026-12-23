@@ -142,9 +142,7 @@ mod overlay {
 }
 
 #[cfg(any(test, debug_assertions))]
-pub use overlay::{apply_to_command, EnvGuard};
-#[cfg(any(test, debug_assertions))]
-pub use overlay::{var, var_os};
+pub use overlay::{apply_to_command, var, var_os, EnvGuard};
 
 #[cfg(test)]
 mod tests {
