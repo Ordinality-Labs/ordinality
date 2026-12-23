@@ -373,6 +373,104 @@ class CheckFmtUnitTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    def test_metadata_path_matches_live_workspace_discovery(self) -> None:
+        meta_proc = subprocess.run(
+            [
+                "cargo",
+                "metadata",
+                "--locked",
+                "--format-version",
+                "1",
+                "--all-features",
+                "--offline",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if meta_proc.returncode != 0:
+            meta_proc = subprocess.run(
+                [
+                    "cargo",
+                    "metadata",
+                    "--locked",
+                    "--format-version",
+                    "1",
+                    "--all-features",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        self.assertEqual(meta_proc.returncode, 0, meta_proc.stderr)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            meta_file = Path(tmpdir) / "cargo-metadata.json"
+            meta_file.write_text(meta_proc.stdout, encoding="utf-8")
+
+            live_root, live_files = check_fmt.discover_workspace_rust_files(REPO_ROOT)
+            pre_root, pre_files = check_fmt.discover_workspace_rust_files(
+                REPO_ROOT, metadata_path=meta_file
+            )
+            self.assertEqual(pre_root, live_root)
+            self.assertEqual(pre_files, live_files)
+
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with (
+                contextlib.redirect_stdout(stdout_buf),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                rc = check_fmt.main(
+                    [
+                        "--metadata-path",
+                        str(meta_file),
+                        "crates/pqvcs-build-firewall/src/lib.rs",
+                    ]
+                )
+            self.assertEqual(rc, 0, stdout_buf.getvalue() + stderr_buf.getvalue())
+
+    def test_metadata_path_rejects_missing_malformed_and_invalid_schema(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            missing = root / "does-not-exist.json"
+            with self.assertRaises(FileNotFoundError):
+                check_fmt.load_workspace_packages(root, metadata_path=missing)
+
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_missing = check_fmt.main(["--metadata-path", str(missing)])
+            self.assertEqual(rc_missing, 1)
+            self.assertIn("check_fmt.py failed:", stderr_buf.getvalue())
+
+            malformed = root / "malformed.json"
+            malformed.write_text("{not valid json", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                check_fmt.load_workspace_packages(root, metadata_path=malformed)
+
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_malformed = check_fmt.main(["--metadata-path", str(malformed)])
+            self.assertEqual(rc_malformed, 1)
+            self.assertIn("invalid cargo metadata JSON", stderr_buf.getvalue())
+
+            incomplete = root / "incomplete.json"
+            incomplete.write_text('{"workspace_root": ""}', encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                check_fmt.load_workspace_packages(root, metadata_path=incomplete)
+
+            stderr_buf = io.StringIO()
+            with contextlib.redirect_stderr(stderr_buf):
+                rc_incomplete = check_fmt.main(["--metadata-path", str(incomplete)])
+            self.assertEqual(rc_incomplete, 1)
+            self.assertIn("invalid cargo metadata JSON", stderr_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

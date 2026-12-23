@@ -264,3 +264,42 @@ pub(crate) fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) 
         verb, info.commits, commits, refs
     )
 }
+
+/// Maximum width of the `+/-` bar in `--stat` output.
+const MAX_STAT_BAR_WIDTH: usize = 20;
+
+pub(super) fn format_stat_bar(insertions: usize, deletions: usize) -> String {
+    let total = insertions.saturating_add(deletions);
+    if total == 0 {
+        return String::new();
+    }
+    let (plus_count, minus_count) = if total <= MAX_STAT_BAR_WIDTH {
+        (insertions, deletions)
+    } else {
+        let mut plus = insertions
+            .saturating_mul(MAX_STAT_BAR_WIDTH)
+            .checked_div(total)
+            .unwrap_or(0);
+        let mut minus = deletions
+            .saturating_mul(MAX_STAT_BAR_WIDTH)
+            .checked_div(total)
+            .unwrap_or(0);
+        if insertions > 0 && plus == 0 {
+            plus = 1;
+            minus = minus.saturating_sub(1);
+        }
+        if deletions > 0 && minus == 0 {
+            minus = 1;
+            plus = plus.saturating_sub(1);
+        }
+        (plus, minus)
+    };
+    let mut bar = String::with_capacity(plus_count.saturating_add(minus_count));
+    for _ in 0..plus_count {
+        bar.push('+');
+    }
+    for _ in 0..minus_count {
+        bar.push('-');
+    }
+    bar
+}

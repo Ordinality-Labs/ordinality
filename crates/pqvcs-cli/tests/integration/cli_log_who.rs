@@ -1975,3 +1975,245 @@ fn log_and_revsets_display_and_match_non_ascii_utf8() {
         "{agent_revset:?}"
     );
 }
+
+#[test]
+fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+
+    let mut b = Built::new("diff-search", Profile::Default, true);
+    let agent_run = b.agent([0x42; 16], b"local:audit-bot");
+    let params = ChunkerParams::default();
+
+    let cid = |n: u8| ChangeId([n; 16]);
+    let make_nested_tree = |b: &Built,
+                            src_lib: Option<&[u8]>,
+                            cli_mod: Option<&[u8]>,
+                            extra: &[(&[u8], &[u8])]|
+     -> ObjectId {
+        let mut root_entries: Vec<(&[u8], EntryKind, ObjectId)> = Vec::new();
+        if let Some(content) = src_lib {
+            let blob = b.blob(content);
+            let src_tree = b.tree(&[(b"lib.rs", EntryKind::File, &blob)]);
+            root_entries.push((b"src", EntryKind::Directory, src_tree));
+        }
+        if let Some(content) = cli_mod {
+            let blob = b.blob(content);
+            let pqvcs_cli_tree = b.tree(&[(b"mod.rs", EntryKind::File, &blob)]);
+            let crates_tree = b.tree(&[(b"pqvcs-cli", EntryKind::Directory, &pqvcs_cli_tree)]);
+            root_entries.push((b"crates", EntryKind::Directory, crates_tree));
+        }
+        for (name, content) in extra {
+            let blob = store_file(b.repo.store(), ALG, content, &params).unwrap();
+            root_entries.push((name, EntryKind::File, blob));
+        }
+        let refs: Vec<(&[u8], EntryKind, &ObjectId)> =
+            root_entries.iter().map(|(n, k, id)| (*n, *k, id)).collect();
+        b.tree(&refs)
+    };
+
+    // r0 (root): introduces `verify_legacy_token` in src/lib.rs.
+    let t0 = make_nested_tree(&b, Some(b"fn verify_legacy_token() {}\n"), None, &[]);
+    let r0 = b.change(cid(1), None, &t0, b"r0 add legacy token", T0);
+
+    // r1: edits src/lib.rs without changing occurrence count of `verify_legacy_token`
+    // and adds a TODO line.
+    let t1 = make_nested_tree(
+        &b,
+        Some(b"// TODO: clean up\nfn verify_legacy_token() { /* kept */ }\n"),
+        None,
+        &[],
+    );
+    let r1 = b.change(
+        cid(2),
+        Some(&r0),
+        &t1,
+        b"r1 edit surrounding line",
+        T0 + 1_000,
+    );
+
+    // r2 (agent): adds an `unsafe {` block under crates/pqvcs-cli/mod.rs.
+    let t2 = make_nested_tree(
+        &b,
+        Some(b"// TODO: clean up\nfn verify_legacy_token() { /* kept */ }\n"),
+        Some(b"pub fn fast() { unsafe { /* ptr */ } }\n"),
+        &[],
+    );
+    let r2 = b.change(cid(3), Some(&r1), &t2, b"r2 agent unsafe", T0 + 2_000);
+
+    // r3: deletes src/lib.rs (removes `verify_legacy_token` and `TODO`), adds binary & oversized files.
+    let mut big_blob = vec![b'x'; 1024 * 1024 + 32];
+    big_blob.extend_from_slice(b"\nverify_legacy_token\nunsafe { }\n");
+    let t3 = make_nested_tree(
+        &b,
+        None,
+        Some(b"pub fn fast() { unsafe { /* ptr */ } }\n"),
+        &[
+            (b"bin.dat", b"\x00\x01verify_legacy_token\nunsafe { }\n"),
+            (b"big.txt", &big_blob),
+        ],
+    );
+    let r3 = b.change(
+        cid(4),
+        Some(&r2),
+        &t3,
+        b"r3 delete src and add bin",
+        T0 + 3_000,
+    );
+
+    // r4: modifies only binary and oversized blobs with the needle (should be skipped).
+    let mut big_blob_v2 = vec![b'y'; 1024 * 1024 + 32];
+    big_blob_v2.extend_from_slice(b"\nverify_legacy_token\nFIXME: ignored\n");
+    let t4 = make_nested_tree(
+        &b,
+        None,
+        Some(b"pub fn fast() { unsafe { /* ptr */ } }\n"),
+        &[
+            (b"bin.dat", b"\x00\x02verify_legacy_token\nFIXME: ignored\n"),
+            (b"big.txt", &big_blob_v2),
+        ],
+    );
+    let r4 = b.change(
+        cid(5),
+        Some(&r3),
+        &t4,
+        b"r4 only binary and big",
+        T0 + 4_000,
+    );
+
+    b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
+    b.record(
+        By::You,
+        op_type::SNAPSHOT,
+        &r1,
+        std::slice::from_ref(&r1),
+        None,
+    );
+    b.record(
+        agent_run,
+        op_type::SNAPSHOT,
+        &r2,
+        std::slice::from_ref(&r2),
+        None,
+    );
+    b.record(
+        By::You,
+        op_type::SNAPSHOT,
+        &r3,
+        std::slice::from_ref(&r3),
+        None,
+    );
+    b.record(
+        By::You,
+        op_type::SNAPSHOT,
+        &r4,
+        std::slice::from_ref(&r4),
+        None,
+    );
+
+    let ord = b.finish();
+    let ord_dir_before = listing(&ord.work().join(".ord"));
+
+    // 1. `-S verify_legacy_token` finds r0 (added) and r3 (deleted), skipping r1 (unchanged count)
+    //    and r4 (only binary/oversized).
+    let pickaxe_rows = lines(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-S",
+        "verify_legacy_token",
+    ])));
+    assert_eq!(pickaxe_rows.len(), 2, "{pickaxe_rows:?}");
+    assert!(
+        pickaxe_rows[0].contains("r3 delete src"),
+        "{pickaxe_rows:?}"
+    );
+    assert!(
+        pickaxe_rows[1].contains("r0 add legacy token"),
+        "{pickaxe_rows:?}"
+    );
+
+    // 2. Bounded `-n 1 -S verify_legacy_token` returns only the newest match (r3).
+    let bounded_s = lines(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-n",
+        "1",
+        "-S",
+        "verify_legacy_token",
+    ])));
+    assert_eq!(bounded_s.len(), 1, "{bounded_s:?}");
+    assert!(bounded_s[0].contains("r3 delete src"), "{bounded_s:?}");
+
+    // 3. `-G "TODO|FIXME"` matches r1 (added TODO) and r3 (deleted TODO), skipping r4 (binary/big).
+    let regex_rows = lines(&ok(ord.run(["log", "--no-graph", "-G", "TODO|FIXME"])));
+    assert_eq!(regex_rows.len(), 2, "{regex_rows:?}");
+    assert!(regex_rows[0].contains("r3 delete src"), "{regex_rows:?}");
+    assert!(
+        regex_rows[1].contains("r1 edit surrounding line"),
+        "{regex_rows:?}"
+    );
+
+    // 4. Path restriction with `-S` and `-G`.
+    let path_s = lines(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-S",
+        "verify_legacy_token",
+        "crates",
+    ])));
+    assert!(path_s.is_empty(), "{path_s:?}");
+
+    let path_g = lines(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-G",
+        "TODO|FIXME",
+        "src",
+    ])));
+    assert_eq!(path_g.len(), 2, "{path_g:?}");
+
+    // 5. Bounded `-n 1 -G` returns newest match only.
+    let bounded_g = lines(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-n",
+        "1",
+        "-G",
+        "TODO|FIXME",
+        "src",
+    ])));
+    assert_eq!(bounded_g.len(), 1, "{bounded_g:?}");
+    assert!(bounded_g[0].contains("r3 delete src"), "{bounded_g:?}");
+
+    // 6. Invalid regex for `-G` fails cleanly with an invalid pattern error.
+    let bad_regex = ord.run(["log", "-G", "[unclosed"]);
+    assert!(!bad_regex.status.success());
+
+    // 7. `-S` and `-G` conflict with `--ops`.
+    assert!(!ord.run(["log", "--ops", "-S", "foo"]).status.success());
+    assert!(!ord.run(["log", "--ops", "-G", "foo"]).status.success());
+
+    // 8. Revset `agent() & diff_contains("unsafe\\s*\\{", "crates/pqvcs-cli")` matches r2 only.
+    let revset_agent = lines(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-r",
+        r#"agent() & diff_contains("unsafe\\s*\\{", "crates/pqvcs-cli")"#,
+    ])));
+    assert_eq!(revset_agent.len(), 1, "{revset_agent:?}");
+    assert!(
+        revset_agent[0].contains("r2 agent unsafe"),
+        "{revset_agent:?}"
+    );
+
+    // 9. Revset `diff_contains("TODO", "src/lib.rs")` matches r1 and r3.
+    let revset_file = lines(&ok(ord.run([
+        "log",
+        "--no-graph",
+        "-r",
+        r#"diff_contains("TODO", "src/lib.rs")"#,
+    ])));
+    assert_eq!(revset_file.len(), 2, "{revset_file:?}");
+
+    // 10. Read-only guarantee: `.ord/` was not mutated.
+    assert_eq!(listing(&ord.work().join(".ord")), ord_dir_before);
+}

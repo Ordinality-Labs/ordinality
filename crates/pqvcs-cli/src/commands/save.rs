@@ -30,6 +30,7 @@ use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
+use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::scan::SnapshotReport;
 use crate::wc::tree::{EmptyDirs, TreeCache};
@@ -77,47 +78,38 @@ fn save_with_terminal(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
-        crate::hooks::SignerKind::Agent
-    } else {
-        crate::hooks::SignerKind::Device
-    };
-    if args.no_verify {
-        if signer_kind == crate::hooks::SignerKind::Agent {
-            return Err(CliError::AgentNoVerify);
-        }
-        eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
-    } else {
-        let colocated = crate::git::colocate::is_colocated(&repo);
-        if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
-            let repo_root = repo.root().to_path_buf();
-            let config = repo.config().clone();
-            // Drop `repo` and its write lock before running any hook subprocess.
-            drop(repo);
-            crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
-            repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        }
-    }
+    let (message, repo) = if args.message.is_none() && is_terminal {
+        let (editor_spec, template, repo_root, config, colocated, signer_kind) = {
+            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
+                crate::hooks::SignerKind::Agent
+            } else {
+                crate::hooks::SignerKind::Device
+            };
+            if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
+                return Err(CliError::AgentNoVerify);
+            }
 
-    let message = if args.message.is_none() && is_terminal {
-        let template = {
-            let mut idx = super::open_index_write(&repo)?;
-            let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
+            let idx = super::open_index_read_only(&repo)?;
             let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
-            let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &include)?;
-            print_snapshot_warnings(&report);
+            let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+            let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &include, &overlay)?;
 
-            let view_id = idx
-                .current_view()
-                .cloned()
-                .ok_or(KernelError::InvalidParams(
-                    "save needs the init operation first",
-                ))?;
-            let view = load_view(repo.store(), &view_id)?;
-            let current = load_change(repo.store(), view.working_copy(repo.workspace())?)?;
+            let current = match &scan.changed {
+                Some((_, snap_rev)) => load_change(&overlay, snap_rev)?,
+                None => {
+                    let view_id = idx
+                        .current_view()
+                        .cloned()
+                        .ok_or(KernelError::InvalidParams(
+                            "save needs the init operation first",
+                        ))?;
+                    let view = load_view(&overlay, &view_id)?;
+                    load_change(&overlay, view.working_copy(repo.workspace())?)?
+                }
+            };
             let parent_tree = match current.parents.first() {
-                Some(parent) => Some(load_change(repo.store(), parent)?.tree),
+                Some(parent) => Some(load_change(&overlay, parent)?.tree),
                 None => None,
             };
             let empty_tree = empty_tree_id(&repo)?;
@@ -128,21 +120,52 @@ fn save_with_terminal(
             if unchanged && !args.allow_empty {
                 return Err(CliError::NothingToSave);
             }
-            let diff = diff_trees(
-                repo.store(),
-                parent_tree.as_ref(),
-                &current.tree,
-                &empty_tree,
-            )?;
-            save_editor_template(&diff)
+            let diff = diff_trees(&overlay, parent_tree.as_ref(), &current.tree, &empty_tree)?;
+            let template = save_editor_template(&diff);
+            let editor_spec = editor::resolve_editor_for_repo(&repo)?;
+            let colocated = crate::git::colocate::is_colocated(&repo);
+            (
+                editor_spec,
+                template,
+                repo.root().to_path_buf(),
+                repo.config().clone(),
+                colocated,
+                signer_kind,
+            )
         };
-        // `repo` and its write lock are dropped before spawning the editor.
-        drop(repo);
-        let prompted = editor::prompt_message(&template)?;
-        repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        Some(prompted)
+        // `repo` and its read lock are dropped before spawning the editor or any hook.
+        let prompted = editor::prompt_message_with(&editor_spec, &template)?;
+        if args.no_verify {
+            eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+        } else if crate::hooks::has_pre_save_hooks(&repo_root, &config, colocated)? {
+            crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+        }
+        let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        (Some(prompted), repo)
     } else {
-        args.message.clone()
+        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
+            crate::hooks::SignerKind::Agent
+        } else {
+            crate::hooks::SignerKind::Device
+        };
+        if args.no_verify {
+            if signer_kind == crate::hooks::SignerKind::Agent {
+                return Err(CliError::AgentNoVerify);
+            }
+            eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+        } else {
+            let colocated = crate::git::colocate::is_colocated(&repo);
+            if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
+                let repo_root = repo.root().to_path_buf();
+                let config = repo.config().clone();
+                // Drop `repo` and its write lock before running any hook subprocess.
+                drop(repo);
+                crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+                repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            }
+        }
+        (args.message.clone(), repo)
     };
 
     let mut idx = super::open_index_write(&repo)?;
@@ -500,7 +523,7 @@ pub struct RecordedSave {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn stage_save_objects_in_batch(
+pub(super) fn stage_save_objects_in_batch(
     repo: &Repo,
     idx: &OpIndex,
     store: &dyn ObjectStore,

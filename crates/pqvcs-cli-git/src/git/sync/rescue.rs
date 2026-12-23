@@ -1,5 +1,8 @@
 //! Staged Git tree rescue into an Ordinality Change during index updates.
 
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
@@ -10,11 +13,12 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::attributes::Attributes;
+use super::super::attributes::{Attributes, AttributesLoader};
 use super::super::binary::Git;
 use super::super::config::GitConfig;
 use super::super::convert::{self, AttributeScratch, Smudged};
-use super::super::objects::{parse_tree, CatFile, GitTreeEntry};
+use super::super::import::{probe_attributes_for_rescue, ParsedGitTreeCache, ProbeCache};
+use super::super::objects::{CatFile, GitTreeEntry};
 use super::{
     current_view, fault, print_warning, store_in, write_marker, Marker, MarkerRescue,
     RESCUE_DESCRIPTION,
@@ -46,7 +50,11 @@ struct RescueFrame {
     parent_name: Option<Vec<u8>>,
     prefix: Vec<u8>,
     depth: usize,
-    entries: std::vec::IntoIter<GitTreeEntry>,
+    ancestor_attr_changed: bool,
+    entries: Rc<[GitTreeEntry]>,
+    entry_index: usize,
+    base_git_entries: HashMap<Vec<u8>, (u64, GitId)>,
+    base_ord_tree: Tree,
     converted: Vec<TreeEntry>,
 }
 
@@ -56,7 +64,10 @@ pub(super) struct RescueTreeImporter<'a> {
     pub(super) git: &'a Git,
     pub(super) cfg: &'a GitConfig,
     pub(super) attrs: &'a Attributes,
+    pub(super) parent_attrs: Option<&'a Attributes>,
+    pub(super) changed_attr_dirs: &'a HashSet<Vec<u8>>,
     pub(super) reader: &'a mut CatFile,
+    pub(super) tree_cache: &'a mut ParsedGitTreeCache,
     pub(super) scratch: AttributeScratch,
     pub(super) warnings: Vec<String>,
 }
@@ -72,6 +83,7 @@ impl RescueTreeImporter<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn enter_directory(
         &mut self,
         budget: &mut TreeBudget,
@@ -79,31 +91,74 @@ impl RescueTreeImporter<'_> {
         id: &GitId,
         prefix: Vec<u8>,
         depth: usize,
+        base_git: Option<&GitId>,
+        base_ord: Option<&ObjectId>,
+        ancestor_attr_changed: bool,
     ) -> Result<RescueFrame, CliError> {
-        let body = self.object(id, GitObjectType::Tree)?;
-        let entries = parse_tree(self.cfg.object_format, &body)?;
+        let entries = self
+            .tree_cache
+            .get_or_parse(self.reader, self.cfg.object_format, id)?;
         budget.enter_raw(
             depth,
             prefix.len(),
             entries.iter().map(|entry| entry.name.len()),
         )?;
+        let base_git_entries = base_git
+            .map(|base_id| {
+                self.tree_cache
+                    .get_or_parse(self.reader, self.cfg.object_format, base_id)
+            })
+            .transpose()?
+            .map(|parsed| {
+                parsed
+                    .iter()
+                    .map(|entry| (entry.name.clone(), (entry.mode, entry.id.clone())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let base_ord_tree = base_ord
+            .map(|base_id| -> Result<Tree, CliError> {
+                Ok(Tree::decode(&self.store.get(base_id)?).map_err(KernelError::from)?)
+            })
+            .transpose()?
+            .unwrap_or_default();
         Ok(RescueFrame {
             parent_name,
             prefix,
             depth,
-            entries: entries.into_iter(),
+            ancestor_attr_changed,
+            entries,
+            entry_index: 0,
+            base_git_entries,
+            base_ord_tree,
             converted: Vec::new(),
         })
     }
 
-    pub(super) fn tree(&mut self, id: &GitId, prefix: &[u8]) -> Result<ObjectId, CliError> {
+    pub(super) fn tree(
+        &mut self,
+        id: &GitId,
+        prefix: &[u8],
+        base_git: Option<&GitId>,
+        base_ord: Option<&ObjectId>,
+    ) -> Result<ObjectId, CliError> {
         let mut budget = TreeBudget::default();
         let initial_depth = if prefix.is_empty() {
             0
         } else {
             prefix.split(|&b| b == b'/').count()
         };
-        let root = self.enter_directory(&mut budget, None, id, prefix.to_vec(), initial_depth)?;
+        let root_attr_changed = self.changed_attr_dirs.contains(prefix);
+        let root = self.enter_directory(
+            &mut budget,
+            None,
+            id,
+            prefix.to_vec(),
+            initial_depth,
+            base_git,
+            base_ord,
+            root_attr_changed,
+        )?;
         let mut stack = vec![root];
         loop {
             let mut next_child = None;
@@ -111,7 +166,8 @@ impl RescueTreeImporter<'_> {
                 let Some(frame) = stack.last_mut() else {
                     return Err(CliError::GitData("empty staged Git tree rescue stack"));
                 };
-                for entry in frame.entries.by_ref() {
+                while let Some(entry) = frame.entries.get(frame.entry_index) {
+                    frame.entry_index = frame.entry_index.saturating_add(1);
                     let path = join_path(&frame.prefix, &entry.name);
                     let valid_name = check_entry_name(&entry.name).is_ok()
                         && !is_hfs_repository_alias(&entry.name);
@@ -126,9 +182,67 @@ impl RescueTreeImporter<'_> {
                         ));
                         continue;
                     }
+                    let base_entry = frame.base_git_entries.get(&entry.name);
+                    let base_ord_entry = frame.base_ord_tree.get(&entry.name);
+                    if base_entry.is_some_and(|(mode, id)| *mode == entry.mode && *id == entry.id) {
+                        if let Some(base_ord_entry) = base_ord_entry {
+                            let can_reuse = if entry.mode == 0o040000 {
+                                base_ord_entry.kind == EntryKind::Directory
+                                    && !frame.ancestor_attr_changed
+                                    && !self.attrs.has_delegated_rules()
+                            } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
+                                let expected_kind = if entry.mode == 0o100755 {
+                                    EntryKind::Executable
+                                } else {
+                                    EntryKind::File
+                                };
+                                if base_ord_entry.kind != expected_kind {
+                                    false
+                                } else if !frame.ancestor_attr_changed
+                                    && !self.attrs.has_delegated_rules()
+                                {
+                                    true
+                                } else {
+                                    let path_attrs = self.attrs.for_path(&path)?;
+                                    if convert::asks_git(&path_attrs) {
+                                        false
+                                    } else if let Some(parent_attrs) = self.parent_attrs {
+                                        parent_attrs.for_path(&path)? == path_attrs
+                                    } else {
+                                        false
+                                    }
+                                }
+                            } else if entry.mode == 0o120000 {
+                                base_ord_entry.kind == EntryKind::Symlink
+                            } else if entry.mode == 0o160000 {
+                                base_ord_entry.kind == EntryKind::Submodule
+                            } else {
+                                false
+                            };
+                            if can_reuse {
+                                frame.converted.push(base_ord_entry.clone());
+                                continue;
+                            }
+                        }
+                    }
                     if entry.mode == 0o040000 {
-                        next_child =
-                            Some((entry.name, entry.id, path, frame.depth.saturating_add(1)));
+                        let child_base_git = base_entry
+                            .filter(|(mode, _)| *mode == 0o040000)
+                            .map(|(_, id)| id.clone());
+                        let child_base_ord = base_ord_entry
+                            .filter(|ord_entry| ord_entry.kind == EntryKind::Directory)
+                            .map(|ord_entry| ord_entry.target.clone());
+                        let child_attr_changed =
+                            frame.ancestor_attr_changed || self.changed_attr_dirs.contains(&path);
+                        next_child = Some((
+                            entry.name.clone(),
+                            entry.id.clone(),
+                            path,
+                            frame.depth.saturating_add(1),
+                            child_base_git,
+                            child_base_ord,
+                            child_attr_changed,
+                        ));
                         break;
                     }
                     let converted_entry = match entry.mode {
@@ -138,7 +252,7 @@ impl RescueTreeImporter<'_> {
                             };
                             let target = store_in(self.store, &link)?;
                             TreeEntry {
-                                name: entry.name,
+                                name: entry.name.clone(),
                                 kind: EntryKind::Submodule,
                                 target,
                             }
@@ -146,7 +260,7 @@ impl RescueTreeImporter<'_> {
                         0o120000 => {
                             let blob = self.object(&entry.id, GitObjectType::Blob)?;
                             TreeEntry {
-                                name: entry.name,
+                                name: entry.name.clone(),
                                 kind: EntryKind::Symlink,
                                 target: store_blob(self.store, &blob)?,
                             }
@@ -180,7 +294,7 @@ impl RescueTreeImporter<'_> {
                                 EntryKind::File
                             };
                             TreeEntry {
-                                name: entry.name,
+                                name: entry.name.clone(),
                                 kind,
                                 target: store_file(
                                     self.store,
@@ -195,13 +309,25 @@ impl RescueTreeImporter<'_> {
                     frame.converted.push(converted_entry);
                 }
             }
-            if let Some((name, child_id, child_path, child_depth)) = next_child {
+            if let Some((
+                name,
+                child_id,
+                child_path,
+                child_depth,
+                child_base_git,
+                child_base_ord,
+                child_attr_changed,
+            )) = next_child
+            {
                 let child = self.enter_directory(
                     &mut budget,
                     Some(name),
                     &child_id,
                     child_path,
                     child_depth,
+                    child_base_git.as_ref(),
+                    child_base_ord.as_ref(),
+                    child_attr_changed,
                 )?;
                 stack.push(child);
                 continue;
@@ -272,6 +398,7 @@ pub(super) fn record_rescue_operation(
     fault::hit(fault::Point::RescueRecorded)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn ensure_rescue(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -279,6 +406,7 @@ pub(super) fn ensure_rescue(
     git: &Git,
     cfg: &GitConfig,
     staged_tree: &GitId,
+    base: Option<(&GitId, &ObjectId)>,
     marker: &mut Marker,
 ) -> Result<(), CliError> {
     if let Some(rescue) = marker.rescue.clone() {
@@ -291,8 +419,56 @@ pub(super) fn ensure_rescue(
     }
 
     let mut reader = CatFile::start_without_replacements(git)?;
-    let attrs = Attributes::from_git_tree(repo, &mut reader, staged_tree, cfg)?;
     let (warnings, revision) = repo.with_store_batch(|batch| {
+        let mut probe_cache = ProbeCache::new();
+        let mut tree_cache = ParsedGitTreeCache::default();
+        let mut attrs_loader = AttributesLoader::new(repo, cfg);
+        let base_git = base.map(|(git_tree, _)| git_tree);
+        let base_ord = base.map(|(_, ord_tree)| ord_tree);
+        let probe = probe_attributes_for_rescue(
+            repo,
+            batch,
+            &mut reader,
+            cfg.object_format,
+            staged_tree,
+            base_git,
+            base_ord,
+            &mut probe_cache,
+            &mut tree_cache,
+            true,
+        )?;
+        let empty_tree = store_in(batch, &Tree::default())?;
+        let attrs_tree = probe.tree.unwrap_or_else(|| empty_tree.clone());
+        let mut attrs = attrs_loader.load_in(batch, &attrs_tree)?;
+        let parent_attrs =
+            if probe.pruned || !probe.changed_attr_dirs.is_empty() || attrs.has_delegated_rules() {
+                base_ord
+                    .map(|tree| attrs_loader.load_in(batch, tree))
+                    .transpose()?
+            } else {
+                None
+            };
+        if probe.pruned
+            && (attrs.has_delegated_rules()
+                || parent_attrs
+                    .as_deref()
+                    .is_some_and(Attributes::has_delegated_rules))
+        {
+            let full_probe = probe_attributes_for_rescue(
+                repo,
+                batch,
+                &mut reader,
+                cfg.object_format,
+                staged_tree,
+                None,
+                None,
+                &mut probe_cache,
+                &mut tree_cache,
+                false,
+            )?;
+            let full_attrs_tree = full_probe.tree.unwrap_or(empty_tree);
+            attrs = attrs_loader.load_in(batch, &full_attrs_tree)?;
+        }
         let (tree, warnings) = {
             let mut importer = RescueTreeImporter {
                 repo,
@@ -300,11 +476,14 @@ pub(super) fn ensure_rescue(
                 git,
                 cfg,
                 attrs: &attrs,
+                parent_attrs: parent_attrs.as_deref(),
+                changed_attr_dirs: &probe.changed_attr_dirs,
                 reader: &mut reader,
+                tree_cache: &mut tree_cache,
                 scratch: AttributeScratch::new(repo, cfg),
                 warnings: Vec::new(),
             };
-            let tree = importer.tree(staged_tree, b"")?;
+            let tree = importer.tree(staged_tree, b"", base_git, base_ord)?;
             (tree, importer.warnings)
         };
         let parent = rescue_parent(batch, idx, repo.workspace())?;

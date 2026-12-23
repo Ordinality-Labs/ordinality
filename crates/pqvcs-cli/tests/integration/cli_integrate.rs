@@ -1468,6 +1468,116 @@ fn merge_tty_skips_editor_for_up_to_date_and_ff_and_prompts_for_real_merge() {
     verify_ok(&ord);
 }
 
+#[cfg(unix)]
+#[test]
+fn merge_tty_abort_and_missing_editor_leave_oplog_unchanged() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use pqvcs_cli::commands::merge::{merge_with_terminal_for_test, MergeArgs};
+    use pqvcs_cli::commands::RunContext;
+    use pqvcs_cli::test_env::EnvGuard;
+
+    let ord = OrdHarness::new("merge-tty-abort");
+    assert!(ord.run(["init", "--no-git"]).status.success());
+
+    write_work(&ord, "shared.txt", b"a\nbase\nc\n");
+    assert!(ord.run(["save", "-m", "base"]).status.success());
+    let base_id = load_view(&ord).branch(b"main").unwrap().clone();
+
+    let side_id = create_commit(
+        &ord,
+        vec![base_id],
+        &[(b"shared.txt", EntryKind::File, b"a\nside\nc\n")],
+        "side",
+    );
+    set_branch_and_wc(&ord, b"side", side_id, None);
+
+    // Dirty the working copy with an unsaved edit so a buggy pre-editor snapshot
+    // would mutate `.ord/oplog` and `.ord/wc-state`.
+    write_work(&ord, "shared.txt", b"a\nlocal-unsaved\nc\n");
+
+    let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
+    let wc_state_before = fs::read(ord.work().join(".ord/wc-state")).unwrap();
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+    let helper_dir = crate::common::TestDir::new("merge-abort-helpers");
+    let merge_args = MergeArgs {
+        revisions: vec!["side".to_owned()],
+        message: None,
+        no_ff: false,
+        force: false,
+        dry_run: false,
+    };
+
+    // 1. No editor configured and empty PATH -> actionable error, zero oplog/wc-state mutation.
+    {
+        let mut env = EnvGuard::new();
+        env.set("ORD_CONFIG_HOME", helper_dir.path().as_os_str());
+        env.set("PATH", "");
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        let err = merge_with_terminal_for_test(&merge_args, &ctx, &key_store, true).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("ord config set --global core.editor"),
+            "{err}"
+        );
+    }
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/wc-state")).unwrap(),
+        wc_state_before
+    );
+
+    // 2. Editor writes empty/comment-only message -> aborts cleanly, zero oplog/wc-state mutation.
+    let empty_editor = helper_dir.path().join("empty-merge-editor.sh");
+    fs::write(
+        &empty_editor,
+        "#!/bin/sh\nprintf '# comment only\\n' > \"$1\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&empty_editor, fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", empty_editor.as_os_str());
+        let err = merge_with_terminal_for_test(&merge_args, &ctx, &key_store, true).unwrap_err();
+        assert!(err.to_string().contains("empty description"), "{err}");
+    }
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/wc-state")).unwrap(),
+        wc_state_before
+    );
+
+    // 3. Editor exits non-zero -> aborts cleanly, zero oplog/wc-state mutation.
+    let fail_editor = helper_dir.path().join("fail-merge-editor.sh");
+    fs::write(&fail_editor, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&fail_editor, fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", fail_editor.as_os_str());
+        let err = merge_with_terminal_for_test(&merge_args, &ctx, &key_store, true).unwrap_err();
+        assert!(err.to_string().contains("aborting"), "{err}");
+    }
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/wc-state")).unwrap(),
+        wc_state_before
+    );
+}
+
 #[test]
 fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
     use pqvcs_cli::keys::{delegation_path, Signer};

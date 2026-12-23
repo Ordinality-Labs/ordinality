@@ -75,6 +75,8 @@ fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
         vec!["log", "--no-graph"],
         vec!["log", "--ops"],
         vec!["status"],
+        vec!["diff"],
+        vec!["diff", "--stat"],
         vec!["blame", "hello.txt"],
         vec!["file", "search", "alpha"],
         vec!["verify"],

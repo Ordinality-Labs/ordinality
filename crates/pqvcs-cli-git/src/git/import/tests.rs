@@ -1733,11 +1733,11 @@ fn filtered_import_batches_cat_file_and_skips_config_list() {
     super::super::colocate::colocate(&f.repo).unwrap();
 
     let log_path = f.repo.dir().join("git-invocations.log");
-    let wrapper_dir = f.repo.dir().join("wrapper-bin");
-    fs::create_dir(&wrapper_dir).unwrap();
+    let wrapper_dir =
+        crate::git::binary::test_support::TestDir::new_executable("import-wrapper-bin");
     let real_git_path = crate::git::binary::find_on_path().unwrap();
     let wrapper = crate::git::binary::test_support::fake_git(
-        &wrapper_dir,
+        wrapper_dir.path(),
         "git",
         &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",

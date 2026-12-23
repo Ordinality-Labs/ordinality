@@ -436,7 +436,10 @@ fn save_tty_checks_nothing_to_save_and_errors_when_no_editor_configured() {
         no_verify: false,
     };
 
+    let config_home = crate::common::TestDir::new("save-tty-no-editor-cfg");
     let mut env = EnvGuard::new();
+    env.set("ORD_CONFIG_HOME", config_home.path().as_os_str());
+    env.set("PATH", "");
     env.remove("VISUAL");
     env.remove("EDITOR");
 
@@ -447,12 +450,20 @@ fn save_tty_checks_nothing_to_save_and_errors_when_no_editor_configured() {
         "expected NothingToSave, got {err:?}"
     );
 
-    // With a change present and no $VISUAL/$EDITOR, return an actionable error.
+    // With a change present and no $VISUAL/$EDITOR/prefs/PATH fallback,
+    // return an actionable error and leave `.ord/oplog` untouched.
     write(&ord, "a.txt", b"hello");
+    let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
     let err = save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap_err();
     let msg = err.to_string();
+    assert!(msg.contains("ord config set --global core.editor"), "{msg}");
+    assert!(msg.contains("$VISUAL"), "{msg}");
     assert!(msg.contains("$EDITOR"), "{msg}");
-    assert!(msg.contains("-m"), "{msg}");
+    assert!(msg.contains("-m <MESSAGE>"), "{msg}");
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
 }
 
 #[cfg(unix)]
@@ -550,4 +561,236 @@ fn undo_after_save_restores_snapshot_view_with_edits_intact_and_verifies() {
 
     // Repository passes full verification.
     ok(ord.run(["verify"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn save_tty_abort_and_missing_editor_leave_oplog_unchanged_and_defer_hooks() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ord = OrdHarness::new("save-tty-abort-hooks");
+    init_repo(&ord);
+    write(&ord, "keep.txt", b"v1\n");
+    write(&ord, "remove.txt", b"bye\n");
+    ok(ord.run(["save", "-m", "initial"]));
+
+    // Configure a pre-save hook that records every invocation.
+    let helper_dir = crate::common::TestDir::new("save-abort-helpers");
+    let hook_marker = helper_dir.path().join("hook-ran.txt");
+    let hook_cmd = format!("printf 'ran\\n' >> '{}'", hook_marker.display());
+    ok(ord.run(["config", "set", "pre_save_hook", &hook_cmd]));
+
+    // Stage unsaved addition, modification, and deletion.
+    write(&ord, "added.txt", b"new\n");
+    write(&ord, "keep.txt", b"v2\n");
+    fs::remove_file(ord.work().join("remove.txt")).unwrap();
+
+    let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
+    let wc_state_before = fs::read(ord.work().join(".ord/wc-state")).unwrap();
+    let ops_before = op_types(&ord);
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+    let args = SaveArgs {
+        message: None,
+        include: Vec::new(),
+        allow_empty: false,
+        no_verify: false,
+    };
+
+    // 1. Missing editor (no env, no prefs, empty PATH): fails without running hooks or mutating oplog.
+    {
+        let mut env = EnvGuard::new();
+        env.set("ORD_CONFIG_HOME", helper_dir.path().as_os_str());
+        env.set("PATH", "");
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        let err = save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("ord config set --global core.editor"));
+    }
+    assert!(
+        !hook_marker.exists(),
+        "hook must not run when editor is missing"
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/wc-state")).unwrap(),
+        wc_state_before
+    );
+    assert_eq!(op_types(&ord), ops_before);
+
+    // 2. Editor exits with empty description: aborts without running hooks or mutating oplog.
+    let empty_editor = helper_dir.path().join("empty-editor.sh");
+    let template_dump = helper_dir.path().join("template.txt");
+    fs::write(
+        &empty_editor,
+        format!(
+            "#!/bin/sh\ncp \"$1\" '{}'\nprintf '# only comments\\n' > \"$1\"\n",
+            template_dump.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&empty_editor, fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", empty_editor.as_os_str());
+        let err = save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap_err();
+        assert!(err.to_string().contains("empty description"), "{err}");
+    }
+    let template = fs::read_to_string(&template_dump).unwrap();
+    assert!(template.contains("#   A added.txt\n"), "{template}");
+    assert!(template.contains("#   M keep.txt\n"), "{template}");
+    assert!(template.contains("#   D remove.txt\n"), "{template}");
+    assert!(
+        !hook_marker.exists(),
+        "hook must not run on empty description"
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/wc-state")).unwrap(),
+        wc_state_before
+    );
+    assert_eq!(op_types(&ord), ops_before);
+
+    // 3. Editor exits non-zero: aborts without running hooks or mutating oplog.
+    let fail_editor = helper_dir.path().join("fail-editor.sh");
+    fs::write(&fail_editor, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&fail_editor, fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", fail_editor.as_os_str());
+        let err = save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap_err();
+        assert!(err.to_string().contains("aborting"), "{err}");
+    }
+    assert!(!hook_marker.exists(), "hook must not run on editor failure");
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/wc-state")).unwrap(),
+        wc_state_before
+    );
+    assert_eq!(op_types(&ord), ops_before);
+
+    // 4. Editor confirms a non-empty message: hook runs once and save succeeds.
+    let ok_editor = helper_dir.path().join("ok-editor.sh");
+    fs::write(
+        &ok_editor,
+        "#!/bin/sh\nprintf 'confirmed save\\n' > \"$1\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&ok_editor, fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let mut env = EnvGuard::new();
+        env.remove("VISUAL");
+        env.set("EDITOR", ok_editor.as_os_str());
+        save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
+    }
+    assert_eq!(fs::read_to_string(&hook_marker).unwrap(), "ran\n");
+    let (described, _, _) = saved_description_and_child(&ord);
+    assert_eq!(described.description, b"confirmed save");
+    ok(ord.run(["verify"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn save_tty_resolves_layered_editor_precedence_and_path_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ord = OrdHarness::new("save-tty-precedence");
+    init_repo(&ord);
+    let helper_dir = crate::common::TestDir::new("save-precedence-helpers");
+    let config_home = ord.dir().join("config-home");
+
+    let make_editor = |name: &str, label: &str| {
+        let script = helper_dir.path().join(name);
+        fs::write(
+            &script,
+            format!("#!/bin/sh\nprintf '{label}\\n' > \"$1\"\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    };
+
+    let local_ed = make_editor("local-ed.sh", "from-local");
+    let global_ed = make_editor("global-ed.sh", "from-global");
+    let fallback_bin = helper_dir.path().join("fallback-bin");
+    fs::create_dir_all(&fallback_bin).unwrap();
+    let nano_ed = fallback_bin.join("nano");
+    fs::write(&nano_ed, "#!/bin/sh\nprintf 'from-nano\\n' > \"$1\"\n").unwrap();
+    fs::set_permissions(&nano_ed, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+    let args = SaveArgs {
+        message: None,
+        include: Vec::new(),
+        allow_empty: false,
+        no_verify: false,
+    };
+
+    // 1. OS PATH fallback (`nano`) works when $VISUAL/$EDITOR/prefs are unset.
+    write(&ord, "f1.txt", b"1");
+    {
+        let mut env = EnvGuard::new();
+        env.set("ORD_CONFIG_HOME", config_home.as_os_str());
+        env.set("PATH", fallback_bin.as_os_str());
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
+    }
+    let (described, _, _) = saved_description_and_child(&ord);
+    assert_eq!(described.description, b"from-nano");
+
+    // 2. Global `core.editor` beats OS PATH fallback.
+    ok(ord.run([
+        "config",
+        "set",
+        "--global",
+        "core.editor",
+        global_ed.to_str().unwrap(),
+    ]));
+    write(&ord, "f2.txt", b"2");
+    {
+        let mut env = EnvGuard::new();
+        env.set("ORD_CONFIG_HOME", config_home.as_os_str());
+        env.set("PATH", fallback_bin.as_os_str());
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
+    }
+    let (described, _, _) = saved_description_and_child(&ord);
+    assert_eq!(described.description, b"from-global");
+
+    // 3. Local `core.editor` beats global `core.editor`.
+    ok(ord.run([
+        "config",
+        "set",
+        "--local",
+        "core.editor",
+        local_ed.to_str().unwrap(),
+    ]));
+    write(&ord, "f3.txt", b"3");
+    {
+        let mut env = EnvGuard::new();
+        env.set("ORD_CONFIG_HOME", config_home.as_os_str());
+        env.set("PATH", fallback_bin.as_os_str());
+        env.remove("VISUAL");
+        env.remove("EDITOR");
+        save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
+    }
+    let (described, _, _) = saved_description_and_child(&ord);
+    assert_eq!(described.description, b"from-local");
 }

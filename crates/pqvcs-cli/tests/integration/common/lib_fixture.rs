@@ -37,7 +37,7 @@ impl OpsTestDir {
 
     pub fn new_named(prefix: &str) -> Self {
         let n = OPS_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
+        let path = pqvcs_cli::test_tmp::temp_root().join(format!(
             "{prefix}-{}-{n}-{}",
             std::process::id(),
             hex::encode(ChangeId::random().unwrap().0)
@@ -176,13 +176,20 @@ const ISOLATED_REMOVED_VARS: &[&str] = &[
 pub struct GitTestDir(PathBuf);
 
 impl GitTestDir {
+    /// Creates a disk-backed directory under `executable_root()` so fixture
+    /// scripts can execute even when Linux `/dev/shm` is mounted `noexec`.
     pub fn new(name: &str) -> Self {
         let n = GIT_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("pqvcs-git-ext-{}-{n}-{name}", std::process::id()));
+        let path = pqvcs_cli::test_tmp::executable_root()
+            .join(format!("pqvcs-git-ext-{}-{n}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         Self(path)
+    }
+
+    /// Alias for [`Self::new`] expressing intent for executable fixture scripts.
+    pub fn new_executable(name: &str) -> Self {
+        Self::new(name)
     }
 
     pub fn path(&self) -> &Path {
