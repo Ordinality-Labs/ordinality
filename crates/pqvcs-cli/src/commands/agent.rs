@@ -32,6 +32,10 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+mod close;
+use close::agent_close;
+pub use close::{close_dead_runs, AgentCloseArgs};
+
 mod scope;
 use scope::{
     append_scope_json, build_delegation_patterns, delegation_scope_patterns,
@@ -46,9 +50,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::corrupt;
 use crate::json::{self, Json};
-use crate::keys::{
-    device_signer, existing_device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR,
-};
+use crate::keys::{device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
@@ -82,7 +84,7 @@ impl RunStatus {
     }
 }
 
-/// Inspection subcommands of `ord agent`.
+/// Subcommands of `ord agent`.
 #[derive(Debug, Subcommand)]
 pub enum AgentCommand {
     /// List recorded agent runs.
@@ -91,6 +93,8 @@ pub enum AgentCommand {
     Show(AgentShowArgs),
     /// Show unified diffs or file stats for one agent run.
     Diff(AgentDiffArgs),
+    /// Explicitly close one or all dead agent runs.
+    Close(AgentCloseArgs),
 }
 
 /// Arguments of `ord agent list`.
@@ -145,7 +149,7 @@ pub struct AgentDiffArgs {
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct AgentArgs {
-    /// Optional inspection subcommand (`list`, `show`, or `diff`).
+    /// Optional subcommand (`list`, `show`, `diff`, or `close`).
     #[command(subcommand)]
     pub subcommand: Option<AgentCommand>,
     /// The agent's name, recorded as the workload ID `local:<name>`.
@@ -166,7 +170,7 @@ pub struct AgentArgs {
 }
 
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// read-only agent run inspection (`list` / `show` / `diff`). The child's exit
+/// agent run subcommands (`list` / `show` / `diff` / `close`). The child's exit
 /// status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -175,6 +179,7 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
             AgentCommand::List(list_args) => agent_list(list_args, ctx),
             AgentCommand::Show(show_args) => agent_show(show_args, ctx),
             AgentCommand::Diff(diff_args) => agent_diff(diff_args, ctx),
+            AgentCommand::Close(close_args) => agent_close(close_args, ctx),
         };
     }
     let status = run_agent(args, ctx)?;
@@ -299,7 +304,17 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     };
     drop(idx);
     drop(repo);
+    let signal_guard = match crate::signal::SignalGuard::install(child.id()) {
+        Ok(guard) => Some(guard),
+        Err(err) => {
+            eprintln!("ord: warning: could not install signal handler: {err}");
+            None
+        }
+    };
     let status = child.wait().map_err(|e| io_err(Path::new(program), e))?;
+    if let Some(guard) = &signal_guard {
+        guard.clear_child();
+    }
 
     // Step 6: reopen the repository, take the end Snapshot and record the
     // end Operation, both as the Agent_Key. When the Delegation expired while
@@ -319,6 +334,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     drop(active);
     drop(idx);
     drop(repo);
+    drop(signal_guard);
     Ok(status.code().unwrap_or(1))
 }
 
@@ -399,33 +415,83 @@ fn import_git_before_end_snapshot(
 /// [`record`] refuses any agent-signed Operation whose time is outside the
 /// Delegation; then nothing more is recorded, WC_State is left unsaved if the
 /// Snapshot was refused, and the next writing command closes the run as dead.
+///
+/// When the working-copy diff violates the delegation's path scope, the
+/// rejected snapshot is not recorded, `RUN_END` is still recorded at the last
+/// valid view so the run is not left dead, and the [`CliError::AgentScopeViolation`]
+/// error (with its `ord restore <path>` hint) is returned.
 fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
-    let ended = import_git_before_end_snapshot(repo, idx, agent)
-        .and_then(|()| {
+    let scope_violation = match import_git_before_end_snapshot(repo, idx, agent) {
+        Ok(()) => {
             let scan = wc::scan::scan_revision(repo, idx, &[])?;
-            if let Some((ref new_view, _)) = scan.changed {
-                enforce_view_diff_scope(repo, idx, agent, new_view)?;
+            let scope_check = if let Some((ref new_view, _)) = scan.changed {
+                enforce_view_diff_scope(repo, idx, agent, new_view)
+            } else {
+                Ok(())
+            };
+            match scope_check {
+                Ok(()) => match wc::scan::record_scan(repo, idx, agent, scan) {
+                    Ok(report) => {
+                        for warning in &report.warnings {
+                            eprintln!("ord: warning: {warning}");
+                        }
+                        None
+                    }
+                    Err(CliError::AgentWindow) => {
+                        delegation_expired();
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                },
+                Err(scope_err @ CliError::AgentScopeViolation { .. }) => Some(scope_err),
+                Err(CliError::AgentWindow) => {
+                    delegation_expired();
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
             }
-            let report = wc::scan::record_scan(repo, idx, agent, scan)?;
-            for warning in &report.warnings {
-                eprintln!("ord: warning: {warning}");
-            }
-            Ok(report.op)
-        })
-        .and_then(|_| {
-            let view = current_view(repo, idx)?;
-            record(repo, idx, agent, op_type::RUN_END, &view, &[], None)
-        });
-    match ended {
-        Ok(op) => super::finish(repo, idx, agent).map_err(|source| CliError::RecordedThenFailed {
-            op: super::save::id_prefix(&op),
-            source: Box::new(source),
-        }),
+        }
         Err(CliError::AgentWindow) => {
             delegation_expired();
-            Ok(())
+            return Ok(());
         }
-        Err(error) => Err(error),
+        Err(error) => return Err(error),
+    };
+
+    let view = current_view(repo, idx)?;
+    match record(repo, idx, agent, op_type::RUN_END, &view, &[], None) {
+        Ok(op) => {
+            if let Some(scope_err) = scope_violation {
+                if let Err(source) = super::finish(repo, idx, agent) {
+                    eprintln!(
+                        "ord: warning: recorded run end {}; post-command sync failed: {source}",
+                        super::save::id_prefix(&op)
+                    );
+                }
+                Err(scope_err)
+            } else {
+                super::finish(repo, idx, agent).map_err(|source| CliError::RecordedThenFailed {
+                    op: super::save::id_prefix(&op),
+                    source: Box::new(source),
+                })
+            }
+        }
+        Err(CliError::AgentWindow) => {
+            delegation_expired();
+            if let Some(scope_err) = scope_violation {
+                Err(scope_err)
+            } else {
+                Ok(())
+            }
+        }
+        Err(error) => {
+            if let Some(scope_err) = scope_violation {
+                eprintln!("ord: warning: could not record run end after scope violation: {error}");
+                Err(scope_err)
+            } else {
+                Err(error)
+            }
+        }
     }
 }
 
@@ -525,102 +591,6 @@ fn end_unlaunched_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<
 /// Says why step 6 recorded nothing.
 fn delegation_expired() {
     eprintln!("ord: the agent run's delegation expired; recording no end operation");
-}
-
-/// Records a run closed Operation, signed by the Device_Key from
-/// `key_store`, for each Agent_Run whose wrapper died (Requirement 13.10).
-///
-/// A run counts as dead when it has a start Operation, no end or run closed
-/// Operation, and this process can take the exclusive lock on its `active`
-/// file. A live run's lock is held by its wrapper, so it is left alone.
-/// Agent-mode commands use the run's delegating Device_Key when it already
-/// exists in the key store, but otherwise leave recovery to a device-mode
-/// command: an agent-accessible key-store location must not mint or plant a
-/// substitute device identity.
-pub fn close_dead_runs(
-    repo: &Repo,
-    idx: &mut OpIndex,
-    key_store: &KeyStore,
-    current_signer: &Signer,
-) -> Result<(), CliError> {
-    // shortcut: std can't catch Ctrl-C; if a signal-handling crate is ever pinned, the wrapper can close its own runs instead.
-    struct OpenRun {
-        start: ObjectId,
-        _active: File,
-    }
-
-    let mut open = Vec::new();
-    for op in idx.ops() {
-        if op.op_type != op_type::RUN_START || !idx.run_is_open(&op.op_id) {
-            continue;
-        }
-        let Some(run) = op.run.as_deref().and_then(|r| <[u8; 16]>::try_from(r).ok()) else {
-            continue;
-        };
-        let path = repo
-            .dir()
-            .join("runs")
-            .join(hex::encode(run))
-            .join("active");
-        let file = match OpenOptions::new().read(true).write(true).open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(io_err(&path, source)),
-        };
-        match file.try_lock() {
-            Ok(()) => open.push(OpenRun {
-                start: op.op_id.clone(),
-                _active: file,
-            }),
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
-        }
-    }
-    if open.is_empty() {
-        return Ok(());
-    }
-
-    let existing_device;
-    let device = match current_signer {
-        Signer::Device(_) => current_signer,
-        Signer::Agent { delegation, .. } => {
-            let delegator = delegation
-                .decode_record()
-                .map_err(KernelError::from)?
-                .delegator;
-            let Some(signer) = existing_device_signer(repo, key_store)? else {
-                return Err(CliError::DeadRunRecovery);
-            };
-            if signer.key().key_id() != delegator {
-                return Err(CliError::DeadRunRecovery);
-            }
-            existing_device = signer;
-            &existing_device
-        }
-    };
-    for run in open {
-        let scan = wc::scan::scan_revision(repo, idx, &[])?;
-        for warning in &scan.report.warnings {
-            eprintln!("ord: warning: {warning}");
-        }
-        let (view, created) = match scan.changed {
-            Some((view, rev)) => (view, vec![rev]),
-            None => (current_view(repo, idx)?, Vec::new()),
-        };
-        record(
-            repo,
-            idx,
-            device,
-            op_type::RUN_CLOSED,
-            &view,
-            &created,
-            Some(&run.start),
-        )?;
-        // WC_State describes the Operation_Log only once the run closed
-        // Operation naming its Revision is durable.
-        scan.state.save(repo)?;
-    }
-    Ok(())
 }
 
 /// Maximum file size (in bytes) for computing line-level diffstats in `agent show`.
