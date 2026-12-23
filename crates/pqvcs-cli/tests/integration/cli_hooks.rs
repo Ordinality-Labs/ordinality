@@ -346,7 +346,6 @@ fn colocated_git_pre_commit_bridge_is_opt_in_and_respects_core_hooks_path() {
 fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
     use pqvcs_cli::ops::OpIndex;
     use pqvcs_cli::repo::{LockMode, Repo};
-    use rustix::fs::{mkfifoat, Mode, CWD};
     use std::os::unix::fs::symlink;
 
     let ord = OrdHarness::new("hook-non-regular-cli");
@@ -365,7 +364,12 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
     fs::remove_file(&hook).unwrap();
 
     // FIFO is refused without hanging.
-    mkfifoat(CWD, &hook, Mode::RUSR | Mode::WUSR | Mode::XUSR).unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .args(["-m", "0700"])
+        .arg(&hook)
+        .status()
+        .expect("invoke mkfifo");
+    assert!(status.success(), "mkfifo failed for {}", hook.display());
     let out = ord.run(["save", "-m", "fifo hook"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("non-regular"), "{}", stderr(&out));

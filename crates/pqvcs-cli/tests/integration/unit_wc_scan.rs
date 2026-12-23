@@ -1470,11 +1470,18 @@ fn add_excludes_rejects_oversized_and_non_regular_files_and_allows_symlinked_exc
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
+        let mkfifo = |path: &std::path::Path| {
+            let status = std::process::Command::new("mkfifo")
+                .args(["-m", "0600"])
+                .arg(path)
+                .status()
+                .expect("invoke mkfifo");
+            assert!(status.success(), "mkfifo failed for {}", path.display());
+        };
 
         // FIFO .git/info/exclude does not hang and warns Unreadable.
-        mkfifoat(CWD, &info_exclude, Mode::RUSR | Mode::WUSR).unwrap();
+        mkfifo(&info_exclude);
         let report = snap(&mut f);
         assert!(report
             .warnings
@@ -1507,7 +1514,7 @@ fn add_excludes_rejects_oversized_and_non_regular_files_and_allows_symlinked_exc
 
         // core.excludesFile symlinked to a FIFO does not hang and warns Unreadable.
         let fifo_excl = home.path().join("fifo-excludes");
-        mkfifoat(CWD, &fifo_excl, Mode::RUSR | Mode::WUSR).unwrap();
+        mkfifo(&fifo_excl);
         fs::remove_file(&xdg_ignore).unwrap();
         symlink(&fifo_excl, &xdg_ignore).unwrap();
         let report = snap(&mut f);
