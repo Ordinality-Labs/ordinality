@@ -33,7 +33,7 @@ fn assert_no_config_temps(repo_root: &Path) {
 
 #[test]
 fn c_and_r_cannot_be_combined_and_exit_2() {
-    let ord = OrdHarness::new("ctx-conflict");
+    let ord = OrdHarness::shared("ctx-conflict");
     let out = ord.run(["-C", ".", "-R", ".", "status"]);
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
 
@@ -43,7 +43,7 @@ fn c_and_r_cannot_be_combined_and_exit_2() {
 
 #[test]
 fn chained_c_flags_resolve_relative_to_previous_directory() {
-    let ord = OrdHarness::new("ctx-chain-c");
+    let ord = OrdHarness::shared("ctx-chain-c");
     let target = ord.work().join("a").join("b");
     fs::create_dir_all(&target).unwrap();
 
@@ -57,7 +57,7 @@ fn chained_c_flags_resolve_relative_to_previous_directory() {
 
 #[test]
 fn nonexistent_or_file_c_and_r_do_not_walk_up_to_ancestor_repo() {
-    let ord = OrdHarness::new("ctx-no-walk");
+    let ord = OrdHarness::shared("ctx-no-walk");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -82,7 +82,7 @@ fn nonexistent_or_file_c_and_r_do_not_walk_up_to_ancestor_repo() {
 
 #[test]
 fn init_with_directory_creates_parents_and_rejects_non_directory() {
-    let ord = OrdHarness::new("init-path");
+    let ord = OrdHarness::shared("init-path");
     let nested = ord.work().join("nested").join("new-repo");
 
     let out = ord.run(["init", "--no-git", "nested/new-repo"]);
@@ -128,7 +128,7 @@ fn init_with_directory_creates_parents_and_rejects_non_directory() {
 
 #[test]
 fn all_repo_aware_commands_work_via_c_and_r_from_external_directory() {
-    let ord = OrdHarness::new("ctx-all-cmds");
+    let ord = OrdHarness::shared("ctx-all-cmds");
     let caller = TestDir::new("ctx-caller");
     let repo_dir = ord.work().join("target-repo");
     let sub_dir = repo_dir.join("sub");
@@ -432,7 +432,7 @@ fn relative_pqvcs_key_dir_resolves_against_caller_cwd_under_c_and_r() {
 
 #[test]
 fn config_list_get_set_unset_path_and_json_contract() {
-    let ord = OrdHarness::new("config-crud");
+    let ord = OrdHarness::shared("config-crud");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -526,7 +526,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
 
 #[test]
 fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
-    let ord = OrdHarness::new("config-reject");
+    let ord = OrdHarness::shared("config-reject");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -591,7 +591,7 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
 
 #[test]
 fn config_mergetool_set_get_unset_list_and_validation() {
-    let sor = OrdHarness::new("config-mergetool");
+    let sor = OrdHarness::shared("config-mergetool");
     let init = sor.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
@@ -728,7 +728,7 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
 
 #[test]
 fn proof_warrant_honors_c_and_r_from_external_directory() {
-    let ord = OrdHarness::new("ctx-proof-warrant");
+    let ord = OrdHarness::shared("ctx-proof-warrant");
     let caller = TestDir::new("ctx-warrant-caller");
     let repo_dir = ord.work().join("warrant-repo");
     let repo_str = repo_dir.to_str().unwrap();

@@ -49,7 +49,7 @@ fn small_history(root: &Path) -> Hist {
 
 #[test]
 fn a_fresh_repository_verifies_and_ord_verify_lists_the_device_key() {
-    let ord = OrdHarness::new("verify-fresh");
+    let ord = OrdHarness::shared("verify-fresh");
     let mut h = Hist::new(&ord.work(), HashAlgorithm::Sha384, Profile::Default);
     h.init();
     h.snapshot(&[file("hello.txt", b"hi")]);
@@ -143,7 +143,7 @@ fn every_kind_of_tree_entry_is_walked_and_unknown_kinds_are_counted() {
 
 #[test]
 fn a_removed_object_fails_at_the_first_operation_that_reaches_it() {
-    let ord = OrdHarness::new("verify-removed");
+    let ord = OrdHarness::shared("verify-removed");
     let mut h = small_history(&ord.work());
     // b.txt's blob first appears in operation 3.
     let blob = pqvcs_kernel::object::Blob {
@@ -235,7 +235,7 @@ fn manifest_chunks_are_checked_as_chunks_of_their_declared_lengths() {
 
 #[test]
 fn a_changed_signer_file_fails_at_the_signers_first_operation() {
-    let ord = OrdHarness::new("verify-signer");
+    let ord = OrdHarness::shared("verify-signer");
     let mut h = small_history(&ord.work());
     let path = signer_path(h.repo(), &h.device.key().key_id());
     let good = fs::read(&path).unwrap();
@@ -303,7 +303,7 @@ fn an_unused_valid_signer_file_is_fine() {
 
 #[test]
 fn swapped_operations_fail_at_the_earlier_position() {
-    let ord = OrdHarness::new("verify-swap");
+    let ord = OrdHarness::shared("verify-swap");
     let mut h = small_history(&ord.work());
     h.close();
     let oplog = h.ord().join("oplog");
@@ -766,7 +766,7 @@ fn readonly_files(dir: &Path) -> WritableAgain {
 
 #[test]
 fn ord_verify_takes_only_the_read_lock_and_writes_nothing() {
-    let ord = OrdHarness::new("verify-readonly");
+    let ord = OrdHarness::shared("verify-readonly");
     let mut h = small_history(&ord.work());
     h.close();
     let before = listing(&h.ord());

@@ -105,11 +105,17 @@ proptest! {
         }
         prop_assert_eq!(created, 1);
         prop_assert!(ids.iter().all(|id| id == &ids[0]), "{:?}", ids);
-        let names: Vec<_> = std::fs::read_dir(store(&tool))
+        let mut names: Vec<_> = std::fs::read_dir(store(&tool))
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        prop_assert_eq!(names, vec![OsString::from("signing-key")]);
+        names.sort();
+        let mut expected = vec![
+            OsString::from("signing-key"),
+            OsString::from(pqvcs_keystore::durability_marker_name("signing-key")),
+        ];
+        expected.sort();
+        prop_assert_eq!(names, expected);
     }
 
     // Feature: signing-onramp, Property 13: Laptop keys are never replaced
@@ -152,7 +158,17 @@ proptest! {
             let msg = err.to_string();
             prop_assert!(msg.contains(&path.display().to_string()), "{}", msg);
             prop_assert_eq!(&std::fs::read(&path).unwrap(), &bytes);
-            prop_assert_eq!(std::fs::read_dir(store(&tool)).unwrap().count(), 1);
+            let mut names: Vec<_> = std::fs::read_dir(store(&tool))
+                .unwrap()
+                .map(|e| e.unwrap().file_name())
+                .collect();
+            names.sort();
+            let mut expected = vec![
+                OsString::from("signing-key"),
+                OsString::from(pqvcs_keystore::durability_marker_name("signing-key")),
+            ];
+            expected.sort();
+            prop_assert_eq!(names, expected);
             let sig = tool.dir().join(format!("artifact-{}.pqsig", n + 1));
             prop_assert!(!sig.exists());
         }

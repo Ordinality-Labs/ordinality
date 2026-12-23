@@ -977,12 +977,15 @@ impl<'a> Ctx<'a> {
             }
             return Err(err.into());
         }
-        if exec {
-            if let Err(e) = set_exec(&file, true) {
-                drop(file);
-                cleanup(self);
-                return Ok(Err(e));
-            }
+        let exec_res = if cfg!(unix) && !exec {
+            Ok(())
+        } else {
+            set_exec(&file, exec)
+        };
+        if let Err(e) = exec_res {
+            drop(file);
+            cleanup(self);
+            return Ok(Err(e));
         }
         Ok(Ok((temp, file)))
     }
