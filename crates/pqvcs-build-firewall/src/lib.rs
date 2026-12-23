@@ -27,6 +27,7 @@ mod license;
 mod lockfile;
 mod metadata;
 mod policy;
+mod precomputed;
 #[cfg(feature = "provenance")]
 pub mod provenance;
 mod qualification;
@@ -38,6 +39,9 @@ pub use error::FirewallError;
 pub use firewall::{
     analyze_workspace_inputs, check_workspace, check_workspace_offline, AnalysisReport,
     BoundaryRule, SourceFile, Violation,
+};
+pub use precomputed::{
+    check_workspace_with_precomputed_graph, PrecomputedGraph, PRECOMPUTED_GRAPH_ENV,
 };
 #[cfg(feature = "provenance")]
 pub use provenance::{
