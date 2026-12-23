@@ -44,8 +44,12 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::verify::Verifier;
 use pqvcs_kernel::KernelError;
+use pqvcs_keystore::KeyStore;
 
-pub use super::verify_output::{render, summary_json, tail_warning, ObjectKindCounts};
+use super::log::print as print_stdout;
+pub use super::verify_output::{
+    render, render_styled, summary_json, tail_warning, ObjectKindCounts,
+};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -55,6 +59,7 @@ use crate::git::validate;
 use crate::helpers::read_bounded;
 use crate::json;
 use crate::repo::{LockMode, Repo};
+use crate::trust::TrustStore;
 
 /// Largest signer file read. A composite public key file is about 2.7 KB.
 const MAX_SIGNER_FILE_LEN: u64 = 16 * 1024;
@@ -82,6 +87,10 @@ pub struct VerifiedSigner {
     pub kind: SignerKind,
     /// The authorizing device Key_ID for an agent run, or `None` for a device signer.
     pub delegator: Option<KeyId>,
+    /// Local human-readable label, if assigned.
+    pub label: Option<String>,
+    /// Whether this device signer (or, for an agent, its delegator) is locally trusted.
+    pub trusted: bool,
 }
 
 /// What a passing `ord verify` checked (Requirement 16.7).
@@ -108,6 +117,9 @@ pub struct VerifyArgs {
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
+    /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
+    #[arg(long = "trusted-only")]
+    pub trusted_only: bool,
 }
 
 /// Checks the repository around the resolved context directory under the read
@@ -123,14 +135,37 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(warning) = tail_warning(&summary.report) {
         eprintln!("ord: warning: {warning}");
     }
+    if args.trusted_only {
+        enforce_trusted_only(&summary)?;
+    }
     if args.json {
-        print!("{}", json::success("verify", summary_json(&summary)));
+        print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
-        print!("{}", render(&summary));
+        print_stdout(&render_styled(&summary, ctx.presentation().style()))?;
     }
     Ok(())
 }
 
+fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
+    let mut seen = HashSet::new();
+    let mut untrusted = Vec::new();
+    for signer in &summary.signers {
+        if signer.trusted {
+            continue;
+        }
+        let id = match signer.kind {
+            SignerKind::Device => signer.key_id,
+            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
+        };
+        if seen.insert(id) {
+            untrusted.push(hex::encode(id.as_bytes()));
+        }
+    }
+    if !untrusted.is_empty() {
+        return Err(CliError::UntrustedSigner { key_ids: untrusted });
+    }
+    Ok(())
+}
 /// Runs the seven checks on `repo`. [`CliError::Verify`] names the first
 /// failing Operation and the reason; other errors are I/O failures that
 /// stopped the check.
@@ -151,7 +186,7 @@ fn verify_repo_with_progress(
     let keys = v.load_signers(&ops, corrupted)?;
     // Steps 3 and 4.
     progress("verifying signatures...");
-    let signers = v.check_signatures(&ops, &keys)?;
+    let mut signers = v.check_signatures(&ops, &keys)?;
     // Step 5.
     progress("verifying view chain...");
     v.check_chain(&ops);
@@ -167,6 +202,19 @@ fn verify_repo_with_progress(
             position: to_u64(position),
             reason,
         });
+    }
+    let global_store = KeyStore::device_default().ok();
+    let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
+    for signer in &mut signers {
+        let trust_key = match signer.kind {
+            SignerKind::Device => signer.key_id,
+            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
+        };
+        signer.trusted = trust.is_trusted(&trust_key);
+        signer.label = trust
+            .label(&signer.key_id)
+            .or_else(|| signer.delegator.and_then(|d| trust.label(&d)))
+            .map(str::to_owned);
     }
     let object_counts = ObjectKindCounts::from_kinds(walk.seen.values().map(|obj| obj.kind));
     Ok(Summary {
@@ -434,6 +482,8 @@ impl<'a> Verify<'a> {
                 key_id: signer,
                 kind,
                 delegator,
+                label: None,
+                trusted: false,
             });
         }
         Ok(signers)

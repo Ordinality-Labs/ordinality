@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod config;
+pub(crate) mod dry_run;
 pub mod duplicate;
 pub(crate) mod editor;
 pub mod file;
@@ -13,6 +14,7 @@ pub mod git;
 pub mod hosted;
 pub mod init;
 pub(crate) mod integrate;
+pub mod key;
 pub mod log;
 pub(crate) mod log_graph;
 pub mod merge;
@@ -22,7 +24,9 @@ pub(crate) mod proof_output;
 pub mod proof_protect;
 pub mod proof_show;
 pub mod proof_verify;
+pub mod provenance;
 pub mod rebase;
+pub mod redo;
 pub mod rehearse;
 pub mod resolve;
 pub mod restore;
@@ -60,6 +64,7 @@ use crate::git::sync::ExportSummary;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
+use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
 use crate::wc::state::WcState;
@@ -83,6 +88,7 @@ pub struct RunContext {
     repo_dir: PathBuf,
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
+    presentation: Presentation,
 }
 
 impl RunContext {
@@ -136,6 +142,7 @@ impl RunContext {
                 repo_dir: effective.clone(),
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
+                presentation: Presentation::plain(),
             });
         }
         if let Some(repo_path) = repository {
@@ -153,12 +160,14 @@ impl RunContext {
                 repo_dir,
                 external_dir: caller_abs,
                 child_dir: None,
+                presentation: Presentation::plain(),
             });
         }
         Ok(Self {
             repo_dir: caller_abs.clone(),
             external_dir: caller_abs,
             child_dir: None,
+            presentation: Presentation::plain(),
         })
     }
 
@@ -192,6 +201,17 @@ impl RunContext {
             self.external_dir.join(path)
         }
     }
+
+    /// Attaches resolved terminal presentation settings to this run context.
+    pub const fn with_presentation(mut self, presentation: Presentation) -> Self {
+        self.presentation = presentation;
+        self
+    }
+
+    /// Resolved terminal presentation settings (color, pager, and timestamp format).
+    pub const fn presentation(&self) -> Presentation {
+        self.presentation
+    }
 }
 
 fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
@@ -209,6 +229,36 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
         });
     }
     Ok(())
+}
+
+/// Replays the operation log without modifying it, for commands holding
+/// `LockMode::Read`. A missing or unreadable log is an error, and a torn tail
+/// is left in place for the next writing command to recover, with a warning on
+/// stderr.
+pub(crate) fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open_read_only(repo)?;
+    if report.unrecovered_tail_bytes > 0 {
+        eprintln!(
+            "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
+             the next command that writes moves them to a sidecar",
+            report.unrecovered_tail_bytes
+        );
+    }
+    Ok(idx)
+}
+
+/// Opens the operation log under `LockMode::Write`, recovering any torn tail
+/// into a sidecar file and printing a warning on stderr when recovery
+/// occurred.
+pub(crate) fn open_index_write(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open(repo)?;
+    if report.discarded_tail_bytes > 0 {
+        eprintln!(
+            "ord: warning: discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
+            report.discarded_tail_bytes
+        );
+    }
+    Ok(idx)
 }
 
 /// Cached per-invocation Git bridge and working-copy state shared across
@@ -934,6 +984,7 @@ mod tests {
         ctx.set_mapping(&f.idx, Mapping::empty());
         ctx.set_git_state(GitState {
             head: HeadState::Unborn(b"refs/heads/main".to_vec()),
+            head_commit: None,
             refs: std::collections::BTreeMap::new(),
             raw_tag_oids: std::collections::BTreeMap::new(),
         });

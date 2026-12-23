@@ -14,7 +14,7 @@ use super::git_probe::{GitAccess, GitCtx, Resolved};
 use super::github::{self, PullRequest};
 use super::types::{Candidate, Inventory, Probe, Source, State};
 use crate::commands::integrate::load_change;
-use crate::commands::log::open_index;
+use crate::commands::open_index_read_only;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
@@ -80,7 +80,7 @@ impl Pending {
 
 /// Lists the candidates and probes each one. Writes nothing.
 pub(crate) fn collect(repo: &Repo, request: &Request) -> Result<Inventory, CliError> {
-    let idx = open_index(repo)?;
+    let idx = open_index_read_only(repo)?;
     let git = GitAccess::open(repo);
     let mut pending = enumerate(repo, &idx, &git, request)?;
     pending.sort_by_cached_key(Pending::sort_key);
@@ -275,7 +275,7 @@ fn store_failure(error: &CliError, head: Option<String>, what: &str) -> Probe {
 fn probe_ord(repo: &Repo, id: &ObjectId) -> Probe {
     let head = Some(render_id(id));
     let store = repo.store();
-    let change = match load_change(repo, id) {
+    let change = match load_change(store, id) {
         Ok(change) => change,
         Err(error) => return store_failure(&error, head, "the revision"),
     };

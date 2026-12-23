@@ -14,7 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 
 use clap::{Args, Subcommand, ValueEnum};
@@ -32,6 +32,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
+use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -43,6 +45,8 @@ use crate::keys::{
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
+use crate::wc::merge::is_utf8_text;
+use crate::wc::portable::fold_key;
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
@@ -78,6 +82,8 @@ pub enum AgentCommand {
     List(AgentListArgs),
     /// Show metadata and changed files for one agent run.
     Show(AgentShowArgs),
+    /// Show unified diffs or file stats for one agent run.
+    Diff(AgentDiffArgs),
 }
 
 /// Arguments of `ord agent list`.
@@ -100,16 +106,39 @@ pub struct AgentShowArgs {
     /// The agent run to inspect (a Run_ID hex prefix).
     #[arg(value_name = "PREFIX")]
     pub run: String,
+    /// Include per-file change kinds and line counts.
+    #[arg(long)]
+    pub stat: bool,
+    /// Include unified patch diffs for changed files.
+    #[arg(long)]
+    pub patch: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
+}
+
+/// Arguments of `ord agent diff`.
+#[derive(Debug, Args)]
+pub struct AgentDiffArgs {
+    /// The agent run to inspect (a Run_ID hex prefix).
+    #[arg(value_name = "PREFIX")]
+    pub run: String,
+    /// Show per-file change kinds and line counts instead of unified hunks.
+    #[arg(long)]
+    pub stat: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+    /// Limit diff output to these file or directory paths.
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord agent`.
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct AgentArgs {
-    /// Optional inspection subcommand (`list` or `show`).
+    /// Optional inspection subcommand (`list`, `show`, or `diff`).
     #[command(subcommand)]
     pub subcommand: Option<AgentCommand>,
     /// The agent's name, recorded as the workload ID `local:<name>`.
@@ -124,7 +153,7 @@ pub struct AgentArgs {
 }
 
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// read-only agent run inspection (`list` / `show`). The child's exit
+/// read-only agent run inspection (`list` / `show` / `diff`). The child's exit
 /// status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -132,6 +161,7 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
         return match subcommand {
             AgentCommand::List(list_args) => agent_list(list_args, ctx),
             AgentCommand::Show(show_args) => agent_show(show_args, ctx),
+            AgentCommand::Diff(diff_args) => agent_diff(diff_args, ctx),
         };
     }
     let status = run_agent(args, ctx)?;
@@ -163,7 +193,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         .ok_or(CliError::BadAgentArgs("the command is empty"))?;
     let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
         .map_err(|e| io_err(Path::new(program), e))?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let mut stderr = io::stderr();
     let device = device_signer(&repo, &key_store, &mut stderr)?;
@@ -262,7 +292,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     // the child ran, nothing more is recorded and the next writing command
     // closes the run as dead.
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     if SystemClock.now() < expiry {
         end_run(&repo, &mut idx, &agent)?;
     } else {
@@ -826,7 +856,7 @@ fn format_duration(secs: Option<u64>) -> String {
 /// Lists recorded agent runs under a shared read lock without mutating state.
 fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = super::log::open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
 
     let run_index = RunListIndex::build(&idx);
 
@@ -868,41 +898,109 @@ fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
 
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+    let run_unique = crate::term::shortest_unique_prefixes(
+        runs.iter().map(|r| r.run_id.as_str()),
+        crate::term::MIN_UNIQUE_PREFIX,
+    );
+    let started_strings: Vec<String> = runs
+        .iter()
+        .map(|run| crate::term::format_timestamp(run.started_at, presentation.time, now_ms))
+        .collect();
+    let ended_strings: Vec<String> = runs
+        .iter()
+        .map(|run| {
+            run.ended_at.map_or_else(
+                || "-".to_owned(),
+                |t| crate::term::format_timestamp(t, presentation.time, now_ms),
+            )
+        })
+        .collect();
+    let started_w = started_strings.iter().map(String::len).max().unwrap_or(0);
+    let ended_w = ended_strings
+        .iter()
+        .map(String::len)
+        .max()
+        .unwrap_or(0)
+        .max(20);
+
     let mut out = String::new();
-    for run in &runs {
-        let prefix = super::log::prefix(&run.run_id, super::log::RUN_PREFIX);
+    for ((run, started_plain), ended_plain) in runs.iter().zip(&started_strings).zip(&ended_strings)
+    {
+        let displayed = super::log::prefix(&run.run_id, super::log::RUN_PREFIX);
+        let unique_len = run_unique
+            .get(&run.run_id)
+            .copied()
+            .unwrap_or(crate::term::MIN_UNIQUE_PREFIX);
+        let prefix_styled =
+            style.format_unique_prefix(displayed, unique_len, crate::term::Style::change_id_unique);
+        let status_padded = format!("{:<6}", run.status.as_str());
+        let status_styled = style_run_status(run.status, &status_padded, style);
+        let started_padded = format!("{started_plain:<started_w$}");
+        let started_styled = style.timestamp(&started_padded);
+        let ended_padded = format!("{ended_plain:<ended_w$}");
+        let ended_styled = if run.ended_at.is_some() {
+            style.timestamp(&ended_padded)
+        } else {
+            style.dim(&ended_padded)
+        };
         let workload = run
             .workload
             .as_deref()
-            .map_or_else(|| "(workload unknown)".to_owned(), escape);
-        let started = super::log::format_time(run.started_at);
-        let ended = run
-            .ended_at
-            .map_or_else(|| "-".to_owned(), super::log::format_time);
-        let duration = format_duration(run.duration_secs);
+            .map_or_else(|| style.dim("(workload unknown)"), escape);
+        let duration_padded = format!("{:<7}", format_duration(run.duration_secs));
+        let duration_styled = style.dim(&duration_padded);
         let ops_word = if run.operations == 1 { "op" } else { "ops" };
-        let undone = if run.undone { "  [undone]" } else { "" };
+        let undone = if run.undone {
+            format!("  {}", style.warning("[undone]"))
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "{prefix}  {:<6}  {started}  {ended:<20}  {duration:<7}  {} {ops_word}  {workload}{undone}",
-            run.status.as_str(),
+            "{prefix_styled}  {status_styled}  {started_styled}  {ended_styled}  {duration_styled}  {} {ops_word}  {workload}{undone}",
             run.operations,
         );
     }
-    super::log::print(&out)
+    super::log::print_paged(&out, ctx)
+}
+
+fn style_run_status(status: RunStatus, text: &str, style: crate::term::Style) -> String {
+    match status {
+        RunStatus::Active => style.branch_badge(text),
+        RunStatus::Ended => style.ok(text),
+        RunStatus::Closed => style.warning(text),
+        RunStatus::Dead => style.conflict(text),
+    }
 }
 
 /// Shows metadata, changed files with diffstats, and operation timeline for one
 /// agent run under a shared read lock.
 fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = super::log::open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
 
     let start = resolve_run(&idx, &args.run)?;
     let end = run_end(&idx, start);
     let summary = summarize_run(&repo, &idx, start, end)?;
     let changes = changed_summary_by_run(&repo, &idx, start, end)?;
     let timeline = run_timeline(&repo, &idx, start, end)?;
+    let diffs = if args.stat || args.patch {
+        let mut tree_cache = TreeCache::new(repo.store());
+        let changed = changed_by_run_with_cache(repo.store(), &idx, start, end, &mut tree_cache)?;
+        Some(compute_run_diffs(
+            repo.store(),
+            start,
+            end,
+            &changed,
+            &mut tree_cache,
+            args.patch,
+        )?)
+    } else {
+        None
+    };
 
     if args.json {
         let mut members = run_summary_fields(&summary);
@@ -958,57 +1056,121 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             })
             .collect();
         members.push(("timeline", Json::Array(timeline_items)));
+        if let Some(diffs) = &diffs {
+            members.push(("files", diff_files_json(diffs, args.patch)));
+            members.push(("summary", diff_summary_json(diffs)));
+        }
         return super::log::print(&json::success("agent show", Json::Object(members)));
     }
+
+    let presentation = ctx.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
 
     let mut out = String::new();
     let workload = summary
         .workload
         .as_deref()
-        .map_or_else(|| "(workload unknown)".to_owned(), escape);
-    let _ = writeln!(out, "run:        {}", summary.run_id);
-    let _ = writeln!(out, "workload:   {workload}");
-    let undone_suffix = if summary.undone { " [undone]" } else { "" };
+        .map_or_else(|| style.dim("(workload unknown)"), escape);
     let _ = writeln!(
         out,
-        "status:     {}{undone_suffix}",
-        summary.status.as_str()
+        "{}        {}",
+        style.header("run:"),
+        style.change_id_unique(&summary.run_id)
+    );
+    let _ = writeln!(out, "{}   {workload}", style.header("workload:"));
+    let undone_suffix = if summary.undone {
+        format!(" {}", style.warning("[undone]"))
+    } else {
+        String::new()
+    };
+    let _ = writeln!(
+        out,
+        "{}     {}{undone_suffix}",
+        style.header("status:"),
+        style_run_status(summary.status, summary.status.as_str(), style)
     );
     let _ = writeln!(
         out,
-        "started:    {}  {}",
-        super::log::format_time(summary.started_at),
-        super::log::hex_prefix(summary.start_op.digest(), super::log::HEX_PREFIX),
+        "{}    {}  {}",
+        style.header("started:"),
+        style.timestamp(&crate::term::format_timestamp(
+            summary.started_at,
+            presentation.time,
+            now_ms,
+        )),
+        style.revision_id_unique(&super::log::hex_prefix(
+            summary.start_op.digest(),
+            super::log::HEX_PREFIX,
+        )),
     );
     if let (Some(ended_at), Some(end_op)) = (summary.ended_at, summary.end_op.as_ref()) {
         let _ = writeln!(
             out,
-            "ended:      {}  {}",
-            super::log::format_time(ended_at),
-            super::log::hex_prefix(end_op.digest(), super::log::HEX_PREFIX),
+            "{}      {}  {}",
+            style.header("ended:"),
+            style.timestamp(&crate::term::format_timestamp(
+                ended_at,
+                presentation.time,
+                now_ms,
+            )),
+            style.revision_id_unique(&super::log::hex_prefix(
+                end_op.digest(),
+                super::log::HEX_PREFIX,
+            )),
         );
     }
     if summary.duration_secs.is_some() {
         let _ = writeln!(
             out,
-            "duration:   {}",
-            format_duration(summary.duration_secs)
+            "{}   {}",
+            style.header("duration:"),
+            style.dim(&format_duration(summary.duration_secs))
         );
     }
-    let _ = writeln!(out, "operations: {}", summary.operations);
+    let _ = writeln!(
+        out,
+        "{} {}",
+        style.header("operations:"),
+        summary.operations
+    );
     if changes.is_empty() {
-        let _ = writeln!(out, "changed:    (none)");
+        let _ = writeln!(
+            out,
+            "{}    {}",
+            style.header("changed:"),
+            style.dim("(none)")
+        );
+    } else if args.stat {
+        if let Some(diffs) = &diffs {
+            let _ = writeln!(
+                out,
+                "{}",
+                style.header(&format!("changed ({}):", diffs.len()))
+            );
+            render_stat_entries(&mut out, diffs, "  ");
+            render_stat_summary(&mut out, diffs);
+        }
     } else {
-        let _ = writeln!(out, "changed ({}):", changes.len());
+        let _ = writeln!(
+            out,
+            "{}",
+            style.header(&format!("changed ({}):", changes.len()))
+        );
         for change in &changes {
             let escaped = escape(&change.path);
-            let code = change.action.code();
+            let code = style_file_action(change.action, style);
             match change.stat {
                 DiffStat::Lines { added, removed } => {
-                    let _ = writeln!(out, "  {code}  {escaped}  (+{added}/-{removed})");
+                    let stat = format!(
+                        "({}/{})",
+                        style.added(&format!("+{added}")),
+                        style.deleted(&format!("-{removed}"))
+                    );
+                    let _ = writeln!(out, "  {code}  {escaped}  {stat}");
                 }
                 DiffStat::Binary => {
-                    let _ = writeln!(out, "  {code}  {escaped}  (binary)");
+                    let _ = writeln!(out, "  {code}  {escaped}  {}", style.dim("(binary)"));
                 }
                 DiffStat::Unavailable => {
                     let _ = writeln!(out, "  {code}  {escaped}");
@@ -1016,14 +1178,36 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
     }
-    let _ = writeln!(out, "timeline ({}):", timeline.len());
+    if args.patch {
+        if let Some(diffs) = &diffs {
+            if !diffs.is_empty() {
+                out.push('\n');
+                render_patches(&mut out, diffs);
+            }
+        }
+    }
+    let _ = writeln!(
+        out,
+        "{}",
+        style.header(&format!("timeline ({}):", timeline.len()))
+    );
     for entry in &timeline {
-        let time = super::log::format_time(entry.time);
-        let op_prefix = super::log::hex_prefix(entry.op_id.digest(), super::log::HEX_PREFIX);
+        let time = style.timestamp(&crate::term::format_timestamp(
+            entry.time,
+            presentation.time,
+            now_ms,
+        ));
+        let op_prefix = style.revision_id_unique(&super::log::hex_prefix(
+            entry.op_id.digest(),
+            super::log::HEX_PREFIX,
+        ));
         let kind = super::log::type_name(entry.op_type);
         match (entry.revision.as_ref(), entry.description.as_deref()) {
             (Some(rev), Some(desc)) => {
-                let rev_prefix = super::log::hex_prefix(rev.digest(), super::log::HEX_PREFIX);
+                let rev_prefix = style.revision_id_unique(&super::log::hex_prefix(
+                    rev.digest(),
+                    super::log::HEX_PREFIX,
+                ));
                 let _ = writeln!(
                     out,
                     "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}  {}",
@@ -1031,7 +1215,10 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
                 );
             }
             (Some(rev), None) => {
-                let rev_prefix = super::log::hex_prefix(rev.digest(), super::log::HEX_PREFIX);
+                let rev_prefix = style.revision_id_unique(&super::log::hex_prefix(
+                    rev.digest(),
+                    super::log::HEX_PREFIX,
+                ));
                 let _ = writeln!(out, "  {time}  {op_prefix}  {kind:<10}  {rev_prefix}");
             }
             (None, _) => {
@@ -1040,6 +1227,22 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
     super::log::print(&out)
+}
+
+#[path = "agent_diff.rs"]
+mod diff;
+pub(crate) use diff::filter_changed_paths;
+use diff::{
+    agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches,
+    render_stat_entries, render_stat_summary,
+};
+
+fn style_file_action(action: FileAction, style: crate::term::Style) -> String {
+    match action {
+        FileAction::Added => style.added(action.code()),
+        FileAction::Modified => style.modified(action.code()),
+        FileAction::Deleted => style.deleted(action.code()),
+    }
 }
 
 fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {

@@ -30,10 +30,13 @@ use pqvcs_cli::commands::gc::{self, GcArgs};
 use pqvcs_cli::commands::git::{self, GitCommand};
 use pqvcs_cli::commands::hosted::{self, HostedCommand};
 use pqvcs_cli::commands::init::{self, InitArgs};
+use pqvcs_cli::commands::key::{self, KeyCommand};
 use pqvcs_cli::commands::log::{self, LogArgs};
 use pqvcs_cli::commands::merge::{self, MergeArgs};
 use pqvcs_cli::commands::proof_show::{self, ProofCommand};
+use pqvcs_cli::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
 use pqvcs_cli::commands::rebase::{self, RebaseArgs};
+use pqvcs_cli::commands::redo::{self, RedoArgs};
 use pqvcs_cli::commands::rehearse::{self, RehearseCommand};
 use pqvcs_cli::commands::resolve::{self, ResolveArgs};
 use pqvcs_cli::commands::restore::{self, RestoreArgs};
@@ -47,6 +50,7 @@ use pqvcs_cli::commands::who::{self, WhoArgs};
 use pqvcs_cli::commands::{undo_run, verify, RunContext};
 use pqvcs_cli::prefs::{self, LayeredPreferences};
 use pqvcs_cli::repo::Repo;
+use pqvcs_cli::term::{ColorChoice, Presentation, TimeChoice};
 use pqvcs_cli::CliError;
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -77,6 +81,21 @@ struct Cli {
         conflicts_with = "change_dir"
     )]
     repository: Option<PathBuf>,
+    /// When to emit ANSI color in human-readable output.
+    #[arg(
+        long = "color",
+        value_enum,
+        default_value_t = ColorChoice::Auto,
+        value_name = "WHEN",
+        global = true
+    )]
+    color: ColorChoice,
+    /// Write output directly to standard output without spawning a pager.
+    #[arg(long = "no-pager", global = true)]
+    no_pager: bool,
+    /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
+    #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
+    time: Option<TimeChoice>,
     #[command(subcommand)]
     command: Command,
 }
@@ -101,12 +120,16 @@ enum Command {
     Restore(RestoreArgs),
     /// Take back the last step, files included.
     Undo(UndoArgs),
+    /// Redo the last undone step, files included.
+    Redo(RedoArgs),
     /// List revisions or operations.
     Log(LogArgs),
     /// Show this computer's key, or who changed a path.
     Who(WhoArgs),
     /// Check the whole repository offline.
     Verify(VerifyArgs),
+    /// Summarize signed human and agent provenance for a revision range (Git metadata is advisory until verified offline).
+    Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
     /// Inspect or update repository configuration in `.sor/config`.
@@ -135,6 +158,9 @@ enum Command {
     /// Create, list, or delete lightweight tags.
     #[command(subcommand)]
     Tag(TagCommand),
+    /// Export, list, label, and manage local trust for signer keys.
+    #[command(subcommand)]
+    Key(KeyCommand),
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
@@ -188,7 +214,10 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
             json.then_some("version"),
         ),
         FastPath::Status => (
-            RunContext::current().and_then(|ctx| status::status(&StatusArgs::default(), &ctx)),
+            RunContext::current().and_then(|ctx| {
+                let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
+                status::status(&StatusArgs::default(), &ctx.with_presentation(presentation))
+            }),
             None,
         ),
         FastPath::ConfigList { json } => (
@@ -226,7 +255,14 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             return version::version(a);
         }
     }
-    let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?;
+    let presentation = Presentation::resolve(
+        cli.color,
+        cli.no_pager,
+        cli.time,
+        json_command(&cli.command).is_some(),
+    );
+    let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?
+        .with_presentation(presentation);
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
@@ -238,9 +274,11 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
+        Command::Redo(a) => redo::redo(a, &ctx),
         Command::Log(a) => log::log(a, &ctx),
         Command::Who(a) => who::who(a, &ctx),
         Command::Verify(a) => verify::verify(a, &ctx),
+        Command::Provenance(a) => provenance::provenance(a, &ctx),
         Command::Gc(a) => gc::gc(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
@@ -251,6 +289,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
+        Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
     }
 }
@@ -260,6 +299,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Status(args) if args.json => Some("status"),
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
+        Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),
         Command::Gc(args) if args.json => Some("gc"),
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
@@ -288,12 +328,14 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         Command::Blame(args) if args.json => Some("file annotate"),
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
+        Command::Key(KeyCommand::List(args)) if args.json => Some("key list"),
         Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {
             Some("rehearse inventory")
         }
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
+            Some(AgentCommand::Diff(diff_args)) if diff_args.json => Some("agent diff"),
             _ => None,
         },
         _ => None,

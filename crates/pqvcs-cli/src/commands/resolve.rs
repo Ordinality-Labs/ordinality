@@ -363,7 +363,7 @@ fn render_conflict_list(
     raw_paths: &[PathBuf],
 ) -> Result<String, CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
     if conflicts.is_empty() {
@@ -487,7 +487,7 @@ fn extract_side(
         ));
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
     let Some(req_path) = paths.first() else {
         return Err(CliError::Resolve(
@@ -574,7 +574,7 @@ fn apply_resolution(
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let paths = if all {
@@ -695,7 +695,6 @@ fn apply_resolution(
         let target_tree = build_tree(repo.store(), &target_flat)?;
         let rewrite = rewrite_and_replay(
             &repo,
-            &idx,
             &target.view,
             &target.rev_id,
             &target.change,
@@ -836,7 +835,7 @@ fn apply_tool_workflow(
     let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
-        let (mut idx, _) = OpIndex::open(&repo)?;
+        let mut idx = super::open_index_write(&repo)?;
         let signer = current_signer(&repo, &key_store, SystemClock.now())?;
         let paths = if all {
             Vec::new()
@@ -965,7 +964,7 @@ fn prepare_tool_file(
     path: &[u8],
 ) -> Result<PreparedToolFile, CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let target = load_revision_by_id(&repo, &idx, target_rev)?;
     let entry = target
         .flat
@@ -1049,7 +1048,7 @@ fn commit_tool_resolution(
 ) -> Result<(ObjectId, Option<CheckoutReport>), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let signer = current_signer(&repo, key_store, SystemClock.now())?;
     super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
@@ -1101,7 +1100,6 @@ fn commit_tool_resolution(
     let target_tree = build_tree(repo.store(), &target_flat)?;
     let rewrite = rewrite_and_replay(
         &repo,
-        &idx,
         &target.view,
         &target.rev_id,
         &target.change,
@@ -1152,17 +1150,16 @@ fn commit_tool_resolution(
 
 fn rewrite_and_replay(
     repo: &Repo,
-    idx: &OpIndex,
     view: &View,
     target_rev: &ObjectId,
     target_change: &Change,
     target_tree: ObjectId,
 ) -> Result<RewritePlan, CliError> {
     let now = SystemClock.now();
-    let old_wc_tree = load_change(repo, &view.working_copy)?.tree;
-    let children = reachable_children(repo, idx)?;
+    let old_wc_tree = load_change(repo.store(), &view.working_copy)?.tree;
+    let children = reachable_children(repo.store(), view)?;
     let descendants = descendants_of([target_rev.clone()], &children);
-    let desc_order = topo_sort(repo, &descendants)?;
+    let desc_order = topo_sort(repo.store(), &descendants)?;
 
     let hash_alg = repo.config().hash;
     let batch = repo.store().batch();
@@ -1184,7 +1181,7 @@ fn rewrite_and_replay(
         let mut created: Vec<ObjectId> = vec![resolved_id.clone()];
 
         for desc_id in desc_order {
-            let desc_change = super::integrate::load_change_from(&batch, &desc_id)?;
+            let desc_change = super::integrate::load_change(&batch, &desc_id)?;
             let new_parents = dedup_preserving_order(
                 desc_change
                     .parents
@@ -1217,7 +1214,7 @@ fn rewrite_and_replay(
             })
             .collect();
         let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-        let new_wc_tree = super::integrate::load_change_from(&batch, &next_wc)?.tree;
+        let new_wc_tree = super::integrate::load_change(&batch, &next_wc)?.tree;
 
         RewritePlan {
             resolved_id,
@@ -1258,7 +1255,7 @@ fn load_target_revision(
     let view = View::decode(&repo.store().get(&view_id)?).map_err(KernelError::from)?;
     let rev_id = match rev_expr {
         None => view.working_copy.clone(),
-        Some(expr) => resolve_single(repo, idx, expr)?,
+        Some(expr) => resolve_single(repo, repo.store(), idx, &view, expr)?,
     };
     let is_wc = rev_id == view.working_copy;
     let change = Change::decode(&repo.store().get(&rev_id)?).map_err(KernelError::from)?;

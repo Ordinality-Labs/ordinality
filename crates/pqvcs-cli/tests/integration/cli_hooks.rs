@@ -373,6 +373,6 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
 
     // Verify repo is still clean and openable with no save recorded.
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     assert!(!idx.ops().iter().any(|op| op.op_type == op_type::SAVE));
 }

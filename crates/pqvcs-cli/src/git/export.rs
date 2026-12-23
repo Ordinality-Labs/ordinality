@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
-    HeadState, Origin,
+    Origin,
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, MultiConflict, Tree, TreeEntry, View};
@@ -17,7 +17,7 @@ use super::attributes::Attributes;
 use super::binary::Git;
 use super::config::{self, GitConfig};
 use super::convert::{self, AttributeScratch, Cleaned};
-use super::drift::{branch_for_ref, ref_for_tag, tag_for_ref};
+use super::drift::{branch_for_ref, ref_for_branch, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
 use super::objects::{
     commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body, CatFile,
@@ -311,11 +311,10 @@ impl Exporter<'_> {
         let (body, boundary_parents) = if let Some(old) = old {
             self.rebuild_body(old, &tree, &change.parents, &parents)?
         } else {
-            let key = self
-                .idx
-                .creator(revision)
-                .map_or_else(|| self.signer.key().key_id(), |op| op.signer);
+            let creator = self.idx.creator(revision);
+            let key = creator.map_or_else(|| self.signer.key().key_id(), |op| op.signer);
             let (name, email) = identity(self.objects.cfg, key);
+            let emit = self.objects.repo.config().git_provenance_trailers;
             let body = commit_body(&NewCommit {
                 tree,
                 parents,
@@ -324,6 +323,8 @@ impl Exporter<'_> {
                 time_ms: change.time,
                 change_id: change.id,
                 message: change.description,
+                ord_signer: emit.then_some(key),
+                ord_agent_run: creator.filter(|_| emit).and_then(|op| op.run.clone()),
             })?;
             (body, Vec::new())
         };
@@ -1033,18 +1034,6 @@ fn mode(kind: EntryKind) -> u64 {
 
 const MAIN_REF: &[u8] = b"refs/heads/main";
 
-fn ref_name(branch: &[u8]) -> Vec<u8> {
-    if let Some(parked) = branch.strip_prefix(b"parked:") {
-        let mut parts = parked.rsplitn(2, |&byte| byte == b':');
-        if let (Some(number), Some(name)) = (parts.next(), parts.next()) {
-            if !name.is_empty() && !number.is_empty() && number.iter().all(u8::is_ascii_digit) {
-                return [b"refs/sor/parked/", name, b"/", number].concat();
-            }
-        }
-    }
-    [b"refs/heads/", branch].concat()
-}
-
 fn planned<'a>(
     resolved: &'a Resolved,
     id: &ObjectId,
@@ -1136,7 +1125,7 @@ fn plan_refs(
 ) -> Result<(), CliError> {
     let mut branches = BTreeMap::new();
     for (branch, revision) in view.branches() {
-        let name = ref_name(branch);
+        let name = ref_for_branch(branch);
         let target = match planned(resolved, revision)? {
             Ok(git) => Some(git.clone()),
             Err(reason) => {
@@ -1200,10 +1189,13 @@ fn plan_refs(
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     report.updates = updates;
     let (target, head_commit) = match head_parent {
-        None => (Some(HeadState::Unborn(MAIN_REF.to_vec())), None),
+        None => (
+            Some(unborn_head(&report.observed.head, mapping.sync_point())),
+            None,
+        ),
         Some(revision) => match planned(resolved, revision)? {
             Ok(git) => (
-                Some(target_head(mapping, &branches, git)),
+                Some(target_head(&report.observed, mapping, &branches, git)),
                 Some(git.clone()),
             ),
             Err(reason) => {
@@ -1221,23 +1213,8 @@ mod rehydrate;
 
 pub(crate) use rehydrate::rehydrate_commits;
 
-fn target_head(
-    mapping: &Mapping,
-    branches: &BTreeMap<Vec<u8>, Option<GitId>>,
-    git: &GitId,
-) -> HeadState {
-    let points_to_head = |name: &[u8]| branches.get(name).and_then(Option::as_ref) == Some(git);
-    if let Some(HeadState::Attached(name)) = mapping.sync_point().map(|sync| &sync.head) {
-        if points_to_head(name) {
-            return HeadState::Attached(name.clone());
-        }
-    }
-    if points_to_head(MAIN_REF) {
-        HeadState::Attached(MAIN_REF.to_vec())
-    } else {
-        HeadState::Detached(git.clone())
-    }
-}
+mod head;
+use head::{target_head, unborn_head};
 
 fn warn_unchanged(report: &mut ExportReport, name: &[u8], reason: &str) {
     report.warnings.push(format!(

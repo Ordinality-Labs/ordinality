@@ -52,6 +52,7 @@ def expected_check_outputs(
     *,
     linux_rust: bool | None = None,
     windows_rust: bool | None = None,
+    cache_pruning: bool = False,
     sign_action: bool | None = None,
     fault: bool | None = None,
     no_default: bool | None = None,
@@ -90,6 +91,7 @@ def expected_check_outputs(
         "linux_rust": "true" if linux_rust else "false",
         "windows_rust": "true" if windows_rust else "false",
         "actions": "true" if actions else "false",
+        "cache_pruning": "true" if cache_pruning else "false",
         "sign_action": "true" if sign_action else "false",
         "fault": "true" if fault else "false",
         "no_default": "true" if no_default else "false",
@@ -155,7 +157,7 @@ class CiScopeTest(unittest.TestCase):
         return {
             key: value
             for key, value in parsed.items()
-            if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "sign_action"}
+            if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action"}
         }
 
     def run_gha_mode(
@@ -193,6 +195,7 @@ class CiScopeTest(unittest.TestCase):
                 "actions",
                 "action_pins",
                 "automation",
+                "cache_pruning",
                 "sign_action",
                 "fault",
                 "no_default",
@@ -236,6 +239,7 @@ class CiScopeTest(unittest.TestCase):
             "action_pins": "true",
             "automation": "true",
             "m8_lab": "true",
+            "cache_pruning": "true",
             "sign_action": "true",
         }
         for mode in ("check", "codeql"):
@@ -255,6 +259,7 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
@@ -271,15 +276,16 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "false",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
 
     def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
-        for path, expected_check_rust, expected_linux, expected_windows, expected_automation in (
-            ("scripts/check.ps1", "true", "false", "true", "false"),
-            ("scripts/check.sh", "true", "true", "false", "false"),
-            ("scripts/ci-scope.sh", "false", "false", "false", "true"),
+        for path, expected_check_rust, expected_linux, expected_windows, expected_automation, expected_cache_pruning in (
+            ("scripts/check.ps1", "true", "false", "true", "true", "true"),
+            ("scripts/check.sh", "true", "true", "false", "false", "true"),
+            ("scripts/ci-scope.sh", "false", "false", "false", "true", "false"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(
@@ -293,6 +299,7 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": expected_automation,
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
                         "sign_action": "false",
                     },
                 )
@@ -307,6 +314,7 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": expected_automation,
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
                         "sign_action": "false",
                     },
                 )
@@ -327,6 +335,7 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": "false",
                         "m8_lab": "false",
+                        "cache_pruning": "false",
                         "sign_action": "false",
                     },
                 )
@@ -343,6 +352,7 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "true",
                 "sign_action": "true",
             },
         )
@@ -357,6 +367,7 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "true",
                 "sign_action": "true",
             },
         )
@@ -371,6 +382,7 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "false",
                 "m8_lab": "false",
+                "cache_pruning": "false",
                 "sign_action": "true",
             },
         )
@@ -385,6 +397,7 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "false",
                 "automation": "false",
                 "m8_lab": "false",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
@@ -415,9 +428,9 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(out["automation"], "true")
                 self.assertEqual(out["m8_lab"], "false")
 
-        for path, expected_check_rust in (
-            ("scripts/prune-gha-target-caches.py", "false"),
-            ("scripts/prune-target-cache.py", "true"),
+        for path, expected_check_rust, expected_cache_pruning in (
+            ("scripts/prune-gha-target-caches.py", "false", "true"),
+            ("scripts/prune-target-cache.py", "true", "true"),
         ):
             with self.subTest(cache_or_mtime_script=path):
                 self.assertEqual(
@@ -431,6 +444,7 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": "true",
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
                         "sign_action": "false",
                     },
                 )
@@ -445,6 +459,7 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": "true",
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
                         "sign_action": "false",
                     },
                 )
@@ -462,6 +477,7 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "false",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "true",
                 "sign_action": "false",
             },
         )
@@ -501,6 +517,7 @@ class CiScopeTest(unittest.TestCase):
                             "action_pins": "false",
                             "automation": "false",
                             "m8_lab": "true",
+                            "cache_pruning": "false",
                             "sign_action": "false",
                         },
                     )
@@ -525,6 +542,7 @@ class CiScopeTest(unittest.TestCase):
                             "action_pins": "false",
                             "automation": "true",
                             "m8_lab": "false",
+                            "cache_pruning": "false",
                             "sign_action": "false",
                         },
                     )
@@ -542,6 +560,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
                 {
@@ -553,6 +572,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             ),
@@ -567,6 +587,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
                 {
@@ -578,6 +599,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             ),
@@ -592,6 +614,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "true",
                     "sign_action": "true",
                 },
                 {
@@ -603,6 +626,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "true",
                     "sign_action": "true",
                 },
             ),
@@ -617,6 +641,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
                 {
@@ -628,6 +653,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             ),
@@ -642,6 +668,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
                 {
@@ -653,6 +680,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             ),
@@ -667,6 +695,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
                 {
@@ -678,6 +707,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             ),
@@ -692,6 +722,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
                 {
@@ -703,6 +734,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             ),
@@ -717,6 +749,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
                 {
@@ -728,6 +761,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             ),
@@ -742,6 +776,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
                 {
@@ -753,6 +788,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             ),
@@ -767,6 +803,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
                 {
@@ -778,6 +815,7 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
                     "sign_action": "false",
                 },
             ),
@@ -807,29 +845,30 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "false",
                 "m8_lab": "false",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
 
     def test_classify_stdin_excluded_non_rust_paths_in_check_mode(self) -> None:
         excluded_cases = (
-            (".githooks/pre-commit", "false", "false", "true"),
-            (".githooks/pre-push", "false", "false", "true"),
-            (".github/dependabot.yml", "false", "false", "false"),
-            (".github/hooks/example.sh", "false", "false", "false"),
-            (".github/codeql/codeql-config.yml", "false", "false", "true"),
-            (".gitleaks.toml", "false", "false", "false"),
-            ("sidecars/sentry-telemetry/src/main.rs", "false", "false", "false"),
-            ("sidecars/sentry-telemetry/Cargo.toml", "true", "false", "false"),
-            ("scripts/check-action-pins.py", "false", "true", "true"),
-            ("scripts/diff-pe-summary.py", "false", "false", "true"),
-            ("scripts/install-hooks.ps1", "false", "false", "false"),
-            ("scripts/install-hooks.sh", "false", "false", "false"),
-            ("scripts/privacy-guard.py", "false", "false", "true"),
-            ("scripts/prune-gha-target-caches.py", "false", "false", "true"),
-            ("scripts/update-third-party-notice.py", "false", "false", "false"),
+            (".githooks/pre-commit", "false", "false", "true", "false"),
+            (".githooks/pre-push", "false", "false", "true", "false"),
+            (".github/dependabot.yml", "false", "false", "false", "false"),
+            (".github/hooks/example.sh", "false", "false", "false", "false"),
+            (".github/codeql/codeql-config.yml", "false", "false", "true", "false"),
+            (".gitleaks.toml", "false", "false", "false", "false"),
+            ("sidecars/sentry-telemetry/src/main.rs", "false", "false", "false", "false"),
+            ("sidecars/sentry-telemetry/Cargo.toml", "true", "false", "false", "false"),
+            ("scripts/check-action-pins.py", "false", "true", "true", "false"),
+            ("scripts/diff-pe-summary.py", "false", "false", "true", "false"),
+            ("scripts/install-hooks.ps1", "false", "false", "false", "false"),
+            ("scripts/install-hooks.sh", "false", "false", "false", "false"),
+            ("scripts/privacy-guard.py", "false", "false", "true", "false"),
+            ("scripts/prune-gha-target-caches.py", "false", "false", "true", "true"),
+            ("scripts/update-third-party-notice.py", "false", "false", "false", "false"),
         )
-        for path, expected_deps, expected_pins, expected_automation in excluded_cases:
+        for path, expected_deps, expected_pins, expected_automation, expected_cache_pruning in excluded_cases:
             with self.subTest(path=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="check"),
@@ -842,6 +881,7 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": expected_pins,
                         "automation": expected_automation,
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
                         "sign_action": "false",
                     },
                 )
@@ -859,11 +899,11 @@ class CiScopeTest(unittest.TestCase):
 
     def test_classify_stdin_os_scoped_scripts_and_mixed_diffs(self) -> None:
         linux_only_paths = (
-            ("scripts/check.sh", "false"),
-            ("scripts/cargo-env.sh", "true"),
-            ("scripts/sccache-probe.sh", "false"),
+            ("scripts/check.sh", "false", "true"),
+            ("scripts/cargo-env.sh", "true", "false"),
+            ("scripts/sccache-probe.sh", "false", "false"),
         )
-        for path, expected_automation in linux_only_paths:
+        for path, expected_automation, expected_cache_pruning in linux_only_paths:
             with self.subTest(linux_only=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="check"),
@@ -876,6 +916,7 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": expected_automation,
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
                         "sign_action": "false",
                     },
                 )
@@ -889,8 +930,9 @@ class CiScopeTest(unittest.TestCase):
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
-                "automation": "false",
+                "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "true",
                 "sign_action": "false",
             },
         )
@@ -907,16 +949,17 @@ class CiScopeTest(unittest.TestCase):
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
-                "automation": "false",
+                "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "true",
                 "sign_action": "false",
             },
         )
 
         # Shared runtime scripts and unknown files fail open to both OSes.
-        for path, expected_automation in (
-            ("scripts/prune-target-cache.py", "true"),
-            ("scripts/unclassified-new-helper.sh", "false"),
+        for path, expected_automation, expected_cache_pruning in (
+            ("scripts/prune-target-cache.py", "true", "true"),
+            ("scripts/unclassified-new-helper.sh", "false", "false"),
         ):
             with self.subTest(both_os=path):
                 self.assertEqual(
@@ -930,6 +973,7 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": expected_automation,
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
                         "sign_action": "false",
                     },
                 )
@@ -1001,6 +1045,7 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": "false",
                         "m8_lab": "false",
+                        "cache_pruning": "false",
                         "sign_action": "false",
                     },
                 )
@@ -1176,12 +1221,13 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
             ([".githooks/pre-commit"], ["test_githooks"]),
             (["scripts/cargo-env.sh"], ["test_githooks"]),
+            (["scripts/check.ps1"], ["test_check_ps1"]),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
             (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet"]),
             (["scripts/file-size-ratchet-baseline.json"], ["test_file_size_ratchet"]),
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
-            (["scripts/prune-target-cache.py"], ["test_prune_target_cache"]),
+            (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_prune_target_cache"]),
             (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
             (["scripts/automation/pr_brief.py"], ["test_preflight"]),
@@ -1368,13 +1414,14 @@ class CiScopeTest(unittest.TestCase):
                         mode=mode,
                     )
                     expected = (
-                        expected_check_outputs(True, True)
+                        expected_check_outputs(True, True, cache_pruning=True)
                         if mode == "check"
                         else {
                             "rust": "true",
                             "linux_rust": "true",
                             "windows_rust": "true",
                             "actions": "true",
+                            "cache_pruning": "true",
                             "sign_action": "true",
                         }
                     )
@@ -1404,6 +1451,7 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "false",
                 "windows_rust": "false",
                 "actions": "false",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
@@ -1425,6 +1473,7 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "true",
+                "cache_pruning": "true",
                 "sign_action": "true",
             },
         )
@@ -1446,6 +1495,7 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "true",
+                "cache_pruning": "true",
                 "sign_action": "true",
             },
         )
@@ -1467,6 +1517,7 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "true",
+                "cache_pruning": "true",
                 "sign_action": "true",
             },
         )
@@ -1496,6 +1547,7 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "false",
                 "windows_rust": "false",
                 "actions": "true",
+                "cache_pruning": "true",
                 "sign_action": "true",
             },
         )
@@ -1529,6 +1581,7 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "false",
                 "windows_rust": "false",
                 "actions": "true",
+                "cache_pruning": "true",
                 "sign_action": "true",
             },
         )
@@ -1543,6 +1596,7 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "false",
+                "cache_pruning": "false",
                 "sign_action": "false",
             },
         )
@@ -1560,6 +1614,7 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "true",
+                "cache_pruning": "true",
                 "sign_action": "true",
             },
         )
@@ -1597,7 +1652,7 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(forced, expected_check_outputs(True, True))
+        self.assertEqual(forced, expected_check_outputs(True, True, cache_pruning=True))
 
         # All-zero BASE_SHA fails open in check mode.
         zero_base = self.run_gha_mode(
@@ -1610,7 +1665,7 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(zero_base, expected_check_outputs(True, True))
+        self.assertEqual(zero_base, expected_check_outputs(True, True, cache_pruning=True))
 
     def test_check_mode_push_rust_and_check_workflow_edits(self) -> None:
         repo, base = self.init_repo()
@@ -1650,7 +1705,7 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(wf_out, expected_check_outputs(True, True))
+        self.assertEqual(wf_out, expected_check_outputs(True, True, cache_pruning=True))
 
     def test_check_mode_gha_os_scoped_and_excluded_paths(self) -> None:
         repo, base = self.init_repo()
@@ -1690,7 +1745,9 @@ class CiScopeTest(unittest.TestCase):
                 },
                 mode="check",
             ),
-            expected_check_outputs(True, False, linux_rust=False, windows_rust=True),
+            expected_check_outputs(
+                True, False, linux_rust=False, windows_rust=True, cache_pruning=True
+            ),
         )
 
         # Linux-only script triggers only linux_rust.
@@ -1708,7 +1765,9 @@ class CiScopeTest(unittest.TestCase):
                 },
                 mode="check",
             ),
-            expected_check_outputs(True, False, linux_rust=True, windows_rust=False),
+            expected_check_outputs(
+                True, False, linux_rust=True, windows_rust=False, cache_pruning=True
+            ),
         )
 
         # Cumulative diff across both scripts sets both OS flags.
@@ -1722,7 +1781,9 @@ class CiScopeTest(unittest.TestCase):
                 },
                 mode="check",
             ),
-            expected_check_outputs(True, False, linux_rust=True, windows_rust=True),
+            expected_check_outputs(
+                True, False, linux_rust=True, windows_rust=True, cache_pruning=True
+            ),
         )
 
     def test_check_mode_gha_policy_only_changes_trigger_rust_for_linux_static(self) -> None:
@@ -1958,6 +2019,7 @@ elif "files" in payload:
                         "linux_rust": "true",
                         "windows_rust": "true",
                         "actions": "false",
+                        "cache_pruning": "false",
                         "sign_action": "false",
                     }
                 )
@@ -2039,6 +2101,7 @@ elif "files" in payload:
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "true",
+                "cache_pruning": "true",
                 "sign_action": "true",
             },
         )
@@ -2154,6 +2217,7 @@ elif "files" in payload:
                         "linux_rust": "false",
                         "windows_rust": "false",
                         "actions": "false",
+                        "cache_pruning": "false",
                         "sign_action": "false",
                     }
                 )
@@ -2232,7 +2296,7 @@ elif "files" in payload:
             with self.subTest(case=label):
                 config_path.write_text(json.dumps(cfg), encoding="utf-8")
                 out = self.run_gha_mode(repo, base_env, mode="check")
-                self.assertEqual(out, expected_check_outputs(True, True))
+                self.assertEqual(out, expected_check_outputs(True, True, cache_pruning=True))
 
         # Shallow checkout where compare API reports status == "ahead" with docs-only files skips.
         config_path.write_text(
@@ -2976,6 +3040,154 @@ elif "files" in payload:
         ):
             self.assertIn(expected, config_lines)
 
+    def test_classify_stdin_cache_pruning_scope(self) -> None:
+        trigger_paths = (
+            ".github/workflows/check.yml",
+            "scripts/check.ps1",
+            "scripts/check.sh",
+            "scripts/prune-target-cache.py",
+            "scripts/prune-gha-target-caches.py",
+        )
+        for path in trigger_paths:
+            with self.subTest(trigger_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["cache_pruning"], "true")
+
+        non_trigger_paths = (
+            "crates/pqvcs-kernel/src/lib.rs",
+            "crates/pqvcs-cli/src/main.rs",
+            "docs/architecture.md",
+            "scripts/ci-scope.sh",
+            "scripts/restore-git-mtime.py",
+            ".github/workflows/codeql.yml",
+        )
+        for path in non_trigger_paths:
+            with self.subTest(non_trigger_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["cache_pruning"], "false")
+
+        # Empty input fails open to cache_pruning=true.
+        self.assertEqual(self.run_classify_stdin("", mode="check")["cache_pruning"], "true")
+
+    def test_check_workflow_scoped_cache_pruning_dry_run_contract(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def get_job_body(job_name: str) -> str:
+            job_match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+            assert job_match is not None
+            return job_match.group(1)
+
+        # Scope job must expose cache_pruning.
+        scope_body = get_job_body("scope")
+        self.assertIn(
+            "cache_pruning: ${{ steps.scope.outputs.cache_pruning }}",
+            scope_body,
+            "scope must expose cache_pruning output",
+        )
+
+        # All seven compile jobs must run Prepare & Prune on PRs with cache_pruning == 'true'
+        # in --dry-run mode, while keeping Save target cache strictly main-push-only.
+        compile_jobs = (
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "windows_build",
+            "windows_fault_build",
+            "windows_static",
+            "windows_secondary",
+        )
+        for job_name in compile_jobs:
+            with self.subTest(compile_job=job_name):
+                body = get_job_body(job_name)
+                pr_clause = (
+                    "(github.event_name == 'pull_request' && "
+                    "needs.scope.outputs.cache_pruning == 'true')"
+                )
+
+                prep_match = re.search(
+                    r"^      - name: Prepare target cache pruning\n(.*?)(?=^      - |\Z)",
+                    body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(prep_match, f"{job_name} missing Prepare target cache pruning")
+                assert prep_match is not None
+                self.assertIn(pr_clause, prep_match.group(1))
+                self.assertIn("--prepare", prep_match.group(1))
+                if job_name.startswith("windows_"):
+                    self.assertIn("CARGO_ACTIVE_UNITS_FILE=", prep_match.group(1))
+
+                prune_match = re.search(
+                    r"^      - name: Prune stale target artifacts\n(.*?)(?=^      - |\Z)",
+                    body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(prune_match, f"{job_name} missing Prune stale target artifacts")
+                assert prune_match is not None
+                self.assertIn(pr_clause, prune_match.group(1))
+                self.assertIn("--dry-run", prune_match.group(1))
+
+                save_match = re.search(
+                    r"^      - name: Save target cache\n(.*?)(?=^      - |\Z)",
+                    body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(save_match, f"{job_name} missing Save target cache")
+                assert save_match is not None
+                save_if = next(
+                    (
+                        line.strip()
+                        for line in save_match.group(1).splitlines()
+                        if line.strip().startswith("if:")
+                    ),
+                    "",
+                )
+                self.assertEqual(
+                    save_if,
+                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'",
+                )
+
+        # Read-only PR dry-run cache pruning job must not request actions: write.
+        dry_run_body = get_job_body("prune_target_caches_dry_run")
+        self.assertIn(
+            "if: github.event_name == 'pull_request' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.cache_pruning == 'true'",
+            dry_run_body,
+        )
+        perm_match = re.search(
+            r"^    permissions:\n(.*?)(?=^    [A-Za-z0-9_-]+:|\Z)",
+            dry_run_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(perm_match)
+        assert perm_match is not None
+        perm_lines = {
+            line.strip() for line in perm_match.group(1).splitlines() if line.strip()
+        }
+        self.assertEqual(
+            perm_lines,
+            {"actions: read", "contents: read", "pull-requests: read"},
+        )
+        self.assertNotIn("actions: write", dry_run_body)
+        self.assertIn(
+            "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run",
+            dry_run_body,
+        )
+
+        # Live prune_target_caches job must remain push-to-main only.
+        live_prune_body = get_job_body("prune_target_caches")
+        self.assertIn(
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            live_prune_body,
+        )
+
+        # Linux aggregator must depend on and enforce prune_target_caches_dry_run.
+        linux_body = get_job_body("linux")
+        self.assertIn("prune_target_caches_dry_run", linux_body)
+
     def init_workspace_repo(self) -> tuple[Path, str]:
         repo, _ = self.init_repo()
         shutil.copy2(ROOT.joinpath("Cargo.toml"), repo / "Cargo.toml")
@@ -3090,20 +3302,20 @@ elif "files" in payload:
     def test_check_mode_pr_fail_closed_triggers_and_graph_errors(self) -> None:
         repo, base = self.init_workspace_repo()
         fail_closed_cases = (
-            ("root_cargo_toml", "Cargo.toml", False, True, True),
-            ("cargo_lock", "Cargo.lock", False, True, True),
-            ("rust_toolchain", "rust-toolchain.toml", False, True, True),
-            ("cargo_config", ".cargo/config.toml", False, True, True),
-            ("deny_toml", "deny.toml", False, True, True),
-            ("supply_chain", "supply-chain/approved-graph.toml", False, True, True),
-            ("check_sh", "scripts/check.sh", False, True, False),
-            ("check_ps1", "scripts/check.ps1", False, False, True),
-            ("check_workflow", ".github/workflows/check.yml", True, True, True),
-            ("sidecar_other", "sidecars/other/src/main.rs", False, True, True),
-            ("unknown_crate_dir", "crates/pqvcs-unknown/src/lib.rs", False, True, True),
-            ("unknown_top_level", "new-top-level/file.txt", False, True, True),
+            ("root_cargo_toml", "Cargo.toml", False, True, True, False),
+            ("cargo_lock", "Cargo.lock", False, True, True, False),
+            ("rust_toolchain", "rust-toolchain.toml", False, True, True, False),
+            ("cargo_config", ".cargo/config.toml", False, True, True, False),
+            ("deny_toml", "deny.toml", False, True, True, False),
+            ("supply_chain", "supply-chain/approved-graph.toml", False, True, True, False),
+            ("check_sh", "scripts/check.sh", False, True, False, True),
+            ("check_ps1", "scripts/check.ps1", False, False, True, True),
+            ("check_workflow", ".github/workflows/check.yml", True, True, True, True),
+            ("sidecar_other", "sidecars/other/src/main.rs", False, True, True, False),
+            ("unknown_crate_dir", "crates/pqvcs-unknown/src/lib.rs", False, True, True, False),
+            ("unknown_top_level", "new-top-level/file.txt", False, True, True, False),
         )
-        for idx, (label, rel_path, exp_actions, exp_linux_rust, exp_windows_rust) in enumerate(fail_closed_cases):
+        for idx, (label, rel_path, exp_actions, exp_linux_rust, exp_windows_rust, exp_cache_pruning) in enumerate(fail_closed_cases):
             with self.subTest(case=label):
                 git(repo, "checkout", "-B", f"fc-{idx}", base)
                 target = repo / rel_path
@@ -3132,6 +3344,7 @@ elif "files" in payload:
                         exp_actions,
                         linux_rust=exp_linux_rust,
                         windows_rust=exp_windows_rust,
+                        cache_pruning=exp_cache_pruning,
                         sign_action=rel_path in {
                             "Cargo.toml",
                             "Cargo.lock",
@@ -3225,7 +3438,10 @@ elif "files" in payload:
                     },
                     mode="check",
                 )
-                self.assertEqual(out, expected_check_outputs(True, True, fault=True, no_default=True, e5=True))
+                self.assertEqual(
+                    out,
+                    expected_check_outputs(True, True, cache_pruning=True, fault=True, no_default=True, e5=True),
+                )
 
     def test_check_workflow_secondary_lane_gating_and_gate_contracts(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")

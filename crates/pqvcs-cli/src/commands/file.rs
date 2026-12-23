@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree};
@@ -31,7 +32,7 @@ use super::file_diff::match_lines;
 use super::file_search::{is_binary_content, PatternMatcher};
 use super::integrate::load_change;
 use super::log::{
-    format_time, hex_prefix, io_err, open_index, prefix, print, warn_unreadable_key, Listing,
+    format_time, hex_prefix, io_err, prefix, print, print_paged, warn_unreadable_key, Listing,
     CHANGE_PREFIX, HEX_PREFIX,
 };
 use super::tree_path;
@@ -41,6 +42,7 @@ use crate::error::CliError;
 use crate::json;
 use crate::repo::{LockMode, Repo};
 use crate::revset;
+use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::wc::state::Entry;
 use crate::wc::tree::{flatten, EmptyDirs};
 
@@ -137,9 +139,10 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     };
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
-    let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
+    let mut listing =
+        Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
     let out = annotate_with_listing(
         &repo,
         &idx,
@@ -149,7 +152,11 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         range,
         args.json,
     )?;
-    print(&out)
+    if args.json {
+        print(&out)
+    } else {
+        print_paged(&out, ctx)
+    }
 }
 
 pub(crate) fn annotate_with_listing<S: ObjectStore>(
@@ -264,6 +271,26 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         return Ok(out);
     }
 
+    let presentation = listing.presentation();
+    let style = presentation.style();
+    let now_ms = SystemClock.now();
+    let change_unique = shortest_unique_prefixes(
+        rev_meta.values().map(|m| m.change_id.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let rev_unique = shortest_unique_prefixes(
+        rev_meta.values().map(|m| m.revision_hex.as_str()),
+        MIN_UNIQUE_PREFIX,
+    );
+    let formatted_times: HashMap<&ObjectId, String> = rev_meta
+        .iter()
+        .map(|(id, meta)| (id, format_timestamp(meta.time, presentation.time, now_ms)))
+        .collect();
+    let max_time_width = rows
+        .iter()
+        .filter_map(|(_, origin_id, _)| formatted_times.get(origin_id).map(String::len))
+        .max()
+        .unwrap_or(0);
     let max_signer_width = rows
         .iter()
         .filter_map(|(_, origin_id, _)| rev_meta.get(origin_id).map(|m| m.signer.len()))
@@ -276,17 +303,34 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         let Some(meta) = rev_meta.get(origin_id) else {
             continue;
         };
+        let change_u = change_unique
+            .get(&meta.change_id)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let rev_u = rev_unique
+            .get(&meta.revision_hex)
+            .copied()
+            .unwrap_or(MIN_UNIQUE_PREFIX);
+        let change_styled = style.format_unique_prefix(
+            prefix(&meta.change_id, CHANGE_PREFIX),
+            change_u,
+            Style::change_id_unique,
+        );
+        let rev_styled =
+            style.format_unique_prefix(&meta.revision_prefix, rev_u, Style::revision_id_unique);
+        let time_plain = formatted_times
+            .get(origin_id)
+            .map_or(meta.timestamp.as_str(), String::as_str);
+        let time_padded = format!("{time_plain:<max_time_width$}");
+        let time_styled = style.timestamp(&time_padded);
+        let signer_padded = format!("{:<max_signer_width$}", meta.signer);
+        let signer_styled = style.signer(&signer_padded);
+        let line_no_padded = format!("{line_no:>line_no_width$}");
+        let line_no_styled = style.line_number(&line_no_padded);
         let _ = writeln!(
             out,
-            "{} {} {} {:<signer_w$} {:>line_w$}: {}",
-            prefix(&meta.change_id, CHANGE_PREFIX),
-            meta.revision_prefix,
-            meta.timestamp,
-            meta.signer,
-            line_no,
+            "{change_styled} {rev_styled} {time_styled} {signer_styled} {line_no_styled}: {}",
             escape(line_bytes),
-            signer_w = max_signer_width,
-            line_w = line_no_width,
         );
     }
     Ok(out)
@@ -296,10 +340,10 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
 pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
 
     let Some((kind, target_id)) = tree_path::lookup(&repo, &change.tree, &names)? else {
         return Err(CliError::PathNotFound(join_names(&names)));
@@ -322,10 +366,10 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
     validate_path_filters(&entries, &filters)?;
 
@@ -379,10 +423,10 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let matcher = PatternMatcher::compile(&args.pattern, args.fixed_strings, args.ignore_case)?;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
-    let change = load_change(&repo, &rev_id)?;
+    let change = load_change(repo.store(), &rev_id)?;
     let entries = flatten_revision_tree(&repo, &change.tree)?;
     validate_path_filters(&entries, &filters)?;
 
@@ -473,11 +517,18 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
             escape(path)
         );
     }
+    let style = ctx.presentation().style();
     let mut out = String::new();
     for (path, line_no, line) in &matches {
-        let _ = writeln!(out, "{}:{}:{}", escape(path), line_no, escape(line));
+        let _ = writeln!(
+            out,
+            "{}:{}:{}",
+            style.path(&escape(path)),
+            style.line_number(&line_no.to_string()),
+            escape(line)
+        );
     }
-    print(&out)
+    print_paged(&out, ctx)
 }
 
 struct RevisionMeta {
