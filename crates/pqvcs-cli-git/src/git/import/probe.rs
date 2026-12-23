@@ -13,10 +13,11 @@ use super::{join, load, object, store, ParsedGitTreeCache};
 #[cfg(test)]
 use super::{record_checkout_move_git_tree_read, record_checkout_move_ord_tree_load};
 use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::wc::portable::is_hfs_repository_alias;
 use pqvcs_cli_core::wc::tree::{TreeBudget, TreeStats};
 use pqvcs_cli_core::CliError;
 
-pub(super) type ProbeCache = HashMap<GitId, (Option<ObjectId>, TreeStats)>;
+pub(in crate::git) type ProbeCache = HashMap<GitId, (Option<ObjectId>, TreeStats)>;
 
 #[cfg(test)]
 std::thread_local! {
@@ -29,14 +30,14 @@ fn record_attribute_probe_tree_read() {
 }
 
 #[cfg(test)]
-pub(super) fn take_attribute_probe_tree_reads() -> usize {
+pub(in crate::git) fn take_attribute_probe_tree_reads() -> usize {
     ATTRIBUTE_PROBE_TREE_READS.with(|count| count.replace(0))
 }
 
-pub(super) struct AttributeProbe {
-    pub(super) tree: Option<ObjectId>,
-    pub(super) pruned: bool,
-    pub(super) changed_attr_dirs: HashSet<Vec<u8>>,
+pub(in crate::git) struct AttributeProbe {
+    pub(in crate::git) tree: Option<ObjectId>,
+    pub(in crate::git) pruned: bool,
+    pub(in crate::git) changed_attr_dirs: HashSet<Vec<u8>>,
 }
 
 enum ProbeFrameOutcome {
@@ -94,6 +95,7 @@ fn enter_probe_frame(
     ancestor_attr_changed: bool,
     track_attr_changes: bool,
     allow_missing_parent: bool,
+    skip_hfs_aliases: bool,
     changed_attr_dirs: &mut HashSet<Vec<u8>>,
 ) -> Result<ProbeFrameOutcome, CliError> {
     #[cfg(test)]
@@ -112,9 +114,11 @@ fn enter_probe_frame(
     let pruning_parent = (!ancestor_attr_changed)
         .then(|| parent_git.zip(parent_sor))
         .flatten();
-    let has_subdir = entries
-        .iter()
-        .any(|entry| entry.mode == 0o040000 && check_entry_name(&entry.name).is_ok());
+    let has_subdir = entries.iter().any(|entry| {
+        entry.mode == 0o040000
+            && check_entry_name(&entry.name).is_ok()
+            && !(skip_hfs_aliases && is_hfs_repository_alias(&entry.name))
+    });
 
     let mut current_attr: Option<(u64, GitId, EntryKind, ObjectId)> = None;
     if let Some(entry) = entries.iter().find(|entry| is_gitattributes_entry(entry)) {
@@ -231,7 +235,9 @@ fn enter_probe_frame(
     let mut converted = Vec::new();
     let mut pending_dirs = Vec::new();
     for entry in entries.iter() {
-        if check_entry_name(&entry.name).is_err() {
+        if check_entry_name(&entry.name).is_err()
+            || (skip_hfs_aliases && is_hfs_repository_alias(&entry.name))
+        {
             stats.add_entry(entry.name.len(), None)?;
             continue;
         }
@@ -313,6 +319,7 @@ fn probe_attributes_inner(
     tree_cache: &mut ParsedGitTreeCache,
     track_attr_changes: bool,
     allow_missing_parent: bool,
+    skip_hfs_aliases: bool,
 ) -> Result<AttributeProbeOutcome, CliError> {
     let pruning_parent = parent_git.zip(parent_sor);
     if pruning_parent.is_none() {
@@ -357,6 +364,7 @@ fn probe_attributes_inner(
         false,
         track_attr_changes,
         allow_missing_parent,
+        skip_hfs_aliases,
         &mut changed_attr_dirs,
     )? {
         ProbeFrameOutcome::Frame(frame) => frame,
@@ -425,6 +433,7 @@ fn probe_attributes_inner(
                 child.ancestor_attr_changed,
                 track_attr_changes,
                 allow_missing_parent,
+                skip_hfs_aliases,
                 &mut changed_attr_dirs,
             )? {
                 ProbeFrameOutcome::Frame(frame) => frame,
@@ -481,7 +490,7 @@ fn probe_attributes_inner(
 /// only apply to descendant paths. Full (unpruned) subtree probes are memoized
 /// by Git tree ID in `cache`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn probe_attributes(
+pub(in crate::git) fn probe_attributes(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     reader: &mut CatFile,
@@ -505,10 +514,48 @@ pub(super) fn probe_attributes(
         tree_cache,
         track_attr_changes,
         false,
+        false,
     )? {
         AttributeProbeOutcome::Probe(probe) => Ok(probe),
         AttributeProbeOutcome::MissingParentTree => {
             Err(CliError::GitData("Git object is missing during import"))
+        }
+    }
+}
+
+/// Variant of [`probe_attributes`] for staged index rescue that also skips
+/// entries matching [`is_hfs_repository_alias`], matching
+/// [`Attributes::from_git_tree`](super::super::attributes::Attributes::from_git_tree).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::git) fn probe_attributes_for_rescue(
+    repo: &Repo,
+    object_store: &dyn ObjectStore,
+    reader: &mut CatFile,
+    format: ObjectFormat,
+    tree_id: &GitId,
+    parent_git: Option<&GitId>,
+    parent_sor: Option<&ObjectId>,
+    cache: &mut ProbeCache,
+    tree_cache: &mut ParsedGitTreeCache,
+    track_attr_changes: bool,
+) -> Result<AttributeProbe, CliError> {
+    match probe_attributes_inner(
+        repo,
+        object_store,
+        reader,
+        format,
+        tree_id,
+        parent_git,
+        parent_sor,
+        cache,
+        tree_cache,
+        track_attr_changes,
+        false,
+        true,
+    )? {
+        AttributeProbeOutcome::Probe(probe) => Ok(probe),
+        AttributeProbeOutcome::MissingParentTree => {
+            Err(CliError::GitData("staged Git tree object is missing"))
         }
     }
 }
@@ -538,6 +585,7 @@ pub(super) fn attribute_probe_tree_inner(
         tree_cache,
         false,
         allow_missing_parent,
+        false,
     )? {
         AttributeProbeOutcome::Probe(probe) => Ok(ProbeOutcome::Tree(probe.tree)),
         AttributeProbeOutcome::MissingParentTree => Ok(ProbeOutcome::MissingParentTree),
