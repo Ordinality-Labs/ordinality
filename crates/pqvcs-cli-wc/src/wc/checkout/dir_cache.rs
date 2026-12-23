@@ -3,7 +3,7 @@
 
 #[cfg(unix)]
 use std::collections::HashMap;
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 use std::collections::HashSet;
 #[cfg(unix)]
 use std::io;
@@ -22,6 +22,8 @@ use rustix::fs::{statat, AtFlags};
 use rustix::io::Errno;
 
 use super::is_below;
+#[cfg(any(not(unix), test))]
+use super::NameFolding;
 #[cfg(unix)]
 use super::{abs_path, ancestors, io_err, os_name, split_last, Disk, Stat};
 #[cfg(unix)]
@@ -581,13 +583,13 @@ impl DirFdCache {
 }
 
 /// Portable per-checkout ancestor verification cache for non-Unix targets.
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 #[derive(Default)]
 pub(super) struct DirCache {
     verified: HashSet<Vec<u8>>,
 }
 
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 impl DirCache {
     pub(super) fn is_verified(&self, dir: &[u8]) -> bool {
         dir.is_empty() || self.verified.contains(dir)
@@ -599,12 +601,20 @@ impl DirCache {
         }
     }
 
-    pub(super) fn invalidate(&mut self, rel: &[u8]) {
+    pub(super) fn invalidate(&mut self, rel: &[u8], folding: NameFolding) {
         if rel.is_empty() {
             self.verified.clear();
             return;
         }
-        self.verified
-            .retain(|k| k.as_slice() != rel && !is_below(k, rel));
+        if !folding.any() {
+            self.verified
+                .retain(|k| k.as_slice() != rel && !is_below(k, rel));
+            return;
+        }
+        let rel_key = folding.key(rel);
+        self.verified.retain(|k| {
+            let key = folding.key(k);
+            key != rel_key && !is_below(&key, &rel_key)
+        });
     }
 }
