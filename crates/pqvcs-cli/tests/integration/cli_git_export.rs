@@ -18,9 +18,9 @@ mod tests {
     use pqvcs_kernel::store::{FsStore, ObjectStore};
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
-    use crate::common::git::git_text;
+    use crate::common::git::{colocated_repo, colocated_with_save_repo, git_text};
     use crate::common::OrdHarness;
-    use crate::git_common::{git, init_git};
+    use crate::git_common::git;
 
     const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
     const POLL: Duration = Duration::from_millis(10);
@@ -132,8 +132,7 @@ mod tests {
 
     #[test]
     fn commit_records_exist_before_the_export_operation_is_appended() {
-        let ord = OrdHarness::shared("export-record-order");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("export-record-order");
         fs::write(ord.work().join("note.txt"), "exported contents\n").unwrap();
         git_ok(&ord, &["add", "note.txt"]);
         let paused = PausedExport::start(&ord);
@@ -183,9 +182,7 @@ mod tests {
 
     #[test]
     fn next_export_rebuilds_a_pruned_commit_after_undo() {
-        let ord = OrdHarness::shared("export-pruned");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "first\n");
+        let ord = colocated_with_save_repo("export-pruned");
         let first = git_text(&ord, &["rev-parse", "HEAD"]);
         save(&ord, "second\n");
         let second = git_text(&ord, &["rev-parse", "HEAD"]);
@@ -232,9 +229,7 @@ mod tests {
 
     #[test]
     fn mapping_lists_a_commit_git_gc_pruned_after_undo() {
-        let ord = OrdHarness::shared("mapping-pruned");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "first\n");
+        let ord = colocated_with_save_repo("mapping-pruned");
         let first = git_text(&ord, &["rev-parse", "HEAD"]);
         save(&ord, "second\n");
         let second = git_text(&ord, &["rev-parse", "HEAD"]);
@@ -289,9 +284,7 @@ mod tests {
 
     #[test]
     fn index_lock_leaves_pending_update_until_the_next_command() {
-        let ord = OrdHarness::shared("export-index-lock");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "first\n");
+        let ord = colocated_with_save_repo("export-index-lock");
         let index_path = ord.work().join(".git/index");
         let before = fs::read(&index_path).unwrap();
         let lock_path = ord.work().join(".git/index.lock");
@@ -343,8 +336,7 @@ mod tests {
 
     #[test]
     fn second_ord_waits_for_the_repository_lock_during_export() {
-        let ord = OrdHarness::shared("export-repo-lock");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("export-repo-lock");
         fs::write(ord.work().join("note.txt"), "only one writer\n").unwrap();
         let paused = PausedExport::start(&ord);
         for path in [".git/index.lock", ".git/refs/heads/main.lock"] {
@@ -448,7 +440,7 @@ mod tests {
 
     #[test]
     fn recovery_warns_and_keeps_a_ref_whose_target_commit_is_missing() {
-        let ord = OrdHarness::shared("export-missing-target-warning");
+        let ord = colocated_with_save_repo("export-missing-target-warning");
         struct ReleaseOnDrop(PathBuf);
 
         impl Drop for ReleaseOnDrop {
@@ -457,8 +449,6 @@ mod tests {
             }
         }
 
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "first\n");
         let before = git_text(&ord, &["rev-parse", "refs/heads/main"]);
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
         let probe = GitProbe::new(&ord);
@@ -553,8 +543,7 @@ mod tests {
 
     #[test]
     fn recovery_warns_when_git_moved_head() {
-        let ord = OrdHarness::shared("export-head-drift-warning");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("export-head-drift-warning");
         fs::write(ord.work().join("note.txt"), "first\n").unwrap();
         let mut paused = PausedExport::start(&ord);
         drop(paused.child.take());
@@ -573,9 +562,7 @@ mod tests {
 
     #[test]
     fn legacy_recovery_warns_and_keeps_a_ref_git_moved() {
-        let ord = OrdHarness::shared("export-legacy-drift-warning");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "first\n");
+        let ord = colocated_with_save_repo("export-legacy-drift-warning");
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
         let mut paused = PausedExport::start(&ord);
         drop(paused.child.take());
@@ -622,13 +609,9 @@ mod tests {
 
     #[test]
     fn consecutive_clean_saves_skip_git_write_tree() {
-        let ord = OrdHarness::shared("export-index-cache-clean");
-        let probe = GitProbe::new(&ord);
-        ok(probe.command(&ord, &["init"]));
-        fs::write(ord.work().join("note.txt"), "first\n").unwrap();
-        ok(probe.command(&ord, &["save", "-m", "first"]));
+        let ord = colocated_with_save_repo("export-index-cache-clean");
         assert!(ord.work().join(".ord/git/last-index-state").is_file());
-        probe.clear();
+        let probe = GitProbe::new(&ord);
 
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
         ok(probe.command(&ord, &["save", "-m", "second"]));
@@ -641,12 +624,8 @@ mod tests {
 
     #[test]
     fn git_add_invalidates_the_index_cache_and_is_rescued() {
-        let ord = OrdHarness::shared("export-index-cache-rescue");
+        let ord = colocated_with_save_repo("export-index-cache-rescue");
         let probe = GitProbe::new(&ord);
-        ok(probe.command(&ord, &["init"]));
-        fs::write(ord.work().join("note.txt"), "first\n").unwrap();
-        ok(probe.command(&ord, &["save", "-m", "first"]));
-        probe.clear();
 
         fs::write(ord.work().join("note.txt"), "staged\n").unwrap();
         git_ok(&ord, &["add", "note.txt"]);
@@ -671,9 +650,7 @@ mod tests {
 
     #[test]
     fn packed_mapped_commits_still_resolve_without_being_rehydrated() {
-        let ord = OrdHarness::shared("export-packed-mapped-commit");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "first\n");
+        let ord = colocated_with_save_repo("export-packed-mapped-commit");
         let first = git_text(&ord, &["rev-parse", "HEAD"]);
         git_ok(&ord, &["gc", "--prune=now"]);
         assert!(
@@ -694,10 +671,8 @@ mod tests {
 
     #[test]
     fn no_change_on_the_files_ref_store_starts_no_git_child() {
-        let ord = OrdHarness::shared("export-no-change");
-        init_git(&ord, "false");
+        let ord = colocated_repo("export-no-change");
         let probe = GitProbe::new(&ord);
-        ok(probe.command(&ord, &["init"]));
         fs::write(ord.work().join("note.txt"), "packed tip\n").unwrap();
         ok(probe.command(&ord, &["save", "-m", "packed tip"]));
         assert!(probe.starts().lines().any(|verb| verb == "update-ref"));

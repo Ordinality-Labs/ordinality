@@ -2,9 +2,10 @@
 
 #[allow(unused_imports)]
 pub(super) use crate::common::git::{
-    append_git_config, cat_file_batch, cat_file_batch_all, format_git_filter_command, git,
-    git_executable, init_git, init_git_on_branch, isolate_git, parse_cat_file_batch, test_git_shim,
-    verify_git_version, RepoTemplate,
+    append_git_config, cat_file_batch, cat_file_batch_all, colocated_repo,
+    colocated_with_save_repo, format_git_filter_command, git, git_executable, init_git,
+    init_git_on_branch, isolate_git, parse_cat_file_batch, test_git_shim, verify_git_version,
+    RepoTemplate,
 };
 
 #[cfg(test)]
@@ -98,9 +99,7 @@ mod tests {
 
     #[test]
     fn git_sync_prepares_the_working_copy_and_reports() {
-        let ord = OrdHarness::shared("git-sync-live");
-        let init = run_ord(&ord, &["init"]);
-        assert!(init.status.success(), "{init:?}");
+        let ord = colocated_repo("git-sync-live");
         assert!(ord.work().join(".ord/git/config").is_file());
         fs::write(ord.work().join("new.txt"), b"new\n").unwrap();
         let before = op_types(&ord);
@@ -167,9 +166,7 @@ mod tests {
 
     #[test]
     fn log_who_and_verify_do_not_run_the_bridge() {
-        let ord = OrdHarness::shared("git-readonly-commands");
-        let init = run_ord(&ord, &["init"]);
-        assert!(init.status.success(), "{init:?}");
+        let ord = colocated_repo("git-readonly-commands");
         assert!(ord.work().join(".ord/git/config").is_file());
 
         // A malformed pending export would make `prepare` fail before the
@@ -196,15 +193,13 @@ mod tests {
 
     #[test]
     fn two_ord_saves_do_not_drop_a_git_only_commit_from_main() {
-        let ord = OrdHarness::shared("git-commit-preserved");
+        let ord = colocated_repo("git-commit-preserved");
         let run_ord = |args: &[&str]| {
             let mut command = ord.command(args);
             isolate_git(&mut command, &ord);
             command.output().unwrap()
         };
 
-        let init = run_ord(&["init"]);
-        assert!(init.status.success(), "{init:?}");
         assert!(ord.work().join(".git").is_dir());
         assert!(ord.work().join(".ord/git/config").is_file());
 
@@ -257,9 +252,7 @@ mod tests {
 
     #[test]
     fn a_save_editing_a_reused_directory_keeps_its_git_only_paths() {
-        let ord = OrdHarness::shared("git-reused-foreign");
-        let init = run_ord(&ord, &["init"]);
-        assert!(init.status.success(), "{init:?}");
+        let ord = colocated_repo("git-reused-foreign");
         let ok = |out: Output| {
             assert!(out.status.success(), "{out:?}");
             String::from_utf8_lossy(&out.stdout).trim().to_owned()
