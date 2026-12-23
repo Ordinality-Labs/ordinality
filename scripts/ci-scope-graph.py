@@ -82,6 +82,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "LICENSE*",
     "NOTICE",
     ".gitignore",
+    ".ignore",
     ".mergify.yml",
     ".githooks/*",
     "scripts/privacy-guard.py",
