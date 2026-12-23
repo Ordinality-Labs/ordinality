@@ -214,12 +214,12 @@ impl OpIndex {
 
     /// Notes that export recovery preserved Git-side interference in this
     /// process. The flag is transient command state, not log state.
-    pub(crate) fn note_git_recovery_interference(&mut self) {
+    pub fn note_git_recovery_interference(&mut self) {
         self.git_recovery_interference = true;
     }
 
     /// Takes the one-command recovery-interference notice.
-    pub(crate) fn take_git_recovery_interference(&mut self) -> bool {
+    pub fn take_git_recovery_interference(&mut self) -> bool {
         std::mem::take(&mut self.git_recovery_interference)
     }
 
@@ -797,7 +797,7 @@ pub fn run_end<'a>(idx: &'a OpIndex, start: &'a IndexedOp) -> &'a IndexedOp {
     missing_debug_implementations
 )]
 pub mod test_support {
-    //! A repository with stored Revisions, for this module's and revset's tests.
+    //! A repository with stored Revisions, for unit tests across `pqvcs-cli*`.
 
     use std::fs;
     use std::path::PathBuf;
@@ -825,6 +825,12 @@ pub mod test_support {
             ));
             fs::create_dir_all(&path).unwrap();
             Self(path)
+        }
+    }
+
+    impl Default for TestDir {
+        fn default() -> Self {
+            Self::new()
         }
     }
 
