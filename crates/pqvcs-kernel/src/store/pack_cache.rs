@@ -19,7 +19,7 @@ use crate::hash::ObjectId;
 const DEFAULT_MAX_OPEN_HANDLES: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct DirStamp {
+struct MetadataStamp {
     modified: Option<SystemTime>,
     len: u64,
     #[cfg(unix)]
@@ -32,13 +32,13 @@ struct DirStamp {
     ctime_nsec: i64,
 }
 
-fn read_dir_stamp(packs_dir: &Path) -> io::Result<Option<DirStamp>> {
-    match fs::metadata(packs_dir) {
+fn read_metadata_stamp(path: &Path) -> io::Result<Option<MetadataStamp>> {
+    match fs::metadata(path) {
         Ok(meta) => {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                Ok(Some(DirStamp {
+                Ok(Some(MetadataStamp {
                     modified: meta.modified().ok(),
                     len: meta.len(),
                     dev: meta.dev(),
@@ -49,7 +49,7 @@ fn read_dir_stamp(packs_dir: &Path) -> io::Result<Option<DirStamp>> {
             }
             #[cfg(not(unix))]
             {
-                Ok(Some(DirStamp {
+                Ok(Some(MetadataStamp {
                     modified: meta.modified().ok(),
                     len: meta.len(),
                 }))
@@ -60,19 +60,73 @@ fn read_dir_stamp(packs_dir: &Path) -> io::Result<Option<DirStamp>> {
     }
 }
 
+/// Immutable snapshot of verified in-memory pack indexes for lock-free,
+/// zero-syscall membership checks across a batch.
+#[derive(Debug, Clone)]
+pub struct PackIndexSnapshot {
+    indexes: Arc<[Arc<LoadedPackIndex>]>,
+}
+
+impl PackIndexSnapshot {
+    fn empty() -> Self {
+        Self {
+            indexes: Arc::from([]),
+        }
+    }
+
+    /// Returns whether `id` exists in any pack index captured by this snapshot.
+    pub fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        for idx in self.indexes.iter() {
+            if idx.lookup(id)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+#[derive(Debug)]
+struct CachedPackIndex {
+    stamp: MetadataStamp,
+    index: Arc<LoadedPackIndex>,
+}
+
+fn file_stamps_match(indexes: &[CachedPackIndex]) -> io::Result<bool> {
+    for entry in indexes {
+        if read_metadata_stamp(entry.index.idx_path())? != Some(entry.stamp) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 #[derive(Debug)]
 struct CachedPackHandle {
     pack: Arc<VerifiedPackFile>,
     last_used: AtomicU64,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct PackCacheState {
     initialized: bool,
-    dir_stamp: Option<DirStamp>,
+    dir_stamp: Option<MetadataStamp>,
     cached_generation: u64,
-    indexes: Vec<Arc<LoadedPackIndex>>,
+    indexes: Vec<CachedPackIndex>,
+    snapshot: Arc<[Arc<LoadedPackIndex>]>,
     handles: HashMap<PathBuf, CachedPackHandle>,
+}
+
+impl Default for PackCacheState {
+    fn default() -> Self {
+        Self {
+            initialized: false,
+            dir_stamp: None,
+            cached_generation: 0,
+            indexes: Vec::new(),
+            snapshot: Arc::from([]),
+            handles: HashMap::new(),
+        }
+    }
 }
 
 /// Thread-safe in-process cache of verified pack indexes and bounded open `.pack` handles.
@@ -127,6 +181,35 @@ impl PackCache {
         self.generation.fetch_add(1, Ordering::Release);
     }
 
+    /// Returns an immutable snapshot of all verified pack indexes currently
+    /// published under `packs_dir`, refreshing incrementally if needed.
+    pub(super) fn snapshot(&self) -> Result<PackIndexSnapshot, KernelError> {
+        let Some(current_stamp) = read_metadata_stamp(&self.packs_dir)? else {
+            self.clear_if_nonempty();
+            return Ok(PackIndexSnapshot::empty());
+        };
+        let current_gen = self.generation.load(Ordering::Acquire);
+
+        {
+            let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+            if state.initialized
+                && state.dir_stamp == Some(current_stamp)
+                && state.cached_generation == current_gen
+                && file_stamps_match(&state.indexes)?
+            {
+                return Ok(PackIndexSnapshot {
+                    indexes: Arc::clone(&state.snapshot),
+                });
+            }
+        }
+
+        self.refresh_incremental(current_stamp, current_gen, false)?;
+        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+        Ok(PackIndexSnapshot {
+            indexes: Arc::clone(&state.snapshot),
+        })
+    }
+
     /// Returns whether `id` exists in any published packfile.
     pub(super) fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         Ok(self.lookup_hit(id, false)?.is_some())
@@ -174,15 +257,16 @@ impl PackCache {
             state.initialized = false;
             state.dir_stamp = None;
             state.indexes.clear();
+            state.snapshot = Arc::from([]);
             state.handles.clear();
         }
     }
 
     fn search_cached_indexes(&self, id: &ObjectId) -> io::Result<Option<(PathBuf, LookupHit)>> {
         let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
-        for idx in &state.indexes {
-            if let Some(hit) = idx.lookup(id)? {
-                return Ok(Some((idx.pack_path().to_path_buf(), hit)));
+        for entry in &state.indexes {
+            if let Some(hit) = entry.index.lookup(id)? {
+                return Ok(Some((entry.index.pack_path().to_path_buf(), hit)));
             }
         }
         Ok(None)
@@ -193,7 +277,7 @@ impl PackCache {
         id: &ObjectId,
         rescan_on_miss: bool,
     ) -> Result<Option<(PathBuf, LookupHit)>, KernelError> {
-        let Some(current_stamp) = read_dir_stamp(&self.packs_dir)? else {
+        let Some(current_stamp) = read_metadata_stamp(&self.packs_dir)? else {
             self.clear_if_nonempty();
             return Ok(None);
         };
@@ -204,10 +288,11 @@ impl PackCache {
             if state.initialized
                 && state.dir_stamp == Some(current_stamp)
                 && state.cached_generation == current_gen
+                && file_stamps_match(&state.indexes)?
             {
-                for idx in &state.indexes {
-                    if let Some(hit) = idx.lookup(id)? {
-                        return Ok(Some((idx.pack_path().to_path_buf(), hit)));
+                for entry in &state.indexes {
+                    if let Some(hit) = entry.index.lookup(id)? {
+                        return Ok(Some((entry.index.pack_path().to_path_buf(), hit)));
                     }
                 }
                 false
@@ -229,14 +314,14 @@ impl PackCache {
         Ok(None)
     }
 
-    /// Incrementally loads newly published `.idx` files and drops removed ones.
+    /// Incrementally loads newly published or modified `.idx` files and drops removed ones.
     ///
     /// Performs all directory listing, file reads, and CRC32C verification outside
     /// the `RwLock` write guard so concurrent readers are not blocked on disk I/O.
-    /// Returns `Ok(true)` if at least one new index was added.
+    /// Returns `Ok(true)` if at least one new or modified index was loaded.
     fn refresh_incremental(
         &self,
-        target_stamp: DirStamp,
+        target_stamp: MetadataStamp,
         target_gen: u64,
         force_rescan: bool,
     ) -> Result<bool, KernelError> {
@@ -245,21 +330,22 @@ impl PackCache {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
 
-        let (already_fresh, existing_paths) = {
+        let (already_fresh, existing_stamps) = {
             let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
             let fresh = !force_rescan
                 && state.initialized
                 && state.dir_stamp == Some(target_stamp)
-                && state.cached_generation == target_gen;
+                && state.cached_generation == target_gen
+                && file_stamps_match(&state.indexes)?;
             if fresh {
-                (true, HashSet::new())
+                (true, HashMap::new())
             } else {
-                let paths: HashSet<PathBuf> = state
+                let stamps: HashMap<PathBuf, MetadataStamp> = state
                     .indexes
                     .iter()
-                    .map(|idx| idx.idx_path().to_path_buf())
+                    .map(|entry| (entry.index.idx_path().to_path_buf(), entry.stamp))
                     .collect();
-                (false, paths)
+                (false, stamps)
             }
         };
 
@@ -268,55 +354,78 @@ impl PackCache {
         }
 
         let latest_gen = self.generation.load(Ordering::Acquire);
-        let Some(latest_stamp) = read_dir_stamp(&self.packs_dir)? else {
+        let Some(latest_stamp) = read_metadata_stamp(&self.packs_dir)? else {
             self.clear_if_nonempty();
             return Ok(false);
         };
         let disk_paths = pack::list_index_files(&self.packs_dir)?;
 
+        // Load and verify only newly discovered or modified `.idx` files outside any RwLock guard.
+        let mut newly_loaded: Vec<CachedPackIndex> = Vec::new();
+        let mut replaced_paths: HashSet<PathBuf> = HashSet::new();
+        let mut disk_set: HashSet<PathBuf> = HashSet::with_capacity(disk_paths.len());
+        for path in &disk_paths {
+            let Some(disk_stamp) = read_metadata_stamp(path)? else {
+                continue;
+            };
+            disk_set.insert(path.clone());
+            if existing_stamps.get(path) == Some(&disk_stamp) {
+                continue;
+            }
+            let loaded = pack::load_index(path)?;
+            #[cfg(test)]
+            self.index_loads.fetch_add(1, Ordering::Relaxed);
+            if existing_stamps.contains_key(path) {
+                replaced_paths.insert(path.clone());
+            }
+            newly_loaded.push(CachedPackIndex {
+                stamp: disk_stamp,
+                index: Arc::new(loaded),
+            });
+        }
+        let added_or_modified = !newly_loaded.is_empty();
+
         if force_rescan
-            && disk_paths.len() == existing_paths.len()
-            && disk_paths.iter().all(|p| existing_paths.contains(p))
+            && !added_or_modified
+            && disk_set.len() == existing_stamps.len()
+            && disk_set.iter().all(|p| existing_stamps.contains_key(p))
             && latest_stamp == target_stamp
             && latest_gen == target_gen
         {
             return Ok(false);
         }
 
-        // Load and verify only newly discovered `.idx` files outside any RwLock guard.
-        let mut newly_loaded: Vec<Arc<LoadedPackIndex>> = Vec::new();
-        for path in &disk_paths {
-            if !existing_paths.contains(path) {
-                let loaded = pack::load_index(path)?;
-                #[cfg(test)]
-                self.index_loads.fetch_add(1, Ordering::Relaxed);
-                newly_loaded.push(Arc::new(loaded));
-            }
-        }
-        let added_any = !newly_loaded.is_empty();
-
-        let disk_set: HashSet<&PathBuf> = disk_paths.iter().collect();
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
         let mut removed_packs: Vec<PathBuf> = Vec::new();
-        state.indexes.retain(|idx| {
-            let keep = disk_set.contains(&idx.idx_path().to_path_buf());
+        state.indexes.retain(|entry| {
+            let idx_path = entry.index.idx_path();
+            let keep = disk_set.contains(idx_path) && !replaced_paths.contains(idx_path);
             if !keep {
-                removed_packs.push(idx.pack_path().to_path_buf());
+                removed_packs.push(entry.index.pack_path().to_path_buf());
             }
             keep
         });
         for pack_path in removed_packs {
             state.handles.remove(&pack_path);
         }
-        if added_any {
+        if added_or_modified {
             state.indexes.extend(newly_loaded);
-            state.indexes.sort_by(|a, b| a.idx_path().cmp(b.idx_path()));
+            state
+                .indexes
+                .sort_by(|a, b| a.index.idx_path().cmp(b.index.idx_path()));
         }
+        state.snapshot = Arc::from(
+            state
+                .indexes
+                .iter()
+                .map(|entry| Arc::clone(&entry.index))
+                .collect::<Vec<_>>(),
+        );
         state.initialized = true;
         state.dir_stamp = Some(latest_stamp);
         state.cached_generation = latest_gen;
 
-        Ok(added_any)
+        Ok(added_or_modified)
     }
 
     fn get_or_open_pack(
@@ -557,5 +666,66 @@ mod tests {
         });
         assert_eq!(cache.index_load_count(), 1);
         assert_eq!(cache.open_handle_count(), 1);
+    }
+
+    #[test]
+    fn snapshot_reuses_cached_indexes_for_hits_and_misses() {
+        let dir = TestDir::new("pack-cache-snapshot");
+        let packs = dir.path().join("packs");
+        let cache = PackCache::new(packs.clone());
+
+        // Missing packs directory returns an empty snapshot without loading anything.
+        let empty = cache.snapshot().unwrap();
+        let (id1, b1) = make_blob(b"snapshot-object-1");
+        let (missing_id, _) = make_blob(b"snapshot-missing");
+        assert!(!empty.contains(&id1).unwrap());
+        assert_eq!(cache.index_load_count(), 0);
+
+        pack::write_pack(&packs, HashAlgorithm::Sha384, vec![(id1.clone(), b1)]).unwrap();
+        let snap1 = cache.snapshot().unwrap();
+        assert!(snap1.contains(&id1).unwrap());
+        assert!(!snap1.contains(&missing_id).unwrap());
+        assert_eq!(cache.index_load_count(), 1);
+
+        // Second snapshot reuses the cached index without reloading from disk.
+        let snap2 = cache.snapshot().unwrap();
+        assert!(snap2.contains(&id1).unwrap());
+        assert!(!snap2.contains(&missing_id).unwrap());
+        assert_eq!(cache.index_load_count(), 1);
+    }
+
+    #[test]
+    fn in_place_corrupt_cached_index_returns_invalid_data() {
+        let dir = TestDir::new("pack-cache-inplace-corrupt");
+        let packs = dir.path().join("packs");
+        let (id, bytes) = make_blob(b"in-place-corrupt-blob");
+        let summary =
+            pack::write_pack(&packs, HashAlgorithm::Sha384, vec![(id.clone(), bytes)]).unwrap();
+
+        let cache = PackCache::new(packs);
+        assert!(cache.contains(&id).unwrap());
+        assert_eq!(cache.index_load_count(), 1);
+
+        // Corrupt the already-cached .idx file in place (changing its length so
+        // per-file metadata changes even on coarse mtime filesystems, without
+        // modifying the parent directory's entry list or mtime).
+        let mut idx = fs::read(&summary.idx_path).unwrap();
+        idx.push(0xAA);
+        fs::write(&summary.idx_path, &idx).unwrap();
+
+        for _ in 0..2 {
+            assert!(matches!(
+                cache.contains(&id),
+                Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+            ));
+            assert!(matches!(
+                cache.get(&id),
+                Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+            ));
+            assert!(matches!(
+                cache.snapshot(),
+                Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+            ));
+        }
     }
 }
