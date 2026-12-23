@@ -22,7 +22,7 @@ struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
         let random = hex::encode(ChangeId::random().unwrap().0);
-        let path = std::env::temp_dir().join(format!("sor-git-objects-{random}"));
+        let path = pqvcs_cli::test_tmp::temp_root().join(format!("sor-git-objects-{random}"));
         fs::create_dir(&path).unwrap();
         Self(path)
     }
@@ -189,11 +189,12 @@ fn cat_file_reuses_one_batch_for_loose_objects_in_both_formats() {
 #[cfg(unix)]
 #[test]
 fn cat_file_reports_truncated_child_body_as_git_data() {
-    use crate::common::lib_fixture::fake_git;
+    use crate::common::lib_fixture::{fake_git, GitTestDir};
 
     let scratch = Scratch::new();
+    let bin_dir = GitTestDir::new_executable("cat-file-truncated");
     let fake = fake_git(
-        &scratch.0,
+        bin_dir.path(),
         "git",
         r#"#!/bin/sh
 for arg in "$@"; do

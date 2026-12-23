@@ -40,6 +40,8 @@ pub mod test_env {
 
     pub use crate::env::{apply_to_command, EnvGuard};
 }
+#[cfg(any(test, debug_assertions))]
+pub mod test_tmp;
 
 pub use error::CliError;
 

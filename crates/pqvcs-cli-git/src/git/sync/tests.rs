@@ -399,8 +399,10 @@ fn first_export_writes_refs_head_index_operation_and_removes_marker() {
 fn ownership_refusal_turns_export_off_without_error_or_refs() {
     let mut scratch = Scratch::new();
     scratch.save_empty(1);
+    let _bin_dir =
+        crate::git::binary::test_support::TestDir::new_executable("sync-ownership-refusing-git");
     let fake = fake_git(
-        scratch.fixture.repo.dir(),
+        _bin_dir.path(),
         "ownership-refusing-git",
         "#!/bin/sh\nfor arg in \"$@\"; do\n    if [ \"$arg\" = version ]; then\n        echo 'git version 2.40.0'\n        exit 0\n    fi\n    if [ \"$arg\" = rev-parse ]; then\n        echo 'fatal: detected dubious ownership' >&2\n        exit 128\n    fi\ndone\nexit 0\n",
         "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  >&2 echo fatal: detected dubious ownership\r\n  exit /b 128\r\n)\r\nshift\r\ngoto scan\r\n",
@@ -2593,8 +2595,9 @@ fn steady_state_export_skips_index_cat_file_and_update_index_refresh() {
 
     let log_path = scratch.fixture.repo.dir().join("steady-spawns.log");
     let real_git_path = crate::git::binary::find_on_path().unwrap();
+    let _bin_dir = crate::git::binary::test_support::TestDir::new_executable("sync-steady-log");
     let wrapper = crate::git::binary::test_support::fake_git(
-        scratch.fixture.repo.dir(),
+        _bin_dir.path(),
         "git-steady-log",
         &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
@@ -2859,8 +2862,10 @@ fn head_matches_plan_detects_concurrent_head_changes_without_scanning_unrelated_
             log_path.display(),
             real_exe
         );
+        let _bin_dir =
+            crate::git::binary::test_support::TestDir::new_executable("sync-head-check-wrap");
         let wrapper = fake_git(
-            scratch.fixture.repo.dir(),
+            _bin_dir.path(),
             "git-head-check-wrap",
             &unix_script,
             "@echo off\r\n",

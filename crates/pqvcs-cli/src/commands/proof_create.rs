@@ -1140,7 +1140,7 @@ mod tests {
     use super::*;
 
     fn unique_temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = crate::test_tmp::temp_root().join(format!(
             "pqvcs-proof-create-{label}-{}",
             hex::encode(ChangeId::random().unwrap().0)
         ));
