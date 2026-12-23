@@ -49,3 +49,13 @@ pub mod test_env {
 }
 
 pub use error::CliError;
+
+#[cfg(all(test, unix))]
+pub(crate) fn mkfifo_for_test(path: &std::path::Path, mode: &str) {
+    let status = std::process::Command::new("mkfifo")
+        .args(["-m", mode])
+        .arg(path)
+        .status()
+        .expect("invoke mkfifo");
+    assert!(status.success(), "mkfifo failed for {}", path.display());
+}

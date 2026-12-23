@@ -26,6 +26,7 @@ pub mod commands;
 pub mod json;
 pub mod proof;
 pub(crate) mod rehearse;
+mod signal;
 pub mod term;
 pub mod trust;
 
@@ -51,3 +52,13 @@ pub use pqvcs_cli_core::wc;
 
 pub use cli::run_binary;
 pub use pqvcs_cli_core::CliError;
+
+#[cfg(all(test, unix))]
+pub(crate) fn mkfifo_for_test(path: &std::path::Path, mode: &str) {
+    let status = std::process::Command::new("mkfifo")
+        .args(["-m", mode])
+        .arg(path)
+        .status()
+        .expect("invoke mkfifo");
+    assert!(status.success(), "mkfifo failed for {}", path.display());
+}

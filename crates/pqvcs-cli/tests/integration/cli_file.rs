@@ -1,7 +1,6 @@
 //! Integration tests for `ord file {annotate, show, list, search}` and `ord blame`.
 
 use std::fs;
-use std::process::Output;
 
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -11,17 +10,9 @@ use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, En
 use pqvcs_kernel::record::op_type;
 
 use crate::common::fixture::{Built, By};
-use crate::common::OrdHarness;
+use crate::common::{stderr, stdout, OrdHarness};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
-}
 
 fn rev_prefix(id: &ObjectId) -> String {
     hex::encode(id.digest())[..12].to_owned()

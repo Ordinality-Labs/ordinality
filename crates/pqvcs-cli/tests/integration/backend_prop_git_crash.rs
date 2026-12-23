@@ -16,8 +16,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use crate::common::git::{git, ord_ok, RepoTemplate};
-use crate::common::{self, checked_args, OrdHarness};
+use crate::common::git::{git_ok, ord_ok, RepoTemplate};
+use crate::common::{self, OrdHarness};
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::commands::verify::verify_repo;
 use pqvcs_cli::git::{colocate, mapping, sync};
@@ -82,10 +82,6 @@ fn isolate_process_environment(ord: &OrdHarness) -> EnvGuard {
         env.remove(variable);
     }
     env
-}
-
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked_args(git(ord, args), args)
 }
 
 /// Initializes a non-colocated repository in-process, matching `ord init --no-git`.
@@ -535,14 +531,13 @@ fn run_case(seed: u64, ord: OrdHarness, signer: &Signer, cli_verify_smoke: bool)
 }
 
 const CRASH_SHARDS: usize = 8;
-const CRASH_SHARD_OFFSET: usize = 0;
 
 fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
     let cases = common::shard_indices_with_offset(
         common::cases(100),
         shard,
         CRASH_SHARDS,
-        CRASH_SHARD_OFFSET,
+        common::shard_offset("backend_prop_git_crash"),
     );
     if cases.is_empty() {
         return;

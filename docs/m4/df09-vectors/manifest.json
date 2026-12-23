@@ -4566,7 +4566,7 @@
       "signed-positive/identity-v2-enrollment": "858be7c9683d25518e4f60638fd79e33e6bc519cab62fe3474ac8b93caa1c0bb385eb35ec79006706a143603cd787e0b"
     },
     "wireTableSchema": "m4-approved-wire-table/v1",
-    "wireTableSha256": "eacf7f10b847d69400ae4ccaf3a3ed56906da7a4f3dd644ef5f139a5ede5ca38"
+    "wireTableSha256": "800f9d243ba722cac06d7db2bbdc1d9d1f56241cb0b8acb0332f493917ab425a"
   },
   "generator": {
     "implementation": "independent Python; no production Rust parser, encoder or replay code",

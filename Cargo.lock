@@ -772,6 +772,7 @@ dependencies = [
  "clap",
  "getrandom 0.4.3",
  "hex",
+ "libc",
  "pqvcs-cli-core",
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",

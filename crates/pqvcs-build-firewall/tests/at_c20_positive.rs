@@ -2,7 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use pqvcs_build_firewall::{check_workspace_offline, ReproducibilityStatus};
+use pqvcs_build_firewall::{
+    check_workspace_offline, check_workspace_with_precomputed_graph, PrecomputedGraph,
+    ReproducibilityStatus, PRECOMPUTED_GRAPH_ENV,
+};
 
 fn workspace_root() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -53,7 +56,18 @@ fn at_c20_real_workspace_passes_every_firewall_rule_offline() {
     assert_eq!(before, after, "firewall must not modify Cargo.lock");
 }
 
-fn resolved_features(root: &Path, scope_args: &[&str], package: &str) -> Vec<String> {
+fn resolved_features(
+    root: &Path,
+    precomputed: Option<&PrecomputedGraph>,
+    scope_name: &str,
+    scope_args: &[&str],
+    package: &str,
+) -> Vec<String> {
+    if let Some(bundle) = precomputed {
+        return bundle
+            .tree_features(scope_name, package)
+            .unwrap_or_else(|e| panic!("precomputed tree features error for {package}: {e}"));
+    }
     let output = std::process::Command::new("cargo")
         .arg("tree")
         .arg("--locked")
@@ -84,6 +98,10 @@ fn resolved_features(root: &Path, scope_args: &[&str], package: &str) -> Vec<Str
 #[test]
 fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire() {
     let root = workspace_root();
+    let precomputed = std::env::var_os(PRECOMPUTED_GRAPH_ENV).map(|path| {
+        PrecomputedGraph::load_for_workspace(Path::new(&path), &root)
+            .unwrap_or_else(|e| panic!("precomputed graph verification failed: {e}"))
+    });
     let workspace_args = ["--workspace"];
     let interim_args = [
         "-p",
@@ -100,8 +118,20 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
     ];
 
     for package in ["syn@3.0.10", "rand@0.10.4", "pqvcs-wire"] {
-        let workspace_features = resolved_features(&root, &workspace_args, package);
-        let interim_features = resolved_features(&root, &interim_args, package);
+        let workspace_features = resolved_features(
+            &root,
+            precomputed.as_ref(),
+            "workspace",
+            &workspace_args,
+            package,
+        );
+        let interim_features = resolved_features(
+            &root,
+            precomputed.as_ref(),
+            "interim",
+            &interim_args,
+            package,
+        );
         assert_eq!(
             workspace_features, interim_features,
             "feature drift detected for {package}: workspace={workspace_features:?}, interim={interim_features:?}"
@@ -109,11 +139,81 @@ fn workspace_and_interim_subset_resolve_identical_features_for_syn_rand_and_wire
     }
 
     assert!(
-        resolved_features(&root, &workspace_args, "pqvcs-wire").is_empty(),
+        resolved_features(
+            &root,
+            precomputed.as_ref(),
+            "workspace",
+            &workspace_args,
+            "pqvcs-wire"
+        )
+        .is_empty(),
         "pqvcs-wire must resolve with empty features in --workspace builds"
     );
     assert!(
-        resolved_features(&root, &interim_args, "pqvcs-wire").is_empty(),
+        resolved_features(
+            &root,
+            precomputed.as_ref(),
+            "interim",
+            &interim_args,
+            "pqvcs-wire"
+        )
+        .is_empty(),
         "pqvcs-wire must resolve with empty features in interim --no-default-features builds"
+    );
+}
+
+#[test]
+fn precomputed_graph_fails_closed_on_mismatched_cargo_lock_digest() {
+    let root = workspace_root();
+    let unique = format!(
+        "ord-firewall-bad-graph-{}-{:?}.json",
+        std::process::id(),
+        std::thread::current().id()
+    )
+    .replace(
+        |c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '.',
+        "_",
+    );
+    let bad_path = std::env::temp_dir().join(unique);
+    let wrong_digest = "0".repeat(64);
+    let payload = format!(
+        r#"{{
+  "schema_version": "1",
+  "cargo_lock_sha256": "{wrong_digest}",
+  "workspace_root": "/tmp/fake",
+  "metadata_json": "{{}}",
+  "tree_features": {{
+    "workspace": {{"syn@3.0.10": [], "rand@0.10.4": [], "pqvcs-wire": []}},
+    "interim": {{"syn@3.0.10": [], "rand@0.10.4": [], "pqvcs-wire": []}}
+  }}
+}}"#
+    );
+    std::fs::write(&bad_path, payload).unwrap_or_else(|e| panic!("write temp graph: {e}"));
+
+    let load_err = PrecomputedGraph::load_for_workspace(&bad_path, &root).expect_err(
+        "PrecomputedGraph::load_for_workspace must reject mismatched Cargo.lock digest",
+    );
+    assert!(
+        load_err.to_string().contains("Cargo.lock SHA-256 mismatch"),
+        "unexpected error: {load_err}"
+    );
+
+    let check_err = check_workspace_with_precomputed_graph(&root, &bad_path).expect_err(
+        "check_workspace_with_precomputed_graph must reject mismatched Cargo.lock digest",
+    );
+    assert!(
+        check_err
+            .to_string()
+            .contains("Cargo.lock SHA-256 mismatch"),
+        "unexpected error: {check_err}"
+    );
+
+    let _ = std::fs::remove_file(&bad_path);
+
+    let missing_err = check_workspace_with_precomputed_graph(&root, &bad_path)
+        .expect_err("missing precomputed graph must fail closed");
+    assert!(
+        missing_err.to_string().contains("failed to read bundle"),
+        "unexpected error: {missing_err}"
     );
 }

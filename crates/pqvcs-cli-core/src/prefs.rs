@@ -27,6 +27,14 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::repo::{bad, flush_dir};
 
+mod agent;
+use agent::merge_additive_deny;
+pub use agent::{
+    normalize_scope_pattern, parse_agent_hours, parse_agent_pattern_list, validate_agent_name,
+    validate_agent_pref_value, validate_agent_profile_name, DEFAULT_AGENT_HOURS,
+    DEFAULT_AGENT_HOURS_STR, DEFAULT_AGENT_NAME, DEFAULT_AGENT_SCOPE,
+};
+
 /// Largest preference file read (64 KiB). Files larger than this are refused
 /// unread to keep parsing bounded.
 pub const MAX_PREFS_LEN: u64 = 64 * 1024;
@@ -100,6 +108,8 @@ pub enum PrefScope {
     Local,
     /// Repository storage configuration file (`.ord/config`).
     Repo,
+    /// Combined additively across user-global and repository-local preferences.
+    Merged,
 }
 
 impl PrefScope {
@@ -110,6 +120,43 @@ impl PrefScope {
             Self::Global => "global",
             Self::Local => "local",
             Self::Repo => "repo",
+            Self::Merged => "merged",
+        }
+    }
+}
+
+/// Supported fields under `agent.profile.<name>.<field>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AgentProfileField {
+    /// Agent workload name (`name`).
+    Name,
+    /// Delegation duration in hours (`hours`).
+    Hours,
+    /// Comma-separated allowed repository-relative path globs (`scope`).
+    Scope,
+    /// Comma-separated denied repository-relative path globs (`deny_paths`).
+    DenyPaths,
+}
+
+impl AgentProfileField {
+    /// Parses a profile field suffix.
+    pub fn parse(field: &str) -> Option<Self> {
+        match field {
+            "name" => Some(Self::Name),
+            "hours" => Some(Self::Hours),
+            "scope" => Some(Self::Scope),
+            "deny_paths" => Some(Self::DenyPaths),
+            _ => None,
+        }
+    }
+
+    /// Canonical string form of this profile field.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Hours => "hours",
+            Self::Scope => "scope",
+            Self::DenyPaths => "deny_paths",
         }
     }
 }
@@ -125,6 +172,21 @@ pub enum PrefKey {
     LogDefaultRevset,
     /// Default row template for `ord log` (`log.template`).
     LogTemplate,
+    /// Default agent workload name (`agent.default_name`).
+    AgentDefaultName,
+    /// Default agent delegation duration in hours (`agent.default_hours`).
+    AgentDefaultHours,
+    /// Default allowed repository-relative path globs (`agent.default_scope`).
+    AgentDefaultScope,
+    /// Baseline denied repository-relative path globs (`agent.deny_paths`).
+    AgentDenyPaths,
+    /// Named agent profile field (`agent.profile.<name>.<field>`).
+    AgentProfile {
+        /// Validated profile identifier.
+        name: String,
+        /// Profile field (`name`, `hours`, `scope`, or `deny_paths`).
+        field: AgentProfileField,
+    },
     /// Command alias (`alias.<name>`).
     Alias(String),
     /// Revset alias (`revset-alias.<name>`).
@@ -132,14 +194,30 @@ pub enum PrefKey {
 }
 
 impl PrefKey {
-    /// Parses a preference key string, validating namespace and alias names.
+    /// Parses a preference key string, validating namespace, profile, and alias names.
     pub fn parse(key: &str) -> Result<Self, CliError> {
         match key {
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
             "log.template" => Ok(Self::LogTemplate),
+            "agent.default_name" => Ok(Self::AgentDefaultName),
+            "agent.default_hours" => Ok(Self::AgentDefaultHours),
+            "agent.default_scope" => Ok(Self::AgentDefaultScope),
+            "agent.deny_paths" => Ok(Self::AgentDenyPaths),
             _ => {
+                if let Some(rest) = key.strip_prefix("agent.profile.") {
+                    if let Some((name, raw_field)) = rest.rsplit_once('.') {
+                        if let Some(field) = AgentProfileField::parse(raw_field) {
+                            validate_agent_profile_name(name)?;
+                            return Ok(Self::AgentProfile {
+                                name: name.to_owned(),
+                                field,
+                            });
+                        }
+                    }
+                    return Err(CliError::ConfigUnknownKey(key.to_owned()));
+                }
                 if let Some(name) = key.strip_prefix("alias.") {
                     validate_command_alias_name(name)?;
                     return Ok(Self::Alias(name.to_owned()));
@@ -160,6 +238,13 @@ impl PrefKey {
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),
             Self::LogTemplate => "log.template".to_owned(),
+            Self::AgentDefaultName => "agent.default_name".to_owned(),
+            Self::AgentDefaultHours => "agent.default_hours".to_owned(),
+            Self::AgentDefaultScope => "agent.default_scope".to_owned(),
+            Self::AgentDenyPaths => "agent.deny_paths".to_owned(),
+            Self::AgentProfile { name, field } => {
+                format!("agent.profile.{name}.{}", field.as_str())
+            }
             Self::Alias(name) => format!("alias.{name}"),
             Self::RevsetAlias(name) => format!("revset-alias.{name}"),
         }
@@ -169,8 +254,23 @@ impl PrefKey {
     pub fn builtin_default(&self) -> Option<&'static str> {
         match self {
             Self::LogDefaultRevset => Some(DEFAULT_LOG_REVSET),
+            Self::AgentDefaultName => Some(DEFAULT_AGENT_NAME),
+            Self::AgentDefaultHours => Some(DEFAULT_AGENT_HOURS_STR),
+            Self::AgentDefaultScope => Some(DEFAULT_AGENT_SCOPE),
             _ => None,
         }
+    }
+
+    /// Whether this key combines additively across global and local layers.
+    pub fn is_additive_deny(&self) -> bool {
+        matches!(
+            self,
+            Self::AgentDenyPaths
+                | Self::AgentProfile {
+                    field: AgentProfileField::DenyPaths,
+                    ..
+                }
+        )
     }
 }
 
@@ -264,10 +364,11 @@ impl Preferences {
         self.entries.get(key).map(String::as_str)
     }
 
-    /// Inserts or updates `key` with `value` after raw value validation.
+    /// Inserts or updates `key` with `value` after raw and domain validation.
     pub fn set(&mut self, key: PrefKey, value: String) -> Result<(), CliError> {
         let key_str = key.as_key_string();
         validate_raw_value(&key_str, &value)?;
+        validate_agent_pref_value(&key, &value)?;
         self.entries.insert(key, value);
         Ok(())
     }
@@ -322,6 +423,7 @@ impl Preferences {
                 other => other,
             })?;
             validate_raw_value(raw_key, value)?;
+            validate_agent_pref_value(&key, value)?;
             if entries.insert(key, value.to_owned()).is_some() {
                 return Err(bad(raw_key, "duplicate key"));
             }
@@ -368,7 +470,21 @@ impl LayeredPreferences {
     }
 
     /// Resolves `key` with precedence: Local > Global > Built-in Default.
+    ///
+    /// Additive deny-path keys (`agent.deny_paths` and
+    /// `agent.profile.<name>.deny_paths`) merge global and local values
+    /// additively with [`PrefScope::Merged`] when both layers define the key.
     pub fn effective_get(&self, key: &PrefKey) -> Option<(String, PrefScope)> {
+        if key.is_additive_deny() {
+            return match (self.global.get(key), self.local.get(key)) {
+                (Some(global), Some(local)) => {
+                    Some((merge_additive_deny(key, global, local), PrefScope::Merged))
+                }
+                (None, Some(local)) => Some((local.to_owned(), PrefScope::Local)),
+                (Some(global), None) => Some((global.to_owned(), PrefScope::Global)),
+                (None, None) => None,
+            };
+        }
         if let Some(value) = self.local.get(key) {
             return Some((value.to_owned(), PrefScope::Local));
         }
@@ -392,19 +508,48 @@ impl LayeredPreferences {
     }
 
     /// Returns all configured effective entries in deterministic sorted order
-    /// with their active source scope (`Local` overrides `Global`).
+    /// with their active source scope (`Local` overrides `Global`, except
+    /// additive deny-path keys which combine into `Merged`).
     pub fn effective_entries(&self) -> Vec<(String, String, PrefScope)> {
         let mut merged: BTreeMap<String, (String, PrefScope)> = BTreeMap::new();
         for (key, value) in self.global.iter() {
             merged.insert(key.as_key_string(), (value.to_owned(), PrefScope::Global));
         }
         for (key, value) in self.local.iter() {
-            merged.insert(key.as_key_string(), (value.to_owned(), PrefScope::Local));
+            let key_str = key.as_key_string();
+            if key.is_additive_deny() {
+                if let Some((global_val, _)) = merged.get(&key_str) {
+                    let combined = merge_additive_deny(key, global_val, value);
+                    merged.insert(key_str, (combined, PrefScope::Merged));
+                    continue;
+                }
+            }
+            merged.insert(key_str, (value.to_owned(), PrefScope::Local));
         }
         merged
             .into_iter()
             .map(|(k, (v, scope))| (k, v, scope))
             .collect()
+    }
+
+    /// Returns all configured agent profile names in sorted order across both
+    /// global and local layers.
+    pub fn agent_profile_names(&self) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for (key, _) in self.global.iter().chain(self.local.iter()) {
+            if let PrefKey::AgentProfile { name, .. } = key {
+                names.insert(name.clone());
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// Whether any `agent.profile.<name>.*` key is configured in either layer.
+    pub fn has_agent_profile(&self, target: &str) -> bool {
+        self.global
+            .iter()
+            .chain(self.local.iter())
+            .any(|(key, _)| matches!(key, PrefKey::AgentProfile { name, .. } if name == target))
     }
 
     /// Effective command aliases (`name -> value`) with local overriding global.
