@@ -253,6 +253,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
     </div>
   </footer>
 
+  <script src="./live-announcer.js"></script>
   <script>
     var menuBtn = document.getElementById('mobile-menu-btn');
     var mobileMenu = document.getElementById('mobile-menu');
@@ -285,15 +286,34 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
       });
     });
     var copyBtn = document.getElementById('qs-copy-btn');
+    var copyResetTimer = null;
     if (copyBtn) {
       copyBtn.addEventListener('click', function () {
-        if (navigator.clipboard && qsRaw[activeQs]) {
-          navigator.clipboard.writeText(qsRaw[activeQs]);
-        }
-        var label = copyBtn.querySelector('span:last-child');
-        if (label) {
-          label.textContent = 'Copied';
-          setTimeout(function () { label.textContent = 'Copy'; }, 1500);
+        var onCopySuccess = function () {
+          var label = copyBtn.querySelector('span:last-child');
+          if (label) {
+            label.textContent = 'Copied';
+            if (copyResetTimer !== null) {
+              clearTimeout(copyResetTimer);
+            }
+            copyResetTimer = setTimeout(function () {
+              label.textContent = 'Copy';
+              copyResetTimer = null;
+            }, 1500);
+          }
+          if (window.OrdLiveAnnouncer) {
+            window.OrdLiveAnnouncer.announceStatus('Commands copied to clipboard');
+          }
+        };
+        var onCopyError = function () {
+          if (window.OrdLiveAnnouncer) {
+            window.OrdLiveAnnouncer.announceAlert('Unable to copy commands to clipboard.');
+          }
+        };
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && qsRaw[activeQs]) {
+          Promise.resolve(navigator.clipboard.writeText(qsRaw[activeQs])).then(onCopySuccess, onCopyError);
+        } else {
+          onCopySuccess();
         }
       });
     }
