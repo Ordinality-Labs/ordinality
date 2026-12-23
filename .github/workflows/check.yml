@@ -945,7 +945,7 @@ jobs:
   windows_build:
     name: check (windows build)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -1064,6 +1064,7 @@ jobs:
         shell: pwsh
         run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Upload Windows nextest archive
+        if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-nextest-archive
@@ -1461,6 +1462,7 @@ jobs:
           SCOPE_TIER: ${{ needs.scope.outputs.tier }}
           EVENT_NAME: ${{ github.event_name }}
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
           SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
           SCOPE_E5: ${{ needs.scope.outputs.e5 }}
@@ -1470,7 +1472,7 @@ jobs:
           WINDOWS_SECONDARY_RESULT: ${{ needs.windows_secondary.result }}
           WINDOWS_SHARD_RESULT: ${{ needs.windows_shard.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, windows_rust=$SCOPE_WINDOWS_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, tier=$SCOPE_TIER, event=$EVENT_NAME, full_ci=$FULL_CI, cache_pruning=$SCOPE_CACHE_PRUNING, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$WINDOWS_SECONDARY_LANES)"
           echo "windows_build result: $WINDOWS_BUILD_RESULT"
           echo "windows_static result: $WINDOWS_STATIC_RESULT"
           echo "windows_secondary result: $WINDOWS_SECONDARY_RESULT"
@@ -1525,7 +1527,6 @@ jobs:
           done
           failed=0
           for pair in \
-            "windows_build:$WINDOWS_BUILD_RESULT" \
             "windows_static:$WINDOWS_STATIC_RESULT"; do
             job="${pair%%:*}"
             result="${pair#*:}"
@@ -1544,6 +1545,15 @@ jobs:
               echo "windows_secondary failed or was cancelled (result=$WINDOWS_SECONDARY_RESULT)."
               failed=1
             fi
+          fi
+          if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" && "$SCOPE_CACHE_PRUNING" != "true" ]]; then
+            if [[ "$WINDOWS_BUILD_RESULT" != "skipped" && "$WINDOWS_BUILD_RESULT" != "success" ]]; then
+              echo "windows_build failed, was cancelled, or did not complete (result=$WINDOWS_BUILD_RESULT)."
+              failed=1
+            fi
+          elif [[ "$WINDOWS_BUILD_RESULT" != "success" ]]; then
+            echo "windows_build failed, was cancelled, or did not complete (result=$WINDOWS_BUILD_RESULT)."
+            failed=1
           fi
           if [[ "$EVENT_NAME" == "pull_request" && "$FULL_CI" != "true" ]]; then
             if [[ "$WINDOWS_SHARD_RESULT" != "skipped" && "$WINDOWS_SHARD_RESULT" != "success" ]]; then
