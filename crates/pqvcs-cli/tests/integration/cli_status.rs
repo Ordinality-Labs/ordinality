@@ -285,7 +285,7 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
     init(&ord);
     rescue_fixture(&ord);
     inject_checkout_states(&ord);
-    let config_path = ord.work().join(".sor/config");
+    let config_path = ord.work().join(".ord/config");
     let config = fs::read_to_string(&config_path)
         .unwrap()
         .replace("max_new_file_size = 1048576", "max_new_file_size = 16");
@@ -423,7 +423,7 @@ fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
         .unwrap();
     init(&ord);
 
-    let wc_state_path = ord.work().join(".sor/wc-state");
+    let wc_state_path = ord.work().join(".ord/wc-state");
     let before_bytes = fs::read(&wc_state_path).unwrap();
     let before_state = WcState::load(&open_repo(&ord, LockMode::Read)).unwrap();
     let rec = before_state

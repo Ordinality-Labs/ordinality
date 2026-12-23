@@ -110,9 +110,9 @@ fn sor_alias(name: &[u8]) -> bool {
         Ok(s) => fold(s).into_bytes(),
         Err(_) => trimmed.to_ascii_uppercase(),
     };
-    folded == b".SOR"
+    folded == b".ORD"
         || folded
-            .strip_prefix(b"SOR~")
+            .strip_prefix(b"ORD~")
             .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
 }
 
@@ -123,7 +123,7 @@ fn sor_alias_in_path(path: &[u8]) -> bool {
 pub(super) fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
     sor_alias_in_path(path).then(|| {
         format!(
-            "imported commit {} leaves Git path {} inside .sor as a foreign entry",
+            "imported commit {} leaves Git path {} inside .ord as a foreign entry",
             hex::encode(commit.bytes()),
             escape(path)
         )

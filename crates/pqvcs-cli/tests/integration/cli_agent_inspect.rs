@@ -51,7 +51,7 @@ fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16], workload: &[u8]) ->
 }
 
 fn create_active_file(ord: &OrdHarness, run: &[u8; 16], lock: bool) -> File {
-    let dir = ord.work().join(".sor/runs").join(hex::encode(run));
+    let dir = ord.work().join(".ord/runs").join(hex::encode(run));
     fs::create_dir_all(&dir).unwrap();
     let file = OpenOptions::new()
         .read(true)
@@ -123,7 +123,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
     });
 
     let _active_lock = create_active_file(&ord, &active_run, true);
-    let oplog_path = ord.work().join(".sor/oplog");
+    let oplog_path = ord.work().join(".ord/oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // Unfiltered list: newest first, all four statuses present.
@@ -220,7 +220,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
         assert!(json_text.contains(needle), "missing {needle}: {json_text}");
     }
 
-    // Read-only guarantee: .sor/oplog is byte-identical.
+    // Read-only guarantee: .ord/oplog is byte-identical.
     assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
 }
 
@@ -261,7 +261,7 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
         record(repo, idx, &b, op_type::RUN_END, &v, &[], None).unwrap();
     });
 
-    let oplog_path = ord.work().join(".sor/oplog");
+    let oplog_path = ord.work().join(".ord/oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // Human output.
@@ -831,7 +831,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
         .unwrap();
     });
 
-    let oplog_path = sor.work().join(".sor/oplog");
+    let oplog_path = sor.work().join(".ord/oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // 1. `ord agent diff c101 --stat`
@@ -1026,6 +1026,6 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     assert_eq!(amb_run.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&amb_run.stderr).contains("ambiguous agent run prefix"));
 
-    // Read-only guarantee: .sor/oplog was never modified.
+    // Read-only guarantee: .ord/oplog was never modified.
     assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
 }

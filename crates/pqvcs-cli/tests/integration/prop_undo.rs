@@ -210,7 +210,7 @@ fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], out: &mut FileSt
 }
 
 fn object_inventory(root: &Path) -> BTreeMap<String, u64> {
-    let objects = root.join(".sor").join("objects");
+    let objects = root.join(".ord").join("objects");
     let mut out = BTreeMap::new();
     if objects.exists() {
         collect_objects(&objects, &objects, &mut out);

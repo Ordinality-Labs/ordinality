@@ -16,7 +16,7 @@ pub enum Warning {
         /// The error, as text.
         error: String,
     },
-    /// A directory below the root holds `.sor` or `.git`; its previous
+    /// A directory below the root holds `.ord` or `.git`; its previous
     /// entries were kept (Requirement 8.5).
     NestedRepository {
         /// The directory.

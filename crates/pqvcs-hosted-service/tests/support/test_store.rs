@@ -15,9 +15,9 @@ use pqvcs_server_sim::SimArchiveStore;
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 
 #[allow(dead_code)]
-pub(crate) fn produced() -> &'static crate::real_proof::ProducedProof {
-    static PROOF: LazyLock<crate::real_proof::ProducedProof> =
-        LazyLock::new(crate::real_proof::produce_real_proof);
+pub(crate) fn produced() -> &'static super::real_proof::ProducedProof {
+    static PROOF: LazyLock<super::real_proof::ProducedProof> =
+        LazyLock::new(super::real_proof::produce_real_proof);
     &PROOF
 }
 

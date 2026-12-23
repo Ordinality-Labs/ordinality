@@ -204,7 +204,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Read-only preview of `ord undo --run <prefix> --dry-run`. Opens under the
 /// shared lock and never calls `commands::prepare`, `confirm`, or mutates
-/// `.sor/oplog`, `.sor/objects`, `.sor/wc-state`, or the working copy.
+/// `.ord/oplog`, `.ord/objects`, `.ord/wc-state`, or the working copy.
 fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     run_dry_run(ctx, args.force, "ord undo", |state| {
         let include = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
@@ -846,5 +846,4 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
 }
 
 #[cfg(test)]
-#[path = "undo_run_tests.rs"]
 mod tests;

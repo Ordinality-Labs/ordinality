@@ -24,7 +24,7 @@ mod tests {
 
     const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
     const POLL: Duration = Duration::from_millis(10);
-    const MARKER: &str = ".sor/git/export-pending";
+    const MARKER: &str = ".ord/git/export-pending";
 
     fn save(ord: &OrdHarness, text: &str) {
         fs::write(ord.work().join("note.txt"), text).unwrap();
@@ -145,7 +145,7 @@ mod tests {
             .find_map(|line| line.strip_prefix("sync = "))
             .map(|id| ObjectId::parse(id).unwrap())
             .unwrap();
-        let store = FsStore::new(root.join(".sor"), HashAlgorithm::Sha384);
+        let store = FsStore::new(root.join(".ord"), HashAlgorithm::Sha384);
         let planned = GitSyncRecord::decode(&store.get(&sync_id).unwrap()).unwrap();
         assert_eq!(planned.commits.len(), 1);
         let record_id = planned.commits.first().unwrap();
@@ -154,7 +154,7 @@ mod tests {
         let git_id = hex::encode(commit.id.bytes());
         assert_eq!(git_ok(&ord, &["cat-file", "commit", &git_id]), commit.body);
 
-        let (oplog, _) = OpLogFile::open_read_only(root.join(".sor/oplog")).unwrap();
+        let (oplog, _) = OpLogFile::open_read_only(root.join(".ord/oplog")).unwrap();
         let saved = oplog
             .records()
             .last()
@@ -476,7 +476,7 @@ mod tests {
             vec![],
         )
         .unwrap();
-        let store = FsStore::new(ord.work().join(".sor"), HashAlgorithm::Sha384);
+        let store = FsStore::new(ord.work().join(".ord"), HashAlgorithm::Sha384);
         let sync_id = store.put(&planned.encode().unwrap()).unwrap();
         let missing_hex = hex::encode(missing.bytes());
         let rewritten: String = text
@@ -613,7 +613,7 @@ mod tests {
         ok(probe.command(&ord, &["init"]));
         fs::write(ord.work().join("note.txt"), "first\n").unwrap();
         ok(probe.command(&ord, &["save", "-m", "first"]));
-        assert!(ord.work().join(".sor/git/last-index-state").is_file());
+        assert!(ord.work().join(".ord/git/last-index-state").is_file());
         probe.clear();
 
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
@@ -690,7 +690,7 @@ mod tests {
         git_ok(&ord, &["pack-refs", "--all"]);
         assert!(ord.work().join(".git/packed-refs").is_file());
         assert!(!ord.work().join(".git/refs/heads/main").exists());
-        let oplog = ord.work().join(".sor/oplog");
+        let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
         probe.clear();
 

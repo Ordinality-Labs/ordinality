@@ -632,5 +632,4 @@ pub(crate) fn finish_sync_with_context(
 }
 
 #[cfg(test)]
-#[path = "mod_tests.rs"]
-mod tests;
+mod mod_tests;

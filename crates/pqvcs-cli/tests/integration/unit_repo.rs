@@ -323,22 +323,22 @@ fn case_probe_reports_case_insensitive_on_ntfs() {
 fn init_builds_the_layout_and_open_finds_it_from_a_subdirectory() {
     let dir = TestDir::new();
     let repo = Repo::init(&dir.0, HashAlgorithm::Sha512, Profile::Strict).unwrap();
-    assert_eq!(repo.dir(), dir.0.join(".sor"));
+    assert_eq!(repo.dir(), dir.0.join(".ord"));
     assert_eq!(repo.config().hash, HashAlgorithm::Sha512);
     assert_eq!(repo.config().profile, Profile::Strict);
     assert_eq!(repo.config().max_new_file_size, 1_048_576);
     assert_ne!(repo.config().repository, [0; 16]);
     assert_eq!(repo.store().alg(), HashAlgorithm::Sha512);
     for d in ["objects", "signers", "runs"] {
-        assert!(dir.0.join(".sor").join(d).is_dir(), "{d}");
+        assert!(dir.0.join(".ord").join(d).is_dir(), "{d}");
     }
-    assert_eq!(fs::metadata(dir.0.join(".sor/oplog")).unwrap().len(), 0);
+    assert_eq!(fs::metadata(dir.0.join(".ord/oplog")).unwrap().len(), 0);
     assert_eq!(
         fs::read_dir(&dir.0).unwrap().count(),
         1,
-        "only .sor in the root"
+        "only .ord in the root"
     );
-    let config = fs::read(dir.0.join(".sor/config")).unwrap();
+    let config = fs::read(dir.0.join(".ord/config")).unwrap();
     assert_eq!(Config::parse(&config).unwrap(), *repo.config());
     let want = repo.config().clone();
     drop(repo);
@@ -354,10 +354,10 @@ fn init_builds_the_layout_and_open_finds_it_from_a_subdirectory() {
 fn init_twice_reports_the_repository_exists_and_changes_nothing() {
     let dir = TestDir::new();
     drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-    let before = fs::read(dir.0.join(".sor/config")).unwrap();
+    let before = fs::read(dir.0.join(".ord/config")).unwrap();
     let r = Repo::init(&dir.0, HashAlgorithm::Sha512, Profile::Strict);
     assert!(matches!(r, Err(CliError::RepositoryExists(_))));
-    assert_eq!(fs::read(dir.0.join(".sor/config")).unwrap(), before);
+    assert_eq!(fs::read(dir.0.join(".ord/config")).unwrap(), before);
     assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
 }
 
@@ -377,13 +377,13 @@ fn open_ignores_init_leftovers_and_a_sor_file() {
         Repo::open(&dir.0, LockMode::Read),
         Err(CliError::NoRepository)
     ));
-    fs::create_dir(dir.0.join(".sor-init-0123")).unwrap();
-    fs::create_dir(dir.0.join(".sor-init-0123/config")).unwrap();
+    fs::create_dir(dir.0.join(".ord-init-0123")).unwrap();
+    fs::create_dir(dir.0.join(".ord-init-0123/config")).unwrap();
     assert!(matches!(
         Repo::open(&dir.0, LockMode::Read),
         Err(CliError::NoRepository)
     ));
-    fs::write(dir.0.join(".sor"), b"not a directory").unwrap();
+    fs::write(dir.0.join(".ord"), b"not a directory").unwrap();
     assert!(matches!(
         Repo::open(&dir.0, LockMode::Read),
         Err(CliError::NoRepository)
@@ -393,12 +393,12 @@ fn open_ignores_init_leftovers_and_a_sor_file() {
 #[test]
 fn an_empty_sor_dir_is_not_a_repository_and_init_names_rmdir() {
     let dir = TestDir::new();
-    let sor = dir.0.join(".sor");
+    let sor = dir.0.join(".ord");
     fs::create_dir(&sor).unwrap();
 
     let open = Repo::open(&dir.0, LockMode::Read);
     let init = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default);
-    let init_error = init.expect_err("init must refuse an empty .sor");
+    let init_error = init.expect_err("init must refuse an empty .ord");
     let shown = init_error.to_string();
     let open_is_no_repository = matches!(&open, Err(CliError::NoRepository));
     let init_refuses = matches!(&init_error, CliError::RepositoryExists(_));
@@ -412,7 +412,7 @@ fn an_empty_sor_dir_is_not_a_repository_and_init_names_rmdir() {
         (true, true, true, true),
         "open: {open:?}, init error: {shown}"
     );
-    assert_eq!(fs::read_dir(&sor).unwrap().count(), 0, ".sor left empty");
+    assert_eq!(fs::read_dir(&sor).unwrap().count(), 0, ".ord left empty");
 
     fs::write(sor.join("stray"), b"not empty").unwrap();
     assert!(matches!(
@@ -424,7 +424,7 @@ fn an_empty_sor_dir_is_not_a_repository_and_init_names_rmdir() {
     fs::write(sor.join("lock"), b"").unwrap();
     let inner = dir.0.join("inner");
     fs::create_dir(&inner).unwrap();
-    fs::create_dir(inner.join(".sor")).unwrap();
+    fs::create_dir(inner.join(".ord")).unwrap();
     let repo = Repo::open(&inner, LockMode::Read).unwrap();
     assert_eq!(repo.root(), dir.0);
 }
@@ -466,8 +466,8 @@ fn open_reads_metadata_owner_on_a_path_over_the_win32_limit() {
     }
     let root = dir.0.join("a".repeat(250 - base_units - 1));
     assert_eq!(path_units(&root), 250);
-    assert_eq!(path_units(&root.join(".sor")), 255);
-    assert_eq!(path_units(&root.join(".sor/config")), 262);
+    assert_eq!(path_units(&root.join(".ord")), 255);
+    assert_eq!(path_units(&root.join(".ord/config")), 262);
     fs::create_dir(&root).unwrap();
     drop(Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap());
     let inner = root.join("inner");

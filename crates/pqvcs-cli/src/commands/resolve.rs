@@ -1663,7 +1663,7 @@ fn scan_dir_into_flat(
         let name = os_bytes(&os_name).ok_or(CliError::Kernel(KernelError::InvalidParams(
             "path is not valid Unicode on this platform",
         )))?;
-        if name == b".sor" || name == b".git" {
+        if name == b".ord" || name == b".git" {
             continue;
         }
         if check_entry_name(&name).is_err() {
@@ -2161,12 +2161,10 @@ fn render_resolved(resolved: &[(Vec<u8>, String)], report: Option<&CheckoutRepor
     out
 }
 
-#[path = "resolve_interactive.rs"]
 mod interactive;
 #[cfg(test)]
 use interactive::resolve_interactive_in;
 use interactive::{resolve_interactive, show_conflicts};
 
 #[cfg(test)]
-#[path = "resolve_tests.rs"]
 mod tests;

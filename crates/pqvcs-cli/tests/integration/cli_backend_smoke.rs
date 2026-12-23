@@ -40,8 +40,8 @@ mod backend_tests {
         let ord = OrdHarness::new("backend-smoke-init");
         success(ord.run(["init", "--no-git"]));
 
-        assert!(ord.work().join(".sor/config").is_file());
-        assert!(ord.work().join(".sor/oplog").is_file());
+        assert!(ord.work().join(".ord/config").is_file());
+        assert!(ord.work().join(".ord/oplog").is_file());
         assert!(ord.key_dir().read_dir().unwrap().any(|entry| entry
             .unwrap()
             .file_name()

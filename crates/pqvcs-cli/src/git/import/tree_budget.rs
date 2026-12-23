@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
-use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
+use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::history::check_entry_name;
 
-use super::super::objects::{parse_tree, CatFile};
-use super::object;
+use super::super::objects::CatFile;
+use super::tree_cache::ParsedGitTreeCache;
 use crate::wc::tree::{TreeBudget, TreeStats};
 use crate::CliError;
 
@@ -35,6 +35,7 @@ pub(super) fn validate_git_tree_budget(
     prefix: &[u8],
     skip_invalid_names: bool,
     cache: &mut TreeBudgetCache,
+    tree_cache: &mut ParsedGitTreeCache,
 ) -> Result<(), CliError> {
     struct Frame {
         id: GitId,
@@ -55,6 +56,7 @@ pub(super) fn validate_git_tree_budget(
     }
     let budget = TreeBudget::default();
     let enter = |reader: &mut CatFile,
+                 tree_cache: &mut ParsedGitTreeCache,
                  id: GitId,
                  parent_name_len: Option<usize>,
                  depth: usize|
@@ -62,14 +64,13 @@ pub(super) fn validate_git_tree_budget(
         budget.check_depth(depth)?;
         #[cfg(test)]
         record_tree_budget_read();
-        let body = object(reader, &id, GitObjectType::Tree)?;
-        let entries = parse_tree(format, &body)?;
+        let entries = tree_cache.get_or_parse(reader, format, &id)?;
         let mut stats = TreeStats::default();
         let mut pending_dirs = Vec::new();
-        for entry in entries {
+        for entry in entries.iter() {
             let valid = !skip_invalid_names || check_entry_name(&entry.name).is_ok();
             if entry.mode == 0o040000 && valid {
-                pending_dirs.push((entry.name.len(), entry.id));
+                pending_dirs.push((entry.name.len(), entry.id.clone()));
             } else {
                 stats.add_entry(entry.name.len(), None)?;
             }
@@ -84,7 +85,13 @@ pub(super) fn validate_git_tree_budget(
         })
     };
 
-    let mut stack = vec![enter(reader, tree_id.clone(), None, initial_depth)?];
+    let mut stack = vec![enter(
+        reader,
+        tree_cache,
+        tree_id.clone(),
+        None,
+        initial_depth,
+    )?];
     loop {
         let mut next_child = None;
         {
@@ -104,7 +111,13 @@ pub(super) fn validate_git_tree_budget(
             }
         }
         if let Some((name_len, child_id, child_depth)) = next_child {
-            stack.push(enter(reader, child_id, Some(name_len), child_depth)?);
+            stack.push(enter(
+                reader,
+                tree_cache,
+                child_id,
+                Some(name_len),
+                child_depth,
+            )?);
             continue;
         }
         let Some(frame) = stack.pop() else {

@@ -28,14 +28,10 @@ use pqvcs_server_ops::hosted_operations::{AuditAction, AuditEvent, AuditOutcome}
 use pqvcs_server_proofs::change_proof::{canonical_policy_digest, sha384};
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 
-#[path = "support/control_plane_harness.rs"]
-mod control_plane_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
-#[path = "support/test_store.rs"]
-mod test_store;
+mod support;
 
-use control_plane_harness::{preview, wire};
+use support::control_plane_harness::{preview, wire};
+use support::test_store;
 
 fn unavailable() -> StorageFailure {
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable))
