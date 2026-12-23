@@ -3663,6 +3663,26 @@ elif "files" in payload:
             linux_secondary,
         )
 
+        windows_build = job_body("windows_build")
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
+            windows_build,
+        )
+        upload_archive_match = re.search(
+            r"^      - name: Upload Windows nextest archive\n(.*?)(?=^      - |\Z)",
+            windows_build,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(
+            upload_archive_match,
+            "missing Upload Windows nextest archive step in windows_build",
+        )
+        assert upload_archive_match is not None
+        self.assertIn(
+            "if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            upload_archive_match.group(1),
+        )
+
         windows_secondary = job_body("windows_secondary")
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
@@ -3905,9 +3925,14 @@ elif "files" in payload:
                         self.assertEqual(output_text, expected_verify)
 
         # Exercise check (windows) gate script with per-lane combinations.
+        windows_gate_body = job_body("windows")
+        self.assertIn(
+            "SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}",
+            windows_gate_body,
+        )
         windows_gate_match = re.search(
             r"^      - name: Require Windows checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            job_body("windows"),
+            windows_gate_body,
             flags=re.MULTILINE | re.DOTALL,
         )
         self.assertIsNotNone(windows_gate_match)
@@ -4032,6 +4057,127 @@ elif "files" in payload:
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "EVENT_NAME": "pull_request",
                     "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "success",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                0,
+            ),
+            (
+                "pr_without_full_ci_or_cache_pruning_allows_skipped_windows_build",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                0,
+            ),
+            (
+                "pr_without_full_ci_with_failed_windows_build_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "failure",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                1,
+            ),
+            (
+                "push_with_skipped_windows_build_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "push",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "success",
+                },
+                1,
+            ),
+            (
+                "full_ci_pr_with_skipped_windows_build_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "true",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "success",
+                },
+                1,
+            ),
+            (
+                "cache_pruning_pr_with_skipped_windows_build_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "true",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                1,
+            ),
+            (
+                "cache_pruning_pr_with_succeeded_windows_build_and_skipped_shard_passes",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "true",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
