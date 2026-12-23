@@ -989,5 +989,4 @@ impl Verifier {
 }
 
 #[cfg(test)]
-#[path = "verify_backend_tests.rs"]
 mod backend_tests;

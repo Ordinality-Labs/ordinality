@@ -149,7 +149,7 @@ fn provenance_summarizes_human_and_agent_revisions_in_text_markdown_and_json() {
 
     let base_rev = {
         let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
-        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         let view = current_view(&repo, &idx);
         let wc = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
         wc.parents[0].clone()

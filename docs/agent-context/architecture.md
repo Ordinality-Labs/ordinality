@@ -29,6 +29,7 @@
 - `crates/pqvcs-e5-test-adapter/` - E5 test lane adapter.
 - `crates/pqvcs-build-firewall/` - dependency, trust-boundary, and release checks.
 - `crates/pqvcs-dev-feature-unify/` - dev-only workspace feature unification crate keeping host `syn` features aligned across workspace and interim builds.
+- `crates/pqvcs-test-git-shim/` - dev-only Git shim binaries used by `pqvcs-cli` property tests.
 - `crates/pqvcs-bench/` - benchmarks.
 
 ## Entry points

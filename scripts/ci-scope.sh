@@ -241,7 +241,7 @@ classify_paths() {
             promote_tier "high-risk-core"
         elif [[ "$path" =~ ^crates/[^/]+/ ]]; then
             promote_tier "crate-local"
-        elif [[ "$path" == scripts/m[4-8]* || "$path" == scripts/qualify_common.py || ( "$path" == docs/m[4-8]/* && "$path" == *.py ) ]]; then
+        elif [[ "$path" == scripts/m[4-8]* || "$path" == scripts/qualify_common.py || ( "$path" == docs/m[4-9]/* && "$path" == *.py ) ]]; then
             promote_tier "milestone-python"
         elif [[ "$path_automation" == true ]]; then
             promote_tier "automation"

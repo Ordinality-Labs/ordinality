@@ -144,7 +144,7 @@ fn build_repository(
     profile: Profile,
 ) -> Result<ObjectId, CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
 
@@ -182,7 +182,7 @@ fn finish_snapshot(
     preflight: Option<crate::git::colocate::PreflightGit>,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
     let mut bridge = super::BridgeContext::default();

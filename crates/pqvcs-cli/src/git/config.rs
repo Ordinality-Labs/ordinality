@@ -10,7 +10,7 @@ use std::time::UNIX_EPOCH;
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
-use super::binary::Git;
+use super::binary::{Git, Unavailable};
 use super::MAX_GIT_CONFIG_BYTES;
 use crate::display::escape;
 use crate::repo::Repo;
@@ -81,6 +81,64 @@ pub struct GitConfig {
     pub filters: BTreeMap<Vec<u8>, Vec<u8>>,
 }
 
+/// Result of finding Git and reading its effective configuration in one
+/// `config-cache` validation pass.
+#[derive(Debug)]
+pub(crate) enum FoundGitConfig {
+    /// A supported Git binary and its effective configuration.
+    Ready(Git, Box<GitConfig>),
+    /// No supported Git binary is available.
+    Unavailable(Unavailable),
+}
+
+/// Finds a supported Git binary and reads the repository's effective Git
+/// configuration while validating `config-cache` at most once.
+pub(crate) fn find_and_read(repo: &Repo) -> Result<FoundGitConfig, CliError> {
+    find_and_read_inner(repo, true)
+}
+
+/// Like [`find_and_read`], but strictly read-only: reuses a valid `config-cache`
+/// without writing to `.ord/` on cache miss.
+pub(crate) fn find_and_read_read_only(repo: &Repo) -> Result<FoundGitConfig, CliError> {
+    find_and_read_inner(repo, false)
+}
+
+fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGitConfig, CliError> {
+    let Ok(root) = std::path::absolute(repo.root()) else {
+        return Ok(FoundGitConfig::Unavailable(Unavailable(
+            "repository root unavailable",
+        )));
+    };
+    let Some(exe) = super::binary::selected_executable() else {
+        return Ok(FoundGitConfig::Unavailable(Unavailable("git not found")));
+    };
+    let cache_path = repo.dir().join("git").join("config-cache");
+    let binary = if write_cache_on_miss {
+        Some(stat_key(&exe).map_err(|e| io_err(&exe, e))?)
+    } else {
+        stat_key(&exe).ok()
+    };
+    if let (Some(cache), Some(binary)) = (read_cache(&cache_path), binary.as_ref()) {
+        if cache_key_matches(&cache, binary) {
+            if let Some(git) = Git::from_cached_version(root.clone(), exe.clone(), cache.version) {
+                super::colocate::validate_git_dir(git.git_dir())?;
+                super::colocate::validate_supported_layout(&cache.config)?;
+                return Ok(FoundGitConfig::Ready(git, Box::new(cache.config)));
+            }
+        }
+    }
+    let git = match Git::find_without_config_cache(root, exe) {
+        Ok(git) => git,
+        Err(unavailable) => return Ok(FoundGitConfig::Unavailable(unavailable)),
+    };
+    super::colocate::validate_git_dir(git.git_dir())?;
+    let config = match binary {
+        Some(binary) if write_cache_on_miss => read_fresh(&git, repo, &cache_path, binary)?,
+        _ => read_uncached(&git)?,
+    };
+    Ok(FoundGitConfig::Ready(git, Box::new(config)))
+}
+
 /// Reads the effective Git configuration for the repository.
 pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
     super::colocate::validate_git_dir(git.git_dir())?;
@@ -92,9 +150,18 @@ pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
             return Ok(cache.config);
         }
     }
+    read_fresh(git, repo, &cache_path, binary)
+}
 
-    let probed = probe_uncached(git, repo.root())?;
-    write_cache(&cache_path, &probed.cache)?;
+/// Reads Git configuration directly from `git` and updates `config-cache`.
+fn read_fresh(
+    git: &Git,
+    repo: &Repo,
+    cache_path: &Path,
+    binary: FileKey,
+) -> Result<GitConfig, CliError> {
+    let probed = probe_uncached_with_binary(git, repo.root(), binary)?;
+    write_cache(cache_path, &probed.cache)?;
     Ok(probed.cache.config)
 }
 
@@ -122,6 +189,14 @@ impl ProbedConfig {
 /// `.ord/git/config-cache`, returning the full cache payload for later reuse.
 pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, CliError> {
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
+    probe_uncached_with_binary(git, root, binary)
+}
+
+fn probe_uncached_with_binary(
+    git: &Git,
+    root: &Path,
+    binary: FileKey,
+) -> Result<ProbedConfig, CliError> {
     // Refuse non-regular or oversized `.git/config` before invoking Git, which
     // would otherwise block indefinitely on a FIFO or read unbounded config.
     check_repo_config_regular(git.git_dir(), super::colocate::is_colocated_at(root))?;
@@ -1113,5 +1188,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "config_tests.rs"]
 mod tests;

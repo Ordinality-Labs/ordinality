@@ -8,6 +8,7 @@ mod cli_hooks;
 mod cli_hosted;
 mod cli_init;
 mod cli_json;
+mod cli_key;
 mod cli_log_who;
 mod cli_preferences;
 mod cli_presentation;
@@ -18,11 +19,9 @@ mod cli_undo;
 mod cli_usage;
 mod cli_verify;
 #[allow(dead_code)]
-#[path = "../common/mod.rs"]
 mod common;
 mod common_tests;
 mod golden_wc_state;
-#[path = "cli_undo_run.rs"]
 mod undo_run;
 #[cfg(windows)]
 mod wc_windows;

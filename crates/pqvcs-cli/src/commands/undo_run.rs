@@ -118,7 +118,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
     let case_insensitive = repo.config().case_insensitive;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
 
@@ -843,5 +843,4 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
 }
 
 #[cfg(test)]
-#[path = "undo_run_tests.rs"]
 mod tests;

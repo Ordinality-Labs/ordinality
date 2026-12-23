@@ -85,7 +85,7 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Command reference
 
-The `ord` CLI ships 21 local commands covering everyday version control,
+The `ord` CLI ships 22 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, offline hosted controls,
 and Git colocation.
 
@@ -120,6 +120,7 @@ and Git colocation.
 | `ord hosted` | Manage strictly local, offline hosted-enrollment state, publisher trust, and policy/sync controls (never contacts a server). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord who` | Show this computer's device key, or who changed a path. |
+| `ord key` | Export, list, label, and manage local trust for signer keys (`export`, `list`, `label`, `trust`, `untrust`). |
 
 ### Inspection and Git colocation
 

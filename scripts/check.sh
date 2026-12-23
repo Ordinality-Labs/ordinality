@@ -495,6 +495,7 @@ if [[ -n "$ci_static" ]]; then
     # Worker B: prebuilt firewall binary, Python suites, and experiment-2 selftest.
     (
         run_bg_step "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
+        run_bg_step "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         run_bg_step "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
         run_bg_step "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py
         run_bg_step "$static_tmp/firewall" "$firewall_bin" .
@@ -502,6 +503,7 @@ if [[ -n "$ci_static" ]]; then
         run_bg_step "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
         run_bg_step "$static_tmp/m5_m7" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
         run_bg_step "$static_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+        run_bg_step "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
         run_bg_step "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
         run_bg_step "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
         run_bg_step "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
@@ -565,6 +567,7 @@ if [[ -n "$ci_static" ]]; then
     bg_rc=0
     flush_bg_step "cargo fmt --check" "$static_tmp/fmt" || bg_rc=$?
     flush_bg_step "legacy naming guard" "$static_tmp/legacy_names" || bg_rc=$?
+    flush_bg_step "no #[path] attributes" "$static_tmp/no_path_attrs" || bg_rc=$?
     flush_bg_step "wildcard re-export check" "$static_tmp/wildcard_reexports" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
     flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?
@@ -572,6 +575,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "CLI user-guide documentation coverage" "$static_tmp/cli_docs" || bg_rc=$?
     flush_bg_step "M5/M6 mutation, refusal, demo, and baseline corpus" "$static_tmp/m5_m7" || bg_rc=$?
     flush_bg_step "M8 lab harness unit tests" "$static_tmp/m8_lab" || bg_rc=$?
+    flush_bg_step "M9 corpus, schema and byte-identical tests" "$static_tmp/m9_corpus" || bg_rc=$?
     flush_bg_step "artifact JSON Schema validation" "$static_tmp/artifact_schemas" || bg_rc=$?
     flush_bg_step "parallel rustfmt helper unit tests" "$static_tmp/check_fmt_tests" || bg_rc=$?
     flush_bg_step "documentation honesty check" "$static_tmp/doc_honesty" || bg_rc=$?
@@ -707,6 +711,7 @@ fi
 if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" "$python" scripts/check_fmt.py
     step "legacy naming guard" "$python" scripts/check-legacy-names.py
+    step "no #[path] attributes" "$python" scripts/check-no-path-attrs.py
     step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py
 fi
 step "wildcard re-export check" "$python" scripts/check-wildcard-reexports.py
@@ -805,6 +810,7 @@ step "standalone format publication conformance" "$python" -m unittest discover 
 step "CLI user-guide documentation coverage" "$python" scripts/check-cli-docs-coverage.py
 step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
 step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+step "M9 corpus, schema and byte-identical tests" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
 step "artifact JSON Schema validation" "$python" -m unittest scripts/test_artifact_schemas.py
 step "parallel rustfmt helper unit tests" "$python" -m unittest scripts/test_check_fmt.py
 step "documentation honesty check" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'

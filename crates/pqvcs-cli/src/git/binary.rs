@@ -146,8 +146,32 @@ impl Drop for Batch {
 type GitVersion = (u32, u32, u32);
 type VersionCache = BTreeMap<PathBuf, GitVersion>;
 
+/// Environment variables that determine which Git executable is selected.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ExecutableEnvKey {
+    ord_git: Option<OsString>,
+    path: Option<OsString>,
+    pathext: Option<OsString>,
+    msystem: Option<OsString>,
+}
+
+impl ExecutableEnvKey {
+    fn current() -> Self {
+        Self {
+            ord_git: crate::env::var_os("ORD_GIT"),
+            path: crate::env::var_os("PATH"),
+            pathext: crate::env::var_os("PATHEXT"),
+            msystem: crate::env::var_os("MSYSTEM"),
+        }
+    }
+}
+
+type ExecutableCache = BTreeMap<ExecutableEnvKey, PathBuf>;
+
 /// Verified Git versions cached per resolved executable path for this process.
 static VERIFIED_VERSIONS: Mutex<VersionCache> = Mutex::new(BTreeMap::new());
+/// Resolved Git executable paths cached per environment key for this process.
+static SELECTED_EXECUTABLES: Mutex<ExecutableCache> = Mutex::new(BTreeMap::new());
 
 fn cached_process_version(exe: &Path) -> Option<GitVersion> {
     VERIFIED_VERSIONS
@@ -172,18 +196,58 @@ impl Git {
         let exe = selected_executable().ok_or(Unavailable("git not found"))?;
         let cached_version = cached_process_version(&exe)
             .or_else(|| crate::git::config::cached_version(&root, &exe));
+        if let Some(version) = cached_version {
+            if let Some(git) = Self::from_cached_version(root.clone(), exe.clone(), version) {
+                return Ok(git);
+            }
+        }
+        Self::find_without_config_cache(root, exe)
+    }
+
+    /// Constructs a [`Git`] handle from a version validated by a caller's
+    /// `config-cache` check, without re-reading `config-cache` or invoking Git.
+    pub(crate) fn from_cached_version(
+        root: PathBuf,
+        exe: PathBuf,
+        version: GitVersion,
+    ) -> Option<Git> {
+        if version < MINIMUM_VERSION {
+            return None;
+        }
+        if cached_process_version(&exe).is_some_and(|cached| cached != version) {
+            return None;
+        }
+        cache_process_version(exe.clone(), version);
+        Some(Git {
+            exe,
+            version,
+            git_dir: root.join(".git"),
+            work_tree: root,
+        })
+    }
+
+    /// Resolves and verifies a [`Git`] handle for `root` and `exe` using the
+    /// in-process version cache or `git version`, without reading `config-cache`.
+    pub(crate) fn find_without_config_cache(
+        root: PathBuf,
+        exe: PathBuf,
+    ) -> Result<Git, Unavailable> {
+        if let Some(version) = cached_process_version(&exe) {
+            if version >= MINIMUM_VERSION {
+                return Ok(Git {
+                    exe,
+                    version,
+                    git_dir: root.join(".git"),
+                    work_tree: root,
+                });
+            }
+        }
         let git = Git {
             exe,
             version: (0, 0, 0),
             git_dir: root.join(".git"),
             work_tree: root,
         };
-        if let Some(version) = cached_version {
-            if version >= MINIMUM_VERSION {
-                cache_process_version(git.exe.clone(), version);
-                return Ok(Git { version, ..git });
-            }
-        }
         let output = git
             .run(&[OsStr::new("version")], b"")
             .map_err(|_| Unavailable("git version failed"))?;
@@ -209,7 +273,11 @@ impl Git {
     pub fn run(&self, args: &[&OsStr], stdin: &[u8]) -> Result<Vec<u8>, CliError> {
         let mut command = self.command(args);
         command
-            .stdin(Stdio::piped())
+            .stdin(if stdin.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let name = command_name(args);
@@ -230,7 +298,11 @@ impl Git {
         command
             .env("GIT_INDEX_FILE", index)
             .env(WORK_TREE_ENV, &self.work_tree)
-            .stdin(Stdio::piped())
+            .stdin(if stdin.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         let name = command_name(args);
@@ -406,9 +478,24 @@ impl Git {
 }
 
 /// The Git executable the next lookup would use, resolved like [`Git::find`]
-/// resolves it, without starting the executable.
+/// resolves it, without starting the executable. Positive results are cached
+/// per environment selection key for this process.
 pub(crate) fn selected_executable() -> Option<PathBuf> {
-    select_executable().map(|path| resolved_path(&path))
+    let key = ExecutableEnvKey::current();
+    if let Some(cached) = SELECTED_EXECUTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .cloned()
+    {
+        return Some(cached);
+    }
+    let resolved = select_executable().map(|path| resolved_path(&path))?;
+    SELECTED_EXECUTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, resolved.clone());
+    Some(resolved)
 }
 
 /// Parses the first three dot-separated numbers after `git version `.
@@ -473,15 +560,17 @@ fn spawn_batch(mut command: Command, name: &str) -> Result<Batch, CliError> {
 fn execute(mut command: Command, name: &str, stdin: &[u8]) -> Result<Vec<u8>, CliError> {
     let mut child =
         spawn_command(&mut command).map_err(|e| git_error(name, None, e.to_string()))?;
-    let input = child.stdin.take();
-    let (output_result, write_result) = match input {
-        Some(mut input) => std::thread::scope(|scope| {
+    let (output_result, write_result) = match child.stdin.take() {
+        Some(mut input) if !stdin.is_empty() => std::thread::scope(|scope| {
             let writer = scope.spawn(move || input.write_all(stdin));
             let output_result = child.wait_with_output();
             let write_result = writer.join();
             (output_result, write_result)
         }),
-        None => (child.wait_with_output(), Ok(Ok(()))),
+        input => {
+            drop(input);
+            (child.wait_with_output(), Ok(Ok(())))
+        }
     };
     let output = output_result.map_err(|e| git_error(name, None, e.to_string()))?;
     if !output.status.success() {
@@ -606,8 +695,19 @@ fn select_executable() -> Option<PathBuf> {
 pub fn find_on_path() -> Option<PathBuf> {
     let candidate = crate::executable::find_on_path(OsStr::new("git"))?;
     #[cfg(windows)]
-    let candidate = unwrap_cmd_trampoline(candidate);
+    let candidate = if let Some(path) = crate::env::var_os("PATH") {
+        unwrap_cmd_trampoline(candidate, &path)
+    } else {
+        candidate
+    };
     Some(candidate)
+}
+
+/// Whether `sh.exe` is already reachable on `path`.
+#[cfg(any(windows, test))]
+fn has_sh_on_path(path: &OsStr) -> bool {
+    std::env::split_paths(path)
+        .any(|directory| crate::executable::is_executable(&directory.join("sh.exe")))
 }
 
 /// Git for Windows' `Git\cmd\git.exe` is a small trampoline that starts
@@ -616,11 +716,13 @@ pub fn find_on_path() -> Option<PathBuf> {
 ///
 /// The trampoline also puts Git's bundled `usr\bin` (and so `sh`) on the
 /// child's PATH. The real binary only does that itself when `MSYSTEM` is
-/// unset or empty, so keep the trampoline when `MSYSTEM` is set; otherwise
-/// filters and other shell commands could fail to find `sh`.
-#[cfg(windows)]
-fn unwrap_cmd_trampoline(candidate: PathBuf) -> PathBuf {
-    if crate::env::var_os("MSYSTEM").is_some_and(|value| !value.is_empty()) {
+/// unset or empty, so keep the trampoline when `MSYSTEM` is set unless
+/// `sh.exe` is already on `PATH`; otherwise filters and other shell commands
+/// could fail to find `sh`.
+#[cfg(any(windows, test))]
+fn unwrap_cmd_trampoline(candidate: PathBuf, path: &OsStr) -> PathBuf {
+    if crate::env::var_os("MSYSTEM").is_some_and(|value| !value.is_empty()) && !has_sh_on_path(path)
+    {
         return candidate;
     }
     let name_matches = candidate
@@ -783,175 +885,4 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::test_support::{fake_git, real_git, EnvGuard, TestDir};
-    use super::*;
-    use std::fs;
-
-    fn init_git(root: &Path) {
-        fs::create_dir_all(root).unwrap();
-        let output = real_git(root, &["init", "-q"]);
-        assert!(output.status.success(), "{output:?}");
-    }
-
-    #[test]
-    fn find_caches_verified_version_per_resolved_executable() {
-        let dir = TestDir::new("find-version-cache");
-        let root = dir.path().join("repo");
-        fs::create_dir(&root).unwrap();
-        let count_a = dir.path().join("count-a");
-        let count_b = dir.path().join("count-b");
-        #[cfg(not(windows))]
-        let make_counting_git = |name: &str, version: &str, log: &Path| {
-            let log_quoted = super::test_support::shell_quote(log);
-            fake_git(
-                dir.path(),
-                name,
-                &format!("#!/bin/sh\necho x >> {log_quoted}\necho 'git version {version}'\n"),
-                "",
-            )
-        };
-        #[cfg(windows)]
-        let make_counting_git = |name: &str, version: &str, log: &Path| {
-            let log_str = log.to_string_lossy();
-            fake_git(
-                dir.path(),
-                name,
-                "",
-                &format!("@echo off\r\necho x>>\"{log_str}\"\r\necho git version {version}\r\n"),
-            )
-        };
-        let git_a = make_counting_git("git-a", "2.41.0", &count_a);
-        let git_b = make_counting_git("git-b", "2.42.1", &count_b);
-
-        let mut env = EnvGuard::new();
-        env.set("ORD_GIT", &git_a);
-        let first = Git::find(&root).unwrap();
-        let second = Git::find(&root).unwrap();
-        assert_eq!(first.version(), (2, 41, 0));
-        assert_eq!(second.version(), (2, 41, 0));
-        assert_eq!(
-            fs::read_to_string(&count_a).unwrap().lines().count(),
-            1,
-            "second Git::find for the same executable should hit the in-process cache"
-        );
-
-        env.set("ORD_GIT", &git_b);
-        let other = Git::find(&root).unwrap();
-        assert_eq!(other.version(), (2, 42, 1));
-        assert_eq!(
-            fs::read_to_string(&count_b).unwrap().lines().count(),
-            1,
-            "switching ORD_GIT to a different executable must probe the new binary"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn batch_drop_closes_stdin_before_waiting() {
-        let dir = TestDir::new("batch-drop-eof");
-        let root = dir.path().join("repo");
-        fs::create_dir(&root).unwrap();
-        let marker = dir.path().join("eof.marker");
-        let marker_quoted = super::test_support::shell_quote(&marker);
-        let fake = fake_git(
-            dir.path(),
-            "git-eof",
-            &format!(
-                "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"version\" ]; then\n    echo 'git version 2.40.0'\n    exit 0\n  fi\ndone\ncat >/dev/null\necho eof > {marker_quoted}\nexit 0\n"
-            ),
-            "",
-        );
-        let mut env = EnvGuard::new();
-        env.set("ORD_GIT", &fake);
-        let git = Git::find(&root).unwrap();
-        {
-            let mut batch = git
-                .batch(&[OsStr::new("cat-file"), OsStr::new("--batch")])
-                .unwrap();
-            writeln!(batch, "ping").unwrap();
-            batch.flush().unwrap();
-        }
-        assert_eq!(
-            fs::read_to_string(&marker).unwrap().trim(),
-            "eof",
-            "Batch::drop should close stdin and let the child exit cleanly on EOF"
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn path_entry_with_spaces_works() {
-        let dir = TestDir::new("path spaces");
-        let bin = dir.path().join("bin with spaces");
-        fs::create_dir(&bin).unwrap();
-        fake_git(
-            &bin,
-            "git",
-            "#!/bin/sh\necho 'git version 2.34.0'\n",
-            "@echo off\r\necho git version 2.34.0\r\n",
-        );
-        let root = dir.path().join("repo");
-        fs::create_dir(&root).unwrap();
-        let mut env = EnvGuard::new();
-        env.remove("ORD_GIT");
-        env.set("PATH", &bin);
-        env.set("PATHEXT", ".COM;.EXE;.BAT;.CMD");
-
-        let git = Git::find(&root).unwrap();
-        assert_eq!(git.version(), (2, 34, 0));
-    }
-    #[test]
-    fn check_discovery_rejects_mismatched_git_dir() {
-        let dir = TestDir::new("discovery-mismatch");
-        let root = dir.path().join("repo");
-        let foreign = dir.path().join("foreign");
-        init_git(&root);
-        init_git(&foreign);
-        let foreign_git = foreign.join(".git");
-
-        #[cfg(not(windows))]
-        let unix = format!(
-            "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = version ]; then echo 'git version 2.40.0'; exit 0; fi\n  if [ \"$arg\" = rev-parse ]; then printf '%s\\n' {}; exit 0; fi\ndone\nexit 0\n",
-            super::test_support::shell_quote(&foreign_git)
-        );
-        #[cfg(not(windows))]
-        let windows = String::new();
-        #[cfg(windows)]
-        let unix = String::new();
-        #[cfg(windows)]
-        let windows = format!(
-            "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"rev-parse\" (\r\n  echo {}\r\n  exit /b 0\r\n)\r\nshift\r\ngoto scan\r\n",
-            foreign_git.to_string_lossy()
-        );
-        let fake = fake_git(dir.path(), "git-mismatch", &unix, &windows);
-        let mut env = EnvGuard::new();
-        env.set("ORD_GIT", &fake);
-        let git = Git::find(&root).unwrap();
-
-        let err = git.check_discovery().unwrap_err();
-        assert!(matches!(err, CliError::NotColocatable(_)), "{err}");
-        assert_eq!(err.stable_kind(), "not_colocatable");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn check_discovery_succeeds_under_symlinked_parent_directory() {
-        use super::test_support::isolate_git_env;
-        use std::os::unix::fs::symlink;
-
-        let dir = TestDir::new("discovery-symlink-parent");
-        let real_parent = dir.path().join("real-parent");
-        let link_parent = dir.path().join("link-parent");
-        let root = real_parent.join("repo");
-        init_git(&root);
-        symlink(&real_parent, &link_parent).unwrap();
-
-        let mut env = EnvGuard::new();
-        isolate_git_env(&mut env, dir.path());
-        env.remove("ORD_GIT");
-
-        let git = Git::find(&link_parent.join("repo")).unwrap();
-        git.check_discovery().unwrap();
-    }
-}
+mod tests;

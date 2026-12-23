@@ -2062,6 +2062,77 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
     fs::remove_file(&tags_dir).unwrap();
 }
 
+fn assert_unmanaged_symbolic_head_resolution(name: &str, init_args: &[&str], storage: RefStorage) {
+    let scratch = init_repo(name, init_args);
+    let first = commit_file(&scratch, "a.txt", "first");
+    let second = commit_file(&scratch, "b.txt", "second");
+    git_ok(
+        &scratch,
+        &[
+            "update-ref",
+            "refs/custom/feature",
+            &hex::encode(second.bytes()),
+        ],
+    );
+    git_ok(
+        &scratch,
+        &["update-ref", "refs/heads/main", &hex::encode(first.bytes())],
+    );
+    git_ok(&scratch, &["symbolic-ref", "HEAD", "refs/custom/feature"]);
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, storage);
+    let state = read_state(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        state.head,
+        HeadState::Attached(b"refs/custom/feature".to_vec())
+    );
+    assert_eq!(state.head_commit(), Some(&second));
+    assert!(!state.refs.contains_key(b"refs/custom/feature".as_slice()));
+    let (head_only, head_commit_only) =
+        read_head_and_commit(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        head_only,
+        HeadState::Attached(b"refs/custom/feature".to_vec())
+    );
+    assert_eq!(head_commit_only, Some(second));
+
+    // Dangling unmanaged symbolic ref must report Unborn, never Attached without a commit.
+    git_ok(&scratch, &["symbolic-ref", "HEAD", "refs/custom/missing"]);
+    let dangling = read_state(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        dangling.head,
+        HeadState::Unborn(b"refs/custom/missing".to_vec())
+    );
+    assert_eq!(dangling.head_commit(), None);
+    let (dangling_head, dangling_commit) =
+        read_head_and_commit(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(
+        dangling_head,
+        HeadState::Unborn(b"refs/custom/missing".to_vec())
+    );
+    assert_eq!(dangling_commit, None);
+}
+
+#[test]
+fn unmanaged_symbolic_head_resolves_commit_in_files_repo() {
+    assert_unmanaged_symbolic_head_resolution("unmanaged-head-files", &[], RefStorage::Files);
+}
+
+#[test]
+fn unmanaged_symbolic_head_resolves_commit_in_reftable_repo() {
+    if !git_version_at_least(2, 45) {
+        eprintln!("skipping reftable unmanaged HEAD test: installed git is older than 2.45");
+        return;
+    }
+    assert_unmanaged_symbolic_head_resolution(
+        "unmanaged-head-reftable",
+        &["--ref-format=reftable"],
+        RefStorage::Reftable,
+    );
+}
+
 #[test]
 fn packed_refs_skips_unmanaged_hex_decode_and_falls_back_on_malformed() {
     let valid_oid = "0123456789abcdef0123456789abcdef01234567";

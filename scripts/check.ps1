@@ -447,6 +447,7 @@ try {
     $ciStepOwner = @{
         Format = "static"
         LegacyNames = "static"
+        NoPathAttrs = "static"
         WildcardReexports = "static"
         FileSizeRatchet = "static"
         BuildFirewall = "static"
@@ -457,6 +458,7 @@ try {
         CliDocsCoverage = "static"
         M5Corpus = "static"
         M8Lab = "static"
+        M9Corpus = "static"
         ArtifactSchemas = "static"
         CheckFmtTests = "static"
         DocHonesty = "static"
@@ -471,7 +473,7 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if ($Worker) {
-            return ($name -in @("Format", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
+            return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
             if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
@@ -932,6 +934,7 @@ try {
             }
 
             Invoke-BgStep (Join-Path $tmpDir "legacy_names") { & $pyCmd scripts/check-legacy-names.py }
+            Invoke-BgStep (Join-Path $tmpDir "no_path_attrs") { & $pyCmd scripts/check-no-path-attrs.py }
             Invoke-BgStep (Join-Path $tmpDir "wildcard_reexports") { & $pyCmd scripts/check-wildcard-reexports.py }
             Invoke-BgStep (Join-Path $tmpDir "file_size_ratchet") { & $pyCmd scripts/check-file-size-ratchet.py }
             Invoke-BgStep (Join-Path $tmpDir "firewall") { & $fwBin . }
@@ -939,6 +942,7 @@ try {
             Invoke-BgStep (Join-Path $tmpDir "cli_docs") { & $pyCmd scripts/check-cli-docs-coverage.py }
             Invoke-BgStep (Join-Path $tmpDir "m5_m7") { & $pyCmd -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
             Invoke-BgStep (Join-Path $tmpDir "m8_lab") { & $pyCmd -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+        Invoke-BgStep (Join-Path $tmpDir "m9_corpus") { & $pyCmd -m unittest discover -s docs/m9 -p 'test_*.py' }
             Invoke-BgStep (Join-Path $tmpDir "artifact_schemas") { & $pyCmd -m unittest scripts/test_artifact_schemas.py }
             Invoke-BgStep (Join-Path $tmpDir "check_fmt_tests") { & $pyCmd -m unittest scripts/test_check_fmt.py }
             Invoke-BgStep (Join-Path $tmpDir "doc_honesty") { & $pyCmd -m unittest discover -s scripts -p 'test_doc_honesty.py' }
@@ -981,6 +985,7 @@ try {
         $bgSteps = @(
             @{ Name = "cargo fmt --check"; Prefix = (Join-Path $staticTmpDir "fmt") },
             @{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names") },
+            @{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs") },
             @{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports") },
             @{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet") },
             @{ Name = "locked dependency qualification and build firewall"; Prefix = (Join-Path $staticTmpDir "firewall") },
@@ -988,6 +993,7 @@ try {
             @{ Name = "CLI user-guide documentation coverage"; Prefix = (Join-Path $staticTmpDir "cli_docs") },
             @{ Name = "M5/M6 mutation, refusal, demo, and baseline corpus"; Prefix = (Join-Path $staticTmpDir "m5_m7") },
             @{ Name = "M8 lab harness unit tests"; Prefix = (Join-Path $staticTmpDir "m8_lab") },
+            @{ Name = "M9 corpus, schema and byte-identical tests"; Prefix = (Join-Path $staticTmpDir "m9_corpus") },
             @{ Name = "artifact JSON Schema validation"; Prefix = (Join-Path $staticTmpDir "artifact_schemas") },
             @{ Name = "parallel rustfmt helper unit tests"; Prefix = (Join-Path $staticTmpDir "check_fmt_tests") },
             @{ Name = "documentation honesty check"; Prefix = (Join-Path $staticTmpDir "doc_honesty") },
@@ -1021,6 +1027,10 @@ try {
     if (Test-StepEnabled "LegacyNames") {
         $pythonCommand = Resolve-PythonCommand "the legacy naming guard"
         Step "legacy naming guard" { & $pythonCommand scripts/check-legacy-names.py }
+    }
+    if (Test-StepEnabled "NoPathAttrs") {
+        $pythonCommand = Resolve-PythonCommand "the #[path] attribute check"
+        Step "no #[path] attributes" { & $pythonCommand scripts/check-no-path-attrs.py }
     }
     if (Test-StepEnabled "WildcardReexports") {
         $pythonCommand = Resolve-PythonCommand "the wildcard re-export check"
@@ -1111,6 +1121,10 @@ try {
     if (Test-StepEnabled "M8Lab") {
         $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
         Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+    }
+    if (Test-StepEnabled "M9Corpus") {
+        $pythonCommand = Resolve-PythonCommand "the M9 corpus, schema and byte-identical tests"
+        Step "M9 corpus, schema and byte-identical tests" { & $pythonCommand -m unittest discover -s docs/m9 -p 'test_*.py' }
     }
     if (Test-StepEnabled "ArtifactSchemas") {
         $pythonCommand = Resolve-PythonCommand "the artifact JSON Schema validation tests"

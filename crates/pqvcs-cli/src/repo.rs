@@ -1105,7 +1105,6 @@ pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
 /// Test-only record of directory barriers, thread-local because unit tests
 /// run in parallel. Production builds do not carry the counter.
 #[cfg(test)]
-#[path = "repo_test_support.rs"]
 pub(crate) mod dir_flush_log;
 
 /// Finds out whether names under `dir` are case-insensitive: creates
@@ -1311,5 +1310,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "repo_tests.rs"]
 mod tests;

@@ -14,6 +14,7 @@ pub mod git;
 pub mod hosted;
 pub mod init;
 pub(crate) mod integrate;
+pub mod key;
 pub mod log;
 pub(crate) mod log_graph;
 pub mod merge;
@@ -228,6 +229,36 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
         });
     }
     Ok(())
+}
+
+/// Replays the operation log without modifying it, for commands holding
+/// `LockMode::Read`. A missing or unreadable log is an error, and a torn tail
+/// is left in place for the next writing command to recover, with a warning on
+/// stderr.
+pub(crate) fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open_read_only(repo)?;
+    if report.unrecovered_tail_bytes > 0 {
+        eprintln!(
+            "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
+             the next command that writes moves them to a sidecar",
+            report.unrecovered_tail_bytes
+        );
+    }
+    Ok(idx)
+}
+
+/// Opens the operation log under `LockMode::Write`, recovering any torn tail
+/// into a sidecar file and printing a warning on stderr when recovery
+/// occurred.
+pub(crate) fn open_index_write(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open(repo)?;
+    if report.discarded_tail_bytes > 0 {
+        eprintln!(
+            "ord: warning: discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
+            report.discarded_tail_bytes
+        );
+    }
+    Ok(idx)
 }
 
 /// Cached per-invocation Git bridge and working-copy state shared across
@@ -953,6 +984,7 @@ mod tests {
         ctx.set_mapping(&f.idx, Mapping::empty());
         ctx.set_git_state(GitState {
             head: HeadState::Unborn(b"refs/heads/main".to_vec()),
+            head_commit: None,
             refs: std::collections::BTreeMap::new(),
             raw_tag_oids: std::collections::BTreeMap::new(),
         });

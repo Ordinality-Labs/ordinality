@@ -1917,6 +1917,72 @@ fn resolve_tool_refuses_to_overwrite_concurrent_resolution() {
 }
 
 #[test]
+fn resolve_list_and_extract_preserve_torn_tail_and_warn() {
+    let ord = OrdHarness::new("resolve-read-only-torn-tail");
+    create_two_text_conflicts(&ord);
+
+    let repo_dir = ord.work().join(".ord");
+    let oplog_path = repo_dir.join("oplog");
+    let mut torn = fs::read(&oplog_path).unwrap();
+    let tail: Vec<u8> = torn.iter().take(40).copied().collect();
+    torn.extend_from_slice(&tail);
+    fs::write(&oplog_path, &torn).unwrap();
+
+    let dir_entries = || {
+        let mut names: Vec<String> = fs::read_dir(&repo_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let before_entries = dir_entries();
+
+    let list_out = ord.run(["resolve", "--list"]);
+    assert_eq!(
+        list_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        text(&list_out.stderr)
+    );
+    let list_stdout = text(&list_out.stdout);
+    assert!(list_stdout.contains("a.txt"), "{list_stdout}");
+    assert!(list_stdout.contains("b.txt"), "{list_stdout}");
+    let list_stderr = text(&list_out.stderr);
+    assert!(
+        list_stderr.contains("warning: the operation log ends in 40 bytes"),
+        "{list_stderr}"
+    );
+    assert_eq!(fs::read(&oplog_path).unwrap(), torn);
+    assert_eq!(dir_entries(), before_entries);
+
+    let extract_dir = TestDir::new("resolve-extract-torn-tail");
+    let dest = extract_dir.path().join("extracted-a.txt");
+    let extract_out = ord.run([
+        "resolve",
+        "--extract",
+        dest.to_str().unwrap(),
+        "--side",
+        "current",
+        "a.txt",
+    ]);
+    assert_eq!(
+        extract_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        text(&extract_out.stderr)
+    );
+    let extract_stderr = text(&extract_out.stderr);
+    assert!(
+        extract_stderr.contains("warning: the operation log ends in 40 bytes"),
+        "{extract_stderr}"
+    );
+    assert!(dest.is_file());
+    assert_eq!(fs::read(&oplog_path).unwrap(), torn);
+    assert_eq!(dir_entries(), before_entries);
+}
+
+#[test]
 fn bare_resolve_non_tty_falls_back_to_list_with_hunk_counts_and_show_previews() {
     let sor = OrdHarness::new("resolve-bare-and-show");
     init_repo(&sor);
