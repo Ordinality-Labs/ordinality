@@ -392,7 +392,10 @@ pub fn scan_revision_with_store_and_rules(
 }
 
 mod paths;
-use paths::*;
+use paths::{
+    ancestors, diff_flat_entries, folded_path_key, keys_under, os_bytes, resolve_include_path,
+    shown_path, store_blob, under,
+};
 /// What reading a file gave.
 enum Read {
     /// Stored, with the number of bytes read.

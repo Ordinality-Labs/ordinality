@@ -1,5 +1,6 @@
 //! Independent M8 production-adapter executable.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 
 use std::process::ExitCode;

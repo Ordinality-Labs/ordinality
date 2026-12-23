@@ -1,3 +1,4 @@
+use super::dir_cache::checkout_probe;
 use super::*;
 use crate::wc::portable::Normalization;
 use crate::wc::test_support::{

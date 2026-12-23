@@ -21,7 +21,23 @@ use rustix::fs::{
 #[cfg(unix)]
 use rustix::io::Errno;
 
-use super::*;
+#[cfg(not(target_os = "linux"))]
+use super::dir_cache::note_ancestor_lookup;
+#[cfg(unix)]
+use super::dir_cache::{
+    abs_path_or_root, is_non_dir_errno, note_file_read, note_recheck_hit, note_settled_prepass_hit,
+    stat_exec_bit, stat_of_unix, DirLookup, FileFingerprint, PrepassFile,
+};
+use super::{
+    abs_path, fault, io_err, is_busy, remove_entry, set_exec, state, wait_for_retry, CliError, Ctx,
+    Disk, Entry, ObjectId, ObjectStore, Point, BACKOFF_MS,
+};
+#[cfg(not(target_os = "linux"))]
+use super::{ancestors, is_dir_link, is_real_dir, Stat};
+#[cfg(unix)]
+use super::{
+    os_name, split_last, EntryKind, HashMap, PathState, Repo, WcState, MAX_PREALLOC_FILE_BYTES,
+};
 #[cfg(not(target_os = "linux"))]
 use crate::wc::file_kind;
 #[cfg(unix)]

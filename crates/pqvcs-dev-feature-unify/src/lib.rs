@@ -7,6 +7,7 @@
 //! `--workspace` builds without altering any crate's normal or build
 //! dependency graph.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 

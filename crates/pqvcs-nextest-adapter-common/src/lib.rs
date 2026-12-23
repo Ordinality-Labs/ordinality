@@ -4,6 +4,7 @@
 //! This crate isolates process execution and `serde_json` parsing away from
 //! the sans-I/O `pqvcs-server-qualification` and `pqvcs-server-core` crates.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 
 use std::ffi::OsString;

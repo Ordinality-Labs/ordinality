@@ -5,6 +5,7 @@
 //! the machine-readable evidence, and passes the evidence to the core
 //! comparator.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeSet;

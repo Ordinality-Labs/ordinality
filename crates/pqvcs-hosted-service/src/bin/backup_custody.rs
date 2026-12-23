@@ -1,6 +1,7 @@
 //! Standalone loopback-mTLS backup-custody daemon for the M8 synthetic/local
 //! production-style topology.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 use std::path::PathBuf;
 
 use pqvcs_hosted_net::tls::TlsServiceListener;

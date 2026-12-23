@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    git_hex, git_object_id, load, parse_commit_body, AttributeScratch, AttributesLoader,
+    BuildError, Change, CliError, ForeignEntry, Git, GitCommitRecord, GitConfig, GitId,
+    GitObjectType, HashMap, HashSet, KernelError, LooseWriter, Mapping, ObjectId, Objects,
+    ParentDir, Repo, TreeBuilder,
+};
 
 /// Rehydrates missing Git commits named in `commit_records` (parents first)
 /// from their stored `GitCommitRecord`s and Sor `Change`s, verifying each

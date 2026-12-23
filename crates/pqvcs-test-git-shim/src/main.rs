@@ -4,6 +4,7 @@
 //! to real Git, except that the first `update-ref` invocation injects the
 //! Git-side interference described by its `TEST_*` environment.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;

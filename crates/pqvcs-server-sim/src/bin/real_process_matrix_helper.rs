@@ -1,5 +1,6 @@
 //! Child-process runner for real-process history-matrix evidence.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;

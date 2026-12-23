@@ -4,6 +4,7 @@
 //! sans-I/O comparator. It does not treat command success, a clean checkout, or
 //! artifact presence as evidence.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 
 use std::fmt;

@@ -1,6 +1,17 @@
 //! Structural three-way directory diff for Git HEAD moves.
 
-use super::*;
+use super::{
+    attribute_probe_tree_inner, available_commit_root_tree, check_entry_name, convert_git_leaf,
+    foreign_warning, is_supported_git_mode, join, load, object, parse_commit_body, print_warning,
+    store, validate_git_tree_budget, AttributeScratch, Attributes, AttributesLoader, BTreeMap,
+    CatFile, CliError, EntryKind, Git, GitConfig, GitId, GitObjectType, HashMap, KernelError,
+    ObjectId, ObjectStore, ParsedGitTreeCache, ProbeCache, ProbeOutcome, Rc, Repo, Tree,
+    TreeBudget, TreeBudgetCache, TreeEntry,
+};
+#[cfg(test)]
+use super::{
+    record_checkout_move_git_tree_read, record_checkout_move_ord_tree_load, CheckoutMoveScope,
+};
 use crate::git::objects::GitTreeEntry;
 
 pub(super) struct CheckoutMove<'a> {

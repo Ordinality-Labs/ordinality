@@ -1,4 +1,9 @@
-use super::*;
+#[cfg(test)]
+use super::record_flatten_tree_call;
+use super::{
+    join, validate_ord_tree_budget_cached, BTreeMap, CliError, Entry, EntryKind, ObjectId,
+    ObjectStore, TreeBudget, TreeCache,
+};
 
 pub(super) fn flatten_tree(
     object_store: &dyn ObjectStore,

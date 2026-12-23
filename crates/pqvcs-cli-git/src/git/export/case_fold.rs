@@ -1,4 +1,4 @@
-use super::*;
+use super::{escape, fold_key, BTreeMap, ExportReport, GitId};
 
 pub(super) fn filter_case_colliding_refs(
     branches: &mut BTreeMap<Vec<u8>, Option<GitId>>,

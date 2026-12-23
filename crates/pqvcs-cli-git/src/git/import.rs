@@ -898,7 +898,9 @@ use checkout::checkout_tree_for_unborn;
 use move_checkout::{checkout_tree_for_move, CheckoutMove};
 
 mod import_tree;
-use import_tree::*;
+use import_tree::flatten_tree;
+#[cfg(test)]
+use import_tree::flatten_tree_cached;
 
 fn latest_revisions(
     object_store: &dyn ObjectStore,

@@ -1,4 +1,11 @@
-use super::*;
+use std::fmt::Write as _;
+
+use super::{
+    changed_by_run_with_cache, corrupt, diff_text_lines, escape, fold_key, is_utf8_text, json,
+    paths_for_repo, read_file, resolve_run, run_end, view_root_tree_cached, AgentDiffArgs,
+    BTreeMap, BTreeSet, CliError, Entry, EntryKind, HashMap, IndexedOp, Json, KernelError,
+    LockMode, ObjectStore, Repo, RunContext, TreeCache, DEFAULT_CONTEXT_LINES,
+};
 use crate::commands::log;
 
 /// Shows unified diffs or file stats for one agent run under a shared read lock.

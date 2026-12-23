@@ -3,6 +3,7 @@
 //! The listener is deliberately explicit about its echo handler. It is a
 //! transport qualification harness, not a production adapter or trust root.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 use pqvcs_hosted_net::{
     CancellationToken, HostedRequest, HostedResponse, PeerCredential, ServiceConfig,
     ServiceListener, TransportError,

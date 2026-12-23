@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 
 use pqvcs_evidence_gate_adapter::contract_vector::verify_checkpoint_packet;

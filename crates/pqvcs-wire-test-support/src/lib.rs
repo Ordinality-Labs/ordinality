@@ -5,6 +5,7 @@
 //! `pqvcs-wire`, and is never a normal or build dependency of any workspace
 //! crate.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 

@@ -2,7 +2,20 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
-use super::*;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::store::ObjectStore;
+
+use super::{
+    after_snapshot, apply_conflict_side, apply_disk_state, build_tree, check_disk_markers,
+    checkout, commit_tool_resolution, conflict, conflict_entries, escape, format_conflict_entry,
+    id_prefix, is_conflict_modified_on_disk, load_conflict, load_target_revision,
+    load_working_copy, mergetool, not_conflicted_error, op_type, paths_for_repo, prepare_tool_file,
+    print_snapshot_warnings, record, render_conflict_list, render_resolved,
+    resolve_configured_tool, resolve_conflict_path, scan, select_side, write_stdout, BTreeMap,
+    BTreeSet, Change, CheckoutReport, CliError, Clock, ConflictOrigin, ConflictSideArg, Entry,
+    EntryKind, KeyStore, LazySigner, LockMode, ObjectId, PathBuf, Repo, ResolutionMode, RunContext,
+    SystemClock, View, WcState, PREVIEW_CONTEXT_LINES,
+};
 
 pub(super) fn resolve_interactive(
     ctx: &RunContext,

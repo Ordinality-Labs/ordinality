@@ -1,6 +1,16 @@
 //! Cached archive state, trusted-time high-water cache, and append-only lifecycle journal.
 
-use super::*;
+use super::{
+    commit_scoped_mutation, control_plane_operations_failure, decode_stored_outcome,
+    encode_stored_outcome, hosted_scope_digest, lifecycle_audit_action, lifecycle_effect_digest,
+    logical_digest, malformed, operations_actor_alias, put_u64, replay_lifecycle_audit_chains,
+    sha384, AuditAtomicCommitter, AuditChain, AuditEvent, AuditEventFact, AuditOutcome,
+    CommitInput, FenceToken, FencedOperationExecutor, FencedResolution, HostOutcome,
+    HostedArchiveService, HostedOperationsError, HostedRequestId, HostedStateStore, LifecycleError,
+    LifecycleWork, LifecycleWorker, OperationIntent, OperationRequest, Reader, ScopedMutationFact,
+    StorageFailure, TransactionDisposition, TransactionFailure, TransactionSuccess,
+    ARCHIVE_TIME_SUBJECT, MAX_COMMIT_ROUNDS,
+};
 
 /// Canonical fixed-size lifecycle journal head tag stored in `pqvcs_hosted_store.state`.
 pub const LIFECYCLE_JOURNAL_HEAD_TAG: &[u8] = b"pqvcs/hosted-archive-journal-head/v1\0";

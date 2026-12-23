@@ -12,7 +12,8 @@
         clippy::arithmetic_side_effects,
         clippy::panic,
         clippy::todo,
-        clippy::unimplemented
+        clippy::unimplemented,
+        clippy::wildcard_imports
     )
 )]
 #![deny(unsafe_code)]

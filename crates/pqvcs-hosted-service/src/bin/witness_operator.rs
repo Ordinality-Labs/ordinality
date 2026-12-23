@@ -2,6 +2,7 @@
 //! production-style topology. Run one process per independently configured
 //! operator identity/key-custody root.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 use std::path::PathBuf;
 
 use pqvcs_hosted_net::tls::TlsServiceListener;

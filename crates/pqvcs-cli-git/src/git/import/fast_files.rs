@@ -1,4 +1,6 @@
-use super::*;
+use super::{
+    read_bounded, refs, BoundedFile, GitState, Mapping, ObjectFormat, Repo, MAX_GIT_CONFIG_BYTES,
+};
 
 pub(super) enum FastFilesRead {
     State(GitState),

@@ -6,7 +6,7 @@
 //! with short-TTL replication probes, writes run in transactions with
 //! synchronous remote apply, and post-commit verifications reread through an
 //! independent pooled session.
-
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

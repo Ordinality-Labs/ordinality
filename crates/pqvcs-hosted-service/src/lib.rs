@@ -13,6 +13,7 @@
 //! logical-input digest, so a lost acknowledgement resolves without repeating
 //! effects while a rebound request remains a conflict.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 
 /// M8 scoped external-admission binding for hosted service operations.
@@ -2408,7 +2409,10 @@ fn encode_item(item: &QueueItem) -> Vec<u8> {
 
 /// Canonical client payload builders for the hosted control-plane operations.
 pub mod payload {
-    use super::*;
+    use super::{
+        bad, fixed, key, put_b, put_n, put_u64, rb, ru, Reader, TransportError, WireScope, R_CLAIM,
+        R_GET, R_HANDOFF, R_LIST, R_PROOF, R_REPORT, R_REVIEWED, R_TRUST_ANCHORS,
+    };
 
     /// Encodes enrollment input from the canonical local preview and bootstrap identities.
     pub fn enroll(preview: &[u8], identities: &[&str]) -> Vec<u8> {

@@ -2,6 +2,7 @@
 //! synthetic/local production-style topology. It has no external telemetry or
 //! Sentry integration.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 use std::path::PathBuf;
 
 use pqvcs_hosted_net::tls::TlsServiceListener;

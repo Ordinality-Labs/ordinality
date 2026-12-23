@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 
 use pqvcs_e5_test_adapter::{parse_cli_args, verify_execution_with_options};

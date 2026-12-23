@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    object, parse_tree, CatFile, CliError, GitId, GitObjectType, GitTreeEntry, HashMap,
+    ObjectFormat, Rc, VecDeque,
+};
 
 pub(super) const MAX_PARSED_GIT_TREES: usize = 4_096;
 pub(super) const MAX_PARSED_GIT_TREE_ENTRIES: usize = 262_144;

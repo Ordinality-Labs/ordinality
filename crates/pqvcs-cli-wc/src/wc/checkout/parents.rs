@@ -6,7 +6,18 @@ use std::io;
 #[cfg(unix)]
 use rustix::fs::{mkdirat, Mode as FsMode};
 
-use super::*;
+#[cfg(not(unix))]
+use super::dir_cache::note_ancestor_lookup;
+#[cfg(unix)]
+use super::dir_cache::DirLookup;
+#[cfg(not(unix))]
+use super::is_real_dir;
+use super::{
+    abs_path, ancestors, fault, io_err, is_busy, reason, reason_of, wait_for_retry, CliError, Ctx,
+    Point, Problem, BACKOFF_MS,
+};
+#[cfg(unix)]
+use super::{os_name, split_last};
 
 impl<'a> Ctx<'a> {
     /// Removes an empty wrong-case or normalization-alias ancestor directory so

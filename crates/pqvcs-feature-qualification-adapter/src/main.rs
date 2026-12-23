@@ -1,3 +1,4 @@
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 
 use pqvcs_feature_qualification_adapter::{run_cli, CliOutcome};

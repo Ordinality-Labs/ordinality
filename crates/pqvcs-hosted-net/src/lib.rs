@@ -9,7 +9,7 @@
 //! This is the frame, challenge, chunk, deadline and cancellation substrate
 //! for qualification. It is not the TLS 1.3 HTTPS reference transport in the
 //! M7 design and must not be presented as a production encrypted endpoint.
-
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 

@@ -13,6 +13,7 @@
 //! before the next feature set compiles, keeping compile-time `CARGO_BIN_EXE`
 //! paths stable until every test in that phase finishes.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::ffi::OsString;

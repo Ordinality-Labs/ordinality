@@ -1,5 +1,6 @@
 //! Executable workspace build firewall.
 
+#![cfg_attr(not(test), deny(clippy::wildcard_imports))]
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};

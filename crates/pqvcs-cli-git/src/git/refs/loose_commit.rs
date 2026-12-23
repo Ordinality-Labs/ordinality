@@ -1,4 +1,6 @@
-use super::*;
+use std::io::Read as _;
+
+use super::{open_read_only, GitId, Path};
 
 const MAX_LOOSE_OBJECT_HEADER_READ: u64 = 1024;
 const LOOSE_OBJECT_HEADER_OUT_CAP: usize = 32;

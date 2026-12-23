@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    fs, is_hfs_repository_alias, join, list_dir, BTreeMap, Bound, CliError, DomainTag, Encoder,
+    Entry, NameFolding, ObjectId, ObjectStore, Ordering, OsStr, Path,
+};
 
 pub(super) fn diff_flat_entries(
     old: &BTreeMap<Vec<u8>, Entry>,

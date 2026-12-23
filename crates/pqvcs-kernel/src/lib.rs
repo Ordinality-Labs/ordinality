@@ -13,7 +13,8 @@
         clippy::arithmetic_side_effects,
         clippy::panic,
         clippy::todo,
-        clippy::unimplemented
+        clippy::unimplemented,
+        clippy::wildcard_imports
     )
 )]
 // The only permitted unsafe code is the feature-gated aws-lc-sys FFI module,

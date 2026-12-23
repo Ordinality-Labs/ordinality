@@ -804,10 +804,14 @@ pub mod test_support {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use pqvcs_kernel::crypto::{KeyPair, Profile};
+    use pqvcs_kernel::encoding::Canonical;
     use pqvcs_kernel::hash::HashAlgorithm;
     use pqvcs_kernel::history::{Change, ChangeId, Tree};
+    use pqvcs_kernel::store::ObjectStore;
 
-    use super::*;
+    use super::{op_type, record, ObjectId, OpIndex, Repo, Signer, View};
+    #[cfg(test)]
+    use super::{record_batch, CliError, KernelError, LocalOperationRecord, PendingOp};
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
