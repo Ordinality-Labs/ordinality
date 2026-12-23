@@ -44,7 +44,7 @@ use pqvcs_wire::hosted_enrollment::{
     RetentionTerms, TransferChoices, TransferKind,
 };
 
-mod support;
+use crate::support;
 
 use support::control_plane_harness::{
     exchange_with_timeout, start as start_control, FileStore, Server as ControlServer,
@@ -447,7 +447,12 @@ fn agent_command(sor: &Sor, phase: &str, artifacts: &Path) -> Command {
     .map(OsString::from)
     .collect();
     args.push(helper.into_os_string());
-    for arg in ["child_helper", "--exact", "--ignored", "--nocapture"] {
+    for arg in [
+        "m7_protected_journey::child_helper",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+    ] {
         args.push(OsString::from(arg));
     }
     let mut command = sor.command(args);

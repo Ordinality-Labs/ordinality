@@ -19,7 +19,7 @@ use pqvcs_wire::hosted_policy::{
     PolicyActivationDecision, PolicyActivationPins,
 };
 
-mod support;
+use crate::support;
 
 use support::control_plane_harness::{
     client, enroll, exchange, scope_for_proof, start, wire, Server,

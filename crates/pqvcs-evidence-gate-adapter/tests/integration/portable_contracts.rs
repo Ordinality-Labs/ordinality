@@ -14,7 +14,7 @@ use pqvcs_server_proofs::change_proof::{decode as decode_proof, sha384};
 use serde_json::{json, Value};
 
 const POSITIVE_PROOF: &[u8] =
-    include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
+    include_bytes!("../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
 
 fn hex48(byte: u8) -> String {
     hex::encode([byte; 48])

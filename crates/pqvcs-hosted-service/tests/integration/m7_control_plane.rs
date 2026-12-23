@@ -22,7 +22,7 @@ use pqvcs_server_proofs::change_proof::{
 };
 use pqvcs_wire::hosted_enrollment::HostedScope;
 
-mod support;
+use crate::support;
 
 use support::control_plane_harness::{
     client, enroll, exchange, preview, scope_for_proof, start, start_with_service, wire, FileStore,
@@ -30,7 +30,7 @@ use support::control_plane_harness::{
 };
 use support::real_proof;
 
-const PROOF: &[u8] = include_bytes!("../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
+const PROOF: &[u8] = include_bytes!("../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");
 
 fn scope() -> HostedScope {
     scope_for_proof(PROOF)

@@ -202,7 +202,7 @@ fn wrong_freeze_and_unknown_shape_are_rejected() {
 #[test]
 fn schema_declares_exactness_state_and_cross_platform_bindings() {
     const SCHEMA: &str = include_str!(
-        "../../../artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json"
+        "../../../../artifacts/verifier-admission-checkpoint/verifier-admission-packet.schema.json"
     );
     assert!(SCHEMA.contains("m4-verifier-admission-packet/v1"));
     assert!(SCHEMA.contains("m4-verifier-admission-inventory/v1"));

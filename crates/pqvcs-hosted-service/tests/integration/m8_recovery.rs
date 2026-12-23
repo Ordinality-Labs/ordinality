@@ -18,7 +18,7 @@ use pqvcs_server_ops::hosted_incident::{
     RecoveryStrategyDecision,
 };
 
-mod support;
+use crate::support;
 
 use support::recovery_harness::{
     self, sign_floors, AllowAccess, MemoryCustodian, MemoryRecoveryStore, TestFloorAuth, TestKeys,

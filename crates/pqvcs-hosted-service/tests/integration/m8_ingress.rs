@@ -49,7 +49,7 @@ use pqvcs_wire::hosted_enrollment::{
     RetentionTerms, TransferChoices, TransferKind,
 };
 
-mod support;
+use crate::support;
 
 use support::test_store::{self, TestStore};
 

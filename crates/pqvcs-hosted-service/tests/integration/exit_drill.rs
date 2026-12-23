@@ -10,7 +10,7 @@ use pqvcs_server_hosted::hosted_exit::{
 use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller};
 use pqvcs_wire::hosted_enrollment::HostedGrant;
 
-mod support;
+use crate::support;
 
 use support::exit_harness::{
     admitted_exit_terms, artifact_from, default_exit_client_grants, exit_fixture, retain_at,

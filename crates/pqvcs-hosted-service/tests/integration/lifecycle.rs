@@ -25,7 +25,7 @@ use pqvcs_wire::hosted_enrollment::{
     TransferKind,
 };
 
-mod support;
+use crate::support;
 
 use support::recovery_harness::{
     sign_floors, AllowAccess, MemoryCustodian, MemoryRecoveryStore, TestFloorAuth, TestKeys,

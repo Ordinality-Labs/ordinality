@@ -42,7 +42,7 @@ use pqvcs_wire::roster_transition::{
 };
 use serde_json::json;
 
-mod support;
+use crate::support;
 
 use support::exit_harness::{
     exit_enrollment, exit_fixture, EXIT_CANCEL_EXPORT_LONG, EXIT_EXPORTER, EXIT_NOW, EXIT_RETENTION,
