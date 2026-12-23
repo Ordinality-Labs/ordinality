@@ -347,10 +347,16 @@ Every change to the repository's View is exactly one Operation (Requirement 5.1)
 | 8 | undo by agent run | Device or Agent | [previous View, run start Op_ID] | [View, new Revision] |
 | 9 | rescue | Device or Agent | [current View] | [current View (unchanged), Rescue_Revision] |
 | 10 | run closed | Device | [previous View, run start Op_ID] | [View, new Revision if files changed] |
+| 13 | rebase | Device or Agent | [previous View] | [View, one or more created Revisions] |
+| 14 | merge | Device or Agent | [previous View] | [View, one or more created Revisions] |
+| 15 | duplicate | Device or Agent | [previous View] | [View, one or more created Revisions] |
+| 16 | tag | Device or Agent | [previous View] | [View] |
 
 - **undo** records a View equal to the View before the undone Operation. An undo whose second input is itself an undo Operation is a redo: it clears the marks that undo set.
 - **rescue** records content found on disk that a Checkout didn't expect, before the Checkout replaces it, so no bytes are lost.
 - **run closed** is written by the next device-mode writing command after an `ord agent` wrapper died (for example on Ctrl-C), using its current Device_Key. An agent-mode writer can recover only when its own delegating Device_Key is already available. The dead run's original delegating device is not required. It is Device-signed, and undo by agent run counts it as part of the run it names.
+- **rebase**, **merge**, and **duplicate** take `[previous View]` and output `[View, one or more created Revisions]`. Operation types 11 (`git import`) and 12 (`git export`) are documented in [docs/m3/format.md](../m3/format.md#8-operation-types).
+- **tag** takes `[previous View]` and outputs `[View]` with zero created Revisions.
 
 ### Worked example: a Device-signed snapshot
 
@@ -443,7 +449,7 @@ ee79da22c134dc1da0fdb0531ba3d3d7efe562d63b659bfeb6523f4552d46cb7d60238c0703229a8
 00000006 736861333834 00000030 ee79da22c134dc1da0fdb0531ba3d3d7efe562d63b659bfeb6523f4552d46cb7d60238c0703229a8aacda9f9f18d35e6  ; second input: run-start's Op_ID
 ```
 
-The vector file's chains: the device's Operations, in order, are `init`, `snapshot`, `save`, `undo`, `restore`, `undo-run`, `rescue` and `run-closed`, each with `previous` equal to the Op_ID of the one before; the agent's are `run-start` and `run-end`.
+The vector file's chains: the device's Operations, in order, are `init`, `snapshot`, `save`, `undo`, `restore`, `undo-run`, `rescue`, `run-closed`, `rebase`, `merge`, `duplicate` and `tag`, each with `previous` equal to the Op_ID of the one before; the agent's are `run-start` and `run-end`.
 
 ## 9. The Operation_Log (`.ord/oplog`)
 
@@ -561,7 +567,7 @@ The two composite cases hold the same key bytes bound to different algorithm IDs
 
 ### WC_State (`pqvcs/wcstate/v1`)
 
-`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The layout implemented in `crates/pqvcs-cli/src/wc/state.rs` (there is no golden vector for `WC_State` in `crates/pqvcs-kernel/vectors/history/`):
+`.ord/wc-state` is a local cache of what the CLI last wrote to or saw on disk. It is never exchanged, never hashed and never signed, and the CLI can rebuild it. The layout implemented in `crates/pqvcs-cli/src/wc/state.rs` (golden vectors: `crates/pqvcs-kernel/vectors/history/wc-state.txt`):
 
 | # | Field | Encoding |
 | --- | --- | --- |
