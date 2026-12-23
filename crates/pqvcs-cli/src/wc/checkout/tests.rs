@@ -2679,3 +2679,61 @@ fn dir_fd_cache_eviction_and_invalidation_preserve_safety_and_symlink_rejection(
         "checkout must never write through a symlinked ancestor"
     );
 }
+
+#[test]
+fn rescue_batches_prepass_and_step4_objects_durably_before_record() {
+    let mut f = setup();
+    for i in 0..20 {
+        write(
+            &f,
+            &format!("src/d{}/f{i}.txt", i % 4),
+            format!("base-{i}").as_bytes(),
+        );
+    }
+    assert!(snap(&mut f));
+
+    let mut target = BTreeMap::new();
+    for i in 0..20 {
+        let path = format!("src/d{}/f{i}.txt", i % 4);
+        // Dirty every file on disk so Step 3 prepass must rescue all 20.
+        write(&f, &path, format!("dirty-{i}").as_bytes());
+        target = with(
+            target,
+            &path,
+            Some(file(&f, format!("next-{i}").as_bytes())),
+        );
+    }
+    let to = tree_of(&f, &target);
+
+    // Also mutate one file during Step 4 BeforeReplace to exercise Step 4
+    // batched rescue durability.
+    let step4_path = b"src/d0/f0.txt".to_vec();
+    let step4_disk = root(&f).join("src/d0/f0.txt");
+    let mut mutated = false;
+    fault::set(move |p| {
+        if !mutated && matches!(p, Point::BeforeReplace(path) if path == &step4_path) {
+            mutated = true;
+            fs::write(&step4_disk, b"step4-late-edit").unwrap();
+        }
+        false
+    });
+    let report = go(&mut f, &to);
+    fault::clear();
+
+    assert_eq!(report.rescues.len(), 2, "expected Step 3 + Step 4 rescues");
+    let prepass_rev = &report.rescues[0].revision;
+    let step4_rev = &report.rescues[1].revision;
+
+    for i in 0..20 {
+        let path = format!("src/d{}/f{i}.txt", i % 4);
+        assert_eq!(
+            content_in(&f, prepass_rev, &path).unwrap(),
+            format!("dirty-{i}").as_bytes()
+        );
+        assert_eq!(read(&f, &path).unwrap(), format!("next-{i}").as_bytes());
+    }
+    assert_eq!(
+        content_in(&f, step4_rev, "src/d0/f0.txt").unwrap(),
+        b"step4-late-edit"
+    );
+}

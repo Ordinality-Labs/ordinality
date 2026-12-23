@@ -1737,6 +1737,27 @@ impl<'a> TreeCache<'a> {
         base_root: &ObjectId,
         patches: &[(Vec<u8>, TreePatch)],
     ) -> Result<ObjectId, CliError> {
+        self.splice_impl(None, base_root, patches)
+    }
+
+    /// Like [`Self::splice`], writing newly created [`Tree`] objects into
+    /// `write_store` (for example an [`pqvcs_kernel::store::FsStoreBatch`])
+    /// while continuing to read existing ancestor trees through the cache.
+    pub(crate) fn splice_into(
+        &mut self,
+        write_store: &dyn ObjectStore,
+        base_root: &ObjectId,
+        patches: &[(Vec<u8>, TreePatch)],
+    ) -> Result<ObjectId, CliError> {
+        self.splice_impl(Some(write_store), base_root, patches)
+    }
+
+    fn splice_impl(
+        &mut self,
+        write_store: Option<&dyn ObjectStore>,
+        base_root: &ObjectId,
+        patches: &[(Vec<u8>, TreePatch)],
+    ) -> Result<ObjectId, CliError> {
         if patches.is_empty() {
             return Ok(base_root.clone());
         }
@@ -1770,11 +1791,18 @@ impl<'a> TreeCache<'a> {
             kind: EntryKind::Directory,
             target: base_root.clone(),
         };
-        match self.apply_patch(Some(&root_entry), &root_patch, b"", 0, &mut budget)? {
+        match self.apply_patch(
+            write_store,
+            Some(&root_entry),
+            &root_patch,
+            b"",
+            0,
+            &mut budget,
+        )? {
             Some(entry) => Ok(entry.target),
             None => {
                 let empty = Tree::new(Vec::new())?;
-                let id = self.store.put(&empty.encode()?)?;
+                let id = write_store.unwrap_or(self.store).put(&empty.encode()?)?;
                 self.trees.insert(id.clone(), Some(Rc::new(empty)));
                 Ok(id)
             }
@@ -1849,6 +1877,7 @@ impl<'a> TreeCache<'a> {
 
     fn apply_patch(
         &mut self,
+        write_store: Option<&dyn ObjectStore>,
         existing: Option<&TreeEntry>,
         node: &PatchNode,
         prefix: &[u8],
@@ -1903,6 +1932,7 @@ impl<'a> TreeCache<'a> {
                     let child_prefix = join(prefix, name);
                     let child_existing = entries.get(name).cloned();
                     match self.apply_patch(
+                        write_store,
                         child_existing.as_ref(),
                         child_patch,
                         &child_prefix,
@@ -1945,7 +1975,7 @@ impl<'a> TreeCache<'a> {
 
                 let tree = Tree::new(entries.into_values().collect())?;
                 budget.enter(&tree, prefix)?;
-                let new_id = self.store.put(&tree.encode()?)?;
+                let new_id = write_store.unwrap_or(self.store).put(&tree.encode()?)?;
                 self.trees.insert(new_id.clone(), Some(Rc::new(tree)));
                 Ok(Some(Entry {
                     kind: EntryKind::Directory,

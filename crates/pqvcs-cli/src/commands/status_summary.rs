@@ -148,7 +148,7 @@ pub(super) fn path_change_line_stats(
     }
 }
 
-fn kind_name(kind: EntryKind) -> &'static str {
+pub(super) fn kind_name(kind: EntryKind) -> &'static str {
     match kind {
         EntryKind::File => "file",
         EntryKind::Executable => "executable file",

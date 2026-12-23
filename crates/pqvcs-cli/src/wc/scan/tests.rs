@@ -109,7 +109,7 @@ fn set_tree(f: &mut Fixture, entries: &[(&str, Entry)]) {
 
 #[cfg(unix)]
 fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
-    store_file(
+    pqvcs_kernel::chunk::store_file(
         f.repo.store(),
         HashAlgorithm::Sha384,
         bytes,

@@ -560,6 +560,67 @@ fn coverage_needs_one_scope_with_repository_type_and_every_path() {
 }
 
 #[test]
+fn deny_patterns_override_allow_patterns_regardless_of_order() {
+    let mut d = delegation(100, 200);
+    d.scopes = vec![DelegationScope {
+        repository: b"acme/widgets".to_vec(),
+        patterns: vec![
+            b"!Cargo.lock".to_vec(),
+            b"crates/**".to_vec(),
+            b"!crates/secret/**".to_vec(),
+            b"**".to_vec(),
+        ],
+        actions: vec![ActionType::Land],
+    }];
+    let repo = b"acme/widgets";
+    assert_eq!(
+        delegation_covers(
+            &d,
+            &action(ActionType::Land, repo, &[b"crates/a/lib.rs"]),
+            150
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        delegation_covers(&d, &action(ActionType::Land, repo, &[b"Cargo.lock"]), 150),
+        Err(DelegationError::NotCovered { reason: "paths" })
+    );
+    assert_eq!(
+        delegation_covers(
+            &d,
+            &action(
+                ActionType::Land,
+                repo,
+                &[b"crates/a/lib.rs", b"crates/secret/key.rs"]
+            ),
+            150
+        ),
+        Err(DelegationError::NotCovered { reason: "paths" })
+    );
+    let (allow, deny) = split_scope_patterns(&d.scopes[0].patterns);
+    assert_eq!(allow, vec![&b"crates/**"[..], &b"**"[..]]);
+    assert_eq!(deny, vec![&b"Cargo.lock"[..], &b"crates/secret/**"[..]]);
+}
+
+#[test]
+fn deny_only_scope_allows_nothing() {
+    let mut d = delegation(100, 200);
+    d.scopes = vec![DelegationScope {
+        repository: b"acme/widgets".to_vec(),
+        patterns: vec![b"!Cargo.lock".to_vec()],
+        actions: vec![ActionType::Land],
+    }];
+    assert_eq!(
+        delegation_covers(
+            &d,
+            &action(ActionType::Land, b"acme/widgets", &[b"docs/guide.md"]),
+            150
+        ),
+        Err(DelegationError::NotCovered { reason: "paths" })
+    );
+}
+
+#[test]
 fn coverage_needs_the_delegations_agent_run_and_workload() {
     let d = delegation(100, 200);
     let ok = action(ActionType::Land, b"acme/widgets", &[b"src/a"]);

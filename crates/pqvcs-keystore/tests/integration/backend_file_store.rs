@@ -260,11 +260,19 @@ fn each_location_variable_gets_the_key_file() {
         assert_eq!(created, Created::New, "{var}");
         let file = expected.join(entry);
         assert!(file.is_file(), "{var}");
-        let names: Vec<_> = std::fs::read_dir(&expected)
+        let mut names: Vec<_> = std::fs::read_dir(&expected)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(names, vec![OsString::from(entry)], "{var}");
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                OsString::from(pqvcs_keystore::durability_marker_name(entry)),
+                OsString::from(entry),
+            ],
+            "{var}"
+        );
         let again = store.load(entry).unwrap().unwrap();
         assert_eq!(again.key_id(), key.key_id(), "{var}");
     }

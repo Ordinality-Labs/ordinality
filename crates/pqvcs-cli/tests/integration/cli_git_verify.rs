@@ -68,7 +68,7 @@ mod tests {
 
     #[test]
     fn verify_passes_offline_after_git_is_removed() {
-        let ord = OrdHarness::new("git-verify-offline-pass");
+        let ord = OrdHarness::shared("git-verify-offline-pass");
         mixed_git_history(&ord);
         let online = ok(ord_command(&ord, &["verify"]));
         assert!(stdout(&online).starts_with("verified "), "{online:?}");
@@ -81,7 +81,7 @@ mod tests {
 
     #[test]
     fn verify_without_git_fails_at_the_first_operation_naming_a_missing_bridge_object() {
-        let ord = OrdHarness::new("git-verify-missing-object");
+        let ord = OrdHarness::shared("git-verify-missing-object");
         mixed_git_history(&ord);
         let (position, commit_id) = observed_commit(&ord);
         {

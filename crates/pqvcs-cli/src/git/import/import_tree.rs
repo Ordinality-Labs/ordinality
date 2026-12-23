@@ -1,14 +1,14 @@
 use super::*;
 
 pub(super) fn flatten_tree(
-    repo: &Repo,
+    object_store: &dyn ObjectStore,
     tree: &ObjectId,
     prefix: &[u8],
     out: &mut BTreeMap<Vec<u8>, Entry>,
 ) -> Result<(), CliError> {
     #[cfg(test)]
     record_flatten_tree_call();
-    let mut cache = TreeCache::new(repo.store());
+    let mut cache = TreeCache::new(object_store);
     flatten_tree_cached(&mut cache, tree, prefix, out)
 }
 
