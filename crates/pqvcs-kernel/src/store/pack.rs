@@ -236,8 +236,8 @@ pub(crate) fn list_orphaned_packs(packs_dir: &Path) -> io::Result<Vec<(PathBuf, 
 /// Opens, validates, and CRC32C-verifies an `.idx` file, returning its in-memory
 /// sorted digest table.
 pub(super) fn load_index(idx_path: &Path) -> io::Result<LoadedPackIndex> {
-    let file = regular_file::open(idx_path, false)?;
-    let len = file.metadata()?.len();
+    let (file, metadata) = regular_file::open_with_metadata(idx_path, false)?;
+    let len = metadata.len();
     if len > MAX_IDX_LEN {
         return Err(invalid_data("pack index exceeds maximum size"));
     }

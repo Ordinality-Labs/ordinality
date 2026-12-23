@@ -45,18 +45,20 @@ fn check_object_len(len: u64) -> io::Result<()> {
     Ok(())
 }
 
-// Extra spare capacity so `read_to_end` can probe for EOF without a trailing reallocation.
-const READ_EOF_HEADROOM: u64 = 32;
-
 fn read_object(path: &Path) -> io::Result<Vec<u8>> {
-    let file = regular_file::open(path, false)?;
-    let len = file.metadata()?.len();
-    read_object_from(file, len)
+    let (file, metadata) = regular_file::open_with_metadata(path, false)?;
+    read_object_from(file, metadata.len())
 }
 
-fn read_object_from(reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8>> {
+fn read_object_from(mut reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8>> {
     check_object_len(hinted_len)?;
-    let capacity = usize::try_from(hinted_len.saturating_add(READ_EOF_HEADROOM)).map_err(|_| {
+    let hinted_usize = usize::try_from(hinted_len).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::OutOfMemory,
+            "object length exceeds addressable memory",
+        )
+    })?;
+    let buf_len = hinted_usize.checked_add(1).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::OutOfMemory,
             "object length exceeds addressable memory",
@@ -64,13 +66,35 @@ fn read_object_from(reader: impl Read, hinted_len: u64) -> io::Result<Vec<u8>> {
     })?;
     let mut bytes = Vec::new();
     bytes
-        .try_reserve_exact(capacity)
+        .try_reserve_exact(buf_len)
         .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
-    reader
-        .take(MAX_OBJECT_LEN.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_OBJECT_LEN) {
-        return Err(object_too_large());
+    bytes.resize(buf_len, 0);
+
+    let mut filled: usize = 0;
+    let mut saw_read = false;
+    while !saw_read || filled < hinted_usize {
+        let Some(dst) = bytes.get_mut(filled..) else {
+            break;
+        };
+        match reader.read(dst) {
+            Ok(0) => break,
+            Ok(n) => {
+                saw_read = true;
+                filled = filled.saturating_add(n);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    bytes.truncate(filled);
+
+    if filled > hinted_usize {
+        let filled_u64 = u64::try_from(filled).map_err(|_| object_too_large())?;
+        let remaining = MAX_OBJECT_LEN.saturating_add(1).saturating_sub(filled_u64);
+        reader.take(remaining).read_to_end(&mut bytes)?;
+        if u64::try_from(bytes.len()).map_or(true, |len| len > MAX_OBJECT_LEN) {
+            return Err(object_too_large());
+        }
     }
     Ok(bytes)
 }

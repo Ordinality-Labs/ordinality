@@ -47,9 +47,9 @@ fn read_object_from_preallocates_for_typical_object() {
     let bytes = read_object_from(&mut reader, payload.len() as u64).unwrap();
 
     assert_eq!(bytes, payload);
-    assert!(
-        reader.reads <= 2,
-        "expected at most 2 read() calls, got {}",
+    assert_eq!(
+        reader.reads, 1,
+        "expected exactly 1 read() call, got {}",
         reader.reads
     );
 }
@@ -61,9 +61,9 @@ fn read_object_from_handles_empty_object() {
     let bytes = read_object_from(&mut reader, 0).unwrap();
 
     assert!(bytes.is_empty());
-    assert!(
-        reader.reads <= 2,
-        "expected at most 2 read() calls, got {}",
+    assert_eq!(
+        reader.reads, 1,
+        "expected exactly 1 read() call, got {}",
         reader.reads
     );
 }
@@ -100,6 +100,101 @@ fn read_object_from_rejects_oversized_hint_before_reading() {
 
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert_eq!(reader.reads, 0);
+}
+
+struct ChunkedReader<'a> {
+    data: &'a [u8],
+    chunk_size: usize,
+    reads: usize,
+}
+
+impl<'a> ChunkedReader<'a> {
+    fn new(data: &'a [u8], chunk_size: usize) -> Self {
+        Self {
+            data,
+            chunk_size,
+            reads: 0,
+        }
+    }
+}
+
+impl Read for ChunkedReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reads += 1;
+        let n = self.data.len().min(buf.len()).min(self.chunk_size);
+        buf[..n].copy_from_slice(&self.data[..n]);
+        self.data = &self.data[n..];
+        Ok(n)
+    }
+}
+
+#[test]
+fn read_object_from_handles_chunked_short_reads() {
+    let payload: Vec<u8> = (0u8..100).collect();
+    let mut reader = ChunkedReader::new(&payload, 17);
+
+    let bytes = read_object_from(&mut reader, payload.len() as u64).unwrap();
+
+    assert_eq!(bytes, payload);
+    // 100 bytes in 17-byte chunks takes 6 reads (5*17 + 15) with no trailing EOF probe.
+    assert_eq!(reader.reads, 6);
+}
+
+#[test]
+fn read_object_from_handles_concurrent_growth_within_limit() {
+    let payload: Vec<u8> = (0u8..200).collect();
+    let mut reader = CountingReader::new(payload.as_slice());
+
+    let bytes = read_object_from(&mut reader, 64).unwrap();
+
+    assert_eq!(bytes, payload);
+}
+
+#[test]
+fn read_object_from_handles_concurrent_growth_from_empty_hint() {
+    let payload: Vec<u8> = (0u8..42).collect();
+    let mut reader = CountingReader::new(payload.as_slice());
+
+    let bytes = read_object_from(&mut reader, 0).unwrap();
+
+    assert_eq!(bytes, payload);
+}
+
+struct InterruptedReader<'a> {
+    data: &'a [u8],
+    interrupt_every_other: bool,
+    step: usize,
+}
+
+impl Read for InterruptedReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.step += 1;
+        if self.interrupt_every_other && self.step % 2 == 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "simulated EINTR",
+            ));
+        }
+        let n = self.data.len().min(buf.len()).min(16);
+        buf[..n].copy_from_slice(&self.data[..n]);
+        self.data = &self.data[n..];
+        Ok(n)
+    }
+}
+
+#[test]
+fn read_object_from_retries_on_interrupted() {
+    let payload: Vec<u8> = (0u8..50).collect();
+    let mut reader = InterruptedReader {
+        data: &payload,
+        interrupt_every_other: true,
+        step: 0,
+    };
+
+    let bytes = read_object_from(&mut reader, payload.len() as u64).unwrap();
+
+    assert_eq!(bytes, payload);
+    assert!(reader.step > 4);
 }
 
 #[cfg(unix)]
