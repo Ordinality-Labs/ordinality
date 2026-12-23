@@ -321,6 +321,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
             Some(AgentCommand::Diff(diff_args)) if diff_args.json => Some("agent diff"),
+            Some(AgentCommand::Policy(policy_args)) if policy_args.json => Some("agent policy"),
             Some(AgentCommand::Close(close_args)) if close_args.json => Some("agent close"),
             _ => None,
         },
