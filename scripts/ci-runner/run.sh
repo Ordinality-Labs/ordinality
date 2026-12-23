@@ -5,25 +5,55 @@
 #   scripts/ci-runner/run.sh                # check jobs until stopped (Ctrl-C or kill)
 #   scripts/ci-runner/run.sh --once         # take one job and exit
 #   scripts/ci-runner/run.sh --build-only   # build or update the image and exit
-#   scripts/ci-runner/run.sh --warm-cache   # seed the check caches from remote main
+#   scripts/ci-runner/run.sh --warm-cache [--if-stale] [--wait-timeout SECS]
+#                                           # seed the check caches from remote main
 #
 # The repository variable ORD_RUNNER=ord-local routes the Linux check job here. One run can
 # also be sent here with `gh workflow run check.yml --ref <branch> -f runner=ord-local`.
 # Needs: podman, gh logged in with admin on the repository (for the registration token).
 set -euo pipefail
-once= build_only= warm_cache=
-for arg in "$@"; do
-  case "$arg" in
-    --once) once=1 ;;
-    --build-only) build_only=1 ;;
-    --warm-cache) warm_cache=1 ;;
-    *) echo "usage: $0 [--once] [--build-only | --warm-cache]" >&2; exit 2 ;;
+once= build_only= warm_cache= if_stale=
+wait_timeout_arg=
+usage() {
+  echo "usage: $0 [--once] [--build-only | --warm-cache [--if-stale]] [--wait-timeout SECS]" >&2
+  exit 2
+}
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --once) once=1; shift ;;
+    --build-only) build_only=1; shift ;;
+    --warm-cache) warm_cache=1; shift ;;
+    --if-stale) if_stale=1; shift ;;
+    --wait-timeout)
+      [[ $# -ge 2 ]] || usage
+      wait_timeout_arg="$2"
+      shift 2
+      ;;
+    --wait-timeout=*)
+      wait_timeout_arg="${1#--wait-timeout=}"
+      shift
+      ;;
+    *) usage ;;
   esac
 done
+if [[ -n "$if_stale" && -z "$warm_cache" ]]; then
+  echo "--if-stale requires --warm-cache" >&2
+  exit 2
+fi
 if [[ -n "$warm_cache" && ( -n "$once$build_only" || "${ORD_CACHE:-1}" = 0 ) ]]; then
   echo "--warm-cache requires caching enabled and no other flags" >&2
   exit 2
 fi
+warm_wait_timeout="${wait_timeout_arg:-${ORD_WARM_WAIT_TIMEOUT:-300}}"
+refresh_wait_timeout="${wait_timeout_arg:-${ORD_CACHE_REFRESH_WAIT_TIMEOUT:-60}}"
+refresh_check_interval="${ORD_REFRESH_CHECK_INTERVAL:-5}"
+main_poll_interval="${ORD_MAIN_POLL_INTERVAL:-60}"
+for timeout_val in "$warm_wait_timeout" "$refresh_wait_timeout" "$main_poll_interval"; do
+  if [[ ! "$timeout_val" =~ ^[0-9]+$ ]]; then
+    echo "timeout/interval must be a non-negative integer: $timeout_val" >&2
+    exit 2
+  fi
+done
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="${ORD_REPO:-}"
@@ -49,21 +79,21 @@ volumes=()
 rw_volumes=()
 runner_env=()
 cache_lock=
+refresh_lock=
 LABELS=ord-local
 CPUS="${ORD_RUNNER_CPUS:-6}"
 MEMORY="${ORD_RUNNER_MEMORY:-7g}"
 if [[ -z "$build_only" && "${ORD_CACHE:-1}" != 0 ]]; then
   CACHE_DIR="${ORD_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/ord-ci}"
   if mkdir -p "$CACHE_DIR"/{cargo-registry,cargo-git,advisory-dbs,sccache} &&
-    { exec {cache_lock}>>"$CACHE_DIR/.lock"; }; then
+    { exec {cache_lock}>>"$CACHE_DIR/.lock"; } &&
+    { exec {refresh_lock}>>"$CACHE_DIR/.refresh-lock"; }; then
     CACHE_DIR="$(cd "$CACHE_DIR" && pwd -P)"
     # Podman's overlay lowerdirs must stay unchanged while a check container uses them.
-    if [[ -n "$warm_cache" ]]; then
-      if ! flock -xn "$cache_lock"; then
-        echo "Cache is in use at $CACHE_DIR. Stop the check runners before warming it." >&2
-        exit 1
-      fi
-    fi
+    # Lock order is always refresh_lock -> cache_lock:
+    # - Check containers take shared refresh_lock, then shared cache_lock, then drop refresh_lock.
+    # - Cache warmers take exclusive refresh_lock (gating new containers) then bounded exclusive
+    #   cache_lock (waiting for active containers to finish) before mounting rw_volumes.
     volumes=(
       --userns=keep-id:uid=1001,gid=1001
       -v "$CACHE_DIR/cargo-registry:/home/runner/.cargo/registry:O"
@@ -108,6 +138,44 @@ if [ -n "$build_only" ]; then
   echo "image $IMAGE is ready"
   exit 0
 fi
+remote_main_sha() {
+  git ls-remote "https://github.com/$REPO.git" refs/heads/main 2>/dev/null | awk 'NR==1 {print $1}'
+}
+
+cache_is_stale() {
+  [[ -n "${CACHE_DIR:-}" ]] || return 1
+  local remote_sha warmed_sha
+  remote_sha="$(remote_main_sha)" || return 1
+  [[ -n "$remote_sha" ]] || return 1
+  warmed_sha="$(cat "$CACHE_DIR/.warmed-sha" 2>/dev/null || true)"
+  [[ "$remote_sha" != "$warmed_sha" ]]
+}
+
+flock_x_bounded() {
+  local fd="$1" timeout="$2"
+  if [[ "$timeout" -eq 0 ]]; then
+    flock -xn "$fd"
+  else
+    flock -x -w "$timeout" "$fd"
+  fi
+}
+
+refresh_in_progress() {
+  [[ -n "$refresh_lock" ]] || return 1
+  if flock -sn "$refresh_lock"; then
+    flock -u "$refresh_lock"
+    return 1
+  fi
+  return 0
+}
+
+container_is_idle() {
+  local cname="$1" procs
+  procs="$(podman top "$cname" comm 2>/dev/null)" || return 1
+  grep -Eq '^[[:space:]]*Runner\.Listener[[:space:]]*$' <<< "$procs" &&
+    ! grep -Eq '^[[:space:]]*Runner\.Worker[[:space:]]*$' <<< "$procs"
+}
+
 warm_host_cache() {
   # Fetch on the host using its own Git credential helper. The container only
   # receives the tracked files from the canonical main tip over stdin.
@@ -133,31 +201,81 @@ warm_host_cache() {
 }
 
 maybe_refresh_cache() {
-  [[ -n "$cache_lock" ]] || return 0
+  [[ -n "$cache_lock" && -n "$refresh_lock" ]] || return 0
   local remote_sha warmed_sha
-  remote_sha="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2>/dev/null | awk 'NR==1 {print $1}')" || return 0
+  remote_sha="$(remote_main_sha)" || return 0
   [[ -n "$remote_sha" ]] || return 0
   warmed_sha="$(cat "$CACHE_DIR/.warmed-sha" 2>/dev/null || true)"
   [[ "$remote_sha" != "$warmed_sha" ]] || return 0
-  # Only warm when no other runner holds a shared or exclusive lock on the cache.
-  if ! flock -xn "$cache_lock"; then
-    echo "$(date -Is) cache refresh skipped; another runner holds $CACHE_DIR/.lock" >&2
+  # Coordinate refreshes via refresh_lock so concurrent runners drain instead of
+  # repeatedly skipping updates while shared cache locks overlap.
+  if ! flock -xn "$refresh_lock"; then
+    echo "$(date -Is) cache refresh already in progress; waiting before next job" >&2
+    flock -s "$refresh_lock"
+    flock -u "$refresh_lock"
     return 0
   fi
-  # Re-check after acquiring the exclusive lock in case another runner just warmed it.
+  # Re-check after acquiring refresh_lock in case another runner just warmed it.
   warmed_sha="$(cat "$CACHE_DIR/.warmed-sha" 2>/dev/null || true)"
   if [[ "$remote_sha" != "$warmed_sha" ]]; then
-    if ! warm_host_cache; then
-      echo "$(date -Is) warning: automatic cache refresh failed; continuing with existing cache" >&2
+    if flock_x_bounded "$cache_lock" "$refresh_wait_timeout"; then
+      warmed_sha="$(cat "$CACHE_DIR/.warmed-sha" 2>/dev/null || true)"
+      if [[ "$remote_sha" != "$warmed_sha" ]]; then
+        if ! warm_host_cache; then
+          echo "$(date -Is) warning: automatic cache refresh failed; continuing with existing cache" >&2
+        fi
+      fi
+      flock -u "$cache_lock"
+    else
+      echo "$(date -Is) cache refresh timed out after ${refresh_wait_timeout}s waiting for active runners; continuing with existing cache" >&2
     fi
   fi
-  flock -u "$cache_lock"
+  flock -u "$refresh_lock"
 }
 
 if [[ -n "$warm_cache" ]]; then
-  warm_host_cache
-  exit 0
+  if [[ -n "$if_stale" ]]; then
+    remote_sha="$(remote_main_sha)" || true
+    warmed_sha="$(cat "$CACHE_DIR/.warmed-sha" 2>/dev/null || true)"
+    if [[ -n "$remote_sha" && "$remote_sha" == "$warmed_sha" ]]; then
+      echo "$(date -Is) Cache at $CACHE_DIR is already warm at $remote_sha"
+      exit 0
+    fi
+  fi
+  if ! flock_x_bounded "$refresh_lock" "$warm_wait_timeout"; then
+    echo "Another cache refresh holds $CACHE_DIR/.refresh-lock after waiting ${warm_wait_timeout}s." >&2
+    exit 1
+  fi
+  if ! flock_x_bounded "$cache_lock" "$warm_wait_timeout"; then
+    flock -u "$refresh_lock"
+    echo "Cache is still in use at $CACHE_DIR after waiting ${warm_wait_timeout}s for active runners to finish." >&2
+    exit 1
+  fi
+  warm_status=0
+  if [[ -n "$if_stale" ]]; then
+    remote_sha="$(remote_main_sha)" || true
+    warmed_sha="$(cat "$CACHE_DIR/.warmed-sha" 2>/dev/null || true)"
+    if [[ -n "$remote_sha" && "$remote_sha" == "$warmed_sha" ]]; then
+      echo "$(date -Is) Cache at $CACHE_DIR is already warm at $remote_sha"
+    else
+      warm_host_cache || warm_status=$?
+    fi
+  else
+    warm_host_cache || warm_status=$?
+  fi
+  flock -u "$cache_lock"
+  flock -u "$refresh_lock"
+  exit "$warm_status"
 fi
+
+active_container=
+cleanup_active_container() {
+  if [[ -n "$active_container" ]]; then
+    podman stop -t 10 "$active_container" >/dev/null 2>&1 || true
+  fi
+  exit 143
+}
+trap cleanup_active_container INT TERM
 
 backoff=5
 wait_before_retry() {
@@ -202,32 +320,60 @@ while :; do
   # GitHub's launcher turns a version-deprecation rejection into exit 0 unless
   # ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE is set, which would skip the backoff below.
   failed=0
-  if [[ -n "$cache_lock" ]]; then
+  stopped_for_refresh=0
+  if [[ -n "$cache_lock" && -n "$refresh_lock" ]]; then
+    flock -s "$refresh_lock"
     flock -s "$cache_lock"
+    flock -u "$refresh_lock"
   fi
-  if RUNNER_TOKEN="$token" podman run --rm --name "$name" \
+  active_container="$name"
+  RUNNER_TOKEN="$token" podman run --rm --name "$name" \
     --cpus "$CPUS" --memory "$MEMORY" \
     -e RUNNER_URL="https://github.com/$REPO" -e RUNNER_TOKEN -e RUNNER_NAME="$name" \
     -e RUNNER_LABELS="$LABELS" -e CARGO_BUILD_JOBS="$CPUS" \
     "${volumes[@]}" "${runner_env[@]}" \
     -e ACTIONS_RUNNER_RETURN_VERSION_DEPRECATED_EXIT_CODE=1 \
-    "$IMAGE"; then
-    backoff=5
-  else
-    status=$?
-    failed=1
-    echo "$(date -Is) runner $name exited with $status" >&2
-    if [ -n "$once" ]; then
-      if [[ -n "$cache_lock" ]]; then
-        flock -u "$cache_lock"
+    "$IMAGE" &
+  container_pid=$!
+  last_main_poll="$SECONDS"
+  while kill -0 "$container_pid" 2>/dev/null; do
+    need_refresh=0
+    if refresh_in_progress; then
+      need_refresh=1
+    elif [[ -n "$cache_lock" && $((SECONDS - last_main_poll)) -ge "$main_poll_interval" ]]; then
+      last_main_poll="$SECONDS"
+      if cache_is_stale; then
+        need_refresh=1
       fi
-      exit "$status"
     fi
-  fi
+    if [[ "$need_refresh" -eq 1 ]] && container_is_idle "$name"; then
+      echo "$(date -Is) stopping idle runner $name to refresh cache"
+      stopped_for_refresh=1
+      podman stop -t 10 "$name" >/dev/null 2>&1 || true
+      break
+    fi
+    sleep "$refresh_check_interval"
+  done
+  status=0
+  wait "$container_pid" || status=$?
+  active_container=
   if [[ -n "$cache_lock" ]]; then
     flock -u "$cache_lock"
   fi
   unset token
+  if [[ "$stopped_for_refresh" -eq 1 ]]; then
+    backoff=5
+    continue
+  fi
+  if [[ "$status" -eq 0 ]]; then
+    backoff=5
+  else
+    failed=1
+    echo "$(date -Is) runner $name exited with $status" >&2
+    if [ -n "$once" ]; then
+      exit "$status"
+    fi
+  fi
   [ -n "$once" ] && break
   if [ "$failed" -eq 1 ]; then
     wait_before_retry

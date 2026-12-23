@@ -955,7 +955,7 @@ class CiScopeTest(unittest.TestCase):
         linux_only_paths = (
             ("scripts/check.sh", "true", "true"),
             ("scripts/cargo-env.sh", "true", "false"),
-            ("scripts/sccache-probe.sh", "false", "false"),
+            ("scripts/sccache-probe.sh", "true", "false"),
         )
         for path, expected_automation, expected_cache_pruning in linux_only_paths:
             with self.subTest(linux_only=path):
