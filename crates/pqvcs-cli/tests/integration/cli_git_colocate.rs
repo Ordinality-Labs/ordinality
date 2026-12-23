@@ -22,6 +22,7 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use super::*;
+    use crate::common::git::{colocated_repo, colocated_with_save_repo};
     use crate::git_common::init_git;
 
     fn tree(path: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
@@ -345,8 +346,7 @@ mod tests {
 
     #[test]
     fn ownership_refusal_turns_the_bridge_off_before_config_or_ref_writes() {
-        let ord = OrdHarness::shared("colocate-unsafe-git");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("colocate-unsafe-git");
         let probe = GitProbe::new(&ord);
         let dot_git = ord.work().join(".git");
         let before = tree(&dot_git);
@@ -415,8 +415,7 @@ mod tests {
 
     #[test]
     fn read_only_commands_do_not_run_the_bridge_or_snapshot() {
-        let ord = OrdHarness::shared("colocate-read-only");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("colocate-read-only");
         fs::write(
             ord.work().join("unsnapshotted.txt"),
             "working-copy change\n",
@@ -446,8 +445,7 @@ mod tests {
 
     #[test]
     fn verify_works_offline_on_a_colocated_repo_without_running_the_bridge() {
-        let ord = OrdHarness::shared("colocate-offline-verify");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("colocate-offline-verify");
         fs::rename(ord.work().join(".git"), ord.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&ord);
         let oplog = ord.work().join(".ord/oplog");
@@ -587,9 +585,7 @@ mod tests {
 
     #[test]
     fn explicit_git_sync_retries_branch_deferred_by_merge() {
-        let ord = OrdHarness::shared("colocate-deferred-merge-sync");
-        ok(ord_command(&ord, &["init"]));
-        ok(ord_command(&ord, &["save", "--allow-empty", "-m", "base"]));
+        let ord = colocated_with_save_repo("colocate-deferred-merge-sync");
         let base_tip = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
 
         git_ok(&ord, &["checkout", "-q", "-b", "topic"]);
@@ -621,18 +617,13 @@ mod tests {
 
     #[test]
     fn verify_accepts_colocated_repo_with_exported_commits() {
-        let ord = OrdHarness::shared("colocate-verify-with-commits");
-        ok(ord_command(&ord, &["init"]));
-        fs::write(ord.work().join("hello.txt"), b"hello\n").unwrap();
-        ok(ord_command(&ord, &["save", "-m", "first commit"]));
+        let ord = colocated_with_save_repo("colocate-verify-with-commits");
         ok(ord_command(&ord, &["verify"]));
     }
 
     #[test]
     fn explicit_git_sync_does_not_resurrect_git_deleted_branch() {
-        let ord = OrdHarness::shared("colocate-sync-deleted-branch");
-        ok(ord_command(&ord, &["init"]));
-        ok(ord_command(&ord, &["save", "--allow-empty", "-m", "base"]));
+        let ord = colocated_with_save_repo("colocate-sync-deleted-branch");
         git_ok(&ord, &["checkout", "-q", "-b", "other"]);
         git_ok(&ord, &["branch", "-D", "main"]);
 
@@ -676,8 +667,7 @@ mod tests {
 
     #[test]
     fn git_sync_reports_import_export_refs_and_noop() {
-        let ord = OrdHarness::shared("colocate-sync-stats");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("colocate-sync-stats");
 
         // 1. Report imported commits from Git.
         fs::write(ord.work().join("from-git.txt"), b"from git\n").unwrap();
@@ -733,10 +723,7 @@ mod tests {
     fn runtime_commands_refuse_symlinked_dot_git_and_leave_foreign_repo_untouched() {
         use std::os::unix::fs::symlink;
 
-        let sor = OrdHarness::shared("runtime-symlink-dot-git");
-        ok(ord_command(&sor, &["init"]));
-        fs::write(sor.work().join("local.txt"), b"local\n").unwrap();
-        ok(ord_command(&sor, &["save", "-m", "initial"]));
+        let sor = colocated_with_save_repo("runtime-symlink-dot-git");
 
         // Set up a separate foreign Git repository with its own commit.
         let foreign = OrdHarness::shared("foreign-git-repo");
@@ -780,10 +767,7 @@ mod tests {
 
     #[test]
     fn runtime_commands_refuse_gitfile_missing_dot_git_and_missing_git_config() {
-        let sor = OrdHarness::shared("runtime-invalid-dot-git");
-        ok(ord_command(&sor, &["init"]));
-        fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
-        ok(ord_command(&sor, &["save", "-m", "one"]));
+        let sor = colocated_with_save_repo("runtime-invalid-dot-git");
 
         // 1. Missing .git/config in a colocated repository fails closed.
         let saved_config = fs::read(sor.work().join(".git/config")).unwrap();
@@ -832,10 +816,9 @@ mod tests {
 
     #[test]
     fn runtime_commands_refuse_post_colocation_bare_and_worktree_on_fresh_and_cached_reads() {
-        let sor = OrdHarness::shared("runtime-bare-worktree");
-        ok(ord_command(&sor, &["init"]));
-        fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
-        ok(ord_command(&sor, &["save", "-m", "one"]));
+        let sor = colocated_with_save_repo("runtime-bare-worktree");
+        // Warm config-cache for this instantiated worktree before tampering it.
+        ok(ord_command(&sor, &["status"]));
 
         // Cache hit path: tamper config-cache to bare = true without touching .git/config.
         let cache_path = sor.work().join(".ord/git/config-cache");
@@ -893,10 +876,7 @@ mod tests {
     fn runtime_commands_succeed_under_symlinked_parent_directory() {
         use std::os::unix::fs::symlink;
 
-        let sor = OrdHarness::shared("runtime-symlink-parent");
-        ok(ord_command(&sor, &["init"]));
-        fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
-        ok(ord_command(&sor, &["save", "-m", "one"]));
+        let sor = colocated_with_save_repo("runtime-symlink-parent");
 
         let link_work = sor.dir().join("work-link");
         symlink(sor.work(), &link_work).unwrap();
