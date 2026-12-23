@@ -36,3 +36,45 @@ fn type_names_cover_every_type() {
     assert_eq!(type_name(99), "type 99");
     assert_eq!(type_name(0), "type 0");
 }
+
+#[test]
+fn render_options_respect_terminal_and_no_color() {
+    assert_eq!(
+        resolve_render_options(GraphStyleArg::Auto, true, true, true),
+        RenderOptions {
+            style: GraphStyle::Unicode,
+            use_color: true,
+        }
+    );
+    assert_eq!(
+        resolve_render_options(GraphStyleArg::Auto, false, false, true),
+        RenderOptions::ascii_plain()
+    );
+    assert_eq!(
+        resolve_render_options(GraphStyleArg::Auto, false, true, false),
+        RenderOptions::ascii_plain()
+    );
+    assert_eq!(
+        resolve_render_options(GraphStyleArg::Unicode, false, false, false),
+        RenderOptions {
+            style: GraphStyle::Unicode,
+            use_color: false,
+        }
+    );
+    assert_eq!(
+        resolve_render_options(GraphStyleArg::Ascii, true, false, false),
+        RenderOptions {
+            style: GraphStyle::Ascii,
+            use_color: true,
+        }
+    );
+}
+
+#[test]
+fn env_guard_controls_no_color_detection() {
+    let mut guard = crate::env::EnvGuard::new();
+    guard.remove("NO_COLOR");
+    assert!(crate::env::var_os("NO_COLOR").is_none());
+    guard.set("NO_COLOR", "1");
+    assert!(crate::env::var_os("NO_COLOR").is_some());
+}

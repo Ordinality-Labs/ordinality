@@ -1,6 +1,6 @@
 //! Pure-Rust deterministic line-level 3-way text merge (diff3).
 //!
-//! Merges `(current, base, other)` for UTF-8 text files without NUL bytes:
+//! Merges `(current, base, other)` for UTF-8 text files with no NUL in the first 8000 bytes (as Git):
 //! - Non-overlapping hunks and identical edits on both sides merge cleanly.
 //! - Overlapping edits emit diff3 conflict markers (`CURRENT_MARKER`,
 //!   `BASE_MARKER`, `OTHER_MARKER`, `END_MARKER`) only around conflicting hunks,
@@ -56,9 +56,18 @@ impl MergeOutcome {
 /// 3-way text merge.
 pub const MERGE_BINARY_SNIFF_LEN: usize = 8_192;
 
-/// Returns `true` when `bytes` is valid UTF-8 and contains no NUL (`0x00`) byte.
+/// Number of leading bytes searched for a NUL, matching Git's `buffer_is_binary`.
+pub const BINARY_DETECTION_WINDOW: usize = 8000;
+
+/// Returns `true` when `bytes` has a NUL (`0x00`) byte in its first
+/// [`BINARY_DETECTION_WINDOW`] bytes, the same rule Git uses.
+pub fn looks_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(BINARY_DETECTION_WINDOW).any(|&b| b == 0)
+}
+
+/// Returns `true` when `bytes` is valid UTF-8 and not [`looks_binary`].
 pub fn is_utf8_text(bytes: &[u8]) -> bool {
-    !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+    !looks_binary(bytes) && std::str::from_utf8(bytes).is_ok()
 }
 
 /// Returns `true` when a leading `prefix` of a file can still be valid UTF-8
@@ -67,7 +76,7 @@ pub fn is_utf8_text(bytes: &[u8]) -> bool {
 /// allowed so valid UTF-8 files straddling the prefix boundary are not falsely
 /// classified as binary.
 pub fn is_utf8_text_prefix(prefix: &[u8], truncated: bool) -> bool {
-    if prefix.contains(&0) {
+    if looks_binary(prefix) {
         return false;
     }
     match std::str::from_utf8(prefix) {
@@ -583,5 +592,30 @@ b\n";
         let truncated_char = b"hello\xf0\x9f";
         assert!(is_utf8_text_prefix(truncated_char, true));
         assert!(!is_utf8_text_prefix(truncated_char, false));
+    }
+
+    #[test]
+    fn nul_past_detection_window_is_text_and_inside_is_binary() {
+        let mut late = vec![b'a'; BINARY_DETECTION_WINDOW];
+        late.push(0);
+        assert!(!looks_binary(&late));
+        assert!(is_utf8_text(&late));
+        assert!(is_utf8_text_prefix(&late, true));
+        let mut edge = vec![b'a'; BINARY_DETECTION_WINDOW - 1];
+        edge.push(0);
+        assert!(looks_binary(&edge));
+        assert!(!is_utf8_text(&edge));
+        assert!(!is_utf8_text_prefix(&edge, true));
+    }
+
+    #[test]
+    fn late_nul_files_merge_cleanly() {
+        let pad = "x\n".repeat(BINARY_DETECTION_WINDOW);
+        let base = format!("a\n{pad}b\0\nc\n");
+        let ours = base.replacen("a\n", "A\n", 1);
+        let theirs = base.replacen("c\n", "C\n", 1);
+        let want = format!("A\n{pad}b\0\nC\n");
+        let out = merge_text(ours.as_bytes(), base.as_bytes(), theirs.as_bytes());
+        assert_eq!(out, MergeOutcome::Clean(want.into_bytes()));
     }
 }
