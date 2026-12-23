@@ -45,7 +45,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
 use crate::common::fixture::{copy_dir, frames, verify_at, write_frames};
-use crate::common::{OrdHarness, TestDir};
+use crate::common::{checked_action as git_ok, OrdHarness, TestDir};
 use crate::git_common::{git, git_executable, isolate_git};
 
 const CASES: u32 = 100;
@@ -160,11 +160,6 @@ fn git_stdin(ord: &OrdHarness, args: &[&str], input: &[u8]) -> Output {
     child
         .wait_with_output()
         .expect("run Git in the scratch repository")
-}
-
-fn git_ok(output: Output, what: &str) -> Vec<u8> {
-    assert!(output.status.success(), "{what}: {output:?}");
-    output.stdout
 }
 
 /// A commit body with fixed identity and timestamps, well-formed per
