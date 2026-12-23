@@ -448,10 +448,9 @@ fn check_repo_config_regular_rejects_oversized_and_non_regular_files() {
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
-        mkfifoat(CWD, &cfg, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&cfg, "0600");
         assert!(matches!(
             check_repo_config_regular(&git_dir, false),
             Err(CliError::GitData(_))

@@ -366,7 +366,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn read_bounded_and_trust_anchors_reject_fifos_and_symlinks_without_blocking() {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
         let dir = TempDir::new("unix-nonregular");
@@ -374,7 +373,7 @@ mod tests {
         fs::write(&regular, b"regular").unwrap();
 
         let fifo = dir.0.join("input.fifo");
-        mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&fifo, "0600");
 
         assert!(matches!(
             read_bounded(&fifo, "source proof"),
@@ -412,7 +411,7 @@ mod tests {
         fs::remove_file(anchor_dir.join("linked.pub")).unwrap();
 
         // FIFO entry inside a trust-anchor directory is rejected without blocking.
-        mkfifoat(CWD, anchor_dir.join("entry.fifo"), Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&anchor_dir.join("entry.fifo"), "0600");
         let err = load_trust_anchor_path(&anchor_dir, &mut keys).unwrap_err();
         assert!(
             matches!(err, CliError::Proof(ref msg) if msg.contains("not a regular file")),
