@@ -54,6 +54,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks"),
     "scripts/ci-scope-graph.py": ("test_ci_scope",),
+    "scripts/sccache-probe.sh": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_githooks",),
     "scripts/check.sh": ("test_githooks", "test_sparse_registry_config"),
     "scripts/check.ps1": ("test_check_ps1", "test_sparse_registry_config"),
@@ -69,15 +70,20 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
+    "actions/setup-rust-toolchain/action.yml": ("test_ci_scope",),
+    "Cargo.toml": ("test_ci_scope", "test_stitch_snapshot"),
+    "AGENTS.md": ("test_stitch_snapshot",),
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
+    "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".githooks/", ("test_githooks",)),
+    ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
 )
 
