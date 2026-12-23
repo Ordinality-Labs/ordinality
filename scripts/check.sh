@@ -337,6 +337,46 @@ for pkg in meta["packages"]:
     cargo test --locked --doc "${doctest_pkg_args[@]}" ${feature_args[@]+"${feature_args[@]}"} "$@"
 }
 
+run_wire_table_checks() {
+    step "M4 wire table check" "$python" docs/m4/gen_wire_table.py --check
+    step "M7 wire table check" "$python" docs/m7/gen_wire_table.py --check
+}
+
+run_m8_static_conformance_suites() {
+    local suite_path
+    local m8_static_suites=()
+    while IFS= read -r suite_path; do
+        [[ -n "$suite_path" ]] && m8_static_suites+=("$suite_path")
+    done < <(LC_ALL=C find docs/m8 -maxdepth 1 -type f -name 'test_*.py' ! -name 'test_qualification_cases.py' | LC_ALL=C sort)
+    if [[ ${#m8_static_suites[@]} -eq 0 ]]; then
+        echo "No static conformance suites found in docs/m8." >&2
+        return 1
+    fi
+    "$python" -m unittest "${m8_static_suites[@]}"
+}
+
+run_static_conformance_suites() {
+    local suite_dir
+    for suite_dir in docs/m4 docs/m5 docs/m6 docs/m7; do
+        step "conformance suites ($suite_dir)" "$python" -m unittest discover -s "$suite_dir" -p 'test_*.py'
+    done
+    step "conformance suites (docs/m8 static)" run_m8_static_conformance_suites
+}
+
+run_binary_conformance_suites() {
+    local target_dir ord_bin
+    target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
+    ord_bin="${ORD_M8_REPLAY_BIN:-}"
+    if [[ -z "$ord_bin" && -x "${target_dir%/}/debug/ord" ]]; then
+        ord_bin="${target_dir%/}/debug/ord"
+    fi
+    if [[ -n "$ord_bin" ]]; then
+        step "conformance suites (docs/m8 binary)" env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
+    else
+        step "conformance suites (docs/m8 binary)" "$python" -m unittest docs/m8/test_qualification_cases.py
+    fi
+}
+
 run_onramp_action_tests() {
     if [[ "$(uname -s)" != Linux ]]; then
         return 0
@@ -499,9 +539,14 @@ if [[ -n "$ci_static" ]]; then
         run_bg_step "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
         run_bg_step "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py
         run_bg_step "$static_tmp/firewall" "$firewall_bin" .
-        run_bg_step "$static_tmp/m4" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
+        run_bg_step "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
+        run_bg_step "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
+        run_bg_step "$static_tmp/conformance_m4" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
+        run_bg_step "$static_tmp/conformance_m5" "$python" -m unittest discover -s docs/m5 -p 'test_*.py'
+        run_bg_step "$static_tmp/conformance_m6" "$python" -m unittest discover -s docs/m6 -p 'test_*.py'
+        run_bg_step "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
+        run_bg_step "$static_tmp/conformance_m8_static" run_m8_static_conformance_suites
         run_bg_step "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
-        run_bg_step "$static_tmp/m5_m7" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
         run_bg_step "$static_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
         run_bg_step "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
         run_bg_step "$static_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation
@@ -573,9 +618,14 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "wildcard re-export check" "$static_tmp/wildcard_reexports" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
     flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?
-    flush_bg_step "standalone format publication conformance" "$static_tmp/m4" || bg_rc=$?
+    flush_bg_step "M4 wire table check" "$static_tmp/wire_m4" || bg_rc=$?
+    flush_bg_step "M7 wire table check" "$static_tmp/wire_m7" || bg_rc=$?
+    flush_bg_step "conformance suites (docs/m4)" "$static_tmp/conformance_m4" || bg_rc=$?
+    flush_bg_step "conformance suites (docs/m5)" "$static_tmp/conformance_m5" || bg_rc=$?
+    flush_bg_step "conformance suites (docs/m6)" "$static_tmp/conformance_m6" || bg_rc=$?
+    flush_bg_step "conformance suites (docs/m7)" "$static_tmp/conformance_m7" || bg_rc=$?
+    flush_bg_step "conformance suites (docs/m8 static)" "$static_tmp/conformance_m8_static" || bg_rc=$?
     flush_bg_step "CLI user-guide documentation coverage" "$static_tmp/cli_docs" || bg_rc=$?
-    flush_bg_step "M5/M6 mutation, refusal, demo, and baseline corpus" "$static_tmp/m5_m7" || bg_rc=$?
     flush_bg_step "M8 lab harness unit tests" "$static_tmp/m8_lab" || bg_rc=$?
     flush_bg_step "M9 corpus, schema and byte-identical tests" "$static_tmp/m9_corpus" || bg_rc=$?
     flush_bg_step "automation and snapshot contract tests" "$static_tmp/automation_tests" || bg_rc=$?
@@ -615,6 +665,7 @@ if [[ -n "$ci_lane" ]]; then
         fi
         step "E5 qualified-test execution comparison" cargo run -q --locked -p pqvcs-e5-test-adapter -- ${e5_adapter_args[@]+"${e5_adapter_args[@]}"} ${feature_args[@]+"${feature_args[@]}"}
         step "cargo test --doc" run_doctests
+        run_binary_conformance_suites
     else
         target_evidence_dir="${evidence_dir:-${PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR:-}}"
         if [[ -z "$target_evidence_dir" ]]; then
@@ -808,9 +859,10 @@ if [[ -n "$compile_only" ]]; then
     step "cargo test --doc (compile only)" run_doctests -- --list
     exit 0
 fi
-step "standalone format publication conformance" "$python" -m unittest discover -s docs/m4 -p 'test_standalone_format.py'
+run_wire_table_checks
+run_static_conformance_suites
+run_binary_conformance_suites
 step "CLI user-guide documentation coverage" "$python" scripts/check-cli-docs-coverage.py
-step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
 step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
 step "M9 corpus, schema and byte-identical tests" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
 step "automation and snapshot contract tests" "$python" -m unittest discover -s scripts/automation
