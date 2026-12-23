@@ -16,7 +16,7 @@
 
 use std::cmp::Ordering;
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use super::fs::{create_dirs_durably, create_temp, sync_dir, MAX_OBJECT_LEN};
@@ -66,10 +66,97 @@ struct IndexEntry {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct LookupHit {
+pub(super) struct LookupHit {
     offset: u64,
     stored_len: u32,
     uncompressed_len: u32,
+}
+
+/// A verified `.idx` table retained in memory for repeated binary search.
+#[derive(Debug)]
+pub(super) struct LoadedPackIndex {
+    idx_path: PathBuf,
+    pack_path: PathBuf,
+    alg: HashAlgorithm,
+    digest_len: usize,
+    count: usize,
+    record_len: usize,
+    table: Vec<u8>,
+}
+
+impl LoadedPackIndex {
+    pub(super) fn idx_path(&self) -> &Path {
+        &self.idx_path
+    }
+
+    pub(super) fn pack_path(&self) -> &Path {
+        &self.pack_path
+    }
+
+    pub(super) fn lookup(&self, id: &ObjectId) -> io::Result<Option<LookupHit>> {
+        if self.alg != id.alg() {
+            return Ok(None);
+        }
+
+        let target = id.digest();
+        let mut lo: usize = 0;
+        let mut hi: usize = self.count;
+        while lo < hi {
+            let mid = lo.saturating_add(hi.saturating_sub(lo) / 2);
+            let rec_start = mid
+                .checked_mul(self.record_len)
+                .ok_or_else(|| invalid_data("index offset overflow"))?;
+            let digest_end = rec_start
+                .checked_add(self.digest_len)
+                .ok_or_else(|| invalid_data("index digest offset overflow"))?;
+            let rec_digest = self
+                .table
+                .get(rec_start..digest_end)
+                .ok_or_else(|| invalid_data("index record out of bounds"))?;
+            match rec_digest.cmp(target) {
+                Ordering::Less => {
+                    lo = mid.saturating_add(1);
+                }
+                Ordering::Greater => {
+                    hi = mid;
+                }
+                Ordering::Equal => {
+                    let meta_end = digest_end
+                        .checked_add(IDX_RECORD_META_LEN)
+                        .ok_or_else(|| invalid_data("index meta overflow"))?;
+                    let meta = self
+                        .table
+                        .get(digest_end..meta_end)
+                        .ok_or_else(|| invalid_data("index meta out of bounds"))?;
+                    let offset = meta
+                        .get(0..8)
+                        .and_then(read_u64_be)
+                        .ok_or_else(|| invalid_data("index offset decode"))?;
+                    let stored_len = meta
+                        .get(8..12)
+                        .and_then(read_u32_be)
+                        .ok_or_else(|| invalid_data("index stored_len decode"))?;
+                    let uncompressed_len = meta
+                        .get(12..16)
+                        .and_then(read_u32_be)
+                        .ok_or_else(|| invalid_data("index uncompressed_len decode"))?;
+                    return Ok(Some(LookupHit {
+                        offset,
+                        stored_len,
+                        uncompressed_len,
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// A `.pack` file handle whose header magic and algorithm were verified on open.
+#[derive(Debug)]
+pub(super) struct VerifiedPackFile {
+    file: File,
+    alg: HashAlgorithm,
 }
 
 fn alg_to_byte(alg: HashAlgorithm) -> u8 {
@@ -146,8 +233,9 @@ pub(crate) fn list_orphaned_packs(packs_dir: &Path) -> io::Result<Vec<(PathBuf, 
     Ok(orphans)
 }
 
-/// Reads and validates an `.idx` file, then binary-searches it for `id`.
-fn lookup_in_index(idx_path: &Path, id: &ObjectId) -> io::Result<Option<LookupHit>> {
+/// Opens, validates, and CRC32C-verifies an `.idx` file, returning its in-memory
+/// sorted digest table.
+pub(super) fn load_index(idx_path: &Path) -> io::Result<LoadedPackIndex> {
     let file = regular_file::open(idx_path, false)?;
     let len = file.metadata()?.len();
     if len > MAX_IDX_LEN {
@@ -210,80 +298,70 @@ fn lookup_in_index(idx_path: &Path, id: &ObjectId) -> io::Result<Option<LookupHi
         return Err(invalid_data("pack index CRC32C mismatch"));
     }
 
-    if idx_alg != id.alg() {
-        return Ok(None);
-    }
-
     let table = buf
         .get(HEADER_LEN..body_end)
-        .ok_or_else(|| invalid_data("index table slice"))?;
-    let target = id.digest();
+        .ok_or_else(|| invalid_data("index table slice"))?
+        .to_vec();
 
-    let mut lo: usize = 0;
-    let mut hi: usize = count;
-    while lo < hi {
-        let mid = lo.saturating_add(hi.saturating_sub(lo) / 2);
-        let rec_start = mid
-            .checked_mul(record_len)
-            .ok_or_else(|| invalid_data("index offset overflow"))?;
-        let digest_end = rec_start
-            .checked_add(digest_len)
-            .ok_or_else(|| invalid_data("index digest offset overflow"))?;
-        let rec_digest = table
-            .get(rec_start..digest_end)
-            .ok_or_else(|| invalid_data("index record out of bounds"))?;
-        match rec_digest.cmp(target) {
-            Ordering::Less => {
-                lo = mid.saturating_add(1);
-            }
-            Ordering::Greater => {
-                hi = mid;
-            }
-            Ordering::Equal => {
-                let meta_end = digest_end
-                    .checked_add(IDX_RECORD_META_LEN)
-                    .ok_or_else(|| invalid_data("index meta overflow"))?;
-                let meta = table
-                    .get(digest_end..meta_end)
-                    .ok_or_else(|| invalid_data("index meta out of bounds"))?;
-                let offset = meta
-                    .get(0..8)
-                    .and_then(read_u64_be)
-                    .ok_or_else(|| invalid_data("index offset decode"))?;
-                let stored_len = meta
-                    .get(8..12)
-                    .and_then(read_u32_be)
-                    .ok_or_else(|| invalid_data("index stored_len decode"))?;
-                let uncompressed_len = meta
-                    .get(12..16)
-                    .and_then(read_u32_be)
-                    .ok_or_else(|| invalid_data("index uncompressed_len decode"))?;
-                return Ok(Some(LookupHit {
-                    offset,
-                    stored_len,
-                    uncompressed_len,
-                }));
-            }
-        }
-    }
-    Ok(None)
+    Ok(LoadedPackIndex {
+        idx_path: idx_path.to_path_buf(),
+        pack_path: idx_path.with_extension("pack"),
+        alg: idx_alg,
+        digest_len,
+        count,
+        record_len,
+        table,
+    })
 }
 
-/// Reads and decompresses a single object entry from a `.pack` file at `hit`.
-fn read_pack_entry(
+/// Reads and validates an `.idx` file, then binary-searches it for `id`.
+#[cfg(test)]
+fn lookup_in_index(idx_path: &Path, id: &ObjectId) -> io::Result<Option<LookupHit>> {
+    load_index(idx_path)?.lookup(id)
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buf, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !buf.is_empty() {
+        match file.seek_read(buf, offset) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "failed to fill whole buffer",
+                ));
+            }
+            Ok(n) => {
+                let n_u64 =
+                    u64::try_from(n).map_err(|_| invalid_data("pack read length overflow"))?;
+                offset = offset
+                    .checked_add(n_u64)
+                    .ok_or_else(|| invalid_data("pack read offset overflow"))?;
+                buf = buf
+                    .get_mut(n..)
+                    .ok_or_else(|| invalid_data("pack read slice overflow"))?;
+            }
+            Err(ref e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Opens a `.pack` file and validates its 16-byte header magic and hash algorithm once.
+pub(super) fn open_verified_pack(
     pack_path: &Path,
     id: &ObjectId,
-    hit: LookupHit,
-) -> Result<Vec<u8>, KernelError> {
-    if u64::from(hit.uncompressed_len) > MAX_OBJECT_LEN
-        || u64::from(hit.stored_len) > MAX_OBJECT_LEN
-    {
-        return Err(KernelError::Integrity(id.clone()));
-    }
-    let mut file = regular_file::open(pack_path, false)?;
+) -> Result<VerifiedPackFile, KernelError> {
+    let file = regular_file::open(pack_path, false)?;
     let mut header = [0u8; HEADER_LEN];
-    file.read_exact(&mut header)
-        .map_err(|_| KernelError::Integrity(id.clone()))?;
+    read_exact_at(&file, &mut header, 0).map_err(|_| KernelError::Integrity(id.clone()))?;
     if header.get(..8) != Some(PACK_MAGIC.as_slice()) {
         return Err(KernelError::Integrity(id.clone()));
     }
@@ -293,6 +371,24 @@ fn read_pack_entry(
         .and_then(byte_to_alg)
         .ok_or_else(|| KernelError::Integrity(id.clone()))?;
     if pack_alg != id.alg() {
+        return Err(KernelError::Integrity(id.clone()));
+    }
+    Ok(VerifiedPackFile {
+        file,
+        alg: pack_alg,
+    })
+}
+
+/// Reads and decompresses a single object entry from an already-verified `.pack` file at `hit`.
+pub(super) fn read_pack_entry_from_file(
+    pack: &VerifiedPackFile,
+    id: &ObjectId,
+    hit: LookupHit,
+) -> Result<Vec<u8>, KernelError> {
+    if pack.alg != id.alg()
+        || u64::from(hit.uncompressed_len) > MAX_OBJECT_LEN
+        || u64::from(hit.stored_len) > MAX_OBJECT_LEN
+    {
         return Err(KernelError::Integrity(id.clone()));
     }
 
@@ -305,13 +401,12 @@ fn read_pack_entry(
         .and_then(|n| n.checked_add(ENTRY_CRC_LEN))
         .ok_or_else(|| KernelError::Integrity(id.clone()))?;
 
-    file.seek(SeekFrom::Start(hit.offset))?;
     let mut frame = Vec::new();
     frame
         .try_reserve_exact(frame_len)
         .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
     frame.resize(frame_len, 0);
-    file.read_exact(&mut frame)
+    read_exact_at(&pack.file, &mut frame, hit.offset)
         .map_err(|_| KernelError::Integrity(id.clone()))?;
 
     let crc_start = ENTRY_HEADER_LEN
@@ -368,7 +463,19 @@ fn read_pack_entry(
     verified(id, raw)
 }
 
+/// Reads and decompresses a single object entry from a `.pack` file at `hit`.
+#[cfg(test)]
+fn read_pack_entry(
+    pack_path: &Path,
+    id: &ObjectId,
+    hit: LookupHit,
+) -> Result<Vec<u8>, KernelError> {
+    let pack = open_verified_pack(pack_path, id)?;
+    read_pack_entry_from_file(&pack, id, hit)
+}
+
 /// Looks up `id` across all published packs in `packs_dir`.
+#[cfg(test)]
 pub(crate) fn get_from_packs(
     packs_dir: &Path,
     id: &ObjectId,
@@ -384,6 +491,7 @@ pub(crate) fn get_from_packs(
 }
 
 /// Returns whether `id` exists in any published pack index under `packs_dir`.
+#[cfg(test)]
 pub(crate) fn contains_in_packs(packs_dir: &Path, id: &ObjectId) -> Result<bool, KernelError> {
     for idx_path in list_index_files(packs_dir)? {
         if lookup_in_index(&idx_path, id)?.is_some() {
