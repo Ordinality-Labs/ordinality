@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::{ArgAction, Parser, Subcommand};
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
+use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
@@ -48,7 +49,7 @@ use crate::CliError;
 /// or daemon. Every change is recorded as a signed operation, and
 /// `ord undo` takes it back.
 #[derive(Debug, Parser)]
-#[command(name = "ord", arg_required_else_help = true)]
+#[command(name = "ord", version = version::CLAP_VERSION, arg_required_else_help = true)]
 struct Cli {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
@@ -108,6 +109,8 @@ enum Command {
     Restore(RestoreArgs),
     /// Revert one or more revisions with a 3-way inverse merge, preserving later edits.
     Revert(RevertArgs),
+    /// Apply unified diff patches to the working copy.
+    Apply(ApplyArgs),
     /// Take back the last step, files included.
     Undo(UndoArgs),
     /// Redo the last undone step, files included.
@@ -171,7 +174,12 @@ enum FastPath {
 
 fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     match args {
-        [a] if a.as_os_str() == OsStr::new("version") => Some(FastPath::Version { json: false }),
+        [a] if a.as_os_str() == OsStr::new("version")
+            || a.as_os_str() == OsStr::new("--version")
+            || a.as_os_str() == OsStr::new("-V") =>
+        {
+            Some(FastPath::Version { json: false })
+        }
         [a, b]
             if a.as_os_str() == OsStr::new("version") && b.as_os_str() == OsStr::new("--json") =>
         {
@@ -268,6 +276,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
         Command::Revert(a) => revert::revert(a, &ctx),
+        Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
         Command::Redo(a) => redo::redo(a, &ctx),
@@ -294,6 +303,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Apply(args) if args.json => Some("apply"),
         Command::Status(args) if args.json => Some("status"),
         Command::Revert(args) if args.json => Some("revert"),
         Command::Evolog(args) if args.json => Some("evolog"),
@@ -507,6 +517,14 @@ mod tests {
             Some(FastPath::Version { json: false })
         );
         assert_eq!(
+            match_fast_path(&os_args(&["--version"])),
+            Some(FastPath::Version { json: false })
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["-V"])),
+            Some(FastPath::Version { json: false })
+        );
+        assert_eq!(
             match_fast_path(&os_args(&["version", "--json"])),
             Some(FastPath::Version { json: true })
         );
@@ -543,6 +561,10 @@ mod tests {
             &["version", "--json", "--json"],
             &["--json", "version"],
             &["-C", ".", "version"],
+            &["-C", ".", "--version"],
+            &["-C", ".", "-V"],
+            &["--version", "--extra"],
+            &["-V", "--extra"],
             &["-R", ".", "version"],
             &["--repository", ".", "version"],
             &["status", "--help"],

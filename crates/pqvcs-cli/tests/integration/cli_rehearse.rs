@@ -4,28 +4,37 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
+use std::sync::OnceLock;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::git::{git_stdin, git_text};
-use crate::common::{stdout, OrdHarness, TestDir};
+use crate::common::git::{git_stdin, git_text, init_git, RepoTemplate};
+use crate::common::{shared_keys, stdout, OrdHarness, TestDir};
 use crate::m9_support::{digest_diff, tree_digest};
 
 const OID_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+static COLOCATED: OnceLock<RepoTemplate> = OnceLock::new();
+static STANDALONE: OnceLock<RepoTemplate> = OnceLock::new();
+
 /// A colocated repository with one saved revision and Git branch `feature`
 /// one commit ahead of `main`.
 fn colocated(name: &str) -> OrdHarness {
-    let ord = OrdHarness::new(name);
-    ok(ord_command(&ord, &["init"]));
-    fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "one"]));
-    git_ok(&ord, &["branch", "feature"]);
-    git_ok(&ord, &["switch", "--quiet", "feature"]);
-    fs::write(ord.work().join("feature.txt"), b"f\n").unwrap();
-    git_ok(&ord, &["add", "feature.txt"]);
-    git_ok(&ord, &["commit", "--quiet", "-m", "feature"]);
-    git_ok(&ord, &["switch", "--quiet", "-"]);
-    ord
+    COLOCATED
+        .get_or_init(|| {
+            RepoTemplate::sharing_keys("m9-inv-colocated-template", shared_keys(), |ord| {
+                init_git(ord, "false");
+                ok(ord_command(ord, &["init"]));
+                fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
+                ok(ord_command(ord, &["save", "-m", "one"]));
+                git_ok(ord, &["branch", "feature"]);
+                git_ok(ord, &["switch", "--quiet", "feature"]);
+                fs::write(ord.work().join("feature.txt"), b"f\n").unwrap();
+                git_ok(ord, &["add", "feature.txt"]);
+                git_ok(ord, &["commit", "--quiet", "-m", "feature"]);
+                git_ok(ord, &["switch", "--quiet", "-"]);
+            })
+        })
+        .instantiate(name)
 }
 
 fn inventory(ord: &OrdHarness, extra: &[&str]) -> Output {
@@ -372,11 +381,15 @@ fn m9_rehearse_inventory_uses_the_network_only_with_github_and_marks_failures_un
 }
 
 fn standalone(name: &str) -> OrdHarness {
-    let ord = OrdHarness::new(name);
-    ok(ord_command(&ord, &["init", "--no-git"]));
-    fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "a"]));
-    ord
+    STANDALONE
+        .get_or_init(|| {
+            RepoTemplate::sharing_keys("m9-inv-standalone-template", shared_keys(), |ord| {
+                ok(ord_command(ord, &["init", "--no-git"]));
+                fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
+                ok(ord_command(ord, &["save", "-m", "a"]));
+            })
+        })
+        .instantiate(name)
 }
 
 fn many(ord: &OrdHarness, count: usize, extra: &[&str]) -> String {

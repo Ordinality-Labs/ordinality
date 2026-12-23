@@ -117,7 +117,7 @@ fn check_unmoved_export(ord: &OrdHarness) {
     let before = fs::read(&index).unwrap();
     let diff = staged_diff(ord);
     assert!(!diff.is_empty());
-    ord_ok(ord, &["restore", "--from", "@", EDIT]);
+    ord_ok(ord, &["git", "sync"]);
     assert_eq!(
         fs::read(index).unwrap(),
         before,
