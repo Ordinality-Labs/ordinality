@@ -63,6 +63,17 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
+    let from_expr = args.from.as_deref().unwrap_or("@-");
+    if let Some(view_id) = idx.current_view() {
+        let current_view = load_view(repo.store(), view_id)?;
+        if let Ok(source_revision) =
+            revset::resolve_with(&repo, repo.store(), &idx, Some(&current_view), from_expr)
+        {
+            if source_revision == *current_view.working_copy(repo.workspace())? {
+                return Err(CliError::RestoreFromWorkingCopy);
+            }
+        }
+    }
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
@@ -74,7 +85,6 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         ))?;
     let view = load_view(repo.store(), &view_id)?;
     let wc_rev_id = view.working_copy(repo.workspace())?.clone();
-    let from_expr = args.from.as_deref().unwrap_or("@-");
     let plan = plan_restore(&repo, repo.store(), &idx, &view, from_expr, &paths)?;
 
     let restored_change = Change {
@@ -174,8 +184,12 @@ fn plan_restore(
     paths: &[Vec<u8>],
 ) -> Result<RestorePlan, CliError> {
     let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
+    let wc_rev_id = view.working_copy(repo.workspace())?;
+    if &source_revision == wc_rev_id {
+        return Err(CliError::RestoreFromWorkingCopy);
+    }
     let source_change = load_change(store, &source_revision)?;
-    let current = load_change(store, view.working_copy(repo.workspace())?)?;
+    let current = load_change(store, wc_rev_id)?;
 
     let mut resolved_paths = Vec::with_capacity(paths.len());
     let target_tree = if paths.is_empty() {

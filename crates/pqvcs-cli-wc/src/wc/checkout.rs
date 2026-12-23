@@ -2169,7 +2169,7 @@ impl<'a> Ctx<'a> {
             Ok(staged) => Ok(Ok(staged)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 if let Some(first) = ancestors(path).next() {
-                    self.dir_cache.invalidate(first);
+                    self.invalidate_dir_cache(first);
                 }
                 if let Err(r) = self.make_parents(path)? {
                     return Ok(Err(PreparedWrite::Unmat(r)));
@@ -2203,7 +2203,7 @@ impl<'a> Ctx<'a> {
             Ok(staged) => Ok(Ok(staged)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 if let Some(first) = ancestors(path).next() {
-                    self.dir_cache.invalidate(first);
+                    self.invalidate_dir_cache(first);
                 }
                 if let Err(r) = self.make_parents(path)? {
                     return Ok(Err(PreparedWrite::Unmat(r)));
@@ -2234,7 +2234,7 @@ impl<'a> Ctx<'a> {
             Ok(staged) => Ok(Ok(staged)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
                 if let Some(first) = ancestors(path).next() {
-                    self.dir_cache.invalidate(first);
+                    self.invalidate_dir_cache(first);
                 }
                 if let Err(r) = self.make_parents(path)? {
                     return Ok(Err(PreparedWrite::Unmat(r)));
@@ -2571,7 +2571,7 @@ impl<'a> Ctx<'a> {
                         self.unmat(path, e, reason::DIRECTORY_IN_THE_WAY);
                         return Ok(());
                     }
-                    self.dir_cache.invalidate(path);
+                    self.invalidate_dir_cache(path);
                     self.note_dirty_parent(&abs);
                 }
                 Disk::Other(_) => {
@@ -2663,58 +2663,6 @@ impl<'a> Ctx<'a> {
             }
         }
         self.commit_prepared_write(path, e, prepared)
-    }
-    /// Checks whether `rel` (`b""` for the working-copy root) is currently a
-    /// real directory on disk, reusing `dir_cache`.
-    fn is_real_dir_cached(&mut self, rel: &[u8]) -> Result<bool, CliError> {
-        if rel.is_empty() {
-            return Ok(true);
-        }
-        #[cfg(unix)]
-        {
-            let root = self.repo.root();
-            match self.dir_cache.resolve(root, rel)? {
-                DirLookup::Dir(_) => Ok(true),
-                #[cfg(not(target_os = "linux"))]
-                DirLookup::SearchOnly => Ok(true),
-                DirLookup::Unnameable | DirLookup::Absent | DirLookup::Blocked(_) => Ok(false),
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            if self.dir_cache.is_verified(rel) {
-                return Ok(true);
-            }
-            let root = self.root().to_path_buf();
-            for anc in ancestors(rel).chain(std::iter::once(rel)) {
-                if self.dir_cache.is_verified(anc) {
-                    continue;
-                }
-                let Some(abs) = abs_path(&root, anc) else {
-                    return Ok(false);
-                };
-                note_ancestor_lookup();
-                match fs::symlink_metadata(&abs) {
-                    Ok(m) if is_real_dir(&m) => {
-                        if self.is_alias(anc)? {
-                            return Ok(false);
-                        }
-                        self.dir_cache.mark_verified(anc);
-                    }
-                    Ok(_) => return Ok(false),
-                    Err(e)
-                        if matches!(
-                            e.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                        ) =>
-                    {
-                        return Ok(false);
-                    }
-                    Err(e) => return Err(io_err(&abs, e)),
-                }
-            }
-            Ok(true)
-        }
     }
 
     /// Working-copy relative parent directories that Step 4 may modify:

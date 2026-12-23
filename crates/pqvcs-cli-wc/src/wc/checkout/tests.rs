@@ -2265,6 +2265,143 @@ fn make_parents_handles_ancestor_aliases_across_ntfs_apfs_and_hfsx() {
 }
 
 #[test]
+fn nested_wrong_case_ancestor_rename_replaces_empty_and_protects_non_empty() {
+    // 1) Empty nested wrong-case ancestor chain: `Dir/sub/file.txt` -> `dir/sub/file.txt`.
+    let mut f = with_folding(setup(), NTFS);
+    write(&f, "Dir/sub/file.txt", b"v1");
+    assert!(snap(&mut f));
+
+    let on_disk_aliases = same_entry(&root(&f).join("Dir"), &root(&f).join("dir")).unwrap_or(false);
+
+    let mut map = current_flat(&f);
+    let entry = map.remove(b"Dir/sub/file.txt".as_slice()).unwrap();
+    map.insert(b"dir/sub/file.txt".to_vec(), entry);
+    let to = tree_of(&f, &map);
+    let r = go(&mut f, &to);
+    assert!(r.unmaterialized.is_empty(), "{r:?}");
+    assert_eq!(read(&f, "dir/sub/file.txt").unwrap(), b"v1");
+    let listed: Vec<Vec<u8>> = fs::read_dir(root(&f))
+        .unwrap()
+        .filter_map(|e| os_bytes(&e.unwrap().file_name()))
+        .collect();
+    assert!(
+        listed.iter().any(|n| n.as_slice() == b"dir"),
+        "expected `dir` on disk, got {listed:?}"
+    );
+
+    // 2) Non-empty nested wrong-case ancestor (`Dir/sub/untracked.txt`): must
+    //    not mark `dir` or `dir/sub` verified or write into `Dir/sub`.
+    let mut f2 = with_folding(setup(), NTFS);
+    write(&f2, "Dir/sub/file.txt", b"v1");
+    assert!(snap(&mut f2));
+    write(&f2, "Dir/sub/untracked.txt", b"keep nested");
+
+    let mut map2 = current_flat(&f2);
+    let entry2 = map2.remove(b"Dir/sub/file.txt".as_slice()).unwrap();
+    map2.insert(b"dir/sub/file.txt".to_vec(), entry2);
+    let to2 = tree_of(&f2, &map2);
+    let r2 = go(&mut f2, &to2);
+    assert_eq!(read(&f2, "Dir/sub/untracked.txt").unwrap(), b"keep nested");
+    if on_disk_aliases {
+        assert_eq!(
+            with_reasons(&f2, &r2.unmaterialized),
+            vec![(
+                b"dir/sub/file.txt".to_vec(),
+                reason::PATH_IN_THE_WAY.to_vec()
+            )],
+            "expected PATH_IN_THE_WAY when nested alias dir is non-empty"
+        );
+        assert!(!root(&f2).join("dir/sub/file.txt").exists());
+    } else {
+        assert!(r2.unmaterialized.is_empty(), "{r2:?}");
+        assert_eq!(read(&f2, "dir/sub/file.txt").unwrap(), b"v1");
+    }
+
+    // 3) Outer wrong-case ancestor non-empty (`Dir/keep.txt`) while inner
+    //    `Dir/sub` is empty: `dir` cannot be replaced, so `dir/sub/file.txt`
+    //    must record PATH_IN_THE_WAY rather than writing into `Dir/sub`.
+    let mut f3 = with_folding(setup(), NTFS);
+    write(&f3, "Dir/sub/file.txt", b"v1");
+    assert!(snap(&mut f3));
+    write(&f3, "Dir/keep.txt", b"keep outer");
+
+    let mut map3 = current_flat(&f3);
+    let entry3 = map3.remove(b"Dir/sub/file.txt".as_slice()).unwrap();
+    map3.insert(b"dir/sub/file.txt".to_vec(), entry3);
+    let to3 = tree_of(&f3, &map3);
+    let r3 = go(&mut f3, &to3);
+    assert_eq!(read(&f3, "Dir/keep.txt").unwrap(), b"keep outer");
+    if on_disk_aliases {
+        assert_eq!(
+            with_reasons(&f3, &r3.unmaterialized),
+            vec![(
+                b"dir/sub/file.txt".to_vec(),
+                reason::PATH_IN_THE_WAY.to_vec()
+            )],
+            "expected PATH_IN_THE_WAY when outer alias dir is non-empty"
+        );
+        assert!(!root(&f3).join("dir/sub/file.txt").exists());
+    } else {
+        assert!(r3.unmaterialized.is_empty(), "{r3:?}");
+        assert_eq!(read(&f3, "dir/sub/file.txt").unwrap(), b"v1");
+    }
+}
+
+#[test]
+fn dir_cache_invalidate_evicts_folded_aliases_and_descendants() {
+    let mut cache = DirCache::default();
+    assert!(cache.is_verified(b""));
+    cache.mark_verified(b"");
+
+    // Case-folding (NTFS): invalidating `Dir` evicts `Dir`, `dir`, and folded
+    // descendants while keeping siblings and unrelated prefixes.
+    for d in [
+        b"Dir".as_slice(),
+        b"dir",
+        b"dir/sub",
+        b"DIR/sub/leaf",
+        b"dir2",
+        b"other/dir",
+    ] {
+        cache.mark_verified(d);
+    }
+    cache.invalidate(b"Dir", NTFS);
+    assert!(!cache.is_verified(b"Dir"));
+    assert!(!cache.is_verified(b"dir"));
+    assert!(!cache.is_verified(b"dir/sub"));
+    assert!(!cache.is_verified(b"DIR/sub/leaf"));
+    assert!(cache.is_verified(b"dir2"));
+    assert!(cache.is_verified(b"other/dir"));
+
+    // Normalization-folding (APFS): invalidating NFC evicts NFD alias and
+    // descendants while preserving unrelated siblings.
+    cache.mark_verified("cafe\u{0301}".as_bytes());
+    cache.mark_verified("cafe\u{0301}/sub".as_bytes());
+    cache.mark_verified(b"cafe2");
+    cache.invalidate("Caf\u{00e9}".as_bytes(), APFS);
+    assert!(!cache.is_verified("cafe\u{0301}".as_bytes()));
+    assert!(!cache.is_verified("cafe\u{0301}/sub".as_bytes()));
+    assert!(cache.is_verified(b"cafe2"));
+
+    // Exact-byte mode (no folding): invalidating `Dir` keeps `dir` and `dir/sub`.
+    let exact = NameFolding::default();
+    for d in [b"Dir".as_slice(), b"Dir/sub", b"dir", b"dir/sub"] {
+        cache.mark_verified(d);
+    }
+    cache.invalidate(b"Dir", exact);
+    assert!(!cache.is_verified(b"Dir"));
+    assert!(!cache.is_verified(b"Dir/sub"));
+    assert!(cache.is_verified(b"dir"));
+    assert!(cache.is_verified(b"dir/sub"));
+
+    // Empty path clears the entire cache.
+    cache.invalidate(b"", NTFS);
+    assert!(!cache.is_verified(b"dir"));
+    assert!(!cache.is_verified(b"dir2"));
+    assert!(cache.is_verified(b""));
+}
+
+#[test]
 fn short_alias_reuses_cached_listings_and_handles_folding_mismatch() {
     let mut f = setup();
     write(&f, "dir/PROGRA~1", b"a");
@@ -2546,9 +2683,10 @@ fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
         "racy files must be read in both Step 3 and Step 4: {c1:?}"
     );
 
-    // Part 2: once ctime is strictly older than FAST_PATH_MARGIN_NS (2s),
+    // Part 2: once observed_ns is strictly past ctime + FAST_PATH_MARGIN_NS (2s),
     // Step 4 verifies the fstat fingerprint via statat and reuses Step 3.
-    std::thread::sleep(Duration::from_millis(2200));
+    let _clock =
+        checkout_probe::set_now_ns_offset(crate::wc::state::FAST_PATH_MARGIN_NS + 1_000_000_000);
     let mut map_v3 = current_flat(&f);
     for p in paths {
         map_v3 = with(map_v3, p, Some(file(&f, b"v3-data")));
@@ -2569,7 +2707,6 @@ fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
 
     // Part 3: even outside the racy-clean window, a same-size same-mtime
     // rewrite at BeforeReplace updates ctime, forcing a re-read and rescue.
-    std::thread::sleep(Duration::from_millis(2200));
     let mut map_v4 = current_flat(&f);
     for p in paths {
         map_v4 = with(map_v4, p, Some(file(&f, b"v4-data")));
@@ -2577,15 +2714,26 @@ fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
     let to_v4 = tree_of(&f, &map_v4);
     let target = root(&f).join("a/b/c/f1.txt");
     fault::set(move |p| {
+        use std::os::unix::fs::MetadataExt;
         if *p == Point::BeforeReplace(b"a/b/c/f1.txt".to_vec()) {
-            let time = fs::metadata(&target).unwrap().modified().unwrap();
+            let before = fs::metadata(&target).unwrap();
+            let time = before.modified().unwrap();
+            let before_ctime = (before.ctime(), before.ctime_nsec());
             fs::write(&target, b"late-ed").unwrap();
-            File::options()
-                .write(true)
-                .open(&target)
-                .unwrap()
-                .set_modified(time)
-                .unwrap();
+            let file = File::options().write(true).open(&target).unwrap();
+            file.set_modified(time).unwrap();
+            // On Linux filesystems with coarse kernel timestamp ticks (1–4 ms),
+            // Part 2 and Part 3 can execute in the same tick; re-apply
+            // set_modified until the real filesystem ctime advances.
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            while std::time::Instant::now() < deadline {
+                let after = fs::metadata(&target).unwrap();
+                if (after.ctime(), after.ctime_nsec()) != before_ctime {
+                    break;
+                }
+                std::thread::yield_now();
+                file.set_modified(time).unwrap();
+            }
         }
         false
     });

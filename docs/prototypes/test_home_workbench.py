@@ -20,6 +20,156 @@ class QuietHandler(SimpleHTTPRequestHandler):
         return
 
 
+def assert_live_regions_mounted(page, label: str) -> None:
+    info = page.evaluate(
+        """() => {
+            const status = document.querySelector('#ord-live-status[role="status"][aria-live="polite"][aria-atomic="true"]');
+            const alert = document.querySelector('#ord-live-alert[role="alert"][aria-live="assertive"][aria-atomic="true"]');
+            const rect = (el) => {
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return { width: r.width, height: r.height };
+            };
+            return {
+                hasStatus: Boolean(status),
+                hasAlert: Boolean(alert),
+                statusRect: rect(status),
+                alertRect: rect(alert),
+                hasApi: Boolean(
+                    window.OrdLiveAnnouncer &&
+                    typeof window.OrdLiveAnnouncer.announceStatus === 'function' &&
+                    typeof window.OrdLiveAnnouncer.announceAlert === 'function'
+                ),
+            };
+        }"""
+    )
+    assert info["hasStatus"], f"{label}: missing persistent polite role=status live region"
+    assert info["hasAlert"], f"{label}: missing persistent assertive role=alert live region"
+    assert info["hasApi"], f"{label}: missing window.OrdLiveAnnouncer API"
+    assert info["statusRect"]["width"] <= 1 and info["statusRect"]["height"] <= 1, (
+        f"{label}: expected visually hidden status live region, got {info['statusRect']}"
+    )
+    assert info["alertRect"]["width"] <= 1 and info["alertRect"]["height"] <= 1, (
+        f"{label}: expected visually hidden alert live region, got {info['alertRect']}"
+    )
+
+
+def wait_for_live_text(page, selector: str, expected_substring: str) -> str:
+    page.wait_for_function(
+        """([sel, needle]) => {
+            const el = document.querySelector(sel);
+            return Boolean(el && el.textContent && el.textContent.includes(needle));
+        }""",
+        arg=[selector, expected_substring],
+        timeout=3000,
+    )
+    return page.locator(selector).text_content() or ""
+
+
+def verify_other_prototypes_live_regions(browser, port: int) -> None:
+    # A. HowItWorks.html
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    page_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.goto(f"http://127.0.0.1:{port}/HowItWorks.html", wait_until="domcontentloaded")
+    assert_live_regions_mounted(page, "HowItWorks.html")
+
+    page.locator('.stage-card[data-stage="2"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Stage 02:")
+
+    page.locator('.filter-btn[data-filter="agent"]').click()
+    wait_for_live_text(page, "#ord-live-status", "Showing 1 action for Agent Runs.")
+
+    page.locator("#verify-offline-btn").click()
+    assert not page.locator("#verify-drawer").evaluate("el => el.classList.contains('hidden')")
+    wait_for_live_text(page, "#ord-live-status", "Offline receipt verified")
+    assert not page_errors, f"HowItWorks.html page errors: {page_errors}"
+    page.close()
+
+    # B. TryIt.html
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    page_errors = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.goto(f"http://127.0.0.1:{port}/TryIt.html", wait_until="domcontentloaded")
+    assert_live_regions_mounted(page, "TryIt.html")
+    assert page.locator("#qs-copy-btn").get_attribute("aria-label") == "Copy commands"
+
+    page.evaluate(
+        """() => {
+            Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: { writeText: () => Promise.resolve() }
+            });
+        }"""
+    )
+    page.locator("#qs-copy-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "Commands copied to clipboard")
+
+    # Repeated click must clear then re-populate the polite region on the next animation frame
+    page.evaluate(
+        """() => {
+            const status = document.querySelector('#ord-live-status');
+            window.__clearedBeforeRepopulate = false;
+            const obs = new MutationObserver(() => {
+                if (status.textContent === '') {
+                    window.__clearedBeforeRepopulate = true;
+                }
+            });
+            obs.observe(status, { childList: true, characterData: true, subtree: true });
+            window.__stopObs = () => obs.disconnect();
+        }"""
+    )
+    page.locator("#qs-copy-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "Commands copied to clipboard")
+    cleared = page.evaluate("() => { window.__stopObs(); return window.__clearedBeforeRepopulate; }")
+    assert cleared, "TryIt.html: expected repeated copy to clear polite live region before re-writing"
+
+    # Clipboard rejection must announce via assertive alert region
+    page.evaluate(
+        """() => {
+            Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: { writeText: () => Promise.reject(new Error('denied')) }
+            });
+        }"""
+    )
+    page.locator("#qs-copy-btn").click()
+    wait_for_live_text(page, "#ord-live-alert", "Unable to copy commands to clipboard.")
+    assert not page_errors, f"TryIt.html page errors: {page_errors}"
+    page.close()
+
+    # C. index.html
+    page = browser.new_page(viewport={"width": 1280, "height": 800})
+    page_errors = []
+    console_errors: list[str] = []
+    page.on("pageerror", lambda err: page_errors.append(str(err)))
+    page.on(
+        "console",
+        lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+    )
+    page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
+    assert_live_regions_mounted(page, "index.html")
+    assert page.locator("#sync-rail-feedback").get_attribute("role") == "status"
+    assert page.locator("#sync-rail-feedback").get_attribute("aria-live") == "polite"
+
+    page.locator('button.nav-tab[data-view="git-bridge"]').click()
+    page.locator("#run-sync-btn").click()
+    assert "Synced just now via ord git sync" in (page.locator("#sync-rail-feedback").text_content() or "")
+    # First sync updates #sync-rail-feedback directly without double-speaking via #ord-live-status
+    page.wait_for_timeout(100)
+    assert (page.locator("#ord-live-status").text_content() or "") == "", (
+        "index.html: first sync should not double-speak in #ord-live-status"
+    )
+    # Repeated sync announces cleanly via #ord-live-status
+    page.locator("#run-sync-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "Synced just now via ord git sync.")
+    page.locator("#apply-sync-btn").click()
+    wait_for_live_text(page, "#ord-live-status", "via ord git sync.")
+    assert not console_errors, f"index.html console errors: {console_errors}"
+    assert not page_errors, f"index.html page errors: {page_errors}"
+    page.close()
+
+
 def run_verification(screenshots_dir: Path | None) -> None:
     handler = partial(QuietHandler, directory=str(ROOT))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -43,6 +193,12 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
 
             # 1. Verify zero horizontal overflow at 1280x800 and two-tier geometry
+            assert_live_regions_mounted(page, "Home.html")
+            output_in_live = page.evaluate(
+                """() => Boolean(document.querySelector('#command-output-pre').closest('[aria-live], [role="status"], [role="alert"]'))"""
+            )
+            assert not output_in_live, "#command-output-pre must stay outside live regions"
+
             overflow = page.evaluate(
                 "document.documentElement.scrollWidth > document.documentElement.clientWidth"
             )
@@ -124,6 +280,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             session_cb = page.locator("input[data-stage-checkbox='src/auth/session.rs']")
             session_cb.check()
             assert page.locator("#staged-counter").text_content() == "2/3 staged"
+            wait_for_live_text(page, "#ord-live-status", "Staged src/auth/session.rs. 2/3 staged.")
             staged_json = json.loads(page.locator("#command-output-pre").text_content() or "{}")
             assert staged_json["staged"] == ["src/auth/token.rs", "src/auth/session.rs"]
             assert staged_json["modified"] == []
@@ -177,6 +334,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#hunk-status-badge").text_content() == "STAGED"
             assert page.locator("#btn-stage-hunk").text_content() == "Unstage Hunk"
             assert "Staged hunk" in (page.locator("#command-output-pre").text_content() or "")
+            wait_for_live_text(page, "#ord-live-status", "Staged hunk")
 
             # Select src/auth/session.rs and verify diff switches & Stage Hunk updates staged counter
             page.locator(".file-row[data-file='src/auth/session.rs']").click()
@@ -219,27 +377,49 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert "Duration::seconds(15)" in (page.locator("#diff-lines").text_content() or "")
 
             # 5. Live ord verb buttons & command input
+            page.locator(".ord-verb-btn[data-ord-cmd='ord status']").click()
+            status_announcement = wait_for_live_text(page, "#ord-live-status", "ord status exited 0")
+            assert "{" not in status_announcement, "ord status live announcement must not recite raw JSON"
+
             page.locator(".ord-verb-btn[data-ord-cmd='ord log']").click()
             log_out = page.locator("#command-output-pre").text_content() or ""
             assert "@ #4091 Agent Run #8f2a" in log_out
             assert "o #4090 .git Sync" in log_out
+            wait_for_live_text(page, "#ord-live-status", "ord log exited 0")
 
             page.locator(".ord-verb-btn[data-ord-cmd='ord proof verify']").click()
             proof_out = page.locator("#command-output-pre").text_content() or ""
             assert "Proof OK (offline)" in proof_out
             assert "Ed25519" in proof_out
+            wait_for_live_text(page, "#ord-live-status", "Proof OK (offline)")
 
             page.locator(".ord-verb-btn[data-ord-cmd='ord save']").click()
             save_out = page.locator("#command-output-pre").text_content() or ""
             assert "Saved local snapshot #4093" in save_out
+            wait_for_live_text(page, "#ord-live-status", "Saved local snapshot #4093")
 
             page.locator(".ord-verb-btn[data-ord-cmd='ord undo --run']").click()
             undo_out = page.locator("#command-output-pre").text_content() or ""
             assert "Reverted Agent Run #8f2a" in undo_out
             assert page.locator("#wc-head-label").text_content() == "HEAD: #4090"
+            wait_for_live_text(page, "#ord-live-status", "Reverted Agent Run #8f2a")
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "home-workbench-after-undo.png"), full_page=False)
+
+            # 6. Triggering exit 1 error announces assertively via role="alert" without moving focus
+            page.locator("#command-palette-input").fill("ord unknown-cmd")
+            page.locator("#command-run-btn").click()
+            assert page.locator("#cmd-status-code").text_content() == "exit 1"
+            wait_for_live_text(page, "#ord-live-alert", 'Unknown command: "ord unknown-cmd"')
+
+            # Verify zero horizontal overflow remains after live announcements
+            overflow_after = page.evaluate(
+                "document.documentElement.scrollWidth > document.documentElement.clientWidth"
+            )
+            assert not overflow_after, "Home.html has horizontal overflow after live announcements"
+
+            verify_other_prototypes_live_regions(browser, port)
 
             browser.close()
     finally:

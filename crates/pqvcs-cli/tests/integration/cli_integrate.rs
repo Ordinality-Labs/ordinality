@@ -18,11 +18,11 @@ use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
 use crate::common::fixture::Hist;
+use crate::common::git::colocated_repo;
 use crate::common::{
     current_view, inspect_read_only, load_change as load_change_from_repo, read_work, text,
     write_work, OrdHarness,
 };
-use crate::git_common::init_git;
 
 fn init_repo(ord: &OrdHarness) {
     let mut hist = Hist::for_ord(ord);
@@ -718,10 +718,7 @@ fn conflicts_from_merge_rebase_and_duplicate_resolve_with_origin_labels_and_alia
 
 #[test]
 fn colocated_git_exports_merge_commit_and_rebased_commits() {
-    let ord = OrdHarness::shared("colocated-integrate");
-    init_git(&ord, "false");
-    ok(ord_command(&ord, &["init"]));
-    ok(ord_command(&ord, &["git", "colocate"]));
+    let ord = colocated_repo("colocated-integrate");
 
     write_work(&ord, "shared.txt", b"a\nb\nc\n");
     ok(ord_command(&ord, &["save", "-m", "base"]));
@@ -844,7 +841,7 @@ fn run_ok<const N: usize>(ord: &OrdHarness, args: [&str; N]) -> std::process::Ou
 #[test]
 fn rebase_merge_and_duplicate_dry_run_preview_conflicts_and_unsaved_edits_without_mutation() {
     let sor = OrdHarness::shared("integrate-dry-run");
-    run_ok(&sor, ["init"]);
+    run_ok(&sor, ["init", "--no-git"]);
 
     write_work(&sor, "shared.txt", b"base\n");
     write_work(&sor, "keep.txt", b"keep\n");
@@ -940,7 +937,7 @@ fn rebase_merge_and_duplicate_dry_run_preview_conflicts_and_unsaved_edits_withou
 #[test]
 fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_descendants() {
     let sor = OrdHarness::shared("rebase-stack-rev-resolve");
-    assert!(sor.run(["init"]).status.success());
+    assert!(sor.run(["init", "--no-git"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
     assert!(sor.run(["save", "-m", "base"]).status.success());
@@ -1066,7 +1063,7 @@ fn rebase_multi_commit_stack_with_conflicts_resolves_via_revision_and_replays_de
 #[test]
 fn merge_three_parents_records_multi_conflict_v2_and_resolves_with_side_indices_and_undo() {
     let sor = OrdHarness::shared("octopus-multi-conflict-v2");
-    assert!(sor.run(["init"]).status.success());
+    assert!(sor.run(["init", "--no-git"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
     assert!(sor.run(["save", "-m", "base"]).status.success());
@@ -1261,7 +1258,7 @@ fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision()
     use std::os::unix::fs::PermissionsExt;
 
     let sor = OrdHarness::shared("duplicate-multi-tool-non-wc");
-    assert!(sor.run(["init"]).status.success());
+    assert!(sor.run(["init", "--no-git"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
     assert!(sor.run(["save", "-m", "base"]).status.success());
@@ -1329,7 +1326,7 @@ fn duplicate_multi_revision_with_conflicts_and_resolve_tool_on_non_wc_revision()
 #[test]
 fn resolve_extract_uses_origin_aware_side_labels() {
     let sor = OrdHarness::shared("resolve-origin-labels");
-    assert!(sor.run(["init"]).status.success());
+    assert!(sor.run(["init", "--no-git"]).status.success());
 
     write_work(&sor, "file.txt", b"a\nbase\nc\n");
     assert!(sor.run(["save", "-m", "base"]).status.success());
@@ -1480,7 +1477,7 @@ fn rebase_merge_and_duplicate_resolve_author_agent_and_mine_revsets() {
     };
 
     let ord = OrdHarness::shared("integrate-signer-revsets");
-    assert!(ord.run(["init"]).status.success());
+    assert!(ord.run(["init", "--no-git"]).status.success());
 
     write_work(&ord, "shared.txt", b"base\n");
     assert!(ord.run(["save", "-m", "base"]).status.success());

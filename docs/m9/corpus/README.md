@@ -26,7 +26,8 @@ Run from the repository root:
 ```text
 python docs/m9/corpus_tool.py check                       # verify pins, digests, bundle, generator
 python docs/m9/corpus_tool.py replay                      # oracle adapter over synthetic cases
-python docs/m9/corpus_tool.py replay --adapter rehearsal  # placeholder until SCRUM-325
+python docs/m9/corpus_tool.py replay --adapter rehearsal  # needs a built ord (ORD_BIN)
+python docs/m9/corpus_tool.py replay --adapter rehearsal --corpus trail  # 780 Trail pairs
 python -m unittest discover -s docs/m9 -p 'test_corpus_manifest.py'
 ```
 
@@ -36,7 +37,7 @@ python -m unittest discover -s docs/m9 -p 'test_corpus_manifest.py'
 ## Adding an adapter
 
 Add a class with `name` and `pair(repo, base, a, b) -> "clean" | "conflict" | "unavailable"`
-to `ADAPTERS` in `docs/m9/corpus_tool.py`. SCRUM-325 replaces `RehearsalAdapter`.
+to `ADAPTERS` in `docs/m9/corpus_tool.py`. `RehearsalAdapter` runs `ord rehearse pairs` (SCRUM-325).
 
 ## Limits
 
@@ -46,3 +47,15 @@ to `ADAPTERS` in `docs/m9/corpus_tool.py`. SCRUM-325 replaces `RehearsalAdapter`
 - Gitleaks on the bundled commits reports two dummy test keys in
   `crates/pqvcs-evidence-gate-adapter/tests/cli_smoke.rs` (PR head content, public).
   The privacy guard passes. Both results are in `manifest.json` under `bundle.scans`.
+
+## Rehearsal versus the oracle
+
+`ord rehearse pairs` is compared with `git merge-tree`. Known disagreements, with the
+reason, are pinned in `KNOWN_DISAGREEMENTS` and `TRAIL_REHEARSAL_PIN` in `corpus_tool.py`:
+
+- Synthetic: `rename-vs-edit`, `rename-rename-divergent` (ord has no rename detection),
+  `mode-vs-edit` (ord conflicts on a mode change plus an edit), `criss-cross` (no single base).
+- Trail: 780 pairs as published. 46 conflict (Git: 29) and 73 share a path (Git: 72).
+  17 pairs conflict in ord and merge in Git: 16 on `crates/pqvcs-hosted-service/src/lib.rs`
+  and 1 modify/delete on `m8_adapter/protected.rs`. The extra shared path is a Git rename
+  that `diff --name-only` lists under its new name only.

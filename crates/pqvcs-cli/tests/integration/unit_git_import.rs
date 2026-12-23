@@ -924,3 +924,186 @@ fn attribute_probe_applies_gitattributes_for_renamed_directory() {
         b"line1\r\nline2\r\n"
     );
 }
+
+struct FailingSigner;
+
+impl pqvcs_cli::keys::SignerProvider for FailingSigner {
+    fn resolve(&self) -> Result<&pqvcs_cli::keys::Signer, CliError> {
+        Err(CliError::Io {
+            path: std::path::PathBuf::from("signer"),
+            source: std::io::Error::other("injected signer failure"),
+        })
+    }
+}
+
+#[test]
+fn failed_import_before_oplog_preserves_wc_state_across_subsequent_snapshot() {
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+
+    let (mut f, _env) = start_repo("fail-import-snapshot");
+    let root = root(&f);
+    fs::write(root.join("unmat.txt"), b"unmat-v1\n").unwrap();
+    fs::write(root.join("pending.txt"), b"pending-v1\n").unwrap();
+    fs::write(root.join("conflict.txt"), b"conflict-v1\n").unwrap();
+    git(&root, &["add", "unmat.txt", "pending.txt", "conflict.txt"]);
+    commit_empty(&f, "base");
+    pqvcs_cli::git::colocate::colocate(&f.repo).unwrap();
+    import_now(&mut f);
+
+    let working = change(&f, current_view(&f).default_working_copy().unwrap());
+    let before = flat(&f, &working.tree);
+    let unmat_entry = before[b"unmat.txt".as_slice()].clone();
+    let pending_wanted = before[b"pending.txt".as_slice()].clone();
+    let conflict_target = before[b"conflict.txt".as_slice()].target.clone();
+
+    // Advance Git HEAD on a commit that changes all three paths so filter_wc_state
+    // prunes them in memory during prepare_import.
+    fs::write(root.join("unmat.txt"), b"unmat-v2\n").unwrap();
+    fs::write(root.join("pending.txt"), b"pending-v2\n").unwrap();
+    fs::write(root.join("conflict.txt"), b"conflict-v2\n").unwrap();
+    git(&root, &["add", "unmat.txt", "pending.txt", "conflict.txt"]);
+    commit_empty(&f, "move head");
+
+    // Prepare working copy and .ord/wc-state matching the pre-import view:
+    // - unmat.txt is absent on disk (Unmaterialized)
+    // - pending.txt holds disk-only content while wanting pending_wanted (Pending)
+    // - conflict.txt holds conflict marker bytes (ConflictWritten)
+    fs::remove_file(root.join("unmat.txt")).unwrap();
+    let pending_disk_bytes = b"locked-disk-content\n";
+    fs::write(root.join("pending.txt"), pending_disk_bytes).unwrap();
+    let pending_disk_id = store_file(
+        f.repo.store(),
+        f.repo.config().hash,
+        pending_disk_bytes,
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let conflict_marker_bytes = b"<<<<<<< side A\nfoo\n=======\nbar\n>>>>>>> side B\n";
+    fs::write(root.join("conflict.txt"), conflict_marker_bytes).unwrap();
+    let conflict_written_id = store_file(
+        f.repo.store(),
+        f.repo.config().hash,
+        conflict_marker_bytes,
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+
+    let mut state = WcState::new(10);
+    state.records.insert(
+        b"unmat.txt".to_vec(),
+        WcRecord {
+            state: PathState::Unmaterialized {
+                entry: unmat_entry.clone(),
+                reason: b"test".to_vec(),
+            },
+            size: 0,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    state.records.insert(
+        b"pending.txt".to_vec(),
+        WcRecord {
+            state: PathState::Pending {
+                wanted: Some(pending_wanted.clone()),
+                disk: pending_disk_id,
+                reason: b"test".to_vec(),
+            },
+            size: pending_disk_bytes.len() as u64,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    state.records.insert(
+        b"conflict.txt".to_vec(),
+        WcRecord {
+            state: PathState::ConflictWritten {
+                conflict: conflict_target.clone(),
+                written: Some(conflict_written_id),
+            },
+            size: conflict_marker_bytes.len() as u64,
+            mtime_ns: 0,
+            fingerprint: None,
+        },
+    );
+    state.save(&f.repo).unwrap();
+    let ops_before = f.idx.ops().len();
+
+    // Inject failure between prepare_import/batch.finish() and GIT_IMPORT oplog record().
+    let err = import(&f.repo, &mut f.idx, &FailingSigner).unwrap_err();
+    assert!(
+        matches!(err, CliError::Io { .. }),
+        "expected injected signer error, got {err:?}"
+    );
+    assert_eq!(f.idx.ops().len(), ops_before);
+
+    // .ord/wc-state on disk must retain all three protective records.
+    let after_fail = WcState::load(&f.repo).unwrap();
+    assert!(matches!(
+        after_fail
+            .records
+            .get(b"unmat.txt".as_slice())
+            .map(|r| &r.state),
+        Some(PathState::Unmaterialized { .. })
+    ));
+    assert!(matches!(
+        after_fail
+            .records
+            .get(b"pending.txt".as_slice())
+            .map(|r| &r.state),
+        Some(PathState::Pending { .. })
+    ));
+    assert!(matches!(
+        after_fail
+            .records
+            .get(b"conflict.txt".as_slice())
+            .map(|r| &r.state),
+        Some(PathState::ConflictWritten { .. })
+    ));
+
+    // A subsequent snapshot on the old view must preserve all three entries instead of
+    // deleting unmat.txt, dropping pending.txt's wanted entry, or falsely resolving conflict.txt.
+    pqvcs_cli::wc::scan::snapshot(&f.repo, &mut f.idx, &f.device).unwrap();
+    let snapped_wc = change(&f, current_view(&f).default_working_copy().unwrap());
+    let snapped_flat = flat(&f, &snapped_wc.tree);
+    assert_eq!(
+        snapped_flat.get(b"unmat.txt".as_slice()),
+        Some(&unmat_entry),
+        "Unmaterialized entry must not be silently deleted by snapshot"
+    );
+    assert_eq!(
+        snapped_flat.get(b"pending.txt".as_slice()),
+        Some(&pending_wanted),
+        "Pending entry must preserve its wanted entry across snapshot"
+    );
+    assert_eq!(
+        snapped_flat.get(b"conflict.txt".as_slice()),
+        Some(&Entry {
+            kind: EntryKind::Conflict,
+            target: conflict_target,
+        }),
+        "ConflictWritten entry must remain a Conflict across snapshot"
+    );
+    let after_snap = WcState::load(&f.repo).unwrap();
+    assert!(matches!(
+        after_snap
+            .records
+            .get(b"unmat.txt".as_slice())
+            .map(|r| &r.state),
+        Some(PathState::Unmaterialized { .. })
+    ));
+    assert!(matches!(
+        after_snap
+            .records
+            .get(b"pending.txt".as_slice())
+            .map(|r| &r.state),
+        Some(PathState::Pending { .. })
+    ));
+    assert!(matches!(
+        after_snap
+            .records
+            .get(b"conflict.txt".as_slice())
+            .map(|r| &r.state),
+        Some(PathState::ConflictWritten { .. })
+    ));
+}

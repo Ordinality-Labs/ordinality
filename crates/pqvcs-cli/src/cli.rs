@@ -48,7 +48,7 @@ use crate::CliError;
 /// or daemon. Every change is recorded as a signed operation, and
 /// `ord undo` takes it back.
 #[derive(Debug, Parser)]
-#[command(name = "ord", arg_required_else_help = true)]
+#[command(name = "ord", version = version::CLAP_VERSION, arg_required_else_help = true)]
 struct Cli {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
@@ -172,7 +172,12 @@ enum FastPath {
 
 fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     match args {
-        [a] if a.as_os_str() == OsStr::new("version") => Some(FastPath::Version { json: false }),
+        [a] if a.as_os_str() == OsStr::new("version")
+            || a.as_os_str() == OsStr::new("--version")
+            || a.as_os_str() == OsStr::new("-V") =>
+        {
+            Some(FastPath::Version { json: false })
+        }
         [a, b]
             if a.as_os_str() == OsStr::new("version") && b.as_os_str() == OsStr::new("--json") =>
         {
@@ -338,6 +343,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {
             Some("rehearse inventory")
         }
+        Command::Rehearse(RehearseCommand::Pairs(args)) if args.json => Some("rehearse pairs"),
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
@@ -507,6 +513,14 @@ mod tests {
             Some(FastPath::Version { json: false })
         );
         assert_eq!(
+            match_fast_path(&os_args(&["--version"])),
+            Some(FastPath::Version { json: false })
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["-V"])),
+            Some(FastPath::Version { json: false })
+        );
+        assert_eq!(
             match_fast_path(&os_args(&["version", "--json"])),
             Some(FastPath::Version { json: true })
         );
@@ -543,6 +557,10 @@ mod tests {
             &["version", "--json", "--json"],
             &["--json", "version"],
             &["-C", ".", "version"],
+            &["-C", ".", "--version"],
+            &["-C", ".", "-V"],
+            &["--version", "--extra"],
+            &["-V", "--extra"],
             &["-R", ".", "version"],
             &["--repository", ".", "version"],
             &["status", "--help"],

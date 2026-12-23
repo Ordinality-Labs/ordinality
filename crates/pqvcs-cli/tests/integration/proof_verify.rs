@@ -339,6 +339,48 @@ fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
 }
 
 #[test]
+fn m7_git_publication_proof_create_succeeds_with_unexported_ancestor() {
+    let ord = crate::common::OrdHarness::shared("m7-git-publication-multi-export");
+    let init = ord.run(["init"]);
+    assert!(
+        init.status.success(),
+        "ord init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    fs::write(ord.work().join("ancestor.txt"), b"unexported ancestor\n").unwrap();
+    let save = ord.run(["save", "-m", "unexported ancestor"]);
+    assert!(
+        save.status.success(),
+        "ord save: {}",
+        String::from_utf8_lossy(&save.stderr)
+    );
+
+    crate::git_common::init_git(&ord, "true");
+    let mut colocate_cmd = ord.command(["git", "colocate"]);
+    crate::git_common::isolate_git(&mut colocate_cmd, &ord);
+    let colocate = colocate_cmd.output().unwrap();
+    assert!(
+        colocate.status.success(),
+        "ord git colocate: {}",
+        String::from_utf8_lossy(&colocate.stderr)
+    );
+
+    fs::write(ord.work().join("head.txt"), b"batched head\n").unwrap();
+    let proof = create_colocated_proof(&ord);
+    verify_proof_output(&ord, &proof);
+
+    let verify = ord.run(["verify"]);
+    assert!(
+        verify.status.success(),
+        "ord verify: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    let count = crate::git_common::git(&ord, ["rev-list", "--count", "refs/heads/main"]);
+    assert!(count.status.success(), "{count:?}");
+    assert_eq!(String::from_utf8(count.stdout).unwrap().trim(), "2");
+}
+
+#[test]
 fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
     let ord = crate::common::OrdHarness::shared("proof-human-warrant-rejected");
     let init = ord.run(["init", "--no-git"]);

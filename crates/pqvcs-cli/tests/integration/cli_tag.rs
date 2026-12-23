@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 use pqvcs_cli::keys::current_signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -15,8 +16,11 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::git::{git_ok, git_text as git_stdout, ok, ord_command};
-use crate::common::{stderr, stdout, OrdHarness};
+use crate::common::git::{
+    append_git_config, colocated_repo, git_ok, git_text as git_stdout, ok, ord_command,
+    RepoTemplate,
+};
+use crate::common::{shared_keys, stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     ord_command(ord, args).output().unwrap()
@@ -159,8 +163,7 @@ fn standalone_tag_lifecycle_revset_log_undo_and_verify() {
 
 #[test]
 fn colocated_git_sync_exports_imports_and_preserves_annotated_tags() {
-    let ord = OrdHarness::new("tag-colocated-git");
-    ok(ord_command(&ord, &["init"]));
+    let ord = colocated_repo("tag-colocated-git");
 
     fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
     ok(ord_command(&ord, &["save", "-m", "commit one"]));
@@ -288,24 +291,44 @@ fn git_supports_reftable() -> bool {
     (major, minor) >= (2, 45)
 }
 
-fn init_colocated_with_backend(ord: &OrdHarness, ref_format: &str) {
-    git_ok(
-        ord,
-        &[
-            "init",
-            "--quiet",
-            "--template=",
-            &format!("--ref-format={ref_format}"),
-            "-b",
-            "main",
-        ],
-    );
-    git_ok(ord, &["config", "--local", "core.autocrlf", "false"]);
-    fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
-    git_ok(ord, &["add", "app.txt"]);
-    git_ok(ord, &["commit", "-q", "-m", "commit one"]);
-    ok(ord_command(ord, &["init"]));
-    ok(ord_command(ord, &["git", "sync"]));
+static TAG_FILES_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
+static TAG_REFTABLE_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
+
+fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
+    let cell = match ref_format {
+        "files" => &TAG_FILES_BACKEND,
+        "reftable" => &TAG_REFTABLE_BACKEND,
+        other => panic!("unexpected ref_format: {other}"),
+    };
+    cell.get_or_init(|| {
+        RepoTemplate::sharing_keys(
+            &format!("cli-tag-{ref_format}-template"),
+            shared_keys(),
+            |ord| {
+                git_ok(
+                    ord,
+                    &[
+                        "init",
+                        "--quiet",
+                        "--template=",
+                        &format!("--ref-format={ref_format}"),
+                        "-b",
+                        "main",
+                    ],
+                );
+                append_git_config(
+                    ord,
+                    "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
+                );
+                fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
+                git_ok(ord, &["add", "app.txt"]);
+                git_ok(ord, &["commit", "-q", "-m", "commit one"]);
+                ok(ord_command(ord, &["init"]));
+                ok(ord_command(ord, &["git", "sync"]));
+            },
+        )
+    })
+    .instantiate(name)
 }
 
 fn op_count(ord: &OrdHarness) -> usize {
@@ -352,8 +375,7 @@ fn seed_colliding_tag_export_pending(ord: &OrdHarness, existing_tag: &str, colli
 }
 
 fn assert_tag_df_collisions_rejected(name: &str, ref_format: &str) {
-    let ord = OrdHarness::new(name);
-    init_colocated_with_backend(&ord, ref_format);
+    let ord = colocated_with_backend(name, ref_format);
 
     // 1. Existing prefix `v1`, candidate descendant `v1/rc1`.
     ok(ord_command(&ord, &["tag", "set", "v1"]));
@@ -431,8 +453,7 @@ fn tag_set_rejects_df_collisions_on_reftable_backend() {
 fn assert_recovery_from_wedged_export_pending(name: &str, ref_format: &str) {
     // 1. Recovery via `ord undo`.
     {
-        let ord = OrdHarness::new(&format!("{name}-undo"));
-        init_colocated_with_backend(&ord, ref_format);
+        let ord = colocated_with_backend(&format!("{name}-undo"), ref_format);
         ok(ord_command(&ord, &["tag", "set", "v1"]));
         seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
 
@@ -464,8 +485,7 @@ fn assert_recovery_from_wedged_export_pending(name: &str, ref_format: &str) {
     //    Git-side update on a non-conflicting ref, and keeping export-pending
     //    when an unrelated tag deletion does not resolve the conflict.
     {
-        let ord = OrdHarness::new(&format!("{name}-delete-child"));
-        init_colocated_with_backend(&ord, ref_format);
+        let ord = colocated_with_backend(&format!("{name}-delete-child"), ref_format);
         ok(ord_command(&ord, &["tag", "set", "v1"]));
         ok(ord_command(&ord, &["tag", "set", "keep-other"]));
         seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");
@@ -507,8 +527,7 @@ fn assert_recovery_from_wedged_export_pending(name: &str, ref_format: &str) {
     // 3. Recovery via `ord tag delete <existing>` (deleting the parent tag in
     //    Git so the pending child tag can be exported via D/F swap).
     {
-        let ord = OrdHarness::new(&format!("{name}-delete-parent"));
-        init_colocated_with_backend(&ord, ref_format);
+        let ord = colocated_with_backend(&format!("{name}-delete-parent"), ref_format);
         let commit_one = git_stdout(&ord, &["rev-parse", "HEAD"]);
         ok(ord_command(&ord, &["tag", "set", "v1"]));
         seed_colliding_tag_export_pending(&ord, "v1", "v1/rc1");

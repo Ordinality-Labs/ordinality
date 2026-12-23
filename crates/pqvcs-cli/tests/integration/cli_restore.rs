@@ -149,10 +149,10 @@ fn restore_directory_from_a_change_prefix_replaces_that_subtree() {
 }
 
 #[test]
-fn restore_accepts_at_at_minus_main_and_revision_digest_prefixes() {
+fn restore_accepts_at_minus_main_and_revision_digest_prefixes() {
     let ord = OrdHarness::shared("restore-revision-syntax");
     let saved = two_save_history(&ord);
-    for expr in ["@", "@-", "main"] {
+    for expr in ["@-", "main"] {
         ok(ord.run(["restore", "--from", expr, "a"]));
         assert_eq!(read(&ord, "a"), b"two");
     }
@@ -582,4 +582,95 @@ fn restore_dry_run_previews_changes_without_mutation() {
     assert!(out.contains("revert a\n"), "{out}");
     assert!(!out.contains("extra.txt"), "{out}");
     assert_eq!(store_snapshot(&sor), state_before);
+}
+
+#[test]
+fn restore_from_working_copy_fails_early_without_mutating_oplog() {
+    let ord = OrdHarness::shared("restore-from-working-copy");
+    two_save_history(&ord);
+    write(&ord, "a", b"dirty");
+
+    let wc_prefix: String = inspect(&ord, |repo, idx| {
+        let view: View = get(repo, idx.current_view().unwrap());
+        let wc: Change = get(repo, view.working_copy(repo.workspace()).unwrap());
+        wc.id.render().chars().take(8).collect()
+    });
+    let ops_before = inspect(&ord, |_, idx| idx.ops().len());
+    let state_before = store_snapshot(&ord);
+
+    for args in [
+        vec!["restore", "--from", "@"],
+        vec!["restore", "--from", "@", "a"],
+        vec!["restore", "--from", &wc_prefix, "a"],
+        vec!["restore", "--dry-run", "--from", "@"],
+        vec!["restore", "--dry-run", "--from", "@", "a"],
+    ] {
+        let out = ord.run(&args);
+        assert_eq!(out.status.code(), Some(1), "ord {args:?}");
+        assert!(out.stdout.is_empty(), "ord {args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--from @-"),
+            "expected @- hint for ord {args:?}, got: {stderr}"
+        );
+        assert_eq!(
+            inspect(&ord, |_, idx| idx.ops().len()),
+            ops_before,
+            "oplog mutated for ord {args:?}"
+        );
+        assert_eq!(
+            store_snapshot(&ord),
+            state_before,
+            "store mutated for ord {args:?}"
+        );
+        assert_eq!(read(&ord, "a"), b"dirty");
+    }
+
+    // Restoring from @- still works as expected.
+    let out = ok(ord.run(["restore", "--from", "@-", "a"]));
+    assert_eq!(stdout(&out), "restored a\n");
+    assert_eq!(read(&ord, "a"), b"two");
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_from_working_copy_fails_on_deleted_symlink_with_parent_hint() {
+    use std::os::unix::fs::symlink;
+
+    let ord = OrdHarness::shared("restore-from-wc-deleted-symlink");
+    init_repo(&ord);
+    write(&ord, "target.txt", b"hello");
+    symlink("target.txt", ord.work().join("link.txt")).unwrap();
+    save(&ord, "add symlink");
+
+    fs::remove_file(ord.work().join("link.txt")).unwrap();
+    let ops_before = inspect(&ord, |_, idx| idx.ops().len());
+    let state_before = store_snapshot(&ord);
+
+    for args in [
+        &["restore", "--from", "@", "link.txt"][..],
+        &["restore", "--dry-run", "--from", "@", "link.txt"][..],
+    ] {
+        let out = ord.run(args);
+        assert_eq!(out.status.code(), Some(1), "ord {args:?}");
+        assert!(out.stdout.is_empty(), "ord {args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("--from @-"),
+            "expected @- hint for ord {args:?}, got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("path not found"),
+            "unexpected path not found for ord {args:?}: {stderr}"
+        );
+        assert_eq!(inspect(&ord, |_, idx| idx.ops().len()), ops_before);
+        assert_eq!(store_snapshot(&ord), state_before);
+    }
+
+    let out = ok(ord.run(["restore", "--from", "@-", "link.txt"]));
+    assert_eq!(stdout(&out), "restored link.txt\n");
+    assert_eq!(
+        fs::read_link(ord.work().join("link.txt")).unwrap(),
+        std::path::PathBuf::from("target.txt")
+    );
 }

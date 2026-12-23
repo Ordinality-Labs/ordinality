@@ -903,8 +903,8 @@ fn run_case_with_setup(
         trees: HashMap::new(),
     };
 
-    ord_ok(&ord, &["restore", "--from", "@"]);
-    oracle.check("initial restore");
+    ord_ok(&ord, &["git", "sync"]);
+    oracle.check("initial sync");
     fs::create_dir(ord.work().join("stable")).unwrap();
     for (name, bytes) in [
         (".gitattributes", ATTRIBUTES),

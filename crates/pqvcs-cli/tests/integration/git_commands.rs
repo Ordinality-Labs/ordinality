@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::process::{Command, Output};
+use std::sync::OnceLock;
 
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
@@ -13,17 +14,16 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::{binary, OrdHarness};
-use crate::git_common::{init_git, isolate_git};
+use crate::common::git::{colocated_repo, colocated_with_save_repo};
+use crate::common::{binary, shared_keys, OrdHarness};
+use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     ord_command(ord, args).output().unwrap()
 }
 
-fn colocated_with_save(ord: &OrdHarness) {
-    ok(ord_command(ord, &["init"]));
-    fs::write(ord.work().join("note.txt"), b"one\n").unwrap();
-    ok(ord_command(ord, &["save", "-m", "one"]));
+fn colocated_with_save(name: &str) -> OrdHarness {
+    colocated_with_save_repo(name)
 }
 
 fn merge_in_progress(ord: &OrdHarness) {
@@ -49,8 +49,7 @@ fn op_count(ord: &OrdHarness) -> usize {
 
 #[test]
 fn restore_refuses_during_git_operation_unless_forced() {
-    let ord = OrdHarness::shared("git-restore-in-progress");
-    colocated_with_save(&ord);
+    let ord = colocated_with_save("git-restore-in-progress");
     merge_in_progress(&ord);
     let before = op_count(&ord);
 
@@ -63,8 +62,7 @@ fn restore_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_refuses_during_git_operation_unless_forced() {
-    let ord = OrdHarness::shared("git-undo-in-progress");
-    colocated_with_save(&ord);
+    let ord = colocated_with_save("git-undo-in-progress");
     merge_in_progress(&ord);
     let before = op_count(&ord);
 
@@ -77,8 +75,7 @@ fn undo_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_run_refuses_during_git_operation_unless_forced() {
-    let ord = OrdHarness::shared("git-undo-run-in-progress");
-    colocated_with_save(&ord);
+    let ord = colocated_with_save("git-undo-run-in-progress");
     merge_in_progress(&ord);
     let before = op_count(&ord);
 
@@ -146,8 +143,7 @@ fn add_attached_topic_sync_point(ord: &OrdHarness, first_git: GitId) {
 
 #[test]
 fn save_moves_the_attached_sync_point_branch_instead_of_main() {
-    let ord = OrdHarness::shared("git-save-attached-branch");
-    colocated_with_save(&ord);
+    let ord = colocated_with_save("git-save-attached-branch");
     let first = git_ok(&ord, &["rev-parse", "HEAD"]);
     git_ok(&ord, &["branch", "topic"]);
     git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
@@ -209,8 +205,7 @@ fn agent_end_snapshot_child_helper() {
 
 #[test]
 fn colocated_agent_run_finalizes_and_preserves_child_status() {
-    let ord = OrdHarness::shared("git-agent-finalizes");
-    ok(ord_command(&ord, &["init"]));
+    let ord = colocated_repo("git-agent-finalizes");
 
     let out = idle_agent_command(&ord, "7").output().unwrap();
     assert_eq!(
@@ -268,8 +263,7 @@ fn agent_git_commit_child_helper() {
 
 #[test]
 fn colocated_agent_git_commits_are_imported_as_the_agent_key() {
-    let ord = OrdHarness::shared("git-agent-import-warning");
-    ok(ord_command(&ord, &["init"]));
+    let ord = colocated_repo("git-agent-import-warning");
 
     let out = agent_command_for_helper(&ord, "git_commands::agent_git_commit_child_helper", "0")
         .output()
@@ -342,8 +336,7 @@ fn agent_child_helper() {
 
 #[test]
 fn agent_imports_git_work_inside_and_at_end_as_the_agent_key() {
-    let ord = OrdHarness::shared("git-agent-import");
-    ok(ord_command(&ord, &["init"]));
+    let ord = colocated_repo("git-agent-import");
     let helper = std::env::current_exe().unwrap();
     let mut args: Vec<OsString> = ["agent", "--name", "git import", "--hours", "1", "--"]
         .into_iter()
@@ -448,24 +441,44 @@ fn git_supports_reftable() -> bool {
     (major, minor) >= (2, 45)
 }
 
-fn init_colocated_with_backend(sor: &OrdHarness, ref_format: &str) {
-    git_ok(
-        sor,
-        &[
-            "init",
-            "--quiet",
-            "--template=",
-            &format!("--ref-format={ref_format}"),
-            "-b",
-            "main",
-        ],
-    );
-    git_ok(sor, &["config", "--local", "core.autocrlf", "false"]);
-    fs::write(sor.work().join("note.txt"), b"one\n").unwrap();
-    git_ok(sor, &["add", "note.txt"]);
-    git_ok(sor, &["commit", "-q", "-m", "one"]);
-    ok(ord_command(sor, &["init"]));
-    ok(ord_command(sor, &["git", "sync"]));
+static COLOCATED_FILES_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED_REFTABLE_BACKEND: OnceLock<RepoTemplate> = OnceLock::new();
+
+fn colocated_with_backend(name: &str, ref_format: &str) -> OrdHarness {
+    let cell = match ref_format {
+        "files" => &COLOCATED_FILES_BACKEND,
+        "reftable" => &COLOCATED_REFTABLE_BACKEND,
+        other => panic!("unexpected ref_format: {other}"),
+    };
+    cell.get_or_init(|| {
+        RepoTemplate::sharing_keys(
+            &format!("git-commands-{ref_format}-template"),
+            shared_keys(),
+            |sor| {
+                git_ok(
+                    sor,
+                    &[
+                        "init",
+                        "--quiet",
+                        "--template=",
+                        &format!("--ref-format={ref_format}"),
+                        "-b",
+                        "main",
+                    ],
+                );
+                append_git_config(
+                    sor,
+                    "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tautocrlf = false\n",
+                );
+                fs::write(sor.work().join("note.txt"), b"one\n").unwrap();
+                git_ok(sor, &["add", "note.txt"]);
+                git_ok(sor, &["commit", "-q", "-m", "one"]);
+                ok(ord_command(sor, &["init"]));
+                ok(ord_command(sor, &["git", "sync"]));
+            },
+        )
+    })
+    .instantiate(name)
 }
 
 fn current_working_copy_parents(sor: &OrdHarness) -> Vec<pqvcs_kernel::hash::ObjectId> {
@@ -483,8 +496,7 @@ fn current_working_copy_parents(sor: &OrdHarness) -> Vec<pqvcs_kernel::hash::Obj
 }
 
 fn assert_orphan_branch_flow(name: &str, ref_format: &str) {
-    let sor = OrdHarness::new(name);
-    init_colocated_with_backend(&sor, ref_format);
+    let sor = colocated_with_backend(name, ref_format);
     let main_before = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
 
     git_ok(&sor, &["switch", "--orphan", "fresh"]);
@@ -523,8 +535,7 @@ fn assert_orphan_branch_flow(name: &str, ref_format: &str) {
 }
 
 fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
-    let sor = OrdHarness::new(name);
-    init_colocated_with_backend(&sor, ref_format);
+    let sor = colocated_with_backend(name, ref_format);
     let main_commit = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
 
     // Create a commit on an unmanaged symbolic ref without advancing main.
@@ -675,14 +686,13 @@ fn ok_stdout(ord: &OrdHarness, args: &[&str]) -> String {
 fn setup_colocated_with_bare_remote(
     name: &str,
 ) -> (OrdHarness, std::path::PathBuf, std::path::PathBuf) {
-    let ord = OrdHarness::new(name);
+    let ord = colocated_with_save(name);
     let base = ord.work().parent().unwrap().to_path_buf();
     let bare = base.join("remote.git");
     let peer = base.join("peer");
     fs::create_dir_all(&bare).unwrap();
     git_in(&bare, &ord, &["init", "--bare", "--quiet", "-b", "main"]);
 
-    colocated_with_save(&ord);
     git_ok(&ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
     git_ok(&ord, &["push", "-q", "-u", "origin", "main"]);
     ok(ord_command(&ord, &["git", "sync"]));
@@ -790,8 +800,7 @@ fn status_reports_upstream_ahead_behind_counts() {
 
 #[test]
 fn readonly_commands_warn_on_stderr_when_git_is_stale_without_mutating_repo() {
-    let ord = OrdHarness::shared("git-stale-readonly");
-    colocated_with_save(&ord);
+    let ord = colocated_with_save("git-stale-readonly");
 
     // Advance Git directly without running `ord git sync`.
     fs::write(ord.work().join("direct.txt"), b"direct git commit\n").unwrap();
