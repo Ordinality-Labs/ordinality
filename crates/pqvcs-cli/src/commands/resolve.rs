@@ -745,11 +745,7 @@ fn apply_resolution(
                 &rewrite.old_wc_tree,
                 &rewrite.new_wc_tree,
             )
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                undoable: true,
-                source: Box::new(source),
-            })?,
+            .map_err(|source| CliError::recorded_then_failed(id_prefix(&op), true, source))?,
         )
     } else {
         None
@@ -758,11 +754,7 @@ fn apply_resolution(
     let text = render_resolved(&resolved_details, checkout_report.as_ref());
     write_stdout(&text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            undoable: true,
-            source: Box::new(source),
-        })
+        .map_err(|source| CliError::recorded_then_failed(id_prefix(&op), true, source))
 }
 
 fn resolve_configured_tool(
@@ -1140,20 +1132,13 @@ fn commit_tool_resolution(
                 &rewrite.old_wc_tree,
                 &rewrite.new_wc_tree,
             )
-            .map_err(|source| CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                undoable: true,
-                source: Box::new(source),
-            })?,
+            .map_err(|source| CliError::recorded_then_failed(id_prefix(&op), true, source))?,
         )
     } else {
         None
     };
-    super::finish(&repo, &mut idx, &signer).map_err(|source| CliError::RecordedThenFailed {
-        op: id_prefix(&op),
-        undoable: true,
-        source: Box::new(source),
-    })?;
+    super::finish(&repo, &mut idx, &signer)
+        .map_err(|source| CliError::recorded_then_failed(id_prefix(&op), true, source))?;
     Ok((rewrite.resolved_id, checkout_report))
 }
 

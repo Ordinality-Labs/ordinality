@@ -467,10 +467,8 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
                 }
                 Err(scope_err)
             } else {
-                super::finish(repo, idx, agent).map_err(|source| CliError::RecordedThenFailed {
-                    op: super::save::id_prefix(&op),
-                    undoable: false,
-                    source: Box::new(source),
+                super::finish(repo, idx, agent).map_err(|source| {
+                    CliError::recorded_then_failed(super::save::id_prefix(&op), false, source)
                 })
             }
         }

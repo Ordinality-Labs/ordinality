@@ -292,12 +292,8 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
 
     if needs_checkout {
-        checkout::checkout(&repo, &mut idx, &signer, &old_tree, &new_tree).map_err(|source| {
-            CliError::RecordedThenFailed {
-                op: id_prefix(&op),
-                source: Box::new(source),
-            }
-        })?;
+        checkout::checkout(&repo, &mut idx, &signer, &old_tree, &new_tree)
+            .map_err(|source| CliError::recorded_then_failed(id_prefix(&op), true, source))?;
     }
 
     let output = if args.json {
@@ -314,10 +310,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     write_stdout(&output)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })
+        .map_err(|source| CliError::recorded_then_failed(id_prefix(&op), true, source))
 }
 
 fn apply_dry_run(

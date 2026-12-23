@@ -358,6 +358,15 @@ impl CliError {
             Self::ProofVerify { .. } => "proof_verification_failed",
         }
     }
+
+    /// Wraps a post-record failure with its recorded `Op_ID` prefix and undoability.
+    pub fn recorded_then_failed(op: String, undoable: bool, source: Self) -> Self {
+        Self::RecordedThenFailed {
+            op,
+            undoable,
+            source: Box::new(source),
+        }
+    }
 }
 
 /// The directory that holds `path` (the path itself if it has no parent).
