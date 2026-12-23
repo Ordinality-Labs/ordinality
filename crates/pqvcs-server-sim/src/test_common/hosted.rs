@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use pqvcs_server_core::hosted_enrollment::{HostedGrant, HostedRepositoryIdentity, HostedScope};
+use pqvcs_wire::hosted_enrollment::{HostedGrant, HostedRepositoryIdentity, HostedScope};
 
 pub fn repository(repo: u8) -> HostedRepositoryIdentity {
     HostedRepositoryIdentity::new(

@@ -15,22 +15,22 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{
     HostedPolicyDecision, HostedPolicyRelease, Signable, SignedRecord, StoredRecord,
 };
-use pqvcs_server_core::change_proof::{
+use pqvcs_server_hosted::hosted_scope::{
+    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService, MutationReceipt,
+    ScopedPolicyRelease,
+};
+use pqvcs_server_proofs::change_proof::{
     canonical_policy_digest, decode as decode_proof, encode as encode_proof, evaluate, PccValue,
     ProofVerdict, RecordKind, RefusalCode,
 };
-use pqvcs_server_core::hosted_enrollment::{
+use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedPolicyPin, HostedRepositoryIdentity,
     HostedScope, LocalEnrollmentPin, RetentionTerms, SyncHealth, TransferChoices, TransferKind,
 };
-use pqvcs_server_core::hosted_policy::{
+use pqvcs_wire::hosted_policy::{
     evaluate_policy_activation, AuthenticatedPolicyRelease, HostedPolicyExpected,
     HostedPolicyReleaseFacts, PolicyActivationDecision, PolicyActivationErrorKind,
     PolicyActivationPins,
-};
-use pqvcs_server_core::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService, MutationReceipt,
-    ScopedPolicyRelease,
 };
 
 const ADMIN: [u8; 16] = [10; 16];
@@ -608,7 +608,7 @@ fn m6_policy_epoch_race_loser_conflicts_and_higher_epoch_restore_converges() {
     );
     assert_eq!(
         advice.next_action,
-        pqvcs_server_core::hosted_scope::POLICY_CONFLICT_NEXT_ACTION
+        pqvcs_server_hosted::hosted_scope::POLICY_CONFLICT_NEXT_ACTION
     );
     assert_eq!(fx.service.policy_release_count(&fx.scope), count);
     assert_eq!(active_release(&fx).digest, p1.digest);

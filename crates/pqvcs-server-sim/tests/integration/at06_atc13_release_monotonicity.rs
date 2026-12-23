@@ -1,17 +1,18 @@
 //! AT-06/AT-C13 release monotonicity: scoped certified signing, exact
 //! channel succession, release-root purpose separation, and rollback refusal.
 
-use pqvcs_server_core::endorsement::Role;
-use pqvcs_server_core::lineage_stop::LineageStatus;
-use pqvcs_server_core::rec_codec::{put_b, HashAlg, RecordErrorKind};
-use pqvcs_server_core::release_manifest::ReleaseManifest;
-use pqvcs_server_core::release_monotonicity::{
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::rec_codec::{put_b, HashAlg, RecordErrorKind};
+use pqvcs_server_hosted::release_monotonicity::{
     decode_release_root_package, promotion_signing_input, ReleaseEvidenceInput, ReleaseKeyFacts,
     ReleaseMonotonicity, ReleaseMonotonicityError,
 };
-use pqvcs_server_core::root_operation_recovery::RootOperationOutcome;
-use pqvcs_server_core::rootdigest_v2::{self, RootPurpose};
-use pqvcs_server_core::{Profile, ProfileSet, SignPurpose, VerifiedPackage, VerifiedPackageParts};
+use pqvcs_server_hosted::root_operation_recovery::RootOperationOutcome;
+use pqvcs_server_identity::endorsement::Role;
+use pqvcs_server_identity::lineage_stop::LineageStatus;
+use pqvcs_server_identity::rootdigest_v2::{self, RootPurpose};
+use pqvcs_server_identity::sign::{SignPurpose, VerifiedPackage, VerifiedPackageParts};
+use pqvcs_server_ops::release_manifest::ReleaseManifest;
 
 use crate::common::fill_id as id;
 const ALG: &[u8] = b"ML-DSA-87";
@@ -38,7 +39,8 @@ fn admit(
     f: &Fixture,
     manifest: &[u8],
     proof: &Proof,
-) -> Result<pqvcs_server_core::release_monotonicity::ReleaseAcceptance, ReleaseMonotonicityError> {
+) -> Result<pqvcs_server_hosted::release_monotonicity::ReleaseAcceptance, ReleaseMonotonicityError>
+{
     monotonicity.admit(
         &evidence(f, manifest, proof),
         &f.prestate,
@@ -263,7 +265,7 @@ fn at06_unenrolled_inactive_wrong_purpose_expired_or_out_of_scope_key_refuses() 
 #[test]
 fn atc13_release_root_binding_and_root_operation_are_exact() {
     let f = fixture();
-    let wrong_domain_root = pqvcs_server_core::certificate_lifecycle::RootPin::new(
+    let wrong_domain_root = pqvcs_server_identity::certificate_lifecycle::RootPin::new(
         [0xee; 16],
         f.root.profile,
         f.root.algorithm.clone(),
@@ -548,7 +550,11 @@ fn atc13_detached_root_package_shape_is_exact() {
 
     let mut strict = Vec::new();
     put_b(&mut strict, &f.manifest).unwrap();
-    put_b(&mut strict, pqvcs_server_core::logkeycert_v2::ROOT_ALG_HSS).unwrap();
+    put_b(
+        &mut strict,
+        pqvcs_server_identity::logkeycert_v2::ROOT_ALG_HSS,
+    )
+    .unwrap();
     put_b(&mut strict, &7u32.to_be_bytes()).unwrap();
     put_b(&mut strict, b"hss signature").unwrap();
     let decoded = decode_release_root_package(&strict, Profile::Strict).unwrap();
@@ -556,10 +562,14 @@ fn atc13_detached_root_package_shape_is_exact() {
 
     let mut bad_q = Vec::new();
     put_b(&mut bad_q, &f.manifest).unwrap();
-    put_b(&mut bad_q, pqvcs_server_core::logkeycert_v2::ROOT_ALG_HSS).unwrap();
     put_b(
         &mut bad_q,
-        &pqvcs_server_core::strict_hss_l1::HSS_L1_LEAVES.to_be_bytes(),
+        pqvcs_server_identity::logkeycert_v2::ROOT_ALG_HSS,
+    )
+    .unwrap();
+    put_b(
+        &mut bad_q,
+        &pqvcs_server_identity::strict_hss_l1::HSS_L1_LEAVES.to_be_bytes(),
     )
     .unwrap();
     put_b(&mut bad_q, b"hss signature").unwrap();

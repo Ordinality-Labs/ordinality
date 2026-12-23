@@ -27,7 +27,6 @@ E5_STATIC_ROOTS = frozenset(
         "pqvcs-e5-test-adapter",
         "pqvcs-server-admission",
         "pqvcs-server-concealment",
-        "pqvcs-server-core",
         "pqvcs-server-foundation",
         "pqvcs-server-governance",
         "pqvcs-server-hosted",

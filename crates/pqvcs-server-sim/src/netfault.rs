@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pqvcs_server_core::{
+use pqvcs_server_foundation::seams::{
     AdapterKind, OutboundMessage, SeamAdapter, Ticket, Transport, TransportCompletion,
     TransportError,
 };

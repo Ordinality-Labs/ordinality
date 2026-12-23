@@ -4,15 +4,15 @@
 //! on Linux and Windows and do not depend on path syntax, process execution or
 //! wall-clock state.
 
-use pqvcs_server_core::check_stmt::{CheckStatement, Expected, Outcome};
-use pqvcs_server_core::conditional_companion::{
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::rec_codec::{Ctx, SignedHeader};
+use pqvcs_server_ops::check_stmt::{CheckStatement, Expected, Outcome};
+use pqvcs_server_ops::conditional_companion::{
     evaluate_conditional_companion_checkpoint, ActivationFacts, CapabilityDecision,
     CapabilityEntry, CapabilityEvidence, CompanionCapability, ConditionalCompanionError,
     PositiveArtifact, RefusalEvidence, RefusalEvidenceKind, RefusalObservation,
     SignedFd00eManifest, CONDITIONAL_COMPANION_SCHEMA_VERSION, FD00E_MANIFEST_SCHEMA_VERSION,
 };
-use pqvcs_server_core::config::{Profile, ProfileSet};
-use pqvcs_server_core::rec_codec::{Ctx, SignedHeader};
 
 use crate::common::fill_id as typed_id;
 fn digest(fill: u8) -> [u8; 32] {
@@ -136,7 +136,7 @@ fn evaluate(
     entries: &[CapabilityEntry],
     rows: &[CapabilityEvidence<'_>],
 ) -> Result<
-    pqvcs_server_core::conditional_companion::ConditionalCompanionVerification,
+    pqvcs_server_ops::conditional_companion::ConditionalCompanionVerification,
     ConditionalCompanionError,
 > {
     let signed = manifest(entries);

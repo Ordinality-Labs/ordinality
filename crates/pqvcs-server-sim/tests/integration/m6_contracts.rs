@@ -8,7 +8,7 @@ use pqvcs_evidence_gate_adapter::portable::{
     INVENTORY_CONTRACT_SCHEMA, POLICY_CONTRACT_SCHEMA, REVIEW_CONTRACT_SCHEMA,
     WITNESS_CONTRACT_SCHEMA,
 };
-use pqvcs_server_core::change_proof::{evaluate, sha384, ProofVerdict};
+use pqvcs_server_proofs::change_proof::{evaluate, sha384, ProofVerdict};
 use serde_json::{json, Value};
 
 const POSITIVE_PROOF: &[u8] =

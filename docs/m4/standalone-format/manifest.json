@@ -99,9 +99,9 @@
         "task": "4.32"
       },
       {
-        "byteLength": 34123,
+        "byteLength": 34256,
         "path": "crates/pqvcs-server-sim/tests/sim_atc/at06_at18_warm_artifact.rs",
-        "sha256": "cff72e5e100fe51a214de626cb16e19dd49191f20cdf25f45d462f8875388063",
+        "sha256": "21a7fc6fee671d63e053757ad9e5c7f8b5f5d14d3855ee24315262b686a11c11",
         "task": "4.32-test"
       }
     ],
@@ -112,7 +112,7 @@
     ]
   },
   "proofSectionCount": 12,
-  "publicationDigest": "82237f660c5c0bc6ac5ee1a85116268ddf43ea7f0692d98ae33fa1d8e9db509b",
+  "publicationDigest": "2f8e30e565657e2ffd5cfef7077c64a25a33f6a67546b3e0efee0c49824a38db",
   "requirements": [
     "2.6",
     "14.3"

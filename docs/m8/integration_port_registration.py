@@ -130,7 +130,6 @@ PRODUCTION_GRAPH_ROOTS = [
     "pqvcs-hosted-net",
     "pqvcs-hosted-store",
     "pqvcs-hosted-service",
-    "pqvcs-server-core",
     "pqvcs-server-error",
     "pqvcs-server-qualification",
     "pqvcs-kernel",

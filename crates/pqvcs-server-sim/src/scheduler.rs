@@ -1,8 +1,10 @@
 //! Deterministic simulator scheduler.
 
-use pqvcs_server_core::{
-    AdapterKind, DomainError, ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler,
-    SchedulerLimits, SchedulerSeed, SeamAdapter, SeededScheduler,
+use pqvcs_server_error::error::DomainError;
+use pqvcs_server_foundation::seams::{AdapterKind, SeamAdapter};
+use pqvcs_server_ops::scheduler::{
+    ScheduledTask, ScheduledTaskId, ScheduledTaskKind, Scheduler, SchedulerLimits, SchedulerSeed,
+    SeededScheduler,
 };
 
 /// A named deterministic scheduler adapter. Behavior is exactly the pure

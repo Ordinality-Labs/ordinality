@@ -9,10 +9,21 @@ from pathlib import Path
 from installed_tool import installed_tool
 
 
-CORE = "crates/pqvcs-server-core/src/"
+CORE = "crates/pqvcs-server-proofs/src/"
 ERROR = "crates/pqvcs-server-error/src/"
 QUALIFICATION = "crates/pqvcs-server-qualification/src/"
-CORE_PATHS = (CORE, ERROR, QUALIFICATION)
+CORE_PATHS = (
+    "crates/pqvcs-server-admission/src/",
+    "crates/pqvcs-server-concealment/src/",
+    ERROR,
+    "crates/pqvcs-server-foundation/src/",
+    "crates/pqvcs-server-governance/src/",
+    "crates/pqvcs-server-hosted/src/",
+    "crates/pqvcs-server-identity/src/",
+    "crates/pqvcs-server-ops/src/",
+    CORE,
+    QUALIFICATION,
+)
 SIM = "crates/pqvcs-server-sim/"
 RULES = [
     (r"pin|subject|binding|evidence|signature|checkpoint",

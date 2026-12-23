@@ -1,19 +1,19 @@
 //! Shared deterministic real-process scenario used by the real-OS helper and tests.
 
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::prepare::{HeadPosition, IfMatch};
-use pqvcs_server_core::real_os_fault_runner::RealOsCanonicalVersion;
-use pqvcs_server_core::real_process_recorder::{
+use pqvcs_server_admission::real_os_fault_runner::RealOsCanonicalVersion;
+use pqvcs_server_admission::real_process_recorder::{
     InvocationCapture, InvocationOperation, PostRecoveryReadCapture, PostRecoveryReadKind,
     RealProcessCompletion, RealProcessIdentity, RealProcessRecorder, RealProcessRecorderLimits,
     RealProcessRecorderPaths, RealProcessRequestId, RealProcessRole, ResponseCapture,
     ResponseObservation, RestartCapture, RestartCause,
 };
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::request_index::RequestToken;
-use pqvcs_server_core::storage::{StorageFs, StorageObjectMetadata, StoragePath};
-use pqvcs_server_core::FenceToken;
-use pqvcs_server_core::StorageFailure;
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_foundation::storage::{StorageFs, StorageObjectMetadata, StoragePath};
+use pqvcs_server_governance::request_index::RequestToken;
+use pqvcs_server_hosted::prepare::{HeadPosition, IfMatch};
+use pqvcs_server_ops::envelope_v2::NativeHash;
 
 use crate::SimFs;
 
@@ -55,8 +55,9 @@ pub fn scenario_paths() -> RealProcessRecorderPaths {
 
 /// Deterministic run metadata. The platform label is filled by each runner, so Linux and
 /// Windows evidence remain honestly labeled while the scenario bytes stay deterministic there.
-pub fn scenario_metadata() -> pqvcs_server_core::real_process_recorder::RealProcessRunMetadata {
-    pqvcs_server_core::real_process_recorder::RealProcessRunMetadata {
+pub fn scenario_metadata() -> pqvcs_server_admission::real_process_recorder::RealProcessRunMetadata
+{
+    pqvcs_server_admission::real_process_recorder::RealProcessRunMetadata {
         run_id: [0x63; 16],
         profile: b"AT-C12/AT-09-real-os-fault-runner".to_vec(),
         run_seed: b"real-os-fault-seed-0001".to_vec(),

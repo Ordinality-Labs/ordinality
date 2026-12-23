@@ -4,15 +4,18 @@ use aws_lc_rs::digest;
 use aws_lc_rs::signature::{
     KeyPair as _, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_87, ML_DSA_87_SIGNING,
 };
-use pqvcs_server_core::rec_codec::{HashAlg, SignedHeader};
-use pqvcs_server_core::signer_roster::{Operator, Roster};
-use pqvcs_server_core::{
-    IndependentStopObservation, ObservedStopInput, Profile, ProfileSet, StopObservationPin,
-    StopObservationSignFailure, StopObservationSigner, StopObservationVerifier, StoragePath,
-    TICKET_CONTEXT,
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::rec_codec::{HashAlg, SignedHeader};
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_foundation::storage::{StorageFs, StorageObjectMetadata};
+use pqvcs_server_hosted::stop_observation::{
+    IndependentStopObservation, ObservedStopInput, StopObservationPin, StopObservationSignFailure,
+    StopObservationSigner, StopObservationVerifier,
 };
-use pqvcs_server_core::{StopObservationLimits, StopObservationPaths};
-use pqvcs_server_core::{StorageFailure, StorageFs, StorageObjectMetadata};
+use pqvcs_server_hosted::stop_observation::{StopObservationLimits, StopObservationPaths};
+use pqvcs_server_proofs::intake_fence::TICKET_CONTEXT;
+use pqvcs_wire::signer_roster::{Operator, Roster};
 
 pub const DOMAIN: [u8; 16] = [0xd0; 16];
 pub const ACCOUNT: [u8; 16] = [0xa0; 16];
@@ -116,7 +119,7 @@ impl MonitorFixture {
 
 pub struct TestKeys;
 
-impl pqvcs_server_core::identity_replay::KeyIdDerivation for TestKeys {
+impl pqvcs_server_identity::identity_replay::KeyIdDerivation for TestKeys {
     fn key_id(&self, algorithm: &[u8], public: &[u8]) -> Option<[u8; 48]> {
         Some(key_id(algorithm, public))
     }

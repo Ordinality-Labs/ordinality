@@ -7,18 +7,18 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-use pqvcs_server_core::change_proof::{decode, sha384, RecordKind};
-use pqvcs_server_core::hosted_archive::{
+use pqvcs_server_hosted::hosted_archive::{
     ArchiveObjectInput, ArchiveReceipt, HostedArchiveService, ProofSetInput,
 };
-use pqvcs_server_core::hosted_enrollment::{
+use pqvcs_server_hosted::hosted_scope::{
+    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
+};
+use pqvcs_server_proofs::change_proof::{decode, sha384, RecordKind};
+use pqvcs_server_sim::{SimArchiveCounts, SimArchiveStore};
+use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,
 };
-use pqvcs_server_core::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
-};
-use pqvcs_server_sim::{SimArchiveCounts, SimArchiveStore};
 
 use crate::common::m6_signed_proof::{
     scope_from_proof, signed_agent_proof_for_scope, SignedM6Proof, POSITIVE_PROOF,

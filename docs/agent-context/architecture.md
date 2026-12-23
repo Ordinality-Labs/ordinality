@@ -18,7 +18,6 @@
 - `crates/pqvcs-server-identity/` - sans-I/O server identity replay, certificates, signing, delegations, and hard authorization.
 - `crates/pqvcs-server-ops/` - sans-I/O server foundation-only operations: CAS, envelopes, merge, quota, holds, hosted incident, and operations.
 - `crates/pqvcs-server-proofs/` - sans-I/O server proof composition, change proofs, offline bundles, merkle projection, and witness quorum.
-- `crates/pqvcs-server-core/` - sans-I/O server core compatibility facade re-exporting extracted domain crates.
 - `crates/pqvcs-server-error/` - shared server error types.
 - `crates/pqvcs-server-qualification/` - server qualification contracts.
 - `crates/pqvcs-server-sim/` - integration simulation and scenarios.
@@ -38,5 +37,5 @@
 
 - Workspace dependencies and profiles: `Cargo.toml`.
 - CLI: `crates/pqvcs-cli/src/{main,lib,cli}.rs`, `crates/pqvcs-cli/src/commands/`, `crates/pqvcs-cli-core/src/{lib,repo,ops}.rs`, `wc/`, `git/`.
-- Kernel / server-core APIs: `crates/pqvcs-kernel/src/lib.rs`, `crates/pqvcs-server-core/src/lib.rs`.
+- Kernel / server APIs: `crates/pqvcs-kernel/src/lib.rs`, `crates/pqvcs-server-*/src/lib.rs`.
 - Verification: `scripts/check.sh`, `scripts/check.ps1`, `.github/workflows/check.yml`.

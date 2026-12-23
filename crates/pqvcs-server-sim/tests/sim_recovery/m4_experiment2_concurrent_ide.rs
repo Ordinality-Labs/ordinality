@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
-use pqvcs_server_core::client_land_sync;
-use pqvcs_server_core::m4_experiment2::{
+use pqvcs_server_hosted::client_land_sync;
+use pqvcs_server_qualification::m4_experiment2::{
     check_experiment2_row, classify_repository_path, evaluate_matrix, evaluate_pass_bar,
     required_matrix_expectations, AttemptKey, ClientOutcomeKind, ClientResult, EvidenceDigests,
     Experiment2Error, Experiment2Row, ExperimentPlatform, ExperimentProvenance, ExperimentTopology,
