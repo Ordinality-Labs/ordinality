@@ -32,12 +32,15 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+mod policy;
 mod scope;
+pub use policy::AgentPolicyArgs;
+use policy::{agent_policy, check_args, resolve_agent_policy};
 use scope::{
     append_scope_json, build_delegation_patterns, delegation_scope_patterns,
-    enforce_view_diff_scope, normalize_scope_pattern, write_scope_lines,
+    enforce_view_diff_scope, write_scope_lines,
 };
-pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
+pub(crate) use scope::{enforce_agent_scope, normalize_scope_pattern, uncovered_paths};
 
 use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
 use super::save::paths_for_repo;
@@ -50,6 +53,7 @@ use crate::keys::{
     device_signer, existing_device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR,
 };
 use crate::ops::{record, IndexedOp, OpIndex};
+use crate::prefs::LayeredPreferences;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
 use crate::wc::merge::is_utf8_text;
@@ -91,6 +95,8 @@ pub enum AgentCommand {
     Show(AgentShowArgs),
     /// Show unified diffs or file stats for one agent run.
     Diff(AgentDiffArgs),
+    /// Show the resolved effective agent guardrails and their source layers.
+    Policy(AgentPolicyArgs),
 }
 
 /// Arguments of `ord agent list`.
@@ -145,29 +151,35 @@ pub struct AgentDiffArgs {
 #[derive(Debug, Args)]
 #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct AgentArgs {
-    /// Optional inspection subcommand (`list`, `show`, or `diff`).
+    /// Optional inspection subcommand (`list`, `show`, `diff`, or `policy`).
     #[command(subcommand)]
     pub subcommand: Option<AgentCommand>,
-    /// The agent's name, recorded as the workload ID `local:<name>`.
-    #[arg(long, default_value = "agent")]
-    pub name: String,
-    /// How long the agent's delegation lasts, 1 to 168 hours.
-    #[arg(long, default_value_t = 8)]
-    pub hours: u64,
-    /// Allowed repository-relative path glob(s) (repeatable; defaults to `**`).
+    /// Named guardrail profile defined in user-global or repository-local preferences.
+    #[arg(long = "profile", value_name = "NAME")]
+    pub profile: Option<String>,
+    /// The agent's name, recorded as the workload ID `local:<name>` (defaults to configured preference or `"agent"`).
+    #[arg(long)]
+    pub name: Option<String>,
+    /// How long the agent's delegation lasts, 1 to 168 hours (defaults to configured preference or 8).
+    #[arg(long)]
+    pub hours: Option<u64>,
+    /// Allowed repository-relative path glob(s) (repeatable; defaults to configured preference or `**`).
     #[arg(long = "scope", value_name = "GLOB")]
     pub scope: Vec<String>,
-    /// Denied repository-relative path glob(s) overriding `--scope` (repeatable).
+    /// Denied repository-relative path glob(s) overriding `--scope` (repeatable; merged additively with configured deny paths).
     #[arg(long = "deny-path", value_name = "GLOB")]
     pub deny_path: Vec<String>,
+    /// Clear inherited preference and profile deny paths for this run only.
+    #[arg(long = "no-default-deny")]
+    pub no_default_deny: bool,
     /// The command to run, after `--`.
     #[arg(last = true, required = true)]
     pub command: Vec<OsString>,
 }
 
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
-/// read-only agent run inspection (`list` / `show` / `diff`). The child's exit
-/// status becomes this process's exit status; a signal is status 1
+/// read-only agent run inspection (`list` / `show` / `diff` / `policy`). The
+/// child's exit status becomes this process's exit status; a signal is status 1
 /// (Requirement 13.8).
 pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(subcommand) = &args.subcommand {
@@ -175,6 +187,7 @@ pub fn agent(args: &AgentArgs, ctx: &RunContext) -> Result<(), CliError> {
             AgentCommand::List(list_args) => agent_list(list_args, ctx),
             AgentCommand::Show(show_args) => agent_show(show_args, ctx),
             AgentCommand::Diff(diff_args) => agent_diff(diff_args, ctx),
+            AgentCommand::Policy(policy_args) => agent_policy(policy_args, ctx),
         };
     }
     let status = run_agent(args, ctx)?;
@@ -200,6 +213,16 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         ));
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let layered = LayeredPreferences::load(Some(repo.dir()))?;
+    let policy = resolve_agent_policy(
+        &layered,
+        args.profile.as_deref(),
+        args.name.as_deref(),
+        args.hours,
+        &args.scope,
+        &args.deny_path,
+        args.no_default_deny,
+    )?;
     let (program, operands) = args
         .command
         .split_first()
@@ -228,7 +251,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     // Step 3: the Delegation, its durable file, and the run's active lock.
     let now = SystemClock.now();
     let milliseconds_per_hour = 3_600_000u64;
-    let length = args
+    let length = policy
         .hours
         .checked_mul(milliseconds_per_hour)
         .ok_or(CliError::BadAgentArgs("the delegation length overflows"))?;
@@ -236,8 +259,9 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
         .checked_add(length)
         .ok_or(CliError::BadAgentArgs("the delegation expiry overflows"))?;
     let mut workload = b"local:".to_vec();
-    workload.extend_from_slice(args.name.as_bytes());
-    let patterns = build_delegation_patterns(&args.scope, &args.deny_path)?;
+    workload.extend_from_slice(policy.name.as_bytes());
+    let deny_paths = policy.deny_paths();
+    let patterns = build_delegation_patterns(&policy.scope, &deny_paths)?;
     let delegation = DelegationRecord {
         delegator: device_key.key_id(),
         agent_public_key: agent_key.public().clone(),
@@ -320,32 +344,6 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     drop(idx);
     drop(repo);
     Ok(status.code().unwrap_or(1))
-}
-
-/// Checks `ord agent`'s arguments before touching the repository
-/// (Requirement 13.3; design.md, "CLI: agent runs").
-fn check_args(args: &AgentArgs) -> Result<(), CliError> {
-    if !(1..=168).contains(&args.hours) {
-        return Err(CliError::BadAgentArgs("--hours must be from 1 to 168"));
-    }
-    if args.name.is_empty()
-        || args.name.len() > 64
-        || !args.name.bytes().all(|b| (0x20..=0x7e).contains(&b))
-    {
-        return Err(CliError::BadAgentArgs(
-            "--name must be 1 to 64 printable ASCII bytes",
-        ));
-    }
-    if args.command.is_empty() {
-        return Err(CliError::BadAgentArgs("the command is empty"));
-    }
-    for pattern in &args.scope {
-        normalize_scope_pattern(pattern)?;
-    }
-    for pattern in &args.deny_path {
-        normalize_scope_pattern(pattern)?;
-    }
-    Ok(())
 }
 
 /// The writing-command preparation needed at `ord agent` start. Pending and
