@@ -175,6 +175,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
 - `ord evolog --json` and `ord op <log|show|diff> --json`: change evolution history, signed operation listing, operation details, and repository state diffs between operations;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
+- `ord stash <list|show> --json`: local stash stack entries (`data.stashes`) and individual stash metadata/file diffs;
 - `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
 - `ord file <annotate|list|search> --json` and `ord blame --json` (which emits `"command":"file annotate"`): read-only line attribution, tree listing, and text search results;
@@ -745,6 +746,21 @@ Subcommands:
 - `ord tag delete <name>`: opens with an exclusive write lock (`LockMode::Write`), removes an existing tag from the current view, records a signed `tag` operation, and syncs with colocated Git `refs/tags/*`.
 
 Tags can be referenced in revsets by exact name (when a branch and tag share a name, the branch takes precedence) or unambiguously as `tag:<name>`. `ord log` displays tag badges alongside branch badges.
+
+### `ord stash <push | list | show | apply | pop | drop>`
+
+Saves and reapplies dirty working-copy edits using a signed, undoable stash stack stored inside the repository view (`pqvcs/view/v3`). Stash state is local to `.ord` and does not touch Git stash refs.
+
+Subcommands:
+
+- `ord stash push [-m <message> | --message <message>] [-n | --dry-run] [--force]`: snapshots dirty working-copy edits into a detached `Change` parented at `@-`, prepends it to the stash stack (index `0`), records a signed `stash` operation, and resets the working copy to `@-` without advancing branches or running pre-save hooks. On a clean working copy, exits `0` with `nothing to stash`. Refuses to run during an active Git operation unless `--force` is passed.
+- `ord stash list [--json]`: opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and lists stashes from newest (`0`) to oldest. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash list"`).
+- `ord stash show [<index>] [--json]`: opens the repository with a shared read lock (`LockMode::Read`) and displays metadata and file diffs for stash `<index>` (default `0`). With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"stash show"`).
+- `ord stash apply [<index>] [-n | --dry-run] [--force]`: reapplies stash `<index>` (default `0`) onto the current working copy via 3-way structural tree merge, keeping the stash entry on the stack. Overlapping edits record first-class conflicts with origin `stash` (resolvable with `ord resolve`).
+- `ord stash pop [<index>] [-n | --dry-run] [--force]`: reapplies stash `<index>` (default `0`) via 3-way structural tree merge and drops the stash entry if the merge is clean; if conflicts occur, the stash entry is preserved on the stack.
+- `ord stash drop [<index>] [-n | --dry-run] [--force]`: removes stash `<index>` (default `0`) from the stash stack and records a signed `stash` operation.
+
+All mutating `ord stash` subcommands (`push`, `apply`, `pop`, `drop`) support `-n` / `--dry-run` (read-only preview) and are reversible with `ord undo` and `ord redo`.
 
 ### `ord key <export | list | label | trust | untrust>`
 
