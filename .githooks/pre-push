@@ -167,7 +167,7 @@ classify_diff() {
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
             m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
-            conformance=true|conformance=false) parsed_conformance="${line#conformance=}" ;;
+            conformance_static=true|conformance_static=false) parsed_conformance="${line#conformance_static=}" ;;
         esac
     done
     if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_conformance" ]; then

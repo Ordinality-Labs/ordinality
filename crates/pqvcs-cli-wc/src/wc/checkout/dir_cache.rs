@@ -3,7 +3,7 @@
 
 #[cfg(unix)]
 use std::collections::HashMap;
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 use std::collections::HashSet;
 #[cfg(unix)]
 use std::io;
@@ -22,6 +22,8 @@ use rustix::fs::{statat, AtFlags};
 use rustix::io::Errno;
 
 use super::is_below;
+#[cfg(any(not(unix), test))]
+use super::NameFolding;
 #[cfg(unix)]
 use super::{abs_path, ancestors, io_err, os_name, split_last, Disk, Stat};
 #[cfg(unix)]
@@ -162,6 +164,18 @@ pub(super) mod checkout_probe {
         static BLOB_BUDGET_OVERRIDE: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
         #[cfg(unix)]
         static DIR_FD_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
+        #[cfg(unix)]
+        static NOW_NS_OFFSET: Cell<u64> = const { Cell::new(0) };
+    }
+
+    #[cfg(unix)]
+    pub(in crate::wc::checkout) struct NowNsOffsetGuard(u64);
+
+    #[cfg(unix)]
+    impl Drop for NowNsOffsetGuard {
+        fn drop(&mut self) {
+            NOW_NS_OFFSET.with(|c| c.set(self.0));
+        }
     }
 
     pub(in crate::wc::checkout) fn reset() {
@@ -228,6 +242,21 @@ pub(super) mod checkout_probe {
         DIR_FD_CAP_OVERRIDE.with(Cell::get)
     }
 
+    #[cfg(unix)]
+    pub(in crate::wc::checkout) fn set_now_ns_offset(offset_ns: u64) -> NowNsOffsetGuard {
+        let prev = NOW_NS_OFFSET.with(|c| {
+            let old = c.get();
+            c.set(offset_ns);
+            old
+        });
+        NowNsOffsetGuard(prev)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn now_ns_offset() -> u64 {
+        NOW_NS_OFFSET.with(Cell::get)
+    }
+
     pub(in crate::wc::checkout) fn counts() -> Counts {
         Counts {
             ancestor_lookups: ANCESTOR_LOOKUPS.with(Cell::get),
@@ -244,11 +273,14 @@ pub(super) mod checkout_probe {
 
 #[cfg(unix)]
 pub(super) fn now_ns() -> u64 {
-    SystemTime::now()
+    let base = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|d| u64::try_from(d.as_nanos()).ok())
-        .unwrap_or(0)
+        .unwrap_or(0);
+    #[cfg(test)]
+    let base = base.saturating_add(checkout_probe::now_ns_offset());
+    base
 }
 
 #[cfg(unix)]
@@ -581,13 +613,13 @@ impl DirFdCache {
 }
 
 /// Portable per-checkout ancestor verification cache for non-Unix targets.
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 #[derive(Default)]
 pub(super) struct DirCache {
     verified: HashSet<Vec<u8>>,
 }
 
-#[cfg(not(unix))]
+#[cfg(any(not(unix), test))]
 impl DirCache {
     pub(super) fn is_verified(&self, dir: &[u8]) -> bool {
         dir.is_empty() || self.verified.contains(dir)
@@ -599,12 +631,20 @@ impl DirCache {
         }
     }
 
-    pub(super) fn invalidate(&mut self, rel: &[u8]) {
+    pub(super) fn invalidate(&mut self, rel: &[u8], folding: NameFolding) {
         if rel.is_empty() {
             self.verified.clear();
             return;
         }
-        self.verified
-            .retain(|k| k.as_slice() != rel && !is_below(k, rel));
+        if !folding.any() {
+            self.verified
+                .retain(|k| k.as_slice() != rel && !is_below(k, rel));
+            return;
+        }
+        let rel_key = folding.key(rel);
+        self.verified.retain(|k| {
+            let key = folding.key(k);
+            key != rel_key && !is_below(&key, &rel_key)
+        });
     }
 }

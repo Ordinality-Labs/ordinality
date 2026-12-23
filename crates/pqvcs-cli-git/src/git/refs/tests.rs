@@ -1937,6 +1937,213 @@ fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
 }
 
 #[test]
+fn packed_annotated_blob_tag_falls_back_and_does_not_poison_known_commits() {
+    let scratch = init_scratch("packed-annotated-blob-tag");
+    let head = commit_file(&scratch, "a", "first");
+    let blob_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD:a"]));
+    git_ok(
+        &scratch,
+        &["tag", "-a", "blob-ann", "-m", "annotated blob", &blob_hex],
+    );
+    git_ok(&scratch, &["pack-refs", "--all"]);
+    assert!(
+        !scratch.git_dir().join("refs/tags/blob-ann").exists(),
+        "expected blob-ann to be packed"
+    );
+
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+    assert!(
+        matches!(res, FastRead::Fallback),
+        "packed annotated blob tag must fall back, got {res:?}"
+    );
+
+    // A loose lightweight tag targeting the same blob must also fall back
+    // (the packed annotated blob tag must not seed `known_commits`).
+    git_ok(&scratch, &["tag", "blob-loose", &blob_hex]);
+    let res_with_loose = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+    assert!(
+        matches!(res_with_loose, FastRead::Fallback),
+        "loose blob tag alongside packed annotated blob tag must fall back, got {res_with_loose:?}"
+    );
+
+    // Fallback via `read_state` skips both non-commit tags cleanly.
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    let state = read_state(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&head));
+    assert_eq!(ref_get(&state.refs, b"refs/tags/blob-ann"), None);
+    assert_eq!(ref_get(&state.refs, b"refs/tags/blob-loose"), None);
+}
+
+#[test]
+fn packed_lightweight_tree_tag_falls_back() {
+    let scratch = init_scratch("packed-lightweight-tree-tag");
+    let head = commit_file(&scratch, "a", "first");
+    let tree_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD^{tree}"]));
+    git_ok(&scratch, &["tag", "tree-tag", &tree_hex]);
+    git_ok(&scratch, &["pack-refs", "--all"]);
+    assert!(
+        !scratch.git_dir().join("refs/tags/tree-tag").exists(),
+        "expected tree-tag to be packed"
+    );
+
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+    assert!(
+        matches!(res, FastRead::Fallback),
+        "packed lightweight tree tag must fall back, got {res:?}"
+    );
+
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    let state = read_state(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&head));
+    assert_eq!(ref_get(&state.refs, b"refs/tags/tree-tag"), None);
+}
+
+#[test]
+fn packed_non_commit_tag_falls_back_when_refs_tags_dir_is_absent() {
+    let scratch = init_scratch("packed-non-commit-no-tags-dir");
+    commit_file(&scratch, "a", "first");
+    let blob_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD:a"]));
+    git_ok(
+        &scratch,
+        &["tag", "-a", "blob-tag", "-m", "blob", &blob_hex],
+    );
+    git_ok(&scratch, &["pack-refs", "--all"]);
+
+    let tags_dir = scratch.git_dir().join("refs/tags");
+    if tags_dir.exists() {
+        fs::remove_dir_all(&tags_dir).unwrap();
+    }
+    assert!(
+        !tags_dir.exists(),
+        "expected refs/tags directory to be absent"
+    );
+
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
+    assert!(
+        matches!(res, FastRead::Fallback),
+        "packed non-commit tag must fall back even when refs/tags is absent, got {res:?}"
+    );
+}
+
+#[test]
+fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() {
+    let scratch = init_scratch("packed-commit-tags-fast");
+    let first = commit_file(&scratch, "a", "first");
+    let second = commit_file(&scratch, "b", "second");
+    let first_hex = hex::encode(first.bytes());
+    let second_hex = hex::encode(second.bytes());
+
+    git_ok(
+        &scratch,
+        &["tag", "-a", "ann-first", "-m", "first", &first_hex],
+    );
+    git_ok(&scratch, &["tag", "light-second", &second_hex]);
+    git_ok(&scratch, &["pack-refs", "--all"]);
+
+    // Remove refs/tags dir to verify packed commit tags still stay on the fast path.
+    let tags_dir = scratch.git_dir().join("refs/tags");
+    if tags_dir.exists() {
+        fs::remove_dir_all(&tags_dir).unwrap();
+    }
+
+    // `first` is a loose commit object and `second` is the tip of `refs/heads/main`.
+    let fast = files_state(&scratch);
+    assert_eq!(ref_get(&fast.refs, b"refs/tags/ann-first"), Some(&first));
+    assert!(fast
+        .raw_tag_oids
+        .contains_key(b"refs/tags/ann-first".as_slice()));
+    assert_eq!(
+        ref_get(&fast.refs, b"refs/tags/light-second"),
+        Some(&second)
+    );
+    assert!(!fast
+        .raw_tag_oids
+        .contains_key(b"refs/tags/light-second".as_slice()));
+
+    // Repack all objects so `first` is no longer loose and not referenced by any branch.
+    git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
+    let without_mapping =
+        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None).unwrap();
+    assert!(
+        matches!(without_mapping, FastRead::Fallback),
+        "packed tag to unmapped packed commit must fall back, got {without_mapping:?}"
+    );
+
+    // With Mapping knowing `first`, the fast path succeeds again.
+    let mut mapping = Mapping::empty();
+    let rev =
+        pqvcs_kernel::hash::ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"rev");
+    let record_id =
+        pqvcs_kernel::hash::ObjectId::of_encoded(pqvcs_kernel::hash::HashAlgorithm::Sha384, b"rec");
+    let commit_rec = pqvcs_kernel::git::GitCommitRecord::new(
+        first.clone(),
+        b"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor A <a@b> 0 +0000\ncommitter A <a@b> 0 +0000\n\nfirst\n".to_vec(),
+        rev,
+        pqvcs_kernel::git::Origin::Observed,
+        vec![],
+    )
+    .unwrap();
+    mapping.add_commit(&record_id, &commit_rec);
+
+    let with_mapping = read_files_state_with_mapping(
+        &scratch.git_dir(),
+        ObjectFormat::Sha1,
+        false,
+        Some(&mapping),
+    )
+    .unwrap();
+    let FastRead::State(state) = with_mapping else {
+        panic!("expected FastRead::State when packed tag commit is in Mapping");
+    };
+    assert_eq!(ref_get(&state.refs, b"refs/tags/ann-first"), Some(&first));
+    assert_eq!(
+        ref_get(&state.refs, b"refs/tags/light-second"),
+        Some(&second)
+    );
+}
+
+#[test]
+fn loose_commit_tag_shadowing_packed_non_commit_tag_stays_on_fast_path() {
+    let scratch = init_scratch("loose-commit-shadows-packed-blob");
+    let head = commit_file(&scratch, "a", "first");
+    let head_hex = hex::encode(head.bytes());
+    let blob_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD:a"]));
+
+    git_ok(
+        &scratch,
+        &["tag", "-a", "v1.0", "-m", "annotated blob", &blob_hex],
+    );
+    git_ok(&scratch, &["pack-refs", "--all"]);
+    assert!(
+        !scratch.git_dir().join("refs/tags/v1.0").exists(),
+        "expected v1.0 to be packed"
+    );
+
+    // Shadow the packed non-commit tag with a loose lightweight commit tag.
+    git_ok(&scratch, &["tag", "-f", "v1.0", &head_hex]);
+    assert!(scratch.git_dir().join("refs/tags/v1.0").is_file());
+
+    let fast = files_state(&scratch);
+    assert_eq!(ref_get(&fast.refs, b"refs/tags/v1.0"), Some(&head));
+    assert_eq!(ref_get(&fast.raw_tag_oids, b"refs/tags/v1.0"), None);
+
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    let fallback = read_state_fallback(&scratch.git_dir(), &cfg, &git).unwrap();
+    assert_eq!(fast.head, fallback.head);
+    assert_eq!(fast.refs, fallback.refs);
+    assert_eq!(fast.raw_tag_oids, fallback.raw_tag_oids);
+}
+
+#[test]
 fn loose_tag_depth_and_budget_exhaustion_fall_back() {
     // Depth exhaustion under .git/refs/tags
     {

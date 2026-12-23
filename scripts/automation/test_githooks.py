@@ -2020,10 +2020,10 @@ class GitHooksTest(unittest.TestCase):
         )
 
         prev_sha = base_sha
-        for rel_path, content, expects_automation in (
-            ("scripts/m8-check.py", "# m8 check update\n", False),
-            (".gitleaks.toml", "# gitleaks config\n", False),
-            (".githooks/pre-commit", (ROOT / ".githooks" / "pre-commit").read_text(encoding="utf-8") + "# note\n", True),
+        for rel_path, content, expected_mode in (
+            ("scripts/m8_matrix.py", "# m8 matrix update\n", "conformance"),
+            (".gitleaks.toml", "# gitleaks config\n", "skip"),
+            (".githooks/pre-commit", (ROOT / ".githooks" / "pre-commit").read_text(encoding="utf-8") + "# note\n", "automation"),
         ):
             with self.subTest(path=rel_path):
                 write_text(self.repo / rel_path, content)
@@ -2031,8 +2031,11 @@ class GitHooksTest(unittest.TestCase):
                 pc_res = self.run_hook(".githooks/pre-commit", env)
                 self.assertEqual(pc_res.returncode, 0, pc_res.stdout + pc_res.stderr)
                 self.assertFalse(cargo_log.exists())
-                if expects_automation:
+                if expected_mode == "automation":
                     self.assertIn("automation unit tests", pc_res.stdout)
+                elif expected_mode == "conformance":
+                    self.assertIn("M4 wire table check", pc_res.stdout)
+                    self.assertIn("conformance suites (docs/m8 static)", pc_res.stdout)
                 else:
                     self.assertIn("skipping remaining checks", pc_res.stdout)
 
@@ -2047,8 +2050,12 @@ class GitHooksTest(unittest.TestCase):
                 self.assertEqual(pp_res.returncode, 0, pp_res.stdout + pp_res.stderr)
                 self.assertFalse(cargo_log.exists())
                 self.assertFalse(check_log.exists())
-                if expects_automation:
+                if expected_mode == "automation":
                     self.assertIn("automation unit tests", pp_res.stdout)
+                    self.assertIn("skipping full check suite", pp_res.stdout)
+                elif expected_mode == "conformance":
+                    self.assertIn("M4 wire table check", pp_res.stdout)
+                    self.assertIn("conformance suites (docs/m8 static)", pp_res.stdout)
                     self.assertIn("skipping full check suite", pp_res.stdout)
                 else:
                     self.assertIn("skipping remaining checks", pp_res.stdout)
@@ -2198,7 +2205,7 @@ class GitHooksTest(unittest.TestCase):
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
-            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nconformance=false\\n'\n",
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nconformance_static=false\\n'\n",
         )
         cargo_log = self.tmp_root / "cargo_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
@@ -2289,7 +2296,7 @@ class GitHooksTest(unittest.TestCase):
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
-            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nconformance=false\\n'\n",
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nconformance_static=false\\n'\n",
         )
         check_log = self.tmp_root / "push_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
