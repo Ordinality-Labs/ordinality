@@ -823,7 +823,7 @@ impl<'a> TreeCache<'a> {
     /// Structurally diffs an optional old root tree (treating `None` as an
     /// empty tree without writing to the store) against `new_root` under
     /// [`EmptyDirs::Keep`] semantics.
-    pub(crate) fn diff_trees_optional_old(
+    pub fn diff_trees_optional_old(
         &mut self,
         old_root: Option<&ObjectId>,
         new_root: &ObjectId,

@@ -222,12 +222,12 @@ fn diff_supports_default_revision_from_to_stat_name_only_context_paths_and_json(
         2_000,
     );
     f.record_you(op_type::SNAPSHOT, &r2, vec![(b"main".to_vec(), r2.clone())]);
-    let sor = f.finish();
+    let ord = f.finish();
 
-    let ops_before = op_count(&sor);
+    let ops_before = op_count(&ord);
 
     // Default `ord diff` compares `@` against first parent.
-    let out = ok(sor.run(["diff"]));
+    let out = ok(ord.run(["diff"]));
     let text = stdout(&out);
     assert!(text.contains("diff --ord a/a.txt b/a.txt"), "{text}");
     assert!(text.contains("-l3\n+L3\n"), "{text}");
@@ -243,18 +243,18 @@ fn diff_supports_default_revision_from_to_stat_name_only_context_paths_and_json(
     );
 
     // Context `-U 1` narrows context lines around `l3 -> L3`.
-    let ctx1 = stdout(&ok(sor.run(["diff", "-U", "1", "a.txt"])));
+    let ctx1 = stdout(&ok(ord.run(["diff", "-U", "1", "a.txt"])));
     assert!(ctx1.contains("@@ -2,3 +2,3 @@"), "{ctx1}");
     assert!(!ctx1.contains(" l1\n"), "{ctx1}");
     assert!(!ctx1.contains("add.txt"), "{ctx1}");
 
     // Directory path filter.
-    let dir_only = stdout(&ok(sor.run(["diff", "dir"])));
+    let dir_only = stdout(&ok(ord.run(["diff", "dir"])));
     assert!(dir_only.contains("dir/sub.txt"), "{dir_only}");
     assert!(!dir_only.contains("a.txt"), "{dir_only}");
 
     // `--stat`
-    let stat = stdout(&ok(sor.run(["diff", "--stat"])));
+    let stat = stdout(&ok(ord.run(["diff", "--stat"])));
     assert!(stat.contains("a.txt"), "{stat}");
     assert!(stat.contains("dir/sub.txt"), "{stat}");
     assert!(
@@ -263,16 +263,16 @@ fn diff_supports_default_revision_from_to_stat_name_only_context_paths_and_json(
     );
 
     // `--name-only`
-    let names = stdout(&ok(sor.run(["diff", "--name-only"])));
+    let names = stdout(&ok(ord.run(["diff", "--name-only"])));
     assert_eq!(names, "a.txt\nadd.txt\ndel.txt\ndir/sub.txt\n");
 
     // `-r` on root revision diffs against empty tree.
     let r1_hex = hex::encode(r1.digest());
-    let root_diff = stdout(&ok(sor.run(["diff", "-r", &r1_hex[..12], "--name-only"])));
+    let root_diff = stdout(&ok(ord.run(["diff", "-r", &r1_hex[..12], "--name-only"])));
     assert_eq!(root_diff, "a.txt\ndel.txt\ndir/sub.txt\n");
 
     // `--from` / `--to`
-    let from_to = stdout(&ok(sor.run([
+    let from_to = stdout(&ok(ord.run([
         "diff",
         "--from",
         "@-",
@@ -283,7 +283,7 @@ fn diff_supports_default_revision_from_to_stat_name_only_context_paths_and_json(
     assert_eq!(from_to, "a.txt\nadd.txt\ndel.txt\ndir/sub.txt\n");
 
     // `--json` envelope
-    let json_out = stdout(&ok(sor.run(["diff", "--json", "a.txt"])));
+    let json_out = stdout(&ok(ord.run(["diff", "--json", "a.txt"])));
     assert!(
         json_out.starts_with(
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"diff\",\"ok\":true,\"data\":{"
@@ -297,7 +297,7 @@ fn diff_supports_default_revision_from_to_stat_name_only_context_paths_and_json(
     assert!(json_out.contains("\"hunks\":["), "{json_out}");
 
     // `--json` runtime error envelope on unknown revision
-    let bad = sor.run(["diff", "-r", "deadbeef9999", "--json"]);
+    let bad = ord.run(["diff", "-r", "deadbeef9999", "--json"]);
     assert_eq!(bad.status.code(), Some(1));
     assert!(bad.stdout.is_empty());
     let bad_err = stderr(&bad);
@@ -307,7 +307,7 @@ fn diff_supports_default_revision_from_to_stat_name_only_context_paths_and_json(
     );
 
     // Strictly read-only: zero operations added.
-    assert_eq!(op_count(&sor), ops_before);
+    assert_eq!(op_count(&ord), ops_before);
 }
 
 #[test]
@@ -385,9 +385,9 @@ fn diff_handles_binary_symlink_kind_changed_conflict_and_merge_revisions() {
         3_000,
     );
     f.record_you(op_type::MERGE, &r_merge, Vec::new());
-    let sor = f.finish();
+    let ord = f.finish();
 
-    let out = ok(sor.run(["diff"]));
+    let out = ok(ord.run(["diff"]));
     assert!(
         !out.stdout.contains(&0),
         "diff output must never emit raw NUL bytes"
@@ -411,7 +411,7 @@ fn diff_handles_binary_symlink_kind_changed_conflict_and_merge_revisions() {
     );
 
     // `ord show` on merge revision lists both parents and diffstat.
-    let show_out = stdout(&ok(sor.run(["show", "--stat"])));
+    let show_out = stdout(&ok(ord.run(["show", "--stat"])));
     let pa = hex::encode(r_a.digest());
     let pb = hex::encode(r_b.digest());
     assert!(
@@ -454,12 +454,12 @@ fn show_displays_metadata_agent_attribution_escaped_description_and_flags() {
         2_000,
     );
     f.record_agent(agent, op_type::SNAPSHOT, &r2);
-    let sor = f.finish();
+    let ord = f.finish();
 
-    let ops_before = op_count(&sor);
+    let ops_before = op_count(&ord);
 
     // Default `ord show` shows metadata + stat + patch for `@`.
-    let full = stdout(&ok(sor.run(["show"])));
+    let full = stdout(&ok(ord.run(["show"])));
     assert!(full.contains("change:      "), "{full}");
     assert!(full.contains("revision:    "), "{full}");
     assert!(
@@ -478,7 +478,7 @@ fn show_displays_metadata_agent_attribution_escaped_description_and_flags() {
     assert!(full.contains("+world"), "{full}");
 
     // `--stat` omits unified patch hunks.
-    let stat_only = stdout(&ok(sor.run(["show", "--stat"])));
+    let stat_only = stdout(&ok(ord.run(["show", "--stat"])));
     assert!(
         stat_only.contains("1 file changed, 1 insertion(+)"),
         "{stat_only}"
@@ -486,7 +486,7 @@ fn show_displays_metadata_agent_attribution_escaped_description_and_flags() {
     assert!(!stat_only.contains("diff --ord"), "{stat_only}");
 
     // `--no-patch` omits both stat and patch hunks.
-    let no_patch = stdout(&ok(sor.run(["show", "--no-patch"])));
+    let no_patch = stdout(&ok(ord.run(["show", "--no-patch"])));
     assert!(
         no_patch.contains("description: agent edit\\x0asecond"),
         "{no_patch}"
@@ -495,7 +495,7 @@ fn show_displays_metadata_agent_attribution_escaped_description_and_flags() {
     assert!(!no_patch.contains("diff --ord"), "{no_patch}");
 
     // Revset expression `description("init")` resolves root revision with escaped description.
-    let root_show = stdout(&ok(sor.run([
+    let root_show = stdout(&ok(ord.run([
         "show",
         "description(\"init\")",
         "--no-patch",
@@ -507,7 +507,7 @@ fn show_displays_metadata_agent_attribution_escaped_description_and_flags() {
     );
 
     // `--json`
-    let json_show = stdout(&ok(sor.run(["show", "--json"])));
+    let json_show = stdout(&ok(ord.run(["show", "--json"])));
     assert!(
         json_show.starts_with(
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"show\",\"ok\":true,\"data\":{"
@@ -521,7 +521,7 @@ fn show_displays_metadata_agent_attribution_escaped_description_and_flags() {
     assert!(json_show.contains("\"files\":["), "{json_show}");
 
     // Read-only guarantee.
-    assert_eq!(op_count(&sor), ops_before);
+    assert_eq!(op_count(&ord), ops_before);
 }
 
 #[test]
@@ -544,19 +544,19 @@ fn log_patch_and_stat_render_in_graph_and_no_graph_modes_with_path_filters() {
     ]);
     let r2 = f.change(ChangeId::random().unwrap(), &[&r1], &t2, b"second", 2_000);
     f.record_you(op_type::SNAPSHOT, &r2, Vec::new());
-    let sor = f.finish();
+    let ord = f.finish();
 
-    let ops_before = op_count(&sor);
+    let ops_before = op_count(&ord);
 
     // Graph mode with `--stat`
-    let graph_stat = stdout(&ok(sor.run(["log", "--stat"])));
+    let graph_stat = stdout(&ok(ord.run(["log", "--stat"])));
     assert!(graph_stat.contains("@ "), "{graph_stat}");
     assert!(graph_stat.contains("|  a.txt | 1 +"), "{graph_stat}");
     assert!(graph_stat.contains("o "), "{graph_stat}");
     assert!(graph_stat.contains("  b.txt | 1 +"), "{graph_stat}");
 
     // Graph mode with `-p` and path filter `a.txt`
-    let graph_patch = stdout(&ok(sor.run(["log", "-p", "a.txt"])));
+    let graph_patch = stdout(&ok(ord.run(["log", "-p", "a.txt"])));
     assert!(
         graph_patch.contains("| diff --ord a/a.txt b/a.txt"),
         "{graph_patch}"
@@ -565,14 +565,14 @@ fn log_patch_and_stat_render_in_graph_and_no_graph_modes_with_path_filters() {
     assert!(!graph_patch.contains("b.txt"), "{graph_patch}");
 
     // Flat `--no-graph` mode with `--stat` and `-p`
-    let flat = stdout(&ok(sor.run(["log", "--no-graph", "--stat", "-p"])));
+    let flat = stdout(&ok(ord.run(["log", "--no-graph", "--stat", "-p"])));
     assert!(
         flat.contains("  1 file changed, 1 insertion(+), 0 deletions(-)"),
         "{flat}"
     );
     assert!(flat.contains("  +alpha2"), "{flat}");
 
-    assert_eq!(op_count(&sor), ops_before);
+    assert_eq!(op_count(&ord), ops_before);
 }
 
 #[test]
@@ -596,13 +596,13 @@ fn status_shows_working_copy_description_counts_and_text_diffstats() {
         2_000,
     );
     f.record_you(op_type::SNAPSHOT, &wc_change, Vec::new());
-    let sor = f.finish();
+    let ord = f.finish();
 
     // Materialize files on disk and apply edits.
-    fs::write(sor.work().join("a.txt"), b"one\ntwo-edited\nthree\n").unwrap();
-    fs::write(sor.work().join("new.txt"), b"fresh1\nfresh2\n").unwrap();
+    fs::write(ord.work().join("a.txt"), b"one\ntwo-edited\nthree\n").unwrap();
+    fs::write(ord.work().join("new.txt"), b"fresh1\nfresh2\n").unwrap();
 
-    let out = stdout(&ok(sor.run(["status"])));
+    let out = stdout(&ok(ord.run(["status"])));
     assert!(
         out.contains("description: wip: refactor\\x1b[32m\n"),
         "{out}"
