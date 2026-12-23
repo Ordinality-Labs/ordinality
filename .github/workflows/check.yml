@@ -195,7 +195,7 @@ jobs:
         with:
           tool: nextest@0.9.152
       - name: Build Linux nextest archive
-        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json"
+        run: scripts/check.sh --ci-build --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json"
       - name: Upload Linux nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -203,6 +203,7 @@ jobs:
           path: |
             ${{ runner.temp }}/linux-nextest-archive.tar.zst
             ${{ runner.temp }}/linux-nextest-list.json
+            ${{ runner.temp }}/linux-firewall-graph.json
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -504,15 +505,6 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by linux_static on main (read-only).
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -543,11 +535,13 @@ jobs:
       - name: Run scripts/check.sh (--ci-shard ${{ matrix.shard }})
         env:
           PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN: ${{ runner.temp }}/adapter/pqvcs-feature-qualification-adapter
+          PQVCS_FIREWALL_PRECOMPUTED_GRAPH: ${{ runner.temp }}/linux-firewall-graph.json
         run: |
           chmod +x "$PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN"
           scripts/check.sh --ci-shard "${{ matrix.shard }}" \
             --archive-file "${RUNNER_TEMP}/linux-nextest-archive.tar.zst" \
             --test-list-json "${RUNNER_TEMP}/linux-nextest-list.json" \
+            --firewall-graph-json "${RUNNER_TEMP}/linux-firewall-graph.json" \
             --evidence-dir "${RUNNER_TEMP}/qualification-evidence"
       - name: Upload Linux qualification evidence (shard ${{ matrix.shard }})
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1067,12 +1061,14 @@ jobs:
           tool: nextest@0.9.152
       - name: Build Windows nextest archive
         shell: pwsh
-        run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+        run: ./scripts/check.ps1 -CiBuild -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Upload Windows nextest archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-nextest-archive
-          path: ${{ runner.temp }}/windows-nextest-archive.tar.zst
+          path: |
+            ${{ runner.temp }}/windows-nextest-archive.tar.zst
+            ${{ runner.temp }}/windows-firewall-graph.json
           retention-days: 1
           if-no-files-found: error
           compression-level: 0
@@ -1417,15 +1413,6 @@ jobs:
           fetch-depth: 1
       - name: Setup pinned Rust toolchain
         uses: ./actions/setup-rust-toolchain
-      - name: Cache Cargo registry and tools
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore ~/.cargo/bin and ~/.cargo/registry populated by windows_static on main (read-only).
-          cache-targets: false
-          add-rust-environment-hash-key: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
-          save-if: false
       - name: Restore cargo-nextest cache
         if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1451,7 +1438,9 @@ jobs:
           path: ${{ runner.temp }}
       - name: Run scripts/check.ps1
         shell: pwsh
-        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst"
+        env:
+          PQVCS_FIREWALL_PRECOMPUTED_GRAPH: ${{ runner.temp }}\windows-firewall-graph.json
+        run: ./scripts/check.ps1 -CiShard ${{ matrix.shard }} -CiShardCount 8 -ArchiveFile "$env:RUNNER_TEMP\windows-nextest-archive.tar.zst" -FirewallGraphJson "$env:RUNNER_TEMP\windows-firewall-graph.json"
 
   windows:
     name: check (windows)

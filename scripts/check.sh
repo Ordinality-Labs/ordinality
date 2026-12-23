@@ -4,19 +4,20 @@
 # in step. Usage (from anywhere):
 #   scripts/check.sh [--compile-only] [features]
 #   scripts/check.sh --worker <nextest args...>
-#   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [features]
+#   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [features]
 #   scripts/check.sh --ci-static [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--evidence-dir <dir>] [features]
-#   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [features]
+#   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   --worker         local static checks plus targeted tests, not full CI
-#   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, and the qualification adapter
+#   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, and the qualification adapter
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
 #   --ci-lane        run a single Linux CI secondary lane (NoDefaultBackend, FaultInjection, or E5)
 #   --ci-shard       run a Linux CI shard (1-4) of DefaultWorkspace (plus ProductionRefusals and optional EvidenceGate on shard 1)
 #   --archive-file   path to the nextest .tar.zst archive for --ci-build or --ci-shard
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build or --ci-shard
+#   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
 #   --evidence-dir   directory for serialized qualification lane evidence JSON files
 
 set -euo pipefail
@@ -38,6 +39,7 @@ ci_lane=
 ci_shard=
 archive_file=
 test_list_json=
+firewall_graph_json=
 evidence_dir=
 positional=()
 
@@ -126,6 +128,23 @@ else
                 test_list_json="$(resolve_path "$val")"
                 shift
                 ;;
+            --firewall-graph-json)
+                if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                    echo "--firewall-graph-json requires a path." >&2
+                    exit 2
+                fi
+                firewall_graph_json="$(resolve_path "$2")"
+                shift 2
+                ;;
+            --firewall-graph-json=*)
+                val="${1#--firewall-graph-json=}"
+                if [[ -z "$val" ]]; then
+                    echo "--firewall-graph-json requires a path." >&2
+                    exit 2
+                fi
+                firewall_graph_json="$(resolve_path "$val")"
+                shift
+                ;;
             --evidence-dir)
                 if [[ $# -lt 2 || -z "${2:-}" ]]; then
                     echo "--evidence-dir requires a directory path." >&2
@@ -194,6 +213,10 @@ if [[ -n "$test_list_json" && -z "$ci_build" && -z "$ci_shard" ]]; then
     echo "--test-list-json requires --ci-build or --ci-shard <1-4>." >&2
     exit 2
 fi
+if [[ -n "$firewall_graph_json" && -z "$ci_build" && -z "$ci_shard" ]]; then
+    echo "--firewall-graph-json requires --ci-build or --ci-shard <1-4>." >&2
+    exit 2
+fi
 if [[ -n "$ci_build" && -z "$archive_file" ]]; then
     echo "--ci-build requires --archive-file <path>." >&2
     exit 2
@@ -201,6 +224,11 @@ fi
 if [[ -n "$evidence_dir" && -z "$ci_shard" && "$ci_lane" != "NoDefaultBackend" && "$ci_lane" != "FaultInjection" ]]; then
     echo "--evidence-dir requires --ci-shard <1-4> or --ci-lane <NoDefaultBackend|FaultInjection>." >&2
     exit 2
+fi
+
+worker_changed_files_file=""
+if [[ -n "${ORD_WORKER_CHANGED_FILES_FILE:-}" ]]; then
+    worker_changed_files_file="$(resolve_path "$ORD_WORKER_CHANGED_FILES_FILE")"
 fi
 
 cd "$(dirname "$0")/.."
@@ -244,14 +272,19 @@ step() {
     fi
 }
 
+# Swatinem/rust-cache removes config.json from sparse registry indices.
+# Restore it before Cargo runs in CI modes so warm registry caches skip
+# crates.io index network stalls.
 restore_sparse_registry_config() {
-    # Swatinem/rust-cache removes config.json from sparse registry indices.
-    # Restore it before the first Cargo command so warm caches skip fetching.
-    local cargo_home registry_index_root index_dir
-    cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-    registry_index_root="$cargo_home/registry/index"
+    local cargo_home="${CARGO_HOME:-${HOME:+$HOME/.cargo}}"
+    if [[ -z "$cargo_home" ]]; then
+        return 0
+    fi
+    local registry_index_root="$cargo_home/registry/index"
+    local index_dir
     if [[ -d "$registry_index_root" ]]; then
         for index_dir in "$registry_index_root"/index.crates.io-*; do
+            [[ -d "$index_dir" ]] || continue
             if [[ -d "$index_dir/.cache" && ! -f "$index_dir/config.json" ]]; then
                 printf '{"dl":"https://static.crates.io/crates","api":"https://crates.io"}\n' > "$index_dir/config.json"
             fi
@@ -598,6 +631,10 @@ generate_precomputed_test_list() {
     fi
 }
 
+if [[ "$ci_mode_count" -gt 0 || -n "${CI:-}" ]]; then
+    restore_sparse_registry_config
+fi
+
 if [[ -n "$ci_build" ]]; then
     if ! command -v cargo-nextest >/dev/null 2>&1; then
         echo "cargo-nextest is required for --ci-build." >&2
@@ -608,14 +645,15 @@ if [[ -n "$ci_build" ]]; then
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
+    if [[ -n "$firewall_graph_json" ]]; then
+        step "generate precomputed firewall graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json"
+    fi
     step "cargo build (pqvcs-feature-qualification-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter
     printf '\033[32mLinux CI build checks passed.\033[0m\n'
     exit 0
 fi
 
 if [[ -n "$ci_static" ]]; then
-    restore_sparse_registry_config
-
     static_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
     static_tmp="$(mktemp -d "${static_tmp_base%/}/ord-ci-static-XXXXXX")"
     pid_a=""
@@ -821,15 +859,28 @@ if [[ -n "$ci_shard" ]]; then
         extract_dir="$(mktemp -d "${extract_base%/}/nextest-extract-XXXXXX")"
         trap 'rm -rf "$extract_dir"' EXIT
     fi
-    restore_sparse_registry_config
-    # Offline AT-C20 firewall tests read the full locked crate graph.
-    # Probe offline metadata first so warm shard caches skip fetching.
-    if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
-        printf '\033[36m==> offline cargo metadata cache warm; skipping cargo fetch\033[0m\n'
-    elif [[ -n "$archive_file" && "$ci_shard" != "1" ]]; then
-        if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "count:${ci_shard}/4")"; then
-            archive_extracted=1
-            if printf '%s' "$list_json" | "$python" -c '
+    if [[ -n "$firewall_graph_json" ]]; then
+        if [[ ! -f "$firewall_graph_json" ]]; then
+            echo "Precomputed firewall graph not found: $firewall_graph_json" >&2
+            exit 1
+        fi
+        export PQVCS_FIREWALL_PRECOMPUTED_GRAPH="$firewall_graph_json"
+    fi
+    if [[ -n "$archive_file" && -n "${PQVCS_FIREWALL_PRECOMPUTED_GRAPH:-}" ]]; then
+        if [[ ! -f "$PQVCS_FIREWALL_PRECOMPUTED_GRAPH" ]]; then
+            echo "Precomputed firewall graph not found: $PQVCS_FIREWALL_PRECOMPUTED_GRAPH" >&2
+            exit 1
+        fi
+        printf '\033[36m==> using precomputed firewall graph; skipping offline cargo metadata check\033[0m\n'
+    else
+        # Offline AT-C20 firewall tests read the full locked crate graph.
+        # Probe offline metadata first so warm shard caches skip fetching.
+        if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
+            printf '\033[36m==> offline cargo metadata cache warm; skipping cargo fetch\033[0m\n'
+        elif [[ -n "$archive_file" && "$ci_shard" != "1" ]]; then
+            if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "count:${ci_shard}/4")"; then
+                archive_extracted=1
+                if printf '%s' "$list_json" | "$python" -c '
 import json, sys
 data = json.load(sys.stdin)
 for suite_name, suite in (data.get("rust-suites") or {}).items():
@@ -845,15 +896,16 @@ for suite_name, suite in (data.get("rust-suites") or {}).items():
             sys.exit(0)
 sys.exit(1)
 '; then
-                step "fetch locked dependencies for offline tests" cargo fetch --locked
+                    step "fetch locked dependencies for offline tests" cargo fetch --locked
+                else
+                    printf '\033[36m==> shard %s/4 has no pqvcs-build-firewall tests; skipping cargo fetch\033[0m\n' "$ci_shard"
+                fi
             else
-                printf '\033[36m==> shard %s/4 has no pqvcs-build-firewall tests; skipping cargo fetch\033[0m\n' "$ci_shard"
+                step "fetch locked dependencies for offline tests" cargo fetch --locked
             fi
         else
             step "fetch locked dependencies for offline tests" cargo fetch --locked
         fi
-    else
-        step "fetch locked dependencies for offline tests" cargo fetch --locked
     fi
     test_list_args=()
     if [[ -n "$test_list_json" ]]; then
@@ -885,6 +937,232 @@ sys.exit(1)
     exit 0
 fi
 
+if (( ${#worker_tests[@]} )); then
+    worker_scoped=0
+    worker_run_firewall=1
+    worker_clippy_fault=1
+    worker_clippy_no_default=1
+    worker_existing_files=()
+    worker_wildcard_files=()
+    worker_clippy_pkg_args=()
+
+    if [[ -n "$worker_changed_files_file" && -f "$worker_changed_files_file" && -r "$worker_changed_files_file" ]]; then
+        if scope_graph_out="$("$python" scripts/ci-scope-graph.py --repo-root . < "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
+            scope_fault=""
+            scope_no_default=""
+            while IFS= read -r scope_line; do
+                case "$scope_line" in
+                    fault=true|fault=false) scope_fault="${scope_line#fault=}" ;;
+                    no_default=true|no_default=false) scope_no_default="${scope_line#no_default=}" ;;
+                esac
+            done <<< "$scope_graph_out"
+
+            if [[ -n "$scope_fault" && -n "$scope_no_default" ]]; then
+                if worker_plan_out="$("$python" -c '
+import importlib.util, sys
+from pathlib import Path
+
+repo_root = Path(".").resolve()
+manifest = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("ci_scope_graph", repo_root / "scripts" / "ci-scope-graph.py")
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+raw_lines = manifest.read_text(encoding="utf-8", errors="replace").splitlines()
+cleaned = []
+seen = set()
+for raw in raw_lines:
+    norm = raw.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if norm and norm not in seen:
+        seen.add(norm)
+        cleaned.append(norm)
+
+if not cleaned:
+    print("FAIL_CLOSED=1")
+    sys.exit(0)
+
+fail_closed = False
+changed_crates = set()
+existing_files = []
+wildcard_files = []
+
+for path in cleaned:
+    if mod._matches_any(path, mod.FAIL_CLOSED_PATTERNS):
+        fail_closed = True
+        break
+    if mod._matches_any(path, mod.NON_RUST_ALLOWLIST_PATTERNS):
+        pass
+    else:
+        parts = path.split("/")
+        if len(parts) >= 3 and parts[0] == "crates" and (repo_root / "crates" / parts[1] / "Cargo.toml").is_file():
+            changed_crates.add(parts[1])
+        else:
+            fail_closed = True
+            break
+
+    candidate = repo_root / path
+    if candidate.is_file():
+        existing_files.append(path)
+        parts = path.split("/")
+        if (
+            len(parts) >= 4
+            and parts[0] == "crates"
+            and parts[2] == "src"
+            and parts[-1].endswith(".rs")
+            and parts[-1] != "tests.rs"
+            and "tests" not in parts[3:-1]
+        ):
+            wildcard_files.append(path)
+
+print("FAIL_CLOSED=" + ("1" if fail_closed else "0"))
+if not fail_closed:
+    for crate in sorted(changed_crates):
+        print("CRATE=" + crate)
+    for item in sorted(existing_files):
+        print("EXISTING=" + item)
+    for item in sorted(wildcard_files):
+        print("WILDCARD=" + item)
+' "$worker_changed_files_file" 2>/dev/null | tr -d '\r')"; then
+                    worker_fail_closed=1
+                    while IFS= read -r plan_line; do
+                        case "$plan_line" in
+                            FAIL_CLOSED=0) worker_fail_closed=0 ;;
+                            FAIL_CLOSED=1) worker_fail_closed=1 ;;
+                            CRATE=*) worker_clippy_pkg_args+=(-p "${plan_line#CRATE=}") ;;
+                            EXISTING=*) worker_existing_files+=("${plan_line#EXISTING=}") ;;
+                            WILDCARD=*) worker_wildcard_files+=("${plan_line#WILDCARD=}") ;;
+                        esac
+                    done <<< "$worker_plan_out"
+
+                    if [[ "$worker_fail_closed" -eq 0 ]]; then
+                        worker_scoped=1
+                        if [[ "$scope_fault" == "true" ]]; then
+                            worker_clippy_fault=1
+                        else
+                            worker_clippy_fault=0
+                        fi
+                        if [[ "$scope_no_default" == "true" ]]; then
+                            worker_clippy_no_default=1
+                        else
+                            worker_clippy_no_default=0
+                        fi
+                        if [[ "${ORD_WORKER_NEEDS_DEPS:-1}" == "0" ]]; then
+                            worker_run_firewall=0
+                        else
+                            worker_run_firewall=1
+                        fi
+                    fi
+                fi
+            fi
+        fi
+    fi
+
+    worker_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+    worker_tmp="$(mktemp -d "${worker_tmp_base%/}/ord-worker-static-XXXXXX")"
+    worker_pids=()
+    cleanup_worker_static() {
+        local pid
+        for pid in "${worker_pids[@]+"${worker_pids[@]}"}"; do
+            if [[ -n "$pid" ]]; then
+                kill "$pid" 2>/dev/null || true
+                wait "$pid" 2>/dev/null || true
+            fi
+        done
+        if [[ -n "${worker_tmp:-}" ]]; then
+            rm -rf "$worker_tmp"
+        fi
+    }
+    trap cleanup_worker_static EXIT
+
+    if [[ "$worker_scoped" -eq 1 && ${#worker_existing_files[@]} -eq 0 ]]; then
+        printf '\033[36m==> static checks (skipped; no existing changed files)\033[0m\n'
+    else
+        worker_run_wildcard=1
+        if [[ "$worker_scoped" -eq 1 ]]; then
+            run_bg_step "$worker_tmp/fmt" "$python" scripts/check_fmt.py "${worker_existing_files[@]}" &
+            worker_pids+=("$!")
+            run_bg_step "$worker_tmp/legacy_names" "$python" scripts/check-legacy-names.py "${worker_existing_files[@]}" &
+            worker_pids+=("$!")
+            run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py "${worker_existing_files[@]}" &
+            worker_pids+=("$!")
+            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py "${worker_existing_files[@]}" &
+            worker_pids+=("$!")
+            if [[ ${#worker_wildcard_files[@]} -gt 0 ]]; then
+                run_bg_step "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py "${worker_wildcard_files[@]}" &
+                worker_pids+=("$!")
+            else
+                worker_run_wildcard=0
+            fi
+        else
+            run_bg_step "$worker_tmp/fmt" "$python" scripts/check_fmt.py &
+            worker_pids+=("$!")
+            run_bg_step "$worker_tmp/legacy_names" "$python" scripts/check-legacy-names.py &
+            worker_pids+=("$!")
+            run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py &
+            worker_pids+=("$!")
+            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py &
+            worker_pids+=("$!")
+            run_bg_step "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py &
+            worker_pids+=("$!")
+        fi
+
+        for pid in "${worker_pids[@]}"; do
+            wait "$pid" || true
+        done
+        worker_pids=()
+
+        worker_static_rc=0
+        flush_bg_step "cargo fmt --check" "$worker_tmp/fmt" || worker_static_rc=$?
+        flush_bg_step "legacy naming guard" "$worker_tmp/legacy_names" || worker_static_rc=$?
+        flush_bg_step "no #[path] attributes" "$worker_tmp/no_path_attrs" || worker_static_rc=$?
+        flush_bg_step "file-size ratchet" "$worker_tmp/file_size_ratchet" || worker_static_rc=$?
+        if [[ "$worker_run_wildcard" -eq 1 ]]; then
+            flush_bg_step "wildcard re-export check" "$worker_tmp/wildcard_reexports" || worker_static_rc=$?
+        fi
+        if [[ "$worker_static_rc" -ne 0 ]]; then
+            exit "$worker_static_rc"
+        fi
+    fi
+
+    if [[ "$worker_run_firewall" -eq 1 ]]; then
+        step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+    else
+        printf '\033[36m==> locked dependency qualification and build firewall (skipped; no dependency or manifest changes)\033[0m\n'
+    fi
+
+    if [[ "$worker_scoped" -eq 1 && ${#worker_clippy_pkg_args[@]} -gt 0 ]]; then
+        step "cargo clippy" cargo clippy --locked "${worker_clippy_pkg_args[@]}" --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
+    else
+        step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
+    fi
+
+    if [[ "$worker_clippy_fault" -eq 1 ]]; then
+        step "cargo clippy (fault-injection, hosted-client)" cargo clippy --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client -- -D warnings
+    else
+        printf '\033[36m==> cargo clippy (fault-injection, hosted-client) (skipped; outside fault closure)\033[0m\n'
+    fi
+
+    if [[ "$worker_clippy_no_default" -eq 1 ]]; then
+        step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
+    else
+        printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
+    fi
+
+    step_tests "worker: targeted nextest" "${nextest[@]}" "${worker_tests[@]}"
+    # Separate selection so a misspelled worker filter still fails on its own.
+    review=$("$python" scripts/automation/review_check.py)
+    if [[ -n "$review" ]]; then
+        printf '%s\n' "$review"
+        step_tests "worker: M4 binding, retry and durability regressions" "${nextest[@]}" \
+            -p pqvcs-server-proofs -p pqvcs-server-sim --lib --test integration \
+            -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)'
+    fi
+    printf 'Worker checks passed (targeted tests only; full CI still required).\n'
+    exit 0
+fi
+
 if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" "$python" scripts/check_fmt.py
     step "legacy naming guard" "$python" scripts/check-legacy-names.py
@@ -908,19 +1186,6 @@ step "cargo clippy (fault-injection, hosted-client)" cargo clippy --locked -p pq
 # Run all four packages in one Cargo invocation so dependency features unify
 # instead of rebuilding aws-lc-sys and syn per crate.
 step "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration -- -D warnings
-if (( ${#worker_tests[@]} )); then
-    step_tests "worker: targeted nextest" "${nextest[@]}" "${worker_tests[@]}"
-    # Separate selection so a misspelled worker filter still fails on its own.
-    review=$("$python" scripts/automation/review_check.py)
-    if [[ -n "$review" ]]; then
-        printf '%s\n' "$review"
-        step_tests "worker: M4 binding, retry and durability regressions" "${nextest[@]}" \
-            -p pqvcs-server-proofs -p pqvcs-server-sim --lib --test integration \
-            -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)'
-    fi
-    printf 'Worker checks passed (targeted tests only; full CI still required).\n'
-    exit 0
-fi
 # The interim build reruns only the tests whose behavior depends on the active
 # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
 # module named `backend_tests` (unit tests) or `backend_*` (modules of

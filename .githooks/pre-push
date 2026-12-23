@@ -109,6 +109,7 @@ fail_open_all() {
     needs_action_pins=true
     needs_automation=true
     needs_m8_lab=true
+    rust_fail_open=true
 }
 
 is_windows_host() {
@@ -379,6 +380,41 @@ if [ "$rust_fail_open" = "false" ] && [ -n "$changed_crates" ]; then
     done
 else
     set -- --workspace
+fi
+
+worker_changed_files_file=""
+cleanup_worker_changed_files() {
+    if [ -n "${worker_changed_files_file:-}" ]; then
+        rm -f "$worker_changed_files_file"
+    fi
+}
+trap cleanup_worker_changed_files EXIT
+
+if [ "$rust_fail_open" = "false" ]; then
+    worker_changed_paths="$(printf '%s\n' "$pushed_changed_files" | while IFS= read -r path; do
+        if [ -n "$path" ]; then
+            printf '%s\n' "$path"
+        fi
+    done | sort -u)"
+    if [ -n "$worker_changed_paths" ]; then
+        worker_changed_files_file="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-push-changed-", delete=False); f.close(); print(f.name)' 2>/dev/null | tr -d '\r' || true)"
+        if [ -n "$worker_changed_files_file" ]; then
+            printf '%s\n' "$worker_changed_paths" > "$worker_changed_files_file"
+            export ORD_WORKER_CHANGED_FILES_FILE="$worker_changed_files_file"
+        else
+            unset ORD_WORKER_CHANGED_FILES_FILE
+        fi
+    else
+        unset ORD_WORKER_CHANGED_FILES_FILE
+    fi
+    if [ "$needs_deps" = "true" ]; then
+        export ORD_WORKER_NEEDS_DEPS=1
+    else
+        export ORD_WORKER_NEEDS_DEPS=0
+    fi
+else
+    unset ORD_WORKER_CHANGED_FILES_FILE
+    export ORD_WORKER_NEEDS_DEPS=1
 fi
 
 export PROPTEST_CASES="${PROPTEST_CASES:-16}"
