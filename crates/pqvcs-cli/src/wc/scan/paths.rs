@@ -233,6 +233,8 @@ mod tests {
 
         #[cfg(windows)]
         {
+            use std::path::PathBuf;
+
             let canon = std::fs::canonicalize(&repo_root).unwrap();
             let canon_str = canon.to_str().unwrap();
             let plain_str = canon_str.strip_prefix(r"\\?\").unwrap_or(canon_str);
