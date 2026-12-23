@@ -207,7 +207,7 @@ Each scope:
 | # | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
 | 5a | repository ID | `bytes` | none |
-| 5b | path patterns | `list<bytes>` | none ([6.6](06-verifier.md#66-path-patterns)) |
+| 5b | path patterns | `list<bytes>` | none; entries are allow patterns or `!`-prefixed (`0x21`) deny patterns ([6.6](06-verifier.md#66-path-patterns), [6.7](06-verifier.md#67-delegation-coverage)) |
 | 5c | permitted action types | `list<u64>` | each 1 to 10 |
 
 After the fields are read, the agent key's profile (from its algorithm ID)

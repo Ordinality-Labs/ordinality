@@ -76,7 +76,7 @@
       "role": "dossier",
       "required": true,
       "bytes": 22725,
-      "sha384": "sha384:8f5d95ad7bad655f0970d7d135386a30ce660f5a2421ec2c44210f9113bb977c2b84054eae1f9a42088337b3b5cec16e",
+      "sha384": "sha384:ceb217d16eba02b2f710071ff074b09e4cd2fbd3a2dbb672b7ad739004ff1b799b1a0bb4453b8dc0dafb1d6e46da1fb0",
       "notes": "machine-readable M7 dossier; primary input to this inventory"
     },
     {
@@ -85,7 +85,7 @@
       "role": "dossier",
       "required": true,
       "bytes": 14545,
-      "sha384": "sha384:7aedea4b244f3fa77937ffdf78cb93c2e0b4765a03d7237fed88f6ae90052bcd483778d3a7f9a932c1faac9d2d183163",
+      "sha384": "sha384:46d360b1015d137013edfbbc998fe1d1300b18f9d33c40ab057a2a6c08a7181074e114d86ea31a01ac18ade832ac2428",
       "notes": "human-readable dossier companion"
     },
     {
@@ -94,7 +94,7 @@
       "role": "golden-corpus",
       "required": true,
       "bytes": 1517092,
-      "sha384": "sha384:e9b73fc3c7fdb519cb69c411dd34e9f406c5f602fc7b8efa8de0148f52a8d0a1a9b964fe702f8b42e191821fa42a7001",
+      "sha384": "sha384:3cb0e833aaeea518b59dc458b283a703f761299413fbf6a7b20924687774c1ce00a8a7bb5353f7a5d721ec241ec81447",
       "notes": "47-case wire-vector corpus manifest with 76 embedded objects"
     },
     {
@@ -291,8 +291,8 @@
       "path": "docs/m4/approved-wire-table.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 64721,
-      "sha384": "sha384:c273a694daf57d6f1896915131df1130a6b0b2a7623a1962fdea20ed667c29a4e41158d52addab3e67cadef25fc5c541",
+      "bytes": 65000,
+      "sha384": "sha384:a448c04f750284d6d40d52bbcbc8047a9b9714471f0b92174523b6d1f211e05598b2ca6b4c943652f5636d7ad5f9a365",
       "notes": "dossier legacy pin: approved authority wire table"
     },
     {
@@ -300,8 +300,8 @@
       "path": "docs/m4/approved-wire-table.json",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 105484,
-      "sha384": "sha384:6db312c96c23fd38b6ab87e423028da9526082f70c3febd59c16a1aaf2f278cf5f76245d76776fe631ee974de36c3f26",
+      "bytes": 105763,
+      "sha384": "sha384:63e0c3d26d2ffe354dc641b147b7b134a7131a3d1a9c99041de67f2281dbd08b7bd3df4fabb9c73fad34d6e523e0e568",
       "notes": "machine-readable approved authority wire table"
     },
     {
@@ -310,7 +310,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 440797,
-      "sha384": "sha384:8f2b930106e2105f9ae3eaea803b6a529f07c7bb5bf058bcb1886b2add7236e7f84232f69df1bcead4e64186d21e2785",
+      "sha384": "sha384:1c26597630d090f8f7370af75bac27ed60338424f6ad1a7700a54c4e4ec2642ff359453c8707199a1f080cffd4c54d38",
       "notes": "M4 structural/refusal vector corpus including reserved and unallocated wire names"
     },
     {
@@ -417,8 +417,8 @@
       "path": "docs/format-spec/04-signed-records.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 19187,
-      "sha384": "sha384:a92c8f672d0a096f4c77711810fc902d83d130c7fd11dd64965c25e2a2abdce3c566f50799814f2a4eedbe2567183417",
+      "bytes": 19300,
+      "sha384": "sha384:031aabf852ddee8d637d055bff3dfdd7d81aae6d55239c811673d7f91e8aa2157b60101d7a0e1ce0cbbe256e37e8904d",
       "notes": "v1 signed-record layouts"
     },
     {
@@ -435,8 +435,8 @@
       "path": "docs/format-spec/06-verifier.md",
       "role": "kernel-contract",
       "required": true,
-      "bytes": 15711,
-      "sha384": "sha384:a5c62e94b472eb1ac76b0b0d2771d5e605a363daf813399743a1f7c108cb504543921a8dd9ce5f244266e6f3884d6160",
+      "bytes": 16485,
+      "sha384": "sha384:9b447283fe4316e17469740eafa26a6da08594b331c688cd70394a5fca6589fd69920a3b4c0dfbe6cd79917f7ebe524d",
       "notes": "kernel verifier contract"
     },
     {
@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 41642,
-      "sha384": "sha384:271948e3b9fd499ab745ec0c5dbbf4121f53ffab18374e59df3c1000c9a1c4fe316fdec898ddb9ae5e804bb127cb4285",
+      "bytes": 41905,
+      "sha384": "sha384:976d54ba16866eabd48bce67bf8011fff057717538dec827da9c4680c31b385b9b204458835c0bc258ecb7614b929db6",
       "notes": "M2 local daily-driver formats"
     },
     {
@@ -481,7 +481,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 1829,
-      "sha384": "sha384:7a9f25bc681db063b0469719f7d855a3995be734beff5833257414ea8488187e9704e3b6f55de8818abc3e51c7b0bda7",
+      "sha384": "sha384:1bae6b6f2c2fcc30d74a68b2de4b424641bed3735af78c6364cd32c70a3cbbb4399830ab5ae70e7d629c2b17459dbbb5",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -490,7 +490,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 5660,
-      "sha384": "sha384:071cea8711da1115d2ff009794329c6aba7acf7bccc33468eed175f4effda7eba6c62c96dc1cd498919f22ee60f6fbe9",
+      "sha384": "sha384:3749290a2635d95d224aabfcf514be30675fd36e1245ad4e74c5fe07778f20e487ca48fb979bd23451114649924ed38f",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -499,7 +499,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 2406,
-      "sha384": "sha384:4719615199ea9321b384da72cc5f503e6c9d0f833e89cf95ce927cfd6547fd146c8459e01dd32759bed67f14058f3f90",
+      "sha384": "sha384:1028938f184c1643b3853a8a56177eb18b6861d9ca74d2ca5038f1492fc0136a727e626916a827ce1e19646b72a20e55",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -508,7 +508,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 4512,
-      "sha384": "sha384:c19a937e0d3e97d8953caca7cfa109b9b7e791d4af5557238ce1cb448d1bd0263703f0dc1937535aac80f9bb009b58e6",
+      "sha384": "sha384:1f58e180fd496b3d60377c4f91c79a8b1290f92728f561d408259dcbf0c482056efb24e6078ed2fb941808867b1f6f41",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -535,7 +535,7 @@
       "role": "legacy-fixture",
       "required": true,
       "bytes": 23957,
-      "sha384": "sha384:1453f2c6c2995bfe965b4c98710bcd5b3ee72f4f960e631f5af21738d3ed24bac039a24495070c0bbe92854790454eae",
+      "sha384": "sha384:848a1dd0220e752241f2df9f4366451df87dfb3c67d9d58a0e13b6947d3ca738169db4eaead792bd252b5dde348dc64a",
       "notes": "M4 standalone-format replay input"
     },
     {
@@ -905,8 +905,8 @@
       "path": "docs/m4/wire_table_data.py",
       "role": "replay-oracle",
       "required": true,
-      "bytes": 63850,
-      "sha384": "sha384:e4a05cfaa87b7919f6ea05ae38c0847acfa31a9234f24daf73ee9aa187b748ff7e9e581f97dc7354aa15c53de11afb03",
+      "bytes": 64129,
+      "sha384": "sha384:f3614c31f31dfcfaa5940ef7249f5124bd7c6678a71e5c734b7e1d84bcf2e7bd0b0e65c5d38a72342c8b3eeaf774280c",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -924,7 +924,7 @@
       "role": "replay-oracle",
       "required": true,
       "bytes": 14111,
-      "sha384": "sha384:7bc2e678074f1234a9869fa2737851cea4b7945817665f35f23e33912af88c7705d0d8ce0ed5e2dbedeec93be3a52754",
+      "sha384": "sha384:a365daba018b864807afe21d037ccee9a1b172222977fd99f83646ca648a4326b976d65dc5bef641e3a901816142fae2",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
@@ -996,7 +996,7 @@
       "role": "replay-oracle",
       "required": true,
       "bytes": 29183,
-      "sha384": "sha384:7a7ccf29a4cb057857c083c21f80de2aaeeb371f5e8e1081f9d97a4b9d045e9774c0edf0114bd6fb40dd2a2789e560f7",
+      "sha384": "sha384:d7b669a7040f2ed76b3c9b5da2c6d21006c6baf88b9aafafc9357bf3a7e37caead678acc97aa7ea7cf54070df052f0e1",
       "notes": "hash-pinned implementation or test entry point of a legacy replay oracle"
     },
     {
