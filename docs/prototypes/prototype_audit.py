@@ -26,8 +26,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
-ASSET_FILES = ("index.html", "styles.css", "fixtures.js", "app.js", "README.md")
+ASSET_FILES = ("index.html", "styles.css", "fixtures.js", "app.js", "live-announcer.js", "README.md")
 HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
+LIVE_ANNOUNCER_PAGES = ("Home.html", "HowItWorks.html", "TryIt.html", "index.html")
 
 CANNED_SWAP_PATTERNS = (
     ("canned_sim_tab", re.compile(r"(?<![a-zA-Z0-9-])sim-tab(?![a-zA-Z0-9-])")),
@@ -274,6 +275,41 @@ def audit() -> dict[str, object]:
     ):
         if required_token not in html_text:
             a11y_errors.append(f"missing accessibility/semantic token in index.html: {required_token}")
+
+    sync_feedback_match = re.search(r'<[^>]*\bid="sync-rail-feedback"[^>]*>', html_text)
+    if not sync_feedback_match:
+        a11y_errors.append("missing #sync-rail-feedback element in index.html")
+    else:
+        sync_tag = sync_feedback_match.group(0)
+        if 'role="status"' not in sync_tag or 'aria-live="polite"' not in sync_tag:
+            a11y_errors.append(
+                'index.html #sync-rail-feedback must include role="status" and aria-live="polite"'
+            )
+
+    announcer_path = PROTOTYPE_DIR / "live-announcer.js"
+    if announcer_path.exists():
+        announcer_text = announcer_path.read_text(encoding="utf-8")
+        for token in (
+            "OrdLiveAnnouncer",
+            "announceStatus",
+            "announceAlert",
+            "'status'",
+            "'polite'",
+            "'alert'",
+            "'assertive'",
+            "aria-atomic",
+        ):
+            if token not in announcer_text:
+                a11y_errors.append(f"live-announcer.js missing required live-region token: {token}")
+
+    for page_name in LIVE_ANNOUNCER_PAGES:
+        page_path = PROTOTYPE_DIR / page_name
+        if not page_path.exists():
+            a11y_errors.append(f"missing prototype page for live-announcer check: {page_name}")
+            continue
+        page_text = page_path.read_text(encoding="utf-8")
+        if "live-announcer.js" not in page_text:
+            a11y_errors.append(f"{page_name} must load live-announcer.js")
 
     home_report = audit_home_workbench(PROTOTYPE_DIR)
 

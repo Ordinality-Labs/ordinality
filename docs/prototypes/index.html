@@ -208,7 +208,7 @@
                   </svg>
                   <span>Run ord git sync</span>
                 </button>
-                <p class="text-muted mt-2" style="margin-bottom: 0; font-size: 12px;" id="sync-rail-feedback">Last verified: 14s ago via <code class="mono">ord status</code></p>
+                <p class="text-muted mt-2" style="margin-bottom: 0; font-size: 12px;" id="sync-rail-feedback" role="status" aria-live="polite">Last verified: 14s ago via <code class="mono">ord status</code></p>
               </div>
             </aside>
 
@@ -450,6 +450,7 @@
     </aside>
   </div>
 
+  <script src="./live-announcer.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./app.js"></script>
 </body>
