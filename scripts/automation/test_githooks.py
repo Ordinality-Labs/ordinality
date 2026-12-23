@@ -2246,7 +2246,7 @@ class GitHooksTest(unittest.TestCase):
             "clippy --locked -p pqvcs-server-ops --all-targets -- -D warnings",
             calls,
         )
-        self.assertFalse(any("fault-injection,hosted-client" in c for c in calls), calls)
+        self.assertFalse(any("--features fault-injection" in c for c in calls), calls)
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
         # 2. Edit to pqvcs-kernel (inside both fault and no_default closures).
@@ -2257,7 +2257,7 @@ class GitHooksTest(unittest.TestCase):
             "clippy --locked -p pqvcs-kernel --all-targets -- -D warnings",
             calls,
         )
-        self.assertTrue(any("fault-injection,hosted-client" in c for c in calls), calls)
+        self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
         self.assertTrue(any("--no-default-features" in c for c in calls), calls)
 
         # 3. Fail-closed on Cargo.toml -> runs firewall, --workspace clippy, and both secondary clippy passes.
@@ -2265,7 +2265,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
         self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in calls), calls)
-        self.assertTrue(any("fault-injection,hosted-client" in c for c in calls), calls)
+        self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
         self.assertTrue(any("--no-default-features" in c for c in calls), calls)
 
         # 4. Deleted .rs file only -> succeeds with no file-not-found errors.
@@ -2297,7 +2297,7 @@ class GitHooksTest(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
                 self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in calls), calls)
-                self.assertTrue(any("fault-injection,hosted-client" in c for c in calls), calls)
+                self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
                 self.assertTrue(any("--no-default-features" in c for c in calls), calls)
 
 

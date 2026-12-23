@@ -698,7 +698,14 @@ name = "pqvcs-cli"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "fault-injection", "hosted-client", "mldsa-context"]
+features = ["default", "fault-injection", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-cli-core"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "fault-injection", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-dev-feature-unify"
@@ -723,6 +730,13 @@ features = []
 
 [[package]]
 name = "pqvcs-feature-qualification-adapter"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = []
+
+[[package]]
+name = "pqvcs-hosted-client"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
