@@ -15,15 +15,15 @@ use pqvcs_kernel::record::agent_change_warrant::{
 };
 use pqvcs_kernel::record::delegation::{DelegationRecord, DelegationScope};
 use pqvcs_kernel::record::{PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::capsule;
-use pqvcs_server_core::change_proof::{
+use pqvcs_server_hosted::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
+use pqvcs_server_proofs::change_proof::{
     authorization_digest, decode, durability_digest, encode, evaluate_verified, integration_digest,
     object_closure_roots, proposal_digest, sha384, warrant_digest, PccValue, ProofEnvelope,
     ProofRecord, ProofSignatureVerifier, ProofTrustAnchors, ProofVerdict, RecordKind,
     SignatureVerificationRefusal, TrustedProofKey,
 };
-use pqvcs_server_core::hosted_archive::{ArchiveObjectInput, ArchiveObjectKind};
-use pqvcs_server_core::hosted_enrollment::{EvidenceClass, HostedRepositoryIdentity, HostedScope};
+use pqvcs_wire::capsule;
+use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedRepositoryIdentity, HostedScope};
 
 pub const POSITIVE_PROOF: &[u8] =
     include_bytes!("../../../pqvcs-cli/tests/fixtures/positive-agent-change.ocp");

@@ -3,41 +3,41 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use pqvcs_server_core::artifact_export::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Ctx, HashAlg, TypedId};
+use pqvcs_server_foundation::storage::{FenceToken, PublishReceipt};
+use pqvcs_server_hosted::artifact_export::{
     authorize_artifact_export, export_artifact_evidence, ArtifactEvidenceProvenance,
     ArtifactEvidenceSource, ArtifactExportAuthorizationInput, ArtifactExportEntitlement,
     ArtifactExportError, ArtifactExportEvidence, ArtifactExportScope, ArtifactExportSelector,
 };
-use pqvcs_server_core::artifact_ingest::{
+use pqvcs_server_hosted::artifact_ingest::{
     decode_statement, role9_signing_input, ArtifactDestination, ArtifactSignatureVerifier,
     TAG as ARTIFACT_TAG,
 };
-use pqvcs_server_core::authority_event::{AuthorityEvent, Body, EventType, ProjectionBody};
-use pqvcs_server_core::capsule::{Id, SubjectKind};
-use pqvcs_server_core::certificate_lifecycle::typed_key_ids;
-use pqvcs_server_core::endorsement::Role;
-use pqvcs_server_core::envelope_v2::EnvelopeV2;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::external_pin::PinFile;
-use pqvcs_server_core::manifest_subject_replay::{ArtifactPromotionFacts, ReplayedSubject};
-use pqvcs_server_core::offline_bundle::{
-    OfflineBundleBudget, OfflineBundleChunkSink, OfflineBundleExportSpool, OfflineBundleInput,
-    OfflineBundleSectionInput,
-};
-use pqvcs_server_core::projected_carrier::CarrierKind;
-use pqvcs_server_core::proof_checkpoints::{ProofCheckpointBasis, ProofCheckpointReport};
-use pqvcs_server_core::proof_composition::{
-    ProofCompletion, ProofComposition, ProofCompositionRequirements, ProofSubjectPin,
-};
-use pqvcs_server_core::proof_preimage::{NativeHasher, PreimageForm, PreimageItem};
-use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Ctx, HashAlg, TypedId};
-use pqvcs_server_core::storage::{FenceToken, PublishReceipt};
-use pqvcs_server_core::verify::{
+use pqvcs_server_identity::authority_event::{AuthorityEvent, Body, EventType, ProjectionBody};
+use pqvcs_server_identity::certificate_lifecycle::typed_key_ids;
+use pqvcs_server_identity::endorsement::Role;
+use pqvcs_server_identity::verify::{
     ApprovalAssurance, AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound,
     OrderStatus, RedactionStatus, StrictWitnessStatus, TimeTier, VerifierStatus,
     WitnessQuorumStatus,
 };
-use pqvcs_server_core::{Profile, ProfileSet};
+use pqvcs_server_ops::envelope_v2::EnvelopeV2;
+use pqvcs_server_proofs::external_pin::PinFile;
+use pqvcs_server_proofs::manifest_subject_replay::{ArtifactPromotionFacts, ReplayedSubject};
+use pqvcs_server_proofs::offline_bundle::{
+    OfflineBundleBudget, OfflineBundleChunkSink, OfflineBundleExportSpool, OfflineBundleInput,
+    OfflineBundleSectionInput,
+};
+use pqvcs_server_proofs::projected_carrier::CarrierKind;
+use pqvcs_server_proofs::proof_checkpoints::{ProofCheckpointBasis, ProofCheckpointReport};
+use pqvcs_server_proofs::proof_composition::{
+    ProofCompletion, ProofComposition, ProofCompositionRequirements, ProofSubjectPin,
+};
+use pqvcs_server_proofs::proof_preimage::{NativeHasher, PreimageForm, PreimageItem};
+use pqvcs_wire::capsule::{Id, SubjectKind};
 
 const DOMAIN: [u8; 16] = [1; 16];
 const JOURNAL: [u8; 16] = [2; 16];
@@ -322,7 +322,7 @@ fn fixture() -> Fixture {
     let preimage_item = preimage.encode().expect("preimage");
     let genesis = genesis_event();
     assert!(
-        pqvcs_server_core::authority_event::decode(&genesis, &ProfileSet::all()).is_ok(),
+        pqvcs_server_identity::authority_event::decode(&genesis, &ProfileSet::all()).is_ok(),
         "genesis fixture must decode"
     );
     let trust_item = bootstrap_item(&genesis);
@@ -466,7 +466,7 @@ impl fmt::Debug for Source<'_> {
 impl<'f> ArtifactEvidenceSource for Source<'f> {
     fn scoped_artifact_evidence<'a>(
         &'a mut self,
-        _permit: &pqvcs_server_core::artifact_export::ArtifactExportPermit,
+        _permit: &pqvcs_server_hosted::artifact_export::ArtifactExportPermit,
     ) -> Result<ArtifactExportEvidence<'a>, ArtifactExportError> {
         self.probes += 1;
         let mut sections = Vec::new();
@@ -598,7 +598,7 @@ fn run(
     f: &Fixture,
     source: &mut Source<'_>,
     entitlement: ArtifactExportEntitlement,
-) -> Result<pqvcs_server_core::artifact_export::ArtifactExportReceipt, ArtifactExportError> {
+) -> Result<pqvcs_server_hosted::artifact_export::ArtifactExportReceipt, ArtifactExportError> {
     let selector = selector(f);
     let auth = authorization(f, &selector, entitlement);
     let mut spool = MemorySpool::default();

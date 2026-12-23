@@ -6,8 +6,9 @@
 use super::closure_backup::{
     b, fake_hash, list, rec_ctx, rec_id, rec_sh_strict, u, DOMAIN, JOURNAL_LOG, REGION,
 };
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::{StoragePath, TombstonePin, TombstoneReplayPins};
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_hosted::tombstones::{TombstonePin, TombstoneReplayPins};
 
 pub const REDACTION_TAG: &[u8] = b"pqvcs/redaction/v1\0";
 pub const ORIGINAL_SEQ: u64 = 42;

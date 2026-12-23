@@ -12,11 +12,12 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pqvcs_server_core::real_os_fault_runner::RealOsWriteStage;
-use pqvcs_server_core::{
-    BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PublishMode, PublishReceipt,
-    StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
+use pqvcs_server_admission::real_os_fault_runner::RealOsWriteStage;
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::storage::{
+    FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
 };
+use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 
 const MAGIC: &[u8; 8] = b"ORFobj1\0";
 const HEADER_LEN: usize = 32;

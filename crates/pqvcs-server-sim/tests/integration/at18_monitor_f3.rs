@@ -5,7 +5,7 @@
 use crate::common::monitor_f3::{
     bootstrap, key, native_digest, observation, paths, F3Fixture, DOMAIN,
 };
-use pqvcs_server_core::{F3AlertStatus, IndependentMonitorF3, MonitorF3Error};
+use pqvcs_server_hosted::monitor_f3::{F3AlertStatus, IndependentMonitorF3, MonitorF3Error};
 use pqvcs_server_sim::SimFs;
 
 fn evidence(fill: u8) -> Vec<u8> {
@@ -17,7 +17,11 @@ fn evidence(fill: u8) -> Vec<u8> {
 fn unexpected_alert(
     prefix: &str,
     fill: u8,
-) -> (F3Fixture, SimFs, pqvcs_server_core::rec_codec::TypedId) {
+) -> (
+    F3Fixture,
+    SimFs,
+    pqvcs_server_foundation::rec_codec::TypedId,
+) {
     let fixture = F3Fixture::new();
     let mut fs = SimFs::new();
     let alert = {
@@ -122,7 +126,8 @@ fn sv04_untrusted_or_badly_signed_ack_never_clears_the_alert() {
     }
     assert!(matches!(
         monitor.acknowledge_alert(&bad_signature, &fixture.ack_verifier(), &native_digest),
-        Err(MonitorF3Error::InvalidClearance) | Err(pqvcs_server_core::MonitorF3Error::Codec(_))
+        Err(MonitorF3Error::InvalidClearance)
+            | Err(pqvcs_server_hosted::monitor_f3::MonitorF3Error::Codec(_))
     ));
     assert_eq!(monitor.alert_status(&alert_id), Some(F3AlertStatus::Active));
 }

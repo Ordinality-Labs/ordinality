@@ -244,7 +244,7 @@ class WarmCacheScriptTest(unittest.TestCase):
                 commands,
             )
             self.assertIn(
-                "cargo test --locked --no-run -p pqvcs-cli --lib --features hosted-client",
+                "cargo test --locked --no-run -p pqvcs-hosted-client --lib",
                 commands,
             )
 

@@ -1,13 +1,14 @@
-use pqvcs_server_core::root_operation_recovery::{
+use pqvcs_server_foundation::id::{Digest48, SignRequestId};
+use pqvcs_server_hosted::root_operation_recovery::{
     BeginRootOperation, RootOperationError, RootOperationPolicy, RootOperationRecovery,
 };
-use pqvcs_server_core::sign::{Remaining, VerifiedPackage, VerifiedPackageParts};
-use pqvcs_server_core::{
-    open_strict_root_operation_recovery, Digest48, RootKeyType, SignPurpose, SignRequestId,
-    StrictHsmMechanism, StrictProductionEvidence, StrictProductionQualification,
-    StrictProductionQualificationVerifier, StrictQualificationApproval, StrictReadinessError,
-    StrictSigningPath,
+use pqvcs_server_hosted::strict_readiness::{
+    open_strict_root_operation_recovery, StrictHsmMechanism, StrictProductionEvidence,
+    StrictProductionQualification, StrictProductionQualificationVerifier,
+    StrictQualificationApproval, StrictReadinessError, StrictSigningPath,
 };
+use pqvcs_server_identity::sign::{Remaining, VerifiedPackage, VerifiedPackageParts};
+use pqvcs_server_identity::sign::{RootKeyType, SignPurpose};
 use pqvcs_server_sim::{SimFs, SimStorageCounts};
 
 fn digest(fill: u8) -> Digest48 {

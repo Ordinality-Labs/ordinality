@@ -9,14 +9,14 @@
 //! No private key bytes are persisted or embedded in the test.
 
 use pqvcs_kernel::crypto::{verify_signature, KeyPair, Profile, Signature};
-use pqvcs_server_core::endorsement::{Package, Role};
-use pqvcs_server_core::enrollment_notices::{
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_governance::enrollment_notices::{
     build_enrollment_notice, evaluate_enrollment_wait, verify_enrollment_notice,
     EnrollmentControlEvent, EnrollmentControlKind, EnrollmentEvent, EnrollmentNoticeError,
     EnrollmentNoticeInput, EnrollmentNoticePins, EnrollmentWaitInput, EnrollmentWaitStatus,
     NoticeDecision, VerifiedNoticeSignature,
 };
-use pqvcs_server_core::id::Digest48;
+use pqvcs_server_identity::endorsement::{Package, Role};
 
 const DOMAIN: [u8; 16] = [0x01; 16];
 const JOURNAL: [u8; 16] = [0x02; 16];
@@ -89,9 +89,9 @@ fn signed_package(fixture: &Fixture, signing_input: &[u8], signer: [u8; 48]) -> 
 
 fn verified_notice<'a>(
     fixture: &'a Fixture,
-    challenge: &'a pqvcs_server_core::enrollment_notices::EnrollmentNoticeChallenge,
+    challenge: &'a pqvcs_server_governance::enrollment_notices::EnrollmentNoticeChallenge,
     sequence: u64,
-) -> pqvcs_server_core::enrollment_notices::VerifiedEnrollmentNotice {
+) -> pqvcs_server_governance::enrollment_notices::VerifiedEnrollmentNotice {
     let witness = VerifiedNoticeSignature {
         role: challenge.role,
         signer: challenge.signer,

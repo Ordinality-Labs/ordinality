@@ -1,8 +1,9 @@
-use pqvcs_server_core::{
-    derive_closure_accounting, BackendError, BackendErrorKind, BudgetDimension,
-    CasObjectMeasurement, GroupCharge, ProofIoCharge, QuotaDenial, QuotaError, QuotaLedger,
-    QuotaLimits, QuotaResource, QuotaScope, ReservationId, ReservationStatus, RetainedBytes,
-    RetentionVerification, StorageFailure, StorageFs, StoragePath,
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_ops::quota::{
+    derive_closure_accounting, BudgetDimension, CasObjectMeasurement, GroupCharge, ProofIoCharge,
+    QuotaDenial, QuotaError, QuotaLedger, QuotaLimits, QuotaResource, QuotaScope, ReservationId,
+    ReservationStatus, RetainedBytes, RetentionVerification,
 };
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
@@ -385,7 +386,7 @@ fn at20_negative_object_over_256_mib_ceiling_refuses_before_storage_mutation() {
     let mut ledger = open_ledger(u64::MAX);
     let operations_before = ledger.storage().operation_count();
     let object = typed_id(8);
-    let limit = pqvcs_server_core::MAX_ENCODED_OBJECT_BYTES;
+    let limit = pqvcs_server_ops::quota::MAX_ENCODED_OBJECT_BYTES;
     let charge = GroupCharge {
         encoded_work_bytes: 100,
         operation_count: 1,

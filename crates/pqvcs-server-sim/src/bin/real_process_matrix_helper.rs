@@ -4,11 +4,11 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pqvcs_server_core::real_os_fault_runner::RealOsWriteStage;
-use pqvcs_server_core::real_process_recorder::{
+use pqvcs_server_admission::real_os_fault_runner::RealOsWriteStage;
+use pqvcs_server_admission::real_process_recorder::{
     RealProcessCompletion, RealProcessRecorder, WitnessBoundDimension,
 };
-use pqvcs_server_core::windows_history_matrix::WindowsHistoryMatrixCase;
+use pqvcs_server_admission::windows_history_matrix::WindowsHistoryMatrixCase;
 use pqvcs_server_sim::real_process_matrix::{
     capture_matrix_case_complete, capture_restart_fault_recovery, capture_restart_fault_writer,
     matrix_limits, matrix_metadata, matrix_paths,

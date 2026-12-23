@@ -1,8 +1,10 @@
-use pqvcs_server_core::{
-    ApprovalAssurance, AuthorizationStatus, DomainError, FreshnessStatus, IntegrityStatus,
-    LegacyUnbound, OrderStatus, RedactionStatus, RefusalReason, StrictWitnessStatus,
-    TimeIntervalMs, TimeTier, TimeTierDeclaration, VerificationInput, VerifierFlag,
-    WitnessQuorumStatus,
+use pqvcs_server_error::error::{DomainError, RefusalReason};
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_identity::approval_basis::ApprovalAssurance;
+use pqvcs_server_identity::verify::{
+    AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound, OrderStatus,
+    RedactionStatus, StrictWitnessStatus, TimeTier, TimeTierDeclaration, VerificationInput,
+    VerifierFlag, WitnessQuorumStatus,
 };
 
 #[test]

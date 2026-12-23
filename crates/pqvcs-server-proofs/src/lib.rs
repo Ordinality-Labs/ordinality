@@ -27,6 +27,8 @@ pub mod genesis_container;
 pub mod hosted_witness;
 pub mod intake_fence;
 pub mod issuance_seal;
+#[cfg(test)]
+mod m8_wire;
 pub mod manifest_subject_replay;
 pub mod marker_verifier;
 pub mod merkle_projection;

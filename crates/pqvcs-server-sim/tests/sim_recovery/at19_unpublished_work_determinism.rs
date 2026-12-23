@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 
-use pqvcs_server_core::{
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_ops::unpublished_work::{
     HeadroomCharge, HorizonStatus, ObligationId, ObligationInput, ObligationKind,
-    ResolutionOutcome, StoragePath, UnpublishedWorkLedger, UnpublishedWorkLimits, WorkCharge,
+    ResolutionOutcome, UnpublishedWorkLedger, UnpublishedWorkLimits, WorkCharge,
 };
 use pqvcs_server_sim::{SimFs, SimFsFileState};
 
@@ -132,7 +133,7 @@ fn at19_positive_identical_scripts_replay_byte_identical_ledger_state() {
 
 #[test]
 fn at19_mutant_injected_storage_fault_is_deterministic_and_leaves_no_partial_reserve() {
-    use pqvcs_server_core::{BackendError, BackendErrorKind, StorageFailure};
+    use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
     use pqvcs_server_sim::SimStorageOperation;
 
     let outcomes: Vec<_> = (0..2)
