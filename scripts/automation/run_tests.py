@@ -52,6 +52,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/codeql.yml": ("test_ci_scope",),
     ".github/codeql/codeql-config.yml": ("test_ci_scope",),
     ".github/workflows/check.yml": (
+        "test_aws_lc_no_jitter",
         "test_ci_scope",
         "test_required_checks",
         "test_workflow_concurrency",
@@ -59,7 +60,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks"),
     "scripts/ci-scope-graph.py": ("test_ci_scope",),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
-    "scripts/cargo-env.sh": ("test_githooks",),
+    "scripts/cargo-env.sh": ("test_aws_lc_no_jitter", "test_githooks"),
     "scripts/check.sh": (
         "test_check_static_workers",
         "test_githooks",

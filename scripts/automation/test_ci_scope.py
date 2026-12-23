@@ -1387,14 +1387,14 @@ class CiScopeTest(unittest.TestCase):
             ([".github/codeql/codeql-config.yml"], ["test_ci_scope"]),
             (
                 [".github/workflows/check.yml"],
-                ["test_ci_scope", "test_required_checks", "test_workflow_concurrency"],
+                ["test_aws_lc_no_jitter", "test_ci_scope", "test_required_checks", "test_workflow_concurrency"],
             ),
             ([".github/workflows/repro.yml"], ["test_workflow_concurrency"]),
             ([".github/workflows/bencher.yml"], ["test_workflow_concurrency"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
             (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
             ([".githooks/pre-commit"], ["test_githooks"]),
-            (["scripts/cargo-env.sh"], ["test_githooks"]),
+            (["scripts/cargo-env.sh"], ["test_aws_lc_no_jitter", "test_githooks"]),
             (
                 ["scripts/check.sh"],
                 [
@@ -4913,18 +4913,8 @@ elif "files" in payload:
                 self.assertIsNotNone(env_match, f"missing env block in job {job_name}")
                 assert env_match is not None
                 env_lines = {line.strip() for line in env_match.group(1).splitlines()}
-                self.assertIn('AWS_LC_SYS_NO_JITTER_ENTROPY: "1"', env_lines)
                 self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
-
-        sign_action_match = re.search(
-            r"^  linux_sign_action:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
-            workflow_text,
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        self.assertIsNotNone(sign_action_match, "missing linux_sign_action in check.yml")
-        assert sign_action_match is not None
-        self.assertNotIn("AWS_LC_SYS_NO_JITTER_ENTROPY", sign_action_match.group(1))
 
     def test_setup_rust_toolchain_action_windows_pwsh_contract(self) -> None:
         action_text = (
