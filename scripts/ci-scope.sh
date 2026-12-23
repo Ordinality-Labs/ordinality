@@ -14,6 +14,7 @@
 #                                       GitHub Actions mode (writes rust=<bool>,
 #                                       linux_rust=<bool>, windows_rust=<bool>,
 #                                       macos_rust=<bool>, static_scripts=<bool>,
+#                                       conformance_static=<bool>,
 #                                       actions=<bool>, cache_pruning=<bool>,
 #                                       sign_action=<bool>, tier=<tier>, and
 #                                       affected_crates=<csv> to GITHUB_OUTPUT;
@@ -27,6 +28,7 @@
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, linux_rust=<bool>, windows_rust=<bool>,
 #                                       macos_rust=<bool>, static_scripts=<bool>,
+#                                       conformance_static=<bool>,
 #                                       deps=<bool>, actions=<bool>, action_pins=<bool>,
 #                                       automation=<bool>, m8_lab=<bool>,
 #                                       cache_pruning=<bool>, sign_action=<bool>,
@@ -106,6 +108,7 @@ classify_paths() {
     windows_rust=true
     macos_rust=true
     static_scripts=true
+    conformance_static=true
     deps=true
     actions=true
     action_pins=true
@@ -127,6 +130,7 @@ classify_paths() {
     windows_rust=false
     macos_rust=false
     static_scripts=false
+    conformance_static=false
     deps=false
     actions=false
     action_pins=false
@@ -175,6 +179,12 @@ classify_paths() {
                 path_static_script=true
                 ;;
         esac
+        case "$path" in
+            docs/m8/test_qualification_cases.py|docs/m7/protected_journey_evidence.py|scripts/m8-check.py|scripts/m8_replay.py) ;;
+            docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py)
+                conformance_static=true
+                ;;
+        esac
         if [[ "$mode" == "codeql" ]]; then
             case "$path" in
                 .github/workflows/codeql.yml)
@@ -209,10 +219,15 @@ classify_paths() {
             esac
         else
             case "$path" in
-                .github/workflows/check.yml|docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*)
+                .github/workflows/check.yml)
                     linux_rust=true
                     windows_rust=true
                     macos_rust=true
+                    path_rust=true
+                    ;;
+                docs/m8/test_qualification_cases.py|docs/m7/protected_journey_evidence.py|scripts/m8-check.py|scripts/m8_replay.py)
+                    linux_rust=true
+                    windows_rust=true
                     path_rust=true
                     ;;
                 scripts/check.sh|scripts/cargo-env.sh)
@@ -292,6 +307,7 @@ classify_paths() {
         windows_rust=true
         macos_rust=true
         static_scripts=true
+        conformance_static=true
         deps=true
         actions=true
         action_pins=true
@@ -313,6 +329,7 @@ if [[ "$classify_stdin" == true ]]; then
         windows_rust=true
         macos_rust=true
         static_scripts=true
+        conformance_static=true
         deps=true
         actions=true
         action_pins=true
@@ -323,8 +340,8 @@ if [[ "$classify_stdin" == true ]]; then
         tier=high-risk-core
         affected_crates=""
     fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nstatic_scripts=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nstatic_scripts=%s\nconformance_static=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates"
     exit 0
 fi
 
@@ -388,6 +405,7 @@ linux_rust=true
 windows_rust=true
 macos_rust=true
 static_scripts=true
+conformance_static=true
 deps=true
 actions=true
 cache_pruning=true
@@ -460,6 +478,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         windows_rust=true
         macos_rust=true
         static_scripts=true
+        conformance_static=true
         deps=true
         actions=true
         cache_pruning=true
@@ -540,12 +559,13 @@ if [[ "$mode" == "check" ]]; then
     [[ "$e5" == "true" ]] && windows_lanes+=("E5")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts actions=$actions cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static actions=$actions cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates fault=$fault no_default=$no_default e5=$e5 linux_secondary_lanes=$linux_secondary_lanes windows_secondary_lanes=$windows_secondary_lanes"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
     echo "macos_rust=$gha_macos_rust" >> "$GITHUB_OUTPUT"
     echo "static_scripts=$static_scripts" >> "$GITHUB_OUTPUT"
+    echo "conformance_static=$conformance_static" >> "$GITHUB_OUTPUT"
     echo "actions=$actions" >> "$GITHUB_OUTPUT"
     echo "cache_pruning=$cache_pruning" >> "$GITHUB_OUTPUT"
     echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
@@ -557,12 +577,13 @@ if [[ "$mode" == "check" ]]; then
     echo "linux_secondary_lanes=$linux_secondary_lanes" >> "$GITHUB_OUTPUT"
     echo "windows_secondary_lanes=$windows_secondary_lanes" >> "$GITHUB_OUTPUT"
 else
-    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts actions=$actions cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates"
+    echo "Changed scope (mode=$mode): rust=$gha_rust linux_rust=$gha_linux_rust windows_rust=$gha_windows_rust macos_rust=$gha_macos_rust static_scripts=$static_scripts conformance_static=$conformance_static actions=$actions cache_pruning=$cache_pruning sign_action=$sign_action tier=$tier affected_crates=$affected_crates"
     echo "rust=$gha_rust" >> "$GITHUB_OUTPUT"
     echo "linux_rust=$gha_linux_rust" >> "$GITHUB_OUTPUT"
     echo "windows_rust=$gha_windows_rust" >> "$GITHUB_OUTPUT"
     echo "macos_rust=$gha_macos_rust" >> "$GITHUB_OUTPUT"
     echo "static_scripts=$static_scripts" >> "$GITHUB_OUTPUT"
+    echo "conformance_static=$conformance_static" >> "$GITHUB_OUTPUT"
     echo "actions=$actions" >> "$GITHUB_OUTPUT"
     echo "cache_pruning=$cache_pruning" >> "$GITHUB_OUTPUT"
     echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
