@@ -151,6 +151,7 @@ pub(crate) fn rehydrate_commits(
                 &mut attrs_loader,
                 &attrs,
                 parent_attrs.as_deref(),
+                ConversionMatch::Unknown,
                 &mut scratch,
                 inherited,
             );

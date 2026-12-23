@@ -491,3 +491,42 @@ fn from_tree_in_reads_staged_uncommitted_batch_objects() {
     let committed = Attributes::from_tree(&repo, &root_id, &cfg).unwrap();
     assert_eq!(committed.for_path(b"sub/note.txt").unwrap(), attrs);
 }
+
+#[test]
+fn reusable_with_conversion_gates_delegated_rules_on_fingerprint_match() {
+    let mut plain_a = Attributes::new(false);
+    plain_a.add_file(b"", b"*.txt text\n");
+    plain_a
+        .tree_files
+        .push((Vec::new(), b"*.txt text\n".to_vec()));
+    let mut plain_b = Attributes::new(false);
+    plain_b.add_file(b"", b"*.txt text\n");
+    plain_b
+        .tree_files
+        .push((Vec::new(), b"*.txt text\n".to_vec()));
+    assert!(plain_a.reusable_with(&plain_b));
+    assert!(plain_a.reusable_with_conversion(&plain_b, false));
+    assert!(plain_a.reusable_with_conversion(&plain_b, true));
+
+    let mut delegated_a = Attributes::new(false);
+    delegated_a.add_file(b"", b"*.bin filter=demo\n");
+    delegated_a
+        .tree_files
+        .push((Vec::new(), b"*.bin filter=demo\n".to_vec()));
+    let mut delegated_b = Attributes::new(false);
+    delegated_b.add_file(b"", b"*.bin filter=demo\n");
+    delegated_b
+        .tree_files
+        .push((Vec::new(), b"*.bin filter=demo\n".to_vec()));
+    assert!(!delegated_a.reusable_with(&delegated_b));
+    assert!(!delegated_a.reusable_with_conversion(&delegated_b, false));
+    assert!(delegated_a.reusable_with_conversion(&delegated_b, true));
+
+    // Different tree_files still forbid reuse even when conversion_matches is true.
+    let mut delegated_changed = Attributes::new(false);
+    delegated_changed.add_file(b"", b"*.bin filter=other\n");
+    delegated_changed
+        .tree_files
+        .push((Vec::new(), b"*.bin filter=other\n".to_vec()));
+    assert!(!delegated_a.reusable_with_conversion(&delegated_changed, true));
+}

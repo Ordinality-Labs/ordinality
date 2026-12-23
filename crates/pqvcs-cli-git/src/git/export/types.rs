@@ -1,9 +1,40 @@
 //! Output types produced when planning a Git export.
 
+use std::collections::HashMap;
+
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::Change;
+use pqvcs_kernel::KernelError;
 
 use super::super::refs::{GitState, RefUpdate};
+use pqvcs_cli_core::CliError;
+
+#[derive(Debug)]
+pub(super) enum BuildError {
+    Cli(CliError),
+    Missing(String),
+}
+
+impl From<CliError> for BuildError {
+    fn from(error: CliError) -> Self {
+        match error {
+            CliError::Kernel(KernelError::NotFound(id)) => Self::Missing(format!(
+                "ord object {} is missing",
+                hex::encode(id.digest())
+            )),
+            other => Self::Cli(other),
+        }
+    }
+}
+
+pub(super) type BuildResult<T> = Result<T, BuildError>;
+pub(super) type Resolved = HashMap<ObjectId, Result<GitId, String>>;
+
+pub(super) enum Visit {
+    Enter(ObjectId),
+    Finish(ObjectId, Change),
+}
 
 /// A Git commit and its stored record, ready to be named by the sync step.
 #[derive(Debug)]

@@ -296,6 +296,16 @@ impl AttributesLoader {
         Ok(())
     }
 
+    /// Returns the raw disk bytes of `(core.attributesFile, .git/info/attributes)`,
+    /// loading them once per session.
+    pub(crate) fn disk_attrs(&mut self) -> Result<(&[u8], &[u8]), CliError> {
+        self.ensure_disk_attrs()?;
+        Ok(self
+            .disk_attrs
+            .as_ref()
+            .map_or((&[][..], &[][..]), |(g, i)| (g.as_slice(), i.as_slice())))
+    }
+
     /// Validates an Ordinality tree against [`TreeBudget`] using the shared
     /// post-order scan cache.
     pub(crate) fn validate_tree_budget(
@@ -501,9 +511,18 @@ impl Attributes {
     /// Reports whether subtrees exported/imported under `other` can be reused
     /// unchanged under `self`.
     pub fn reusable_with(&self, other: &Self) -> bool {
-        other.tree_files() == self.tree_files()
-            && !self.has_delegated_rules()
-            && !other.has_delegated_rules()
+        self.reusable_with_conversion(other, false)
+    }
+
+    /// Reports whether subtrees exported/imported under `other` can be reused
+    /// unchanged under `self`, given whether the external Git conversion
+    /// environment matches `other`'s commit (`conversion_matches`).
+    pub fn reusable_with_conversion(&self, other: &Self, conversion_matches: bool) -> bool {
+        let same_tree = std::ptr::eq(self, other) || other.tree_files() == self.tree_files();
+        same_tree
+            && (conversion_matches
+                || (!self.has_delegated_rules()
+                    && (std::ptr::eq(self, other) || !other.has_delegated_rules())))
     }
 
     /// Reports whether any loaded rule or macro can activate a delegated Git

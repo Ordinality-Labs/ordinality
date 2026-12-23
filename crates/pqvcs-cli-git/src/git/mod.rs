@@ -4,6 +4,7 @@ pub mod attributes;
 pub mod binary;
 pub mod colocate;
 pub mod config;
+pub(crate) mod conversion_cache;
 pub mod convert;
 pub mod drift;
 pub mod export;
@@ -31,3 +32,5 @@ pub(crate) const MAX_BRIDGE_CONFIG_BYTES: u64 = 1024 * 1024;
 pub const MAX_EXPORT_MARKER_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum size for `.ord/git/mapping-cache`.
 pub(crate) const MAX_MAPPING_CACHE_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum size for `.ord/git/conversion-cache`.
+pub(crate) const MAX_CONVERSION_CACHE_BYTES: u64 = 16 * 1024 * 1024;

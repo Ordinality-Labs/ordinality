@@ -71,6 +71,7 @@ pub fn convert_git_tree(
         attr_reuse: AttrReuse::Check {
             parent_attrs: None,
             changed_dirs: &changed_dirs,
+            parent_conversion: crate::git::conversion_cache::ConversionMatch::Unknown,
         },
         reader,
         budget_cache: &mut budget_cache,

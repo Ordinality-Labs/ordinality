@@ -16,6 +16,7 @@ use pqvcs_kernel::KernelError;
 use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
 use super::config::{self, GitConfig, RefStorage};
+use super::conversion_cache::{ConversionCache, ConversionMatch};
 use super::convert::{self, AttributeScratch, Cleaned};
 use super::drift::{branch_for_ref, ref_for_branch, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
@@ -35,6 +36,7 @@ use pqvcs_cli_core::CliError;
 
 mod types;
 
+use types::{BuildError, BuildResult, Resolved, Visit};
 pub use types::{ExportReport, ExportedCommit};
 
 /// Plans ref targets and writes saved Revisions and their records (steps 1 and 2).
@@ -81,6 +83,8 @@ pub(crate) fn export_with_config(
     let batch = repo.store().batch();
     let view: View = load_from(&batch, view_id)?;
     let wc: Change = load_from(&batch, &view.working_copy)?;
+    let mut attrs_loader = AttributesLoader::new(repo, cfg);
+    let conversion_cache = ConversionCache::load(repo, cfg, &mut attrs_loader)?;
     let mut exporter = Exporter {
         objects: Objects {
             repo,
@@ -91,7 +95,8 @@ pub(crate) fn export_with_config(
             reader: None,
             checker: None,
         },
-        attrs_loader: AttributesLoader::new(repo, cfg),
+        attrs_loader,
+        conversion_cache,
         scratch: AttributeScratch::new(repo, cfg),
         idx,
         signer,
@@ -128,8 +133,9 @@ pub(crate) fn export_with_config(
     }
     exporter.objects.writer.flush()?;
     report.commits = std::mem::take(&mut exporter.commits);
-    drop(exporter);
+    let conversion_cache = exporter.conversion_cache;
     batch.finish()?;
+    conversion_cache.save(repo)?;
     Ok(report)
 }
 
@@ -150,35 +156,10 @@ fn store(repo: &Repo, object: &impl Canonical) -> Result<ObjectId, CliError> {
     store_in(repo.store(), object)
 }
 
-#[derive(Debug)]
-enum BuildError {
-    Cli(CliError),
-    Missing(String),
-}
-
-impl From<CliError> for BuildError {
-    fn from(error: CliError) -> Self {
-        match error {
-            CliError::Kernel(KernelError::NotFound(id)) => Self::Missing(format!(
-                "ord object {} is missing",
-                hex::encode(id.digest())
-            )),
-            other => Self::Cli(other),
-        }
-    }
-}
-
-type BuildResult<T> = Result<T, BuildError>;
-type Resolved = HashMap<ObjectId, Result<GitId, String>>;
-
-enum Visit {
-    Enter(ObjectId),
-    Finish(ObjectId, Change),
-}
-
 struct Exporter<'a, S: SignerProvider + ?Sized> {
     objects: Objects<'a>,
     attrs_loader: AttributesLoader,
+    conversion_cache: ConversionCache,
     scratch: AttributeScratch,
     idx: &'a OpIndex,
     signer: &'a S,
@@ -321,6 +302,7 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
             &mut self.attrs_loader,
             &attrs,
             parent_attrs.as_deref(),
+            self.conversion_cache.parent_match(parents.first()),
             &mut self.scratch,
             inherited,
         );
@@ -369,6 +351,7 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
         .map_err(CliError::from)?;
         let record = store_in(self.objects.store, &record)?;
         self.written.insert(git.clone(), self.commits.len());
+        self.conversion_cache.record(git.clone());
         self.commits.push(ExportedCommit {
             git: git.clone(),
             record,
@@ -583,6 +566,7 @@ struct TreeBuilder<'a, 'repo> {
     attrs: &'a Attributes,
     parent_attrs: Option<&'a Attributes>,
     same_tree_attrs: bool,
+    parent_conversion: ConversionMatch,
     reusable_subtrees: bool,
     scratch: &'a mut AttributeScratch,
     inherited: &'a [ForeignEntry],
@@ -592,27 +576,30 @@ struct TreeBuilder<'a, 'repo> {
 }
 
 impl<'a, 'repo> TreeBuilder<'a, 'repo> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         objects: &'a mut Objects<'repo>,
         attrs_loader: &'a mut AttributesLoader,
         attrs: &'a Attributes,
         parent_attrs: Option<&'a Attributes>,
+        parent_conversion: ConversionMatch,
         scratch: &'a mut AttributeScratch,
         inherited: &'a [ForeignEntry],
     ) -> Self {
         let same_tree_attrs = parent_attrs.is_some_and(|parent| {
             std::ptr::eq(parent, attrs) || parent.tree_files() == attrs.tree_files()
         });
-        let reusable_subtrees = same_tree_attrs
-            && !attrs.has_delegated_rules()
-            && parent_attrs
-                .is_some_and(|parent| std::ptr::eq(parent, attrs) || !parent.has_delegated_rules());
+        let reusable_subtrees = parent_conversion != ConversionMatch::EnvChanged
+            && parent_attrs.is_some_and(|p| {
+                attrs.reusable_with_conversion(p, parent_conversion == ConversionMatch::Matches)
+            });
         Self {
             objects,
             attrs_loader,
             attrs,
             parent_attrs,
             same_tree_attrs,
+            parent_conversion,
             reusable_subtrees,
             scratch,
             inherited,
@@ -1001,7 +988,14 @@ impl TreeBuilder<'_, '_> {
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
-                if attrs.filter.is_none() {
+                let can_reuse_blob = match self.parent_conversion {
+                    ConversionMatch::Matches => true,
+                    ConversionMatch::EnvChanged => false,
+                    ConversionMatch::FiltersChanged | ConversionMatch::Unknown => {
+                        !convert::asks_git(&attrs)
+                    }
+                };
+                if can_reuse_blob {
                     if let (Some(prev), Some(had), Some(parent_attrs)) =
                         (parent_sor, parent, self.parent_attrs)
                     {

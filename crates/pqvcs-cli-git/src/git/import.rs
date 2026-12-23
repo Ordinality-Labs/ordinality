@@ -21,6 +21,7 @@ use pqvcs_kernel::KernelError;
 use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
 use super::config::{self, FoundGitConfig, GitConfig, RefStorage};
+use super::conversion_cache::{ConversionCache, ConversionMatch};
 use super::convert::{self, AttributeScratch, Smudged};
 use super::drift::{
     base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch,
@@ -508,11 +509,13 @@ enum AttrReuse<'a> {
     /// matches the previous tree, regardless of attribute changes.
     #[cfg(test)]
     Ignore,
-    /// Gate directory and file reuse on attribute equivalence and absence of
-    /// delegated conversion rules.
+    /// Gate directory and file reuse on attribute equivalence and either
+    /// absence of delegated conversion rules or a matching conversion
+    /// fingerprint for the parent commit.
     Check {
         parent_attrs: Option<&'a Attributes>,
         changed_dirs: &'a HashSet<Vec<u8>>,
+        parent_conversion: ConversionMatch,
     },
 }
 struct Conversion<'a> {
@@ -692,18 +695,32 @@ impl Conversion<'_> {
                             let can_reuse = match self.attr_reuse {
                                 #[cfg(test)]
                                 AttrReuse::Ignore => true,
-                                AttrReuse::Check { parent_attrs, .. } => {
+                                AttrReuse::Check {
+                                    parent_attrs,
+                                    parent_conversion,
+                                    ..
+                                } => {
+                                    let conversion_allows = match parent_conversion {
+                                        ConversionMatch::Matches => true,
+                                        ConversionMatch::EnvChanged => false,
+                                        ConversionMatch::FiltersChanged
+                                        | ConversionMatch::Unknown => {
+                                            !self.attrs.has_delegated_rules()
+                                        }
+                                    };
                                     if entry.mode == 0o040000 {
-                                        !frame.ancestor_attr_changed
-                                            && !self.attrs.has_delegated_rules()
+                                        !frame.ancestor_attr_changed && conversion_allows
                                     } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
-                                        if !frame.ancestor_attr_changed
-                                            && !self.attrs.has_delegated_rules()
+                                        if parent_conversion == ConversionMatch::EnvChanged {
+                                            false
+                                        } else if !frame.ancestor_attr_changed && conversion_allows
                                         {
                                             true
                                         } else {
                                             let path_attrs = self.attrs.for_path(&path)?;
-                                            if convert::asks_git(&path_attrs) {
+                                            if convert::asks_git(&path_attrs)
+                                                && parent_conversion != ConversionMatch::Matches
+                                            {
                                                 false
                                             } else if let Some(parent_attrs) = parent_attrs {
                                                 parent_attrs.for_path(&path)? == path_attrs
@@ -1229,6 +1246,7 @@ struct Prepared {
     commits: Vec<ObjectId>,
     revisions: Vec<ObjectId>,
     parked: Vec<Parked>,
+    conversion_cache: ConversionCache,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1271,6 +1289,7 @@ fn prepare_import(
     let mut budget_cache: TreeBudgetCache = HashMap::new();
     let mut tree_cache = ParsedGitTreeCache::default();
     let mut attrs_loader = AttributesLoader::new(repo, cfg);
+    let mut conversion_cache = ConversionCache::load(repo, cfg, &mut attrs_loader)?;
     let mut scratch = AttributeScratch::new(repo, cfg);
     let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
     let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
@@ -1362,6 +1381,8 @@ fn prepare_import(
             }
             _ => Vec::new(),
         };
+        let parent_conversion = conversion_cache.parent_match(first_parent_git.as_ref());
+        let parent_conversion_matches = parent_conversion == ConversionMatch::Matches;
         let probe = probe_attributes(
             repo,
             object_store,
@@ -1376,20 +1397,23 @@ fn prepare_import(
         )?;
         let attrs_tree = probe.tree.unwrap_or_else(|| empty_tree.clone());
         let mut attrs = attrs_loader.load_in(object_store, &attrs_tree)?;
-        let parent_attrs =
-            if probe.pruned || !probe.changed_attr_dirs.is_empty() || attrs.has_delegated_rules() {
-                parent_tree
-                    .as_ref()
-                    .map(|tree| attrs_loader.load_in(object_store, tree))
-                    .transpose()?
-            } else {
-                None
-            };
+        let parent_attrs = if !probe.changed_attr_dirs.is_empty()
+            || (!parent_conversion_matches && (probe.pruned || attrs.has_delegated_rules()))
+        {
+            parent_tree
+                .as_ref()
+                .map(|tree| attrs_loader.load_in(object_store, tree))
+                .transpose()?
+        } else {
+            None
+        };
         if probe.pruned
-            && (attrs.has_delegated_rules()
-                || parent_attrs
-                    .as_deref()
-                    .is_some_and(Attributes::has_delegated_rules))
+            && (parent_conversion == ConversionMatch::EnvChanged
+                || (!parent_conversion_matches
+                    && (attrs.has_delegated_rules()
+                        || parent_attrs
+                            .as_deref()
+                            .is_some_and(Attributes::has_delegated_rules))))
         {
             let full_probe = probe_attributes(
                 repo,
@@ -1415,6 +1439,7 @@ fn prepare_import(
             attr_reuse: AttrReuse::Check {
                 parent_attrs: parent_attrs.as_deref(),
                 changed_dirs: &probe.changed_attr_dirs,
+                parent_conversion,
             },
             reader: &mut reader,
             budget_cache: &mut budget_cache,
@@ -1475,6 +1500,7 @@ fn prepare_import(
         imported_foreign.insert(git_id.clone(), record.foreign_entries().to_vec());
         latest.insert(change_id, revision.clone());
         imported.insert(git_id.clone(), revision.clone());
+        conversion_cache.record(git_id.clone());
         commits.push(record_id);
         revisions.push(revision);
     }
@@ -1603,6 +1629,7 @@ fn prepare_import(
         commits,
         revisions,
         parked,
+        conversion_cache,
     })
 }
 
@@ -1845,6 +1872,7 @@ fn import_impl(
     let sync_id = store(&batch, &sync)?;
     store(&batch, &prepared.view)?;
     batch.finish()?;
+    prepared.conversion_cache.save(repo)?;
     record(
         repo,
         idx,
