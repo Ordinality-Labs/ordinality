@@ -35,7 +35,8 @@ use test_list::{
 };
 
 use pqvcs_nextest_adapter_common::{
-    decode_utf8, parse_test_events, run_cargo_with_env as run_cargo_process, TestEventKind,
+    decode_utf8, parse_test_events, run_cargo_with_env as run_cargo_process,
+    run_nextest_with_env as run_nextest_process, TestEventKind,
 };
 use pqvcs_server_qualification::feature_qualification::{
     compile_qualification, feature_qualification_plan, m4_feature_qualification, ListedTest,
@@ -284,6 +285,16 @@ fn ci_profile_enabled() -> bool {
     std::env::var_os("CI").is_some_and(|value| !value.is_empty())
 }
 
+const PINNED_SHARD_ONE_PACKAGE: &str = "pqvcs-build-firewall";
+
+pub(crate) fn nextest_program(archive_based: bool, args: &[OsString]) -> &'static str {
+    if archive_based && args.first().is_some_and(|arg| arg == "nextest") {
+        "cargo-nextest"
+    } else {
+        "cargo"
+    }
+}
+
 fn run_cargo(
     args: Vec<OsString>,
     libtest_json: bool,
@@ -291,6 +302,17 @@ fn run_cargo(
 ) -> Result<Output, AdapterError> {
     run_cargo_process(args, libtest_json, extra_env).map_err(|source| AdapterError::Spawn {
         program: "cargo",
+        source,
+    })
+}
+
+fn run_cargo_nextest(
+    args: Vec<OsString>,
+    libtest_json: bool,
+    extra_env: &[(&str, &str)],
+) -> Result<Output, AdapterError> {
+    run_nextest_process(args, libtest_json, extra_env).map_err(|source| AdapterError::Spawn {
+        program: "cargo-nextest",
         source,
     })
 }
@@ -907,12 +929,25 @@ fn execute_lane_raw(
         (listing, None, archive.map(ArchiveSource::into_reused))
     };
 
+    let (run_selector, pinned_firewall_selector) = match (kind, partition) {
+        (RunKind::DefaultWorkspace, Some(spec)) => {
+            let excluded = format!("({selector}) & !package(={PINNED_SHARD_ONE_PACKAGE})");
+            let has_pinned_firewall = listing
+                .iter()
+                .any(|listed| listed.test_id.starts_with("pqvcs-build-firewall::"));
+            let pinned = (spec.index == 1 && has_pinned_firewall)
+                .then(|| format!("({selector}) & package(={PINNED_SHARD_ONE_PACKAGE})"));
+            (excluded, pinned)
+        }
+        _ => (selector.clone(), None),
+    };
+
     let run_output = runner(
         run_command_with_options(
             kind,
             plan.package_scope,
             plan.feature_selection,
-            &selector,
+            &run_selector,
             cargo_args,
             ci_profile,
             run_archive,
@@ -927,7 +962,9 @@ fn execute_lane_raw(
         validate_precomputed_list_against_archive(precomputed, extract_to)?;
     }
     let status: ExitStatus = run_output.status;
-    let diagnostic = output_diagnostic(&run_output);
+    let mut exit_success = status.success();
+    let mut exit_status = status.to_string();
+    let mut diagnostic = output_diagnostic(&run_output);
     write_debug_evidence(
         debug_evidence_dir,
         kind,
@@ -935,7 +972,53 @@ fn execute_lane_raw(
         &run_output.stdout,
     )?;
     let run_json = utf8(&run_output.stdout, "execution")?;
-    let events = parse_execution_events(&run_json)?;
+    let mut events = parse_execution_events(&run_json)?;
+
+    if let Some(pinned_selector) = pinned_firewall_selector {
+        let pinned_output = runner(
+            run_command_with_options(
+                kind,
+                plan.package_scope,
+                plan.feature_selection,
+                &pinned_selector,
+                cargo_args,
+                ci_profile,
+                run_archive.map(ArchiveSource::into_reused),
+                None,
+            ),
+            true,
+            lane_run_env(kind, ci_profile),
+        )?;
+        write_debug_evidence(
+            debug_evidence_dir,
+            kind,
+            "execution-pinned-firewall.jsonl",
+            &pinned_output.stdout,
+        )?;
+        let pinned_json = utf8(&pinned_output.stdout, "execution")?;
+        let pinned_events = parse_execution_events(&pinned_json)?;
+        events.outcomes.extend(pinned_events.outcomes);
+        events
+            .outcomes
+            .sort_by(|left, right| left.test_id.cmp(&right.test_id));
+        events
+            .started_test_ids
+            .extend(pinned_events.started_test_ids);
+        if !pinned_output.status.success() {
+            let pinned_diagnostic = output_diagnostic(&pinned_output);
+            if exit_success {
+                exit_success = false;
+                exit_status = pinned_output.status.to_string();
+                diagnostic = pinned_diagnostic;
+            } else if !pinned_diagnostic.is_empty() {
+                if !diagnostic.is_empty() {
+                    diagnostic.push('\n');
+                }
+                diagnostic.push_str(&pinned_diagnostic);
+            }
+        }
+    }
+
     if precomputed_for_post_check.is_some() {
         verify_outcomes_in_precomputed_listing(kind, &listing, &events)?;
     }
@@ -943,8 +1026,8 @@ fn execute_lane_raw(
         kind,
         selector,
         partition,
-        exit_success: status.success(),
-        exit_status: status.to_string(),
+        exit_success,
+        exit_status,
         diagnostic,
         listing,
         events,
@@ -1399,6 +1482,14 @@ pub fn write_lane_evidence(
         (None, None, None) => None,
         _ => unreachable!("invalid archive flag combinations rejected above"),
     };
+    let archive_based = archive.is_some();
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+        if nextest_program(archive_based, &args) == "cargo-nextest" {
+            run_cargo_nextest(args, libtest_json, extra_env)
+        } else {
+            run_cargo(args, libtest_json, extra_env)
+        }
+    };
     write_lane_evidence_with_runner(
         lane,
         archive,
@@ -1407,7 +1498,7 @@ pub fn write_lane_evidence(
         evidence_dir,
         cargo_args,
         ci_profile_enabled(),
-        &mut run_cargo,
+        &mut runner,
     )
 }
 
