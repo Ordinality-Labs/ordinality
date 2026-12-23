@@ -1,20 +1,15 @@
+@import "../tokens.css";
+
 :root {
-  --canvas: #F8FAFC;
-  --surface: #FFFFFF;
-  --hairline: #E2E8F0;
-  --hairline-hover: #CBD5E1;
-  --ink: #0F172A;
-  --muted: #475569;
-  --subtle: #64748B;
-  --cobalt: #2151DA;
-  --cobalt-hover: #1A43B8;
+  --surface: var(--panel);
+  --hairline-hover: var(--border-strong);
+  --muted: var(--ink-muted);
+  --subtle: var(--ink-subtle);
   --cobalt-border-soft: rgba(33, 81, 218, 0.3);
-  --diff-del-bg: #FEF2F2;
-  --diff-del-ink: #991B1B;
-  --diff-add-bg: #F0FDF4;
-  --diff-add-ink: #166534;
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --diff-del-bg: var(--del-bg);
+  --diff-del-ink: var(--del-fg);
+  --diff-add-bg: var(--add-bg);
+  --diff-add-ink: var(--add-fg);
 }
 
 *,

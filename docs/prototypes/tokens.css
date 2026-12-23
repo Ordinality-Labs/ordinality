@@ -1,11 +1,61 @@
-/* Ordinality Prototype Suite — Shared Accessible Design Tokens
- * WCAG 2.2 SC 1.4.11 Non-text Contrast tokens (>= 3:1 against #FFFFFF, #F8FAFC, #F2F4F6).
+/* Ordinality Engineering Workbench — Shared Flat Design Tokens
+ * Single source of truth for flat workbench palette, typography, and WCAG 2.2 AA contrast tokens.
+ * Strict flat zero-clutter aesthetic: no gradients, no drop shadows, no decorative animations.
  * Keep --hairline (#E2E8F0) reserved for non-interactive layout dividers and static containers.
  */
 
 :root {
+  /* Surfaces & Borders */
+  --canvas: #F8FAFC;
+  --surface: #F7F9FB;
+  --surface-low: #F2F4F6;
+  --panel: #FFFFFF;
+  --hairline: #E2E8F0;
+  --border: var(--hairline);
+  --border-strong: #CBD5E1;
+
+  /* Non-text Contrast Controls & Graph Edges (WCAG 2.2 SC 1.4.11 >= 3:1 on light surfaces) */
   --control-border: #64748B;
   --control-border-hover: #475569;
   --track-bg: #64748B;
   --graph-edge: #64748B;
+
+  /* Text & Gutter Inks (WCAG 2.2 SC 1.4.3 Level AA >= 4.5:1 on light surfaces) */
+  --ink: #0F172A;
+  --ink-secondary: #334155;
+  --ink-muted: #475569;
+  --ink-subtle: #526075;
+  --line-num: #526075;
+
+  /* Cobalt / Primary Accent */
+  --cobalt: #2151DA;
+  --cobalt-hover: #1A43B8;
+  --cobalt-tint: #EFF6FF;
+  --cobalt-border: #BFDBFE;
+  --accent: var(--cobalt);
+  --accent-hover: #0039B5;
+  --accent-tint: #EEF2FF;
+  --accent-fixed: #DCE1FF;
+  --accent-border: #93B4FF;
+
+  /* Semantic Status & Diff Tokens */
+  --ok: #166534;
+  --ok-tint: #F0FDF4;
+  --ok-border: #BBF7D0;
+  --add-bg: #F0FDF4;
+  --add-fg: #166534;
+  --add-num: #15803D;
+  --del-bg: #FEF2F2;
+  --del-fg: #991B1B;
+  --del-num: #B91C1C;
+  --warn: #802A00;
+  --warn-tint: #FFF7ED;
+  --warn-fixed: #FFDBCF;
+  --warn-border: #FDBA74;
+
+  /* Typography & Radii */
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --radius-sm: 2px;
+  --radius-md: 4px;
 }

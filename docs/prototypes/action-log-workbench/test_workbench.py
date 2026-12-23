@@ -12,6 +12,7 @@ import threading
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent
+PROTOTYPES_ROOT = ROOT.parent
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -20,7 +21,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 
 def run_verification(screenshots_dir: Path | None) -> None:
-    handler = partial(QuietHandler, directory=str(ROOT.parent))
+    handler = partial(QuietHandler, directory=str(PROTOTYPES_ROOT))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
