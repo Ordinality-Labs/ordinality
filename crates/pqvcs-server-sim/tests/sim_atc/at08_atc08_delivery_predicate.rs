@@ -1,12 +1,14 @@
 //! Task 4.37 delivery predicate integration with task-3.7 stored outcomes.
 //! Feature: m4-server-core, AT-08 / AT-C08, requirements 4.5 / 9.3 / 14.7.
 
-use pqvcs_server_core::delivery_predicate::{
+use pqvcs_server_admission::delivery_predicate::{
     DeliveryAttempt, DeliveryInput, DeliveryPredicate, DeliveryPredicateError, DeliveryReadKind,
     DeliveryVisibility, VerifiedFinalityCursor,
 };
-use pqvcs_server_core::group_boundary::StorageRole;
-use pqvcs_server_core::{CasStore, IdempotentStatusIndex, RequestIndex, RequestToken};
+use pqvcs_server_admission::idempotent_status::IdempotentStatusIndex;
+use pqvcs_server_governance::request_index::{RequestIndex, RequestToken};
+use pqvcs_server_ops::cas::CasStore;
+use pqvcs_server_ops::group_boundary::StorageRole;
 use pqvcs_server_sim::SimStorageFs;
 
 use crate::common::delivery::{covering_cursor, installed_group, intent, make_installer};

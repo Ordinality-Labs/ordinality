@@ -14,25 +14,25 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use crate::common::m6_signed_proof::{load_repo_trust_anchors, scope_from_proof};
-use pqvcs_server_core::change_proof::{
-    decode as decode_change_proof, encode as encode_change_proof, object_closure_roots, sha384,
-    PccValue, ProofTrustAnchors, RecordKind,
-};
-use pqvcs_server_core::hosted_archive::{
+use pqvcs_server_hosted::hosted_archive::{
     decode_export_package, ArchiveObjectInput, ArchiveObjectKind, ArchiveReceipt, ExportArtifact,
     HostedArchiveError, HostedArchiveService, ProofSetInput,
 };
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferChoices,
-    TransferKind,
-};
-use pqvcs_server_core::hosted_scope::{
+use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_core::offline_bundle::{
+use pqvcs_server_proofs::change_proof::{
+    decode as decode_change_proof, encode as encode_change_proof, object_closure_roots, sha384,
+    PccValue, ProofTrustAnchors, RecordKind,
+};
+use pqvcs_server_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
 use pqvcs_server_sim::SimArchiveStore;
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, RetentionTerms, TransferChoices,
+    TransferKind,
+};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -981,7 +981,7 @@ fn offline_prefix_resolution_fails_closed_when_cached_linux_probe_is_none() {
 }
 
 fn set_proof_bytes(
-    envelope: &mut pqvcs_server_core::change_proof::ProofEnvelope,
+    envelope: &mut pqvcs_server_proofs::change_proof::ProofEnvelope,
     kind: RecordKind,
     field_id: u64,
     bytes: Vec<u8>,

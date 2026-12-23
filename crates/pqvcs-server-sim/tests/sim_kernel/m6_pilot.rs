@@ -17,18 +17,18 @@ use std::process::{Command, Output};
 use std::time::Instant;
 
 use pqvcs_kernel::crypto::{KeyPair, Profile};
-use pqvcs_server_core::change_proof::{sha384, RecordKind};
-use pqvcs_server_core::hosted_archive::{
+use pqvcs_server_hosted::hosted_archive::{
     decode_export_package, preview_proof_set, ArchiveObjectInput, ArchiveObjectKind,
     HostedArchiveService, ProofSetInput,
 };
-use pqvcs_server_core::hosted_enrollment::{LocalEnrollmentPin, SyncHealth};
-use pqvcs_server_core::hosted_review::{
+use pqvcs_server_hosted::hosted_review::{
     FailureProjection, HostedReviewError, IngestOutcome, ProofIngest, QueueFilter, QueueOutcome,
     RefusalReportSubmission, SharedExceptionQueue,
 };
-use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller};
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller};
+use pqvcs_server_proofs::change_proof::{sha384, RecordKind};
 use pqvcs_server_sim::SimArchiveStore;
+use pqvcs_wire::hosted_enrollment::{LocalEnrollmentPin, SyncHealth};
 use serde_json::{json, Value};
 
 use super::m6_export::{
@@ -495,7 +495,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     archive_objects.push(ArchiveObjectInput {
         name: "evidence/hosted-witness-receipt.bin".to_owned(),
         kind: ArchiveObjectKind::WitnessEvidence,
-        class: pqvcs_server_core::hosted_enrollment::EvidenceClass::WitnessEvidence,
+        class: pqvcs_wire::hosted_enrollment::EvidenceClass::WitnessEvidence,
         object_id: sha384(&witness_receipt_bytes),
         bytes: witness_receipt_bytes.clone(),
         in_declared_closure: false,
@@ -521,7 +521,7 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     scopes
         .set_proof_trust_anchors(&alpha, pilot.produced.trust_anchors.clone())
         .expect("register pilot proof trust anchors");
-    let warrant_not_before = pqvcs_server_core::change_proof::decode(&pilot.produced.proof_bytes)
+    let warrant_not_before = pqvcs_server_proofs::change_proof::decode(&pilot.produced.proof_bytes)
         .expect("pilot proof decodes")
         .record(RecordKind::Warrant)
         .and_then(|record| record.uint(19))

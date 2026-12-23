@@ -4,15 +4,21 @@
 
 use crate::SimFs;
 use aws_lc_rs::digest;
-use pqvcs_server_core::cas::ObjectHasher;
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::group_boundary::{StorageRole, Tuple};
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::{
-    ByteLimits, CasNonce, Digest48, FenceToken, GroupCharge, HeadPosition, HeadroomCharge, IfMatch,
-    ObligationId, ObligationInput, ObligationKind, PrepareInput, PreparePrestate, ProofIoCharge,
-    QuotaGenerations, QuotaLedger, QuotaLimits, QuotaScope, Reservation, ReservationId,
-    RetainedBytes, StorageObjectMetadata, StoragePath, WorkCharge, WorkLane, WorkReservation,
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::storage::{FenceToken, StorageObjectMetadata, StoragePath};
+use pqvcs_server_hosted::prepare::{HeadPosition, IfMatch, PrepareInput, PreparePrestate};
+use pqvcs_server_ops::cas::CasNonce;
+use pqvcs_server_ops::cas::ObjectHasher;
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::group_boundary::{StorageRole, Tuple};
+use pqvcs_server_ops::quota::{
+    ByteLimits, GroupCharge, ProofIoCharge, QuotaGenerations, QuotaLedger, QuotaLimits, QuotaScope,
+    Reservation, ReservationId, RetainedBytes,
+};
+use pqvcs_server_ops::unpublished_work::{
+    HeadroomCharge, ObligationId, ObligationInput, ObligationKind, WorkCharge, WorkLane,
+    WorkReservation,
 };
 
 /// TEST-ONLY SHA-384 object hasher. It is cryptographic but the fixture still
@@ -109,7 +115,7 @@ fn minimal_charge() -> GroupCharge {
         },
         staged_peak_bytes: 200,
         closure_objects: vec![object.clone()],
-        object_measurements: vec![pqvcs_server_core::CasObjectMeasurement {
+        object_measurements: vec![pqvcs_server_ops::quota::CasObjectMeasurement {
             object,
             encoded_len: 64,
         }],

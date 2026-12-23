@@ -8,21 +8,21 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_kernel::crypto::{verify_signature, KeyPair, Profile, Signature};
-use pqvcs_server_core::endorsement::{Package, Role};
-use pqvcs_server_core::hard_authorization::AcceptanceWindow;
-use pqvcs_server_core::id::Digest48;
-use pqvcs_server_core::identity_replay::ReplayedRecoveryState;
-use pqvcs_server_core::identity_v2::{Clear, RecoveryRow, Replacement};
-use pqvcs_server_core::personal_recovery::{
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_governance::personal_recovery::{
     build_personal_recovery, PersonalRecoveryError, PersonalRecoveryInput, PersonalRecoveryPins,
 };
-use pqvcs_server_core::recovery_authorization::{
+use pqvcs_server_identity::certificate_lifecycle::typed_key_ids;
+use pqvcs_server_identity::endorsement::{Package, Role};
+use pqvcs_server_identity::hard_authorization::AcceptanceWindow;
+use pqvcs_server_identity::identity_replay::ReplayedRecoveryState;
+use pqvcs_server_identity::identity_v2::{Clear, RecoveryRow, Replacement};
+use pqvcs_server_identity::recovery_authorization::{
     authorize_recovery, RecoveryAuthorizationErrorKind, RecoveryAuthorizationInput,
     RecoveryCredential, RecoveryExclusions, RecoveryMode, RecoveryPrestate,
     VerifiedRecoverySignature,
 };
-use pqvcs_server_core::recovery_claim::{ClaimEdge, ClaimError, LineageInfo};
-use pqvcs_server_core::typed_key_ids;
+use pqvcs_server_identity::recovery_claim::{ClaimEdge, ClaimError, LineageInfo};
 
 const DOMAIN: [u8; 16] = [0x01; 16];
 const JOURNAL: [u8; 16] = [0x02; 16];
@@ -162,7 +162,7 @@ pub(crate) fn fixture() -> Fixture {
 
 pub(crate) fn sign_challenges(
     fixture: &Fixture,
-    challenge: &pqvcs_server_core::personal_recovery::PersonalRecoveryChallenge,
+    challenge: &pqvcs_server_governance::personal_recovery::PersonalRecoveryChallenge,
 ) -> Vec<Package> {
     challenge
         .challenges
@@ -192,7 +192,7 @@ pub(crate) fn sign_challenges(
 pub(crate) fn authorization_input<'a>(
     state: &'a ReplayedRecoveryState,
     credential: &'a RecoveryCredential,
-    challenge: &'a pqvcs_server_core::personal_recovery::PersonalRecoveryChallenge,
+    challenge: &'a pqvcs_server_governance::personal_recovery::PersonalRecoveryChallenge,
     signatures: &'a [VerifiedRecoverySignature<'a>],
 ) -> RecoveryAuthorizationInput<'a> {
     RecoveryAuthorizationInput {
@@ -225,7 +225,7 @@ pub(crate) fn authorization_input<'a>(
 }
 
 pub(crate) fn verified_signatures<'a>(
-    challenge: &'a pqvcs_server_core::personal_recovery::PersonalRecoveryChallenge,
+    challenge: &'a pqvcs_server_governance::personal_recovery::PersonalRecoveryChallenge,
 ) -> Vec<VerifiedRecoverySignature<'a>> {
     challenge
         .challenges

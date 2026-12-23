@@ -6,13 +6,15 @@
 //! is the qualification gate: a positive row without its intended-mutant row,
 //! a missing census element, or a pre-final success disclosure cannot pass.
 
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::git_closure_privacy::{self, GitBodyMode, GitClosureObjectKind};
-use pqvcs_server_core::group_boundary::StorageRole;
-use pqvcs_server_core::pause_recovery::{
+use pqvcs_server_admission::pause_recovery::{
     FloorReconciliationProof, PauseRecoveryController, PauseRecoveryPins, PausedAction, ReopenInput,
 };
-use pqvcs_server_core::protected_admission_checkpoint::{
+use pqvcs_server_admission::trace_oracle::AdmissionGate;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::git_closure_privacy::{self, GitBodyMode, GitClosureObjectKind};
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::group_boundary::StorageRole;
+use pqvcs_server_ops::protected_admission_checkpoint::{
     qualify_protected_admission_checkpoint, ProtectedAdmissionCase, ProtectedAdmissionCaseFact,
     ProtectedAdmissionCheckpointExecution, ProtectedAdmissionObservation,
     PROTECTED_ADMISSION_CHECKPOINT_EXECUTION_SCHEMA_VERSION, REQUIRED_ARTIFACT_DIGEST_REFUSAL,
@@ -22,9 +24,7 @@ use pqvcs_server_core::protected_admission_checkpoint::{
     REQUIRED_RESTRICTED_VIEWER_REFUSAL, REQUIRED_ROLLBACK_REFUSAL, REQUIRED_TRANSIENT_EXIT,
     REQUIRED_TRANSPORT_DOWNGRADE_STATUS, REQUIRED_VERIFY_FAILURE_EXIT,
 };
-use pqvcs_server_core::time::TimeIntervalMs;
-use pqvcs_server_core::trace_oracle::AdmissionGate;
-use pqvcs_server_core::witness_intake_reconciliation::{
+use pqvcs_server_proofs::witness_intake_reconciliation::{
     ProtectedWriteDecision, ProtectedWriteEvaluation, ProtectedWriteRefusal,
     ReconciliationClockStatus,
 };

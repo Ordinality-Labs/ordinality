@@ -1,11 +1,7 @@
 //! AT-C21/RC-09 evidence and operations checkpoint composition (M4 task 6.100).
 
-use pqvcs_server_core::contract_vector_checkpoint::{
-    REQUIRED_CRYPTO_PROVIDER, REQUIRED_CRYPTO_PROVIDER_VERSION, REQUIRED_CRYPTO_SYS_VERSION,
-    REQUIRED_GENERATOR_SCRIPT, REQUIRED_VECTOR_FAMILIES,
-};
-use pqvcs_server_core::decoder_corpus::m4_decoder_corpus;
-use pqvcs_server_core::evidence_operations_checkpoint::{
+use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_governance::evidence_operations_checkpoint::{
     canonical_unresolved_items_sha256, evaluate_evidence_operations_checkpoint,
     EvidenceCoordinateKind, EvidenceOperationsCheckpointError, EvidenceOperationsCheckpointInput,
     HistoryHorizonCheckpointEvidence, HistoryMatrixCheckpointEvidence,
@@ -20,19 +16,24 @@ use pqvcs_server_core::evidence_operations_checkpoint::{
     REQUIRED_MATRIX_INCONCLUSIVE_ROWS, REQUIRED_MATRIX_LEGAL_ROWS, REQUIRED_TARGET_PROFILE,
     UNRESOLVED_ITEMS_REGISTER_SCHEMA_VERSION,
 };
-use pqvcs_server_core::history_horizon::HISTORY_HORIZON_EXECUTION_SCHEMA_VERSION;
-use pqvcs_server_core::operations_automation::{
+use pqvcs_server_hosted::closure_backup::RestoreOutcome;
+use pqvcs_server_ops::history_horizon::HISTORY_HORIZON_EXECUTION_SCHEMA_VERSION;
+use pqvcs_server_ops::operations_automation::{
     BackoffSleeper, FloorEvidence, OperationsAutomation, OperationsAutomationError,
     OperationsAutomationLimits, OperationsBackoffPolicy, OperationsFloorProbe,
     OperationsProbeError, RestoreOperation,
 };
-use pqvcs_server_core::profile_promotion::{
+use pqvcs_server_ops::profile_promotion::{
     CapabilityDagNode, CapabilityDagSignature, CapabilityOutcome, CapabilityProducer,
     EvidenceClaim, EvidenceKind, EvidenceReference, EvidenceResolution, ProfileExit,
     ProfilePromotionInput, SignedCapabilityDag, StartupTarget, TaskPin,
     CAPABILITY_DAG_SCHEMA_VERSION, PROFILE_PROMOTION_SCHEMA_VERSION,
 };
-use pqvcs_server_core::{RestoreOutcome, StorageFs, StoragePath};
+use pqvcs_server_qualification::contract_vector_checkpoint::{
+    REQUIRED_CRYPTO_PROVIDER, REQUIRED_CRYPTO_PROVIDER_VERSION, REQUIRED_CRYPTO_SYS_VERSION,
+    REQUIRED_GENERATOR_SCRIPT, REQUIRED_VECTOR_FAMILIES,
+};
+use pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus;
 use pqvcs_server_sim::SimStorageFs;
 
 use crate::atc02_atc12_operations_automation::{
@@ -241,7 +242,7 @@ struct Probe {
 impl OperationsFloorProbe for Probe {
     fn probe_floor(
         &mut self,
-        _operation: pqvcs_server_core::operations_automation::OperationKind,
+        _operation: pqvcs_server_ops::operations_automation::OperationKind,
         _attempt: u32,
     ) -> Result<FloorEvidence, OperationsProbeError> {
         self.answers.remove(0)
@@ -278,7 +279,7 @@ impl RestoreOperation for MismatchedRestoreOperation {
         &mut self,
         storage: &mut dyn StorageFs,
     ) -> Result<
-        pqvcs_server_core::operations_automation::RestorePreflightReport,
+        pqvcs_server_ops::operations_automation::RestorePreflightReport,
         OperationsAutomationError,
     > {
         self.inner.preflight_restore(storage)
@@ -287,9 +288,9 @@ impl RestoreOperation for MismatchedRestoreOperation {
     fn dry_run_restore(
         &mut self,
         scratch: &mut dyn StorageFs,
-        preflight: &pqvcs_server_core::operations_automation::RestorePreflightReport,
+        preflight: &pqvcs_server_ops::operations_automation::RestorePreflightReport,
     ) -> Result<
-        pqvcs_server_core::operations_automation::RestoreDryRunReport,
+        pqvcs_server_ops::operations_automation::RestoreDryRunReport,
         OperationsAutomationError,
     > {
         let mut report = self.inner.dry_run_restore(scratch, preflight)?;
@@ -300,8 +301,8 @@ impl RestoreOperation for MismatchedRestoreOperation {
     fn execute_restore(
         &mut self,
         live: &mut dyn StorageFs,
-        preflight: &pqvcs_server_core::operations_automation::RestorePreflightReport,
-        floor: &pqvcs_server_core::operations_automation::CertainFloor,
+        preflight: &pqvcs_server_ops::operations_automation::RestorePreflightReport,
+        floor: &pqvcs_server_ops::operations_automation::CertainFloor,
     ) -> Result<Self::Output, OperationsAutomationError> {
         self.execute_called = true;
         self.inner.execute_restore(live, preflight, floor)
@@ -426,7 +427,7 @@ fn execute_real_operations() -> RealOperationsObservations {
     let mut uncertain_operation = RealRestoreOperation::new(fixture);
     let mut uncertain_probe = Probe {
         answers: vec![Ok(FloorEvidence::Uncertain(
-            pqvcs_server_core::operations_automation::UncertainFloor::RollbackSuspected,
+            pqvcs_server_ops::operations_automation::UncertainFloor::RollbackSuspected,
         ))],
     };
     let mut uncertain_sleeps = Sleeps::default();
@@ -654,10 +655,11 @@ fn checkpoint_input(
 
 fn incomplete(
     result: Result<
-        pqvcs_server_core::evidence_operations_checkpoint::EvidenceOperationsCheckpointReport,
+        pqvcs_server_governance::evidence_operations_checkpoint::EvidenceOperationsCheckpointReport,
         EvidenceOperationsCheckpointError,
     >,
-) -> pqvcs_server_core::evidence_operations_checkpoint::EvidenceOperationsCheckpointIncomplete {
+) -> pqvcs_server_governance::evidence_operations_checkpoint::EvidenceOperationsCheckpointIncomplete
+{
     match result {
         Err(EvidenceOperationsCheckpointError::Incomplete(report)) => *report,
         Ok(report) => panic!("unexpected checkpoint success: {report:?}"),

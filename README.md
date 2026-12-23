@@ -85,7 +85,7 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Command reference
 
-The `ord` CLI ships 22 local commands covering everyday version control,
+The `ord` CLI ships 24 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, offline hosted controls,
 and Git colocation.
 
@@ -127,6 +127,8 @@ and Git colocation.
 | Command | Description |
 | --- | --- |
 | `ord log` | List revisions or signed operations. |
+| `ord evolog` | Trace how a change evolved across rewrites (`save`, `restore`, `rebase`). |
+| `ord op` | Inspect signed operations and compare repository views between operations (`log`, `show`, `diff`). |
 | `ord file` | Inspect files at any revision without modifying the working copy (`list`, `search`, `annotate`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
 | `ord git` | Set up or sync a colocated Git repository (`colocate`, `sync`, `mapping`, and drift handling). |

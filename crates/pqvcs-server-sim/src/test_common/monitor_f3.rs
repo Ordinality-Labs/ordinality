@@ -4,10 +4,12 @@ use aws_lc_rs::digest;
 use aws_lc_rs::signature::{
     KeyPair as _, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_87, ML_DSA_87_SIGNING,
 };
-use pqvcs_server_core::rec_codec::{HashAlg, SignedHeader, TypedId};
-use pqvcs_server_core::{
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::rec_codec::{HashAlg, SignedHeader, TypedId};
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_hosted::monitor_f3::{
     F3Ack, IndependentMonitorF3, KeyUseObservation, MonitorF3Paths, MonitorF3Pin, ObservedKey,
-    Profile, ProfileSet, StoragePath, F3_ACK_CONTEXT,
+    F3_ACK_CONTEXT,
 };
 
 pub const DOMAIN: [u8; 16] = [0xd3; 16];

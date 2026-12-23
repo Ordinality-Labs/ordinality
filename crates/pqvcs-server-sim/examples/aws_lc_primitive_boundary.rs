@@ -13,11 +13,11 @@ use aws_lc_rs::digest;
 use pqvcs_kernel::crypto::{
     default_backend, verify_signature, KeyPair, Profile, PublicKey, SigAlgorithm, Signature,
 };
-use pqvcs_server_core::strict_cert_fixtures::{
+use pqvcs_server_identity::strict_cert_fixtures::{
     PRIMARY_CERTIFICATE_PAYLOAD_HEX, PRIMARY_DIGEST48_HEX, Q0_SIGNATURE_HEX,
     STRICT_ROOT_PUBLIC_KEY_HEX,
 };
-use pqvcs_server_core::strict_hss_l1::verify_hss_l1;
+use pqvcs_server_identity::strict_hss_l1::verify_hss_l1;
 
 const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 const HSS_ALG: &[u8] = b"HSS-L1-LMS-SHA256-M32-H15-W8";
