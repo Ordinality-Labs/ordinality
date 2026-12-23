@@ -183,7 +183,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             Ok::<_, CliError>(revset::parse_date_spec(raw)?.to_millis(now_ms, DateBound::End))
         })
         .transpose()?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let mut listing =
         Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
@@ -271,22 +271,6 @@ struct OpsQuery<'a> {
     since_ms: Option<u64>,
     until_ms: Option<u64>,
     reverse: bool,
-}
-
-/// Replays the Operation_Log for a listing without changing it, so it works
-/// on a read-only repository. A missing or unreadable log is an error, not an
-/// empty listing that would hide a damaged repository. A torn tail is left
-/// for the next writing command to recover, with a warning.
-pub(crate) fn open_index(repo: &Repo) -> Result<OpIndex, CliError> {
-    let (idx, report) = OpIndex::open_read_only(repo)?;
-    if report.unrecovered_tail_bytes > 0 {
-        eprintln!(
-            "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
-             the next command that writes moves them to a sidecar",
-            report.unrecovered_tail_bytes
-        );
-    }
-    Ok(idx)
 }
 
 /// What an Operation type is called in listings.
@@ -1890,9 +1874,7 @@ pub(crate) fn format_time(ms: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "log_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "log_git_tests.rs"]
 mod git_tests;

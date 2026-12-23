@@ -994,7 +994,6 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     Ok(())
 }
 
-#[path = "verify_walk.rs"]
 mod walk;
 use walk::{Expect, Walk};
 
@@ -1017,5 +1016,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "verify_tests.rs"]
 mod tests;

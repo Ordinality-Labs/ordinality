@@ -2422,5 +2422,4 @@ pub fn summarize_availability(
 }
 
 #[cfg(test)]
-#[path = "hosted_operations_tests.rs"]
 mod tests;

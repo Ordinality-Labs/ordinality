@@ -138,7 +138,7 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
         ));
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let run = parse_run_hex(&args.run)?;
     let delegation = crate::keys::read_delegation(&repo, &run)?;
     let delegation_id = delegation.entry_id(repo.config().hash);
@@ -447,7 +447,7 @@ fn capture_working_copy_for_proof<'a>(
 /// object store or Git publication state.
 pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = crate::keys::current_signer(&repo, &key_store, SystemClock.now())?;
     let human = matches!(signer, Signer::Device(_));
