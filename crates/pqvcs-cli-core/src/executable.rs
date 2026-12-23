@@ -95,7 +95,7 @@ pub fn command_for(program: &OsStr, current_dir: Option<&Path>) -> Command {
 
 /// Finds a bare program name on `PATH`, applying Windows `PATHEXT` lookup when
 /// running on Windows.
-pub(crate) fn find_on_path(program: &OsStr) -> Option<PathBuf> {
+pub fn find_on_path(program: &OsStr) -> Option<PathBuf> {
     if program.is_empty() || !is_bare_program(program) {
         return None;
     }
@@ -104,7 +104,7 @@ pub(crate) fn find_on_path(program: &OsStr) -> Option<PathBuf> {
 
 /// Returns whether `program` is a bare executable name (no path separators or
 /// relative/root/prefix path components).
-pub(crate) fn is_bare_program(program: &OsStr) -> bool {
+pub fn is_bare_program(program: &OsStr) -> bool {
     let bytes = program.as_encoded_bytes();
     if bytes.is_empty() {
         return false;
@@ -123,7 +123,7 @@ pub(crate) fn is_bare_program(program: &OsStr) -> bool {
 }
 
 /// Whether `path` names an executable file.
-pub(crate) fn is_executable(path: &Path) -> bool {
+pub fn is_executable(path: &Path) -> bool {
     let Ok(metadata) = fs::metadata(path) else {
         return false;
     };
@@ -260,7 +260,19 @@ fn windows_candidate_paths(base_path: &Path, extensions: &[String]) -> Vec<PathB
 mod tests {
     use super::*;
     use crate::env::EnvGuard;
-    use crate::git::binary::test_support::TestDir;
+    use crate::ops::test_support::TestDir as OpsTestDir;
+
+    struct TestDir(OpsTestDir);
+
+    impl TestDir {
+        fn new(_name: &str) -> Self {
+            Self(OpsTestDir::new())
+        }
+
+        fn path(&self) -> &Path {
+            &self.0 .0
+        }
+    }
 
     #[test]
     fn parse_pathext_defaults_when_unset_or_empty() {

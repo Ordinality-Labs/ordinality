@@ -1121,7 +1121,7 @@ fn set_owner(path: &Path, user: &crate::windows_owner::Sid) -> Result<(), CliErr
 
 /// Performs the OS directory `sync_all` without recording in `dir_flush_log`.
 #[cfg(unix)]
-pub(crate) fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
+pub fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
     File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(|e| io_err(dir, e))
@@ -1129,7 +1129,7 @@ pub(crate) fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
 
 /// See the Unix version: Windows has no portable directory fsync.
 #[cfg(not(unix))]
-pub(crate) fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
+pub fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
     let _ = dir;
     Ok(())
 }
@@ -1141,15 +1141,15 @@ pub(crate) fn flush_dir_raw(dir: &Path) -> Result<(), CliError> {
 /// after the file itself was flushed with `sync_all`. Does nothing on Windows,
 /// which has no portable directory fsync.
 pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     dir_flush_log::record(dir);
     flush_dir_raw(dir)
 }
 
 /// Test-only record of directory barriers, thread-local because unit tests
 /// run in parallel. Production builds do not carry the counter.
-#[cfg(test)]
-pub(crate) mod dir_flush_log;
+#[cfg(any(test, debug_assertions))]
+pub mod dir_flush_log;
 
 /// Finds out whether names under `dir` are case-insensitive: creates
 /// `case-probe-<lowercase letters>` there, looks up its uppercase form,

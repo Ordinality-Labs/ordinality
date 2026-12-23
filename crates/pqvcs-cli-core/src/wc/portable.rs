@@ -66,7 +66,8 @@ const MAX_NAME_UNITS: usize = 255;
 /// U+00B3).
 const DEVICE_NAMES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
 
-/// Returns `true` when `name` aliases `.ord` under HFS+ ignorable-codepoint folding.
+/// Returns whether `name` folds to `.ord` or `.git` under HFS+ ignorable-codepoint
+/// and case-folding rules.
 pub fn is_hfs_repository_alias(name: &[u8]) -> bool {
     let Ok(name) = std::str::from_utf8(name) else {
         return false;

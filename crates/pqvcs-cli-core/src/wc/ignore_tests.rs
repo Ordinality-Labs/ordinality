@@ -1,7 +1,33 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use super::*;
-use crate::git::binary::test_support::{isolate_git_env, EnvGuard, TestDir};
+use crate::env::EnvGuard;
+use crate::ops::test_support::TestDir as OpsTestDir;
+
+struct TestDir(OpsTestDir);
+
+impl TestDir {
+    fn new(_name: &str) -> Self {
+        Self(OpsTestDir::new())
+    }
+
+    fn path(&self) -> &Path {
+        &self.0 .0
+    }
+}
+
+fn isolate_git_env(env: &mut EnvGuard, home: &Path) {
+    env.set("HOME", home);
+    env.set("USERPROFILE", home);
+    env.set("XDG_CONFIG_HOME", home.join(".config"));
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    env.set("GIT_ATTR_NOSYSTEM", "1");
+    env.remove("GIT_CONFIG_GLOBAL");
+    env.remove("GIT_CONFIG_SYSTEM");
+    env.remove("GIT_CONFIG_PARAMETERS");
+    env.remove("GIT_CONFIG_COUNT");
+}
 
 fn rules(files: &[(&str, &str)]) -> IgnoreRules {
     let mut r = IgnoreRules::new();

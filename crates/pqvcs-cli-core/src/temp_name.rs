@@ -15,14 +15,14 @@ const MAX_RETRIES: u32 = 64;
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Returns a process-unique monotonic suffix (`<pid>-<counter>`).
-pub(crate) fn next_suffix() -> String {
+pub fn next_suffix() -> String {
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{}-{seq}", std::process::id())
 }
 
 /// Returns a process-unique lowercase ASCII letter suffix for filesystem probes
 /// that require alphabetic characters (such as case-sensitivity checks).
-pub(crate) fn next_alpha_suffix() -> String {
+pub fn next_alpha_suffix() -> String {
     let pid = u64::from(std::process::id());
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut out = String::with_capacity(24);
@@ -50,7 +50,7 @@ pub fn create_temp_file(
 
 /// Creates a new temporary file in `dir` via `File::create_new` using lowercase
 /// ASCII letter suffixes, returning `(path, file, suffix)`.
-pub(crate) fn create_temp_file_alpha(
+pub fn create_temp_file_alpha(
     dir: &Path,
     make_name: impl Fn(&str) -> String,
 ) -> Result<(PathBuf, File, String), (PathBuf, io::Error)> {

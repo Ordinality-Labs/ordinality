@@ -1119,6 +1119,8 @@ fn is_production_scan_target(name: &str) -> bool {
             | "pqvcs-keystore"
             | "pqvcs-sign"
             | "pqvcs-cli-core"
+            | "pqvcs-cli-git"
+            | "pqvcs-cli-wc"
             | "pqvcs-cli"
             | "pqvcs-hosted-client"
             | "pqvcs-server-admission"

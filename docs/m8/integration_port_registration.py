@@ -569,7 +569,14 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
     cli_toml = load_toml(root / "crates/pqvcs-cli/Cargo.toml")
     expect_equal(
         cli_toml["features"].get("default"),
-        ["mldsa-context", "pqvcs-cli-core/default", "pqvcs-kernel/default", "pqvcs-keystore/default"],
+        [
+            "mldsa-context",
+            "pqvcs-cli-core/default",
+            "pqvcs-cli-wc/default",
+            "pqvcs-cli-git/default",
+            "pqvcs-kernel/default",
+            "pqvcs-keystore/default",
+        ],
         "pqvcs-cli default feature declaration",
     )
     require("hosted-client" not in cli_toml["features"], "pqvcs-cli must not declare a hosted-client feature")

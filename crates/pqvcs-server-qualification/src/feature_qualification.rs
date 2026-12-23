@@ -1,23 +1,19 @@
 //! Release feature qualification (task 6.10).
 //!
-//! Task 6.9 inventories the E5 feature tests. This module is deliberately
-//! independent of that inventory: it qualifies the release selector matrix by
-//! matching runner-supplied test IDs to final outcomes for the exact default,
-//! no-default/backend, fault-injection, and production negative-capability
-//! selectors. Passing inventory evidence cannot substitute for a missing or
-//! mismatched release run, and a release test passing under the default run
-//! cannot substitute for the same pinned test missing from the production
-//! refusal run.
+//! Task 6.9 inventories the E5 feature tests. This module is deliberately independent of that
+//! inventory: it qualifies the release selector matrix by matching runner-supplied test IDs to
+//! final outcomes for the exact default, no-default/backend, fault-injection, and production
+//! negative-capability selectors. Passing inventory evidence cannot substitute for a missing or
+//! mismatched release run, and a release test passing under the default run cannot substitute for
+//! the same pinned test missing from the production refusal run.
 //!
-//! The module is sans-I/O. It does not invoke Cargo, infer success from a
-//! process exit status, or treat a skipped/ignored test as passing evidence.
-//! Compile-time ignored entries are accounted for as non-executable listings:
-//! they must have exactly one final skipped/ignored outcome rather than being
-//! silently dropped or treated as passing. Every other listed test must have
-//! exactly one passing outcome. Empty executable sets, duplicate listings or
-//! outcomes, unlisted outcomes, missing outcomes, wrong selector expressions,
-//! missing pinned refusal tests, and unexpected tests in the exact production
-//! refusal run all refuse promotion.
+//! The module is sans-I/O. It does not invoke Cargo, infer success from a process exit status, or
+//! treat a skipped/ignored test as passing evidence. Compile-time ignored entries are accounted
+//! for as non-executable listings: they must have exactly one final skipped/ignored outcome rather
+//! than being silently dropped or treated as passing. Every other listed test must have exactly
+//! one passing outcome. Empty executable sets, duplicate listings or outcomes, unlisted outcomes,
+//! missing outcomes, wrong selector expressions, missing pinned refusal tests, and unexpected
+//! tests in the exact production refusal run all refuse promotion.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -41,6 +37,8 @@ const INTERIM_PACKAGES: &[&str] = &[
     "pqvcs-kernel",
     "pqvcs-sign",
     "pqvcs-cli-core",
+    "pqvcs-cli-wc",
+    "pqvcs-cli-git",
     "pqvcs-cli",
     "pqvcs-keystore",
 ];

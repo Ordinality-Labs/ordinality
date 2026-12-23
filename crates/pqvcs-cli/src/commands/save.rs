@@ -277,7 +277,7 @@ fn save_with_terminal(
     }
     text.push('\n');
     let persist_wc_state = || -> Result<(), CliError> {
-        if scan.changed.is_some() || scan.save_state {
+        if scan.changed.is_some() || scan.save_state() {
             scan.state.save(&repo)?;
         }
         bridge.set_wc_state(scan.state);
