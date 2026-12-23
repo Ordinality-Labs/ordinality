@@ -1004,6 +1004,3 @@ impl LogTemplate {
         &self.segments
     }
 }
-
-#[cfg(test)]
-mod tests;

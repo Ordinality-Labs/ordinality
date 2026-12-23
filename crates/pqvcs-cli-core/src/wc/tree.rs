@@ -17,7 +17,8 @@ use crate::wc::state::Entry;
 
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
-const MAX_DEPTH: usize = 256;
+#[doc(hidden)]
+pub const MAX_DEPTH: usize = 256;
 /// Default maximum number of decoded trees (and object-kind probes) retained
 /// in a single [`TreeCache`] instance before least-recently-used eviction.
 const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
@@ -25,8 +26,12 @@ const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
 /// Entry-count and path-byte budget for bounded Merkle tree traversals.
 #[derive(Debug)]
 pub struct TreeBudget {
-    entries: usize,
-    path_bytes: usize,
+    #[doc(hidden)]
+    #[allow(missing_docs)]
+    pub entries: usize,
+    #[doc(hidden)]
+    #[allow(missing_docs)]
+    pub path_bytes: usize,
 }
 
 impl Default for TreeBudget {
@@ -275,8 +280,8 @@ pub fn flatten(
     )
 }
 
-#[cfg(test)]
-pub(super) fn validate(store: &dyn ObjectStore, root: &Tree) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn validate(store: &dyn ObjectStore, root: &Tree) -> Result<(), CliError> {
     flatten_at(
         store,
         root,
@@ -288,7 +293,8 @@ pub(super) fn validate(store: &dyn ObjectStore, root: &Tree) -> Result<(), CliEr
     )
 }
 
-fn flatten_at(
+#[doc(hidden)]
+pub fn flatten_at(
     store: &dyn ObjectStore,
     tree: &Tree,
     prefix: &[u8],
@@ -623,8 +629,8 @@ impl<'a> TreeCache<'a> {
         )
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_max_entries(store: &'a dyn ObjectStore, max_entries: usize) -> Self {
+    #[doc(hidden)]
+    pub fn with_max_entries(store: &'a dyn ObjectStore, max_entries: usize) -> Self {
         Self {
             store,
             trees: BoundedLruMap::new(max_entries),
@@ -633,7 +639,6 @@ impl<'a> TreeCache<'a> {
             blob_bytes: 0,
             blob_budget: DEFAULT_BLOB_CACHE_BUDGET,
             max_blob_bytes: DEFAULT_MAX_CACHED_BLOB_BYTES,
-            #[cfg(test)]
             peak_blob_bytes: 0,
         }
     }
@@ -654,6 +659,11 @@ impl<'a> TreeCache<'a> {
             max_blob_bytes,
             peak_blob_bytes: 0,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn cached_trees_len(&self) -> usize {
+        self.trees.len()
     }
 
     /// Returns a cloned handle to a cached decoded [`Blob`] payload, if present.
@@ -2254,6 +2264,3 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     p.extend_from_slice(name);
     p
 }
-
-#[cfg(test)]
-mod tests;

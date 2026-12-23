@@ -357,7 +357,7 @@ pub(crate) fn load_precomputed_test_list(
                 let selector_ok = selector.contains("prop_checkout_safety")
                     || selector.contains("backend_prop_git_crash")
                     || selector.contains("export_fault_env");
-                if package != "pqvcs-cli" || binary != "fault_integration" || !selector_ok {
+                if package != "pqvcs-cli-fault" || binary != "fault_integration" || !selector_ok {
                     return Err(evidence_error(
                         "test-list",
                         format!(

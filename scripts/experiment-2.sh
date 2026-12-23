@@ -170,7 +170,7 @@ if [ -n "$ord_bin" ]; then
 else
     if [ -z "$fault_bin" ]; then
         e2e_log 'building ord-fault --release --features fault-injection'
-        cargo build --release --locked -p pqvcs-cli --bin ord-fault --features fault-injection
+        cargo build --release --locked -p pqvcs-cli-fault --bin ord-fault --features fault-injection
         fault_bin="$(release_bin ord-fault)" || exit 1
     fi
     e2e_log 'building ord --release'

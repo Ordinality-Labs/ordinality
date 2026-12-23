@@ -34,7 +34,9 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
 mod helpers;
-use helpers::{list_dir, nested_repository};
+#[doc(hidden)]
+pub use helpers::list_dir;
+use helpers::nested_repository;
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
 
 /// Reads the working copy and records a snapshot Operation if it changed
@@ -393,6 +395,8 @@ pub fn scan_revision_with_store_and_rules(
 
 mod paths;
 use paths::*;
+#[doc(hidden)]
+pub use paths::{ancestors, folded_path_key, keys_under, resolve_include_path, under};
 /// What reading a file gave.
 enum Read {
     /// Stored, with the number of bytes read.
@@ -1192,6 +1196,3 @@ impl Scan<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

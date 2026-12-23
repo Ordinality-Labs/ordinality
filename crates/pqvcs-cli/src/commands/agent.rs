@@ -34,14 +34,17 @@ use pqvcs_keystore::KeyStore;
 
 mod close;
 mod policy;
-mod scope;
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub mod scope;
 use close::agent_close;
 pub use close::{close_dead_runs, AgentCloseArgs};
 pub use policy::AgentPolicyArgs;
 use policy::{agent_policy, check_args, resolve_agent_policy};
+#[doc(hidden)]
+pub use scope::build_delegation_patterns;
 use scope::{
-    append_scope_json, build_delegation_patterns, delegation_scope_patterns,
-    enforce_view_diff_scope, write_scope_lines,
+    append_scope_json, delegation_scope_patterns, enforce_view_diff_scope, write_scope_lines,
 };
 pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
 
@@ -417,7 +420,8 @@ fn import_git_before_end_snapshot(
 /// rejected snapshot is not recorded, `RUN_END` is still recorded at the last
 /// valid view so the run is not left dead, and the [`CliError::AgentScopeViolation`]
 /// error (with its `ord restore <path>` hint) is returned.
-fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
     let scope_violation = match import_git_before_end_snapshot(repo, idx, agent) {
         Ok(()) => {
             let scan = wc::scan::scan_revision(repo, idx, &[])?;
@@ -551,7 +555,8 @@ fn flush_dir_io(dir: &Path) -> io::Result<()> {
 /// text and the `Command` copy all drop when this function returns, whether
 /// the spawn succeeds or fails; the child's own environment is the only copy
 /// that remains (Requirement 13.5).
-fn spawn_child(
+#[doc(hidden)]
+pub fn spawn_child(
     program: impl AsRef<OsStr>,
     operands: &[OsString],
     run: &[u8; 16],
@@ -569,7 +574,8 @@ fn spawn_child(
 }
 
 /// The current View object named by the index.
-fn current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliError> {
+#[doc(hidden)]
+pub fn current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliError> {
     let id = idx.current_view().ok_or(KernelError::InvalidParams(
         "the repository has no init operation",
     ))?;
@@ -579,7 +585,8 @@ fn current_view(repo: &Repo, idx: &OpIndex) -> Result<View, CliError> {
 /// Records the run end Operation for a run whose command could not be
 /// started. No Snapshot is taken: nothing ran, so no working-copy change
 /// belongs to the run, and a later writing command never closes it as dead.
-fn end_unlaunched_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn end_unlaunched_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliError> {
     let view = current_view(repo, idx)?;
     record(repo, idx, agent, op_type::RUN_END, &view, &[], None)?;
     Ok(())
@@ -591,11 +598,14 @@ fn delegation_expired() {
 }
 
 /// Maximum file size (in bytes) for computing line-level diffstats in `agent show`.
-const MAX_DIFFSTAT_BYTES: u64 = 1 << 20;
+#[doc(hidden)]
+pub const MAX_DIFFSTAT_BYTES: u64 = 1 << 20;
 
 /// Metadata summary for one recorded agent run.
 #[derive(Debug, PartialEq, Eq)]
-struct RunSummary {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct RunSummary {
     run_id: String,
     workload: Option<Vec<u8>>,
     status: RunStatus,
@@ -610,7 +620,9 @@ struct RunSummary {
 
 /// Net file-level action for a path touched during an agent run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FileAction {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub enum FileAction {
     Added,
     Modified,
     Deleted,
@@ -636,7 +648,9 @@ impl FileAction {
 
 /// Line diffstat classification for one changed path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiffStat {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub enum DiffStat {
     /// Regular UTF-8 text file diffstat.
     Lines { added: u64, removed: u64 },
     /// Binary or non-UTF-8 regular file.
@@ -647,32 +661,42 @@ enum DiffStat {
 
 /// Aggregated per-file change summary for `ord agent show`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct FileChangeSummary {
-    path: Vec<u8>,
-    action: FileAction,
-    stat: DiffStat,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct FileChangeSummary {
+    pub path: Vec<u8>,
+    pub action: FileAction,
+    pub stat: DiffStat,
 }
 
 /// One chronological operation entry in `ord agent show`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct TimelineEntry {
-    op_id: ObjectId,
-    op_type: u64,
-    time: u64,
-    revision: Option<ObjectId>,
-    description: Option<Vec<u8>>,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct TimelineEntry {
+    pub op_id: ObjectId,
+    pub op_type: u64,
+    pub time: u64,
+    pub revision: Option<ObjectId>,
+    pub description: Option<Vec<u8>>,
 }
 
 /// First `RUN_START` and first closing marker after start for one `run` ID.
-struct RunListEntry<'a> {
-    start: &'a IndexedOp,
+#[derive(Debug)]
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct RunListEntry<'a> {
+    pub start: &'a IndexedOp,
     closing_end: Option<&'a IndexedOp>,
 }
 
 /// Single-pass index over `OpIndex::ops()` for `agent_list`.
-struct RunListIndex<'a> {
+#[derive(Debug)]
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct RunListIndex<'a> {
     /// First `RUN_START` per `run` ID in log order (ascending `position`).
-    entries: Vec<RunListEntry<'a>>,
+    pub entries: Vec<RunListEntry<'a>>,
     /// Last operation in the log for each `run` ID.
     last_op_by_run: HashMap<&'a [u8], &'a IndexedOp>,
     /// All `run` IDs that have a `RUN_END` operation anywhere in the log.
@@ -689,7 +713,9 @@ struct RunListIndex<'a> {
 }
 
 impl<'a> RunListIndex<'a> {
-    fn build(idx: &'a OpIndex) -> Self {
+    #[doc(hidden)]
+    #[allow(missing_docs, missing_debug_implementations)]
+    pub fn build(idx: &'a OpIndex) -> Self {
         let mut entries: Vec<RunListEntry<'a>> = Vec::new();
         let mut run_index_by_run: HashMap<&'a [u8], usize> = HashMap::new();
         let mut run_index_by_start_op: HashMap<&'a ObjectId, usize> = HashMap::new();
@@ -777,11 +803,15 @@ impl<'a> RunListIndex<'a> {
         }
     }
 
-    fn iter_newest_first(&self) -> impl Iterator<Item = &RunListEntry<'a>> {
+    #[doc(hidden)]
+    #[allow(missing_docs, missing_debug_implementations)]
+    pub fn iter_newest_first(&self) -> impl Iterator<Item = &RunListEntry<'a>> {
         self.entries.iter().rev()
     }
 
-    fn end_of(&self, entry: &RunListEntry<'a>) -> &'a IndexedOp {
+    #[doc(hidden)]
+    #[allow(missing_docs, missing_debug_implementations)]
+    pub fn end_of(&self, entry: &RunListEntry<'a>) -> &'a IndexedOp {
         entry.closing_end.unwrap_or_else(|| {
             entry
                 .start
@@ -792,18 +822,24 @@ impl<'a> RunListIndex<'a> {
         })
     }
 
-    fn is_open(&self, start: &IndexedOp) -> bool {
+    #[doc(hidden)]
+    #[allow(missing_docs, missing_debug_implementations)]
+    pub fn is_open(&self, start: &IndexedOp) -> bool {
         let Some(run) = start.run.as_deref() else {
             return false;
         };
         !self.ended_runs.contains(run) && !self.closed_starts.contains(&start.op_id)
     }
 
-    fn is_undone(&self, start: &IndexedOp) -> bool {
+    #[doc(hidden)]
+    #[allow(missing_docs, missing_debug_implementations)]
+    pub fn is_undone(&self, start: &IndexedOp) -> bool {
         self.undone_starts.contains(&start.op_id)
     }
 
-    fn operation_count(&self, start: &IndexedOp, end: &IndexedOp) -> u64 {
+    #[doc(hidden)]
+    #[allow(missing_docs, missing_debug_implementations)]
+    pub fn operation_count(&self, start: &IndexedOp, end: &IndexedOp) -> u64 {
         let by_signer = self
             .ops_by_signer
             .get(&start.signer)
@@ -829,7 +865,8 @@ fn count_in_range(positions: &[usize], start: usize, end: usize) -> usize {
 
 /// Formats an elapsed duration in whole seconds as `12s`, `3m 45s`, `1h 02m`,
 /// or `-` for open runs.
-fn format_duration(secs: Option<u64>) -> String {
+#[doc(hidden)]
+pub fn format_duration(secs: Option<u64>) -> String {
     let Some(s) = secs else {
         return "-".to_owned();
     };
@@ -1236,7 +1273,8 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 mod diff;
-pub(crate) use diff::filter_changed_paths;
+#[doc(hidden)]
+pub use diff::filter_changed_paths;
 use diff::{
     agent_diff, compute_run_diffs, diff_files_json, diff_summary_json, render_patches,
     render_stat_entries, render_stat_summary,
@@ -1288,7 +1326,8 @@ fn run_summary_fields(summary: &RunSummary) -> Vec<(&'static str, Json)> {
     ]
 }
 
-fn run_is_undone(idx: &OpIndex, start_op: &ObjectId) -> bool {
+#[doc(hidden)]
+pub fn run_is_undone(idx: &OpIndex, start_op: &ObjectId) -> bool {
     idx.ops().iter().any(|op| {
         op.op_type == op_type::UNDO_RUN && !op.undone && op.second_input.as_ref() == Some(start_op)
     })
@@ -1302,7 +1341,8 @@ fn op_belongs_to_run(op: &IndexedOp, start: &IndexedOp, end: &IndexedOp) -> bool
                 && op.second_input.as_ref() == Some(&start.op_id)))
 }
 
-fn summarize_run(
+#[doc(hidden)]
+pub fn summarize_run(
     repo: &Repo,
     idx: &OpIndex,
     start: &IndexedOp,
@@ -1320,7 +1360,8 @@ fn summarize_run(
     summarize_run_with_precomputed(repo, idx, start, end, is_open, operations, undone)
 }
 
-fn summarize_run_with_precomputed(
+#[doc(hidden)]
+pub fn summarize_run_with_precomputed(
     repo: &Repo,
     idx: &OpIndex,
     start: &IndexedOp,
@@ -1369,7 +1410,8 @@ fn summarize_run_with_precomputed(
 /// Classifies an agent run using [`OpIndex::run_is_open`] and a non-mutating
 /// shared lock probe on `.ord/runs/<run>/active`.
 #[cfg_attr(not(test), allow(dead_code))]
-fn classify_run_status(
+#[doc(hidden)]
+pub fn classify_run_status(
     repo: &Repo,
     idx: &OpIndex,
     start: &IndexedOp,
@@ -1378,7 +1420,8 @@ fn classify_run_status(
     classify_run_status_with_open(repo, start, end, idx.run_is_open(&start.op_id))
 }
 
-fn classify_run_status_with_open(
+#[doc(hidden)]
+pub fn classify_run_status_with_open(
     repo: &Repo,
     start: &IndexedOp,
     end: &IndexedOp,
@@ -1434,7 +1477,8 @@ pub(crate) use crate::ops::{resolve_run, run_end};
 /// Every path changed by an Operation signed with the run's Agent_Key, or by
 /// the run closed Operation, between the start and end inclusive.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn changed_by_run(
+#[doc(hidden)]
+pub fn changed_by_run(
     repo: &Repo,
     idx: &OpIndex,
     start: &IndexedOp,
@@ -1446,7 +1490,8 @@ pub(crate) fn changed_by_run(
 
 /// Structural implementation of [`changed_by_run`] that reuses a shared
 /// [`TreeCache`] across operations and callers.
-pub(crate) fn changed_by_run_with_cache(
+#[doc(hidden)]
+pub fn changed_by_run_with_cache(
     store: &dyn ObjectStore,
     idx: &OpIndex,
     start: &IndexedOp,
@@ -1470,7 +1515,8 @@ pub(crate) fn changed_by_run_with_cache(
 
 /// Aggregates net per-file actions (`A`/`M`/`D`) and line diffstats across all
 /// operations belonging to an agent run.
-fn changed_summary_by_run(
+#[doc(hidden)]
+pub fn changed_summary_by_run(
     repo: &Repo,
     idx: &OpIndex,
     start: &IndexedOp,
@@ -1629,7 +1675,8 @@ fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
 }
 
 /// Collects chronological operations belonging to an agent run for `ord agent show`.
-fn run_timeline(
+#[doc(hidden)]
+pub fn run_timeline(
     repo: &Repo,
     idx: &OpIndex,
     start: &IndexedOp,
@@ -1689,6 +1736,3 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
-
-#[cfg(test)]
-mod backend_tests;

@@ -151,7 +151,7 @@ impl RevisionScan {
 
 /// The entries of `dir`, sorted by name bytes; a name is `None` where it
 /// isn't valid Unicode on Windows. Any error listing it is returned.
-pub(super) fn list_dir(dir: &Path) -> io::Result<Vec<(Option<Vec<u8>>, OsString)>> {
+pub fn list_dir(dir: &Path) -> io::Result<Vec<(Option<Vec<u8>>, OsString)>> {
     let mut names = Vec::new();
     for e in fs::read_dir(dir)? {
         let os = e?.file_name();

@@ -264,13 +264,15 @@ pub fn reset_to_head(
     reset_with(git, cfg, target, expected, ResetPlan::Fresh, target_tree)
 }
 
-pub(crate) fn reset_to_head_in_session(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reset_to_head_in_session<H: fault::ExportFaultHook + ?Sized>(
     session: &mut IndexSession,
     git: &Git,
     cfg: &GitConfig,
     target: &ResetTarget,
     expected: &IndexSnapshot,
     target_tree: Option<&GitId>,
+    hook: &H,
 ) -> Result<ResetOutcome, CliError> {
     reset_with_session(
         session,
@@ -280,6 +282,7 @@ pub(crate) fn reset_to_head_in_session(
         expected,
         ResetPlan::Fresh,
         target_tree,
+        hook,
     )
 }
 
@@ -303,13 +306,15 @@ pub fn retry_pending_reset(
     )
 }
 
-pub(crate) fn retry_pending_reset_in_session(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn retry_pending_reset_in_session<H: fault::ExportFaultHook + ?Sized>(
     session: &mut IndexSession,
     git: &Git,
     cfg: &GitConfig,
     pending: &PendingReset,
     expected: &IndexSnapshot,
     target_tree: Option<&GitId>,
+    hook: &H,
 ) -> Result<ResetOutcome, CliError> {
     reset_with_session(
         session,
@@ -319,6 +324,7 @@ pub(crate) fn retry_pending_reset_in_session(
         expected,
         ResetPlan::Resume(&pending.sparse),
         target_tree,
+        hook,
     )
 }
 
@@ -525,10 +531,20 @@ fn reset_with(
     target_tree: Option<&GitId>,
 ) -> Result<ResetOutcome, CliError> {
     let mut session = IndexSession::new();
-    reset_with_session(&mut session, git, cfg, target, expected, plan, target_tree)
+    reset_with_session(
+        &mut session,
+        git,
+        cfg,
+        target,
+        expected,
+        plan,
+        target_tree,
+        &fault::NoopFaultHook,
+    )
 }
 
-fn reset_with_session(
+#[allow(clippy::too_many_arguments)]
+fn reset_with_session<H: fault::ExportFaultHook + ?Sized>(
     session: &mut IndexSession,
     git: &Git,
     cfg: &GitConfig,
@@ -536,6 +552,7 @@ fn reset_with_session(
     expected: &IndexSnapshot,
     plan: ResetPlan<'_>,
     target_tree: Option<&GitId>,
+    hook: &H,
 ) -> Result<ResetOutcome, CliError> {
     if let Some(operation) = session.ensure_ready(git.git_dir())? {
         return Ok(ResetOutcome::InProgress(operation));
@@ -627,7 +644,7 @@ fn reset_with_session(
                 .map_err(|e| io_err(&temp.path, e))?;
         }
     }
-    fault::hit(fault::Point::IndexReplacementStaged)?;
+    hook.hit(fault::Point::IndexReplacementStaged)?;
 
     let Some(lock) = OwnedIndexLock::acquire(git.git_dir())? else {
         return Ok(ResetOutcome::Pending(PendingReset {
@@ -635,7 +652,7 @@ fn reset_with_session(
             sparse,
         }));
     };
-    fault::hit(fault::Point::IndexLockAcquired)?;
+    hook.hit(fault::Point::IndexLockAcquired)?;
 
     if let Some(operation) = in_progress(git.git_dir())? {
         return Ok(ResetOutcome::InProgress(operation));
@@ -650,7 +667,7 @@ fn reset_with_session(
 
     let index = git.git_dir().join("index");
     fs::rename(&temp.path, &index).map_err(|e| io_err(&index, e))?;
-    fault::hit(fault::Point::IndexRenamed)?;
+    hook.hit(fault::Point::IndexRenamed)?;
     lock.remove()?;
     flush_dir(git.git_dir())?;
     if let Some(tree) = target_tree {

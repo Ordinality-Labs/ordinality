@@ -1122,6 +1122,7 @@ fn is_production_scan_target(name: &str) -> bool {
             | "pqvcs-cli-git"
             | "pqvcs-cli-wc"
             | "pqvcs-cli"
+            | "pqvcs-cli-fault"
             | "pqvcs-hosted-client"
             | "pqvcs-server-admission"
             | "pqvcs-server-concealment"

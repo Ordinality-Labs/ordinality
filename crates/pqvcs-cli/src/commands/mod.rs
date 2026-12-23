@@ -364,7 +364,8 @@ fn has_colocated_git(repo: &Repo) -> bool {
     crate::git::colocate::is_colocated(repo)
 }
 
-fn load_object<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
+#[doc(hidden)]
+pub fn load_object<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
@@ -446,7 +447,8 @@ pub fn finish(
 
 /// Same as [`finish`], reusing cached [`Mapping`], [`WcState`], and
 /// `bridge_marked` state from `ctx` when still valid.
-pub(crate) fn finish_with_context(
+#[doc(hidden)]
+pub fn finish_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
@@ -505,6 +507,3 @@ pub(crate) fn finish_sync_with_context(
     }
     Ok(summary)
 }
-
-#[cfg(test)]
-mod tests;

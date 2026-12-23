@@ -50,15 +50,8 @@ pub use retry::INDEX_RETRY_DELAY_ENV;
 #[cfg(test)]
 use retry::{index_retry_delay_ms, INDEX_RETRY_WAIT_HOOK};
 
-/// The test-only fault-injection hook, in the same style as checkout's.
-/// Built only for unit tests and with the `fault-injection` feature, which is
-/// off by default.
-#[cfg(any(test, feature = "fault-injection"))]
+/// Git export crash-safety fault-injection hook trait and zero-sized no-op default.
 pub mod fault;
-
-/// Normal builds: the points exist and do nothing.
-#[cfg(not(any(test, feature = "fault-injection")))]
-pub(crate) mod fault;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PendingStage {
@@ -591,34 +584,41 @@ fn split_df_swap_deletions(updates: &[RefUpdate]) -> Option<(Vec<RefUpdate>, Vec
     Some((deletes, rest))
 }
 
-fn apply_refs_and_head(
+fn apply_refs_and_head<H: fault::ExportFaultHook + ?Sized>(
     cfg: &GitConfig,
     git: &Git,
     updates: &[RefUpdate],
     head: Option<HeadUpdate>,
+    hook: &H,
 ) -> Result<(), ApplyRefsError> {
-    fault::hit(fault::Point::BeforeRefsTransaction).map_err(ApplyRefsError::Cli)?;
+    hook.hit(fault::Point::BeforeRefsTransaction)
+        .map_err(ApplyRefsError::Cli)?;
     let split = split_df_swap_deletions(updates);
     let updates = if let Some((deletes, rest)) = &split {
-        refs::transaction(cfg, git, deletes, None, "export").map_err(ApplyRefsError::Refs)?;
+        refs::transaction_with_hook(cfg, git, deletes, None, "export", hook)
+            .map_err(ApplyRefsError::Refs)?;
         rest.as_slice()
     } else {
         updates
     };
-    if !fault::split_refs_and_head()
+    if !hook.split_refs_and_head()
         && !updates.is_empty()
         && head.is_some()
         && refs::can_unify_transaction(git, updates, head.as_ref())
     {
-        refs::transaction(cfg, git, updates, head.as_ref(), "export")
+        refs::transaction_with_hook(cfg, git, updates, head.as_ref(), "export", hook)
             .map_err(ApplyRefsError::Refs)?;
         return Ok(());
     }
-    refs::transaction(cfg, git, updates, None, "export").map_err(ApplyRefsError::Refs)?;
-    fault::hit(fault::Point::RefsWritten).map_err(ApplyRefsError::Cli)?;
+    refs::transaction_with_hook(cfg, git, updates, None, "export", hook)
+        .map_err(ApplyRefsError::Refs)?;
+    hook.hit(fault::Point::RefsWritten)
+        .map_err(ApplyRefsError::Cli)?;
     if let Some(head) = head {
-        refs::transaction(cfg, git, &[], Some(&head), "export").map_err(ApplyRefsError::Head)?;
-        fault::hit(fault::Point::HeadWritten).map_err(ApplyRefsError::Cli)?;
+        refs::transaction_with_hook(cfg, git, &[], Some(&head), "export", hook)
+            .map_err(ApplyRefsError::Head)?;
+        hook.hit(fault::Point::HeadWritten)
+            .map_err(ApplyRefsError::Cli)?;
     }
     Ok(())
 }
@@ -849,7 +849,7 @@ fn head_matches_plan(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn perform_index_update(
+fn perform_index_update<H: fault::ExportFaultHook + ?Sized>(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
@@ -859,6 +859,7 @@ fn perform_index_update(
     mapping: &Mapping,
     planned: &GitSyncRecord,
     marker: &mut Marker,
+    hook: &H,
 ) -> Result<bool, CliError> {
     const MAX_CHANGED_RETRIES: usize = 5;
 
@@ -941,7 +942,7 @@ fn perform_index_update(
                         captured
                     }
                     CaptureOutcome::Rescue(captured) => {
-                        ensure_rescue(repo, idx, signer, git, cfg, &captured.staged, marker)?;
+                        ensure_rescue(repo, idx, signer, git, cfg, &captured.staged, marker, hook)?;
                         checked = Some(captured.staged.clone());
                         captured
                     }
@@ -970,7 +971,7 @@ fn perform_index_update(
                         return Ok(true);
                     }
                 };
-                fault::hit(fault::Point::IndexCaptured)?;
+                hook.hit(fault::Point::IndexCaptured)?;
                 if !head_still_matches()? {
                     marker.index = None;
                     break;
@@ -983,6 +984,7 @@ fn perform_index_update(
                     &reset,
                     &captured.snapshot,
                     cache_tree.as_ref(),
+                    hook,
                 )? {
                     ResetOutcome::Updated => {
                         marker.index = None;
@@ -1090,7 +1092,7 @@ fn perform_index_update(
                 )? {
                     CaptureOutcome::Clean(captured) => captured,
                     CaptureOutcome::Rescue(captured) => {
-                        ensure_rescue(repo, idx, signer, git, cfg, &captured.staged, marker)?;
+                        ensure_rescue(repo, idx, signer, git, cfg, &captured.staged, marker, hook)?;
                         checked_tree = Some(captured.staged.clone());
                         captured
                     }
@@ -1136,7 +1138,7 @@ fn perform_index_update(
                         return Ok(true);
                     }
                 };
-                fault::hit(fault::Point::IndexCaptured)?;
+                hook.hit(fault::Point::IndexCaptured)?;
                 if !head_still_matches()? {
                     marker.index = None;
                     break;
@@ -1153,6 +1155,7 @@ fn perform_index_update(
                         pending,
                         &captured.snapshot,
                         cache_tree.as_ref(),
+                        hook,
                     )?,
                     None => index::reset_to_head_in_session(
                         &mut session,
@@ -1161,6 +1164,7 @@ fn perform_index_update(
                         &target,
                         &captured.snapshot,
                         cache_tree.as_ref(),
+                        hook,
                     )?,
                 };
                 match reset_result {
@@ -1256,7 +1260,7 @@ fn perform_index_update(
             }
         }
     }
-    fault::hit(fault::Point::IndexDone)?;
+    hook.hit(fault::Point::IndexDone)?;
     Ok(false)
 }
 
@@ -1437,7 +1441,8 @@ fn export_sync_already_recorded(idx: &OpIndex, sync_id: &ObjectId, cursor: usize
     })
 }
 
-fn record_export_operation(
+#[allow(clippy::too_many_arguments)]
+fn record_export_operation<H: fault::ExportFaultHook + ?Sized>(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
@@ -1445,6 +1450,7 @@ fn record_export_operation(
     state: GitState,
     commits: &[ObjectId],
     dedupe_after: Option<usize>,
+    hook: &H,
 ) -> Result<ObjectId, CliError> {
     let refs: Vec<(Vec<u8>, GitId)> = state.refs.into_iter().collect();
     let sync = GitSyncRecord::new(format, state.head, refs, commits.to_vec(), Vec::new())?;
@@ -1462,7 +1468,7 @@ fn record_export_operation(
         std::slice::from_ref(&sync_id),
         None,
     )?;
-    fault::hit(fault::Point::OperationRecorded)?;
+    hook.hit(fault::Point::OperationRecorded)?;
     Ok(sync_id)
 }
 
@@ -1482,7 +1488,8 @@ enum AttemptOutcome {
 }
 
 /// Runs export steps 3 to 6 for a planned export.
-fn export_once(
+#[allow(clippy::too_many_arguments)]
+fn export_once<H: fault::ExportFaultHook + ?Sized>(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
@@ -1490,6 +1497,7 @@ fn export_once(
     expected: Option<&GitState>,
     observed: Option<GitState>,
     carried_deletions: &BTreeSet<Vec<u8>>,
+    hook: &H,
 ) -> Result<AttemptOutcome, AttemptError> {
     super::colocate::validate_dot_git(repo.root())?;
     let (git, cfg) = match config::find_and_read(repo) {
@@ -1650,13 +1658,13 @@ fn export_once(
         operation_cursor: Some(idx.ops().len()),
     };
     write_marker(repo, &marker)?;
-    fault::hit(fault::Point::MarkerWritten)?;
+    hook.hit(fault::Point::MarkerWritten)?;
 
     let head_update = head.map(|new| HeadUpdate {
         new,
         old: report.observed.head.clone(),
     });
-    if let Err(error) = apply_refs_and_head(&cfg, &git, &updates, head_update) {
+    if let Err(error) = apply_refs_and_head(&cfg, &git, &updates, head_update, hook) {
         if matches!(error, ApplyRefsError::Refs(RefError::Moved)) {
             return Err(AttemptError::MovedInRefs {
                 deletions: deletion_names(&updates),
@@ -1675,6 +1683,7 @@ fn export_once(
         mapping,
         &planned,
         &mut marker,
+        hook,
     )?;
     let actual_state = refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(mapping))?;
     let interference = planned_interference(&planned, &actual_state);
@@ -1686,6 +1695,7 @@ fn export_once(
         copy_state(&actual_state),
         &commit_records,
         None,
+        hook,
     )?;
     import_interference_if_needed(
         repo,
@@ -1726,6 +1736,34 @@ pub fn export_with_observed(
     mapping: &Mapping,
     observed: Option<GitState>,
 ) -> Result<ExportSummary, CliError> {
+    if let Some(hook) = fault::installed_process_hook() {
+        return export_with_observed_inner(repo, idx, signer, mapping, observed, hook);
+    }
+    #[cfg(test)]
+    {
+        export_with_observed_inner(
+            repo,
+            idx,
+            signer,
+            mapping,
+            observed,
+            &fault::test_hook::ThreadLocalTestHook,
+        )
+    }
+    #[cfg(not(test))]
+    {
+        export_with_observed_inner(repo, idx, signer, mapping, observed, &fault::NoopFaultHook)
+    }
+}
+
+pub(super) fn export_with_observed_inner<H: fault::ExportFaultHook + ?Sized>(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    mapping: &Mapping,
+    observed: Option<GitState>,
+    hook: &H,
+) -> Result<ExportSummary, CliError> {
     if idx.take_git_recovery_interference() {
         return Ok(ExportSummary::default());
     }
@@ -1738,6 +1776,7 @@ pub fn export_with_observed(
         expected.as_ref(),
         observed,
         &BTreeSet::new(),
+        hook,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
             let format = mapping
@@ -1765,6 +1804,7 @@ pub fn export_with_observed(
                 published_sync,
                 deletions,
                 super::import::ImportSummary::default(),
+                hook,
             )
         }
         Err(AttemptError::Cli(error)) => Err(error),
@@ -1776,7 +1816,7 @@ pub fn export_with_observed(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn reimport_and_export(
+fn reimport_and_export<H: fault::ExportFaultHook + ?Sized>(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
@@ -1787,6 +1827,7 @@ fn reimport_and_export(
     published_sync: Option<ObjectId>,
     mut carried_deletions: BTreeSet<Vec<u8>>,
     mut reimported: super::import::ImportSummary,
+    hook: &H,
 ) -> Result<ExportSummary, CliError> {
     if imports_left == 0 {
         restore_sync_point(repo, idx, signer, published_sync.as_ref())?;
@@ -1820,6 +1861,7 @@ fn reimport_and_export(
         expected.as_ref(),
         observed_for_retry,
         &carried_deletions,
+        hook,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
             carried_deletions.extend(deletions);
@@ -1838,6 +1880,7 @@ fn reimport_and_export(
                     published_sync,
                     carried_deletions,
                     reimported,
+                    hook,
                 )
             }
         }
@@ -1852,7 +1895,7 @@ fn reimport_and_export(
                     .as_ref()
                     .is_none_or(|state_before| !same_git_state(state_before, &state))
             {
-                record_export_operation(repo, idx, signer, format, state, &[], None)?;
+                record_export_operation(repo, idx, signer, format, state, &[], None, hook)?;
             }
             summary.reimported = reimported;
             Ok(summary)
@@ -1915,13 +1958,14 @@ fn commit_exists(
 /// it started with: a ref or `HEAD` is set to its planned value only while it
 /// still holds the value the export observed, including absence, and only if
 /// the target commit exists in Git.
-fn finish_interrupted_refs(
+fn finish_interrupted_refs<H: fault::ExportFaultHook + ?Sized>(
     cfg: &GitConfig,
     git: &Git,
     current: &GitState,
     previous: Option<&GitSyncRecord>,
     marker: &Marker,
     planned: &GitSyncRecord,
+    hook: &H,
 ) -> Result<Interference, CliError> {
     let interference = detect_interference(current, previous, marker, planned);
     for name in &interference.refs {
@@ -2046,7 +2090,7 @@ fn finish_interrupted_refs(
         }
     }
     refs::flush_barriers(cfg, git, &barrier_refs, barrier_head)?;
-    apply_refs_and_head(cfg, git, &updates, head_update).map_err(|error| error.into_cli())?;
+    apply_refs_and_head(cfg, git, &updates, head_update, hook).map_err(|error| error.into_cli())?;
     Ok(interference)
 }
 
@@ -2143,7 +2187,23 @@ pub fn resume_export(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
-    resume_export_with_policy(repo, idx, signer, false)
+    if let Some(hook) = fault::installed_process_hook() {
+        return resume_export_with_policy(repo, idx, signer, false, hook);
+    }
+    #[cfg(test)]
+    {
+        resume_export_with_policy(
+            repo,
+            idx,
+            signer,
+            false,
+            &fault::test_hook::ThreadLocalTestHook,
+        )
+    }
+    #[cfg(not(test))]
+    {
+        resume_export_with_policy(repo, idx, signer, false, &fault::NoopFaultHook)
+    }
 }
 
 /// Resumes an interrupted export for a recovery command (`ord undo`,
@@ -2155,14 +2215,31 @@ pub fn resume_export_for_recovery(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<(), CliError> {
-    resume_export_with_policy(repo, idx, signer, true)
+    if let Some(hook) = fault::installed_process_hook() {
+        return resume_export_with_policy(repo, idx, signer, true, hook);
+    }
+    #[cfg(test)]
+    {
+        resume_export_with_policy(
+            repo,
+            idx,
+            signer,
+            true,
+            &fault::test_hook::ThreadLocalTestHook,
+        )
+    }
+    #[cfg(not(test))]
+    {
+        resume_export_with_policy(repo, idx, signer, true, &fault::NoopFaultHook)
+    }
 }
 
-fn resume_export_with_policy(
+pub(super) fn resume_export_with_policy<H: fault::ExportFaultHook + ?Sized>(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     allow_supersede_ref_conflict: bool,
+    hook: &H,
 ) -> Result<(), CliError> {
     if !marker_exists(repo) {
         return Ok(());
@@ -2213,7 +2290,15 @@ fn resume_export_with_policy(
             print_warning(&warning);
         }
         let current = refs::read_state(git.git_dir(), &cfg, &git)?;
-        match finish_interrupted_refs(&cfg, &git, &current, previous.as_ref(), &marker, &planned) {
+        match finish_interrupted_refs(
+            &cfg,
+            &git,
+            &current,
+            previous.as_ref(),
+            &marker,
+            &planned,
+            hook,
+        ) {
             Ok(interference) => interference,
             Err(error) if allow_supersede_ref_conflict && is_supersedeable_ref_conflict(&error) => {
                 print_warning(&format!(
@@ -2250,6 +2335,7 @@ fn resume_export_with_policy(
         &_mapping,
         &planned,
         &mut marker,
+        hook,
     )?;
 
     if !recorded {
@@ -2262,6 +2348,7 @@ fn resume_export_with_policy(
             copy_state(&actual_state),
             &planned.commits,
             marker.operation_cursor,
+            hook,
         )?);
     }
     if interference.any() {

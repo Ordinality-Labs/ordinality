@@ -78,7 +78,8 @@ fn load_wizard_preview(ctx: &RunContext, path: &[u8]) -> Result<String, CliError
     conflict::render_preview_multi(repo.store(), &conflict, PREVIEW_CONTEXT_LINES)
 }
 
-pub(super) fn resolve_interactive_in(
+#[doc(hidden)]
+pub fn resolve_interactive_in(
     ctx: &RunContext,
     force: bool,
     raw_paths: &[PathBuf],

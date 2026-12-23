@@ -53,9 +53,11 @@ pub const AGENT_KEY_VAR: &str = "ORD_AGENT_KEY";
 pub const LOCAL_WORKLOAD_PREFIX: &[u8] = b"local:";
 
 /// Largest signer file read. A composite public key file is about 2.7 KB.
-const MAX_SIGNER_FILE_LEN: u64 = 16 * 1024;
+#[doc(hidden)]
+pub const MAX_SIGNER_FILE_LEN: u64 = 16 * 1024;
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
-const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
+#[doc(hidden)]
+pub const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 /// Attempts to pick an unused temporary name in the repository metadata directory.
 const TEMP_TRIES: usize = 32;
 
@@ -137,7 +139,8 @@ impl<'a> LazySigner<'a> {
     }
 
     /// Like [`Self::new`], reading variables through `env`.
-    fn from_env(
+    #[doc(hidden)]
+    pub fn from_env(
         repo: &'a Repo,
         store: &'a KeyStore,
         now: u64,
@@ -186,7 +189,8 @@ impl<'a> LazySigner<'a> {
         self.resolve_with_notice(&mut io::stderr())
     }
 
-    fn resolve_with_notice(&self, notice: &mut dyn Write) -> Result<&Signer, CliError> {
+    #[doc(hidden)]
+    pub fn resolve_with_notice(&self, notice: &mut dyn Write) -> Result<&Signer, CliError> {
         if let Some(signer) = self.resolved.get() {
             return Ok(signer);
         }
@@ -224,7 +228,8 @@ pub fn current_signer(repo: &Repo, store: &KeyStore, now: u64) -> Result<Signer,
 
 /// [`current_signer`], reading variables through `env` and writing the
 /// one-time device key notice to `notice`. An empty variable counts as unset.
-fn signer_from(
+#[doc(hidden)]
+pub fn signer_from(
     repo: &Repo,
     store: &KeyStore,
     now: u64,
@@ -589,7 +594,8 @@ pub fn ensure_key_store_outside_repo(repo_root: &Path, store: &KeyStore) -> Resu
     ensure_key_store_outside_repo_in(repo_root, &cwd, store, |name| std::env::var_os(name))
 }
 
-fn ensure_key_store_outside_repo_in(
+#[doc(hidden)]
+pub fn ensure_key_store_outside_repo_in(
     repo_root: &Path,
     cwd: &Path,
     store: &KeyStore,
@@ -645,11 +651,13 @@ fn safe_default_outside(
     Ok(None)
 }
 
-fn escape_path(path: &Path) -> String {
+#[doc(hidden)]
+pub fn escape_path(path: &Path) -> String {
     escape(path.as_os_str().as_encoded_bytes())
 }
 
-fn key_store_in_wc_error(
+#[doc(hidden)]
+pub fn key_store_in_wc_error(
     key_dir: &Path,
     repo_root: &Path,
     safe_default: Option<&Path>,
@@ -668,7 +676,8 @@ fn key_store_in_wc_error(
     }
 }
 
-fn env_setting_hint(dir: &Path) -> Option<String> {
+#[doc(hidden)]
+pub fn env_setting_hint(dir: &Path) -> Option<String> {
     let text = dir.to_str()?;
     if text.chars().any(char::is_control) {
         return None;
@@ -700,7 +709,8 @@ fn ps_single_quote(text: &str) -> String {
     out
 }
 
-fn env_setting_placeholder() -> &'static str {
+#[doc(hidden)]
+pub fn env_setting_placeholder() -> &'static str {
     #[cfg(windows)]
     {
         "$env:PQVCS_KEY_DIR = 'C:\\path\\outside\\repo'"
@@ -794,8 +804,3 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
-
-/// Signature-dependent tests: they generate, load and verify keys, so they
-/// run in both builds (the `backend_tests` marker of issue #20).
-#[cfg(test)]
-mod backend_tests;

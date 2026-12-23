@@ -744,6 +744,3 @@ fn push_merged_window(windows: &mut Vec<(usize, usize)>, start: usize, end: usiz
     }
     windows.push((start, end));
 }
-
-#[cfg(test)]
-mod tests;

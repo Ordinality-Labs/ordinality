@@ -14,11 +14,9 @@ use pqvcs_kernel::history::{Change, EntryKind, Tree};
 use pqvcs_kernel::record::op_type;
 use proptest::prelude::*;
 
-#[cfg(feature = "fault-injection")]
 use crate::common::checked;
 use crate::common::git::{git_ok, ord_ok};
 use crate::common::{self, inspect_read_only_clean, load, OrdHarness};
-#[cfg(feature = "fault-injection")]
 use crate::git_common::isolate_git;
 use crate::git_common::{git, init_git, RepoTemplate};
 
@@ -398,15 +396,8 @@ fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-#[cfg(not(feature = "fault-injection"))]
-fn save_checking_rescue_order(ord: &OrdHarness) {
-    ord_ok(ord, &SAVE_ADVANCE);
-}
-
-#[cfg(feature = "fault-injection")]
 const ORDER_CHILD: &str = "ORD_PROP_11_ORDER_CHILD";
 
-#[cfg(feature = "fault-injection")]
 fn save_checking_rescue_order(ord: &OrdHarness) {
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
     let args = [
@@ -426,15 +417,15 @@ fn save_checking_rescue_order(ord: &OrdHarness) {
     assert!(String::from_utf8_lossy(&output).contains("rescue order checked"));
 }
 
-#[cfg(feature = "fault-injection")]
 #[test]
 fn rescue_order_child() {
-    use std::cell::Cell;
-    use std::rc::Rc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
 
     use pqvcs_cli::commands::save::{save, SaveArgs};
     use pqvcs_cli::commands::RunContext;
-    use pqvcs_cli::git::sync::fault::{self, Point};
+    use pqvcs_cli::git::sync::fault::{install_process_hook, ExportFaultHook, Point};
+    use pqvcs_cli::CliError;
     use pqvcs_kernel::log::OpLogFile;
     use pqvcs_kernel::record::LocalOperationRecord;
 
@@ -457,30 +448,52 @@ fn rescue_order_child() {
         checked(output, "git", &args)
     };
     let before = index();
-    let seen = Rc::new(Cell::new(false));
-    let observed = Rc::clone(&seen);
-    fault::set(move |point| {
-        if matches!(point, Point::RescueRecorded) {
-            assert!(!observed.replace(true));
-            let (log, report) = OpLogFile::open_read_only(".ord/oplog").unwrap();
-            assert_eq!(report.unrecovered_tail_bytes, 0);
-            let op = log
-                .records()
-                .last()
-                .unwrap()
-                .to_signed::<LocalOperationRecord>()
-                .unwrap()
-                .decode_record()
-                .unwrap();
-            assert_eq!(op.operation_type, op_type::RESCUE);
-            assert_eq!(
-                index(),
-                before,
-                "index reset before the rescue was recorded"
-            );
+    let seen = Arc::new(AtomicBool::new(false));
+    struct RescueOrderHook {
+        before: Vec<u8>,
+        seen: Arc<AtomicBool>,
+    }
+    impl ExportFaultHook for RescueOrderHook {
+        fn hit(&self, point: Point) -> Result<(), CliError> {
+            if matches!(point, Point::RescueRecorded) {
+                assert!(!self.seen.swap(true, Ordering::SeqCst));
+                let (log, report) = OpLogFile::open_read_only(".ord/oplog").unwrap();
+                assert_eq!(report.unrecovered_tail_bytes, 0);
+                let op = log
+                    .records()
+                    .last()
+                    .unwrap()
+                    .to_signed::<LocalOperationRecord>()
+                    .unwrap()
+                    .decode_record()
+                    .unwrap();
+                assert_eq!(op.operation_type, op_type::RESCUE);
+                let args = [
+                    "-c",
+                    "core.sparseCheckout=false",
+                    "ls-files",
+                    "--stage",
+                    "-t",
+                    "-z",
+                ];
+                let output = std::process::Command::new(crate::git_common::git_executable())
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    checked(output, "git", &args),
+                    self.before,
+                    "index reset before the rescue was recorded"
+                );
+            }
+            Ok(())
         }
-        false
-    });
+    }
+    let hook: &'static RescueOrderHook = Box::leak(Box::new(RescueOrderHook {
+        before,
+        seen: Arc::clone(&seen),
+    }));
+    install_process_hook(hook).unwrap();
     let ctx = RunContext::current().unwrap();
     let result = save(
         &SaveArgs {
@@ -491,9 +504,8 @@ fn rescue_order_child() {
         },
         &ctx,
     );
-    fault::clear();
     result.unwrap();
-    assert!(seen.get(), "rescue boundary did not fire");
+    assert!(seen.load(Ordering::SeqCst), "rescue boundary did not fire");
     println!("rescue order checked");
 }
 

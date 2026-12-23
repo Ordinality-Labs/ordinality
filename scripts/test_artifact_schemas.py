@@ -82,7 +82,7 @@ def build_platform_artifact(platform: str = "linux") -> dict[str, Any]:
         "freeze": freeze(),
         "lanes": lanes,
         "fault_feature_lint": {
-            "command": "cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings",
+            "command": "cargo clippy --locked -p pqvcs-cli-fault --all-targets --features fault-injection -- -D warnings",
             "exit_code": 0,
             "artifact_sha256": sha64("a"),
         },

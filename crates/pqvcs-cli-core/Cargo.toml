@@ -9,6 +9,14 @@ license.workspace = true
 [lib]
 doctest = false
 
+[[test]]
+name = "backend_integration"
+path = "tests/integration/backend_integration.rs"
+
+[[test]]
+name = "core_unit_integration"
+path = "tests/integration/core_unit_integration.rs"
+
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).

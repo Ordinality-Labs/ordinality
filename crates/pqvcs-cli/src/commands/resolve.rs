@@ -259,7 +259,8 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// not a known merge tool selector (`PRESET_NAMES`, `custom`, or `env`), that
 /// token is treated as the conflicted path and the merge tool is resolved from
 /// config, `$ORD_MERGETOOL`, or `PATH`.
-fn disambiguate_tool_arg<'a>(
+#[doc(hidden)]
+pub fn disambiguate_tool_arg<'a>(
     raw_tool: &'a str,
     all: bool,
     paths: &[PathBuf],
@@ -280,21 +281,25 @@ enum ResolutionMode {
     MarkResolved { allow_markers: bool },
 }
 
-struct PreparedToolFile {
-    conflict_id: ObjectId,
-    base_bytes: Vec<u8>,
-    current_bytes: Vec<u8>,
-    other_bytes: Vec<u8>,
-    initial_output: Vec<u8>,
-    resolved_kind: EntryKind,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct PreparedToolFile {
+    pub conflict_id: ObjectId,
+    pub base_bytes: Vec<u8>,
+    pub current_bytes: Vec<u8>,
+    pub other_bytes: Vec<u8>,
+    pub initial_output: Vec<u8>,
+    pub resolved_kind: EntryKind,
 }
 
-struct TargetRevision {
-    view: View,
-    rev_id: ObjectId,
-    is_wc: bool,
-    change: Change,
-    flat: BTreeMap<Vec<u8>, Entry>,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct TargetRevision {
+    pub view: View,
+    pub rev_id: ObjectId,
+    pub is_wc: bool,
+    pub change: Change,
+    pub flat: BTreeMap<Vec<u8>, Entry>,
 }
 
 struct RewritePlan {
@@ -410,7 +415,8 @@ fn list_conflicts(ctx: &RunContext, rev_expr: Option<&str>) -> Result<(), CliErr
     write_stdout(&out)
 }
 
-fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
+#[doc(hidden)]
+pub fn load_working_copy(repo: &Repo, idx: &OpIndex) -> Result<TargetRevision, CliError> {
     load_target_revision(repo, idx, None)
 }
 
@@ -959,7 +965,8 @@ fn apply_tool_workflow(
     Ok(())
 }
 
-fn prepare_tool_file(
+#[doc(hidden)]
+pub fn prepare_tool_file(
     ctx: &RunContext,
     target_rev: &ObjectId,
     is_wc: bool,
@@ -1564,7 +1571,8 @@ fn apply_disk_state(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_disk_state_for_platform(
+#[doc(hidden)]
+pub fn apply_disk_state_for_platform(
     repo: &Repo,
     store: &dyn ObjectStore,
     target_flat: &mut BTreeMap<Vec<u8>, Entry>,
@@ -2096,7 +2104,8 @@ fn open_extracted_file_nofollow(dest: &Path) -> Result<fs::File, CliError> {
         })
 }
 
-fn disk_path(root: &Path, rel: &[u8]) -> Result<PathBuf, CliError> {
+#[doc(hidden)]
+pub fn disk_path(root: &Path, rel: &[u8]) -> Result<PathBuf, CliError> {
     let mut out = root.to_path_buf();
     for comp in rel.split(|&b| b == b'/') {
         if comp.is_empty() {
@@ -2160,9 +2169,6 @@ fn render_resolved(resolved: &[(Vec<u8>, String)], report: Option<&CheckoutRepor
 }
 
 mod interactive;
-#[cfg(test)]
-use interactive::resolve_interactive_in;
+#[doc(hidden)]
+pub use interactive::resolve_interactive_in;
 use interactive::{resolve_interactive, show_conflicts};
-
-#[cfg(test)]
-mod tests;

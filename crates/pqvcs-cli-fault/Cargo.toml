@@ -1,0 +1,51 @@
+[package]
+name = "pqvcs-cli-fault"
+description = "Isolated fault-injection adapter crate owning the fault-injection feature, ord-fault binary, and fault_integration suite"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+# Fault-injection binary for Experiment 2 export fault rows. Keeping it as a
+# separate target in its own crate lets `target/release/ord` and
+# `target/release/ord-fault` coexist without relinking or re-linting `pqvcs-cli`.
+[[bin]]
+name = "ord-fault"
+path = "src/bin/ord_fault.rs"
+test = false
+bench = false
+required-features = ["fault-injection"]
+
+[[test]]
+name = "fault_integration"
+path = "tests/integration/fault_integration.rs"
+required-features = ["fault-injection"]
+
+[features]
+# Test-only hooks that stop a Checkout or an export at chosen points
+# (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
+# Experiment 2 uses. Off by default; never in a release build of `ord`.
+fault-injection = [
+    "dep:pqvcs-cli",
+    "dep:pqvcs-cli-core",
+    "dep:pqvcs-cli-git",
+    "dep:pqvcs-cli-wc",
+    "dep:pqvcs-kernel",
+]
+
+[dependencies]
+pqvcs-cli = { path = "../pqvcs-cli", optional = true }
+pqvcs-cli-core = { path = "../pqvcs-cli-core", optional = true }
+pqvcs-cli-git = { path = "../pqvcs-cli-git", optional = true }
+pqvcs-cli-wc = { path = "../pqvcs-cli-wc", optional = true }
+pqvcs-kernel = { path = "../pqvcs-kernel", optional = true }
+
+[dev-dependencies]
+hex.workspace = true
+pqvcs-dev-feature-unify.workspace = true
+pqvcs-keystore = { path = "../pqvcs-keystore" }
+proptest.workspace = true
+rand.workspace = true

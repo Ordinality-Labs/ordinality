@@ -25,7 +25,9 @@ use super::integrate::load_change;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::{load_view, strip_repo_prefix};
+use crate::helpers::load_view;
+#[doc(hidden)]
+pub use crate::helpers::strip_repo_prefix;
 use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
@@ -294,13 +296,16 @@ fn save_with_terminal(
         })
 }
 
-struct TreeDiffSummary {
-    added: Vec<Vec<u8>>,
-    modified: Vec<Vec<u8>>,
-    deleted: Vec<Vec<u8>>,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct TreeDiffSummary {
+    pub added: Vec<Vec<u8>>,
+    pub modified: Vec<Vec<u8>>,
+    pub deleted: Vec<Vec<u8>>,
 }
 
-fn diff_trees(
+#[doc(hidden)]
+pub fn diff_trees(
     store: &dyn ObjectStore,
     parent_tree_id: Option<&ObjectId>,
     current_tree_id: &ObjectId,
@@ -620,7 +625,9 @@ fn stage_saved_revision(
 
 /// Branch resolution state from a colocated Git sync point.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SyncPointBranch {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub enum SyncPointBranch {
     /// Non-colocated repository, or colocated repository with no sync point yet
     /// or unborn `HEAD` and no active Git operation.
     DefaultMain,
@@ -670,7 +677,8 @@ pub(crate) fn attached_sync_point_branch(
     }
 }
 
-pub(crate) fn branch_to_move(
+#[doc(hidden)]
+pub fn branch_to_move(
     view: &View,
     parent: Option<&ObjectId>,
     attached: &SyncPointBranch,
@@ -818,6 +826,3 @@ fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
 fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
     s.to_str().map(|s| s.as_bytes().to_vec())
 }
-
-#[cfg(test)]
-mod tests;

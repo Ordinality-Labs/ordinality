@@ -16,16 +16,6 @@ name = "ord"
 path = "src/main.rs"
 test = false
 
-# Fault-injection binary for Experiment 2 export fault rows. Keeping it as a
-# separate target lets `target/release/ord` and `target/release/ord-fault`
-# coexist without relinking on every Experiment 2 run.
-[[bin]]
-name = "ord-fault"
-path = "tests/bin/ord_fault.rs"
-test = false
-bench = false
-required-features = ["fault-injection"]
-
 [[test]]
 name = "cli_core_integration"
 path = "tests/integration/cli_core_integration.rs"
@@ -47,13 +37,12 @@ name = "cli_api_integration"
 path = "tests/integration/cli_api_integration.rs"
 
 [[test]]
-name = "backend_integration"
-path = "tests/integration/backend_integration.rs"
+name = "cli_commands_integration"
+path = "tests/integration/cli_commands_integration.rs"
 
 [[test]]
-name = "fault_integration"
-path = "tests/integration/fault_integration.rs"
-required-features = ["fault-injection"]
+name = "backend_integration"
+path = "tests/integration/backend_integration.rs"
 
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
@@ -73,10 +62,6 @@ mldsa-context = [
     "pqvcs-kernel/mldsa-context",
     "pqvcs-keystore/mldsa-context",
 ]
-# Test-only hooks that stop a Checkout or an export at chosen points
-# (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
-# Experiment 2 uses. Off by default; never in a release build.
-fault-injection = ["pqvcs-cli-wc/fault-injection", "pqvcs-cli-git/fault-injection"]
 
 [dependencies]
 # Lower-level domain crates with features forwarded as above so leaf command

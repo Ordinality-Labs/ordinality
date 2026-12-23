@@ -305,7 +305,7 @@ mod tests {
             "platform":platform,
             "freeze":{"commit":SHA40A,"tree":SHA40B},
             "lanes":lanes,
-            "fault_feature_lint":{"command":"cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings","exit_code":0,"artifact_sha256":SHA64},
+            "fault_feature_lint":{"command":"cargo clippy --locked -p pqvcs-cli-fault --all-targets --features fault-injection -- -D warnings","exit_code":0,"artifact_sha256":SHA64},
             "production_negative_capability":{"feature_refusals":1,"startup_refusals":1,"artifact_sha256":SHA64},
             "fuzz_targets":fuzz,
             "mutation_archive":{"schema_version":"m4-mutation-outcomes/v1","archive_sha256":SHA64,"outcomes":outcomes}

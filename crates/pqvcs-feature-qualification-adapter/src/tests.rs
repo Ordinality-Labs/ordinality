@@ -449,7 +449,7 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
         assert!(!call.iter().any(|arg| arg == "--workspace"));
         assert!(call
             .windows(2)
-            .any(|window| window[0] == "-p" && window[1] == "pqvcs-cli"));
+            .any(|window| window[0] == "-p" && window[1] == "pqvcs-cli-fault"));
         assert!(call
             .windows(2)
             .any(|window| window[0] == "--features" && window[1] == "fault-injection"));

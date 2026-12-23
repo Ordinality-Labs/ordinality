@@ -18,6 +18,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
+use crate::wc::checkout::fault::CheckoutFaultHook;
 use crate::wc::state::Entry;
 use pqvcs_cli_core::error::CliError;
 
@@ -344,7 +345,7 @@ impl Drop for SyncPool {
     }
 }
 
-impl<'a> Ctx<'a> {
+impl<'a, H: CheckoutFaultHook + ?Sized> Ctx<'a, H> {
     /// Flushes every working-copy directory whose entries changed. Until this
     /// barrier and the WC_State write both succeed, the checkout marker stays
     /// in place and recovery remains responsible for the materialization.

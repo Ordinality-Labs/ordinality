@@ -2460,6 +2460,7 @@ fn rescue_tree_importer_stages_in_batch_and_ensure_rescue_flushes_before_marker(
         &cfg,
         &staged_tree,
         &mut marker,
+        &fault::NoopFaultHook,
     )
     .unwrap();
 
@@ -2533,6 +2534,7 @@ fn aborted_rescue_leaves_zero_stray_temp_files_and_untouched_marker_and_oplog() 
         &cfg,
         &bad_staged_tree,
         &mut marker,
+        &fault::NoopFaultHook,
     )
     .unwrap_err();
     assert!(matches!(err, CliError::GitData(_)));

@@ -34,10 +34,12 @@ pub mod trust;
 pub mod wc;
 
 pub use pqvcs_cli_core::display;
-pub(crate) use pqvcs_cli_core::env;
+#[doc(hidden)]
+pub use pqvcs_cli_core::env;
 pub use pqvcs_cli_core::error;
 pub(crate) use pqvcs_cli_core::executable;
-pub(crate) use pqvcs_cli_core::helpers;
+#[doc(hidden)]
+pub use pqvcs_cli_core::helpers;
 pub use pqvcs_cli_core::keys;
 pub use pqvcs_cli_core::ops;
 pub use pqvcs_cli_core::prefs;
@@ -52,5 +54,6 @@ pub use pqvcs_cli_git::{bridge_context, git, hooks};
 pub use cli::run_binary;
 pub use pqvcs_cli_core::CliError;
 
-#[cfg(all(test, unix))]
-pub(crate) use pqvcs_cli_core::mkfifo_for_test;
+#[cfg(unix)]
+#[doc(hidden)]
+pub use pqvcs_cli_core::mkfifo_for_test;

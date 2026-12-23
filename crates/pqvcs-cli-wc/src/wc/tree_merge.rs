@@ -328,13 +328,18 @@ enum Classified<'a> {
     ExpandedDir(&'a TreeEntry, Rc<Tree>),
 }
 
+#[doc(hidden)]
+#[allow(missing_docs)]
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ConflictExpr {
-    bases: Vec<ConflictSide>,
-    adds: Vec<ConflictSide>,
+pub struct ConflictExpr {
+    pub bases: Vec<ConflictSide>,
+    pub adds: Vec<ConflictSide>,
 }
 
-enum MergedPath {
+#[doc(hidden)]
+#[allow(missing_docs)]
+#[derive(Debug)]
+pub enum MergedPath {
     Absent,
     Clean(Entry),
     Conflict(Entry),
@@ -841,7 +846,8 @@ fn entry_to_expr(
     }
 }
 
-fn compose_exprs(base: ConflictExpr, ours: ConflictExpr, theirs: ConflictExpr) -> ConflictExpr {
+#[doc(hidden)]
+pub fn compose_exprs(base: ConflictExpr, ours: ConflictExpr, theirs: ConflictExpr) -> ConflictExpr {
     let mut bases = ours.bases;
     bases.extend(theirs.bases);
     bases.extend(base.adds);
@@ -877,7 +883,8 @@ fn side_to_merged_path(side: &ConflictSide) -> Result<MergedPath, CliError> {
     }
 }
 
-fn resolve_expr(
+#[doc(hidden)]
+pub fn resolve_expr(
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
     expr: ConflictExpr,
@@ -964,6 +971,3 @@ fn try_merge_text_sides(
         MergeOutcome::Conflict { .. } => Ok(None),
     }
 }
-
-#[cfg(test)]
-mod tests;

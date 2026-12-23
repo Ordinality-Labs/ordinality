@@ -243,11 +243,12 @@ fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, Cli
         .working_copy)
 }
 
-pub(super) fn record_rescue_operation(
+pub(super) fn record_rescue_operation<H: fault::ExportFaultHook + ?Sized>(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
     revision: &ObjectId,
+    hook: &H,
 ) -> Result<(), CliError> {
     if idx.creator(revision).is_some() {
         return Ok(());
@@ -262,10 +263,11 @@ pub(super) fn record_rescue_operation(
         std::slice::from_ref(revision),
         None,
     )?;
-    fault::hit(fault::Point::RescueRecorded)
+    hook.hit(fault::Point::RescueRecorded)
 }
 
-pub(super) fn ensure_rescue(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn ensure_rescue<H: fault::ExportFaultHook + ?Sized>(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
@@ -273,14 +275,15 @@ pub(super) fn ensure_rescue(
     cfg: &GitConfig,
     staged_tree: &GitId,
     marker: &mut Marker,
+    hook: &H,
 ) -> Result<(), CliError> {
     if let Some(rescue) = marker.rescue.clone() {
         if rescue.staged_tree.as_ref() == Some(staged_tree) {
-            return record_rescue_operation(repo, idx, signer, &rescue.revision);
+            return record_rescue_operation(repo, idx, signer, &rescue.revision, hook);
         }
         // The index changed after this rescue was taken: keep the earlier
         // rescue reachable, then rescue what is staged now.
-        record_rescue_operation(repo, idx, signer, &rescue.revision)?;
+        record_rescue_operation(repo, idx, signer, &rescue.revision, hook)?;
     }
 
     let mut reader = CatFile::start_without_replacements(git)?;
@@ -320,5 +323,5 @@ pub(super) fn ensure_rescue(
         staged_tree: Some(staged_tree.clone()),
     });
     write_marker(repo, marker)?;
-    record_rescue_operation(repo, idx, signer, &revision)
+    record_rescue_operation(repo, idx, signer, &revision, hook)
 }

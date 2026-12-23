@@ -528,7 +528,8 @@ pub(super) fn diff_summary_json(diffs: &[FileDiff]) -> Json {
 /// and `exclude` repository-relative path prefixes, matching both files and
 /// directories and respecting `case_insensitive` repositories consistently
 /// with `ord restore`.
-pub(crate) fn filter_changed_paths(
+#[doc(hidden)]
+pub fn filter_changed_paths(
     changed: &BTreeSet<Vec<u8>>,
     include: &[Vec<u8>],
     exclude: &[Vec<u8>],

@@ -27,7 +27,7 @@ use crate::wc::file_kind;
 #[cfg(unix)]
 use crate::wc::state::FAST_PATH_MARGIN_NS;
 
-impl<'a> Ctx<'a> {
+impl<'a, H: CheckoutFaultHook + ?Sized> Ctx<'a, H> {
     /// Path-based fallback for `inspect` on non-Unix platforms (and non-Linux
     /// Unix when an ancestor directory is search-only).
     #[cfg(not(target_os = "linux"))]
@@ -511,7 +511,7 @@ impl<'a> Ctx<'a> {
         retrying: bool,
     ) -> Result<Option<Disk>, CliError> {
         if !retrying {
-            fault::hit(Point::BeforeReplace(path.to_vec()))?;
+            self.hook.hit(Point::BeforeReplace(path.to_vec()))?;
             #[cfg(unix)]
             if let Some(disk) = self.try_reuse_prepass(path)? {
                 return Ok(Some(disk));
@@ -682,8 +682,8 @@ impl<'a> Ctx<'a> {
                 Err(e) if is_busy(&e) => {
                     if self.retry {
                         if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
+                            self.hook.hit(Point::RetryWait(path.to_vec()))?;
+                            self.hook.wait_for_retry(ms);
                             retrying = true;
                             continue;
                         }
@@ -741,8 +741,8 @@ impl<'a> Ctx<'a> {
                 Err(e) if is_busy(&e) => {
                     if self.retry {
                         if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
+                            self.hook.hit(Point::RetryWait(path.to_vec()))?;
+                            self.hook.wait_for_retry(ms);
                             retrying = true;
                             continue;
                         }

@@ -255,7 +255,7 @@ class WarmCacheScriptTest(unittest.TestCase):
             self.assertIn("cargo build --locked -p pqvcs-e5-test-adapter", commands)
             self.assertIn("cargo build --locked -p pqvcs-feature-qualification-adapter", commands)
             self.assertIn(
-                "cargo nextest run --locked --no-run --profile ci -p pqvcs-cli --features fault-injection --test fault_integration",
+                "cargo nextest run --locked --no-run --profile ci -p pqvcs-cli-fault --features fault-injection --test fault_integration",
                 commands,
             )
             self.assertIn(

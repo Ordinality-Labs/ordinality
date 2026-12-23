@@ -25,7 +25,9 @@ use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
-use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
+#[doc(hidden)]
+pub use crate::git::MAX_EXPORT_MARKER_BYTES;
+use crate::git::{colocate, index, lfs, submodule};
 use crate::helpers::{load_view, write_warning};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
@@ -117,7 +119,9 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     Ok(())
 }
 
-struct ConflictItem {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct ConflictItem {
     path: Vec<u8>,
     kind: &'static str,
     origin: Option<&'static str>,
@@ -132,59 +136,73 @@ struct ConflictItem {
     other_kind: &'static str,
 }
 
-struct PathReason {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct PathReason {
     path: Vec<u8>,
     reason: Vec<u8>,
 }
 
-struct TooLargeItem {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct TooLargeItem {
     path: Vec<u8>,
     bytes: u64,
 }
 
-struct RescueItem {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct RescueItem {
     change_id: String,
     change_id_prefix: String,
     files_count: u64,
     summary: String,
 }
 
-struct PortabilityItem {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct PortabilityItem {
     path: Vec<u8>,
     reason: &'static str,
 }
 
-struct SubmoduleItem {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct SubmoduleItem {
     path: Vec<u8>,
     description: String,
 }
 
-struct LfsMissingItem {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct LfsMissingItem {
     path: Vec<u8>,
     oid_prefix: String,
     size: u64,
 }
 
-struct StatusReport {
-    working_copy: String,
-    working_copy_prefix: String,
-    parent: Option<String>,
-    parent_prefix: Option<String>,
-    git: Option<(GitObservation, View)>,
-    changes: Vec<PathChange>,
-    conflicts: Vec<ConflictItem>,
-    unmaterialized: Vec<PathReason>,
-    pending: Vec<PathReason>,
-    too_large: Vec<TooLargeItem>,
-    submodules: Vec<SubmoduleItem>,
-    lfs_missing: Vec<LfsMissingItem>,
-    rescues: Vec<RescueItem>,
-    portability: Vec<PortabilityItem>,
-    warnings: Vec<String>,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct StatusReport {
+    pub working_copy: String,
+    pub working_copy_prefix: String,
+    pub parent: Option<String>,
+    pub parent_prefix: Option<String>,
+    pub git: Option<(GitObservation, View)>,
+    pub changes: Vec<PathChange>,
+    pub conflicts: Vec<ConflictItem>,
+    pub unmaterialized: Vec<PathReason>,
+    pub pending: Vec<PathReason>,
+    pub too_large: Vec<TooLargeItem>,
+    pub submodules: Vec<SubmoduleItem>,
+    pub lfs_missing: Vec<LfsMissingItem>,
+    pub rescues: Vec<RescueItem>,
+    pub portability: Vec<PortabilityItem>,
+    pub warnings: Vec<String>,
 }
 
-#[cfg(test)]
-fn render_status(
+#[doc(hidden)]
+pub fn render_status(
     repo: &Repo,
     idx: &OpIndex,
     report: &scan::SnapshotReport,
@@ -355,15 +373,18 @@ fn collect_status(
 
 /// Lazily loads Git attributes for line-ending-only status annotations so
 /// clean working copies and non-line-ending edits avoid full tree walks.
-struct LazyStatusAttributes<'a> {
-    repo: &'a Repo,
-    tree: &'a ObjectId,
-    config: &'a GitConfig,
-    loaded: Option<Option<Attributes>>,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct LazyStatusAttributes<'a> {
+    pub repo: &'a Repo,
+    pub tree: &'a ObjectId,
+    pub config: &'a GitConfig,
+    pub loaded: Option<Option<Attributes>>,
 }
 
 impl<'a> LazyStatusAttributes<'a> {
-    fn new(repo: &'a Repo, tree: &'a ObjectId, config: &'a GitConfig) -> Self {
+    #[doc(hidden)]
+    pub fn new(repo: &'a Repo, tree: &'a ObjectId, config: &'a GitConfig) -> Self {
         Self {
             repo,
             tree,
@@ -391,7 +412,8 @@ impl<'a> LazyStatusAttributes<'a> {
 /// file cannot be read (for example `core.attributesFile` naming a
 /// directory, which Git itself ignores). Status then keeps the plain
 /// line-endings label instead of failing.
-fn status_attributes(
+#[doc(hidden)]
+pub fn status_attributes(
     repo: &Repo,
     cache: &mut TreeCache<'_>,
     tree: &ObjectId,
@@ -405,7 +427,9 @@ fn status_attributes(
 }
 
 /// Upstream tracking status for the attached Git branch.
-struct UpstreamStatus {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct UpstreamStatus {
     /// Upstream ref name (with `refs/remotes/` stripped when applicable).
     name: Vec<u8>,
     /// Commits reachable from local branch but not upstream.
@@ -415,7 +439,9 @@ struct UpstreamStatus {
 }
 
 /// What `ord status` learned about the colocated Git repository.
-enum GitObservation {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub enum GitObservation {
     /// The Bridge can read Git.
     Active {
         /// Git's effective configuration.
@@ -616,7 +642,8 @@ fn observe_upstream(git: &Git, state: &GitState) -> Option<UpstreamStatus> {
 }
 
 /// Whether `.ord/git/export-pending` records a pending Git index update.
-fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
+#[doc(hidden)]
+pub fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
     let path = repo.dir().join("git").join("export-pending");
     match read_bounded(&path, MAX_EXPORT_MARKER_BYTES) {
         Ok(BoundedFile::Bytes(bytes)) => Ok(bytes
@@ -634,7 +661,8 @@ fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
 }
 
 /// Writes the `git:` section. Every byte string Git supplied is escaped.
-fn render_git_section(
+#[doc(hidden)]
+pub fn render_git_section(
     out: &mut String,
     observation: &GitObservation,
     view: &View,
@@ -831,14 +859,18 @@ fn git_prefix(id: &GitId) -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LineEndings {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub enum LineEndings {
     No,
     Only,
     GitIgnoresOnly,
 }
 
 #[derive(Debug)]
-enum PathChangeKind {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub enum PathChangeKind {
     Added,
     Modified { line_endings: LineEndings },
     Deleted,
@@ -846,13 +878,16 @@ enum PathChangeKind {
 }
 
 #[derive(Debug)]
-struct PathChange {
-    path: Vec<u8>,
-    kind: PathChangeKind,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct PathChange {
+    pub path: Vec<u8>,
+    pub kind: PathChangeKind,
 }
 
 impl PathChange {
-    fn render(&self, style: Style) -> String {
+    #[doc(hidden)]
+    pub fn render(&self, style: Style) -> String {
         let path = escape(&self.path);
         match self.kind {
             PathChangeKind::Added => format!("  {} {path}", style.added("added")),
@@ -932,8 +967,8 @@ fn changed_paths_from_diff(
     Ok(out)
 }
 
-#[cfg(test)]
-fn changed_paths(
+#[doc(hidden)]
+pub fn changed_paths(
     repo: &Repo,
     parent: &BTreeMap<Vec<u8>, Entry>,
     current: &BTreeMap<Vec<u8>, Entry>,
@@ -1069,11 +1104,13 @@ fn rescue_items(
     Ok(out)
 }
 
-fn revision_full(id: &ObjectId) -> String {
+#[doc(hidden)]
+pub fn revision_full(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
 }
 
-fn revision_prefix(id: &ObjectId) -> String {
+#[doc(hidden)]
+pub fn revision_prefix(id: &ObjectId) -> String {
     let hex = hex::encode(id.digest());
     let p = prefix(&hex, HEX_PREFIX);
     format!("{}:{p}", id.alg().name())
@@ -1084,7 +1121,6 @@ fn line(out: &mut String, text: &str) {
     out.push('\n');
 }
 
-mod status_json;
+#[doc(hidden)]
+pub mod status_json;
 mod status_render;
-#[cfg(test)]
-mod tests;

@@ -807,6 +807,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pqvcs-cli-fault"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "pqvcs-cli",
+ "pqvcs-cli-core",
+ "pqvcs-cli-git",
+ "pqvcs-cli-wc",
+ "pqvcs-dev-feature-unify",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+ "proptest",
+ "rand",
+]
+
+[[package]]
 name = "pqvcs-cli-git"
 version = "0.1.0"
 dependencies = [

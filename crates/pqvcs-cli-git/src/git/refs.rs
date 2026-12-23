@@ -1302,6 +1302,24 @@ pub fn transaction(
     head: Option<&HeadUpdate>,
     message: &str,
 ) -> Result<(), RefError> {
+    transaction_with_hook(
+        cfg,
+        git,
+        updates,
+        head,
+        message,
+        &super::sync::fault::NoopFaultHook,
+    )
+}
+
+pub(crate) fn transaction_with_hook<H: super::sync::fault::ExportFaultHook + ?Sized>(
+    cfg: &GitConfig,
+    git: &Git,
+    updates: &[RefUpdate],
+    head: Option<&HeadUpdate>,
+    message: &str,
+    hook: &H,
+) -> Result<(), RefError> {
     if updates
         .iter()
         .any(|update| !valid_update_name(&update.name))
@@ -1378,11 +1396,11 @@ pub fn transaction(
             result.map_err(ref_error)?;
         }
         if !updates.is_empty() {
-            super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
+            hook.hit(super::sync::fault::Point::BeforeRefsBarrier)
                 .map_err(RefError::Cli)?;
         }
         if head.is_some() {
-            super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
+            hook.hit(super::sync::fault::Point::BeforeHeadBarrier)
                 .map_err(RefError::Cli)?;
         }
         flush_transaction_dirs_scoped(cfg, git, updates, head, Some(&snapshot))
@@ -1414,12 +1432,12 @@ pub fn transaction(
             &input,
         );
         result.map_err(ref_error)?;
-        super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
+        hook.hit(super::sync::fault::Point::BeforeRefsBarrier)
             .map_err(RefError::Cli)?;
     }
     if let Some(update) = head {
         update_head(cfg, git, update, &reason)?;
-        super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
+        hook.hit(super::sync::fault::Point::BeforeHeadBarrier)
             .map_err(RefError::Cli)?;
     }
     flush_transaction_dirs_scoped(cfg, git, updates, head, Some(&snapshot))

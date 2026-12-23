@@ -54,7 +54,7 @@ pub(super) fn shown_path(root: &Path, path: &Path, case_insensitive: bool) -> Ve
 }
 
 /// Folds each `/`-separated component of `path` using `folding`.
-pub(super) fn folded_path_key(folding: NameFolding, path: &[u8]) -> Vec<u8> {
+pub fn folded_path_key(folding: NameFolding, path: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(path.len());
     for (i, comp) in path.split(|&b| b == b'/').enumerate() {
         if i > 0 {
@@ -70,7 +70,7 @@ pub(super) fn folded_path_key(folding: NameFolding, path: &[u8]) -> Vec<u8> {
 /// an exact match per component and falls back to an unambiguous folded match.
 /// Leaves the path unchanged when no unambiguous match exists or when an
 /// intermediate component is not a real directory (never traverses symlinks).
-pub(super) fn resolve_include_path(root: &Path, path: &[u8], folding: NameFolding) -> Vec<u8> {
+pub fn resolve_include_path(root: &Path, path: &[u8], folding: NameFolding) -> Vec<u8> {
     if path.is_empty() {
         return Vec::new();
     }
@@ -122,7 +122,7 @@ pub(super) fn resolve_include_path(root: &Path, path: &[u8], folding: NameFoldin
 }
 
 /// Whether `path` is `prefix` or below it; every path is below the root `b""`.
-pub(super) fn under(path: &[u8], prefix: &[u8]) -> bool {
+pub fn under(path: &[u8], prefix: &[u8]) -> bool {
     prefix.is_empty()
         || path
             .strip_prefix(prefix)
@@ -130,7 +130,7 @@ pub(super) fn under(path: &[u8], prefix: &[u8]) -> bool {
 }
 
 /// Every proper ancestor directory of `path`, shallowest first.
-pub(super) fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
     path.iter()
         .enumerate()
         .filter(|&(_, &b)| b == b'/')
@@ -138,7 +138,7 @@ pub(super) fn ancestors(path: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 /// The keys of `map` at `path` and below it.
-pub(super) fn keys_under<V>(map: &BTreeMap<Vec<u8>, V>, path: &[u8]) -> Vec<Vec<u8>> {
+pub fn keys_under<V>(map: &BTreeMap<Vec<u8>, V>, path: &[u8]) -> Vec<Vec<u8>> {
     if path.is_empty() {
         return map.keys().cloned().collect();
     }

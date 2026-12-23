@@ -16,7 +16,9 @@ use crate::repo::Repo;
 /// What a reference must point at. Tree entries and Conflict sides may
 /// point at any kind, unknown ones included (Requirement 3.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Expect {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub enum Expect {
     View,
     Change,
     Tree,
@@ -70,7 +72,9 @@ const MAX_OBJECT_VERIFY_WORKERS: usize = 8;
 const OBJECT_VERIFY_BATCH_SIZE: usize = 64;
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct SeenObject {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct SeenObject {
     pub(super) kind: Option<ObjectKind>,
     chunk_len: Option<u64>,
 }
@@ -94,20 +98,23 @@ type FetchOutcome = Result<Result<InspectedEntry, String>, CliError>;
 /// The reachability walk's memory: every object checked, with its kind
 /// (`None` for an unknown kind), decoded chunk length, and retained bridge
 /// records/changes so `check_bridge` needs no extra disk reads.
-pub(super) struct Walk<'a> {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct Walk<'a> {
     repo: &'a Repo,
-    pub(super) seen: HashMap<ObjectId, SeenObject>,
-    pub(super) not_decoded: u64,
+    pub seen: HashMap<ObjectId, SeenObject>,
+    pub not_decoded: u64,
     pub(super) git_commits: Vec<(usize, ObjectId)>,
     pub(super) git_links: Vec<(usize, ObjectId)>,
-    pub(super) git_syncs: HashMap<ObjectId, GitSyncRecord>,
-    pub(super) git_commit_records: HashMap<ObjectId, GitCommitRecord>,
+    pub git_syncs: HashMap<ObjectId, GitSyncRecord>,
+    pub git_commit_records: HashMap<ObjectId, GitCommitRecord>,
     pub(super) git_link_records: HashMap<ObjectId, GitLink>,
-    pub(super) changes: HashMap<ObjectId, Change>,
+    pub changes: HashMap<ObjectId, Change>,
 }
 
 impl<'a> Walk<'a> {
-    pub(super) fn new(repo: &'a Repo) -> Self {
+    #[doc(hidden)]
+    pub fn new(repo: &'a Repo) -> Self {
         Self {
             repo,
             seen: HashMap::new(),
@@ -123,7 +130,8 @@ impl<'a> Walk<'a> {
 
     /// Checks `root` and everything it reaches that wasn't checked before.
     /// The inner error is the failure reason; the outer one an I/O failure.
-    pub(super) fn walk(
+    #[doc(hidden)]
+    pub fn walk(
         &mut self,
         root: &ObjectId,
         expect: Expect,

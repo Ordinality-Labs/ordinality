@@ -36,7 +36,8 @@ pub const DEFAULT_MAX_NEW_FILE_SIZE: u64 = 1_048_576;
 /// `git_provenance_trailers` when `ord init` writes the config (opt-in, off by default).
 pub const DEFAULT_GIT_PROVENANCE_TRAILERS: bool = false;
 /// A config longer than this is refused unread: the real one is under 200 bytes.
-const MAX_CONFIG_LEN: u64 = 4096;
+#[doc(hidden)]
+pub const MAX_CONFIG_LEN: u64 = 4096;
 /// Pre-sized buffer capacity for reading `config` (`MAX_CONFIG_LEN + 1`).
 const CONFIG_READ_CAP: usize = 4097;
 const _: () = assert!(CONFIG_READ_CAP as u64 == MAX_CONFIG_LEN.saturating_add(1));
@@ -318,7 +319,8 @@ impl Repo {
 
     /// [`init`](Self::init), calling `before_rename` after the layout is built.
     /// Tests use it to make `.ord` appear in that window.
-    fn init_with(
+    #[doc(hidden)]
+    pub fn init_with(
         root: &Path,
         hash: HashAlgorithm,
         profile: Profile,
@@ -373,7 +375,8 @@ impl Repo {
         Self::discover_dir_checked(cwd, check_owner)
     }
 
-    fn discover_dir_checked(
+    #[doc(hidden)]
+    pub fn discover_dir_checked(
         cwd: &Path,
         mut check_owner: impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Option<PathBuf>, CliError> {
@@ -416,7 +419,8 @@ impl Repo {
         Self::open_with(cwd, mode, wait)
     }
 
-    fn open_with(cwd: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
+    #[doc(hidden)]
+    pub fn open_with(cwd: &Path, mode: LockMode, wait: Duration) -> Result<Self, CliError> {
         #[cfg(unix)]
         let uid = rustix::process::geteuid().as_raw();
         #[cfg(unix)]
@@ -432,7 +436,8 @@ impl Repo {
         Self::open_checked(cwd, mode, wait, check_owner)
     }
 
-    fn open_checked(
+    #[doc(hidden)]
+    pub fn open_checked(
         cwd: &Path,
         mode: LockMode,
         wait: Duration,
@@ -649,13 +654,16 @@ enum FileAccess {
 }
 
 #[cfg(not(windows))]
-type OwnerCheckSubject = fs::Metadata;
+#[doc(hidden)]
+pub type OwnerCheckSubject = fs::Metadata;
 #[cfg(windows)]
-type OwnerCheckSubject = File;
+#[doc(hidden)]
+pub type OwnerCheckSubject = File;
 
 /// Normalizes `cwd` to an absolute path, skipping `std::path::absolute` when
 /// `cwd` is already absolute and contains no `.` or `..` path segments.
-fn normalize_cwd(cwd: &Path) -> Result<Cow<'_, Path>, CliError> {
+#[doc(hidden)]
+pub fn normalize_cwd(cwd: &Path) -> Result<Cow<'_, Path>, CliError> {
     if cwd.is_absolute()
         && !cwd
             .components()
@@ -959,7 +967,8 @@ fn set_init_metadata_owner(_temp: &Path) -> Result<(), CliError> {
 }
 
 #[cfg(unix)]
-fn require_owner(path: &Path, metadata: &fs::Metadata, uid: u32) -> Result<(), CliError> {
+#[doc(hidden)]
+pub fn require_owner(path: &Path, metadata: &fs::Metadata, uid: u32) -> Result<(), CliError> {
     use std::os::unix::fs::MetadataExt;
 
     if metadata.uid() != uid {
@@ -983,8 +992,8 @@ fn security_handle(path: &Path, access: u32) -> io::Result<File> {
     options.open(path)
 }
 
-#[cfg(any(windows, test))]
-fn owner_is_trusted(
+#[doc(hidden)]
+pub fn owner_is_trusted(
     owner_is_user: bool,
     owner_is_administrators: bool,
     administrator_member: impl FnOnce() -> io::Result<bool>,
@@ -998,22 +1007,24 @@ fn owner_is_trusted(
     Ok(false)
 }
 
-#[cfg(any(windows, test))]
-struct LazyAdminCache<S> {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct LazyAdminCache<S> {
     administrators: Option<S>,
     is_admin_member: Option<bool>,
 }
 
-#[cfg(any(windows, test))]
 impl<S: PartialEq> LazyAdminCache<S> {
-    fn new() -> Self {
+    #[doc(hidden)]
+    pub fn new() -> Self {
         Self {
             administrators: None,
             is_admin_member: None,
         }
     }
 
-    fn is_trusted(
+    #[doc(hidden)]
+    pub fn is_trusted(
         &mut self,
         owner: &S,
         user: &S,
@@ -1292,8 +1303,8 @@ fn read_config_from_file(path: &Path, file: File) -> Result<Config, CliError> {
     Config::parse(&bytes)
 }
 
-#[cfg(test)]
-fn read_config(path: &Path) -> Result<Config, CliError> {
+#[doc(hidden)]
+pub fn read_config(path: &Path) -> Result<Config, CliError> {
     let (file, _) = open_file_nofollow(path, FileAccess::Read).map_err(|e| io_err(path, e))?;
     read_config_from_file(path, file)
 }
@@ -1327,7 +1338,8 @@ fn lock_open_file(
 
 /// The lock wait: [`LOCK_WAIT_ENV`]'s milliseconds if it is set to a number,
 /// else 30 seconds.
-fn lock_wait(var: Option<&str>) -> Duration {
+#[doc(hidden)]
+pub fn lock_wait(var: Option<&str>) -> Duration {
     var.and_then(|v| v.parse().ok())
         .map_or(LOCK_WAIT, Duration::from_millis)
 }
@@ -1353,6 +1365,3 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
-
-#[cfg(test)]
-mod tests;

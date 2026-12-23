@@ -33,7 +33,9 @@ use crate::commands::undo::UndoArgs;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::{corrupt, load_change_from_store, load_view};
+use crate::helpers::corrupt;
+#[doc(hidden)]
+pub use crate::helpers::{load_change_from_store, load_view};
 use crate::keys::LazySigner;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
@@ -43,11 +45,14 @@ use crate::wc::state::Entry;
 use crate::wc::tree::{build_tree, flatten, EmptyDirs, TreeCache};
 
 /// A Tree's entries by `/`-separated path, with ordinary directories expanded.
-type FlatTree = BTreeMap<Vec<u8>, Entry>;
+#[doc(hidden)]
+pub type FlatTree = BTreeMap<Vec<u8>, Entry>;
 
 /// What the undo will do to one path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Action {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub enum Action {
     /// Put the before-run entry back over the after-run entry.
     Revert,
     /// Remove a path the run added.
@@ -77,26 +82,30 @@ impl Action {
 
 /// One preview line and the entries needed to apply it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Plan {
-    path: Vec<u8>,
-    action: Action,
-    before: Option<Entry>,
-    after: Option<Entry>,
-    current: Option<Entry>,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct Plan {
+    pub path: Vec<u8>,
+    pub action: Action,
+    pub before: Option<Entry>,
+    pub after: Option<Entry>,
+    pub current: Option<Entry>,
     /// Merged file bytes computed during `prepare` for `Action::Merge`.
     /// Stored in the object store only in `build_target` after confirmation.
-    merged: Option<Vec<u8>>,
+    pub merged: Option<Vec<u8>>,
 }
 
 /// Everything computed before confirmation. Nothing in it owns a repository
 /// lock or borrows the operation index.
 #[derive(Debug)]
-struct Prepared {
-    start: IndexedOp,
-    run_hex: String,
-    plans: Vec<Plan>,
-    current_view: View,
-    current_change: Change,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct Prepared {
+    pub start: IndexedOp,
+    pub run_hex: String,
+    pub plans: Vec<Plan>,
+    pub current_view: View,
+    pub current_change: Change,
 }
 
 /// The stored target Revision, ready for the checkout marker and Operation.
@@ -240,7 +249,8 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 /// Resolves the run, computes its before and after Trees, and plans every
 /// path change. This function reads objects only; nothing is written.
-fn prepare(
+#[doc(hidden)]
+pub fn prepare(
     store: &dyn ObjectStore,
     idx: &OpIndex,
     args: &UndoArgs,
@@ -391,7 +401,8 @@ fn is_descendant(path: &[u8], ancestor: &[u8]) -> bool {
         && path.get(ancestor.len()) == Some(&b'/')
 }
 
-fn descendant_prefix(path: &[u8]) -> Vec<u8> {
+#[doc(hidden)]
+pub fn descendant_prefix(path: &[u8]) -> Vec<u8> {
     let mut prefix = path.to_vec();
     prefix.push(b'/');
     prefix
@@ -413,14 +424,16 @@ fn remove_at_and_below(flat: &mut FlatTree, path: &[u8]) {
     }
 }
 
-fn apply_shape(flat: &mut FlatTree, path: &[u8], entry: Option<Entry>) {
+#[doc(hidden)]
+pub fn apply_shape(flat: &mut FlatTree, path: &[u8], entry: Option<Entry>) {
     remove_at_and_below(flat, path);
     if let Some(entry) = entry {
         flat.insert(path.to_vec(), entry);
     }
 }
 
-fn shape_entry(plan: &Plan) -> Option<Entry> {
+#[doc(hidden)]
+pub fn shape_entry(plan: &Plan) -> Option<Entry> {
     match plan.action {
         Action::Revert | Action::Remove | Action::Restore => plan.before.clone(),
         Action::Merge => plan.current.clone(),
@@ -507,7 +520,8 @@ fn collapse_collisions(
 /// Finds the lexicographically smallest path that would have both an entry and
 /// a descendant after applying `plans` onto `current_tree`, without flattening
 /// `current_tree`.
-fn next_collision(
+#[doc(hidden)]
+pub fn next_collision(
     tree_cache: &mut TreeCache<'_>,
     plans: &[Plan],
     current_tree: &ObjectId,
@@ -608,7 +622,8 @@ fn load_flat(store: &dyn ObjectStore, tree: &ObjectId) -> Result<FlatTree, CliEr
 
 /// The preview: one line per path and totals, with every path escaped
 /// (Requirement 18.3).
-fn render_preview(plans: &[Plan]) -> String {
+#[doc(hidden)]
+pub fn render_preview(plans: &[Plan]) -> String {
     let mut out = String::new();
     for plan in plans {
         if plan.action == Action::Refuse {
@@ -664,7 +679,8 @@ fn confirm(yes: bool) -> Result<bool, CliError> {
     confirm_in(&mut input, &mut output, terminal, yes)
 }
 
-fn confirm_in(
+#[doc(hidden)]
+pub fn confirm_in(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
     terminal: bool,
@@ -846,6 +862,3 @@ fn write_stdout(text: &str) -> Result<(), CliError> {
             source,
         })
 }
-
-#[cfg(test)]
-mod tests;

@@ -16,7 +16,9 @@ use pqvcs_kernel::hash::ObjectId;
 
 /// Connector and glyph character set for `ord log` graph rendering.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GraphStyle {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub enum GraphStyle {
     /// Plain ASCII connectors and glyphs (`|`, `\`, `/`, `_`, `@`, `!`, `a`, `o`).
     Ascii,
     /// Unicode box-drawing connectors and glyphs (`│`, `├`, `┤`, `╭`, `╮`, `╰`, `╯`, `─`, `@`, `×`, `◆`, `○`).
@@ -25,7 +27,9 @@ pub(crate) enum GraphStyle {
 
 /// Rendering options controlling graph style and ANSI color emission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RenderOptions {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct RenderOptions {
     /// Connector and node glyph character set.
     pub style: GraphStyle,
     /// Whether to emit ANSI SGR color sequences for lanes and semantic glyphs.
@@ -34,7 +38,8 @@ pub(crate) struct RenderOptions {
 
 impl RenderOptions {
     /// Plain deterministic ASCII with no ANSI escape sequences.
-    pub(crate) const fn ascii_plain() -> Self {
+    #[doc(hidden)]
+    pub const fn ascii_plain() -> Self {
         Self {
             style: GraphStyle::Ascii,
             use_color: false,

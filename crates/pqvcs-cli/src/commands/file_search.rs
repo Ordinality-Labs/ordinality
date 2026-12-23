@@ -24,7 +24,9 @@ pub(crate) fn is_binary_content(bytes: &[u8]) -> bool {
 
 /// A compiled search pattern for `ord file search`.
 #[derive(Debug)]
-pub(crate) enum PatternMatcher {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub enum PatternMatcher {
     /// Fixed substring search.
     Fixed { needle: Vec<u8>, ignore_case: bool },
     /// Compiled Thompson NFA regex.
@@ -33,7 +35,8 @@ pub(crate) enum PatternMatcher {
 
 impl PatternMatcher {
     /// Compiles `pattern` according to `fixed_strings` and `ignore_case`.
-    pub(crate) fn compile(
+    #[doc(hidden)]
+    pub fn compile(
         pattern: &str,
         fixed_strings: bool,
         ignore_case: bool,
@@ -549,7 +552,9 @@ impl Parser {
 
 /// A compiled Thompson NFA.
 #[derive(Debug)]
-pub(crate) struct Nfa {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct Nfa {
     insts: Vec<Inst>,
     start: usize,
 }

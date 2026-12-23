@@ -17,7 +17,8 @@ use crate::error::CliError;
 /// acceptance rules (Requirements 11.6, 12.3).
 pub(crate) const MIN_UNIQUE_PREFIX: usize = 4;
 /// Hex digits of a Revision, Op_ID, Git commit, or Key_ID prefix.
-pub(crate) const HEX_PREFIX: usize = 12;
+#[doc(hidden)]
+pub const HEX_PREFIX: usize = 12;
 /// Letters of a Change_ID prefix.
 pub(crate) const CHANGE_PREFIX: usize = 8;
 /// Hex digits of a Run_ID prefix.

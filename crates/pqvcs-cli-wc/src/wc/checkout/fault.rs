@@ -1,18 +1,21 @@
-//! Fault-injection hooks for [`super`] checkout crash-safety testing.
+//! Fault-injection hook trait for [`super`] checkout crash-safety testing.
 //!
-//! Active only for unit tests and builds with the `fault-injection` feature;
-//! normal builds compile to no-op stubs.
+//! Production callers use [`NoopFaultHook`], a zero-sized type whose methods
+//! inline to no-ops with normal retry backoff. Test harnesses and
+//! `pqvcs-cli-fault` supply custom [`CheckoutFaultHook`] implementations via
+//! the `*_with_hook` entry points.
 
-#[cfg(any(test, feature = "fault-injection"))]
-use std::cell::RefCell;
-
-#[cfg(any(test, feature = "fault-injection"))]
-use pqvcs_kernel::KernelError;
+use std::time::Duration;
 
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::keys::SignerProvider;
+use pqvcs_cli_core::ops::OpIndex;
+use pqvcs_cli_core::repo::Repo;
+use pqvcs_kernel::hash::ObjectId;
 
-/// Where the hook is called.
-#[cfg(any(test, feature = "fault-injection"))]
+use super::{CheckoutReport, WcState};
+
+/// Where a [`CheckoutFaultHook`] is invoked during checkout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Point {
     /// [`super::begin`] wrote and flushed the marker.
@@ -34,54 +37,170 @@ pub enum Point {
     PathDone(usize),
 }
 
-#[cfg(any(test, feature = "fault-injection"))]
-type Hook = Box<dyn FnMut(&Point) -> bool>;
+/// Hook invoked at checkout crash-safety boundaries.
+///
+/// Production builds use [`NoopFaultHook`], keeping release binaries free of
+/// active fault-injection hooks.
+pub trait CheckoutFaultHook {
+    /// Called at each checkout boundary. Return `Err` to stop checkout there.
+    fn hit(&self, _point: Point) -> Result<(), CliError> {
+        Ok(())
+    }
 
-#[cfg(any(test, feature = "fault-injection"))]
-thread_local! {
-    static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    /// Waits between retry attempts when a rename or removal hits access
+    /// denied or a sharing violation.
+    fn wait_for_retry(&self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
 }
 
-/// Installs `hook` for this thread. It returns `true` to stop the command
-/// at that point with an error.
-#[cfg(any(test, feature = "fault-injection"))]
-pub fn set(hook: impl FnMut(&Point) -> bool + 'static) {
-    HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
-}
+/// Zero-sized default checkout hook that performs no fault injection and uses
+/// production retry backoff.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoopFaultHook;
 
-/// Removes this thread's hook.
-#[cfg(any(test, feature = "fault-injection"))]
-pub fn clear() {
-    HOOK.with(|h| *h.borrow_mut() = None);
-}
-
-#[cfg(any(test, feature = "fault-injection"))]
-pub(super) fn hit(point: Point) -> Result<(), CliError> {
-    let stop = HOOK.with(|h| h.borrow_mut().as_mut().is_some_and(|f| f(&point)));
-    if stop {
-        Err(CliError::Kernel(KernelError::InvalidParams(
-            "fault injected",
-        )))
-    } else {
+impl CheckoutFaultHook for NoopFaultHook {
+    #[inline(always)]
+    fn hit(&self, _point: Point) -> Result<(), CliError> {
         Ok(())
     }
 }
 
-// The fields are only read by the test hook.
-#[cfg(not(any(test, feature = "fault-injection")))]
-#[allow(dead_code)]
-pub(super) enum Point {
-    MarkerWritten,
-    Started,
-    BeforeReplace(Vec<u8>),
-    TempCreated(Vec<u8>),
-    RetryWait(Vec<u8>),
-    RescueRecorded,
-    PathDone(usize),
+/// Like [`super::begin`], invoking `hook` at [`Point::MarkerWritten`].
+pub fn begin_with_hook<H: CheckoutFaultHook + ?Sized>(
+    repo: &Repo,
+    from: &ObjectId,
+    to: &ObjectId,
+    hook: &H,
+) -> Result<(), CliError> {
+    let marker = super::Marker {
+        from: from.clone(),
+        to: to.clone(),
+        nonce: Some(super::random_hex()?),
+        dirty: super::MarkerDirty::Pending,
+    };
+    super::write_marker(repo, &marker)?;
+    hook.hit(Point::MarkerWritten)
 }
 
-#[cfg(not(any(test, feature = "fault-injection")))]
-#[inline]
-pub(super) fn hit(_point: Point) -> Result<(), CliError> {
-    Ok(())
+/// Like [`super::checkout`], invoking `hook` at each checkout fault boundary.
+pub fn checkout_with_hook<H: CheckoutFaultHook + ?Sized>(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    from: &ObjectId,
+    to: &ObjectId,
+    hook: &H,
+) -> Result<CheckoutReport, CliError> {
+    hook.hit(Point::Started)?;
+    let marker = super::read_marker(repo)?;
+    super::run(
+        repo,
+        idx,
+        signer.resolve()?,
+        from,
+        to,
+        super::Mode::Normal,
+        marker,
+        hook,
+    )
+}
+
+/// Like [`super::resume_report`], invoking `hook` at each checkout boundary.
+pub fn resume_report_with_hook<H: CheckoutFaultHook + ?Sized>(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    hook: &H,
+) -> Result<Option<CheckoutReport>, CliError> {
+    let Some(marker) = super::read_marker(repo)? else {
+        return Ok(None);
+    };
+    let recorded = match idx.current_view().cloned() {
+        Some(view) => super::working_copy_tree(repo.store(), &view)? == marker.to,
+        None => false,
+    };
+    if !recorded {
+        super::remove_marker(repo)?;
+        return Ok(None);
+    }
+    let from = marker.from.clone();
+    let to = marker.to.clone();
+    let signer = signer.resolve()?;
+    super::run(
+        repo,
+        idx,
+        signer,
+        &from,
+        &to,
+        super::Mode::Resume,
+        Some(marker),
+        hook,
+    )
+    .map(Some)
+}
+
+/// Like [`super::retry_pending_report`], invoking `hook` at each boundary.
+pub fn retry_pending_report_with_hook<H: CheckoutFaultHook + ?Sized>(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    hook: &H,
+) -> Result<CheckoutReport, CliError> {
+    super::retry_pending_with_state_inner(repo, idx, signer, hook).map(|(report, _)| report)
+}
+
+/// Like [`super::retry_pending_with_state`], invoking `hook` at each boundary.
+pub fn retry_pending_with_state_and_hook<H: CheckoutFaultHook + ?Sized>(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    hook: &H,
+) -> Result<(CheckoutReport, Option<WcState>), CliError> {
+    super::retry_pending_with_state_inner(repo, idx, signer, hook)
+}
+
+#[cfg(test)]
+pub(super) use test_hook::{clear, set};
+
+#[cfg(test)]
+pub(super) mod test_hook {
+    use std::cell::RefCell;
+
+    use pqvcs_kernel::KernelError;
+
+    use super::{CheckoutFaultHook, Point};
+    use pqvcs_cli_core::error::CliError;
+
+    type Hook = Box<dyn FnMut(&Point) -> bool>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::wc::checkout) fn set(hook: impl FnMut(&Point) -> bool + 'static) {
+        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(in crate::wc::checkout) fn clear() {
+        HOOK.with(|h| *h.borrow_mut() = None);
+    }
+
+    #[derive(Debug, Default, Clone, Copy)]
+    pub(in crate::wc::checkout) struct ThreadLocalTestHook;
+
+    impl CheckoutFaultHook for ThreadLocalTestHook {
+        fn hit(&self, point: Point) -> Result<(), CliError> {
+            let stop = HOOK.with(|h| h.borrow_mut().as_mut().is_some_and(|f| f(&point)));
+            if stop {
+                Err(CliError::Kernel(KernelError::InvalidParams(
+                    "fault injected",
+                )))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn wait_for_retry(&self, _ms: u64) {}
+    }
 }

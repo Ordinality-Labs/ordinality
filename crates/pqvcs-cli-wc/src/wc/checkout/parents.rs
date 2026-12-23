@@ -8,7 +8,7 @@ use rustix::fs::{mkdirat, Mode as FsMode};
 
 use super::*;
 
-impl<'a> Ctx<'a> {
+impl<'a, H: CheckoutFaultHook + ?Sized> Ctx<'a, H> {
     /// Removes an empty wrong-case or normalization-alias ancestor directory so
     /// the target spelling can be created in its place. Never touches a
     /// non-empty directory; returns `false` if removal fails.
@@ -35,8 +35,8 @@ impl<'a> Ctx<'a> {
                 Err(e) if is_busy(&e) => {
                     if self.retry {
                         if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
+                            self.hook.hit(Point::RetryWait(path.to_vec()))?;
+                            self.hook.wait_for_retry(ms);
                             continue;
                         }
                     }

@@ -11,10 +11,18 @@ pub use pqvcs_cli_core::wc::{
     MAX_EXCLUDE_FILE_BYTES, MAX_GIT_CONFIG_BYTES, RESCUE_DESCRIPTION,
 };
 
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) mod test_support {
-    //! Shared working-copy test fixtures for `src/wc/**/tests.rs`.
+#[doc(hidden)]
+#[allow(
+    dead_code,
+    missing_docs,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
+pub mod test_support {
+    //! Shared working-copy test fixtures for `pqvcs-cli-wc` tests.
 
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -32,35 +40,35 @@ pub(crate) mod test_support {
     use crate::wc::scan::{snapshot_with, SnapshotReport};
     use crate::wc::state::Entry;
 
-    pub(crate) fn setup() -> Fixture {
+    pub fn setup() -> Fixture {
         let mut f = fixture();
         init(&mut f);
         f
     }
 
-    pub(crate) fn root(f: &Fixture) -> PathBuf {
+    pub fn root(f: &Fixture) -> PathBuf {
         f.repo.root().to_path_buf()
     }
 
-    pub(crate) fn write(f: &Fixture, path: &str, bytes: &[u8]) {
+    pub fn write(f: &Fixture, path: &str, bytes: &[u8]) {
         let p = root(f).join(path);
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, bytes).unwrap();
     }
 
-    pub(crate) fn read(f: &Fixture, path: &str) -> Option<Vec<u8>> {
+    pub fn read(f: &Fixture, path: &str) -> Option<Vec<u8>> {
         fs::read(root(f).join(path)).ok()
     }
 
-    pub(crate) fn snap_report(f: &mut Fixture) -> SnapshotReport {
+    pub fn snap_report(f: &mut Fixture) -> SnapshotReport {
         snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap()
     }
 
-    pub(crate) fn snap_changed(f: &mut Fixture) -> bool {
+    pub fn snap_changed(f: &mut Fixture) -> bool {
         snap_report(f).op.is_some()
     }
 
-    pub(crate) fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
+    pub fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
         store_file(
             f.repo.store(),
             f.repo.config().hash,
@@ -70,14 +78,14 @@ pub(crate) mod test_support {
         .unwrap()
     }
 
-    pub(crate) fn file(f: &Fixture, bytes: &[u8]) -> Entry {
+    pub fn file(f: &Fixture, bytes: &[u8]) -> Entry {
         Entry {
             kind: EntryKind::File,
             target: blob(f, bytes),
         }
     }
 
-    pub(crate) fn current_tree(f: &Fixture) -> ObjectId {
+    pub fn current_tree(f: &Fixture) -> ObjectId {
         let store = f.repo.store();
         let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
         Change::decode(&store.get(&view.working_copy).unwrap())
@@ -85,7 +93,7 @@ pub(crate) mod test_support {
             .tree
     }
 
-    pub(crate) fn record_restore(f: &mut Fixture, to: &ObjectId) -> ObjectId {
+    pub fn record_restore(f: &mut Fixture, to: &ObjectId) -> ObjectId {
         let from = current_tree(f);
         checkout::begin(&f.repo, &from, to).unwrap();
         let store = f.repo.store();
@@ -113,7 +121,7 @@ pub(crate) mod test_support {
         from
     }
 
-    pub(crate) fn assert_no_temp_files(dir: &Path) {
+    pub fn assert_no_temp_files(dir: &Path) {
         for e in fs::read_dir(dir).unwrap() {
             let e = e.unwrap();
             let name = e.file_name().to_string_lossy().into_owned();
@@ -125,7 +133,7 @@ pub(crate) mod test_support {
         }
     }
 
-    pub(crate) fn go(f: &mut Fixture, to: &ObjectId) -> CheckoutReport {
+    pub fn go(f: &mut Fixture, to: &ObjectId) -> CheckoutReport {
         let from = record_restore(f, to);
         let report = checkout::checkout(&f.repo, &mut f.idx, &f.device, &from, to).unwrap();
         assert!(!checkout::marker_path(&f.repo).exists());

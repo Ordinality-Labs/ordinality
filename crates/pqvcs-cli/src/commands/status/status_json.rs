@@ -10,7 +10,8 @@ use super::{
 use crate::display::escape;
 use crate::json::{self, Json};
 
-pub(super) fn render_status_json(status: &StatusReport) -> String {
+#[doc(hidden)]
+pub fn render_status_json(status: &StatusReport) -> String {
     let changes = status.changes.iter().map(path_change_json).collect();
     let conflicts = status
         .conflicts

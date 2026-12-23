@@ -775,7 +775,7 @@ fn repeating_a_rescue_for_the_same_tree_reuses_its_operation() {
     let parent = rescue_parent(f.repo.store(), &f.idx).unwrap();
     let entry = file(&f, b"local bytes");
     let cache = TreeCache::new(f.repo.store());
-    let mut ctx = Ctx::new(
+    let mut ctx = Ctx::new_with_hook(
         &f.repo,
         &mut f.idx,
         &f.device,
@@ -787,6 +787,7 @@ fn repeating_a_rescue_for_the_same_tree_reuses_its_operation() {
         cache,
         true,
         None,
+        &NoopFaultHook,
     )
     .unwrap();
     let items = vec![(b"a.txt".to_vec(), entry)];
@@ -1233,7 +1234,7 @@ fn link_targets_naming_tree_directories() {
     let old = WcState::default();
     let parent = f.idx.ops()[0].output_view.clone();
     let cache = TreeCache::new(f.repo.store());
-    let mut ctx = Ctx::new(
+    let mut ctx = Ctx::new_with_hook(
         &f.repo,
         &mut f.idx,
         &f.device,
@@ -1245,6 +1246,7 @@ fn link_targets_naming_tree_directories() {
         cache,
         false,
         None,
+        &NoopFaultHook,
     )
     .unwrap();
     assert!(ctx.link_names_dir(b"x/l", b"../d"));
@@ -1620,7 +1622,7 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
     )
     .unwrap();
     let parent = f.idx.ops()[0].output_view.clone();
-    let mut ctx = Ctx::new(
+    let mut ctx = Ctx::new_with_hook(
         &f.repo,
         &mut f.idx,
         &f.device,
@@ -1632,6 +1634,7 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
         cache,
         false,
         None,
+        &NoopFaultHook,
     )
     .unwrap();
     assert!(plan.unmat.contains_key(b"docs".as_slice()));
@@ -1658,7 +1661,7 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
     )
     .unwrap();
     let parent2 = f.idx.ops()[0].output_view.clone();
-    let mut ctx2 = Ctx::new(
+    let mut ctx2 = Ctx::new_with_hook(
         &f.repo,
         &mut f.idx,
         &f.device,
@@ -1670,6 +1673,7 @@ fn link_names_dir_ignores_case_clash_loser_directories() {
         cache2,
         false,
         None,
+        &NoopFaultHook,
     )
     .unwrap();
     assert!(plan2.unmat.contains_key(b"docs".as_slice()));
@@ -2270,7 +2274,7 @@ fn short_alias_reuses_cached_listings_and_handles_folding_mismatch() {
     let from = current_tree(&f);
     let parent = f.idx.ops()[0].output_view.clone();
     let cache = TreeCache::new(f.repo.store());
-    let mut ctx = Ctx::new(
+    let mut ctx = Ctx::new_with_hook(
         &f.repo,
         &mut f.idx,
         &f.device,
@@ -2282,6 +2286,7 @@ fn short_alias_reuses_cached_listings_and_handles_folding_mismatch() {
         cache,
         false,
         None,
+        &NoopFaultHook,
     )
     .unwrap();
     ctx.folding = NameFolding {
@@ -2358,7 +2363,7 @@ fn link_names_dir_uses_folded_index_when_folding_is_enabled() {
     let from = current_tree(&f);
     let parent = f.idx.ops()[0].output_view.clone();
     let cache = TreeCache::new(f.repo.store());
-    let mut ctx = Ctx::new(
+    let mut ctx = Ctx::new_with_hook(
         &f.repo,
         &mut f.idx,
         &f.device,
@@ -2370,6 +2375,7 @@ fn link_names_dir_uses_folded_index_when_folding_is_enabled() {
         cache,
         false,
         None,
+        &NoopFaultHook,
     )
     .unwrap();
     ctx.folding = NameFolding {
@@ -2399,7 +2405,7 @@ fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
 
     let wc_root = root(&f);
     let cache = TreeCache::new(f.repo.store());
-    let mut ctx = Ctx::new(
+    let mut ctx = Ctx::new_with_hook(
         &f.repo,
         &mut f.idx,
         &f.device,
@@ -2411,6 +2417,7 @@ fn stage_link_fallback_queues_pending_sync_and_commits_in_batch() {
         cache,
         false,
         None,
+        &NoopFaultHook,
     )
     .unwrap();
     ctx.force_link_fallback = true;

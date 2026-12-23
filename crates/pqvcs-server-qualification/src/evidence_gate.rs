@@ -375,7 +375,7 @@ fn supported_fault_lint_command(command: &str) -> bool {
         "clippy",
         "--locked",
         "-p",
-        "pqvcs-cli",
+        "pqvcs-cli-fault",
         "--all-targets",
         "--features",
         "fault-injection",
@@ -390,7 +390,7 @@ fn supported_fault_lint_command(command: &str) -> bool {
         "build.rustc-wrapper=''",
         "--locked",
         "-p",
-        "pqvcs-cli",
+        "pqvcs-cli-fault",
         "--all-targets",
         "--features",
         "fault-injection",
@@ -668,7 +668,7 @@ mod tests {
             platform,
             freeze: freeze(),
             lanes: Box::leak(lanes().into_boxed_slice()),
-            fault_feature_lint: LintFact { command: "cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings", exit_code: 0, artifact_sha256: SHA },
+            fault_feature_lint: LintFact { command: "cargo clippy --locked -p pqvcs-cli-fault --all-targets --features fault-injection -- -D warnings", exit_code: 0, artifact_sha256: SHA },
             production_negative_capability: NegativeCapabilityFact {
                 feature_refusals: 1,
                 startup_refusals: 1,
@@ -767,8 +767,8 @@ mod tests {
     #[test]
     fn fault_lint_command_identity_requires_the_supported_invocation() {
         for command in [
-            "cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings",
-            "cargo clippy --config build.rustc-wrapper='' --locked -p pqvcs-cli --all-targets --features fault-injection -- -D warnings",
+            "cargo clippy --locked -p pqvcs-cli-fault --all-targets --features fault-injection -- -D warnings",
+            "cargo clippy --config build.rustc-wrapper='' --locked -p pqvcs-cli-fault --all-targets --features fault-injection -- -D warnings",
         ] {
             let mut host = artifact(HostPlatform::Linux);
             host.fault_feature_lint.command = command;
@@ -777,8 +777,8 @@ mod tests {
 
         for command in [
             "echo --features fault-injection -D warnings",
-            "cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection-disabled -- -D warnings",
-            "cargo clippy --locked -p pqvcs-cli --all-targets --features fault-injection --features extra -- -D warnings",
+            "cargo clippy --locked -p pqvcs-cli-fault --all-targets --features fault-injection-disabled -- -D warnings",
+            "cargo clippy --locked -p pqvcs-cli-fault --all-targets --features fault-injection --features extra -- -D warnings",
         ] {
             let mut host = artifact(HostPlatform::Linux);
             host.fault_feature_lint.command = command;

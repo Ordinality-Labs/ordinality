@@ -234,10 +234,12 @@ fn verify_repo_with_progress(
 }
 
 /// One decoded Operation.
-struct Op {
-    signed: SignedRecord<LocalOperationRecord>,
-    rec: LocalOperationRecord,
-    id: ObjectId,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct Op {
+    pub signed: SignedRecord<LocalOperationRecord>,
+    pub rec: LocalOperationRecord,
+    pub id: ObjectId,
 }
 
 impl Op {
@@ -255,14 +257,17 @@ struct SignerKeys {
 }
 
 /// The state of one run of checks.
-struct Verify<'a> {
-    repo: &'a Repo,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct Verify<'a> {
+    pub repo: &'a Repo,
     /// The first failing Operation found so far, and why.
-    first: Option<(usize, String)>,
+    pub first: Option<(usize, String)>,
 }
 
 impl<'a> Verify<'a> {
-    fn new(repo: &'a Repo) -> Self {
+    #[doc(hidden)]
+    pub fn new(repo: &'a Repo) -> Self {
         Self { repo, first: None }
     }
 
@@ -865,7 +870,8 @@ impl<'a> Verify<'a> {
     /// Step 6: everything reachable from each Operation's outputs, in log
     /// order, so a bad object fails at the first Operation that reaches it
     /// (Requirement 16.5).
-    fn check_objects(&mut self, ops: &[Op]) -> Result<Walk<'a>, CliError> {
+    #[doc(hidden)]
+    pub fn check_objects(&mut self, ops: &[Op]) -> Result<Walk<'a>, CliError> {
         let mut walk = Walk::new(self.repo);
         for (k, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
             let secondary = if matches!(
@@ -895,7 +901,8 @@ impl<'a> Verify<'a> {
     /// The M3 bridge checks (Requirement 15). The mapping is replayed in
     /// Operation_Log order, with each sync record's commits parents first, so
     /// a commit is checked against exactly the mappings held when it was added.
-    fn check_bridge(&mut self, ops: &[Op], walk: &Walk) -> Result<(), CliError> {
+    #[doc(hidden)]
+    pub fn check_bridge(&mut self, ops: &[Op], walk: &Walk) -> Result<(), CliError> {
         let mut expected_format = match colocate::read_config(self.repo) {
             Ok(Some(bridge)) => Some(bridge.object_format),
             Ok(None) => None,
@@ -1066,7 +1073,8 @@ fn view_working_copy_tree(
 }
 /// The type's inputs, outputs and signer kind (design.md, Data Models,
 /// "Operation"). Init is first and only first.
-fn shape(op: &Op, position: usize) -> Result<(), String> {
+#[doc(hidden)]
+pub fn shape(op: &Op, position: usize) -> Result<(), String> {
     enum CreatedCount {
         Exact(&'static [usize]),
         AtLeast(usize),
@@ -1131,7 +1139,8 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
 }
 
 mod walk;
-use walk::{Expect, Walk};
+#[doc(hidden)]
+pub use walk::{Expect, Walk};
 
 fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
@@ -1150,6 +1159,3 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
-
-#[cfg(test)]
-mod tests;

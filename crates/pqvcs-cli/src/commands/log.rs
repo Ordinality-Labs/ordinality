@@ -31,8 +31,6 @@ use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
-#[cfg(test)]
-use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::git::{parse_commit_body, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
@@ -42,9 +40,11 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
 
 use super::file_diff;
-#[cfg(test)]
-use super::log_graph::GraphStyle;
-use super::log_graph::{self, GraphNode, RenderOptions};
+#[doc(hidden)]
+pub use super::log_graph::GraphStyle;
+#[doc(hidden)]
+pub use super::log_graph::RenderOptions;
+use super::log_graph::{self, GraphNode};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
 use crate::display::{escape, utf8_or_escape};
@@ -68,9 +68,11 @@ mod format;
 mod topo;
 
 pub(super) use format::render_git_operation;
+#[doc(hidden)]
+pub use format::resolve_render_options;
 use format::{
     changed_git_refs, classify_node, collect_conflicts, empty_format_output, normalize_op_type,
-    render_export_format, render_local_operation, resolve_render_options, ExportInput,
+    render_export_format, render_local_operation, ExportInput,
 };
 pub use format::{GraphStyleArg, LogFormat};
 
@@ -79,7 +81,9 @@ use topo::{
     topo_sort_revisions, TopoKey,
 };
 
-pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
+#[doc(hidden)]
+pub use crate::term::HEX_PREFIX;
+pub(crate) use crate::term::{CHANGE_PREFIX, RUN_PREFIX};
 /// Largest Delegation file read. A composite Delegation is about 6 KB.
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 /// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
@@ -257,35 +261,40 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_paged(&text, ctx)
 }
 
-struct RevisionQuery<'a> {
-    limit: usize,
-    revision: Option<&'a str>,
-    all: bool,
-    no_graph: bool,
-    format: LogFormat,
-    render_options: RenderOptions,
-    grep: Option<&'a str>,
-    author: Option<&'a str>,
-    template: Option<&'a LogTemplate>,
-    since_ms: Option<u64>,
-    until_ms: Option<u64>,
-    stat: bool,
-    name_status: bool,
-    reverse: bool,
-    paths: &'a [Vec<Vec<u8>>],
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct RevisionQuery<'a> {
+    pub limit: usize,
+    pub revision: Option<&'a str>,
+    pub all: bool,
+    pub no_graph: bool,
+    pub format: LogFormat,
+    pub render_options: RenderOptions,
+    pub grep: Option<&'a str>,
+    pub author: Option<&'a str>,
+    pub template: Option<&'a LogTemplate>,
+    pub since_ms: Option<u64>,
+    pub until_ms: Option<u64>,
+    pub stat: bool,
+    pub name_status: bool,
+    pub reverse: bool,
+    pub paths: &'a [Vec<Vec<u8>>],
 }
 
-pub(super) struct OpsQuery<'a> {
-    pub(super) limit: usize,
-    pub(super) op_type: Option<&'a str>,
-    pub(super) author: Option<&'a str>,
-    pub(super) since_ms: Option<u64>,
-    pub(super) until_ms: Option<u64>,
-    pub(super) reverse: bool,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct OpsQuery<'a> {
+    pub limit: usize,
+    pub op_type: Option<&'a str>,
+    pub author: Option<&'a str>,
+    pub since_ms: Option<u64>,
+    pub until_ms: Option<u64>,
+    pub reverse: bool,
 }
 
 /// What an Operation type is called in listings.
-pub(crate) fn type_name(t: u64) -> String {
+#[doc(hidden)]
+pub fn type_name(t: u64) -> String {
     match t {
         op_type::INIT => "init",
         op_type::SNAPSHOT => "snapshot",
@@ -319,12 +328,14 @@ pub(crate) struct RowDecorations<'a> {
 
 /// The first `n` characters of `s`, all of it when it is shorter. `s` is
 /// ASCII (hex or Change_ID letters).
-pub(crate) fn prefix(s: &str, n: usize) -> &str {
+#[doc(hidden)]
+pub fn prefix(s: &str, n: usize) -> &str {
     s.get(..n).unwrap_or(s)
 }
 
 /// `bytes` as lowercase hex, cut to `n` digits.
-pub(crate) fn hex_prefix(bytes: &[u8], n: usize) -> String {
+#[doc(hidden)]
+pub fn hex_prefix(bytes: &[u8], n: usize) -> String {
     prefix(&hex::encode(bytes), n).to_owned()
 }
 
@@ -389,12 +400,14 @@ struct ObservedIdentity {
     committer: Vec<u8>,
 }
 
-pub(super) struct GitOperationInfo {
-    pub(super) commits: usize,
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct GitOperationInfo {
+    pub commits: usize,
     /// Refs that differ from the previous Git_Sync_Record. A record holds
     /// every live ref, so this includes moves made in Git, not only the
     /// ref updates this Operation applied.
-    pub(super) refs_since_previous_sync: Vec<Vec<u8>>,
+    pub refs_since_previous_sync: Vec<Vec<u8>>,
 }
 
 struct GitMetadata {
@@ -403,12 +416,14 @@ struct GitMetadata {
     /// Git author and committer claims for Git_Observed_Revisions.
     observed: HashMap<ObjectId, ObservedIdentity>,
     /// Import/export information by Operation position.
-    pub(super) git_operations: HashMap<usize, GitOperationInfo>,
+    pub git_operations: HashMap<usize, GitOperationInfo>,
 }
 
 /// A repository opened for listing: the replayed Operation_Log, plus what
 /// the index doesn't keep (each Operation's time, Delegation and outputs).
-pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
+#[doc(hidden)]
+#[allow(missing_docs, missing_debug_implementations)]
+pub struct Listing<'a, S: ObjectStore = FsStore> {
     repo: &'a Repo,
     store: &'a S,
     idx: &'a OpIndex,
@@ -432,7 +447,8 @@ pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
 impl<'a> Listing<'a, FsStore> {
     /// Reads each Operation's time and Delegation from the index's replay;
     /// `find_you` supplies the Device_Key's Key_ID. Uses plain UTC presentation.
-    pub(crate) fn open(
+    #[doc(hidden)]
+    pub fn open(
         repo: &'a Repo,
         idx: &'a OpIndex,
         find_you: impl FnOnce(&Repo) -> Option<KeyId>,
@@ -454,7 +470,8 @@ impl<'a> Listing<'a, FsStore> {
 
 impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Opens a listing backed by `store` without eagerly reading Git objects.
-    pub(crate) fn open_with_store(
+    #[doc(hidden)]
+    pub fn open_with_store(
         repo: &'a Repo,
         store: &'a S,
         idx: &'a OpIndex,
@@ -524,8 +541,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             .as_ref()
             .ok_or(CliError::GitData("git metadata not loaded"))
     }
-
-    pub(super) fn git_operation_info(
+    #[doc(hidden)]
+    pub fn git_operation_info(
         &mut self,
         op: &IndexedOp,
     ) -> Result<Option<&GitOperationInfo>, CliError> {
@@ -538,7 +555,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// Revisions matching `query` in deterministic topological DAG order,
     /// rendered with an ASCII DAG graph by default or flat lines with
     /// `--no-graph`.
-    fn revisions(&mut self, query: &RevisionQuery<'_>) -> Result<String, CliError> {
+    #[doc(hidden)]
+    pub fn revisions(&mut self, query: &RevisionQuery<'_>) -> Result<String, CliError> {
         let view = self.view()?;
         if query.revision.is_none() && query.limit < usize::MAX {
             if query.limit == 0 {
@@ -549,7 +567,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             };
             return self.revisions_bounded(&view, query);
         }
-
         let (repo, store, idx) = (self.repo, self.store, self.idx);
         let mut changes: HashMap<ObjectId, Change> = HashMap::new();
         let mut selected = if query.all {
@@ -570,15 +587,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 None => return Ok(empty_format_output(query.format)),
             }
         };
-
         if query.limit == 0 || selected.is_empty() {
             return Ok(empty_format_output(query.format));
         }
-
         for id in &selected {
             ensure_change_cached(self.store, id, &mut changes)?;
         }
-
         if let Some(grep) = query.grep {
             let needle = grep.to_lowercase();
             selected.retain(|id| {
@@ -589,7 +603,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 })
             });
         }
-
         if let Some(author) = query.author {
             let needle = author.to_lowercase();
             let mut kept = HashSet::with_capacity(selected.len());
@@ -604,15 +617,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             }
             selected = kept;
         }
-
         if let Some(since) = query.since_ms {
             selected.retain(|id| changes.get(id).is_some_and(|change| change.time >= since));
         }
-
         if let Some(until) = query.until_ms {
             selected.retain(|id| changes.get(id).is_some_and(|change| change.time <= until));
         }
-
         if !query.paths.is_empty() && !selected.is_empty() {
             let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
             let mut kept = HashSet::with_capacity(selected.len());
@@ -630,11 +640,9 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             }
             selected = kept;
         }
-
         if selected.is_empty() {
             return Ok(empty_format_output(query.format));
         }
-
         // Compute effective parent edges within `selected` (nearest selected
         // ancestors), preserving edges when intermediate revisions are filtered.
         let mut effective_parents: HashMap<ObjectId, Vec<ObjectId>> =
@@ -643,7 +651,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             let parents = find_effective_parents(self.store, id, &selected, &mut changes)?;
             effective_parents.insert(id.clone(), parents);
         }
-
         let working_copy = view.as_ref().map(|v| v.working_copy.clone());
         let mut ordered = topo_sort_revisions(
             &selected,
@@ -1033,7 +1040,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Matching Operations, newest first (or oldest first with `--reverse`),
     /// at most `query.limit`.
-    pub(super) fn operations(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
+    #[doc(hidden)]
+    pub fn operations(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
         let want_op_type = query.op_type.map(normalize_op_type);
         let author_needle = query.author.map(str::to_lowercase);
         let mut tree_cache = TreeCache::new(self.repo.store());
@@ -1128,11 +1136,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// `<Change_ID prefix> <Revision prefix> <time> <signer>[ [tag]]  <description>`
     /// for a Revision.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn revision_row(
-        &mut self,
-        id: &ObjectId,
-        change: &Change,
-    ) -> Result<String, CliError> {
+    #[doc(hidden)]
+    pub fn revision_row(&mut self, id: &ObjectId, change: &Change) -> Result<String, CliError> {
         self.revision_row_with_prefixes(
             id,
             change,
@@ -1353,7 +1358,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// The workload ID of the Delegation `op` names, read from the run's
     /// `delegation` file, if that file is the one `op` names.
-    pub(super) fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
+    #[doc(hidden)]
+    pub fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
         if let Some(known) = self.workloads.get(run) {
             return known.clone();
         }
@@ -1381,7 +1387,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     }
 
     /// The Change stored at `id`.
-    pub(crate) fn change(&self, id: &ObjectId) -> Result<Change, CliError> {
+    #[doc(hidden)]
+    pub fn change(&self, id: &ObjectId) -> Result<Change, CliError> {
         let bytes = self.store.get(id)?;
         Ok(Change::decode(&bytes).map_err(KernelError::from)?)
     }
@@ -1802,12 +1809,7 @@ pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec
 
 /// A time in milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SSZ`
 /// (UTC), or `ms:<n>` when it is past the year 9999.
-pub(crate) fn format_time(ms: u64) -> String {
+#[doc(hidden)]
+pub fn format_time(ms: u64) -> String {
     format_utc_time(ms)
 }
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
-mod git_tests;

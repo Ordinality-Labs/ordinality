@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 
 mod blob_cache;
 
-use blob_cache::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
+#[doc(hidden)]
+pub use blob_cache::BlobCache;
+use blob_cache::BLAME_BLOB_CACHE_BUDGET_BYTES;
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::chunk::{open_file, read_file};
@@ -34,7 +36,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::file_diff::match_lines;
-use super::file_search::{is_binary_content, PatternMatcher, BINARY_SNIFF_LEN};
+#[doc(hidden)]
+pub use super::file_search::PatternMatcher;
+use super::file_search::{is_binary_content, BINARY_SNIFF_LEN};
 use super::integrate::load_change;
 use super::log::{
     format_time, hex_prefix, io_err, prefix, print, print_paged, warn_unreadable_key, Listing,
@@ -169,7 +173,8 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     }
 }
 
-pub(crate) fn annotate_with_listing<S: ObjectStore>(
+#[doc(hidden)]
+pub fn annotate_with_listing<S: ObjectStore>(
     repo: &Repo,
     idx: &crate::ops::OpIndex,
     listing: &mut Listing<'_, S>,
@@ -816,7 +821,8 @@ fn matches_filter(path: &[u8], prefix: &[u8]) -> bool {
         || (path.starts_with(prefix) && path.get(prefix.len()) == Some(&b'/'))
 }
 
-fn matches_any_filter(path: &[u8], filters: &[Vec<u8>]) -> bool {
+#[doc(hidden)]
+pub fn matches_any_filter(path: &[u8], filters: &[Vec<u8>]) -> bool {
     if filters.is_empty() {
         return true;
     }
@@ -846,7 +852,8 @@ fn join_names(names: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
+#[doc(hidden)]
+pub fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
     if bytes.is_empty() {
         return Vec::new();
     }
@@ -857,7 +864,8 @@ fn split_lines(bytes: &[u8]) -> Vec<&[u8]> {
         .collect()
 }
 
-fn parse_line_range(spec: &str) -> Result<(usize, usize), CliError> {
+#[doc(hidden)]
+pub fn parse_line_range(spec: &str) -> Result<(usize, usize), CliError> {
     let (start_str, end_str) = spec.split_once(',').ok_or_else(|| {
         CliError::InvalidPattern(format!("invalid line range '{spec}': expected START,END"))
     })?;
@@ -883,7 +891,8 @@ fn parse_line_range(spec: &str) -> Result<(usize, usize), CliError> {
 /// inspecting at most [`BINARY_SNIFF_LEN`] leading bytes, and matching text
 /// lines across chunk boundaries with identical line-splitting semantics to
 /// [`split_lines`].
-fn search_file_streaming(
+#[doc(hidden)]
+pub fn search_file_streaming(
     store: &dyn ObjectStore,
     target: &ObjectId,
     matcher: &PatternMatcher,
@@ -970,6 +979,3 @@ fn bytes_to_json_str(bytes: &[u8]) -> Cow<'_, str> {
         Err(_) => Cow::Owned(escape(bytes)),
     }
 }
-
-#[cfg(test)]
-mod tests;

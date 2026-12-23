@@ -41,7 +41,8 @@ pub enum LogFormat {
     Mermaid,
 }
 
-pub(super) fn resolve_render_options(
+#[doc(hidden)]
+pub fn resolve_render_options(
     graph_style: GraphStyleArg,
     use_color: bool,
     is_terminal: bool,

@@ -34,7 +34,7 @@ use std::io::{self, Write};
 use std::ops::Bound::{Excluded, Included};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-#[cfg(any(test, not(feature = "fault-injection")))]
+#[cfg(test)]
 use std::time::Duration;
 
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
@@ -73,17 +73,6 @@ pub use pqvcs_cli_core::wc::RESCUE_DESCRIPTION;
 /// The waits between tries of a rename or removal that fails with access
 /// denied or a sharing violation (Requirement 9.5).
 pub const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOFF_MS;
-
-/// Waits between checkout retry attempts in production; unit tests and
-/// fault-injection builds skip the wall-clock delay while keeping the retry
-/// schedule and fault hooks intact.
-#[cfg(not(any(test, feature = "fault-injection")))]
-fn wait_for_retry(ms: u64) {
-    std::thread::sleep(Duration::from_millis(ms));
-}
-
-#[cfg(any(test, feature = "fault-injection"))]
-fn wait_for_retry(_ms: u64) {}
 
 /// Reasons this module records besides those in [`state::reason`] and
 /// [`Problem::reason`].
@@ -142,18 +131,16 @@ pub struct CheckoutReport {
     pub left: Vec<Vec<u8>>,
 }
 
-/// The test-only fault-injection hook (design.md, "Testing Strategy"): a
-/// closure called at each point below that can stop the command there, as a
-/// crash would. Built only for unit tests and with the `fault-injection`
-/// feature, which is off by default.
-#[cfg(any(test, feature = "fault-injection"))]
+/// Checkout crash-safety fault-injection hook trait and zero-sized no-op default.
 pub mod fault;
 
-/// Normal builds: the points exist and do nothing.
-#[cfg(not(any(test, feature = "fault-injection")))]
-mod fault;
+use fault::{CheckoutFaultHook, NoopFaultHook, Point};
 
-use fault::Point;
+#[cfg(not(test))]
+const DEFAULT_HOOK: &NoopFaultHook = &NoopFaultHook;
+
+#[cfg(test)]
+const DEFAULT_HOOK: &fault::test_hook::ThreadLocalTestHook = &fault::test_hook::ThreadLocalTestHook;
 
 /// The path of `.ord/checkout-pending`.
 pub fn marker_path(repo: &Repo) -> PathBuf {
@@ -241,14 +228,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
 /// directories before Step 4 mutates the working copy), one per line, with LF
 /// endings. It is written to a temporary file and renamed into place.
 pub fn begin(repo: &Repo, from: &ObjectId, to: &ObjectId) -> Result<(), CliError> {
-    let marker = Marker {
-        from: from.clone(),
-        to: to.clone(),
-        nonce: Some(random_hex()?),
-        dirty: MarkerDirty::Pending,
-    };
-    write_marker(repo, &marker)?;
-    fault::hit(Point::MarkerWritten)
+    fault::begin_with_hook(repo, from, to, DEFAULT_HOOK)
 }
 
 /// Reads the marker: `None` when there is none.
@@ -350,9 +330,7 @@ pub fn checkout(
     from: &ObjectId,
     to: &ObjectId,
 ) -> Result<CheckoutReport, CliError> {
-    fault::hit(Point::Started)?;
-    let marker = read_marker(repo)?;
-    run(repo, idx, signer.resolve()?, from, to, Mode::Normal, marker)
+    fault::checkout_with_hook(repo, idx, signer, from, to, DEFAULT_HOOK)
 }
 
 /// Finishes or discards a Checkout that a crash interrupted (Requirement
@@ -379,21 +357,7 @@ pub fn resume_report(
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
 ) -> Result<Option<CheckoutReport>, CliError> {
-    let Some(marker) = read_marker(repo)? else {
-        return Ok(None);
-    };
-    let recorded = match idx.current_view().cloned() {
-        Some(view) => working_copy_tree(repo.store(), &view)? == marker.to,
-        None => false,
-    };
-    if !recorded {
-        remove_marker(repo)?;
-        return Ok(None);
-    }
-    let from = marker.from.clone();
-    let to = marker.to.clone();
-    let signer = signer.resolve()?;
-    run(repo, idx, signer, &from, &to, Mode::Resume, Some(marker)).map(Some)
+    fault::resume_report_with_hook(repo, idx, signer, DEFAULT_HOOK)
 }
 
 /// Tries each Pending_Path once more, before the command's Snapshot
@@ -423,6 +387,15 @@ pub fn retry_pending_with_state(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &(impl SignerProvider + ?Sized),
+) -> Result<(CheckoutReport, Option<WcState>), CliError> {
+    retry_pending_with_state_inner(repo, idx, signer, DEFAULT_HOOK)
+}
+
+pub(super) fn retry_pending_with_state_inner<H: CheckoutFaultHook + ?Sized>(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    hook: &H,
 ) -> Result<(CheckoutReport, Option<WcState>), CliError> {
     let Some(old) = WcState::load_optional(repo)? else {
         return Ok((CheckoutReport::default(), None));
@@ -459,8 +432,8 @@ pub fn retry_pending_with_state(
         .map(|(p, _)| p.clone())
         .collect();
     let cache = TreeCache::new(store);
-    let mut ctx = Ctx::new(
-        repo, idx, signer, old, parent, &tree, &tree, to_unmat, cache, false, None,
+    let mut ctx = Ctx::new_with_hook(
+        repo, idx, signer, old, parent, &tree, &tree, to_unmat, cache, false, None, hook,
     )?;
 
     let mut removed_pending: Vec<Vec<u8>> = Vec::new();
@@ -1221,10 +1194,11 @@ type Listing = HashMap<Vec<u8>, Vec<Vec<u8>>>;
 type StagedLink = (PathBuf, bool, PendingSync);
 
 /// One Checkout's working state.
-struct Ctx<'a> {
+struct Ctx<'a, H: CheckoutFaultHook + ?Sized = NoopFaultHook> {
     repo: &'a Repo,
     idx: &'a mut OpIndex,
     signer: &'a Signer,
+    hook: &'a H,
     params: ChunkerParams,
     /// WC_State as loaded: what is stored for each path.
     old: WcState,
@@ -1294,9 +1268,9 @@ struct Ctx<'a> {
     remaining_blob_uses: HashMap<ObjectId, usize>,
 }
 
-impl<'a> Ctx<'a> {
+impl<'a, H: CheckoutFaultHook + ?Sized> Ctx<'a, H> {
     #[allow(clippy::too_many_arguments)]
-    fn new(
+    fn new_with_hook(
         repo: &'a Repo,
         idx: &'a mut OpIndex,
         signer: &'a Signer,
@@ -1308,6 +1282,7 @@ impl<'a> Ctx<'a> {
         cache: TreeCache<'a>,
         retry: bool,
         temp_nonce: Option<String>,
+        hook: &'a H,
     ) -> Result<Self, CliError> {
         let folding = repo.config().name_folding();
         let mut folded: HashMap<Vec<u8>, Vec<ObjectId>> = HashMap::new();
@@ -1330,6 +1305,7 @@ impl<'a> Ctx<'a> {
             repo,
             idx,
             signer,
+            hook,
             params: ChunkerParams::default(),
             next: old.clone(),
             old,
@@ -1915,12 +1891,12 @@ impl<'a> Ctx<'a> {
             change: change_id,
             paths,
         });
-        fault::hit(Point::RescueRecorded)
+        self.hook.hit(Point::RescueRecorded)
     }
 
     fn path_done(&mut self) -> Result<(), CliError> {
         self.done = self.done.saturating_add(1);
-        fault::hit(Point::PathDone(self.done))
+        self.hook.hit(Point::PathDone(self.done))
     }
 
     /// Removes the records at, below and (leaf records) above `path`.
@@ -2682,7 +2658,7 @@ impl<'a> Ctx<'a> {
             // the checkout, this item's synced temp file remains on disk as an
             // abandoned temp for recovery while any remaining items in the
             // batch are cleaned up by the caller's `BatchGuard`.
-            fault::hit(Point::TempCreated(path.to_vec()))?;
+            self.hook.hit(Point::TempCreated(path.to_vec()))?;
         }
 
         let mut staged_guard = StagedGuard(Some(staged));
@@ -2780,8 +2756,8 @@ impl<'a> Ctx<'a> {
                 Err(err) if is_busy(&err) => {
                     if self.retry {
                         if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
+                            self.hook.hit(Point::RetryWait(path.to_vec()))?;
+                            self.hook.wait_for_retry(ms);
                             retrying = true;
                             continue;
                         }
@@ -3017,7 +2993,8 @@ fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, Cli
         .working_copy)
 }
 
-fn run(
+#[allow(clippy::too_many_arguments)]
+fn run<H: CheckoutFaultHook + ?Sized>(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
@@ -3025,6 +3002,7 @@ fn run(
     to: &ObjectId,
     mode: Mode,
     mut marker: Option<Marker>,
+    hook: &H,
 ) -> Result<CheckoutReport, CliError> {
     let marker_nonce = marker.as_ref().and_then(|m| m.nonce.clone());
     let store = repo.store();
@@ -3053,7 +3031,7 @@ fn run(
     )?;
     let diff = cache.diff_trees_with(from, to, EmptyDirs::Omit)?;
     let to_unmat: BTreeSet<Vec<u8>> = plan.unmat.keys().cloned().collect();
-    let mut ctx = Ctx::new(
+    let mut ctx = Ctx::new_with_hook(
         repo,
         idx,
         signer,
@@ -3065,6 +3043,7 @@ fn run(
         cache,
         true,
         marker_nonce.clone(),
+        hook,
     )?;
 
     // Step 1: the changes. A source leaf goes when the target has another

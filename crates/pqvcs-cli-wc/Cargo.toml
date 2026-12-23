@@ -14,9 +14,6 @@ doctest = false
 # --no-default-features gives the Interim_Build (interim algorithm ID).
 default = ["mldsa-context", "pqvcs-cli-core/default", "pqvcs-kernel/default"]
 mldsa-context = ["pqvcs-cli-core/mldsa-context", "pqvcs-kernel/mldsa-context"]
-# Test-only hooks that stop a Checkout at chosen points (design.md, "Testing Strategy").
-# Off by default; never in a release build.
-fault-injection = []
 
 [dependencies]
 pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }

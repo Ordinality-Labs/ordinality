@@ -332,7 +332,8 @@ fn revision_digits(hash: HashAlgorithm, expr: &str) -> Option<&str> {
     (is_hex && digits.len() >= MIN_REVISION_PREFIX).then_some(digits)
 }
 
-fn by_revision_prefix(
+#[doc(hidden)]
+pub fn by_revision_prefix(
     idx: &OpIndex,
     view: Option<&View>,
     prefix: &str,
@@ -1884,8 +1885,3 @@ fn cached_tree_lookup(
     cache.insert(root.clone(), entry.clone());
     Ok(entry)
 }
-
-/// Signature-dependent tests: they record signed Operations, so they run in
-/// both builds (the `backend_tests` marker of issue #20).
-#[cfg(test)]
-mod backend_tests;

@@ -1621,8 +1621,8 @@ jobs:
         run: cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-keystore -p pqvcs-sign -p pqvcs-cli
       - name: Test interim backend (--no-default-features)
         run: cargo nextest run --locked --profile ci -p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli -p pqvcs-keystore --no-default-features --lib --test integration --test backend_integration -E 'test(backend_)'
-      - name: Test fault injection (pqvcs-cli)
-        run: cargo nextest run --locked --profile ci -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
+      - name: Test fault injection (pqvcs-cli-fault)
+        run: cargo nextest run --locked --profile ci -p pqvcs-cli-fault --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)'
       - name: Smoke-test pqvcs-sign locally on macOS
         run: |
           onramp_bash=""

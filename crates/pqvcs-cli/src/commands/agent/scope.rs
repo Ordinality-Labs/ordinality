@@ -27,7 +27,8 @@ pub(crate) use crate::prefs::normalize_scope_pattern;
 
 /// Builds the signed `DelegationScope.patterns` list from validated `--scope`
 /// and `--deny-path` arguments. Defaults to `**` only when `--scope` is omitted.
-pub(super) fn build_delegation_patterns(
+#[doc(hidden)]
+pub fn build_delegation_patterns(
     scopes: &[String],
     deny_paths: &[String],
 ) -> Result<Vec<Vec<u8>>, CliError> {
