@@ -48,9 +48,39 @@ use serde_json::{json, Value};
 /// Schema/version identifier for serialized per-lane or per-shard evidence files.
 pub const LANE_EVIDENCE_SCHEMA_VERSION: &str = "m4-feature-qualification-lane-evidence/v1";
 
-/// Nextest count-based partition specification (`count:<index>/<total>`).
+/// Nextest partition strategy (`count` or `hash`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PartitionStrategy {
+    /// Per-binary count partitioning (`count:<index>/<total>`).
+    Count,
+    /// Test-name hash partitioning (`hash:<index>/<total>`).
+    Hash,
+}
+
+impl PartitionStrategy {
+    /// Canonical CLI and JSON identifier for this partition strategy.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Count => "count",
+            Self::Hash => "hash",
+        }
+    }
+
+    /// Parse a partition strategy identifier (`count` or `hash`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "count" => Some(Self::Count),
+            "hash" => Some(Self::Hash),
+            _ => None,
+        }
+    }
+}
+
+/// Nextest partition specification (`count:<index>/<total>` or `hash:<index>/<total>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PartitionSpec {
+    /// Partitioning strategy (`count` or `hash`).
+    pub strategy: PartitionStrategy,
     /// 1-based shard index.
     pub index: u32,
     /// Total number of shards.
@@ -58,16 +88,21 @@ pub struct PartitionSpec {
 }
 
 impl PartitionSpec {
-    /// Parse a `count:<index>/<total>` partition specification.
+    /// Parse a `count:<index>/<total>` or `hash:<index>/<total>` partition specification.
     pub fn parse(raw: &str) -> Result<Self, AdapterError> {
-        let Some(rest) = raw.strip_prefix("count:") else {
+        let Some((strategy_raw, rest)) = raw.split_once(':') else {
             return Err(AdapterError::InvalidArgs(format!(
-                "invalid --partition value {raw:?}; expected count:<k>/<n>"
+                "invalid --partition value {raw:?}; expected count:<k>/<n> or hash:<k>/<n>"
+            )));
+        };
+        let Some(strategy) = PartitionStrategy::parse(strategy_raw) else {
+            return Err(AdapterError::InvalidArgs(format!(
+                "invalid --partition value {raw:?}; expected count:<k>/<n> or hash:<k>/<n>"
             )));
         };
         let Some((index_raw, total_raw)) = rest.split_once('/') else {
             return Err(AdapterError::InvalidArgs(format!(
-                "invalid --partition value {raw:?}; expected count:<k>/<n>"
+                "invalid --partition value {raw:?}; expected count:<k>/<n> or hash:<k>/<n>"
             )));
         };
         let index = index_raw.parse::<u32>().map_err(|_| {
@@ -85,12 +120,16 @@ impl PartitionSpec {
                 "invalid --partition range {raw:?}; expected 1 <= k <= n"
             )));
         }
-        Ok(Self { index, total })
+        Ok(Self {
+            strategy,
+            index,
+            total,
+        })
     }
 
     /// Render the nextest `--partition` argument value.
     pub fn as_arg(self) -> String {
-        format!("count:{}/{}", self.index, self.total)
+        format!("{}:{}/{}", self.strategy.as_str(), self.index, self.total)
     }
 }
 
@@ -1033,7 +1072,11 @@ fn lane_evidence_filename(lane: RunKind, partition: Option<PartitionSpec>) -> St
 
 fn serialize_lane_evidence(recorded: &RecordedLaneEvidence) -> Result<Vec<u8>, AdapterError> {
     let partition_json = match recorded.partition {
-        Some(spec) => json!({ "index": spec.index, "total": spec.total }),
+        Some(spec) => json!({
+            "strategy": spec.strategy.as_str(),
+            "index": spec.index,
+            "total": spec.total,
+        }),
         None => Value::Null,
     };
     let listed_tests: Vec<Value> = recorded
@@ -1131,6 +1174,21 @@ fn parse_lane_evidence(input: &str, path: &Path) -> Result<RecordedLaneEvidence,
     let partition = match value.get("partition") {
         None | Some(Value::Null) => None,
         Some(Value::Object(obj)) => {
+            let strategy = match obj.get("strategy") {
+                None | Some(Value::Null) => PartitionStrategy::Count,
+                Some(Value::String(raw)) => PartitionStrategy::parse(raw).ok_or_else(|| {
+                    evidence_error(
+                        "lane-evidence",
+                        format!("{label}: invalid partition.strategy {raw:?}"),
+                    )
+                })?,
+                Some(_) => {
+                    return Err(evidence_error(
+                        "lane-evidence",
+                        format!("{label}: invalid partition.strategy"),
+                    ));
+                }
+            };
             let index = obj
                 .get("index")
                 .and_then(Value::as_u64)
@@ -1151,7 +1209,11 @@ fn parse_lane_evidence(input: &str, path: &Path) -> Result<RecordedLaneEvidence,
                     format!("{label}: invalid partition range {index}/{total}"),
                 ));
             }
-            Some(PartitionSpec { index, total })
+            Some(PartitionSpec {
+                strategy,
+                index,
+                total,
+            })
         }
         Some(_) => {
             return Err(evidence_error(
@@ -1596,10 +1658,23 @@ pub fn verify_evidence_dir(evidence_dir: &Path) -> Result<QualificationVerificat
             ));
         }
 
-        let expected_total = records[0].partition.expect("partitioned").total;
+        let first_spec = records[0].partition.expect("partitioned");
+        let expected_strategy = first_spec.strategy;
+        let expected_total = first_spec.total;
         let mut by_index: BTreeMap<u32, RecordedLaneEvidence> = BTreeMap::new();
         for record in records {
             let spec = record.partition.expect("partitioned");
+            if spec.strategy != expected_strategy {
+                return Err(evidence_error(
+                    "partition",
+                    format!(
+                        "{} shard strategy mismatch: expected {}, got {}",
+                        kind.id(),
+                        expected_strategy.as_str(),
+                        spec.strategy.as_str()
+                    ),
+                ));
+            }
             if spec.total != expected_total {
                 return Err(evidence_error(
                     "partition",
