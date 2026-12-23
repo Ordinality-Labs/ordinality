@@ -10,7 +10,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, OnceLock};
 
 use pqvcs_cli::git::config::{AutoCrlf, Eol};
 use pqvcs_cli::ops::OpIndex;
@@ -283,6 +283,38 @@ impl RepoTemplate {
     }
 }
 
+static COLOCATED_REPO: OnceLock<RepoTemplate> = OnceLock::new();
+static COLOCATED_WITH_SAVE_REPO: OnceLock<RepoTemplate> = OnceLock::new();
+
+/// Instantiates a fresh colocated repository (`init_git(..., "false")` +
+/// `ord init`) from a process-wide [`RepoTemplate`].
+pub fn colocated_repo(name: &str) -> OrdHarness {
+    COLOCATED_REPO
+        .get_or_init(|| {
+            RepoTemplate::sharing_keys("shared-colocated-repo", super::shared_keys(), |ord| {
+                init_git(ord, "false");
+                ok(ord_command(ord, &["init"]));
+            })
+        })
+        .instantiate(name)
+}
+
+/// Instantiates a fresh colocated repository with one baseline `ord save`
+/// (`note.txt = "first\n"`, message `"first"`) from a process-wide
+/// [`RepoTemplate`].
+pub fn colocated_with_save_repo(name: &str) -> OrdHarness {
+    COLOCATED_WITH_SAVE_REPO
+        .get_or_init(|| {
+            RepoTemplate::sharing_keys("shared-colocated-saved-repo", super::shared_keys(), |ord| {
+                init_git(ord, "false");
+                ok(ord_command(ord, &["init"]));
+                fs::write(ord.work().join("note.txt"), b"first\n").unwrap();
+                ok(ord_command(ord, &["save", "-m", "first"]));
+            })
+        })
+        .instantiate(name)
+}
+
 pub fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
     let mut command = ord.command(args);
     isolate_git(&mut command, ord);
@@ -320,34 +352,43 @@ pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
         .collect()
 }
 
+static CACHED_PROBE_EXE: OnceLock<(TestDir, PathBuf)> = OnceLock::new();
+
+fn cached_probe_exe() -> &'static Path {
+    &CACHED_PROBE_EXE
+        .get_or_init(|| {
+            let exe_dir = TestDir::new_executable("git-probe");
+            let bin = exe_dir.path().join("probe bin");
+            fs::create_dir(&bin).unwrap();
+            #[cfg(windows)]
+            let exe = bin.join("git.exe");
+            #[cfg(not(windows))]
+            let exe = bin.join("git");
+            let shim = test_git_shim("probe_git");
+            if fs::hard_link(&shim, &exe).is_err() {
+                fs::copy(&shim, &exe).unwrap();
+            }
+            (exe_dir, exe)
+        })
+        .1
+}
+
 pub struct GitProbe {
     pub exe: PathBuf,
     real_git: PathBuf,
     trace: PathBuf,
-    _exe_dir: TestDir,
 }
 
 impl GitProbe {
     pub fn new(ord: &OrdHarness) -> Self {
         let real_git = git_executable().to_path_buf();
-        let exe_dir = TestDir::new_executable("git-probe");
-        let bin = exe_dir.path().join("probe bin");
-        fs::create_dir(&bin).unwrap();
-        #[cfg(windows)]
-        let exe = bin.join("git.exe");
-        #[cfg(not(windows))]
-        let exe = bin.join("git");
-        let shim = test_git_shim("probe_git");
-        if fs::hard_link(&shim, &exe).is_err() {
-            fs::copy(&shim, &exe).unwrap();
-        }
+        let exe = cached_probe_exe().to_path_buf();
         let trace = ord.dir().join("git-starts");
         fs::write(&trace, "").unwrap();
         Self {
             exe,
             real_git,
             trace,
-            _exe_dir: exe_dir,
         }
     }
 

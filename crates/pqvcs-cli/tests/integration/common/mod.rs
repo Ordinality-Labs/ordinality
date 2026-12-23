@@ -48,36 +48,20 @@ pub fn shared_keys() -> &'static OrdHarness {
 /// removed on drop.
 pub struct TestDir(PathBuf);
 
-#[cfg(any(target_os = "linux", test))]
-pub fn disk_tmp_disabled(value: Option<&OsStr>) -> bool {
-    value.is_some_and(|raw| {
-        let text = raw.to_string_lossy();
-        let trimmed = text.trim();
-        !trimmed.is_empty() && trimmed != "0"
-    })
-}
-
-#[cfg(target_os = "linux")]
-pub fn disk_tmp_requested() -> bool {
-    disk_tmp_disabled(std::env::var_os("ORD_TEST_DISK_TMP").as_deref())
-}
+#[allow(unused_imports)]
+pub use pqvcs_cli::test_tmp::{disk_tmp_disabled, disk_tmp_requested};
 
 impl TestDir {
     /// Creates a unique directory removed on drop. On Linux, places it under
     /// `/dev/shm` when `/dev/shm` exists and is writable unless
     /// `ORD_TEST_DISK_TMP` is set, falling back to [`std::env::temp_dir`].
     pub fn new(name: &str) -> Self {
-        #[cfg(target_os = "linux")]
-        if !disk_tmp_requested() {
-            let shm = Path::new("/dev/shm");
-            if shm.is_dir() {
-                let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-                let p = shm.join(format!("pqvcs-cli-{name}-{}-{n}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&p);
-                if std::fs::create_dir_all(&p).is_ok() {
-                    return Self(p);
-                }
-            }
+        let root = pqvcs_cli::test_tmp::temp_root();
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let p = root.join(format!("pqvcs-cli-{name}-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        if std::fs::create_dir_all(&p).is_ok() {
+            return Self(p);
         }
         Self::new_on_disk(name)
     }
@@ -86,7 +70,8 @@ impl TestDir {
     /// [`std::env::temp_dir`], opting out of Linux `/dev/shm` tmpfs storage.
     pub fn new_on_disk(name: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("pqvcs-cli-{name}-{}-{n}", std::process::id()));
+        let p = pqvcs_cli::test_tmp::executable_root()
+            .join(format!("pqvcs-cli-{name}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         Self(p)

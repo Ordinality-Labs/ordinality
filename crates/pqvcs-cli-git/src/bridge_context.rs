@@ -155,9 +155,20 @@ impl BridgeContext {
 /// Repository that isn't colocated, or whose bridge is off because Git is
 /// missing or refused ownership, has only the Windows rule. `sparse_paths`
 /// itself starts no Git process when sparse checkout is off.
-pub fn git_wc_rules(
+pub fn git_wc_rules(repo: &Repo, ctx: Option<&mut BridgeContext>) -> Result<GitWcRules, CliError> {
+    git_wc_rules_inner(repo, ctx, true)
+}
+
+/// Like [`git_wc_rules`], but strictly read-only: reuses a valid
+/// `.ord/git/config-cache` without writing one on cache miss.
+pub fn git_wc_rules_read_only(repo: &Repo) -> Result<GitWcRules, CliError> {
+    git_wc_rules_inner(repo, None, false)
+}
+
+fn git_wc_rules_inner(
     repo: &Repo,
     mut ctx: Option<&mut BridgeContext>,
+    write_cache_on_miss: bool,
 ) -> Result<GitWcRules, CliError> {
     let mut rules = GitWcRules::default();
     if !colocate::is_colocated(repo) {
@@ -201,12 +212,19 @@ pub fn git_wc_rules(
                 Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
                 Err(error) => return Err(error),
             },
-            None => match config::find_and_read(repo) {
-                Ok(config::FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
-                Ok(config::FoundGitConfig::Unavailable(_))
-                | Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
-                Err(error) => return Err(error),
-            },
+            None => {
+                let found = if write_cache_on_miss {
+                    config::find_and_read(repo)
+                } else {
+                    config::find_and_read_read_only(repo)
+                };
+                match found {
+                    Ok(config::FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+                    Ok(config::FoundGitConfig::Unavailable(_))
+                    | Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
+                    Err(error) => return Err(error),
+                }
+            }
         };
         rules.symlinks_as_files |= !cfg.symlinks;
         (git, cfg)

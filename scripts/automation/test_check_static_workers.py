@@ -279,7 +279,7 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             any("scripts/automation" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
             f"unexpected scripts/automation unittest run in --ci-static: {records}",
         )
-        worker_b_records = [r for r in records if r["args"] != ["scripts/check_fmt.py"]]
+        worker_b_records = [r for r in records if r["args"][:1] != ["scripts/check_fmt.py"]]
         self.assertTrue(worker_b_records)
         for rec in worker_b_records:
             self.assertEqual(
@@ -345,7 +345,7 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             for line in py_log.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
-        worker_b_records = [r for r in records if r["args"] != ["scripts/check_fmt.py"]]
+        worker_b_records = [r for r in records if r["args"][:1] != ["scripts/check_fmt.py"]]
         self.assertTrue(worker_b_records)
         for rec in worker_b_records:
             self.assertEqual(
