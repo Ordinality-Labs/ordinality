@@ -2386,6 +2386,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             }),
             size: 6,
             mtime_ns: 1,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -2396,6 +2397,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             },
             size: 4,
             mtime_ns: 1,
+            fingerprint: None,
         },
     );
     state.save(&f.repo).unwrap();
@@ -2429,6 +2431,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.save(&f.repo).unwrap();
@@ -2461,6 +2464,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -2476,6 +2480,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             },
             size: 1,
             mtime_ns: 1,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -2487,6 +2492,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.save(&f.repo).unwrap();
