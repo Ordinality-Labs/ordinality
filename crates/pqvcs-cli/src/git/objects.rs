@@ -323,7 +323,7 @@ fn read_cat_file_response(
 }
 
 /// An entry in a Git tree.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GitTreeEntry {
     /// The entry's Git mode.
     pub mode: u64,
