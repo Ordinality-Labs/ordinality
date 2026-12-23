@@ -89,7 +89,7 @@ fn read_locked_run_id(file: &mut File) -> String {
     }
 }
 
-/// Persists the workspace name associated with `run` in `.sor/runs/<run>/workspace`.
+/// Persists the workspace name associated with `run` in `.ord/runs/<run>/workspace`.
 pub(super) fn write_run_workspace(
     repo: &Repo,
     run: &[u8; 16],

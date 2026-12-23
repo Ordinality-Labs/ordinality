@@ -920,7 +920,7 @@ is branch_name, branch_alg, branch_digest; each tag is tag_name, tag_alg, tag_di
     let keys = parse(KEY_IDS);
     let mut out = Out::new(&format!(
         "Golden vectors for signer public key files (pqvcs/publickey/v1), the content of
-.sor/signers/<Key_ID hex>. Part of the open file-format spec. Fields after the domain tag: one
+.ord/signers/<Key_ID hex>. Part of the open file-format spec. Fields after the domain tag: one
 Typed_Public_Key, the algorithm ID it is bound to (bytes), then the key (bytes: the ML-DSA-87 key,
 followed by the 97-byte uncompressed ECDSA P-384 point for composite keys). The keys and Key_IDs
 are vectors/keys/key-ids.txt's. These files are neither hashed nor signed.

@@ -812,11 +812,11 @@ struct StoreSnapshot {
 }
 
 fn store_snapshot(ord: &OrdHarness) -> StoreSnapshot {
-    let sor_dir = ord.work().join(".sor");
-    let oplog = fs::read(sor_dir.join("oplog")).unwrap();
-    let wc_state = fs::read(sor_dir.join("wc-state")).ok();
+    let ord_dir = ord.work().join(".ord");
+    let oplog = fs::read(ord_dir.join("oplog")).unwrap();
+    let wc_state = fs::read(ord_dir.join("wc-state")).ok();
     let mut objects = std::collections::BTreeMap::new();
-    let objects_dir = sor_dir.join("objects");
+    let objects_dir = ord_dir.join("objects");
     collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
     StoreSnapshot {
         oplog,

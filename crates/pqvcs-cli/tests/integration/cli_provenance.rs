@@ -285,8 +285,8 @@ fn provenance_fails_on_tampered_operation_log() {
     let save = sor.run(["save", "-m", "initial"]);
     assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
 
-    // Tamper with a byte inside `.sor/oplog` so signature/frame verification fails.
-    let oplog_path = sor.work().join(".sor/oplog");
+    // Tamper with a byte inside `.ord/oplog` so signature/frame verification fails.
+    let oplog_path = sor.work().join(".ord/oplog");
     let mut bytes = fs::read(&oplog_path).unwrap();
     assert!(bytes.len() > 32);
     let idx = bytes.len() / 2;

@@ -184,7 +184,7 @@ impl Canonical for Tree {
 /// Rejected: an empty name; more than [`MAX_NAME_LEN`] bytes; `.` and `..`;
 /// any `/` or zero byte; and any name that, after removing trailing spaces
 /// and periods and folding with [`fold`] (ASCII uppercase when the name isn't
-/// valid UTF-8), is `.SOR` or `.GIT`, or `SOR~` or `GIT~` followed by one or
+/// valid UTF-8), is `.ORD` or `.GIT`, or `ORD~` or `GIT~` followed by one or
 /// more ASCII digits. The last rule keeps a tree from writing into the
 /// repository's own directory, or Git's, on disks that ignore case, trailing
 /// dots and spaces, or use 8.3 short names. It is a format rule: every
@@ -202,7 +202,7 @@ pub fn check_entry_name(name: &[u8]) -> Result<(), DecodeError> {
     }
 }
 
-/// Whether `name` is an alias of `.sor` or `.git` under the rule in
+/// Whether `name` is an alias of `.ord` or `.git` under the rule in
 /// [`check_entry_name`].
 fn is_repository_alias(name: &[u8]) -> bool {
     let end = name
@@ -219,12 +219,12 @@ fn is_repository_alias(name: &[u8]) -> bool {
             .strip_prefix(stem)
             .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
     };
-    folded == b".SOR" || folded == b".GIT" || short_name(b"SOR~") || short_name(b"GIT~")
+    folded == b".ORD" || folded == b".GIT" || short_name(b"ORD~") || short_name(b"GIT~")
 }
 
 /// Folds each character to its Unicode simple uppercase: the character's
 /// `to_uppercase` when that is exactly one character, otherwise the character
-/// itself. `ſ` becomes `S` and `ı` becomes `I`, so `.ſor` folds to `.SOR`.
+/// itself. `ı` becomes `I`, so `.gıt` folds to `.GIT`.
 ///
 /// The same rule as the CLI's `wc::portable::fold` (M2 Requirement 10.1); a
 /// copy, so the kernel doesn't depend on the CLI.
@@ -910,5 +910,4 @@ impl Canonical for MultiConflict {
 }
 
 #[cfg(test)]
-#[path = "history_tests.rs"]
 mod tests;

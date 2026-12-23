@@ -668,7 +668,7 @@ fn observe_upstream(git: &Git, state: &GitState) -> Option<UpstreamStatus> {
     })
 }
 
-/// Whether `.sor/git/export-pending` records a pending Git index update.
+/// Whether `.ord/git/export-pending` records a pending Git index update.
 fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
     let path = repo.dir().join("git").join("export-pending");
     match read_bounded(&path, MAX_EXPORT_MARKER_BYTES) {
@@ -677,10 +677,10 @@ fn pending_index_update(repo: &Repo) -> Result<bool, CliError> {
             .any(|line| line == b"index = pending")),
         Ok(BoundedFile::NotFound) => Ok(false),
         Ok(BoundedFile::NotRegular) => Err(CliError::GitData(
-            ".sor/git/export-pending is not a regular file",
+            ".ord/git/export-pending is not a regular file",
         )),
         Ok(BoundedFile::TooLarge) => Err(CliError::GitData(
-            ".sor/git/export-pending exceeds size limit",
+            ".ord/git/export-pending exceeds size limit",
         )),
         Err(source) => Err(CliError::Io { path, source }),
     }
@@ -872,7 +872,7 @@ fn parked_git_ref(name: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::new();
-    out.extend_from_slice(b"refs/sor/parked/");
+    out.extend_from_slice(b"refs/ord/parked/");
     out.extend_from_slice(branch);
     out.push(b'/');
     out.extend_from_slice(number);
@@ -1129,5 +1129,4 @@ fn line(out: &mut String, text: &str) {
 }
 
 #[cfg(test)]
-#[path = "status_tests.rs"]
 mod tests;

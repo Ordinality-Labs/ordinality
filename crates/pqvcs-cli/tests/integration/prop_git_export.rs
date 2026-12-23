@@ -38,7 +38,7 @@ const TOPIC: &str = "refs/heads/topic";
 const IDENTITY: &str = "Export Test <export@ord.invalid>";
 const STORY: &str = "story.txt";
 const ATTRIBUTES: &[u8] = b"/story.txt text eol=lf\n";
-const FOREIGN_PATH: &str = "SOR~17";
+const FOREIGN_PATH: &str = "ORD~17";
 
 type Refs = BTreeMap<String, GitId>;
 type GitEntries = BTreeMap<String, (u32, GitId)>;
@@ -163,7 +163,7 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter) -> Observed {
     let tree_id = writer.write(GitObjectType::Tree, &tree).unwrap();
     let body = format!(
         "tree {}\nauthor {IDENTITY} 1700000000 +0000\ncommitter {IDENTITY} 1700000000 +0000\n\
-         sor-change {}\n\n{}",
+         ord-change {}\n\n{}",
         git_hex(&tree_id),
         first.id.render(),
         std::str::from_utf8(&first.description).unwrap(),
@@ -253,7 +253,7 @@ fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
     let sentinel = writer
         .write(GitObjectType::Blob, b"keep this ref\n")
         .unwrap();
-    let protected: Refs = ["refs/tags/fixture", "refs/sor/parked/topic/not-a-number"]
+    let protected: Refs = ["refs/tags/fixture", "refs/ord/parked/topic/not-a-number"]
         .into_iter()
         .map(|name| {
             fixture_ref(ord, name, &sentinel);
@@ -262,10 +262,10 @@ fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
         .collect();
     let observed = seeded.then(|| seed_history(ord, &writer));
 
-    git_ok(ord, &["init", "--bare", "-q", "--template=", ".sor/.git"]);
+    git_ok(ord, &["init", "--bare", "-q", "--template=", ".ord/.git"]);
     fs::create_dir_all(dot_git.join("info")).unwrap();
-    fs::write(dot_git.join("info/exclude"), b"/.sor/\n*.local\n").unwrap();
-    let bridge = ord.work().join(".sor/git");
+    fs::write(dot_git.join("info/exclude"), b"/.ord/\n*.local\n").unwrap();
+    let bridge = ord.work().join(".ord/git");
     fs::create_dir_all(bridge.join("no-hooks")).unwrap();
     fs::write(bridge.join("config"), b"format = 1\nobject_format = sha1\n").unwrap();
     (protected, observed)
@@ -396,7 +396,7 @@ fn verify_commit(
         let expected = format!("{role} {IDENTITY} {seconds} +0000");
         assert_eq!(lines.next(), Some(expected.as_str()));
     }
-    let header = format!("sor-change {}", revision.id.render());
+    let header = format!("ord-change {}", revision.id.render());
     assert_eq!(lines.next(), Some(header.as_str()));
     assert_eq!(lines.next(), None);
     assert_eq!(message.as_bytes(), revision.description.as_slice());
@@ -459,7 +459,7 @@ fn ref_name(name: &[u8]) -> String {
     let name = std::str::from_utf8(name).unwrap();
     if let Some(parked) = name.strip_prefix("parked:") {
         let (branch, number) = parked.rsplit_once(':').unwrap();
-        format!("refs/sor/parked/{branch}/{number}")
+        format!("refs/ord/parked/{branch}/{number}")
     } else {
         format!("refs/heads/{name}")
     }
@@ -520,7 +520,7 @@ fn working_files(root: &Path, prefix: &str, files: &mut BTreeMap<String, GitId>)
         let entry = entry.unwrap();
         let name = entry.file_name();
         let name = name.to_str().unwrap();
-        if prefix.is_empty() && matches!(name, ".git" | ".sor") {
+        if prefix.is_empty() && matches!(name, ".git" | ".ord") {
             continue;
         }
         let path = format!("{prefix}{name}");

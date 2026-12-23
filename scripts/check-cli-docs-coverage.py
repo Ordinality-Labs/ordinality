@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that every top-level `ord` Command variant in `crates/pqvcs-cli/src/main.rs`
+"""Verify that every top-level `ord` Command variant in `crates/pqvcs-cli/src/cli.rs`
 has a command-reference section in the public user guides, and that `README.md`
 links to every public user guide.
 
@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI_MAIN = ROOT / "crates" / "pqvcs-cli" / "src" / "main.rs"
+CLI_MAIN = ROOT / "crates" / "pqvcs-cli" / "src" / "cli.rs"
 README = ROOT / "README.md"
 USER_GUIDES: tuple[Path, ...] = (
     ROOT / "docs" / "m2" / "README.md",

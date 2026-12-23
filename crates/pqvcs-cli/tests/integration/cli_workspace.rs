@@ -96,8 +96,8 @@ fn workspace_add_list_forget_preserves_history_and_isolates_state() {
         fs::read_to_string(wt_a.join("base.txt")).unwrap(),
         "hello base\n"
     );
-    assert!(wt_a.join(".sor/workspace").is_file());
-    assert!(sor.work().join(".sor/workspaces/a/wc-state").is_file());
+    assert!(wt_a.join(".ord/workspace").is_file());
+    assert!(sor.work().join(".ord/workspaces/a/wc-state").is_file());
 
     // List from default shows `* default` and `a`.
     let list_default = assert_ok(
@@ -187,11 +187,11 @@ fn workspace_add_list_forget_preserves_history_and_isolates_state() {
     );
     assert!(wt_a.join("only_a.txt").is_file(), "user files preserved");
     assert!(
-        !wt_a.join(".sor/workspace").exists(),
+        !wt_a.join(".ord/workspace").exists(),
         "pointer file removed"
     );
     assert!(
-        !sor.work().join(".sor/workspaces/a").exists(),
+        !sor.work().join(".ord/workspaces/a").exists(),
         "per-workspace metadata removed"
     );
     let list_after = assert_ok(
@@ -250,7 +250,7 @@ fn workspace_add_rejects_nested_reserved_and_symlink_paths() {
     let out = run_ord_in(&sor, &sor.work(), &["workspace", "forget", "default"]);
     assert_ne!(out.status.code(), Some(0));
 
-    // Reject symlinked target path and symlinked .sor metadata directory (Unix).
+    // Reject symlinked target path and symlinked .ord metadata directory (Unix).
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
@@ -276,10 +276,10 @@ fn workspace_add_rejects_nested_reserved_and_symlink_paths() {
             String::from_utf8_lossy(&out.stderr)
         );
 
-        // Symlinked .sor in a workspace directory must be rejected by Repo::open.
+        // Symlinked .ord in a workspace directory must be rejected by Repo::open.
         let fake_wt = sibling_dir(&sor, "fake-symlink-meta");
         fs::create_dir(&fake_wt).unwrap();
-        symlink(sor.work().join(".sor"), fake_wt.join(".sor")).unwrap();
+        symlink(sor.work().join(".ord"), fake_wt.join(".ord")).unwrap();
         let out = run_ord_in(&sor, &fake_wt, &["status", "--read-only"]);
         assert_ne!(out.status.code(), Some(0));
     }
@@ -534,7 +534,7 @@ fn overlapping_agent_lock_and_status_read_only_behavior() {
     assert!(second_stderr.contains("--isolated"), "{second_stderr}");
 
     // Capture oplog bytes before status checks.
-    let oplog_path = sor.work().join(".sor/oplog");
+    let oplog_path = sor.work().join(".ord/oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // 2. `ord status --read-only` succeeds with LockMode::Read and records 0 ops.

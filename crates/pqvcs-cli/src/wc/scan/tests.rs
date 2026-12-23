@@ -144,7 +144,7 @@ fn exact_include_does_not_pull_in_case_clash_sibling() {
     } = f;
     let root_path = repo.root().to_path_buf();
     drop(repo);
-    let config_path = root_path.join(".sor/config");
+    let config_path = root_path.join(".ord/config");
     let text = fs::read_to_string(&config_path).unwrap();
     fs::write(
         &config_path,

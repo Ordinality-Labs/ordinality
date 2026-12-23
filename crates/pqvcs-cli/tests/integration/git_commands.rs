@@ -96,7 +96,7 @@ fn undo_in_a_noncolocated_repository_ignores_git_markers() {
     let ord = OrdHarness::new("git-undo-no-git");
     init_git(&ord, "false");
     ok(ord_command(&ord, &["init", "--no-git"]));
-    assert!(!ord.work().join(".sor/git/config").exists());
+    assert!(!ord.work().join(".ord/git/config").exists());
     merge_in_progress(&ord);
 
     let out = run_ord(&ord, &["undo"]);

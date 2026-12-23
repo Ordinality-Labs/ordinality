@@ -2,7 +2,7 @@
 //! 10.5; design.md, "CLI: checkout", "Crash safety" and "Windows").
 //!
 //! A command that rewrites the Working_Copy calls [`begin`] (the
-//! `.sor/checkout-pending` marker, flushed), appends its Operation, and then
+//! `.ord/checkout-pending` marker, flushed), appends its Operation, and then
 //! calls [`checkout`]. Every writing command first calls [`retry_pending`] and
 //! [`resume`], before its Snapshot.
 //!
@@ -59,7 +59,7 @@ use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, CachedObject, EmptyDirs, TreeBudget, TreeCache, TreePatch};
 
-/// The marker's file name in `.sor` (Requirement 9.7).
+/// The marker's file name in `.ord` (Requirement 9.7).
 pub const MARKER: &str = "checkout-pending";
 
 /// The description of every Rescue_Revision (Requirement 9.4).
@@ -138,12 +138,10 @@ pub struct CheckoutReport {
 }
 
 #[cfg(any(test, feature = "fault-injection"))]
-#[path = "checkout_fault.rs"]
 pub mod fault;
 
 /// Normal builds: the points exist and do nothing.
 #[cfg(not(any(test, feature = "fault-injection")))]
-#[path = "checkout_fault.rs"]
 mod fault;
 
 use fault::Point;
@@ -153,7 +151,7 @@ pub fn marker_path(repo: &Repo) -> PathBuf {
     repo.workspace_state_dir().join(MARKER)
 }
 
-/// Which stage of checkout `.sor/checkout-pending` represents.
+/// Which stage of checkout `.ord/checkout-pending` represents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MarkerDirty {
     /// Legacy marker written before planned dirty directories were persisted.
@@ -165,7 +163,7 @@ enum MarkerDirty {
     Planned(BTreeSet<Vec<u8>>),
 }
 
-/// The decoded `.sor/checkout-pending` marker.
+/// The decoded `.ord/checkout-pending` marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Marker {
     from: ObjectId,
@@ -229,7 +227,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     flush_dir(&dir)
 }
 
-/// Writes `.sor/checkout-pending` naming the source and target Trees, flushed,
+/// Writes `.ord/checkout-pending` naming the source and target Trees, flushed,
 /// before the command appends its Operation (Requirement 9.7).
 ///
 /// The text is `from = <Object_ID>`, `to = <Object_ID>`, `nonce = <hex>`, and
@@ -407,7 +405,7 @@ pub fn retry_pending_report(
 }
 
 /// [`retry_pending_report`], also returning the effective [`WcState`] so the
-/// caller can pass it to the following scan without decoding `.sor/wc-state`
+/// caller can pass it to the following scan without decoding `.ord/wc-state`
 /// a second time.
 pub(crate) fn retry_pending_with_state(
     repo: &Repo,
@@ -1074,7 +1072,7 @@ fn random_hex() -> Result<String, KernelError> {
     Ok(hex::encode(id.0.get(..6).unwrap_or_default()))
 }
 
-/// `.<name>.sor-tmp-<nonce>-<seq>` next to `abs`; the name is cut to 64
+/// `.<name>.ord-tmp-<nonce>-<seq>` next to `abs`; the name is cut to 64
 /// bytes (on a character boundary) so the temporary name stays within 255.
 fn temp_path_with(abs: &Path, nonce: &str, seq: u64) -> PathBuf {
     let parent = abs.parent().unwrap_or(Path::new("."));
@@ -1083,7 +1081,7 @@ fn temp_path_with(abs: &Path, nonce: &str, seq: u64) -> PathBuf {
         .map(OsStr::to_string_lossy)
         .unwrap_or_default();
     let name = name.get(..name.floor_char_boundary(64)).unwrap_or_default();
-    parent.join(format!(".{name}.sor-tmp-{nonce}-{seq}"))
+    parent.join(format!(".{name}.ord-tmp-{nonce}-{seq}"))
 }
 
 #[cfg(test)]
@@ -1256,7 +1254,7 @@ struct Ctx<'a> {
     /// Working-copy directories whose entries this checkout changed. They are
     /// flushed before WC_State and marker removal may commit the checkout.
     dirty_dirs: BTreeSet<PathBuf>,
-    /// Active `.sor/checkout-pending` marker while Step 4 runs, so a directory
+    /// Active `.ord/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
     marker: Option<Marker>,
     #[cfg(test)]
@@ -2162,7 +2160,7 @@ impl<'a> Ctx<'a> {
         nonce: &str,
         staging: &BTreeSet<Vec<u8>>,
     ) -> Result<(), CliError> {
-        let tag = format!(".sor-tmp-{nonce}-");
+        let tag = format!(".ord-tmp-{nonce}-");
         let root = self.root().to_path_buf();
         let to_dirs =
             self.cache
@@ -3098,7 +3096,7 @@ fn run(
                     write_marker(repo, m)?;
                 } else {
                     // The previous attempt may have renamed the planned marker
-                    // into place and stopped before syncing `.sor`. Flush `.sor`
+                    // into place and stopped before syncing `.ord`. Flush `.ord`
                     // before mutating or finalizing on replay so a later power
                     // loss cannot revert the marker to `dirty = pending`.
                     flush_dir(repo.dir())?;

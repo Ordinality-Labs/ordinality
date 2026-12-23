@@ -113,9 +113,9 @@ fn assert_no_temp_files(dir: &Path) {
     for e in fs::read_dir(dir).unwrap() {
         let e = e.unwrap();
         let name = e.file_name().to_string_lossy().into_owned();
-        assert!(!name.contains(".sor-tmp-"), "temporary file left: {name}");
+        assert!(!name.contains(".ord-tmp-"), "temporary file left: {name}");
         let ft = e.file_type().unwrap();
-        if ft.is_dir() && !ft.is_symlink() && name != ".sor" {
+        if ft.is_dir() && !ft.is_symlink() && name != ".ord" {
             assert_no_temp_files(&e.path());
         }
     }
@@ -408,7 +408,7 @@ fn dir_entries(dir: impl AsRef<Path>) -> Vec<String> {
         .unwrap()
         .filter_map(|e| {
             let name = e.unwrap().file_name().to_string_lossy().into_owned();
-            (name != ".sor").then_some(name)
+            (name != ".ord").then_some(name)
         })
         .collect();
     out.sort();
@@ -538,7 +538,7 @@ fn with_folding(f: Fixture, folding: NameFolding) -> Fixture {
     } = f;
     let root_path = repo.root().to_path_buf();
     drop(repo);
-    let config_path = root_path.join(".sor/config");
+    let config_path = root_path.join(".ord/config");
     let text = fs::read_to_string(&config_path).unwrap();
     let text: String = text
         .lines()
@@ -665,7 +665,7 @@ fn hfs_repository_aliases_are_not_materialized() {
     let mut entries = BTreeMap::new();
     let aliases = [
         ".g\u{200c}it",
-        ".s\u{feff}or",
+        ".o\u{feff}rd",
         "d/\u{200e}.GIT",
         ".g\u{206f}i\u{202a}t",
     ];
@@ -943,7 +943,7 @@ fn resumed_checkout_flushes_directories_of_already_visible_writes_and_removals()
         .collect();
     assert!(
         sor_flushes.len() >= 3,
-        "resume must flush .sor for marker durability, WC_State, and marker removal: {flushed:?}"
+        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
     let marker_flush = sor_flushes[0];
     let state_flush = sor_flushes[sor_flushes.len() - 2];
@@ -1013,7 +1013,7 @@ fn resumed_checkout_succeeds_beneath_unchanged_search_only_ancestor() {
         .collect();
     assert!(
         sor_flushes.len() >= 3,
-        "resume must flush .sor for marker durability, WC_State, and marker removal: {flushed:?}"
+        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
     let state_flush = sor_flushes[sor_flushes.len() - 2];
     let docs_flush = flushed.iter().position(|dir| dir == &docs);
@@ -1087,7 +1087,7 @@ fn resumed_checkout_fails_closed_when_changed_parent_is_unreadable() {
         .collect();
     assert!(
         sor_flushes.len() >= 3,
-        "resume must flush .sor for marker durability, WC_State, and marker removal: {flushed:?}"
+        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
     let state_flush = sor_flushes[sor_flushes.len() - 2];
     for expected in [private.clone(), private.join("sub")] {
@@ -1150,7 +1150,7 @@ fn resumed_checkout_flushes_parent_of_directory_recreated_after_plan() {
         .collect();
     assert!(
         sor_flushes.len() >= 3,
-        "resume must flush .sor for marker durability, WC_State, and marker removal: {flushed:?}"
+        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
     let state_flush = sor_flushes[sor_flushes.len() - 2];
     for expected in [root(&f), dir, sub] {
@@ -1363,7 +1363,7 @@ fn temp_names_bound_multibyte_names_by_bytes() {
     let prefix = temp
         .strip_prefix('.')
         .unwrap()
-        .split(".sor-tmp-")
+        .split(".ord-tmp-")
         .next()
         .unwrap();
     assert!(prefix.len() <= 64);
@@ -1580,7 +1580,7 @@ fn resume_cleans_abandoned_temp_file_without_touching_unrelated_files() {
 
     let temps_before: Vec<String> = dir_entries(root(&f))
         .into_iter()
-        .filter(|n| n.contains(".sor-tmp-"))
+        .filter(|n| n.contains(".ord-tmp-"))
         .collect();
     assert_eq!(
         temps_before.len(),
@@ -1590,7 +1590,7 @@ fn resume_cleans_abandoned_temp_file_without_touching_unrelated_files() {
 
     // An unrelated file with a different nonce and a user backup that adds
     // a suffix to our own temp name must both be preserved by recovery.
-    write(&f, ".other.sor-tmp-0000000000000000-1", b"keep");
+    write(&f, ".other.ord-tmp-0000000000000000-1", b"keep");
     let backup = format!("{}.bak", temps_before[0]);
     write(&f, &backup, b"user backup");
 
@@ -1600,7 +1600,7 @@ fn resume_cleans_abandoned_temp_file_without_touching_unrelated_files() {
     assert_eq!(r.written, vec![b"config.toml".to_vec()]);
     assert_eq!(read(&f, "config.toml").unwrap(), b"new");
     assert_eq!(
-        read(&f, ".other.sor-tmp-0000000000000000-1").unwrap(),
+        read(&f, ".other.ord-tmp-0000000000000000-1").unwrap(),
         b"keep"
     );
     assert_eq!(read(&f, &backup).unwrap(), b"user backup");
@@ -1609,7 +1609,7 @@ fn resume_cleans_abandoned_temp_file_without_touching_unrelated_files() {
         "abandoned temp file {} was not cleaned up",
         temps_before[0]
     );
-    fs::remove_file(root(&f).join(".other.sor-tmp-0000000000000000-1")).unwrap();
+    fs::remove_file(root(&f).join(".other.ord-tmp-0000000000000000-1")).unwrap();
     fs::remove_file(root(&f).join(&backup)).unwrap();
     assert!(!snap(&mut f));
     assert_eq!(current_tree(&f), to);
@@ -1939,7 +1939,7 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
         .collect();
     assert!(
         sor_flushes.len() >= 3,
-        "resume must flush .sor for marker durability, WC_State, and marker removal: {flushed:?}"
+        "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
     let state_flush = sor_flushes[sor_flushes.len() - 2];
     for expected in [
@@ -1969,11 +1969,11 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
 
     let d2_temps: Vec<String> = dir_entries(root(&f).join("d2"))
         .into_iter()
-        .filter(|n| n.contains(".sor-tmp-"))
+        .filter(|n| n.contains(".ord-tmp-"))
         .collect();
     let d3_temps: Vec<String> = dir_entries(root(&f).join("d3"))
         .into_iter()
-        .filter(|n| n.contains(".sor-tmp-"))
+        .filter(|n| n.contains(".ord-tmp-"))
         .collect();
     assert_eq!(
         d2_temps.len(),
@@ -1981,7 +1981,7 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
         "expected only d2/c.txt abandoned temp in d2: {d2_temps:?}"
     );
     assert!(
-        d2_temps[0].starts_with(".c.txt.sor-tmp-"),
+        d2_temps[0].starts_with(".c.txt.ord-tmp-"),
         "unexpected temp in d2: {d2_temps:?}"
     );
     assert!(
@@ -2264,7 +2264,7 @@ fn checkout_flushes_changed_working_tree_directories_before_committing() {
         .collect();
     assert!(
         sor_flushes.len() >= 2,
-        "WC_State and marker removal must flush .sor: {flushed:?}"
+        "WC_State and marker removal must flush .ord: {flushed:?}"
     );
     let state_flush = sor_flushes[sor_flushes.len() - 2];
     for expected in [root(&f), root(&f).join("dir"), root(&f).join("new")] {

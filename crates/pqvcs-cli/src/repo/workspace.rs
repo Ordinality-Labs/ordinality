@@ -84,7 +84,7 @@ pub fn validate_workspace_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Parsed pointer file (`<wt>/.sor/workspace`) linking a secondary workspace
+/// Parsed pointer file (`<wt>/.ord/workspace`) linking a secondary workspace
 /// to the primary repository's shared metadata directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorkspacePointer {

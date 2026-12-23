@@ -143,7 +143,7 @@ fn put_main_elsewhere(ord: &OrdHarness, main: ObjectId) {
 }
 
 fn set_size_limit_zero(ord: &OrdHarness) {
-    let path = ord.work().join(".sor/config");
+    let path = ord.work().join(".ord/config");
     let text = fs::read_to_string(&path).unwrap();
     fs::write(
         path,
@@ -359,7 +359,7 @@ fn save_recovers_torn_tail_with_stderr_warning_and_sidecar() {
     init_repo(&ord);
     write(&ord, "note.txt", b"hello\n");
 
-    let repo_dir = ord.work().join(".sor");
+    let repo_dir = ord.work().join(".ord");
     let oplog_path = repo_dir.join("oplog");
     let mut torn = fs::read(&oplog_path).unwrap();
     let tail: Vec<u8> = torn.iter().take(40).copied().collect();
@@ -388,7 +388,7 @@ fn save_recovers_torn_tail_with_stderr_warning_and_sidecar() {
             let name = entry.file_name().to_string_lossy().into_owned();
             name.starts_with("oplog.") && name != "oplog"
         });
-    assert!(has_sidecar, "expected sidecar file in .sor/");
+    assert!(has_sidecar, "expected sidecar file in .ord/");
 
     ok(ord.run(["verify"]));
 }

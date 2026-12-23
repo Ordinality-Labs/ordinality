@@ -110,7 +110,7 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
     h.close();
 
     let name = hex::encode([0u8; 48]);
-    fs::create_dir(h.sor().join("signers").join(&name)).unwrap();
+    fs::create_dir(h.ord().join("signers").join(&name)).unwrap();
     let out = ord.run(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
@@ -121,7 +121,7 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
         "{stderr}"
     );
 
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     let mut stored = StoredRecord::decode(&bodies[1]).unwrap();
     let n = stored.payload.len();
@@ -425,7 +425,7 @@ fn forged_operation(
 fn append_detached(h: &mut Hist, rec: &LocalOperationRecord) {
     h.idx = None;
     let signed = SignedRecord::sign(rec, h.device.key(), h.profile).unwrap();
-    let (mut log, _) = OpLogFile::open(h.sor().join("oplog")).unwrap();
+    let (mut log, _) = OpLogFile::open(h.ord().join("oplog")).unwrap();
     log.append(&StoredRecord::from_signed(&signed)).unwrap();
     drop(log);
     h.close();
@@ -609,7 +609,7 @@ fn commit_body_with_change(
          committer Test <test@example.invalid> 0 +0000\n",
     );
     if let Some(change_id) = change_id {
-        body.push_str(&format!("sor-change {}\n", change_id.render()));
+        body.push_str(&format!("ord-change {}\n", change_id.render()));
     }
     body.push('\n');
     body.push_str(message);
@@ -631,9 +631,9 @@ fn export(h: &mut Hist, format: ObjectFormat, commits: &[ObjectId], revisions: &
 
 #[test]
 fn verify_rejects_mismatched_object_format_across_sync_commit_and_git_link() {
-    // 1. GitSyncRecord format disagrees with .sor/git/config.
+    // 1. GitSyncRecord format disagrees with .ord/git/config.
     let (_sor, mut h) = history("verify-git-format-config");
-    let git_dir = h.sor().join("git");
+    let git_dir = h.ord().join("git");
     fs::create_dir_all(&git_dir).unwrap();
     fs::write(git_dir.join("config"), "format = 1\nobject_format = sha1\n").unwrap();
     let sync_sha256 = GitSyncRecord::new(

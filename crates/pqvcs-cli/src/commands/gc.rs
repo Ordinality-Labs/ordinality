@@ -78,13 +78,13 @@ pub struct GcSummary {
     pub discarded_sidecars_removed: u64,
     /// Bytes of discarded sidecar files removed (or to be removed).
     pub discarded_sidecar_bytes_removed: u64,
-    /// Total metadata bytes in `.sor` before GC.
+    /// Total metadata bytes in `.ord` before GC.
     pub metadata_bytes_before: u64,
-    /// Total metadata bytes in `.sor` after GC (same as before on `--dry-run`).
+    /// Total metadata bytes in `.ord` after GC (same as before on `--dry-run`).
     pub metadata_bytes_after: u64,
-    /// Total metadata file count in `.sor` before GC.
+    /// Total metadata file count in `.ord` before GC.
     pub metadata_files_before: u64,
-    /// Total metadata file count in `.sor` after GC (same as before on `--dry-run`).
+    /// Total metadata file count in `.ord` after GC (same as before on `--dry-run`).
     pub metadata_files_after: u64,
 }
 
@@ -256,7 +256,7 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
 }
 
 /// Walks the full `oplog` reachability graph (matching `ord verify`) plus any
-/// objects referenced by `.sor/wc-state`.
+/// objects referenced by `.ord/wc-state`.
 fn collect_reachable(
     repo: &Repo,
     ops: &[LocalOperationRecord],
@@ -352,7 +352,7 @@ fn collect_reachable(
     Ok(seen)
 }
 
-/// Lists orphaned `wc-state.tmp-*` and `config.tmp-*` staging files directly inside `.sor/`.
+/// Lists orphaned `wc-state.tmp-*` and `config.tmp-*` staging files directly inside `.ord/`.
 fn list_repo_dir_temp_files(repo_dir: &Path) -> Result<Vec<(PathBuf, u64)>, CliError> {
     let mut out = Vec::new();
     let entries = fs::read_dir(repo_dir).map_err(|source| CliError::Io {

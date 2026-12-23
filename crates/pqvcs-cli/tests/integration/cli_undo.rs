@@ -138,7 +138,7 @@ fn object_path(ord: &OrdHarness, id: &ObjectId) -> PathBuf {
     let hex = hex::encode(id.digest());
     let (shard, rest) = hex.split_at(2);
     ord.work()
-        .join(".sor")
+        .join(".ord")
         .join("objects")
         .join(id.alg().name())
         .join(shard)
@@ -360,7 +360,7 @@ fn undo_op_refuses_a_prefix_matching_two_operations() {
     write_work(&ord, "a.txt", b"one");
     let first = snapshot(&ord);
 
-    let log_path = ord.work().join(".sor/oplog");
+    let log_path = ord.work().join(".ord/oplog");
     let (mut log, _) = OpLogFile::open(&log_path).unwrap();
     let duplicate = log.records().last().unwrap().clone();
     log.append(&duplicate).unwrap();
@@ -544,7 +544,7 @@ fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() 
     init_repo(&ord);
 
     // Fresh repo: dry-run reports nothing to undo without touching oplog.
-    let oplog_path = ord.work().join(".sor/oplog");
+    let oplog_path = ord.work().join(".ord/oplog");
     let fresh_oplog = fs::read(&oplog_path).unwrap();
     let empty = ord.run(["undo", "--dry-run"]);
     assert_eq!(empty.status.code(), Some(1));
@@ -756,7 +756,7 @@ fn undo_dry_run_refuses_active_git_operation_unless_forced() {
         assert_eq!(ord_store_snapshot(&ord), state_before);
     }
 
-    // Passing --force bypasses the refusal and previews without mutating .sor/.
+    // Passing --force bypasses the refusal and previews without mutating .ord/.
     let forced = run_isolated(&["undo", "--dry-run", "--force"]);
     assert_eq!(
         forced.status.code(),
@@ -792,8 +792,8 @@ fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
     assert!(commit.status.success(), "{commit:?}");
 
     // Also plant pending checkout and export markers to verify read-only warnings.
-    fs::write(ord.work().join(".sor/checkout-pending"), b"pending\n").unwrap();
-    fs::write(ord.work().join(".sor/git/export-pending"), b"pending\n").unwrap();
+    fs::write(ord.work().join(".ord/checkout-pending"), b"pending\n").unwrap();
+    fs::write(ord.work().join(".ord/git/export-pending"), b"pending\n").unwrap();
 
     let state_before = ord_store_snapshot(&ord);
     let dry = run_isolated(&["undo", "--dry-run"]);
@@ -951,7 +951,7 @@ fn redo_dry_run_warns_with_command_name_and_respects_git_in_progress() {
     assert!(run_isolated(&["undo"]).status.success());
 
     // Plant a pending checkout marker and check preflight warning names `ord redo`.
-    fs::write(sor.work().join(".sor/checkout-pending"), b"pending\n").unwrap();
+    fs::write(sor.work().join(".ord/checkout-pending"), b"pending\n").unwrap();
     let state_before = ord_store_snapshot(&sor);
     let dry = run_isolated(&["redo", "--dry-run"]);
     assert_eq!(

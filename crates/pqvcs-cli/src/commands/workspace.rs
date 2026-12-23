@@ -1,7 +1,7 @@
 //! `ord workspace add`, `ord workspace list`, and `ord workspace forget`.
 //!
 //! Linked workspaces share a single object store, operation log, and
-//! configuration under the primary repository's `.sor/` directory while
+//! configuration under the primary repository's `.ord/` directory while
 //! maintaining separate working-copy directories, `View` entries, `wc-state`
 //! caches, `checkout-pending` markers, and per-workspace active-run locks.
 
@@ -352,8 +352,8 @@ pub(crate) fn add_workspace_internal(
 }
 
 /// Removes `name` from the repository's `View`, records `WORKSPACE_FORGET`,
-/// removes `<shared_dir>/workspaces/<name>/`, and cleans up `<wt>/.sor/workspace`
-/// (and empty `<wt>/.sor`) without deleting user files or recorded revisions.
+/// removes `<shared_dir>/workspaces/<name>/`, and cleans up `<wt>/.ord/workspace`
+/// (and empty `<wt>/.ord`) without deleting user files or recorded revisions.
 ///
 /// Shared by `ord workspace forget` and `ord agent --isolated` cleanup.
 pub(crate) fn forget_workspace_internal(
@@ -469,7 +469,7 @@ fn validate_and_normalize_target(
 
     let normalized = normalize_nonexistent_path(&abs)?;
 
-    // Reject if any ancestor of the target already contains a `.sor` entry.
+    // Reject if any ancestor of the target already contains a `.ord` entry.
     for ancestor in normalized.ancestors() {
         let candidate = ancestor.join(REPO_DIR);
         match fs::symlink_metadata(&candidate) {

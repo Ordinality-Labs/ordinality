@@ -1,92 +1,87 @@
-//! The test-only fault-injection hook (design.md, "Testing Strategy"): a
-//! closure called at each point below that can stop the command there, as a
-//! crash would. Built only for unit tests and with the `fault-injection`
-//! feature, which is off by default.
+//! Fault-injection hooks for [`super`] checkout crash-safety testing.
+//!
+//! Active only for unit tests and builds with the `fault-injection` feature;
+//! normal builds compile to no-op stubs.
 
 #[cfg(any(test, feature = "fault-injection"))]
-mod imp {
-    use std::cell::RefCell;
+use std::cell::RefCell;
 
-    use pqvcs_kernel::KernelError;
+#[cfg(any(test, feature = "fault-injection"))]
+use pqvcs_kernel::KernelError;
 
-    use crate::error::CliError;
+use crate::error::CliError;
 
-    /// Where the hook is called.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub enum Point {
-        /// [`super::super::begin`] wrote and flushed the marker.
-        MarkerWritten,
-        /// [`super::super::checkout`] started: the command's Operation is recorded.
-        Started,
-        /// Just before the disk at this path is looked at again and replaced
-        /// or removed. A hook may change the file here.
-        BeforeReplace(Vec<u8>),
-        /// A staged temporary file or symlink was created and synced, before
-        /// renaming it into place.
-        TempCreated(Vec<u8>),
-        /// A mutation hit access denied or a sharing violation and is about
-        /// to wait before retrying.
-        RetryWait(Vec<u8>),
-        /// A rescue Operation was appended.
-        RescueRecorded,
-        /// This many paths are finished.
-        PathDone(usize),
-    }
-
-    type Hook = Box<dyn FnMut(&Point) -> bool>;
-
-    thread_local! {
-        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
-    }
-
-    /// Installs `hook` for this thread. It returns `true` to stop the command
-    /// at that point with an error.
-    pub fn set(hook: impl FnMut(&Point) -> bool + 'static) {
-        HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
-    }
-
-    /// Removes this thread's hook.
-    pub fn clear() {
-        HOOK.with(|h| *h.borrow_mut() = None);
-    }
-
-    pub(in crate::wc::checkout) fn hit(point: Point) -> Result<(), CliError> {
-        let stop = HOOK.with(|h| h.borrow_mut().as_mut().is_some_and(|f| f(&point)));
-        if stop {
-            Err(CliError::Kernel(KernelError::InvalidParams(
-                "fault injected",
-            )))
-        } else {
-            Ok(())
-        }
-    }
+/// Where the hook is called.
+#[cfg(any(test, feature = "fault-injection"))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Point {
+    /// [`super::begin`] wrote and flushed the marker.
+    MarkerWritten,
+    /// [`super::checkout`] started: the command's Operation is recorded.
+    Started,
+    /// Just before the disk at this path is looked at again and replaced
+    /// or removed. A hook may change the file here.
+    BeforeReplace(Vec<u8>),
+    /// A staged temporary file or symlink was created and synced, before
+    /// renaming it into place.
+    TempCreated(Vec<u8>),
+    /// A mutation hit access denied or a sharing violation and is about
+    /// to wait before retrying.
+    RetryWait(Vec<u8>),
+    /// A rescue Operation was appended.
+    RescueRecorded,
+    /// This many paths are finished.
+    PathDone(usize),
 }
 
-/// Normal builds: the points exist and do nothing.
-#[cfg(not(any(test, feature = "fault-injection")))]
-mod imp {
-    use crate::error::CliError;
+#[cfg(any(test, feature = "fault-injection"))]
+type Hook = Box<dyn FnMut(&Point) -> bool>;
 
-    // The fields are only read by the test hook.
-    #[allow(dead_code)]
-    pub(in crate::wc::checkout) enum Point {
-        MarkerWritten,
-        Started,
-        BeforeReplace(Vec<u8>),
-        TempCreated(Vec<u8>),
-        RetryWait(Vec<u8>),
-        RescueRecorded,
-        PathDone(usize),
-    }
+#[cfg(any(test, feature = "fault-injection"))]
+thread_local! {
+    static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+}
 
-    #[inline]
-    pub(in crate::wc::checkout) fn hit(_point: Point) -> Result<(), CliError> {
+/// Installs `hook` for this thread. It returns `true` to stop the command
+/// at that point with an error.
+#[cfg(any(test, feature = "fault-injection"))]
+pub fn set(hook: impl FnMut(&Point) -> bool + 'static) {
+    HOOK.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+}
+
+/// Removes this thread's hook.
+#[cfg(any(test, feature = "fault-injection"))]
+pub fn clear() {
+    HOOK.with(|h| *h.borrow_mut() = None);
+}
+
+#[cfg(any(test, feature = "fault-injection"))]
+pub(super) fn hit(point: Point) -> Result<(), CliError> {
+    let stop = HOOK.with(|h| h.borrow_mut().as_mut().is_some_and(|f| f(&point)));
+    if stop {
+        Err(CliError::Kernel(KernelError::InvalidParams(
+            "fault injected",
+        )))
+    } else {
         Ok(())
     }
 }
 
-pub(super) use imp::hit;
+// The fields are only read by the test hook.
 #[cfg(not(any(test, feature = "fault-injection")))]
-pub(super) use imp::Point;
-#[cfg(any(test, feature = "fault-injection"))]
-pub use imp::{clear, set, Point};
+#[allow(dead_code)]
+pub(super) enum Point {
+    MarkerWritten,
+    Started,
+    BeforeReplace(Vec<u8>),
+    TempCreated(Vec<u8>),
+    RetryWait(Vec<u8>),
+    RescueRecorded,
+    PathDone(usize),
+}
+
+#[cfg(not(any(test, feature = "fault-injection")))]
+#[inline]
+pub(super) fn hit(_point: Point) -> Result<(), CliError> {
+    Ok(())
+}

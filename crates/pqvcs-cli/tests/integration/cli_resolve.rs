@@ -1933,7 +1933,7 @@ fn resolve_list_and_extract_preserve_torn_tail_and_warn() {
     let ord = OrdHarness::new("resolve-read-only-torn-tail");
     create_two_text_conflicts(&ord);
 
-    let repo_dir = ord.work().join(".sor");
+    let repo_dir = ord.work().join(".ord");
     let oplog_path = repo_dir.join("oplog");
     let mut torn = fs::read(&oplog_path).unwrap();
     let tail: Vec<u8> = torn.iter().take(40).copied().collect();
