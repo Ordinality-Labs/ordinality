@@ -143,7 +143,7 @@ select:focus-visible,
   gap: 6px;
   padding: 4px 10px;
   border-radius: 4px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--control-border, #64748B);
   background-color: var(--canvas);
   font-family: var(--font-mono);
   font-size: 11px;
@@ -208,7 +208,7 @@ select:focus-visible,
 .filter-pill {
   padding: 5px 10px;
   border-radius: 4px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--control-border, #64748B);
   background-color: var(--surface);
   font-size: 12px;
   font-weight: 500;
@@ -216,7 +216,7 @@ select:focus-visible,
 }
 
 .filter-pill:hover {
-  border-color: var(--hairline-hover);
+  border-color: var(--control-border-hover, #475569);
   color: var(--ink);
 }
 
@@ -533,7 +533,7 @@ select:focus-visible,
 .btn-ghost {
   padding: 6px 10px;
   border-radius: 4px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--control-border, #64748B);
   background-color: var(--surface);
   color: var(--muted);
   font-size: 12px;
@@ -541,7 +541,7 @@ select:focus-visible,
 }
 
 .btn-ghost:hover {
-  border-color: var(--hairline-hover);
+  border-color: var(--control-border-hover, #475569);
   color: var(--ink);
 }
 
@@ -722,7 +722,7 @@ select:focus-visible,
   min-height: 24px;
   padding: 4px 10px;
   border-radius: 4px;
-  border: 1px solid var(--hairline);
+  border: 1px solid var(--control-border, #64748B);
   background-color: var(--canvas);
   font-family: var(--font-mono);
   font-size: 11px;
@@ -730,7 +730,7 @@ select:focus-visible,
 }
 
 .diff-file-btn:hover {
-  border-color: var(--hairline-hover);
+  border-color: var(--control-border-hover, #475569);
   color: var(--ink);
 }
 

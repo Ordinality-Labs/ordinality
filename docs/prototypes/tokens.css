@@ -1,0 +1,11 @@
+/* Ordinality Prototype Suite — Shared Accessible Design Tokens
+ * WCAG 2.2 SC 1.4.11 Non-text Contrast tokens (>= 3:1 against #FFFFFF, #F8FAFC, #F2F4F6).
+ * Keep --hairline (#E2E8F0) reserved for non-interactive layout dividers and static containers.
+ */
+
+:root {
+  --control-border: #64748B;
+  --control-border-hover: #475569;
+  --track-bg: #64748B;
+  --graph-edge: #64748B;
+}
