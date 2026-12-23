@@ -970,6 +970,156 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("FAIL: test_fails_when_run", fail_open.stderr)
         self.assertIn("FAILED [pre-commit]: automation unit tests", fail_open.stderr)
 
+    def test_pre_push_targets_owning_automation_module_and_fails_open(self):
+        self.init_hook_repo(cargo_env_fails=True)
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+        cargo_log = self.tmp_root / "cargo.log"
+        check_log = self.tmp_root / "check.log"
+        env = self.hook_env(
+            bin_dir,
+            HOOK_TEST_CARGO_LOG=cargo_log,
+            HOOK_TEST_CHECK_LOG=check_log,
+        )
+
+        write_text(
+            self.repo / "scripts" / "automation" / "test_required_checks.py",
+            "import unittest\n\n\nclass RequiredChecksStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "test_workflow_concurrency.py",
+            "import unittest\n\n\nclass WorkflowConcurrencyStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(2 + 2, 4)\n",
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "test_ci_scope.py",
+            "import unittest\n\n\nclass CiScopeStub(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(3 + 3, 6)\n",
+        )
+        write_text(
+            self.repo / "scripts" / "automation" / "test_other.py",
+            "import unittest\n\n\nclass OtherStub(unittest.TestCase):\n    def test_fails_when_run(self):\n        self.fail('should not run for targeted push')\n",
+        )
+        git(
+            self.repo,
+            "add",
+            "scripts/automation/test_required_checks.py",
+            "scripts/automation/test_workflow_concurrency.py",
+            "scripts/automation/test_ci_scope.py",
+            "scripts/automation/test_other.py",
+        )
+        git(self.repo, "commit", "-m", "add targeted and failing stubs")
+        stubs_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Targeted workflow push runs only owning modules (not test_other) and passes.
+        git(self.repo, "checkout", "-b", "workflow-branch", stubs_sha)
+        write_text(
+            self.repo / ".github" / "workflows" / "privacy-guard.yml",
+            f"name: privacy-guard\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{PINNED_SHA}\n",
+        )
+        git(self.repo, "add", ".github/workflows/privacy-guard.yml")
+        git(self.repo, "commit", "-m", "update privacy-guard workflow")
+        workflow_sha = git(self.repo, "rev-parse", "HEAD")
+
+        targeted = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/workflow-branch {workflow_sha} refs/heads/workflow-branch {stubs_sha}\n",
+            "origin",
+        )
+        self.assertEqual(targeted.returncode, 0, targeted.stdout + targeted.stderr)
+        self.assertIn("GitHub Actions SHA pinning", targeted.stdout)
+        self.assertIn("automation unit tests", targeted.stdout)
+        self.assertRegex(targeted.stderr, r"Ran 2 tests in [\d.]+s \(\d+ workers?\)")
+        self.assertIn("OK", targeted.stderr)
+        self.assertNotIn("test_other", targeted.stderr)
+        self.assertNotIn("M8 lab unit tests", targeted.stdout)
+        self.assertFalse(cargo_log.exists())
+        self.assertFalse(check_log.exists())
+
+        # Multi-ref push accumulates paths across pushed refs and runs all owning modules.
+        git(self.repo, "checkout", "-b", "scope-branch", stubs_sha)
+        write_text(
+            self.repo / "scripts" / "ci-scope-graph.py",
+            "GRAPH = True\n",
+        )
+        git(self.repo, "add", "scripts/ci-scope-graph.py")
+        git(self.repo, "commit", "-m", "update ci-scope-graph")
+        scope_sha = git(self.repo, "rev-parse", "HEAD")
+
+        multi_ref = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            (
+                f"refs/heads/workflow-branch {workflow_sha} refs/heads/workflow-branch {stubs_sha}\n"
+                f"refs/heads/scope-branch {scope_sha} refs/heads/scope-branch {stubs_sha}\n"
+            ),
+            "origin",
+        )
+        self.assertEqual(multi_ref.returncode, 0, multi_ref.stdout + multi_ref.stderr)
+        self.assertIn("GitHub Actions SHA pinning", multi_ref.stdout)
+        self.assertIn("automation unit tests", multi_ref.stdout)
+        self.assertRegex(multi_ref.stderr, r"Ran 3 tests in [\d.]+s \(\d+ workers?\)")
+        self.assertIn("OK", multi_ref.stderr)
+        self.assertNotIn("test_other", multi_ref.stderr)
+        self.assertFalse(cargo_log.exists())
+        self.assertFalse(check_log.exists())
+
+        # Unmapped automation file fails open and runs all automation modules (including test_other).
+        git(self.repo, "checkout", "-b", "unknown-branch", stubs_sha)
+        write_text(
+            self.repo / "scripts" / "automation" / "unknown_helper.py",
+            "VALUE = 1\n",
+        )
+        git(self.repo, "add", "scripts/automation/unknown_helper.py")
+        git(self.repo, "commit", "-m", "add unknown automation helper")
+        unknown_sha = git(self.repo, "rev-parse", "HEAD")
+
+        unknown_fail_open = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/unknown-branch {unknown_sha} refs/heads/unknown-branch {stubs_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(unknown_fail_open.returncode, 0)
+        self.assertIn("FAIL: test_fails_when_run", unknown_fail_open.stderr)
+        self.assertIn("FAILED [pre-push]: automation unit tests", unknown_fail_open.stderr)
+        self.assertFalse(check_log.exists())
+
+        # ORD_FULL_PREPUSH=1 overrides path targeting and runs the full automation suite.
+        full_env = dict(env, ORD_FULL_PREPUSH="1")
+        full_override = self.run_hook(
+            ".githooks/pre-push",
+            full_env,
+            f"refs/heads/workflow-branch {workflow_sha} refs/heads/workflow-branch {stubs_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(full_override.returncode, 0)
+        self.assertIn("FAIL: test_fails_when_run", full_override.stderr)
+        self.assertIn("FAILED [pre-push]: automation unit tests", full_override.stderr)
+        self.assertFalse(check_log.exists())
+
+        # Empty stdin fails open and runs the full automation suite.
+        empty_stdin_fail_open = self.run_hook(".githooks/pre-push", env, "", "origin")
+        self.assertNotEqual(empty_stdin_fail_open.returncode, 0)
+        self.assertIn("FAIL: test_fails_when_run", empty_stdin_fail_open.stderr)
+        self.assertIn("FAILED [pre-push]: automation unit tests", empty_stdin_fail_open.stderr)
+        self.assertFalse(check_log.exists())
+
+        # Detached HEAD fails open and runs the full automation suite even with targeted ref stdin.
+        git(self.repo, "checkout", "--detach", workflow_sha)
+        detached_fail_open = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/workflow-branch {workflow_sha} refs/heads/workflow-branch {stubs_sha}\n",
+            "origin",
+        )
+        self.assertNotEqual(detached_fail_open.returncode, 0)
+        self.assertIn("FAIL: test_fails_when_run", detached_fail_open.stderr)
+        self.assertIn("FAILED [pre-push]: automation unit tests", detached_fail_open.stderr)
+        self.assertFalse(check_log.exists())
+
     def test_pre_commit_blocks_privacy_and_author_email_violations_on_docs_only_changes(self):
         self.init_hook_repo(cargo_env_fails=True)
         bin_dir = self.make_cargo_stubs()

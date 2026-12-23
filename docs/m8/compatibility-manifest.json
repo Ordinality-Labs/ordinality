@@ -453,8 +453,8 @@
       "path": "docs/m2/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 42333,
-      "sha384": "sha384:f593f8137aac1fb0a9d832a18e9f2ea54ee5f9fd505b96fd0528f49919b6637cf957adb22306c1577dabf1ade82f168e",
+      "bytes": 44390,
+      "sha384": "sha384:4e886ecee72e7b9d74366fac90b85d8b54fb1a5487534336a15117416c2c934ea7a629c8666e1951b058984a3c411536",
       "notes": "M2 local daily-driver formats"
     },
     {
@@ -471,8 +471,8 @@
       "path": "docs/m3/format.md",
       "role": "legacy-contract",
       "required": true,
-      "bytes": 49906,
-      "sha384": "sha384:ac592b9410323c8a9db92e6cdeaaa19a81b7eebc6600255aed184feadadcd5e8e28fdd294d99c6b4395b2cf145121375",
+      "bytes": 51659,
+      "sha384": "sha384:b4ecd46e5b2f1a648fb296985c2195cd975a11816d2a933ea723d5676eb878a2e55f454f0728ce95412398648dcb9f54",
       "notes": "M3 Git bridge formats"
     },
     {
