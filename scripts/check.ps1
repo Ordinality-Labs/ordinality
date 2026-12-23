@@ -422,10 +422,14 @@ try {
         # Combine all tests for this shard into a single cargo nextest run so
         # fast workspace tests can backfill idle cores during long property
         # tails. When CiShardCount is 8:
-        # 1. 8-way sharded property tests (_shard_0.._shard_7) are assigned
-        #    deterministically by suffix (_shard_<k-1> for runner k).
-        # 2. All other workspace tests are hash-partitioned via `cargo nextest
-        #    list --partition hash:k/8` and unioned into a temporary config's
+        # 1. List all workspace tests without `--partition`.
+        # 2. Pre-load each shard with its configured overhead (such as
+        #    EvidenceGate on shard 1) and pin 8-way sharded property tests
+        #    (_shard_0.._shard_7) 1:1 by suffix (_shard_<k-1> for runner k).
+        # 3. Assign all remaining workspace tests via deterministic
+        #    duration-weighted Longest Processing Time (LPT) bin-packing using
+        #    `.config/windows-shard-weights.json` (with deterministic hash
+        #    tie-breaking for unlisted tests) and emit the exact per-shard
         #    `default-filter` so the union across all 8 shards covers 100% of
         #    workspace tests with zero overlap or omissions.
         # When CiShardCount is not 8, run a single hash-partitioned pass.
@@ -642,9 +646,33 @@ try {
         }
     }
 
-    function Get-ShardPreflightRequirements([string]$listJson) {
+    function Get-ShardPreflightRequirements {
+        param(
+            [string]$listJson = "",
+            [AllowEmptyCollection()]
+            [object[]]$AssignedTests = $null
+        )
         $needsOfflineMetadata = $false
         $needsM7OfflineProbe = $false
+        if ($null -ne $AssignedTests) {
+            foreach ($entry in $AssignedTests) {
+                $packageName = if ($entry.PackageName) { [string]$entry.PackageName } else { "" }
+                $binaryId = if ($entry.BinaryId) { [string]$entry.BinaryId } else { "" }
+                $testName = if ($entry.TestName) { [string]$entry.TestName } else { "" }
+                $isBuildFirewall = ($packageName -eq "pqvcs-build-firewall" -or $binaryId -eq "pqvcs-build-firewall" -or $binaryId.StartsWith("pqvcs-build-firewall::"))
+                $isServerSim = ($packageName -eq "pqvcs-server-sim" -or $binaryId -eq "pqvcs-server-sim" -or $binaryId.StartsWith("pqvcs-server-sim::"))
+                if ($isBuildFirewall) {
+                    $needsOfflineMetadata = $true
+                }
+                if ($isServerSim -and ($testName -match '(^|::)(m6_export|m6_journey|m6_pilot)(::|_|$)')) {
+                    $needsM7OfflineProbe = $true
+                }
+            }
+            return @{
+                NeedsOfflineMetadata = $needsOfflineMetadata
+                NeedsM7OfflineProbe = $needsM7OfflineProbe
+            }
+        }
         $listed = $listJson | ConvertFrom-Json
         if ($null -ne $listed.'rust-suites') {
             foreach ($suiteProp in $listed.'rust-suites'.PSObject.Properties) {
@@ -797,23 +825,257 @@ try {
         return $value.Replace('\', '\\').Replace(')', '\)')
     }
 
-    function New-CombinedShardNextestConfig([string]$listJson, [string]$shardedPropertyFilter, [string]$workspaceRoot, [string]$outputPath) {
-        $listed = $listJson | ConvertFrom-Json
-        $clauses = [System.Collections.Generic.List[string]]::new()
-        $clauses.Add("($shardedPropertyFilter)")
-        if ($null -ne $listed.'rust-suites') {
-            foreach ($suiteProp in $listed.'rust-suites'.PSObject.Properties) {
-                $suite = $suiteProp.Value
-                if ($suite.status -ne "listed" -or $null -eq $suite.testcases) {
-                    continue
+    function ConvertTo-WeightMs([double]$seconds, [long]$minimumMs = 1) {
+        if ([double]::IsNaN($seconds) -or [double]::IsInfinity($seconds) -or $seconds -lt 0.0) {
+            return $minimumMs
+        }
+        $ms = [long][Math]::Round($seconds * 1000.0)
+        if ($ms -lt $minimumMs) {
+            return $minimumMs
+        }
+        return $ms
+    }
+
+    function Get-WindowsShardWeights([string]$workspaceRoot) {
+        $weightsPath = if (-not [string]::IsNullOrWhiteSpace($env:ORD_WINDOWS_SHARD_WEIGHTS_FILE)) {
+            $env:ORD_WINDOWS_SHARD_WEIGHTS_FILE
+        } else {
+            Join-Path (Join-Path $workspaceRoot ".config") "windows-shard-weights.json"
+        }
+        $testWeights = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
+        $moduleWeights = [System.Collections.Generic.Dictionary[string, long]]::new([System.StringComparer]::Ordinal)
+        $shardOverhead = [System.Collections.Generic.Dictionary[int, long]]::new()
+        $defaultWeightMs = [long]250
+
+        if (-not (Test-Path -LiteralPath $weightsPath -PathType Leaf)) {
+            Write-Warning "Windows shard weights manifest not found at '$weightsPath'; falling back to default weight (0.25s) and deterministic hash tie-breaking."
+            return @{
+                DefaultWeightMs = $defaultWeightMs
+                TestWeights = $testWeights
+                ModuleWeights = $moduleWeights
+                ShardOverhead = $shardOverhead
+            }
+        }
+
+        $raw = [IO.File]::ReadAllText($weightsPath) | ConvertFrom-Json
+        if ($null -ne $raw.default_weight_secs) {
+            $defaultWeightMs = ConvertTo-WeightMs ([double]$raw.default_weight_secs) 1
+        }
+        if ($null -ne $raw.test_weights_secs) {
+            foreach ($prop in $raw.test_weights_secs.PSObject.Properties) {
+                $testWeights[[string]$prop.Name] = ConvertTo-WeightMs ([double]$prop.Value) 1
+            }
+        }
+        if ($null -ne $raw.module_weights_secs) {
+            foreach ($prop in $raw.module_weights_secs.PSObject.Properties) {
+                $moduleWeights[[string]$prop.Name] = ConvertTo-WeightMs ([double]$prop.Value) 1
+            }
+        }
+        if ($null -ne $raw.shard_overhead_secs) {
+            foreach ($prop in $raw.shard_overhead_secs.PSObject.Properties) {
+                $shardKey = 0
+                if ([int]::TryParse([string]$prop.Name, [ref]$shardKey) -and $shardKey -ge 1) {
+                    $shardOverhead[$shardKey] = ConvertTo-WeightMs ([double]$prop.Value) 0
                 }
-                $binaryId = if ($suite.'binary-id') { [string]$suite.'binary-id' } else { [string]$suiteProp.Name }
-                $matchedTests = [System.Collections.Generic.List[string]]::new()
-                foreach ($tcProp in $suite.testcases.PSObject.Properties) {
-                    $tc = $tcProp.Value
-                    if ($null -ne $tc.'filter-match' -and $tc.'filter-match'.status -eq "matches") {
-                        $matchedTests.Add("test(=" + (Format-NextestExactMatcher ([string]$tcProp.Name)) + ")")
+            }
+        }
+
+        return @{
+            DefaultWeightMs = $defaultWeightMs
+            TestWeights = $testWeights
+            ModuleWeights = $moduleWeights
+            ShardOverhead = $shardOverhead
+        }
+    }
+
+    function Get-WindowsShardTestWeightMs([string]$binaryId, [string]$packageName, [string]$testName, [hashtable]$weights) {
+        $testMap = $weights.TestWeights
+        $moduleMap = $weights.ModuleWeights
+        $weightVal = [long]0
+
+        $binaryFullKey = "${binaryId}::${testName}"
+        if ($testMap.TryGetValue($binaryFullKey, [ref]$weightVal)) {
+            return $weightVal
+        }
+        if (-not [string]::IsNullOrEmpty($packageName) -and $packageName -ne $binaryId) {
+            $pkgFullKey = "${packageName}::${testName}"
+            if ($testMap.TryGetValue($pkgFullKey, [ref]$weightVal)) {
+                return $weightVal
+            }
+        }
+
+        # Check longest matching module prefix under binaryId, then packageName.
+        $sepIdx = $testName.LastIndexOf("::")
+        while ($sepIdx -gt 0) {
+            $modPrefix = $testName.Substring(0, $sepIdx)
+            if ($moduleMap.TryGetValue("${binaryId}::${modPrefix}", [ref]$weightVal)) {
+                return $weightVal
+            }
+            if (-not [string]::IsNullOrEmpty($packageName) -and $packageName -ne $binaryId) {
+                if ($moduleMap.TryGetValue("${packageName}::${modPrefix}", [ref]$weightVal)) {
+                    return $weightVal
+                }
+            }
+            $sepIdx = $modPrefix.LastIndexOf("::")
+        }
+
+        if ($moduleMap.TryGetValue($binaryId, [ref]$weightVal)) {
+            return $weightVal
+        }
+        if (-not [string]::IsNullOrEmpty($packageName) -and $packageName -ne $binaryId) {
+            if ($moduleMap.TryGetValue($packageName, [ref]$weightVal)) {
+                return $weightVal
+            }
+        }
+
+        return [long]$weights.DefaultWeightMs
+    }
+
+    function Resolve-WindowsShardPartition([string]$listJson, [int]$shard, [int]$shardCount, [string]$workspaceRoot) {
+        $weights = Get-WindowsShardWeights -workspaceRoot $workspaceRoot
+        $listed = $listJson | ConvertFrom-Json
+
+        $shardLoads = [long[]]::new($shardCount + 1)
+        $shardBuckets = [object[]]::new($shardCount + 1)
+        for ($s = 1; $s -le $shardCount; $s++) {
+            $overheadMs = [long]0
+            if ($weights.ShardOverhead.TryGetValue($s, [ref]$overheadMs)) {
+                $shardLoads[$s] = $overheadMs
+            } else {
+                $shardLoads[$s] = [long]0
+            }
+            $shardBuckets[$s] = [System.Collections.Generic.List[object]]::new()
+        }
+
+        $unpinned = [System.Collections.Generic.List[object]]::new()
+        $sha256 = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            if ($null -ne $listed.'rust-suites') {
+                foreach ($suiteProp in $listed.'rust-suites'.PSObject.Properties) {
+                    $suite = $suiteProp.Value
+                    if ($suite.status -ne "listed" -or $null -eq $suite.testcases) {
+                        continue
                     }
+                    $packageName = if ($suite.'package-name') { [string]$suite.'package-name' } else { "" }
+                    $binaryId = if ($suite.'binary-id') { [string]$suite.'binary-id' } else { [string]$suiteProp.Name }
+                    $isCliPackage = ($packageName -eq "pqvcs-cli" -or ([string]::IsNullOrEmpty($packageName) -and ($binaryId -eq "pqvcs-cli" -or $binaryId.StartsWith("pqvcs-cli::"))))
+
+                    foreach ($tcProp in $suite.testcases.PSObject.Properties) {
+                        $tc = $tcProp.Value
+                        if ($null -eq $tc.'filter-match' -or $tc.'filter-match'.status -ne "matches") {
+                            continue
+                        }
+                        $testName = [string]$tcProp.Name
+                        $weightMs = Get-WindowsShardTestWeightMs -binaryId $binaryId -packageName $packageName -testName $testName -weights $weights
+
+                        if ($shardCount -eq 8 -and $isCliPackage -and ($testName -cmatch '^(backend_)?prop_.*::.*_shard_([0-7])$')) {
+                            $pinnedShard = [int]$Matches[2] + 1
+                            $entry = [PSCustomObject]@{
+                                BinaryId = $binaryId
+                                PackageName = $packageName
+                                TestName = $testName
+                                WeightMs = $weightMs
+                                Pinned = $true
+                            }
+                            $shardBuckets[$pinnedShard].Add($entry)
+                            $shardLoads[$pinnedShard] += $weightMs
+                        } else {
+                            $hashInput = [System.Text.Encoding]::UTF8.GetBytes("${binaryId}::${testName}")
+                            $hashBytes = $sha256.ComputeHash($hashInput)
+                            $tieHex = ([System.BitConverter]::ToString($hashBytes, 0, 8)).Replace("-", "").ToLowerInvariant()
+                            [uint32]$bucketWord = (([uint32]$hashBytes[0] -shl 24) -bor ([uint32]$hashBytes[1] -shl 16) -bor ([uint32]$hashBytes[2] -shl 8) -bor [uint32]$hashBytes[3])
+                            $preferredShard = [int]($bucketWord % [uint32]$shardCount) + 1
+                            $unpinned.Add([PSCustomObject]@{
+                                BinaryId = $binaryId
+                                PackageName = $packageName
+                                TestName = $testName
+                                WeightMs = $weightMs
+                                TieHex = $tieHex
+                                PreferredShard = $preferredShard
+                                Pinned = $false
+                            })
+                        }
+                    }
+                }
+            }
+        } finally {
+            $sha256.Dispose()
+        }
+
+        # Deterministic LPT order: heaviest first, then SHA-256 tie-breaker, then ordinal binaryId/testName.
+        $unpinned.Sort([System.Comparison[object]]{
+            param($a, $b)
+            $cmp = $b.WeightMs.CompareTo($a.WeightMs)
+            if ($cmp -ne 0) { return $cmp }
+            $cmp = [System.StringComparer]::Ordinal.Compare($a.TieHex, $b.TieHex)
+            if ($cmp -ne 0) { return $cmp }
+            $cmp = [System.StringComparer]::Ordinal.Compare($a.BinaryId, $b.BinaryId)
+            if ($cmp -ne 0) { return $cmp }
+            return [System.StringComparer]::Ordinal.Compare($a.TestName, $b.TestName)
+        })
+
+        foreach ($entry in $unpinned) {
+            $bestShard = 1
+            $bestLoad = $shardLoads[1]
+            $bestDist = (1 - $entry.PreferredShard + $shardCount) % $shardCount
+            for ($s = 2; $s -le $shardCount; $s++) {
+                $candLoad = $shardLoads[$s]
+                $candDist = ($s - $entry.PreferredShard + $shardCount) % $shardCount
+                if ($candLoad -lt $bestLoad -or ($candLoad -eq $bestLoad -and $candDist -lt $bestDist)) {
+                    $bestShard = $s
+                    $bestLoad = $candLoad
+                    $bestDist = $candDist
+                }
+            }
+            $shardBuckets[$bestShard].Add($entry)
+            $shardLoads[$bestShard] += $entry.WeightMs
+        }
+
+        $minLoad = $shardLoads[1]
+        $maxLoad = $shardLoads[1]
+        for ($s = 2; $s -le $shardCount; $s++) {
+            if ($shardLoads[$s] -lt $minLoad) { $minLoad = $shardLoads[$s] }
+            if ($shardLoads[$s] -gt $maxLoad) { $maxLoad = $shardLoads[$s] }
+        }
+
+        return @{
+            AssignedTests = $shardBuckets[$shard]
+            EstimatedLoadMs = $shardLoads[$shard]
+            EstimatedSpreadMs = ($maxLoad - $minLoad)
+            ShardLoadsMs = $shardLoads
+        }
+    }
+
+    function New-CombinedShardNextestConfig {
+        param(
+            [AllowEmptyCollection()]
+            [object[]]$AssignedTests = $null,
+            [string]$listJson = "",
+            [string]$shardedPropertyFilter = "",
+            [string]$workspaceRoot,
+            [string]$outputPath
+        )
+        $clauses = [System.Collections.Generic.List[string]]::new()
+        if ($null -ne $AssignedTests) {
+            $byBinary = [System.Collections.Generic.Dictionary[string, System.Collections.Generic.List[string]]]::new([System.StringComparer]::Ordinal)
+            foreach ($entry in $AssignedTests) {
+                $binaryId = [string]$entry.BinaryId
+                $testName = [string]$entry.TestName
+                $list = $null
+                if (-not $byBinary.TryGetValue($binaryId, [ref]$list)) {
+                    $list = [System.Collections.Generic.List[string]]::new()
+                    $byBinary[$binaryId] = $list
+                }
+                $list.Add($testName)
+            }
+            $binaryIds = [System.Collections.Generic.List[string]]::new($byBinary.Keys)
+            $binaryIds.Sort([System.StringComparer]::Ordinal)
+            foreach ($binaryId in $binaryIds) {
+                $testNames = $byBinary[$binaryId]
+                $testNames.Sort([System.StringComparer]::Ordinal)
+                $matchedTests = [System.Collections.Generic.List[string]]::new($testNames.Count)
+                foreach ($testName in $testNames) {
+                    $matchedTests.Add("test(=" + (Format-NextestExactMatcher $testName) + ")")
                 }
                 if ($matchedTests.Count -gt 0) {
                     $escapedBinaryId = Format-NextestExactMatcher $binaryId
@@ -821,8 +1083,34 @@ try {
                     $clauses.Add("(binary_id(=$escapedBinaryId) & ($testsExpr))")
                 }
             }
+        } else {
+            if (-not [string]::IsNullOrEmpty($shardedPropertyFilter)) {
+                $clauses.Add("($shardedPropertyFilter)")
+            }
+            $listed = $listJson | ConvertFrom-Json
+            if ($null -ne $listed.'rust-suites') {
+                foreach ($suiteProp in $listed.'rust-suites'.PSObject.Properties) {
+                    $suite = $suiteProp.Value
+                    if ($suite.status -ne "listed" -or $null -eq $suite.testcases) {
+                        continue
+                    }
+                    $binaryId = if ($suite.'binary-id') { [string]$suite.'binary-id' } else { [string]$suiteProp.Name }
+                    $matchedTests = [System.Collections.Generic.List[string]]::new()
+                    foreach ($tcProp in $suite.testcases.PSObject.Properties) {
+                        $tc = $tcProp.Value
+                        if ($null -ne $tc.'filter-match' -and $tc.'filter-match'.status -eq "matches") {
+                            $matchedTests.Add("test(=" + (Format-NextestExactMatcher ([string]$tcProp.Name)) + ")")
+                        }
+                    }
+                    if ($matchedTests.Count -gt 0) {
+                        $escapedBinaryId = Format-NextestExactMatcher $binaryId
+                        $testsExpr = [string]::Join(" | ", $matchedTests)
+                        $clauses.Add("(binary_id(=$escapedBinaryId) & ($testsExpr))")
+                    }
+                }
+            }
         }
-        $combinedFilter = [string]::Join(" | ", $clauses)
+        $combinedFilter = if ($clauses.Count -gt 0) { [string]::Join(" | ", $clauses) } else { "none()" }
         $escapedTomlFilter = $combinedFilter.Replace('\', '\\').Replace('"', '\"')
         $baseConfigPath = Join-Path (Join-Path $workspaceRoot ".config") "nextest.toml"
         $baseConfig = [IO.File]::ReadAllText($baseConfigPath)
@@ -1307,13 +1595,16 @@ try {
                 $cargoMetadataPath = Join-Path $extractedNextestDir "cargo-metadata.json"
                 $binariesMetadataPath = Join-Path $extractedNextestDir "binaries-metadata.json"
                 if ($CiShardCount -eq 8) {
-                    $nonShardedFilter = "not ($nextestShardedPropertyFilter)"
-                    $listJson = (cargo nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json --partition "hash:${CiShard}/${CiShardCount}" -E $nonShardedFilter | Out-String)
+                    $listJson = (cargo nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json | Out-String)
                     if ($LASTEXITCODE -ne 0) {
                         Write-Host "FAILED: cargo nextest list (archive)$nextestShardSuffix" -ForegroundColor Red
                         exit $LASTEXITCODE
                     }
-                    $preflight = Get-ShardPreflightRequirements -listJson $listJson
+                    $partition = Resolve-WindowsShardPartition -listJson $listJson -shard $CiShard -shardCount $CiShardCount -workspaceRoot $workspaceRoot
+                    $estLoadSecs = [Math]::Round($partition.EstimatedLoadMs / 1000.0, 2)
+                    $estSpreadSecs = [Math]::Round($partition.EstimatedSpreadMs / 1000.0, 2)
+                    Write-Host "==> shard $CiShard/$CiShardCount bin-packed: $($partition.AssignedTests.Count) tests (est. ${estLoadSecs}s; spread est. ${estSpreadSecs}s across $CiShardCount shards)" -ForegroundColor Cyan
+                    $preflight = Get-ShardPreflightRequirements -AssignedTests $partition.AssignedTests
                     if ($preflight.NeedsOfflineMetadata) {
                         Ensure-OfflineCargoMetadata
                     } else {
@@ -1325,7 +1616,7 @@ try {
                         Write-Host "==> shard $CiShard/$CiShardCount has no pqvcs-server-sim offline tests; skipping M7 offline isolation preflight probe" -ForegroundColor Cyan
                     }
                     $shardConfigPath = Join-Path $extractDir "nextest-shard.toml"
-                    New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
+                    New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     try {
                         $env:ORD_TEST_WORKERS = "1"
                         Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
@@ -1369,14 +1660,17 @@ try {
                 if ($CiShardCount -eq 8) {
                     $shardConfigDir = Join-Path $extractBase ("nextest-shard-config-" + [Guid]::NewGuid().ToString("N"))
                     New-Item -ItemType Directory -Force -Path $shardConfigDir | Out-Null
-                    $nonShardedFilter = "not ($nextestShardedPropertyFilter)"
-                    $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json --partition "hash:${CiShard}/${CiShardCount}" -E $nonShardedFilter | Out-String)
+                    $listJson = (cargo nextest list --locked --profile ci-windows-shard @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs --message-format json | Out-String)
                     if ($LASTEXITCODE -ne 0) {
                         Write-Host "FAILED: cargo nextest list$nextestShardSuffix" -ForegroundColor Red
                         exit $LASTEXITCODE
                     }
+                    $partition = Resolve-WindowsShardPartition -listJson $listJson -shard $CiShard -shardCount $CiShardCount -workspaceRoot $workspaceRoot
+                    $estLoadSecs = [Math]::Round($partition.EstimatedLoadMs / 1000.0, 2)
+                    $estSpreadSecs = [Math]::Round($partition.EstimatedSpreadMs / 1000.0, 2)
+                    Write-Host "==> shard $CiShard/$CiShardCount bin-packed: $($partition.AssignedTests.Count) tests (est. ${estLoadSecs}s; spread est. ${estSpreadSecs}s across $CiShardCount shards)" -ForegroundColor Cyan
                     $shardConfigPath = Join-Path $shardConfigDir "nextest-shard.toml"
-                    New-CombinedShardNextestConfig -listJson $listJson -shardedPropertyFilter $nextestShardedPropertyRunFilter -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
+                    New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     $env:ORD_TEST_WORKERS = "1"
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --config-file $shardConfigPath --profile ci-windows-shard-combined @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
                 } else {
