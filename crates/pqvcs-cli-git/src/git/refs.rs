@@ -453,6 +453,17 @@ fn scan_loose_dir(
 mod loose_commit;
 use loose_commit::loose_object_is_commit;
 
+fn is_verified_commit(
+    git_dir: &Path,
+    id: &GitId,
+    known_commits: &HashSet<GitId>,
+    mapping: Option<&Mapping>,
+) -> bool {
+    known_commits.contains(id)
+        || mapping.is_some_and(|m| m.revision_for_git(id).is_some())
+        || loose_object_is_commit(git_dir, id)
+}
+
 fn scan_loose_tags(
     git_dir: &Path,
     format: ObjectFormat,
@@ -463,9 +474,9 @@ fn scan_loose_tags(
     budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
     let dir = git_dir.join("refs").join("tags");
-    match fs::symlink_metadata(&dir) {
-        Ok(meta) if meta.is_dir() => {}
-        Ok(meta) if meta.is_file() => return Ok(false),
+    let has_loose_tags_dir = match fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.is_dir() => true,
+        Ok(meta) if meta.is_file() => false,
         Ok(_) => {
             return Err(CliError::GitData("Git loose ref is not a regular file"));
         }
@@ -475,109 +486,130 @@ fn scan_loose_tags(
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
             ) =>
         {
-            return Ok(false);
+            false
         }
         Err(e) => return Err(io_err(&dir, e)),
+    };
+
+    let has_packed_tags = refs
+        .range::<[u8], _>((
+            std::ops::Bound::Included(b"refs/tags/".as_slice()),
+            std::ops::Bound::Unbounded,
+        ))
+        .next()
+        .is_some_and(|(name, _)| name.starts_with(b"refs/tags/"));
+    if !has_loose_tags_dir && !has_packed_tags {
+        return Ok(false);
     }
 
     let mut known_commits: HashSet<GitId> = refs
         .iter()
-        .filter(|(name, _)| {
-            !name.starts_with(b"refs/tags/") || raw_tag_oids.contains_key(name.as_slice())
-        })
+        .filter(|(name, _)| !name.starts_with(b"refs/tags/"))
         .map(|(_, id)| id.clone())
         .collect();
 
-    let mut stack = vec![(dir, b"refs/tags".to_vec(), 0usize)];
-    while let Some((current_dir, current_prefix, depth)) = stack.pop() {
-        let entries = match fs::read_dir(&current_dir) {
-            Ok(entries) => entries,
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                continue;
-            }
-            Err(e) => return Err(io_err(&current_dir, e)),
-        };
-        for entry in entries {
-            if !budget.take_entry() {
-                return Ok(true);
-            }
-            let entry = entry.map_err(|e| io_err(&current_dir, e))?;
-            let path = entry.path();
-            let file_type = entry.file_type().map_err(|e| io_err(&path, e))?;
-            let os = entry.file_name();
-            let Some(name) = os_bytes(&os) else {
-                return Ok(true);
-            };
-            let mut ref_name = current_prefix.clone();
-            ref_name.push(b'/');
-            ref_name.extend_from_slice(&name);
-            if file_type.is_dir() {
-                let next_depth = depth.saturating_add(1);
-                if !budget.allows_depth(next_depth) {
-                    return Ok(true);
-                }
-                stack.push((path, ref_name, next_depth));
-            } else if file_type.is_file() {
-                if !is_managed_ref_name(&ref_name) {
+    if has_loose_tags_dir {
+        let mut stack = vec![(dir, b"refs/tags".to_vec(), 0usize)];
+        while let Some((current_dir, current_prefix, depth)) = stack.pop() {
+            let entries = match fs::read_dir(&current_dir) {
+                Ok(entries) => entries,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
                     continue;
                 }
-                if !valid_ref_name(&ref_name) {
+                Err(e) => return Err(io_err(&current_dir, e)),
+            };
+            for entry in entries {
+                if !budget.take_entry() {
                     return Ok(true);
                 }
-                let data = match read_bounded(&path, MAX_REF_FILE_BYTES) {
-                    Ok(BoundedFile::Bytes(data)) => data,
-                    Ok(BoundedFile::NotFound) => return Ok(true),
-                    Ok(BoundedFile::NotRegular) => {
-                        return Err(CliError::GitData("Git loose ref is not a regular file"));
+                let entry = entry.map_err(|e| io_err(&current_dir, e))?;
+                let path = entry.path();
+                let file_type = entry.file_type().map_err(|e| io_err(&path, e))?;
+                let os = entry.file_name();
+                let Some(name) = os_bytes(&os) else {
+                    return Ok(true);
+                };
+                let mut ref_name = current_prefix.clone();
+                ref_name.push(b'/');
+                ref_name.extend_from_slice(&name);
+                if file_type.is_dir() {
+                    let next_depth = depth.saturating_add(1);
+                    if !budget.allows_depth(next_depth) {
+                        return Ok(true);
                     }
-                    Ok(BoundedFile::TooLarge) => {
-                        return Err(CliError::GitData("Git loose ref exceeds size limit"));
+                    stack.push((path, ref_name, next_depth));
+                } else if file_type.is_file() {
+                    if !is_managed_ref_name(&ref_name) {
+                        continue;
                     }
-                    Err(e) => return Err(io_err(&path, e)),
-                };
-                if data.starts_with(b"ref:") {
-                    return Ok(true);
-                }
-                let lines = byte_lines(&data);
-                let Some(line) = lines.first() else {
-                    return Ok(true);
-                };
-                if lines.len() != 1 {
-                    return Ok(true);
-                }
-                let Some(id) = parse_git_id(format, line) else {
-                    return Ok(true);
-                };
-                let is_commit = known_commits.contains(&id)
-                    || mapping.is_some_and(|m| m.revision_for_git(&id).is_some())
-                    || loose_object_is_commit(git_dir, &id);
-                if !is_commit {
-                    return Ok(true);
-                }
-                known_commits.insert(id.clone());
-                if let Some(folded) = folded_keys.as_deref_mut() {
-                    let key = fold_key(&ref_name);
-                    if let Some(existing) = folded.remove(&key) {
-                        for old_name in existing {
-                            if old_name != ref_name {
-                                refs.remove(&old_name);
-                                raw_tag_oids.remove(&old_name);
+                    if !valid_ref_name(&ref_name) {
+                        return Ok(true);
+                    }
+                    let data = match read_bounded(&path, MAX_REF_FILE_BYTES) {
+                        Ok(BoundedFile::Bytes(data)) => data,
+                        Ok(BoundedFile::NotFound) => return Ok(true),
+                        Ok(BoundedFile::NotRegular) => {
+                            return Err(CliError::GitData("Git loose ref is not a regular file"));
+                        }
+                        Ok(BoundedFile::TooLarge) => {
+                            return Err(CliError::GitData("Git loose ref exceeds size limit"));
+                        }
+                        Err(e) => return Err(io_err(&path, e)),
+                    };
+                    if data.starts_with(b"ref:") {
+                        return Ok(true);
+                    }
+                    let lines = byte_lines(&data);
+                    let Some(line) = lines.first() else {
+                        return Ok(true);
+                    };
+                    if lines.len() != 1 {
+                        return Ok(true);
+                    }
+                    let Some(id) = parse_git_id(format, line) else {
+                        return Ok(true);
+                    };
+                    if !is_verified_commit(git_dir, &id, &known_commits, mapping) {
+                        return Ok(true);
+                    }
+                    known_commits.insert(id.clone());
+                    if let Some(folded) = folded_keys.as_deref_mut() {
+                        let key = fold_key(&ref_name);
+                        if let Some(existing) = folded.remove(&key) {
+                            for old_name in existing {
+                                if old_name != ref_name {
+                                    refs.remove(&old_name);
+                                    raw_tag_oids.remove(&old_name);
+                                }
                             }
                         }
+                        folded.insert(key, vec![ref_name.clone()]);
                     }
-                    folded.insert(key, vec![ref_name.clone()]);
+                    raw_tag_oids.remove(&ref_name);
+                    refs.insert(ref_name, id);
+                } else {
+                    return Err(CliError::GitData("Git loose ref is not a regular file"));
                 }
-                raw_tag_oids.remove(&ref_name);
-                refs.insert(ref_name, id);
-            } else {
-                return Err(CliError::GitData("Git loose ref is not a regular file"));
             }
         }
+    }
+
+    for (_, id) in refs
+        .range::<[u8], _>((
+            std::ops::Bound::Included(b"refs/tags/".as_slice()),
+            std::ops::Bound::Unbounded,
+        ))
+        .take_while(|(name, _)| name.starts_with(b"refs/tags/"))
+    {
+        if !is_verified_commit(git_dir, id, &known_commits, mapping) {
+            return Ok(true);
+        }
+        known_commits.insert(id.clone());
     }
     Ok(false)
 }
@@ -1140,7 +1172,7 @@ pub fn read_state(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<GitState
 }
 
 /// Reads HEAD and the managed Git refs, using `mapping` as known commit OIDs
-/// when verifying loose lightweight tags on the files backend.
+/// when verifying tag targets on the files backend.
 pub fn read_state_with_mapping(
     git_dir: &Path,
     cfg: &GitConfig,

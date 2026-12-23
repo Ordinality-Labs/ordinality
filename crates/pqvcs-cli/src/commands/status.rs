@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
 
 use clap::Args;
-use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
@@ -1004,17 +1004,26 @@ fn line_endings(
     if !file_kind(old.kind) || !file_kind(new.kind) {
         return Ok(LineEndings::No);
     }
-    let Ok(before) = read_file(repo.store(), &old.target) else {
+    let Ok(before) = open_file(repo.store(), &old.target) else {
         return Ok(LineEndings::No);
     };
-    let Ok(after) = read_file(repo.store(), &new.target) else {
+    let Ok(after) = open_file(repo.store(), &new.target) else {
         return Ok(LineEndings::No);
     };
-    if before == after || normalize_crlf(&before) != normalize_crlf(&after) {
+    if !crlf::lengths_compatible(before.total_length(), after.total_length()) {
+        return Ok(LineEndings::No);
+    }
+    if !crlf::readers_differ_only_in_crlf(before, after).unwrap_or(false) {
         return Ok(LineEndings::No);
     }
     if let Some(lazy) = git {
         if let Some((attrs, config)) = lazy.get(cache)? {
+            let (Ok(before), Ok(after)) = (
+                read_file(repo.store(), &old.target),
+                read_file(repo.store(), &new.target),
+            ) else {
+                return Ok(LineEndings::No);
+            };
             if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
                 return Ok(LineEndings::GitIgnoresOnly);
             }
@@ -1044,20 +1053,6 @@ fn clean_removes_difference(
         return None;
     };
     Some(before_clean == after_clean)
-}
-
-fn normalize_crlf(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut input = bytes.iter().copied().peekable();
-    while let Some(byte) = input.next() {
-        if byte == b'\r' && input.peek() == Some(&b'\n') {
-            input.next();
-            out.push(b'\n');
-        } else {
-            out.push(byte);
-        }
-    }
-    out
 }
 
 fn kind_name(kind: EntryKind) -> &'static str {
@@ -1121,6 +1116,8 @@ fn line(out: &mut String, text: &str) {
     out.push('\n');
 }
 
+#[doc(hidden)]
+pub mod crlf;
 #[doc(hidden)]
 pub mod status_json;
 mod status_render;

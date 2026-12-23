@@ -971,12 +971,14 @@ pub fn capture_git_publication(
         };
 
         let mut decoded_records = Vec::with_capacity(sync.commits.len());
+        let mut sync_git_ids = HashSet::with_capacity(sync.commits.len());
         for record_id in &sync.commits {
             let record_bytes = repo.store().get(record_id)?;
             if ObjectId::of_encoded(repo.config().hash, &record_bytes) != *record_id {
                 return Err(ProofSnapshotError::InconsistentScan);
             }
             let record = GitCommitRecord::decode(&record_bytes).map_err(KernelError::from)?;
+            sync_git_ids.insert(record.id.clone());
             decoded_records.push(record);
         }
         if validate::validate_sync_revisions(op_type::GIT_EXPORT, &sync, &decoded_records).is_err()
@@ -988,70 +990,84 @@ pub fn capture_git_publication(
         }
 
         let prior_count = reread_idx.git_sync_entries().len().saturating_sub(1);
-        let prior_mapping = mapping::load_prefix(repo, &reread_idx, prior_count)?;
-        let prior_claims: HashMap<GitId, ObjectId> = prior_mapping
+        let mut prior_mapping = mapping::load_prefix(repo, &reread_idx, prior_count)?;
+        let mut prior_claims: HashMap<GitId, ObjectId> = prior_mapping
             .commits()
             .map(|(git_id, rev_id)| (git_id.clone(), rev_id.clone()))
             .collect();
 
         let mismatch = |field| publication_refusal(RefusalCode::PccPublicationMismatch, field);
+        let mut batch_first_parents: HashMap<GitId, Option<GitId>> =
+            HashMap::with_capacity(decoded_records.len());
         let mut matching_records = 0usize;
         for (record_id, record) in sync.commits.iter().zip(&decoded_records) {
+            let record_change = decode_change(repo.store(), &record.revision)?;
+            let validated = validate::validate_commit_record(
+                record_id,
+                record,
+                &mut expected_format,
+                Some(Origin::Exported),
+                &record_change,
+                &prior_mapping,
+                &prior_claims,
+                Some(&sync_git_ids),
+            )
+            .map_err(|violation| match violation {
+                BridgeViolation::FormatMismatch { .. } => ProofSnapshotError::GitFormatMismatch,
+                BridgeViolation::BodyHashMismatch { .. } => mismatch("publication.afterGitCommit"),
+                BridgeViolation::MissingChangeHeader { .. }
+                | BridgeViolation::ChangeHeaderMismatch { .. } => {
+                    mismatch("publication.ordinalHead")
+                }
+                _ => mismatch("publication.mappingRecord"),
+            })?;
+            validate::validate_parent_order(
+                &validated.non_boundary_parents,
+                &sync_git_ids,
+                &prior_mapping,
+            )
+            .map_err(|_| mismatch("publication.mappingRecord"))?;
             if record.id == *commit {
                 matching_records = matching_records.saturating_add(1);
                 if record.body != body {
                     return Err(mismatch("publication.mappingRecord"));
                 }
-                let validated = validate::validate_commit_record(
-                    record_id,
-                    record,
-                    &mut expected_format,
-                    Some(Origin::Exported),
-                    &ordinal_change,
-                    &prior_mapping,
-                    &prior_claims,
-                    None,
-                )
-                .map_err(|violation| match violation {
-                    BridgeViolation::FormatMismatch { .. } => ProofSnapshotError::GitFormatMismatch,
-                    BridgeViolation::BodyHashMismatch { .. } => {
-                        mismatch("publication.afterGitCommit")
-                    }
-                    BridgeViolation::MissingChangeHeader { .. }
-                    | BridgeViolation::ChangeHeaderMismatch { .. } => {
-                        mismatch("publication.ordinalHead")
-                    }
-                    _ => mismatch("publication.mappingRecord"),
-                })?;
                 if validated.change_header != Some(ordinal_change.id) {
                     return Err(mismatch("publication.ordinalHead"));
-                }
-                if validated.parents.first() != before_commit.as_ref() {
-                    return Err(mismatch("publication.beforeGitHead"));
                 }
                 if record.revision != ordinal_id {
                     return Err(mismatch("publication.mappingRecord"));
                 }
                 git_tree = validated.tree.bytes().to_vec();
             }
+            batch_first_parents.insert(record.id.clone(), validated.parents.first().cloned());
+            prior_claims.insert(record.id.clone(), record.revision.clone());
+            prior_mapping.add_commit(record_id, record);
         }
         if matching_records != 1 {
             return Err(mismatch("publication.mappingRecord"));
         }
+        let mut cursor = Some(commit);
+        for _ in 0..decoded_records.len() {
+            let Some(first_parent) = cursor.and_then(|id| batch_first_parents.get(id)) else {
+                break;
+            };
+            cursor = first_parent.as_ref();
+            if cursor == before_commit.as_ref() {
+                break;
+            }
+        }
+        if cursor != before_commit.as_ref() {
+            return Err(mismatch("publication.beforeGitHead"));
+        }
         let mapping = mapping::load(repo, &reread_idx)?;
-        let mapped = mapping.revision_for_git(commit).ok_or_else(|| {
-            publication_refusal(
-                RefusalCode::PccPublicationMismatch,
-                "publication.ordinalHead",
-            )
-        })?;
+        let mapped = mapping
+            .revision_for_git(commit)
+            .ok_or_else(|| mismatch("publication.ordinalHead"))?;
         if object48(mapped)? != input.ordinal_head
             || mapping.git_for_revision(&ordinal_id) != Some(commit)
         {
-            return Err(publication_refusal(
-                RefusalCode::PccPublicationMismatch,
-                "publication.ordinalHead",
-            ));
+            return Err(mismatch("publication.ordinalHead"));
         }
     } else if !input.before.head.is_empty() {
         return Err(publication_refusal(

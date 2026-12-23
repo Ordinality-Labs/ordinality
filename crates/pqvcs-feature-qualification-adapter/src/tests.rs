@@ -564,7 +564,11 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
             extract_to: None,
             extracted_archive_dir: None,
             test_list_json: None,
-            partition: Some(PartitionSpec { index: 2, total: 4 }),
+            partition: Some(PartitionSpec {
+                strategy: PartitionStrategy::Count,
+                index: 2,
+                total: 4,
+            }),
             evidence_dir: PathBuf::from("/tmp/evidence"),
             cargo_args: Vec::new(),
         }
@@ -591,7 +595,11 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
             extract_to: Some(PathBuf::from("/tmp/extracted")),
             extracted_archive_dir: None,
             test_list_json: Some(PathBuf::from("/tmp/list.json")),
-            partition: Some(PartitionSpec { index: 1, total: 4 }),
+            partition: Some(PartitionSpec {
+                strategy: PartitionStrategy::Count,
+                index: 1,
+                total: 4,
+            }),
             evidence_dir: PathBuf::from("/tmp/evidence"),
             cargo_args: Vec::new(),
         }
@@ -691,7 +699,7 @@ fn cli_parser_refuses_invalid_flag_combinations_and_partitions() {
             "--lane",
             "DefaultWorkspace",
             "--partition",
-            "hash:1/4",
+            "weighted:1/4",
             "--write-evidence",
             "/tmp/evidence",
         ]),
@@ -790,7 +798,11 @@ fn archive_and_partition_commands_remap_workspace_and_scope_partition_to_run() {
     let archive = Path::new("/tmp/linux-nextest-archive.tar.zst");
     let extract_dir = Path::new("/tmp/extracted-archive");
     let workspace = Path::new("/workspace");
-    let partition = PartitionSpec { index: 3, total: 4 };
+    let partition = PartitionSpec {
+        strategy: PartitionStrategy::Count,
+        index: 3,
+        total: 4,
+    };
 
     let extract_source = ArchiveSource::Extract {
         archive_file: archive,
@@ -919,7 +931,11 @@ fn archive_lane_extracts_on_list_and_reuses_metadata_on_run() {
         RunKind::DefaultWorkspace,
         Some(archive),
         None,
-        Some(PartitionSpec { index: 1, total: 4 }),
+        Some(PartitionSpec {
+            strategy: PartitionStrategy::Count,
+            index: 1,
+            total: 4,
+        }),
         &dir,
         &[],
         true,
@@ -1045,6 +1061,7 @@ fn emit_full_sharded_evidence(dir: &Path) {
             }),
             None,
             Some(PartitionSpec {
+                strategy: PartitionStrategy::Count,
                 index: shard_index,
                 total: 4,
             }),
@@ -1354,7 +1371,11 @@ fn precomputed_test_list_skips_nextest_list_and_extracts_archive_on_run() {
         RunKind::DefaultWorkspace,
         Some(archive),
         Some(&list_path),
-        Some(PartitionSpec { index: 1, total: 4 }),
+        Some(PartitionSpec {
+            strategy: PartitionStrategy::Count,
+            index: 1,
+            total: 4,
+        }),
         &dir,
         &[],
         true,
@@ -1572,6 +1593,173 @@ fn precomputed_test_list_fails_closed_on_missing_malformed_or_mismatched_inputs(
             ..
         }
     ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hash_partition_cli_parsing_and_nextest_arg_rendering() {
+    let parsed = parse_cli_args(&strings(&[
+        "--lane",
+        "DefaultWorkspace",
+        "--archive-file",
+        "/tmp/archive.tar.zst",
+        "--partition",
+        "hash:3/4",
+        "--write-evidence",
+        "/tmp/evidence",
+    ]))
+    .unwrap();
+    let expected_spec = PartitionSpec {
+        strategy: PartitionStrategy::Hash,
+        index: 3,
+        total: 4,
+    };
+    assert_eq!(
+        parsed,
+        CliCommand::WriteLaneEvidence {
+            lane: RunKind::DefaultWorkspace,
+            archive_file: Some(PathBuf::from("/tmp/archive.tar.zst")),
+            extract_to: None,
+            extracted_archive_dir: None,
+            test_list_json: None,
+            partition: Some(expected_spec),
+            evidence_dir: PathBuf::from("/tmp/evidence"),
+            cargo_args: Vec::new(),
+        }
+    );
+    assert_eq!(expected_spec.as_arg(), "hash:3/4");
+    assert_eq!(
+        PartitionSpec::parse("count:2/4").unwrap().as_arg(),
+        "count:2/4"
+    );
+
+    let run = run_command_with_options(
+        RunKind::DefaultWorkspace,
+        PackageScope::Workspace,
+        FeatureSelection::Default,
+        "default()",
+        &[],
+        true,
+        None,
+        Some(expected_spec),
+    );
+    assert!(run
+        .windows(2)
+        .any(|w| w[0] == "--partition" && w[1] == "hash:3/4"));
+}
+
+#[test]
+fn lane_evidence_roundtrips_hash_strategy_and_defaults_missing_strategy_to_count() {
+    let recorded = RecordedLaneEvidence {
+        kind: RunKind::DefaultWorkspace,
+        selector: "default()".to_owned(),
+        partition: Some(PartitionSpec {
+            strategy: PartitionStrategy::Hash,
+            index: 2,
+            total: 4,
+        }),
+        exit_success: true,
+        exit_status: "exit status: 0".to_owned(),
+        diagnostic: String::new(),
+        listing: vec![OwnedListedTest {
+            test_id: "pqvcs-kernel::pqvcs_kernel$t1".to_owned(),
+            ignored: false,
+        }],
+        events: ExecutionEvents {
+            outcomes: vec![OwnedOutcome {
+                test_id: "pqvcs-kernel::pqvcs_kernel$t1".to_owned(),
+                status: OutcomeStatus::Passed,
+            }],
+            started_test_ids: BTreeSet::from(["pqvcs-kernel::pqvcs_kernel$t1".to_owned()]),
+        },
+    };
+    let bytes = serialize_lane_evidence(&recorded).unwrap();
+    let json_text = String::from_utf8(bytes).unwrap();
+    let mut parsed_json: Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(parsed_json["partition"]["strategy"], "hash");
+
+    let roundtripped = parse_lane_evidence(&json_text, Path::new("hash.json")).unwrap();
+    assert_eq!(roundtripped.partition, recorded.partition);
+
+    // Backward compatibility: legacy evidence without "strategy" defaults to Count.
+    parsed_json["partition"]
+        .as_object_mut()
+        .unwrap()
+        .remove("strategy");
+    let legacy_text = serde_json::to_string(&parsed_json).unwrap();
+    let legacy = parse_lane_evidence(&legacy_text, Path::new("legacy.json")).unwrap();
+    assert_eq!(
+        legacy.partition,
+        Some(PartitionSpec {
+            strategy: PartitionStrategy::Count,
+            index: 2,
+            total: 4,
+        })
+    );
+
+    // Unknown strategy must be rejected.
+    parsed_json["partition"]["strategy"] = Value::String("weighted".to_owned());
+    let bad_text = serde_json::to_string(&parsed_json).unwrap();
+    let err = parse_lane_evidence(&bad_text, Path::new("bad.json")).unwrap_err();
+    assert!(matches!(
+        err,
+        AdapterError::Evidence {
+            stream: "lane-evidence",
+            ..
+        }
+    ));
+}
+
+#[test]
+fn verify_evidence_dir_rejects_mixed_partition_strategies_across_shards() {
+    let dir = temp_evidence_dir("mixed-strategy");
+    let base_record = |strategy: PartitionStrategy, index: u32| RecordedLaneEvidence {
+        kind: RunKind::DefaultWorkspace,
+        selector: "default()".to_owned(),
+        partition: Some(PartitionSpec {
+            strategy,
+            index,
+            total: 2,
+        }),
+        exit_success: true,
+        exit_status: "exit status: 0".to_owned(),
+        diagnostic: String::new(),
+        listing: vec![
+            OwnedListedTest {
+                test_id: "pqvcs-kernel::pqvcs_kernel$t1".to_owned(),
+                ignored: false,
+            },
+            OwnedListedTest {
+                test_id: "pqvcs-kernel::pqvcs_kernel$t2".to_owned(),
+                ignored: false,
+            },
+        ],
+        events: ExecutionEvents {
+            outcomes: vec![OwnedOutcome {
+                test_id: format!("pqvcs-kernel::pqvcs_kernel$t{index}"),
+                status: OutcomeStatus::Passed,
+            }],
+            started_test_ids: BTreeSet::from([format!("pqvcs-kernel::pqvcs_kernel$t{index}")]),
+        },
+    };
+
+    let shard1 = serialize_lane_evidence(&base_record(PartitionStrategy::Hash, 1)).unwrap();
+    let shard2 = serialize_lane_evidence(&base_record(PartitionStrategy::Count, 2)).unwrap();
+    fs::write(dir.join("default-workspace-shard-1-of-2.json"), shard1).unwrap();
+    fs::write(dir.join("default-workspace-shard-2-of-2.json"), shard2).unwrap();
+
+    let err = verify_evidence_dir(&dir).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            AdapterError::Evidence {
+                stream: "partition",
+                detail,
+            } if detail.contains("shard strategy mismatch")
+        ),
+        "expected shard strategy mismatch error, got {err:?}"
+    );
 
     let _ = fs::remove_dir_all(&dir);
 }

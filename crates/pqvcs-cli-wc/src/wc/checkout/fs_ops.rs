@@ -38,9 +38,11 @@ impl<'a, H: CheckoutFaultHook + ?Sized> Ctx<'a, H> {
         with_content: bool,
     ) -> Result<Disk, CliError> {
         let root = self.repo.root();
+        #[cfg(not(unix))]
+        let mut exact_chain = true;
         for a in ancestors(path) {
             #[cfg(not(unix))]
-            if self.dir_cache.is_verified(a) {
+            if exact_chain && self.dir_cache.is_verified(a) {
                 continue;
             }
             let Some(abs) = abs_path(root, a) else {
@@ -54,7 +56,15 @@ impl<'a, H: CheckoutFaultHook + ?Sized> Ctx<'a, H> {
                         if self.is_alias(a)? {
                             return Ok(Disk::Alias);
                         }
-                        self.dir_cache.mark_verified(a);
+                        if exact_chain
+                            && self.folding.any()
+                            && self.other_alias_of(a, &abs)?.is_some()
+                        {
+                            exact_chain = false;
+                        }
+                        if exact_chain {
+                            self.dir_cache.mark_verified(a);
+                        }
                     }
                 }
                 Ok(_) => return Ok(Disk::Blocked(a.to_vec())),
@@ -618,7 +628,7 @@ impl<'a, H: CheckoutFaultHook + ?Sized> Ctx<'a, H> {
             return Ok(false);
         }
         if self.rmdir_entry(dir, &abs).is_ok() {
-            self.dir_cache.invalidate(dir);
+            self.invalidate_dir_cache(dir);
             #[cfg(unix)]
             self.prepass_files.remove(dir);
             Ok(true)
@@ -662,7 +672,7 @@ impl<'a, H: CheckoutFaultHook + ?Sized> Ctx<'a, H> {
             }
             match self.unlink_entry(path, &abs, dir_link) {
                 Ok(()) => {
-                    self.dir_cache.invalidate(path);
+                    self.invalidate_dir_cache(path);
                     #[cfg(unix)]
                     self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
@@ -672,7 +682,7 @@ impl<'a, H: CheckoutFaultHook + ?Sized> Ctx<'a, H> {
                     return Ok(());
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.dir_cache.invalidate(path);
+                    self.invalidate_dir_cache(path);
                     #[cfg(unix)]
                     self.prepass_files.remove(path);
                     self.next.records.remove(path);
@@ -722,7 +732,7 @@ impl<'a, H: CheckoutFaultHook + ?Sized> Ctx<'a, H> {
             self.persist_dirty_parent(path)?;
             match self.unlink_entry(path, &abs, dir_link) {
                 Ok(()) => {
-                    self.dir_cache.invalidate(path);
+                    self.invalidate_dir_cache(path);
                     #[cfg(unix)]
                     self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
@@ -732,7 +742,7 @@ impl<'a, H: CheckoutFaultHook + ?Sized> Ctx<'a, H> {
                     return Ok(true);
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.dir_cache.invalidate(path);
+                    self.invalidate_dir_cache(path);
                     #[cfg(unix)]
                     self.prepass_files.remove(path);
                     self.note_listing(path, false);

@@ -768,6 +768,184 @@ fn m7_git_publication_rejects_a_stale_previous_head() {
     ));
 }
 
+fn save_change_without_export(
+    f: &mut Fixture,
+    file_name: &str,
+    contents: &[u8],
+    description: &[u8],
+) -> (GitObservationSnapshot, ObjectId) {
+    fs::write(f.repo.root().join(file_name), contents).unwrap();
+    let captured = capture_working_copy(&f.repo, &f.idx, &[], input(&f.device)).unwrap();
+    let before = captured.snapshot.repository.git.clone();
+    let (view, revision) = captured.scan.changed.clone().unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &view,
+        std::slice::from_ref(&revision),
+        None,
+    )
+    .unwrap();
+    captured.scan.state.save(&f.repo).unwrap();
+
+    let current: Change = Change::decode(&f.repo.store().get(&revision).unwrap()).unwrap();
+    let now = <pqvcs_kernel::clock::SystemClock as pqvcs_kernel::clock::Clock>::now(
+        &pqvcs_kernel::clock::SystemClock,
+    );
+    let described_change = Change {
+        id: current.id,
+        parents: current.parents.clone(),
+        predecessors: vec![view.working_copy.clone()],
+        tree: current.tree.clone(),
+        description: description.to_vec(),
+        time: now,
+    };
+    let described = f
+        .repo
+        .store()
+        .put(&described_change.encode().unwrap())
+        .unwrap();
+    let next_change = Change {
+        id: pqvcs_kernel::history::ChangeId::random().unwrap(),
+        parents: vec![described.clone()],
+        predecessors: Vec::new(),
+        tree: current.tree.clone(),
+        description: Vec::new(),
+        time: now,
+    };
+    let next = f.repo.store().put(&next_change.encode().unwrap()).unwrap();
+    let next_view = View::new(next.clone(), vec![(b"main".to_vec(), described.clone())]).unwrap();
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SAVE,
+        &next_view,
+        &[described.clone(), next],
+        None,
+    )
+    .unwrap();
+    (before, described)
+}
+
+#[test]
+fn m7_git_publication_capture_replays_multi_commit_export_batch_from_unborn_head() {
+    let mut env = EnvGuard::new();
+    let mut f = fixture();
+    let home = f.repo.dir().join("proof-git-home");
+    fs::create_dir(&home).unwrap();
+    isolate_git_env(&mut env, &home);
+    init(&mut f);
+    let out = real_git(f.repo.root(), &["init", "--template=", "-qb", "main"]);
+    assert!(out.status.success(), "git init: {out:?}");
+    colocate::colocate(&f.repo).unwrap();
+
+    let (_first_before, _first_described) =
+        save_change_without_export(&mut f, "first.txt", b"first\n", b"unexported ancestor");
+    let (before, second_described) =
+        save_change_without_export(&mut f, "second.txt", b"second\n", b"exported head");
+    assert!(before.present);
+    assert!(before.head.is_empty());
+
+    pqvcs_cli::commands::finish(&f.repo, &mut f.idx, &f.device).unwrap();
+
+    let publication = capture_git_publication(
+        &f.repo,
+        &f.idx,
+        GitPublicationInput {
+            before: &before,
+            ordinal_head: object48(&second_described).unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(publication.facts.outcome, PccPublicationOutcome::Published);
+    assert_eq!(publication.sync_record.commits.len(), 2);
+    assert!(publication.fields.before_git_head.is_empty());
+    assert_eq!(
+        publication.fields.ordinal_head,
+        object48(&second_described).unwrap()
+    );
+}
+
+#[test]
+fn m7_git_publication_capture_replays_multi_commit_batch_and_rejects_wrong_base_commit() {
+    let mut first = first_publication();
+    let exported_base = first.publication.fields.after_git_commit.clone();
+
+    let (_ancestor_before, _ancestor_described) = save_change_without_export(
+        &mut first.fixture,
+        "ancestor.txt",
+        b"ancestor\n",
+        b"deferred ancestor",
+    );
+    let (before, head_described) =
+        save_change_without_export(&mut first.fixture, "head.txt", b"head\n", b"batched head");
+    assert_eq!(before.head, exported_base);
+
+    pqvcs_cli::commands::finish(
+        &first.fixture.repo,
+        &mut first.fixture.idx,
+        &first.fixture.device,
+    )
+    .unwrap();
+
+    let publication = capture_git_publication(
+        &first.fixture.repo,
+        &first.fixture.idx,
+        GitPublicationInput {
+            before: &before,
+            ordinal_head: object48(&head_described).unwrap(),
+        },
+    )
+    .unwrap();
+    assert_eq!(publication.facts.outcome, PccPublicationOutcome::Published);
+    assert_eq!(publication.sync_record.commits.len(), 2);
+    assert_eq!(publication.fields.before_git_head, exported_base);
+    assert_ne!(publication.fields.after_git_commit, exported_base);
+
+    let mut wrong_base = before.clone();
+    wrong_base.head = vec![0xaa; 20];
+    let error = capture_git_publication(
+        &first.fixture.repo,
+        &first.fixture.idx,
+        GitPublicationInput {
+            before: &wrong_base,
+            ordinal_head: object48(&head_described).unwrap(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        ProofSnapshotError::Pcc(PccRefusal {
+            code: RefusalCode::PccPublicationMismatch,
+            field: "publication.beforeGitHead",
+            ..
+        })
+    ));
+
+    let mut unborn_base = before;
+    unborn_base.head.clear();
+    let error = capture_git_publication(
+        &first.fixture.repo,
+        &first.fixture.idx,
+        GitPublicationInput {
+            before: &unborn_base,
+            ordinal_head: object48(&head_described).unwrap(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        ProofSnapshotError::Pcc(PccRefusal {
+            code: RefusalCode::PccPublicationMismatch,
+            field: "publication.beforeGitHead",
+            ..
+        })
+    ));
+}
+
 #[test]
 fn m7_git_publication_rejects_an_unbound_ordinal_result() {
     let first = first_publication();
