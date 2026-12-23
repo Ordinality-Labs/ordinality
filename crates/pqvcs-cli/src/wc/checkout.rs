@@ -43,7 +43,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, Tree, View};
 use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
 #[cfg(unix)]
 use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags};
@@ -1595,8 +1595,9 @@ impl<'a> Ctx<'a> {
     /// read (another program holds it), so it can't change unseen, does a
     /// record whose size and modification time still match give the content.
     #[cfg_attr(target_os = "linux", allow(dead_code))]
-    fn content(
+    fn content_with_store(
         &self,
+        store: &dyn ObjectStore,
         path: &[u8],
         abs: &Path,
         m: &Metadata,
@@ -1613,7 +1614,7 @@ impl<'a> Ctx<'a> {
         };
         match data {
             Some(d) => Ok(Some(store_file(
-                self.store(),
+                store,
                 self.repo.config().hash,
                 &d,
                 &self.params,
@@ -1669,7 +1670,14 @@ impl<'a> Ctx<'a> {
     }
     /// The content a conflict entry writes, as stored, or `None` for no file.
     fn conflict_content(&self, target: &ObjectId) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
-        let store = self.store();
+        self.conflict_content_with_store(self.store(), target)
+    }
+
+    fn conflict_content_with_store(
+        &self,
+        store: &dyn ObjectStore,
+        target: &ObjectId,
+    ) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
         let c = MultiConflict::decode_any(&store.get(target)?).map_err(KernelError::from)?;
         match conflict::render_multi(store, &c)? {
             Some(bytes) => {
@@ -1682,7 +1690,13 @@ impl<'a> Ctx<'a> {
 
     /// Whether `disk` holds `entry` (`None`: nothing). `exact` also compares
     /// the execute bit where the platform has one.
-    fn holds(&self, disk: &Disk, entry: Option<&Entry>, exact: bool) -> Result<bool, CliError> {
+    fn holds_with_store(
+        &self,
+        store: &dyn ObjectStore,
+        disk: &Disk,
+        entry: Option<&Entry>,
+        exact: bool,
+    ) -> Result<bool, CliError> {
         let Some(e) = entry else {
             return Ok(matches!(
                 disk,
@@ -1713,7 +1727,7 @@ impl<'a> Ctx<'a> {
                     content: Some(id), ..
                 },
             ) => !cfg!(unix) && *id == e.target,
-            (EntryKind::Conflict, d) => match self.conflict_content(&e.target)? {
+            (EntryKind::Conflict, d) => match self.conflict_content_with_store(store, &e.target)? {
                 Some((want, _)) => d.content() == Some(&want) && matches!(d, Disk::File { .. }),
                 None => d.is_absent(),
             },
@@ -1810,21 +1824,36 @@ impl<'a> Ctx<'a> {
     }
 
     /// Records one Rescue_Revision holding `items` in a rescue Operation
-    /// (Requirement 9.4). Nothing for no items. A crash after that append is
-    /// idempotent: recovery reuses the already recorded rescue of the same
-    /// Tree instead of appending a duplicate.
+    /// (Requirement 9.4) using a fresh [`FsStoreBatch`].
+    #[cfg(test)]
     fn rescue(&mut self, items: Vec<(Vec<u8>, Entry)>) -> Result<(), CliError> {
+        let batch = self.repo.store().batch();
+        self.rescue_with_batch(batch, items)
+    }
+
+    /// Records one Rescue_Revision holding `items` in a rescue Operation
+    /// (Requirement 9.4), flushing `batch` durably before appending the
+    /// Operation. Nothing for no items beyond flushing any staged objects in
+    /// `batch`. A crash after that append is idempotent: recovery reuses the
+    /// already recorded rescue of the same Tree instead of appending a
+    /// duplicate.
+    pub(super) fn rescue_with_batch(
+        &mut self,
+        batch: FsStoreBatch<'a>,
+        items: Vec<(Vec<u8>, Entry)>,
+    ) -> Result<(), CliError> {
         if items.is_empty() {
+            batch.finish()?;
             return Ok(());
         }
         let patches: Vec<(Vec<u8>, TreePatch)> = items
             .iter()
             .map(|(p, e)| (p.clone(), TreePatch::Set(e.clone())))
             .collect();
-        let root = self.cache.splice(&self.from_root, &patches)?;
-        let store = self.store();
+        let root = self.cache.splice_into(&batch, &self.from_root, &patches)?;
         let paths: Vec<Vec<u8>> = items.iter().map(|(p, _)| p.clone()).collect();
         if let Some(mut rescued) = self.recorded_rescue(&root)? {
+            batch.finish()?;
             for (p, e) in &items {
                 self.known.insert(p.clone(), e.target.clone());
             }
@@ -1842,7 +1871,9 @@ impl<'a> Ctx<'a> {
             description: RESCUE_DESCRIPTION.to_vec(),
             time: SystemClock.now(),
         };
-        let revision = store.put(&change.encode()?)?;
+        let revision = batch.put(&change.encode()?)?;
+        batch.finish()?;
+        let store = self.store();
         let view_id = self
             .idx
             .current_view()
@@ -2969,12 +3000,13 @@ fn run(
     let mut actions: HashMap<Vec<u8>, Action> = HashMap::new();
     let mut rescue = Vec::new();
     let mut looked: HashSet<Vec<u8>> = HashSet::new();
+    let rescue_batch = repo.store().batch();
     let changes = removals
         .iter()
         .map(|p| (p, None))
         .chain(writes.iter().map(|(p, e)| (p, Some(e))));
     for (path, want) in changes {
-        let disk = ctx.inspect(path, true)?;
+        let disk = ctx.inspect_with_store(&rescue_batch, path, true)?;
         let other_case_path = if !disk.is_absent() {
             ctx.actual_disk_path(path)?
         } else {
@@ -3005,9 +3037,10 @@ fn run(
                 }
             }
             (None, _) => {
-                if ctx.holds(&disk, want, true)? {
+                if ctx.holds_with_store(&rescue_batch, &disk, want, true)? {
                     Action::Done
-                } else if (mode == Mode::Resume && !ctx.holds(&disk, had.as_ref(), false)?)
+                } else if (mode == Mode::Resume
+                    && !ctx.holds_with_store(&rescue_batch, &disk, had.as_ref(), false)?)
                     || ctx.prepass_content(path, &disk, &mut rescue).is_none()
                 {
                     Action::Left
@@ -3027,13 +3060,13 @@ fn run(
                     Some(Action::Left) => true,
                     Some(Action::Proceed) => false,
                     _ => {
-                        let in_way = ctx.inspect(&a, true)?;
+                        let in_way = ctx.inspect_with_store(&rescue_batch, &a, true)?;
                         let had_a = if ctx.was_materialized(&a) {
                             ctx.cache.flat_entry_at_with(from, &a, EmptyDirs::Omit)?
                         } else {
                             None
                         };
-                        !ctx.holds(&in_way, had_a.as_ref(), false)?
+                        !ctx.holds_with_store(&rescue_batch, &in_way, had_a.as_ref(), false)?
                     }
                 };
                 if leave_blocker {
@@ -3057,13 +3090,13 @@ fn run(
         // Something that isn't a directory where a directory must go.
         if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action) {
             if looked.insert(a.clone()) {
-                let in_way = ctx.inspect(a, true)?;
+                let in_way = ctx.inspect_with_store(&rescue_batch, a, true)?;
                 // What can't be stored there stays, and the write is refused later.
                 let _ = ctx.prepass_content(a, &in_way, &mut rescue);
             }
         }
     }
-    ctx.rescue(rescue)?;
+    ctx.rescue_with_batch(rescue_batch, rescue)?;
 
     // Persist the parent directories of planned Step 4 mutations before
     // touching the working copy so recovery flushes only directories that may

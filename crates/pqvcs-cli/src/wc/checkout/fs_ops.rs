@@ -31,8 +31,9 @@ impl<'a> Ctx<'a> {
     /// Path-based fallback for `inspect` on non-Unix platforms (and non-Linux
     /// Unix when an ancestor directory is search-only).
     #[cfg(not(target_os = "linux"))]
-    pub(super) fn inspect_via_path(
+    pub(super) fn inspect_via_path_with_store(
         &mut self,
+        store: &dyn ObjectStore,
         path: &[u8],
         with_content: bool,
     ) -> Result<Disk, CliError> {
@@ -79,7 +80,7 @@ impl<'a> Ctx<'a> {
             Disk::Link {
                 stat,
                 content: if with_content {
-                    self.content(path, &abs, &m, true)?
+                    self.content_with_store(store, path, &abs, &m, true)?
                 } else {
                     None
                 },
@@ -91,7 +92,7 @@ impl<'a> Ctx<'a> {
             Disk::File {
                 stat,
                 content: if with_content {
-                    self.content(path, &abs, &m, false)?
+                    self.content_with_store(store, path, &abs, &m, false)?
                 } else {
                     None
                 },
@@ -106,6 +107,7 @@ impl<'a> Ctx<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn inspect_unix_stat(
         repo: &Repo,
+        store: &dyn ObjectStore,
         old: &WcState,
         params: &ChunkerParams,
         parent_fd: BorrowedFd<'_>,
@@ -122,7 +124,7 @@ impl<'a> Ctx<'a> {
                 let content = if with_content {
                     match readlinkat(parent_fd, name_os, Vec::new()) {
                         Ok(target) => Some(store_file(
-                            repo.store(),
+                            store,
                             repo.config().hash,
                             &target.into_bytes(),
                             params,
@@ -155,9 +157,21 @@ impl<'a> Ctx<'a> {
     /// Looks at the disk at `path`, walking its parents without following
     /// any link. `with_content` also stores what a file or link holds.
     pub(super) fn inspect(&mut self, path: &[u8], with_content: bool) -> Result<Disk, CliError> {
+        let store = self.repo.store();
+        self.inspect_with_store(store, path, with_content)
+    }
+
+    /// Like [`Self::inspect`], writing any stored objects into `store` (for
+    /// example an [`FsStoreBatch`] during Step 3 prepass or Step 4 rescue).
+    pub(super) fn inspect_with_store(
+        &mut self,
+        store: &dyn ObjectStore,
+        path: &[u8],
+        with_content: bool,
+    ) -> Result<Disk, CliError> {
         #[cfg(not(unix))]
         {
-            self.inspect_via_path(path, with_content)
+            self.inspect_via_path_with_store(store, path, with_content)
         }
         #[cfg(unix)]
         {
@@ -173,13 +187,16 @@ impl<'a> Ctx<'a> {
                 DirLookup::Unnameable | DirLookup::Absent => return Ok(Disk::Absent),
                 DirLookup::Blocked(a) => return Ok(Disk::Blocked(a)),
                 #[cfg(not(target_os = "linux"))]
-                DirLookup::SearchOnly => return self.inspect_via_path(path, with_content),
+                DirLookup::SearchOnly => {
+                    return self.inspect_via_path_with_store(store, path, with_content)
+                }
             };
 
             if !with_content {
                 return match statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
                     Ok(st) => Self::inspect_unix_stat(
                         repo,
+                        store,
                         &self.old,
                         &self.params,
                         parent_fd,
@@ -218,12 +235,9 @@ impl<'a> Ctx<'a> {
                         let mut file = File::from(fd);
                         note_file_read();
                         let content = match file.read_to_end(&mut buf) {
-                            Ok(_) => Some(store_file(
-                                repo.store(),
-                                repo.config().hash,
-                                &buf,
-                                &self.params,
-                            )?),
+                            Ok(_) => {
+                                Some(store_file(store, repo.config().hash, &buf, &self.params)?)
+                            }
                             Err(_) => Self::recorded_content_in(
                                 &self.old, path, stat.len, stat.mtime, false,
                             ),
@@ -255,6 +269,7 @@ impl<'a> Ctx<'a> {
                         drop(fd);
                         Self::inspect_unix_stat(
                             repo,
+                            store,
                             &self.old,
                             &self.params,
                             parent_fd,
@@ -280,6 +295,7 @@ impl<'a> Ctx<'a> {
                     match statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
                         Ok(st) => Self::inspect_unix_stat(
                             repo,
+                            store,
                             &self.old,
                             &self.params,
                             parent_fd,
@@ -392,7 +408,8 @@ impl<'a> Ctx<'a> {
                 return Ok(Some(disk));
             }
         }
-        let disk = self.inspect(path, true)?;
+        let batch = self.repo.store().batch();
+        let disk = self.inspect_with_store(&batch, path, true)?;
         match &disk {
             Disk::File { content, .. } | Disk::Link { content, .. } => {
                 let Some(id) = content.clone() else {
@@ -400,7 +417,10 @@ impl<'a> Ctx<'a> {
                 };
                 if !self.is_stored(path, &id) {
                     let entry = self.disk_entry(path, &disk);
-                    self.rescue(entry.map(|e| (path.to_vec(), e)).into_iter().collect())?;
+                    self.rescue_with_batch(
+                        batch,
+                        entry.map(|e| (path.to_vec(), e)).into_iter().collect(),
+                    )?;
                 }
                 self.known.insert(path.to_vec(), id);
                 Ok(Some(disk))
