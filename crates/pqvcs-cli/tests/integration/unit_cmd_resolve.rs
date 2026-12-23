@@ -33,7 +33,7 @@ use pqvcs_cli::wc::state::WcRecord;
 fn temp_repo(label: &str) -> (PathBuf, Repo) {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
+    let dir = pqvcs_cli::test_tmp::temp_root().join(format!(
         "ord-resolve-unit-{label}-{}-{n}",
         std::process::id()
     ));
@@ -379,7 +379,8 @@ struct TempDir {
 impl TempDir {
     fn new(label: &str) -> Self {
         let nonce = ChangeId::random().unwrap().render();
-        let path = std::env::temp_dir().join(format!("ord-resolve-unit-{label}-{nonce}"));
+        let path =
+            pqvcs_cli::test_tmp::temp_root().join(format!("ord-resolve-unit-{label}-{nonce}"));
         fs::create_dir_all(&path).unwrap();
         Self { path }
     }

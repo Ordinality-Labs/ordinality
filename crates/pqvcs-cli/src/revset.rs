@@ -39,12 +39,14 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::prefs::{LayeredPreferences, MAX_REVSET_ALIAS_DEPTH};
 use crate::repo::Repo;
 use crate::tree_path::{self, TreeEntry};
+use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Shortest Change_ID prefix accepted.
@@ -882,9 +884,10 @@ pub fn ancestors_of_cached(
 /// Supports single-revision atoms (`@`, exact branches, prefixes, `-`/`~N`/`^N`
 /// offsets), ranges (`A..B`, `..B`, `A..`), functions (`all()`, `heads([x])`,
 /// `ancestors(x)`, `descendants(x)`, `children(x)`, `parents(x)`,
-/// `conflicts()`, `files(path)`, `empty()`, `merges()`, `description(text)`,
-/// `author(text)`, `agent([query])`, `mine()`, `after(date)`, `before(date)`),
-/// parentheses, and set operators (`|`, `&`, `~`).
+/// `conflicts()`, `files(path)`, `diff_contains(pattern[, path])`, `empty()`,
+/// `merges()`, `description(text)`, `author(text)`, `agent([query])`,
+/// `mine()`, `after(date)`, `before(date)`), parentheses, and set operators
+/// (`|`, `&`, `~`).
 pub fn resolve_set(
     repo: &Repo,
     idx: &OpIndex,
@@ -988,6 +991,10 @@ enum RevsetExpr {
     Parents(Box<RevsetExpr>),
     Conflicts,
     Files(Vec<Vec<u8>>),
+    DiffContains {
+        pattern: String,
+        path: Option<Vec<Vec<u8>>>,
+    },
     Empty,
     Merges,
     Description(String),
@@ -1353,6 +1360,11 @@ impl<'a> Parser<'a> {
                 let parts = parse_revset_path(&raw)?;
                 Ok(RevsetExpr::Files(parts))
             }
+            "diff_contains" => {
+                let (pattern, path_raw) = self.parse_one_or_two_string_args("diff_contains")?;
+                let path = path_raw.as_deref().map(parse_revset_path).transpose()?;
+                Ok(RevsetExpr::DiffContains { pattern, path })
+            }
             "empty" => {
                 self.parse_zero_arg("empty")?;
                 Ok(RevsetExpr::Empty)
@@ -1465,6 +1477,86 @@ impl<'a> Parser<'a> {
             )));
         };
         self.rest = after_close;
+        Ok(out)
+    }
+
+    /// Parses one required string argument and an optional comma-separated
+    /// second string argument up to `)`.
+    fn parse_one_or_two_string_args(
+        &mut self,
+        func_name: &str,
+    ) -> Result<(String, Option<String>), CliError> {
+        let first = self.parse_string_item(func_name)?;
+        self.skip_ws();
+        if let Some(after_close) = self.rest.strip_prefix(')') {
+            self.rest = after_close;
+            return Ok((first, None));
+        }
+        let Some(after_comma) = self.rest.strip_prefix(',') else {
+            return Err(CliError::InvalidRevset(format!(
+                "expected ',' or ')' after {func_name}(...) argument"
+            )));
+        };
+        self.rest = after_comma;
+        let second = self.parse_string_arg(func_name)?;
+        Ok((first, Some(second)))
+    }
+
+    /// Parses a single quoted or unquoted string argument, stopping before
+    /// `,` or `)` without consuming the delimiter.
+    fn parse_string_item(&mut self, func_name: &str) -> Result<String, CliError> {
+        self.skip_ws();
+        if let Some(after_quote) = self.rest.strip_prefix('"') {
+            return self.parse_quoted_item(after_quote, '"', func_name);
+        }
+        if let Some(after_quote) = self.rest.strip_prefix('\'') {
+            return self.parse_quoted_item(after_quote, '\'', func_name);
+        }
+        let Some(delim_pos) = self.rest.find([',', ')']) else {
+            return Err(CliError::InvalidRevset(format!(
+                "unclosed '(' in {func_name}(...)"
+            )));
+        };
+        let raw = self.rest.get(..delim_pos).unwrap_or("").trim();
+        if raw.is_empty() {
+            return Err(CliError::InvalidRevset(format!(
+                "{func_name}(...) requires a text argument"
+            )));
+        }
+        self.rest = self.rest.get(delim_pos..).unwrap_or("");
+        Ok(raw.to_owned())
+    }
+
+    fn parse_quoted_item(
+        &mut self,
+        src: &'a str,
+        quote: char,
+        func_name: &str,
+    ) -> Result<String, CliError> {
+        let mut out = String::new();
+        let mut chars = src.char_indices();
+        let mut end_idx: Option<usize> = None;
+        while let Some((idx, ch)) = chars.next() {
+            if ch == '\\' {
+                let Some((_, escaped)) = chars.next() else {
+                    return Err(CliError::InvalidRevset(format!(
+                        "unterminated escape in {func_name}(...)"
+                    )));
+                };
+                out.push(escaped);
+            } else if ch == quote {
+                end_idx = Some(idx.saturating_add(ch.len_utf8()));
+                break;
+            } else {
+                out.push(ch);
+            }
+        }
+        let Some(after_quote_idx) = end_idx else {
+            return Err(CliError::InvalidRevset(format!(
+                "unterminated string literal in {func_name}(...)"
+            )));
+        };
+        self.rest = src.get(after_quote_idx..).unwrap_or("");
         Ok(out)
     }
 }
@@ -1707,6 +1799,25 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                         differs_from_all
                     };
                     if changed {
+                        matched.insert(id);
+                    }
+                }
+                Ok(matched)
+            }
+            RevsetExpr::DiffContains { pattern, path } => {
+                let filter = DiffFilter::from_regex(pattern)?;
+                let universe = self.all()?;
+                let mut tree_cache = TreeCache::new(self.store);
+                let path_filters = path.as_slice();
+                let mut matched = HashSet::new();
+                for id in universe {
+                    if filter.matches_revision_id(
+                        self.store,
+                        &id,
+                        self.changes,
+                        &mut tree_cache,
+                        path_filters,
+                    )? {
                         matched.insert(id);
                     }
                 }

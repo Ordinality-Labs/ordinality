@@ -18,7 +18,8 @@ struct TestDir(PathBuf);
 impl TestDir {
     fn new() -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("pqvcs-cli-repo-{}-{n}", std::process::id()));
+        let p = pqvcs_cli_core::test_tmp::temp_root()
+            .join(format!("pqvcs-cli-repo-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         Self(p)

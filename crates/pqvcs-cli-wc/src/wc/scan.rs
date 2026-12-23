@@ -879,7 +879,7 @@ impl Scan<'_> {
         };
 
         let mut reader = SourceReader {
-            inner: BufReader::new(file),
+            inner: BufReader::with_capacity(256 << 10, file),
             read_err: None,
         };
         match store_file_reader(self.batch, self.alg, &mut reader, &self.params) {

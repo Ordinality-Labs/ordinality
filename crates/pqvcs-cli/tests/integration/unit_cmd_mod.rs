@@ -16,7 +16,7 @@ use pqvcs_cli::wc::state::WcState;
 
 #[test]
 fn run_context_chains_c_flags_and_preserves_r_external_dir() {
-    let root = std::env::temp_dir().join(format!(
+    let root = pqvcs_cli::test_tmp::temp_root().join(format!(
         "ord-run-context-test-{}",
         hex::encode(pqvcs_kernel::history::ChangeId::random().unwrap().0)
     ));

@@ -23,6 +23,7 @@
 
 mod cli;
 pub mod commands;
+pub(crate) mod diff_search;
 pub mod json;
 pub(crate) mod op_resolve;
 pub mod proof;
@@ -48,6 +49,8 @@ pub use pqvcs_cli_core::repo;
 pub(crate) use pqvcs_cli_core::temp_name;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_core::test_env;
+#[cfg(any(test, debug_assertions))]
+pub use pqvcs_cli_core::test_tmp;
 pub(crate) use pqvcs_cli_core::tree_path;
 pub use pqvcs_cli_git::{bridge_context, git, hooks};
 

@@ -146,7 +146,7 @@ impl TempDir {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
+        let path = pqvcs_cli::test_tmp::temp_root().join(format!(
             "ord-verify-unit-{label}-{}-{n}",
             std::process::id()
         ));

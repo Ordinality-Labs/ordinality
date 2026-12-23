@@ -678,3 +678,157 @@ fn resolves_run_prefix_before_offsets_and_respects_exact_branch_precedence() {
     .unwrap();
     assert_eq!(resolve(&f.repo, &f.idx, "run:ab01").unwrap(), r0);
 }
+
+#[test]
+fn diff_contains_predicate_filters_and_composes_and_validates_args() {
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
+    use pqvcs_kernel::record::op_type;
+
+    use pqvcs_cli::ops::record;
+
+    let mut f = fixture();
+    let params = ChunkerParams::default();
+
+    let make_tree = |repo: &Repo, files: &[(&[u8], &[u8])]| -> ObjectId {
+        let mut entries = Vec::with_capacity(files.len());
+        for (name, content) in files {
+            let blob_id = store_file(repo.store(), repo.config().hash, content, &params).unwrap();
+            entries.push(TreeEntry {
+                name: (*name).to_vec(),
+                kind: EntryKind::File,
+                target: blob_id,
+            });
+        }
+        let tree = Tree::new(entries).unwrap();
+        repo.store().put(&tree.encode().unwrap()).unwrap()
+    };
+
+    let make_rev = |repo: &Repo,
+                    cid: u8,
+                    parent: Option<&ObjectId>,
+                    tree: ObjectId,
+                    desc: &[u8]|
+     -> ObjectId {
+        let c = Change {
+            id: ChangeId([cid; 16]),
+            parents: parent.into_iter().cloned().collect(),
+            predecessors: vec![],
+            tree,
+            description: desc.to_vec(),
+            time: u64::from(cid) * 1_000,
+        };
+        repo.store().put(&c.encode().unwrap()).unwrap()
+    };
+
+    // Root revision adds a.rs with `unsafe {` and b.rs with plain text.
+    let t0 = make_tree(
+        &f.repo,
+        &[(b"a.rs", b"unsafe { 1 }\n"), (b"b.rs", b"plain\n")],
+    );
+    let r0 = make_rev(&f.repo, 1, None, t0, b"root unsafe");
+    let v0 = view(&r0, Some(&r0));
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::INIT,
+        &v0,
+        std::slice::from_ref(&r0),
+        None,
+    )
+    .unwrap();
+
+    // r1 edits only b.rs (a.rs `unsafe {` is unchanged).
+    let t1 = make_tree(
+        &f.repo,
+        &[(b"a.rs", b"unsafe { 1 }\n"), (b"b.rs", b"TODO: fix\n")],
+    );
+    let r1 = make_rev(&f.repo, 2, Some(&r0), t1, b"todo in b");
+    let v1 = view(&r1, Some(&r1));
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &v1,
+        std::slice::from_ref(&r1),
+        None,
+    )
+    .unwrap();
+
+    // r2 removes `unsafe {` from a.rs.
+    let t2 = make_tree(
+        &f.repo,
+        &[(b"a.rs", b"safe()\n"), (b"b.rs", b"TODO: fix\n")],
+    );
+    let r2 = make_rev(&f.repo, 3, Some(&r1), t2, b"remove unsafe");
+    let v2 = view(&r2, Some(&r2));
+    record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &v2,
+        std::slice::from_ref(&r2),
+        None,
+    )
+    .unwrap();
+
+    let mut ctx = NoAuthorContext;
+
+    // 1-arg diff_contains matches root addition (r0) and deletion (r2), not r1.
+    let unsafe_set = resolve_set(
+        &f.repo,
+        &f.idx,
+        r#"diff_contains("unsafe\\s*\\{")"#,
+        &mut ctx,
+    )
+    .unwrap();
+    assert_eq!(unsafe_set, HashSet::from([r0.clone(), r2.clone()]));
+
+    // 2-arg diff_contains restricts to the specified path.
+    let unsafe_in_a = resolve_set(
+        &f.repo,
+        &f.idx,
+        r#"diff_contains("unsafe\\s*\\{", "a.rs")"#,
+        &mut ctx,
+    )
+    .unwrap();
+    assert_eq!(unsafe_in_a, HashSet::from([r0.clone(), r2.clone()]));
+
+    let unsafe_in_b = resolve_set(
+        &f.repo,
+        &f.idx,
+        r#"diff_contains("unsafe\\s*\\{", "b.rs")"#,
+        &mut ctx,
+    )
+    .unwrap();
+    assert!(unsafe_in_b.is_empty());
+
+    // Composes cleanly with description() and set operators.
+    let composed = resolve_set(
+        &f.repo,
+        &f.idx,
+        r#"diff_contains("unsafe\\s*\\{") & description("remove")"#,
+        &mut ctx,
+    )
+    .unwrap();
+    assert_eq!(composed, HashSet::from([r2.clone()]));
+
+    // Validation: invalid regex -> InvalidPattern; bad path or missing args -> InvalidRevset.
+    let bad_re =
+        resolve_set(&f.repo, &f.idx, r#"diff_contains("[unclosed")"#, &mut ctx).unwrap_err();
+    assert_eq!(bad_re.stable_kind(), "invalid_pattern");
+
+    for bad_expr in [
+        "diff_contains()",
+        r#"diff_contains("ok", "../escape")"#,
+        r#"diff_contains("ok", "/abs")"#,
+        r#"diff_contains("ok", "")"#,
+        r#"diff_contains("ok", "a.rs", "extra")"#,
+    ] {
+        let err = resolve_set(&f.repo, &f.idx, bad_expr, &mut ctx).unwrap_err();
+        assert_eq!(err.stable_kind(), "invalid_revset", "expr: {bad_expr}");
+    }
+}

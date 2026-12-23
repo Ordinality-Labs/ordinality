@@ -5,7 +5,7 @@ use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_git::{git_wc_rules, BridgeContext};
+use pqvcs_cli_git::{git_wc_rules, git_wc_rules_read_only, BridgeContext};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::store::ObjectStore;
 
@@ -109,7 +109,7 @@ pub(crate) fn scan_revision_with_store_at(
     scan_store: &dyn ObjectStore,
     change_time: Option<u64>,
 ) -> Result<RevisionScan, CliError> {
-    let rules = git_wc_rules(repo, None)?;
+    let rules = git_wc_rules_read_only(repo)?;
     pqvcs_cli_wc::wc::scan::scan_revision_with_store_at(
         repo,
         idx,

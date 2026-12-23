@@ -48,7 +48,7 @@ use scope::{
 };
 pub(crate) use scope::{enforce_agent_scope, uncovered_paths};
 
-use super::file_diff::{diff_text_lines, DEFAULT_CONTEXT_LINES};
+use super::file_diff::DEFAULT_CONTEXT_LINES;
 use super::save::paths_for_repo;
 use super::RunContext;
 use crate::display::escape;
@@ -60,8 +60,6 @@ use crate::ops::{record, IndexedOp, OpIndex};
 use crate::prefs::LayeredPreferences;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::wc;
-use crate::wc::merge::is_utf8_text;
-use crate::wc::portable::fold_key;
 use crate::wc::state::{Entry, PathState, WcState};
 use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
