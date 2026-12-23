@@ -602,6 +602,21 @@ Arguments and flags:
 
 Note: Git author/committer fields and optional `Ord-Signer` / `Ord-Agent-Run` Git trailers (controlled via `ord config set git_provenance_trailers true`) are advisory claims until verified offline with `ord verify` or `ord proof verify`.
 
+### `ord bisect run --good <rev> --bad <rev> [--json] -- <command>...`
+
+Automatically isolates the first regression-inducing revision in `ancestors(<bad>) \ ancestors(<good>)` by materializing each candidate revision into an isolated temporary checkout directory and running `<command>...` there.
+
+`ord bisect run` is stateless and read-only: it acquires a shared read lock (`LockMode::Read`), runs offline verification of the operation log before reporting attribution, and never mutates `.ord/oplog`, `.ord/wc-state`, colocated Git state, or the live working copy. Temporary checkout directories are cleaned up automatically on exit, error, or abort.
+
+Arguments and flags:
+
+- `--good <rev>`: known-good revision expression (supports `@`, branches, revision prefixes, and `run:<prefix>` / `run:<prefix>:before`).
+- `--bad <rev>`: known-bad revision expression.
+- `--json`: emit a standard `ordinality.cli.v1` JSON envelope (`"command":"bisect run"`).
+- `-- <command>...`: test command executed in each isolated checkout directory. Exit code `0` marks a revision good, `125` skips an untestable revision, `1..=124` and `126..=127` mark it bad, and `>= 128` (or termination by signal) aborts bisection.
+
+When the culprit revision is found, the report prints its verified signer `Key_ID`, optional agent `Run_ID` and workload, an `ord undo --run <prefix>` recovery hint for agent-authored culprits, and an advisory note clarifying that attribution reflects offline verification of the local operation log.
+
 ### `ord who [[-r <revision>] [-n <count>] <path>]`
 
 Without a path, shows this computer's device key information. It never creates a key:
