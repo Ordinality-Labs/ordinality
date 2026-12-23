@@ -892,6 +892,19 @@
       renderActionLog();
     });
 
+    function announceSyncFeedback(spokenMessage) {
+      var feedback = document.getElementById('sync-rail-feedback');
+      var nextHtml = 'Synced just now via <code class="mono">ord git sync</code>';
+      var alreadySynced = feedback && feedback.innerHTML === nextHtml;
+      if (feedback && !alreadySynced) {
+        feedback.innerHTML = nextHtml;
+        return;
+      }
+      if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
+        window.OrdLiveAnnouncer.announceStatus(spokenMessage);
+      }
+    }
+
     document.getElementById('apply-sync-btn').addEventListener('click', function () {
       var selected = getSelectedBridgeRevision();
       selected.status = 'Synced';
@@ -903,8 +916,7 @@
         selected.gitSha +
         ') synced\n~ refs/ord/heads/main == refs/heads/main';
       state.bridgeInspectorMode = 'dry-run';
-      document.getElementById('sync-rail-feedback').innerHTML =
-        'Synced just now via <code class="mono">ord git sync</code>';
+      announceSyncFeedback('Synced ' + selected.changeId + ' via ord git sync.');
       appendCliLog(
         '$ ord git sync ' + selected.changeId,
         'Imported ' + selected.changeId + ' and updated refs/ord/heads/main -> refs/heads/main (0 conflicts)'
@@ -932,8 +944,7 @@
           ') synced\n~ refs/ord/heads/main == refs/heads/main\nNo changes required.';
       });
       state.bridgeInspectorMode = 'dry-run';
-      document.getElementById('sync-rail-feedback').innerHTML =
-        'Synced just now via <code class="mono">ord git sync</code>';
+      announceSyncFeedback('Synced just now via ord git sync.');
       appendCliLog(
         '$ ord git sync',
         'Synchronized all colocated revisions; 0 parked, 0 drift.'

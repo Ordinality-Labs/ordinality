@@ -33,6 +33,10 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 
 EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".mergify.yml": ("test_required_checks",),
+    ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
+    ".agents/hooks.json": ("test_agent_navigation_hygiene",),
+    ".claude/settings.json": ("test_agent_navigation_hygiene",),
+    ".ignore": ("test_agent_navigation_hygiene",),
     ".github/workflows/gitleaks.yml": (
         "test_required_checks",
         "test_workflow_concurrency",
@@ -56,8 +60,16 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/ci-scope-graph.py": ("test_ci_scope",),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_githooks",),
-    "scripts/check.sh": ("test_githooks", "test_sparse_registry_config"),
-    "scripts/check.ps1": ("test_check_ps1", "test_sparse_registry_config"),
+    "scripts/check.sh": (
+        "test_check_static_workers",
+        "test_githooks",
+        "test_sparse_registry_config",
+    ),
+    "scripts/check.ps1": (
+        "test_check_ps1",
+        "test_check_static_workers",
+        "test_sparse_registry_config",
+    ),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
     "scripts/update-windows-shard-weights.py": ("test_windows_shard_weights",),
     "scripts/check-action-pins.py": ("test_check_action_pins", "test_githooks"),

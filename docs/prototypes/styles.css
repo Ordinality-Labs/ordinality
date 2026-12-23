@@ -274,7 +274,7 @@ pre,
   line-height: 16px;
   font-weight: 500;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--control-border, #64748B);
   background: var(--panel);
   color: var(--ink);
   white-space: nowrap;
@@ -282,6 +282,7 @@ pre,
 
 .btn:hover {
   background: var(--surface-low);
+  border-color: var(--control-border-hover, #475569);
 }
 
 .btn-primary {
@@ -465,14 +466,14 @@ pre,
   padding: 2px 6px;
   font-size: 11px;
   background: var(--surface-low);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--control-border, #64748B);
   border-radius: var(--radius-sm);
   color: var(--ink);
 }
 
 .hunk-nav-btn:hover {
   background: var(--accent-tint);
-  border-color: var(--accent-border);
+  border-color: var(--accent);
   color: var(--accent);
 }
 

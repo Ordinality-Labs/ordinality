@@ -122,10 +122,14 @@
       font-family: var(--font-mono);
       font-size: 12px;
       background: var(--canvas);
-      border: 1px solid var(--hairline);
+      border: 1px solid var(--control-border, #64748B);
       color: var(--ink);
       padding: 5px 28px 5px 10px;
       cursor: pointer;
+    }
+
+    .repo-selector:hover {
+      border-color: var(--control-border-hover, #475569);
     }
 
     .repo-selector:focus {
@@ -152,9 +156,13 @@
       font-family: var(--font-mono);
       font-size: 12px;
       background: var(--canvas);
-      border: 1px solid var(--hairline);
+      border: 1px solid var(--control-border, #64748B);
       color: var(--ink);
       padding: 6px 12px;
+    }
+
+    .command-input:hover {
+      border-color: var(--control-border-hover, #475569);
     }
 
     .command-input:focus {
@@ -173,7 +181,7 @@
       font-size: 11px;
       font-weight: 500;
       background: var(--panel);
-      border: 1px solid var(--hairline);
+      border: 1px solid var(--control-border, #64748B);
       color: var(--ink);
       cursor: pointer;
     }
@@ -372,7 +380,7 @@
       font-size: 12px;
       background: var(--panel);
       color: var(--ink);
-      border: 1px solid var(--hairline);
+      border: 1px solid var(--control-border, #64748B);
       cursor: pointer;
     }
 
@@ -488,7 +496,7 @@
     }
 
     .btn-hunk-revert {
-      border: 1px solid var(--hairline);
+      border: 1px solid var(--control-border, #64748B);
       color: var(--ink);
     }
 
@@ -667,7 +675,7 @@
 
     input[type="range"].timeline-scrubber::-webkit-slider-runnable-track {
       height: 4px;
-      background: var(--hairline);
+      background: var(--track-bg, #64748B);
       border-radius: 2px;
     }
 
@@ -685,7 +693,7 @@
 
     input[type="range"].timeline-scrubber::-moz-range-track {
       height: 4px;
-      background: var(--hairline);
+      background: var(--track-bg, #64748B);
       border-radius: 2px;
     }
 
@@ -707,12 +715,13 @@
       text-align: right;
     }
   </style>
+  <link rel="stylesheet" href="./workbench-layout.css">
 </head>
 <body>
-  <div class="workspace-shell" data-purpose="workspace-shell">
+  <div class="workspace-shell wb-shell" data-purpose="workspace-shell">
     <!-- 1. Top Command Bar (1280px) -->
-    <header class="top-bar" data-purpose="top-bar">
-      <div class="top-bar-left">
+    <header class="top-bar wb-topbar" data-purpose="top-bar">
+      <div class="top-bar-left wb-topbar-group">
         <a class="wordmark" href="Home.html">
           <span class="wordmark-mark" aria-hidden="true">Ø</span>
           <span>Ordinality</span>
@@ -743,8 +752,8 @@
     </header>
 
     <!-- 2. Upper Split Pane (300px Working Copy + 940px Diff & Command Output) -->
-    <main class="upper-split-pane" data-purpose="upper-split-pane">
-      <aside class="file-tree-panel" data-purpose="file-tree-panel" aria-label="Working Copy">
+    <main class="upper-split-pane wb-split" data-purpose="upper-split-pane">
+      <aside class="file-tree-panel wb-rail" data-purpose="file-tree-panel" aria-label="Working Copy">
         <div class="panel-header">
           <h1 class="section-heading">Working Copy</h1>
           <span class="staged-counter" id="staged-counter">1/3 staged</span>
@@ -763,7 +772,7 @@
         </div>
       </aside>
 
-      <section class="diff-command-pane" data-purpose="diff-command-pane" aria-label="Diff and Command Output">
+      <section class="diff-command-pane wb-main" data-purpose="diff-command-pane" aria-label="Diff and Command Output">
         <!-- Live ord Verb Toolbar -->
         <div class="ord-verb-toolbar" data-purpose="ord-verb-toolbar" role="toolbar" aria-label="ord commands">
           <div class="verb-group">
@@ -778,7 +787,7 @@
         </div>
 
         <!-- Inline Unified Diff View -->
-        <div class="unified-diff-view" data-purpose="unified-diff-view" id="diff-container"></div>
+        <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container"></div>
 
         <!-- Live Command Output Strip -->
         <div class="command-output-panel" data-purpose="command-output-panel">
@@ -800,12 +809,12 @@
         </span>
       </div>
 
-      <div class="svg-dag-container" data-purpose="svg-dag-container">
+      <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container">
         <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
           <!-- Connector Edges -->
-          <line stroke="#CBD5E1" stroke-width="2" x1="150" x2="450" y1="45" y2="45"></line>
-          <line stroke="#CBD5E1" stroke-width="2" x1="450" x2="750" y1="45" y2="45"></line>
-          <line stroke="#CBD5E1" stroke-width="2" x1="750" x2="1050" y1="45" y2="45"></line>
+          <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="150" x2="450" y1="45" y2="45"></line>
+          <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="450" x2="750" y1="45" y2="45"></line>
+          <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="750" x2="1050" y1="45" y2="45"></line>
 
           <!-- Selected Revision Cobalt Ring -->
           <circle cx="750" cy="45" fill="none" id="active-ring" r="15" stroke="#2151DA" stroke-width="2"></circle>
@@ -864,6 +873,7 @@
     </section>
   </div>
 
+  <script src="./live-announcer.js"></script>
   <script src="./home-fixtures.js"></script>
   <script src="./workbench-a11y.js"></script>
   <script src="./home-workbench.js"></script>
