@@ -6,8 +6,14 @@
 //! Git directory, any ref or any remote. The only lock taken is the shared
 //! read lock of `Repo::open(.., LockMode::Read)`.
 
+pub(crate) mod candidate_tree;
+pub(crate) mod capped;
 pub(crate) mod git_probe;
 pub(crate) mod github;
 pub(crate) mod inventory;
+pub(crate) mod pairs;
+pub(crate) mod pairs_render;
+pub(crate) mod pairs_types;
+pub(crate) mod paths;
 pub(crate) mod render;
 pub(crate) mod types;

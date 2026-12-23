@@ -1,5 +1,4 @@
-//! Working-copy inspection, single-read recheck, parent creation, removal,
-//! and file staging methods on [`Ctx`].
+//! Working-copy inspection, single-read recheck, parent creation, removal and file staging on [`Ctx`].
 
 #[cfg(unix)]
 use std::ffi::OsStr;

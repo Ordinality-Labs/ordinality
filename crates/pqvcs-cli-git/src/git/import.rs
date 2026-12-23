@@ -38,10 +38,12 @@ use pqvcs_cli_core::wc::state::{Entry, PathState, WcState};
 use pqvcs_cli_core::wc::tree::{validate_ord_tree_budget_cached, TreeBudget, TreeCache};
 use pqvcs_cli_core::CliError;
 
+mod overlay_tree;
 mod probe;
 mod tree_budget;
 mod tree_cache;
 
+pub use self::overlay_tree::{convert_git_tree, Converted};
 #[cfg(test)]
 use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
 use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeCache, ProbeOutcome};

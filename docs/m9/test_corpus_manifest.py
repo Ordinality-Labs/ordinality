@@ -152,9 +152,34 @@ class SyntheticGenerator(unittest.TestCase):
         self.assertTrue(rows)
         self.assertTrue(all(r["expected"] == r["got"] for r in rows))
 
-    def test_placeholder_adapter_reports_unavailable(self):
-        rows = _replay(ct.RehearsalAdapter())
+    def test_rehearsal_adapter_without_ord_reports_unavailable(self):
+        adapter = ct.RehearsalAdapter()
+        adapter.ord = None
+        rows = _replay(adapter)
         self.assertTrue(all(r["got"] == "unavailable" for r in rows))
+
+    @unittest.skipUnless(ct.find_ord(), "needs a built ord (ORD_BIN or CARGO_TARGET_DIR)")
+    def test_rehearsal_adapter_matches_the_oracle_except_known_cases(self):
+        rows = _replay(ct.RehearsalAdapter())
+        self.assertTrue(rows)
+        self.assertEqual(ct.unexpected(rows), [])
+        disagreed = {r["case"] for r in rows if r["expected"] != r["got"]}
+        self.assertEqual(disagreed, set(ct.KNOWN_DISAGREEMENTS))
+        for r in rows:
+            if r["case"] in ("delete-vs-edit", "binary-both-change", "mode-vs-mode"):
+                self.assertEqual(r["expected"], r["got"], r["case"])
+
+    @unittest.skipUnless(ct.find_ord(), "needs a built ord (ORD_BIN or CARGO_TARGET_DIR)")
+    def test_rehearsal_reproduces_the_trail_with_pinned_differences(self):
+        man = ct.load_manifest()
+        if ct.git(ct.HERE.parent.parent, "cat-file", "-e", man["trail"]["base"]["oid"] + "^{commit}",
+                  check=False).returncode:
+            self.skipTest("the Trail base commit is not in this checkout")
+        result = ct.replay_trail(man, ct.HERE.parent.parent, ct.find_ord())
+        self.assertTrue(result["complete"])
+        self.assertEqual(result["candidate_states"], ["rehearsed"])
+        self.assertEqual(result["found"]["pairs"], 780)
+        self.assertTrue(result["match"], result["found"])
 
 
 def _replay(adapter):

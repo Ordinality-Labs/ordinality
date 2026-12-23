@@ -272,7 +272,18 @@ fn gc_cleans_stale_temps_unreachable_objects_and_aged_discarded_sidecars() {
 fn status_on_clean_working_copy_does_not_rewrite_wc_state() {
     let sor = OrdHarness::new("status-clean-wc-state");
     assert_ok(&sor.run(["init"]), "init");
-    fs::write(sor.work().join("hello.txt"), b"hello world\n").unwrap();
+    let hello = sor.work().join("hello.txt");
+    fs::write(&hello, b"hello world\n").unwrap();
+    // Backdate past FAST_PATH_MARGIN_NS (2 s): `save` then writes a record that
+    // is already fresh, so a clean `status` has no freshness to gain and must
+    // not rewrite wc-state, however slow process spawns are (Windows).
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    fs::File::options()
+        .write(true)
+        .open(&hello)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
     assert_ok(&sor.run(["save", "-m", "initial"]), "save");
 
     let wc_state_path = sor.work().join(".ord/wc-state");
