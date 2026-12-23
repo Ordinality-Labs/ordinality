@@ -4,7 +4,6 @@
 //! Capture and marking tests inject short retry schedules. Reset tests
 //! exercise a single attempt; the Bridge retries the whole reset cycle.
 
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -35,7 +34,8 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = env::temp_dir().join(format!("sor-index-{name}-{}-{stamp}", std::process::id()));
+        let root = pqvcs_cli_core::test_tmp::temp_root()
+            .join(format!("sor-index-{name}-{}-{stamp}", std::process::id()));
         let home = root.join("home");
         let work = root.join("work");
         fs::create_dir_all(&home).unwrap();
@@ -319,7 +319,8 @@ fn capture_with_write_tree_output(name: &str, output: &str) -> Result<CaptureOut
     let windows = format!(
         "@echo off\r\n:scan\r\nif \"%~1\"==\"\" exit /b 0\r\nif \"%~1\"==\"version\" (\r\n  echo git version 2.40.0\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"write-tree\" (\r\n  <nul set /p\"={output}\"\r\n  exit /b 0\r\n)\r\nshift\r\ngoto scan\r\n"
     );
-    let fake = fake_git(&scratch.root, "git-write-tree", &unix, &windows);
+    let _bin_dir = crate::git::binary::test_support::TestDir::new_executable("index-write-tree");
+    let fake = fake_git(_bin_dir.path(), "git-write-tree", &unix, &windows);
     let mut env = EnvGuard::new();
     env.set("ORD_GIT", &fake);
     let git = Git::find(&scratch.work).unwrap();
@@ -859,7 +860,7 @@ fn which_git() -> Option<PathBuf> {
 
 /// A logging wrapper around the real Git: every invocation appends its
 /// arguments to `log`, then runs the real binary.
-fn logging_git(scratch: &Scratch, log: &Path) -> Option<PathBuf> {
+fn logging_git(log: &Path) -> Option<(crate::git::binary::test_support::TestDir, PathBuf)> {
     let real = which_git()?;
     #[cfg(not(windows))]
     let unix = format!(
@@ -877,7 +878,9 @@ fn logging_git(scratch: &Scratch, log: &Path) -> Option<PathBuf> {
         batch_path(log),
         batch_path(&real)
     );
-    Some(fake_git(&scratch.root, "git-logging", &unix, &windows))
+    let bin_dir = crate::git::binary::test_support::TestDir::new_executable("index-logging-git");
+    let shim = fake_git(bin_dir.path(), "git-logging", &unix, &windows);
+    Some((bin_dir, shim))
 }
 
 #[test]
@@ -886,7 +889,7 @@ fn sparse_listing_starts_no_git_process_when_sparse_is_off() {
         return;
     };
     let log = scratch.root.join("git-invocations.log");
-    let Some(shim) = logging_git(&scratch, &log) else {
+    let Some((_bin_dir, shim)) = logging_git(&log) else {
         eprintln!("skipping shim test: no real git on PATH");
         return;
     };
@@ -1028,7 +1031,7 @@ fn capture_reuses_the_last_index_cache_and_git_add_invalidates_it() {
     let head = head_id(&scratch);
     let tree = head_tree(&scratch);
     let log = scratch.root.join("git-invocations.log");
-    let Some(shim) = logging_git(&scratch, &log) else {
+    let Some((_bin_dir, shim)) = logging_git(&log) else {
         eprintln!("skipping shim test: no real git on PATH");
         return;
     };
@@ -1237,8 +1240,9 @@ fn reset_refreshes_dirc_v2_v3_in_process_and_reports_dirty_edits() {
 
     let log_path = scratch.root.join("index-spawns.log");
     let real_git_path = crate::git::binary::find_on_path().unwrap();
+    let _bin_dir = crate::git::binary::test_support::TestDir::new_executable("index-spawns-log");
     let wrapper = crate::git::binary::test_support::fake_git(
-        &scratch.root,
+        _bin_dir.path(),
         "git-index-log",
         &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
@@ -1317,8 +1321,9 @@ fn reset_falls_back_to_git_refresh_for_dirc_v4_and_filtered_repos() {
 
     let log_path = scratch.root.join("fallback-spawns.log");
     let real_git_path = crate::git::binary::find_on_path().unwrap();
+    let _bin_dir = crate::git::binary::test_support::TestDir::new_executable("index-fallback-log");
     let wrapper = crate::git::binary::test_support::fake_git(
-        &scratch.root,
+        _bin_dir.path(),
         "git-fallback-log",
         &format!(
             "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nexec {} \"$@\"\n",
@@ -1432,7 +1437,8 @@ fn unmark_retains_tracking_on_lock_contention_and_clears_on_retry() {
         "@echo off\r\necho %* | findstr /C:\"--no-skip-worktree\" >nul\r\nif not errorlevel 1 (\r\n  echo fatal: Unable to create '.git/index.lock': File exists. 1>&2\r\n  exit /b 128\r\n)\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n",
         batch_path(&real_git_bin)
     );
-    let shim = fake_git(&scratch.root, "git-lock-unmark", &unix, &windows);
+    let _bin_dir = crate::git::binary::test_support::TestDir::new_executable("index-lock-unmark");
+    let shim = fake_git(_bin_dir.path(), "git-lock-unmark", &unix, &windows);
     let mut guard = EnvGuard::new();
     isolate_git_env(&mut guard, &scratch.home);
     guard.set("ORD_GIT", &shim);

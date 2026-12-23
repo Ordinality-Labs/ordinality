@@ -110,7 +110,7 @@ mod tests {
 
     impl TempStoreDir {
         fn new(label: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
+            let dir = pqvcs_cli_core::test_tmp::temp_root().join(format!(
                 "pqvcs-overlay-{label}-{}",
                 hex::encode(ChangeId::random().unwrap().0)
             ));
