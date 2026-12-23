@@ -77,11 +77,13 @@ pub(crate) fn export_with_config(
     let Some(view_id) = idx.current_view() else {
         return Ok(report);
     };
-    let view: View = load(repo, view_id)?;
-    let wc: Change = load(repo, view.working_copy(repo.workspace())?)?;
+    let batch = repo.store().batch();
+    let view: View = load_from(&batch, view_id)?;
+    let wc: Change = load_from(&batch, view.working_copy(repo.workspace())?)?;
     let mut exporter = Exporter {
         objects: Objects {
             repo,
+            store: &batch,
             git,
             cfg,
             writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
@@ -123,16 +125,27 @@ pub(crate) fn export_with_config(
         }
     }
     exporter.objects.writer.flush()?;
-    report.commits = exporter.commits;
+    report.commits = std::mem::take(&mut exporter.commits);
+    drop(exporter);
+    batch.finish()?;
     Ok(report)
 }
 
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
-    Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+fn load_from<T: Canonical>(store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
+    Ok(T::decode(&store.get(id)?).map_err(KernelError::from)?)
 }
 
+fn store_in(store: &dyn ObjectStore, object: &impl Canonical) -> Result<ObjectId, CliError> {
+    Ok(store.put(&object.encode()?)?)
+}
+
+fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
+    load_from(repo.store(), id)
+}
+
+#[cfg(test)]
 fn store(repo: &Repo, object: &impl Canonical) -> Result<ObjectId, CliError> {
-    Ok(repo.store().put(&object.encode()?)?)
+    store_in(repo.store(), object)
 }
 
 #[derive(Debug)]
@@ -194,7 +207,8 @@ impl Exporter<'_> {
                             continue;
                         }
                     }
-                    let change = load::<Change>(self.objects.repo, &id).map_err(BuildError::from);
+                    let change =
+                        load_from::<Change>(self.objects.store, &id).map_err(BuildError::from);
                     let Some(change) = self.remember_missing(&id, change)? else {
                         continue;
                     };
@@ -250,7 +264,7 @@ impl Exporter<'_> {
             .map(|written| &written.record)
             .or_else(|| self.mapping.commit_record(git))
             .ok_or(CliError::GitData("mapped commit has no Git_Commit_Record"))?;
-        load(self.objects.repo, record)
+        load_from(self.objects.store, record)
     }
 
     fn write_revision(&mut self, revision: &ObjectId, change: Change) -> BuildResult<GitId> {
@@ -278,7 +292,7 @@ impl Exporter<'_> {
             .first()
             .zip(first.as_ref())
             .map(|(id, record)| {
-                let change: Change = load(self.objects.repo, id)?;
+                let change: Change = load_from(self.objects.store, id)?;
                 let parsed = parse_commit_body(record.id.format(), &record.body)
                     .map_err(KernelError::from)?;
                 Ok::<_, CliError>(ParentDir {
@@ -292,11 +306,13 @@ impl Exporter<'_> {
         let foreign = old
             .as_ref()
             .map_or(inherited, GitCommitRecord::foreign_entries);
-        let attrs = self.attrs_loader.load(self.objects.repo, &change.tree)?;
+        let attrs = self
+            .attrs_loader
+            .load_in(self.objects.store, &change.tree)?;
         let parent_attrs = parent
             .as_ref()
             .and_then(|parent| parent.ord.as_ref())
-            .map(|tree| self.attrs_loader.load(self.objects.repo, tree))
+            .map(|tree| self.attrs_loader.load_in(self.objects.store, tree))
             .transpose()?;
         let mut trees = TreeBuilder::new(
             &mut self.objects,
@@ -346,7 +362,7 @@ impl Exporter<'_> {
             boundary_parents,
         )
         .map_err(CliError::from)?;
-        let record = store(self.objects.repo, &record)?;
+        let record = store_in(self.objects.store, &record)?;
         self.written.insert(git.clone(), self.commits.len());
         self.commits.push(ExportedCommit {
             git: git.clone(),
@@ -415,6 +431,7 @@ fn take_export_git_tree_reads() -> usize {
 
 struct Objects<'a> {
     repo: &'a Repo,
+    store: &'a dyn ObjectStore,
     git: &'a Git,
     cfg: &'a GitConfig,
     writer: LooseWriter,
@@ -662,11 +679,11 @@ impl TreeBuilder<'_, '_> {
             .collect();
         let parent_sor = parent
             .and_then(|parent| parent.ord)
-            .map(|id| load::<Tree>(self.objects.repo, &id))
+            .map(|id| load_from::<Tree>(self.objects.store, &id))
             .transpose()?
             .unwrap_or_default();
         let tree = sor
-            .map(|id| load::<Tree>(self.objects.repo, id))
+            .map(|id| load_from::<Tree>(self.objects.store, id))
             .transpose()?
             .unwrap_or_default();
         budget.enter(&tree, &path)?;
@@ -713,7 +730,7 @@ impl TreeBuilder<'_, '_> {
         };
         if let Some(sor_id) = sor {
             self.attrs_loader
-                .validate_tree_budget(self.objects.repo.store(), sor_id, path)?;
+                .validate_tree_budget(self.objects.store, sor_id, path)?;
         }
         let mut stack = vec![root];
         loop {
@@ -975,7 +992,7 @@ impl TreeBuilder<'_, '_> {
         parent_sor: Option<&TreeEntry>,
         parent: Option<&GitTreeEntry>,
     ) -> BuildResult<LeafOutcome> {
-        let store = self.objects.repo.store();
+        let store = self.objects.store;
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
@@ -1035,7 +1052,7 @@ impl TreeBuilder<'_, '_> {
                 bytes
             }
             EntryKind::Submodule => {
-                let link = load::<GitLink>(self.objects.repo, &entry.target)?;
+                let link = load_from::<GitLink>(store, &entry.target)?;
                 if link.id.format() != self.objects.cfg.object_format {
                     return Err(
                         CliError::GitData("submodule object format does not match Git").into(),

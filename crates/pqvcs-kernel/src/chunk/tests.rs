@@ -602,3 +602,208 @@ fn read_file_and_verify_chunk_enforce_manifest_bounds() {
         Err(KernelError::InvalidParams(_))
     ));
 }
+
+/// A reader that yields at most `step` bytes per `read` call and injects
+/// occasional `Interrupted` errors to exercise short-read handling.
+struct ShortReader<'a> {
+    data: &'a [u8],
+    pos: usize,
+    step: usize,
+    calls: usize,
+}
+
+impl<'a> ShortReader<'a> {
+    fn new(data: &'a [u8], step: usize) -> Self {
+        Self {
+            data,
+            pos: 0,
+            step,
+            calls: 0,
+        }
+    }
+}
+
+impl io::Read for ShortReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.calls += 1;
+        if self.calls.is_multiple_of(5) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "retry"));
+        }
+        if self.pos >= self.data.len() {
+            return Ok(0);
+        }
+        let n = buf.len().min(self.step).min(self.data.len() - self.pos);
+        buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+#[test]
+fn store_file_reader_matches_store_file_across_boundaries() {
+    let params = ChunkerParams::default();
+    for size in [0, 1, 17, 8_192, MIB - 1, MIB, MIB + 1, 3 * MIB + 137] {
+        let data = filler(size);
+        let s1 = MemoryStore::new(HashAlgorithm::Sha384);
+        let s2 = MemoryStore::new(HashAlgorithm::Sha384);
+
+        let id_slice = store_file(&s1, HashAlgorithm::Sha384, &data, &params).unwrap();
+        let (id_stream, len_stream) = store_file_reader(
+            &s2,
+            HashAlgorithm::Sha384,
+            ShortReader::new(&data, 4099),
+            &params,
+        )
+        .unwrap();
+
+        assert_eq!(id_stream, id_slice, "ObjectId mismatch at size {size}");
+        assert_eq!(len_stream, size as u64, "length mismatch at size {size}");
+        assert_eq!(
+            s2.get(&id_stream).unwrap(),
+            s1.get(&id_slice).unwrap(),
+            "encoded root object mismatch at size {size}"
+        );
+
+        // Verify streaming read helpers on the stored object.
+        let mut written = Vec::new();
+        let n = read_file_to_writer(&s2, &id_stream, &mut written).unwrap();
+        assert_eq!(n, size as u64);
+        assert_eq!(written, data);
+
+        let mut reader = open_file(&s2, &id_stream).unwrap();
+        assert_eq!(reader.total_length(), size as u64);
+        let mut from_read = Vec::new();
+        reader.read_to_end(&mut from_read).unwrap();
+        assert_eq!(from_read, data);
+
+        for prefix_len in [0, 1, 100, 8_192, MIB + 10] {
+            let got = read_file_prefix(&s2, &id_stream, prefix_len).unwrap();
+            assert_eq!(got, data[..size.min(prefix_len)]);
+        }
+    }
+}
+
+#[test]
+fn streaming_readers_detect_corrupted_chunks_and_bad_manifests() {
+    use std::cell::Cell;
+
+    struct CorruptingStore {
+        inner: MemoryStore,
+        corrupt_target: Option<ObjectId>,
+        get_count: Cell<usize>,
+    }
+
+    impl ObjectStore for CorruptingStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.get_count.set(self.get_count.get() + 1);
+            if self.corrupt_target.as_ref() == Some(id) {
+                return Err(KernelError::Integrity(id.clone()));
+            }
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let inner = MemoryStore::new(HashAlgorithm::Sha384);
+    let data = filler(3 * MIB);
+    let id = store_file(
+        &inner,
+        HashAlgorithm::Sha384,
+        &data,
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let manifest = manifest_of(&inner, &id);
+    assert!(manifest.chunks.len() >= 3);
+
+    // read_file_prefix only fetches the manifest + first chunk (2 gets total).
+    let counting = CorruptingStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        corrupt_target: None,
+        get_count: Cell::new(0),
+    };
+    let (counted_id, _) = store_file_reader(
+        &counting,
+        HashAlgorithm::Sha384,
+        io::Cursor::new(&data),
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let prefix = read_file_prefix(&counting, &counted_id, 8_192).unwrap();
+    assert_eq!(prefix, &data[..8_192]);
+    assert_eq!(
+        counting.get_count.get(),
+        2,
+        "prefix read should fetch only manifest + first chunk"
+    );
+
+    // Corrupted second chunk is detected by open_file and read_file_to_writer.
+    let second_chunk_id = manifest.chunks[1].0.clone();
+    let corrupt = CorruptingStore {
+        inner,
+        corrupt_target: Some(second_chunk_id.clone()),
+        get_count: Cell::new(0),
+    };
+    let mut sink = Vec::new();
+    assert!(matches!(
+        read_file_to_writer(&corrupt, &id, &mut sink),
+        Err(KernelError::Integrity(ref bad)) if *bad == second_chunk_id
+    ));
+
+    let mut reader = open_file(&corrupt, &id).unwrap();
+    assert!(reader.next_chunk().unwrap().is_some());
+    assert!(matches!(
+        reader.next_chunk(),
+        Err(KernelError::Integrity(ref bad)) if *bad == second_chunk_id
+    ));
+
+    // Wrong declared chunk length and truncated manifest both return KernelError::Integrity.
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let chunk_data = filler(MIB);
+    let cid = store.put(&encode_chunk(&chunk_data).unwrap()).unwrap();
+    let wrong_chunk_len = FileManifest {
+        chunker_id: CHUNKER_ID.into(),
+        params: ChunkerParams::default(),
+        total_length: MIB as u64 - 1,
+        chunks: vec![(cid.clone(), MIB as u64 - 1)],
+    };
+    let bad_id = store.put(&wrong_chunk_len.encode().unwrap()).unwrap();
+    // total_length = MIB - 1 is under CHUNK_THRESHOLD so InvalidParams;
+    // test wrong chunk length above CHUNK_THRESHOLD below.
+    assert!(matches!(
+        open_file(&store, &bad_id),
+        Err(KernelError::InvalidParams(_))
+    ));
+
+    let cid2 = store.put(&encode_chunk(&filler(MIB / 2)).unwrap()).unwrap();
+    let wrong_len_manifest = FileManifest {
+        chunker_id: CHUNKER_ID.into(),
+        params: ChunkerParams::default(),
+        total_length: MIB as u64 + (MIB / 2) as u64 + 1,
+        chunks: vec![(cid.clone(), MIB as u64), (cid2, (MIB / 2) as u64 + 1)],
+    };
+    let wrong_len_id = store.put(&wrong_len_manifest.encode().unwrap()).unwrap();
+    let mut out = Vec::new();
+    assert!(matches!(
+        read_file_to_writer(&store, &wrong_len_id, &mut out),
+        Err(KernelError::Integrity(ref i)) if *i == wrong_len_id
+    ));
+
+    // Truncated manifest (chunks sum < total_length) fails upfront on open_file.
+    let truncated_manifest = FileManifest {
+        chunker_id: CHUNKER_ID.into(),
+        params: ChunkerParams::default(),
+        total_length: 2 * MIB as u64,
+        chunks: vec![(cid, MIB as u64)],
+    };
+    let trunc_id = store.put(&truncated_manifest.encode().unwrap()).unwrap();
+    assert!(matches!(
+        open_file(&store, &trunc_id),
+        Err(KernelError::Integrity(ref i)) if *i == trunc_id
+    ));
+}

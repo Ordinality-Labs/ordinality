@@ -1107,3 +1107,67 @@ fn filter_changed_paths_handles_files_dirs_excludes_and_case_sensitivity() {
         "unexpected error: {err:?}"
     );
 }
+
+#[test]
+fn scope_pattern_validation_accepts_relative_globs_and_rejects_bad_inputs() {
+    assert_eq!(normalize_scope_pattern("docs/**").unwrap(), b"docs/**");
+    assert_eq!(normalize_scope_pattern("./docs/**").unwrap(), b"docs/**");
+    assert_eq!(
+        normalize_scope_pattern("crates/./a/*.rs").unwrap(),
+        b"crates/a/*.rs"
+    );
+    assert_eq!(
+        normalize_scope_pattern("Cargo.lock").unwrap(),
+        b"Cargo.lock"
+    );
+
+    for bad in [
+        "",
+        ".",
+        "./",
+        "../outside",
+        "docs/../outside",
+        "/etc/passwd",
+        "\\etc\\passwd",
+        "C:/Windows/System32",
+        "docs\\**",
+        "docs/",
+        "docs//guide.md",
+        "!Cargo.lock",
+        "docs/\0bad",
+    ] {
+        assert!(
+            matches!(normalize_scope_pattern(bad), Err(CliError::BadAgentArgs(_))),
+            "expected BadAgentArgs for {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn build_delegation_patterns_defaults_to_wildcard_only_when_scope_omitted() {
+    assert_eq!(
+        build_delegation_patterns(&[], &[]).unwrap(),
+        vec![b"**".to_vec()]
+    );
+    assert_eq!(
+        build_delegation_patterns(&["docs/**".to_owned()], &[]).unwrap(),
+        vec![b"docs/**".to_vec()]
+    );
+    assert_eq!(
+        build_delegation_patterns(
+            &["crates/**".to_owned(), "docs/**".to_owned()],
+            &["Cargo.lock".to_owned(), ".github/**".to_owned()],
+        )
+        .unwrap(),
+        vec![
+            b"crates/**".to_vec(),
+            b"docs/**".to_vec(),
+            b"!Cargo.lock".to_vec(),
+            b"!.github/**".to_vec(),
+        ]
+    );
+    assert_eq!(
+        build_delegation_patterns(&[], &["Cargo.lock".to_owned()]).unwrap(),
+        vec![b"**".to_vec(), b"!Cargo.lock".to_vec()]
+    );
+}

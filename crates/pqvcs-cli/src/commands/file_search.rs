@@ -11,7 +11,7 @@ const MAX_NFA_STATES: usize = 16_384;
 /// Maximum repetition count allowed in `{m,n}` quantifiers.
 const MAX_REPEAT: usize = 1_000;
 /// Number of leading bytes inspected for NUL bytes when classifying binary files.
-const BINARY_SNIFF_LEN: usize = 8_192;
+pub(crate) const BINARY_SNIFF_LEN: usize = 8_192;
 
 /// Returns `true` if `bytes` looks like binary data (contains a NUL byte in the
 /// leading [`BINARY_SNIFF_LEN`] bytes, matching Git's buffer heuristic).

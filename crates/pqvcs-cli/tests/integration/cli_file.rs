@@ -11,6 +11,7 @@ use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, En
 use pqvcs_kernel::record::op_type;
 
 use crate::common::fixture::{Built, By};
+use crate::common::OrdHarness;
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 
@@ -412,6 +413,86 @@ fn list_and_search_work_across_revisions_skip_binaries_and_respect_c_and_r() {
     let out_r = cmd_r.output().unwrap();
     assert_eq!(out_r.status.code(), Some(0), "{}", stderr(&out_r));
     assert_eq!(stdout(&out_r), "src/note.txt:1:alpha target\n");
+}
+
+#[test]
+fn streaming_save_restore_show_and_search_preserve_chunked_files_and_json() {
+    let ord = OrdHarness::new("streaming-chunked");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    // >1 MiB binary file (with leading NUL byte) and >1 MiB text file.
+    let mut bin_bytes = vec![0x5Au8; (1 << 20) + 128 * 1024];
+    bin_bytes[0] = 0;
+    bin_bytes[42] = 0xAA;
+    *bin_bytes.last_mut().unwrap() = 0xEE;
+
+    let mut text_bytes = Vec::new();
+    for i in 0..70_000usize {
+        if i == 50_000 {
+            text_bytes.extend_from_slice(b"needle-across-chunk-boundary\r\n");
+        } else {
+            text_bytes.extend_from_slice(b"regular-text-line-0123456789\n");
+        }
+    }
+    assert!(text_bytes.len() > (1 << 20));
+
+    let bin_path = ord.work().join("large.bin");
+    let text_path = ord.work().join("large.txt");
+    fs::write(&bin_path, &bin_bytes).unwrap();
+    fs::write(&text_path, &text_bytes).unwrap();
+
+    let save = ord.run([
+        "save",
+        "--include",
+        "large.bin",
+        "large.txt",
+        "-m",
+        "add chunked files",
+    ]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    // Remove and restore both chunked files.
+    fs::remove_file(&bin_path).unwrap();
+    fs::remove_file(&text_path).unwrap();
+    let restore = ord.run(["restore", "large.bin", "large.txt"]);
+    assert_eq!(restore.status.code(), Some(0), "{}", stderr(&restore));
+    assert_eq!(fs::read(&bin_path).unwrap(), bin_bytes);
+    assert_eq!(fs::read(&text_path).unwrap(), text_bytes);
+
+    // `ord file show` streams exact raw bytes of the chunked binary file.
+    let show = ord.run(["file", "show", "large.bin"]);
+    assert_eq!(show.status.code(), Some(0), "{}", stderr(&show));
+    assert_eq!(show.stdout, bin_bytes);
+
+    // `ord file search` skips the chunked binary file and matches across chunks in text + JSON.
+    let search = ord.run(["file", "search", "-F", "needle-across-chunk-boundary"]);
+    assert_eq!(search.status.code(), Some(0), "{}", stderr(&search));
+    assert_eq!(
+        stdout(&search),
+        "large.txt:50001:needle-across-chunk-boundary\n"
+    );
+
+    let search_json = ord.run([
+        "file",
+        "search",
+        "-F",
+        "--json",
+        "needle-across-chunk-boundary",
+    ]);
+    assert_eq!(
+        search_json.status.code(),
+        Some(0),
+        "{}",
+        stderr(&search_json)
+    );
+    let json_text = stdout(&search_json);
+    assert!(
+        json_text.contains(
+            "\"matches\":[{\"path\":\"large.txt\",\"line_number\":50001,\"line\":\"needle-across-chunk-boundary\"}]"
+        ),
+        "{json_text}"
+    );
 }
 
 #[test]

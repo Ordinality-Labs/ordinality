@@ -5,12 +5,12 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, Metadata};
-use std::io;
+use std::fs::{self, File, Metadata};
+use std::io::{self, BufReader};
 use std::ops::Bound;
 use std::path::Path;
 
-use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -903,27 +903,74 @@ impl Scan<'_> {
                 return Ok(Read::Stored(id.clone(), meta.len()));
             }
         }
-        // shortcut: store_file takes a slice, so a file is read whole into
-        // memory; add streaming when tracked files over a few hundred MiB matter.
-        match fs::read(abs) {
-            Ok(data) => {
-                let id = if link {
-                    store_blob(self.batch, &data)?
-                } else {
-                    store_file(self.batch, self.alg, &data, &self.params)?
-                };
-                Ok(Read::Stored(
-                    id,
-                    u64::try_from(data.len()).unwrap_or(u64::MAX),
-                ))
+        if link {
+            return match fs::read(abs) {
+                Ok(data) => {
+                    let id = store_blob(self.batch, &data)?;
+                    Ok(Read::Stored(
+                        id,
+                        u64::try_from(data.len()).unwrap_or(u64::MAX),
+                    ))
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.seen.remove(path);
+                    Ok(Read::Gone)
+                }
+                Err(e) => {
+                    self.unreadable(path, &e);
+                    Ok(Read::Failed)
+                }
+            };
+        }
+
+        struct SourceReader<R> {
+            inner: R,
+            read_err: Option<io::Error>,
+        }
+
+        impl<R: io::Read> io::Read for SourceReader<R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.inner.read(buf) {
+                    Ok(n) => Ok(n),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
+                    Err(e) => {
+                        let kind = e.kind();
+                        let msg = e.to_string();
+                        self.read_err = Some(e);
+                        Err(io::Error::new(kind, msg))
+                    }
+                }
             }
+        }
+
+        let file = match File::open(abs) {
+            Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.seen.remove(path);
-                Ok(Read::Gone)
+                return Ok(Read::Gone);
             }
             Err(e) => {
                 self.unreadable(path, &e);
-                Ok(Read::Failed)
+                return Ok(Read::Failed);
+            }
+        };
+
+        let mut reader = SourceReader {
+            inner: BufReader::new(file),
+            read_err: None,
+        };
+        match store_file_reader(self.batch, self.alg, &mut reader, &self.params) {
+            Ok((id, len)) => Ok(Read::Stored(id, len)),
+            Err(err) => {
+                if let Some(read_err) = reader.read_err {
+                    if read_err.kind() == io::ErrorKind::NotFound {
+                        self.seen.remove(path);
+                        return Ok(Read::Gone);
+                    }
+                    self.unreadable(path, &read_err);
+                    return Ok(Read::Failed);
+                }
+                Err(err.into())
             }
         }
     }

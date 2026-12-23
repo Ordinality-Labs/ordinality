@@ -848,3 +848,112 @@ fn listing(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     out.sort();
     out
 }
+
+#[test]
+fn verify_passes_scoped_agent_run_and_fails_on_forged_uncovered_or_denied_path() {
+    use pqvcs_kernel::record::{ActionType, DelegationRecord, DelegationScope};
+
+    fn scoped_agent(h: &Hist, run: [u8; 16], patterns: Vec<Vec<u8>>) -> Signer {
+        let key = KeyPair::generate(Profile::Default).unwrap();
+        let now = pqvcs_kernel::clock::Clock::now(&pqvcs_kernel::clock::SystemClock);
+        let record = DelegationRecord {
+            delegator: h.device.key().key_id(),
+            agent_public_key: key.public().clone(),
+            workload: b"local:scoped".to_vec(),
+            agent_run: run.to_vec(),
+            scopes: vec![DelegationScope {
+                repository: h.repo().config().repository.to_vec(),
+                patterns,
+                actions: vec![ActionType::Land],
+            }],
+            not_before: now - 1000,
+            expiry: now + 3_600_000,
+        };
+        let delegation = SignedRecord::sign(&record, h.device.key(), Profile::Default).unwrap();
+        let path = delegation_path(h.repo(), &run);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            StoredRecord::from_signed(&delegation).encode().unwrap(),
+        )
+        .unwrap();
+        let delegation_id = delegation.entry_id(h.alg());
+        Signer::Agent {
+            key,
+            delegation,
+            delegation_id,
+            run,
+        }
+    }
+
+    fn base_hist(root: &Path) -> Hist {
+        let mut h = Hist::new(root, HashAlgorithm::Sha384, Profile::Default);
+        h.init();
+        h.snapshot(&[file("a.txt", b"one")]);
+        h.save(b"first");
+        h
+    }
+
+    // 1. Valid scoped agent run passes verify.
+    let dir_ok = TestDir::new("verify-scope-ok");
+    let mut h_ok = base_hist(dir_ok.path());
+    let agent_ok = scoped_agent(
+        &h_ok,
+        [0x41; 16],
+        vec![b"docs/**".to_vec(), b"!docs/secret.md".to_vec()],
+    );
+    h_ok.run_start(&agent_ok);
+    h_ok.snapshot_as(
+        Some(&agent_ok),
+        op_type::SNAPSHOT,
+        &[
+            file("a.txt", b"one"),
+            (
+                b"docs".to_vec(),
+                Item::Dir(vec![(b"guide.md".to_vec(), b"allowed\n".to_vec())]),
+            ),
+        ],
+    );
+    h_ok.run_end(&agent_ok);
+    h_ok.verify().unwrap();
+
+    // 2. Forged agent snapshot touching an uncovered path fails at exact op position.
+    let dir_uncovered = TestDir::new("verify-scope-uncovered");
+    let mut h_uncovered = base_hist(dir_uncovered.path());
+    let agent_bad = scoped_agent(&h_uncovered, [0x42; 16], vec![b"docs/**".to_vec()]);
+    h_uncovered.run_start(&agent_bad); // position 3
+    h_uncovered.snapshot_as(
+        Some(&agent_bad),
+        op_type::SNAPSHOT,
+        &[file("a.txt", b"one"), file("Cargo.toml", b"tampered\n")],
+    ); // position 4
+    h_uncovered.run_end(&agent_bad); // position 5
+    let (position, reason) = failure(h_uncovered.verify());
+    assert_eq!(position, 4, "{reason}");
+    assert!(reason.contains("Cargo.toml"), "{reason}");
+
+    // 3. Forged agent snapshot touching a denied path fails at exact op position.
+    let dir_denied = TestDir::new("verify-scope-denied");
+    let mut h_denied = base_hist(dir_denied.path());
+    let agent_denied = scoped_agent(
+        &h_denied,
+        [0x43; 16],
+        vec![b"docs/**".to_vec(), b"!docs/secret.md".to_vec()],
+    );
+    h_denied.run_start(&agent_denied); // position 3
+    h_denied.snapshot_as(
+        Some(&agent_denied),
+        op_type::SNAPSHOT,
+        &[
+            file("a.txt", b"one"),
+            (
+                b"docs".to_vec(),
+                Item::Dir(vec![(b"secret.md".to_vec(), b"leaked\n".to_vec())]),
+            ),
+        ],
+    ); // position 4
+    h_denied.run_end(&agent_denied); // position 5
+    let (position, reason) = failure(h_denied.verify());
+    assert_eq!(position, 4, "{reason}");
+    assert!(reason.contains("docs/secret.md"), "{reason}");
+}

@@ -2244,6 +2244,54 @@ fn parse_marker_rejects_oversized_and_non_regular_files() {
     }
 }
 
+fn collect_object_files(objects_dir: &Path) -> BTreeSet<PathBuf> {
+    let mut out = BTreeSet::new();
+    let mut stack = vec![objects_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.insert(path);
+            }
+        }
+    }
+    out
+}
+
+fn git_with_stdin(root: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
+    let mut child = std::process::Command::new("git")
+        .current_dir(root)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    out.stdout
+}
+
+fn empty_marker(sync: ObjectId) -> Marker {
+    Marker {
+        sync,
+        from: None,
+        before_head: None,
+        before_head_commit: None,
+        before_refs: None,
+        index: None,
+        rescue: None,
+        exported: None,
+        operation_cursor: None,
+    }
+}
+
 fn save_branch_tip(scratch: &mut Scratch, branch: &[u8], tag: u8) {
     let current: View = load(
         &scratch.fixture.repo,
@@ -2348,6 +2396,156 @@ fn sync_parks_foo_and_foo_slash_1_without_directory_file_collision_in_both_order
             "wrong parked ref for foo/1 ({order})"
         );
     }
+}
+
+#[test]
+fn rescue_tree_importer_stages_in_batch_and_ensure_rescue_flushes_before_marker() {
+    let mut scratch = Scratch::new();
+    let root = scratch.fixture.repo.root().to_path_buf();
+    fs::create_dir_all(root.join("nested")).unwrap();
+    fs::write(root.join("nested/staged.txt"), b"staged rescue content\n").unwrap();
+    scratch.git(&["add", "nested/staged.txt"]);
+    let tree_hex = String::from_utf8(scratch.git(&["write-tree"])).unwrap();
+    let staged_tree = GitId::new(
+        pqvcs_kernel::git::ObjectFormat::Sha1,
+        &hex::decode(tree_hex.trim()).unwrap(),
+    )
+    .unwrap();
+
+    let git = Git::find(&root).unwrap();
+    let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+    let mut reader = CatFile::start_without_replacements(&git).unwrap();
+    let attrs =
+        Attributes::from_git_tree(&scratch.fixture.repo, &mut reader, &staged_tree, &cfg).unwrap();
+
+    // RescueTreeImporter stages objects in &batch without publishing before finish().
+    let batch = scratch.fixture.repo.store().batch();
+    let staged_id = {
+        let mut importer = RescueTreeImporter {
+            repo: &scratch.fixture.repo,
+            store: &batch,
+            git: &git,
+            cfg: &cfg,
+            attrs: &attrs,
+            reader: &mut reader,
+            scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
+            warnings: Vec::new(),
+        };
+        importer.tree(&staged_tree, b"").unwrap()
+    };
+    assert!(batch.contains(&staged_id).unwrap());
+    assert!(
+        !scratch.fixture.repo.store().contains(&staged_id).unwrap(),
+        "staged rescue tree must not be visible before finish()"
+    );
+    drop(batch);
+
+    // End-to-end ensure_rescue commits the batch before writing marker and op.
+    let sync_id = store(
+        &scratch.fixture.repo,
+        &GitSyncRecord::new(
+            cfg.object_format,
+            HeadState::Unborn(b"refs/heads/main".to_vec()),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut marker = empty_marker(sync_id);
+    ensure_rescue(
+        &scratch.fixture.repo,
+        &mut scratch.fixture.idx,
+        &scratch.fixture.device,
+        &git,
+        &cfg,
+        &staged_tree,
+        &mut marker,
+    )
+    .unwrap();
+
+    let rescue = marker.rescue.expect("marker should record rescue");
+    assert!(scratch
+        .fixture
+        .repo
+        .store()
+        .contains(&rescue.revision)
+        .unwrap());
+    assert!(marker_path(&scratch.fixture.repo).exists());
+    assert!(scratch.fixture.idx.creator(&rescue.revision).is_some());
+}
+
+#[test]
+fn aborted_rescue_leaves_zero_stray_temp_files_and_untouched_marker_and_oplog() {
+    let mut scratch = Scratch::new();
+    let root = scratch.fixture.repo.root().to_path_buf();
+    let valid_blob = String::from_utf8(git_with_stdin(
+        &root,
+        &["hash-object", "-w", "--stdin"],
+        b"valid-staged-rescue-file\n",
+    ))
+    .unwrap();
+    // Put a valid file before a missing blob so RescueTreeImporter stages
+    // the valid file's blob into &batch and then returns CliError::GitData.
+    let missing_blob = "1111111111111111111111111111111111111111";
+    let bad_tree_input = format!(
+        "100644 blob {}\ta.txt\n100644 blob {}\tz.txt\n",
+        valid_blob.trim(),
+        missing_blob
+    );
+    let bad_tree_hex = String::from_utf8(git_with_stdin(
+        &root,
+        &["mktree", "--missing"],
+        bad_tree_input.as_bytes(),
+    ))
+    .unwrap();
+    let bad_staged_tree = GitId::new(
+        pqvcs_kernel::git::ObjectFormat::Sha1,
+        &hex::decode(bad_tree_hex.trim()).unwrap(),
+    )
+    .unwrap();
+
+    let git = Git::find(&root).unwrap();
+    let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+    let sync_id = store(
+        &scratch.fixture.repo,
+        &GitSyncRecord::new(
+            cfg.object_format,
+            HeadState::Unborn(b"refs/heads/main".to_vec()),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut marker = empty_marker(sync_id);
+
+    let objects_dir = scratch.fixture.repo.dir().join("objects");
+    let before_objects = collect_object_files(&objects_dir);
+    let before_ops = scratch.fixture.idx.ops().len();
+    assert!(!marker_path(&scratch.fixture.repo).exists());
+
+    let err = ensure_rescue(
+        &scratch.fixture.repo,
+        &mut scratch.fixture.idx,
+        &scratch.fixture.device,
+        &git,
+        &cfg,
+        &bad_staged_tree,
+        &mut marker,
+    )
+    .unwrap_err();
+    assert!(matches!(err, CliError::GitData(_)));
+
+    let after_objects = collect_object_files(&objects_dir);
+    assert_eq!(
+        after_objects, before_objects,
+        "aborted batched rescue must not leave published objects or temp files"
+    );
+    assert!(!marker_path(&scratch.fixture.repo).exists());
+    assert_eq!(scratch.fixture.idx.ops().len(), before_ops);
 }
 
 #[test]
@@ -2474,6 +2672,7 @@ fn foreign_staged_index_entry_is_skipped_with_warning_and_export_completes() {
         Attributes::from_git_tree(&scratch.fixture.repo, &mut reader, &staged_tree, &cfg).unwrap();
     let mut importer = RescueTreeImporter {
         repo: &scratch.fixture.repo,
+        store: scratch.fixture.repo.store(),
         git: &git,
         cfg: &cfg,
         attrs: &attrs,

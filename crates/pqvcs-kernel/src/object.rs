@@ -333,6 +333,55 @@ mod tests {
     }
 
     #[test]
+    fn check_object_validates_blob_and_chunk_framing_without_copying() {
+        let payload = vec![0xAB; 256 * 1024];
+        let blob = Blob {
+            content: payload.clone(),
+        }
+        .encode()
+        .unwrap();
+        let chunk = Chunk {
+            content: payload.clone(),
+        }
+        .encode()
+        .unwrap();
+
+        assert_eq!(check_object(&blob), Ok(ObjectKind::Blob));
+        assert_eq!(check_object(&chunk), Ok(ObjectKind::Chunk));
+
+        // Borrowed decoder returns a slice inside the input buffer (zero copy).
+        let borrowed_blob = decode_content_slice(&blob, Blob::TAG).unwrap();
+        assert_eq!(borrowed_blob, payload.as_slice());
+        assert!(blob.as_ptr_range().contains(&borrowed_blob.as_ptr()));
+
+        let borrowed_chunk = decode_content_slice(&chunk, Chunk::TAG).unwrap();
+        assert_eq!(borrowed_chunk, payload.as_slice());
+        assert!(chunk.as_ptr_range().contains(&borrowed_chunk.as_ptr()));
+
+        // Truncated tag, truncated length prefix, truncated payload, and trailing bytes.
+        assert_eq!(check_object(b"pqvcs/blob"), Err(DecodeError::Truncated));
+        assert_eq!(
+            check_object(b"pqvcs/blob/v1\0\0\0"),
+            Err(DecodeError::Truncated)
+        );
+        assert_eq!(
+            check_object(b"pqvcs/chunk/v1\0\0\0"),
+            Err(DecodeError::Truncated)
+        );
+        assert_eq!(
+            check_object(&blob[..blob.len() - 1]),
+            Err(DecodeError::LengthExceedsInput)
+        );
+        assert_eq!(
+            check_object(&chunk[..chunk.len() - 1]),
+            Err(DecodeError::LengthExceedsInput)
+        );
+        let mut chunk_extra = chunk.clone();
+        chunk_extra.push(0);
+        assert_eq!(check_object(&chunk_extra), Err(DecodeError::TrailingBytes));
+    }
+
+    #[test]
     fn check_object_accepts_the_m2_history_kinds() {
         use crate::history::{ChangeId, ConflictOrigin, ConflictSide, EntryKind, TreeEntry};
         let id = ObjectId::of_encoded(HashAlgorithm::Sha512, b"x");

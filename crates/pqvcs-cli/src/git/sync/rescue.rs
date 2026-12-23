@@ -16,7 +16,7 @@ use super::super::config::GitConfig;
 use super::super::convert::{self, AttributeScratch, Smudged};
 use super::super::objects::{parse_tree, CatFile, GitTreeEntry};
 use super::{
-    current_view, fault, print_warning, store, write_marker, Marker, MarkerRescue,
+    current_view, fault, print_warning, store_in, write_marker, Marker, MarkerRescue,
     RESCUE_DESCRIPTION,
 };
 use crate::display::escape;
@@ -52,6 +52,7 @@ struct RescueFrame {
 
 pub(super) struct RescueTreeImporter<'a> {
     pub(super) repo: &'a Repo,
+    pub(super) store: &'a dyn ObjectStore,
     pub(super) git: &'a Git,
     pub(super) cfg: &'a GitConfig,
     pub(super) attrs: &'a Attributes,
@@ -135,7 +136,7 @@ impl RescueTreeImporter<'_> {
                             let link = GitLink {
                                 id: entry.id.clone(),
                             };
-                            let target = store(self.repo, &link)?;
+                            let target = store_in(self.store, &link)?;
                             TreeEntry {
                                 name: entry.name,
                                 kind: EntryKind::Submodule,
@@ -147,7 +148,7 @@ impl RescueTreeImporter<'_> {
                             TreeEntry {
                                 name: entry.name,
                                 kind: EntryKind::Symlink,
-                                target: store_blob(self.repo.store(), &blob)?,
+                                target: store_blob(self.store, &blob)?,
                             }
                         }
                         0o100644 | 0o100664 | 0o100755 => {
@@ -182,7 +183,7 @@ impl RescueTreeImporter<'_> {
                                 name: entry.name,
                                 kind,
                                 target: store_file(
-                                    self.repo.store(),
+                                    self.store,
                                     self.repo.config().hash,
                                     &bytes,
                                     &ChunkerParams::default(),
@@ -210,7 +211,7 @@ impl RescueTreeImporter<'_> {
             };
             frame.converted.sort_by(|a, b| a.name.cmp(&b.name));
             let tree = Tree::new(frame.converted)?;
-            let target = store(self.repo, &tree)?;
+            let target = store_in(self.store, &tree)?;
             if let Some(parent) = stack.last_mut() {
                 let name = frame
                     .parent_name
@@ -291,20 +292,25 @@ pub(super) fn ensure_rescue(
 
     let mut reader = CatFile::start_without_replacements(git)?;
     let attrs = Attributes::from_git_tree(repo, &mut reader, staged_tree, cfg)?;
-    let mut importer = RescueTreeImporter {
-        repo,
-        git,
-        cfg,
-        attrs: &attrs,
-        reader: &mut reader,
-        scratch: AttributeScratch::new(repo, cfg),
-        warnings: Vec::new(),
+    let batch = repo.store().batch();
+    let (tree, warnings) = {
+        let mut importer = RescueTreeImporter {
+            repo,
+            store: &batch,
+            git,
+            cfg,
+            attrs: &attrs,
+            reader: &mut reader,
+            scratch: AttributeScratch::new(repo, cfg),
+            warnings: Vec::new(),
+        };
+        let tree = importer.tree(staged_tree, b"")?;
+        (tree, importer.warnings)
     };
-    let tree = importer.tree(staged_tree, b"")?;
-    for warning in &importer.warnings {
+    for warning in &warnings {
         print_warning(warning);
     }
-    let parent = rescue_parent(repo.store(), idx, repo.workspace())?;
+    let parent = rescue_parent(&batch, idx, repo.workspace())?;
     let change = Change {
         id: ChangeId::random()?,
         parents: vec![parent],
@@ -313,7 +319,8 @@ pub(super) fn ensure_rescue(
         description: RESCUE_DESCRIPTION.to_vec(),
         time: SystemClock.now(),
     };
-    let revision = store(repo, &change)?;
+    let revision = store_in(&batch, &change)?;
+    batch.finish()?;
     marker.rescue = Some(MarkerRescue {
         revision: revision.clone(),
         staged_tree: Some(staged_tree.clone()),
