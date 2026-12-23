@@ -50,7 +50,8 @@ mod types;
 pub use self::overlay_tree::{convert_git_tree, Converted};
 #[cfg(test)]
 use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
-use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeCache, ProbeOutcome};
+use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeOutcome};
+pub(in crate::git) use self::probe::{probe_attributes_for_rescue, ProbeCache};
 pub use self::types::ImportSummary;
 use self::types::{filter_wc_state, Prepared};
 #[cfg(test)]
@@ -58,7 +59,7 @@ use tree_budget::take_tree_budget_reads;
 use tree_budget::{validate_git_tree_budget, TreeBudgetCache};
 #[cfg(test)]
 use tree_cache::take_parsed_git_tree_misses;
-use tree_cache::ParsedGitTreeCache;
+pub(in crate::git) use tree_cache::ParsedGitTreeCache;
 
 const IMPORT_LIMIT: usize = 10_000;
 const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
