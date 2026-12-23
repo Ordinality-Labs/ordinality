@@ -459,6 +459,8 @@ try {
         M5Corpus = "static"
         M8Lab = "static"
         M9Corpus = "static"
+        SnapshotTests = "static"
+        SnapshotDrift = "static"
         ArtifactSchemas = "static"
         CheckFmtTests = "static"
         DocHonesty = "static"
@@ -476,7 +478,7 @@ try {
             return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
+            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
                 return $false
             }
             return $true
@@ -942,7 +944,9 @@ try {
             Invoke-BgStep (Join-Path $tmpDir "cli_docs") { & $pyCmd scripts/check-cli-docs-coverage.py }
             Invoke-BgStep (Join-Path $tmpDir "m5_m7") { & $pyCmd -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
             Invoke-BgStep (Join-Path $tmpDir "m8_lab") { & $pyCmd -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
-        Invoke-BgStep (Join-Path $tmpDir "m9_corpus") { & $pyCmd -m unittest discover -s docs/m9 -p 'test_*.py' }
+            Invoke-BgStep (Join-Path $tmpDir "m9_corpus") { & $pyCmd -m unittest discover -s docs/m9 -p 'test_*.py' }
+            Invoke-BgStep (Join-Path $tmpDir "snapshot_tests") { & $pyCmd -m unittest discover -s scripts/automation -p 'test_stitch_snapshot.py' }
+            Invoke-BgStep (Join-Path $tmpDir "snapshot_drift") { & $pyCmd scripts/automation/stitch_snapshot.py check }
             Invoke-BgStep (Join-Path $tmpDir "artifact_schemas") { & $pyCmd -m unittest scripts/test_artifact_schemas.py }
             Invoke-BgStep (Join-Path $tmpDir "check_fmt_tests") { & $pyCmd -m unittest scripts/test_check_fmt.py }
             Invoke-BgStep (Join-Path $tmpDir "doc_honesty") { & $pyCmd -m unittest discover -s scripts -p 'test_doc_honesty.py' }
@@ -994,6 +998,8 @@ try {
             @{ Name = "M5/M6 mutation, refusal, demo, and baseline corpus"; Prefix = (Join-Path $staticTmpDir "m5_m7") },
             @{ Name = "M8 lab harness unit tests"; Prefix = (Join-Path $staticTmpDir "m8_lab") },
             @{ Name = "M9 corpus, schema and byte-identical tests"; Prefix = (Join-Path $staticTmpDir "m9_corpus") },
+            @{ Name = "snapshot contract unit tests"; Prefix = (Join-Path $staticTmpDir "snapshot_tests") },
+            @{ Name = "context doc and snapshot drift check"; Prefix = (Join-Path $staticTmpDir "snapshot_drift") },
             @{ Name = "artifact JSON Schema validation"; Prefix = (Join-Path $staticTmpDir "artifact_schemas") },
             @{ Name = "parallel rustfmt helper unit tests"; Prefix = (Join-Path $staticTmpDir "check_fmt_tests") },
             @{ Name = "documentation honesty check"; Prefix = (Join-Path $staticTmpDir "doc_honesty") },
@@ -1125,6 +1131,14 @@ try {
     if (Test-StepEnabled "M9Corpus") {
         $pythonCommand = Resolve-PythonCommand "the M9 corpus, schema and byte-identical tests"
         Step "M9 corpus, schema and byte-identical tests" { & $pythonCommand -m unittest discover -s docs/m9 -p 'test_*.py' }
+    }
+    if (Test-StepEnabled "SnapshotTests") {
+        $pythonCommand = Resolve-PythonCommand "the snapshot contract unit tests"
+        Step "snapshot contract unit tests" { & $pythonCommand -m unittest discover -s scripts/automation -p 'test_stitch_snapshot.py' }
+    }
+    if (Test-StepEnabled "SnapshotDrift") {
+        $pythonCommand = Resolve-PythonCommand "the context doc and snapshot drift check"
+        Step "context doc and snapshot drift check" { & $pythonCommand scripts/automation/stitch_snapshot.py check }
     }
     if (Test-StepEnabled "ArtifactSchemas") {
         $pythonCommand = Resolve-PythonCommand "the artifact JSON Schema validation tests"
