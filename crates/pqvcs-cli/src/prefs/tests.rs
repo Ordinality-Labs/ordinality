@@ -195,3 +195,156 @@ fn log_template_parses_placeholders_escapes_and_rejects_unknown() {
     assert!(LogTemplate::parse("{change_id").is_err());
     assert!(LogTemplate::parse("bad}").is_err());
 }
+
+#[test]
+fn agent_guardrail_keys_parse_validate_roundtrip_and_merge_additively() {
+    let mut global = Preferences::new();
+    global
+        .set(PrefKey::AgentDefaultName, "global-bot".to_owned())
+        .unwrap();
+    global
+        .set(PrefKey::AgentDefaultHours, "4".to_owned())
+        .unwrap();
+    global
+        .set(PrefKey::AgentDefaultScope, "crates/**,docs/**".to_owned())
+        .unwrap();
+    global
+        .set(PrefKey::AgentDenyPaths, ".env*,secrets/**".to_owned())
+        .unwrap();
+    global
+        .set(
+            PrefKey::AgentProfile {
+                name: "docs".to_owned(),
+                field: AgentProfileField::Name,
+            },
+            "docs-bot".to_owned(),
+        )
+        .unwrap();
+    global
+        .set(
+            PrefKey::AgentProfile {
+                name: "docs".to_owned(),
+                field: AgentProfileField::Hours,
+            },
+            "2".to_owned(),
+        )
+        .unwrap();
+    global
+        .set(
+            PrefKey::AgentProfile {
+                name: "docs".to_owned(),
+                field: AgentProfileField::Scope,
+            },
+            "docs/**".to_owned(),
+        )
+        .unwrap();
+    global
+        .set(
+            PrefKey::AgentProfile {
+                name: "docs".to_owned(),
+                field: AgentProfileField::DenyPaths,
+            },
+            "docs/internal/**".to_owned(),
+        )
+        .unwrap();
+
+    // Roundtrip render + parse preserves all agent keys.
+    let rendered = global.render();
+    let parsed = Preferences::parse(rendered.as_bytes()).unwrap();
+    assert_eq!(parsed, global);
+
+    let mut local = Preferences::new();
+    local
+        .set(PrefKey::AgentDefaultName, "local-bot".to_owned())
+        .unwrap();
+    local
+        .set(PrefKey::AgentDenyPaths, "secrets/**,Cargo.lock".to_owned())
+        .unwrap();
+    local
+        .set(
+            PrefKey::AgentProfile {
+                name: "coder".to_owned(),
+                field: AgentProfileField::Scope,
+            },
+            "crates/**".to_owned(),
+        )
+        .unwrap();
+
+    let layered = LayeredPreferences::from_layers(global, local);
+    assert_eq!(
+        layered.effective_get(&PrefKey::AgentDefaultName),
+        Some(("local-bot".to_owned(), PrefScope::Local))
+    );
+    assert_eq!(
+        layered.effective_get(&PrefKey::AgentDefaultHours),
+        Some(("4".to_owned(), PrefScope::Global))
+    );
+    // Additive deny paths merge global + local deduplicated in order.
+    assert_eq!(
+        layered.effective_get(&PrefKey::AgentDenyPaths),
+        Some((".env*,secrets/**,Cargo.lock".to_owned(), PrefScope::Merged))
+    );
+    assert_eq!(
+        layered.agent_profile_names(),
+        vec!["coder".to_owned(), "docs".to_owned()]
+    );
+    assert!(layered.has_agent_profile("docs"));
+    assert!(layered.has_agent_profile("coder"));
+    assert!(!layered.has_agent_profile("missing"));
+
+    // Built-in defaults when nothing is configured.
+    let empty = LayeredPreferences::default();
+    assert_eq!(
+        empty.effective_get(&PrefKey::AgentDefaultName),
+        Some(("agent".to_owned(), PrefScope::Default))
+    );
+    assert_eq!(
+        empty.effective_get(&PrefKey::AgentDefaultHours),
+        Some(("8".to_owned(), PrefScope::Default))
+    );
+    assert_eq!(
+        empty.effective_get(&PrefKey::AgentDefaultScope),
+        Some(("**".to_owned(), PrefScope::Default))
+    );
+    assert_eq!(empty.effective_get(&PrefKey::AgentDenyPaths), None);
+}
+
+#[test]
+fn agent_guardrail_validation_rejects_invalid_keys_and_values() {
+    // Invalid profile names & unknown profile fields.
+    assert!(PrefKey::parse("agent.profile..scope").is_err());
+    assert!(PrefKey::parse("agent.profile.-bad.scope").is_err());
+    assert!(PrefKey::parse("agent.profile.bad!name.scope").is_err());
+    assert!(PrefKey::parse("agent.profile.a.b.scope").is_err());
+    assert!(PrefKey::parse("agent.profile.docs.unknown").is_err());
+    assert!(PrefKey::parse("agent.profile.docs").is_err());
+    assert!(PrefKey::parse("agent.unknown").is_err());
+
+    // Invalid values rejected on Preferences::parse (file load).
+    for bad_line in [
+        "agent.default_hours = 0\n",
+        "agent.default_hours = 169\n",
+        "agent.default_hours = abc\n",
+        "agent.default_hours = -1\n",
+        "agent.default_hours = +2\n",
+        "agent.profile.docs.hours = 0\n",
+        "agent.profile.docs.hours = 200\n",
+        "agent.default_name =    \n",
+        "agent.default_scope = ../outside\n",
+        "agent.default_scope = /etc/passwd\n",
+        "agent.default_scope = !Cargo.lock\n",
+        "agent.default_scope = docs/**,\n",
+        "agent.deny_paths = C:/Windows\n",
+        "agent.deny_paths = a//b\n",
+        "agent.profile.docs.deny_paths = docs\\secret\n",
+    ] {
+        assert!(
+            Preferences::parse(bad_line.as_bytes()).is_err(),
+            "expected parse error for {bad_line:?}"
+        );
+    }
+
+    // Oversized agent name (> 64 bytes) rejected.
+    let long_name = format!("agent.default_name = {}\n", "a".repeat(65));
+    assert!(Preferences::parse(long_name.as_bytes()).is_err());
+}
