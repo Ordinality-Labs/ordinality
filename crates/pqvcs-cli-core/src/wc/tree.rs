@@ -2233,12 +2233,8 @@ fn path_at_or_below(prefixes: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
         return true;
     }
     for (i, &b) in path.iter().enumerate() {
-        if b == b'/' {
-            if let Some(anc) = path.get(..i) {
-                if prefixes.contains(anc) {
-                    return true;
-                }
-            }
+        if b == b'/' && path.get(..i).is_some_and(|anc| prefixes.contains(anc)) {
+            return true;
         }
     }
     false
