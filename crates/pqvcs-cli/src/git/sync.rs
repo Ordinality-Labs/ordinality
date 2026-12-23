@@ -2108,7 +2108,9 @@ pub fn resume_export(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<
             ));
             return Ok(());
         }
-        for warning in super::export::rehydrate_commits(repo, &git, &cfg, &planned.commits)? {
+        for warning in
+            super::export::rehydrate_commits(repo, &git, &cfg, &_mapping, &planned.commits)?
+        {
             print_warning(&warning);
         }
         let current = refs::read_state(git.git_dir(), &cfg, &git)?;
