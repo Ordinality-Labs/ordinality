@@ -209,7 +209,7 @@ fn log_lists_revisions_with_each_signer_kind() {
             &format!("you {} [run closed]  closed run", h.you_key),
         ),
         row(
-            "o",
+            "a",
             a1,
             "2001-09-09T01:49:40Z",
             &format!("agent a1a1a1a1 {WORKLOAD_SHOWN}  {HOSTILE_SHOWN}"),
@@ -297,19 +297,24 @@ fn log_ops_lists_operations_newest_first() {
     let agent_a = format!("agent a1a1a1a1 {WORKLOAD_SHOWN}");
     let agent_b = "agent b2b2b2b2 local:other".to_owned();
     let expected = [
-        ("rescue", &you),
-        ("run closed", &you),
-        ("run start", &agent_b),
-        ("run end", &agent_a),
-        ("snapshot", &agent_a),
-        ("run start", &agent_a),
-        ("snapshot", &other),
-        ("save", &you),
-        ("init", &you),
+        ("rescue", &you, true),
+        ("run closed", &you, true),
+        ("run start", &agent_b, false),
+        ("run end", &agent_a, false),
+        ("snapshot", &agent_a, true),
+        ("run start", &agent_a, false),
+        ("snapshot", &other, true),
+        ("save", &you, true),
+        ("init", &you, true),
     ];
-    for ((row, op), (type_name, signer)) in rows.iter().zip(&h.ops).zip(expected) {
+    for ((row, op), (type_name, signer, has_created)) in rows.iter().zip(&h.ops).zip(expected) {
         let f = fields(row);
-        assert_eq!(f.len(), 4, "{row}");
+        if has_created {
+            assert_eq!(f.len(), 5, "{row}");
+            assert!(f[4].contains("(0 files)"), "{row}");
+        } else {
+            assert_eq!(f.len(), 4, "{row}");
+        }
         assert_eq!(f[0], hex12(op), "{row}");
         assert!(looks_like_time(f[1]), "{row}");
         assert_eq!(f[2], type_name, "{row}");
@@ -1074,11 +1079,11 @@ fn log_path_filters_and_who_revision_and_count() {
     assert!(a_rows[0].contains(&hex12(&f.revisions[4])));
     assert!(a_rows[1].contains(&hex12(&f.revisions[1])));
 
-    // `ord log dir` lists V5 (@), V3, V2.
+    // `ord log dir` lists V5 (@), V3 (agent: a), V2 (o).
     let dir_rows = lines(&ok(f.ord.run(["log", "dir"])));
     assert_eq!(dir_rows.len(), 3, "{dir_rows:?}");
     assert!(dir_rows[0].starts_with("@ ") && dir_rows[0].contains(&hex12(&f.revisions[5])));
-    assert!(dir_rows[1].starts_with("o ") && dir_rows[1].contains(&hex12(&f.revisions[3])));
+    assert!(dir_rows[1].starts_with("a ") && dir_rows[1].contains(&hex12(&f.revisions[3])));
     assert!(dir_rows[2].starts_with("o ") && dir_rows[2].contains(&hex12(&f.revisions[2])));
 
     // Multiple paths match the union: V5, V4, V3, V2, V1.
@@ -1090,10 +1095,10 @@ fn log_path_filters_and_who_revision_and_count() {
     assert!(both[3].contains(&hex12(&f.revisions[2])));
     assert!(both[4].contains(&hex12(&f.revisions[1])));
 
-    // `-r @~2` starts at V3, so `dir/b.txt` matches V3 and V2 only; `-n 1` caps to V3.
+    // `-r @~2` starts at V3 (agent: a), so `dir/b.txt` matches V3 and V2 only; `-n 1` caps to V3.
     let from_v3 = lines(&ok(f.ord.run(["log", "-r", "@~2", "dir/b.txt"])));
     assert_eq!(from_v3.len(), 2, "{from_v3:?}");
-    assert!(from_v3[0].starts_with("o ") && from_v3[0].contains(&hex12(&f.revisions[3])));
+    assert!(from_v3[0].starts_with("a ") && from_v3[0].contains(&hex12(&f.revisions[3])));
     assert!(from_v3[1].starts_with("o ") && from_v3[1].contains(&hex12(&f.revisions[2])));
 
     let from_v3_one = lines(&ok(f.ord.run(["log", "-r", "@~2", "-n", "1", "dir/b.txt"])));
@@ -1129,6 +1134,9 @@ fn log_and_who_reject_conflicting_or_missing_arguments() {
         &["log", "--ops", "-r", "@"][..],
         &["log", "--ops", "--all"],
         &["log", "--ops", "--no-graph"],
+        &["log", "--ops", "--graph-style", "unicode"],
+        &["log", "--ops", "--format", "dot"],
+        &["log", "--ops", "--format", "mermaid"],
         &["log", "--ops", "--grep", "fix"],
         &["log", "--ops", "--stat"],
         &["log", "--ops", "--name-status"],
@@ -1321,6 +1329,301 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
 
     // Read-only guarantee: `.ord` is completely untouched.
     assert_eq!(listing(&ord.work().join(".ord")), before);
+}
+
+#[test]
+fn log_rich_graph_styles_colors_conflicts_and_exports() {
+    let mut b = Built::new("rich-log-exports", Profile::Default, true);
+    let blob = |s: &[u8]| {
+        b.put(&Blob {
+            content: s.to_vec(),
+        })
+    };
+    let f_a = blob(b"a");
+    let f_conflict = blob(b"conflict-placeholder");
+    let t_empty = b.tree(&[]);
+    let t_a = b.tree(&[(b"a.txt", EntryKind::File, &f_a)]);
+    let t_conflict = b.tree(&[(b"c.txt", EntryKind::Conflict, &f_conflict)]);
+
+    let make_change =
+        |b: &Built, parents: Vec<ObjectId>, tree: &ObjectId, desc: &[u8], time: u64| {
+            let change = Change {
+                id: ChangeId::random().unwrap(),
+                parents,
+                predecessors: vec![],
+                tree: tree.clone(),
+                description: desc.to_vec(),
+                time,
+            };
+            b.repo.store().put(&change.encode().unwrap()).unwrap()
+        };
+
+    // r0 (regular)
+    // ├─ c1 (conflicted) <- branch: broken
+    // ├─ a1 (agent)
+    // └─ wc (working copy + conflicted, parents=[c1, a1]) <- branch: main
+    let r0 = make_change(&b, vec![], &t_empty, b"root", T0);
+    b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
+
+    let c1 = make_change(
+        &b,
+        vec![r0.clone()],
+        &t_conflict,
+        b"conflict \"here\"",
+        T0 + 1000,
+    );
+    b.record(
+        By::You,
+        op_type::SNAPSHOT,
+        &c1,
+        std::slice::from_ref(&c1),
+        None,
+    );
+
+    let run = b.agent([0xd4; 16], b"local:agent");
+    b.record(run, op_type::RUN_START, &c1, &[], None);
+    let a1 = make_change(&b, vec![r0.clone()], &t_a, b"agent <edit> & fix", T0 + 2000);
+    b.record(run, op_type::SNAPSHOT, &a1, std::slice::from_ref(&a1), None);
+    b.record(run, op_type::RUN_END, &a1, &[], None);
+
+    let wc = make_change(
+        &b,
+        vec![c1.clone(), a1.clone()],
+        &t_conflict,
+        b"wc \"merge\"\x1b[31m",
+        T0 + 3000,
+    );
+    let v = View::new(
+        wc.clone(),
+        vec![
+            (b"main".to_vec(), wc.clone()),
+            (b"broken".to_vec(), c1.clone()),
+        ],
+    )
+    .unwrap();
+    b.record_view(
+        By::You,
+        op_type::SNAPSHOT,
+        &v,
+        std::slice::from_ref(&wc),
+        None,
+    );
+
+    let ord = b.finish();
+    let before = listing(&ord.work().join(".ord"));
+
+    // 1. Default non-TTY and NO_COLOR=1 produce deterministic plain ASCII with zero ANSI bytes.
+    let plain = text(&ok(ord.run(["log", "--all"])));
+    assert!(!plain.contains('\x1b'), "{plain}");
+    assert!(
+        plain.contains("@ ") && plain.contains("[conflict] [main]"),
+        "{plain}"
+    );
+    assert!(
+        plain.contains("a ") && plain.contains("agent <edit> & fix"),
+        "{plain}"
+    );
+    assert!(
+        plain.contains("! ") && plain.contains("[conflict] [broken]"),
+        "{plain}"
+    );
+    assert!(plain.contains("o ") && plain.contains("root"), "{plain}");
+    assert!(plain.contains("|\\"), "{plain}");
+    assert!(plain.contains("|/"), "{plain}");
+
+    let no_color = text(&ok(ord
+        .command(["log", "--all"])
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap()));
+    assert_eq!(no_color, plain);
+    assert!(!no_color.contains('\x1b'), "{no_color}");
+
+    // 2. Explicit Unicode + no color renders Unicode box-drawing connectors and glyphs with zero ANSI.
+    let unicode = text(&ok(ord.run([
+        "log",
+        "--all",
+        "--graph-style=unicode",
+        "--color=never",
+    ])));
+    assert!(!unicode.contains('\x1b'), "{unicode}");
+    assert!(unicode.contains("├─╮"), "{unicode}");
+    assert!(unicode.contains("├─╯"), "{unicode}");
+    assert!(unicode.contains("◆ "), "{unicode}");
+    assert!(unicode.contains("× "), "{unicode}");
+    assert!(unicode.contains("○ "), "{unicode}");
+
+    // 3. Explicit `--color=always` emits ANSI escape sequences.
+    let colored = text(&ok(ord.run([
+        "log",
+        "--all",
+        "--graph-style=unicode",
+        "--color=always",
+    ])));
+    assert!(colored.contains("\x1b["), "{colored}");
+    assert!(colored.contains("\x1b[0m"), "{colored}");
+
+    // 4. `--format=dot` emits a valid DOT digraph with child->parent edges and escaped labels.
+    let dot = text(&ok(ord.run(["log", "--all", "--format=dot"])));
+    assert!(
+        dot.starts_with("digraph ord_log {\n  rankdir=TB;\n"),
+        "{dot}"
+    );
+    assert!(dot.ends_with("}\n"), "{dot}");
+    assert!(
+        dot.contains(&format!("r_{} -> r_{};", hex12(&wc), hex12(&c1))),
+        "{dot}"
+    );
+    assert!(
+        dot.contains(&format!("r_{} -> r_{};", hex12(&wc), hex12(&a1))),
+        "{dot}"
+    );
+    assert!(
+        dot.contains(&format!("r_{} -> r_{};", hex12(&c1), hex12(&r0))),
+        "{dot}"
+    );
+    assert!(
+        dot.contains(&format!("r_{} -> r_{};", hex12(&a1), hex12(&r0))),
+        "{dot}"
+    );
+    assert!(dot.contains("conflict \\\"here\\\""), "{dot}");
+    assert!(dot.contains("wc \\\"merge\\\"\\\\x1b[31m"), "{dot}");
+    assert!(dot.contains("[conflict] [main]"), "{dot}");
+    assert!(dot.contains("shape=diamond"), "{dot}");
+    assert!(dot.contains("shape=octagon"), "{dot}");
+    assert!(!dot.contains('\x1b'), "{dot}");
+
+    // 5. `--format=mermaid` emits a valid Mermaid flowchart with child->parent edges and escaped labels.
+    let mermaid = text(&ok(ord.run(["log", "--all", "--format=mermaid"])));
+    assert!(mermaid.starts_with("flowchart TD\n"), "{mermaid}");
+    assert!(
+        mermaid.contains(&format!("r_{} --> r_{}", hex12(&wc), hex12(&c1))),
+        "{mermaid}"
+    );
+    assert!(
+        mermaid.contains(&format!("r_{} --> r_{}", hex12(&wc), hex12(&a1))),
+        "{mermaid}"
+    );
+    assert!(
+        mermaid.contains(&format!("r_{} --> r_{}", hex12(&c1), hex12(&r0))),
+        "{mermaid}"
+    );
+    assert!(
+        mermaid.contains(&format!("r_{} --> r_{}", hex12(&a1), hex12(&r0))),
+        "{mermaid}"
+    );
+    assert!(mermaid.contains("conflict &quot;here&quot;"), "{mermaid}");
+    assert!(
+        mermaid.contains("agent &lt;edit&gt; &amp; fix"),
+        "{mermaid}"
+    );
+    assert!(mermaid.contains("classDef workingCopy"), "{mermaid}");
+    assert!(mermaid.contains("classDef conflicted"), "{mermaid}");
+    assert!(mermaid.contains("classDef agent"), "{mermaid}");
+    assert!(!mermaid.contains('\x1b'), "{mermaid}");
+
+    // Read-only guarantee.
+    assert_eq!(listing(&ord.work().join(".ord")), before);
+}
+
+#[test]
+fn log_ops_enriches_save_merge_and_rebase_operations() {
+    let mut b = Built::new("ops-details", Profile::Default, true);
+    let blob = |s: &[u8]| {
+        b.put(&Blob {
+            content: s.to_vec(),
+        })
+    };
+    let f1 = blob(b"one");
+    let f2 = blob(b"two");
+    let f3 = blob(b"three");
+    let t_empty = b.tree(&[]);
+    let t1 = b.tree(&[(b"a.txt", EntryKind::File, &f1)]);
+    let t2 = b.tree(&[
+        (b"a.txt", EntryKind::File, &f1),
+        (b"b.txt", EntryKind::File, &f2),
+    ]);
+    let t3 = b.tree(&[
+        (b"a.txt", EntryKind::File, &f1),
+        (b"b.txt", EntryKind::File, &f2),
+        (b"c.txt", EntryKind::File, &f3),
+    ]);
+
+    let r0_cid = ChangeId::random().unwrap();
+    let r0 = b.change(r0_cid, None, &t_empty, b"", T0);
+    b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
+
+    // save: adds 1 file (a.txt) with hostile description
+    let s1_cid = ChangeId::random().unwrap();
+    let s1 = b.change(s1_cid, Some(&r0), &t1, b"save \x1b[31mone", T0 + 1000);
+    let wc1 = b.change(ChangeId::random().unwrap(), Some(&s1), &t1, b"", T0 + 1000);
+    b.record(
+        By::You,
+        op_type::SAVE,
+        &wc1,
+        &[s1.clone(), wc1.clone()],
+        None,
+    );
+
+    // merge: adds 2 files relative to r0 (a.txt, b.txt)
+    let m1_cid = ChangeId::random().unwrap();
+    let m1 = b.put(&Change {
+        id: m1_cid,
+        parents: vec![r0.clone(), s1.clone()],
+        predecessors: vec![],
+        tree: t2.clone(),
+        description: b"merge branch".to_vec(),
+        time: T0 + 2000,
+    });
+    b.record(
+        By::You,
+        op_type::MERGE,
+        &m1,
+        std::slice::from_ref(&m1),
+        None,
+    );
+
+    // rebase: adds 1 file (c.txt) relative to m1
+    let rb_cid = ChangeId::random().unwrap();
+    let rb = b.change(rb_cid, Some(&m1), &t3, b"rebased commit", T0 + 3000);
+    b.record(
+        By::You,
+        op_type::REBASE,
+        &rb,
+        std::slice::from_ref(&rb),
+        None,
+    );
+
+    let ord = b.finish();
+    let out = text(&ok(ord.run(["log", "--ops"])));
+    assert!(!out.contains('\x1b'), "{out}");
+
+    let save_row = out
+        .lines()
+        .find(|line| line.contains("  save "))
+        .unwrap_or_else(|| panic!("missing save row: {out}"));
+    assert!(save_row.contains(&change8(s1_cid)), "{save_row}");
+    assert!(save_row.contains(&hex12(&s1)), "{save_row}");
+    assert!(save_row.contains("(1 file)"), "{save_row}");
+    assert!(save_row.contains("save \\x1b[31mone"), "{save_row}");
+
+    let merge_row = out
+        .lines()
+        .find(|line| line.contains("  merge "))
+        .unwrap_or_else(|| panic!("missing merge row: {out}"));
+    assert!(merge_row.contains(&change8(m1_cid)), "{merge_row}");
+    assert!(merge_row.contains(&hex12(&m1)), "{merge_row}");
+    assert!(merge_row.contains("(2 files)"), "{merge_row}");
+    assert!(merge_row.contains("merge branch"), "{merge_row}");
+
+    let rebase_row = out
+        .lines()
+        .find(|line| line.contains("  rebase "))
+        .unwrap_or_else(|| panic!("missing rebase row: {out}"));
+    assert!(rebase_row.contains(&change8(rb_cid)), "{rebase_row}");
+    assert!(rebase_row.contains(&hex12(&rb)), "{rebase_row}");
+    assert!(rebase_row.contains("(1 file)"), "{rebase_row}");
+    assert!(rebase_row.contains("rebased commit"), "{rebase_row}");
 }
 
 #[test]
