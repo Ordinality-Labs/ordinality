@@ -18,21 +18,31 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 
-use pqvcs_cli::keys::{device_signer, Signer};
+use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::Profile;
+use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::HashAlgorithm;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
-use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+static SHARED_KEYS: LazyLock<OrdHarness> = LazyLock::new(|| OrdHarness::key_holder("shared-keys"));
+
+/// Returns a process-wide read-only [`OrdHarness`] key holder initialized once
+/// per test binary, for tests that do not mutate or inspect device key
+/// creation.
+#[allow(dead_code)]
+pub fn shared_keys() -> &'static OrdHarness {
+    &SHARED_KEYS
+}
 
 /// A directory under the test temp root, unique to this process and call,
 /// removed on drop.
@@ -176,6 +186,13 @@ impl OrdHarness {
         ord
     }
 
+    /// A fresh environment sharing the process-wide read-only key directories
+    /// from [`shared_keys`].
+    #[allow(dead_code)]
+    pub fn shared(name: &str) -> Self {
+        Self::sharing_keys(name, shared_keys())
+    }
+
     /// The directory everything happens in.
     pub fn dir(&self) -> &Path {
         self.dir.path()
@@ -307,6 +324,125 @@ pub fn run_ok(out: Output, command: &str) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// Lossily decodes `out.stdout` into an owned `String`.
+#[allow(dead_code)]
+pub fn stdout(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// Lossily decodes `out.stderr` into an owned `String`.
+#[allow(dead_code)]
+pub fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// Lossily decodes `bytes` into an owned `String`.
+#[allow(dead_code)]
+pub fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Decodes UTF-8 `bytes` and trims leading and trailing whitespace.
+#[allow(dead_code)]
+pub fn trimmed_text(bytes: &[u8]) -> String {
+    std::str::from_utf8(bytes).unwrap().trim().to_owned()
+}
+
+/// Loads and decodes a canonical object `T` from `repo`'s store.
+#[allow(dead_code)]
+pub fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
+    T::decode(&repo.store().get(id).unwrap()).unwrap()
+}
+
+/// Loads and decodes a [`View`] from `repo`'s store.
+#[allow(dead_code)]
+pub fn load_view(repo: &Repo, id: &ObjectId) -> View {
+    load(repo, id)
+}
+
+/// Loads and decodes a [`Change`] from `repo`'s store.
+#[allow(dead_code)]
+pub fn load_change(repo: &Repo, id: &ObjectId) -> Change {
+    load(repo, id)
+}
+
+/// Loads and decodes the current [`View`] from `idx`.
+#[allow(dead_code)]
+pub fn current_view(repo: &Repo, idx: &OpIndex) -> View {
+    load_view(repo, idx.current_view().unwrap())
+}
+
+/// Reads `ord.work().join(name)` as raw bytes.
+#[allow(dead_code)]
+pub fn read_work(ord: &OrdHarness, name: &str) -> Vec<u8> {
+    std::fs::read(ord.work().join(name)).unwrap()
+}
+
+/// Returns the sequence of `op_type` values recorded in `ord`'s Operation_Log.
+#[allow(dead_code)]
+pub fn op_types(ord: &OrdHarness) -> Vec<u64> {
+    inspect_read_only(ord, |_, idx| {
+        idx.ops().iter().map(|op| op.op_type).collect()
+    })
+}
+
+/// Builds an [`Signer::Agent`] signed by `device` using a caller-supplied
+/// `key`, `run`, and `workload`. When `publish` is `true`, publishes the
+/// delegation to `repo` via [`publish_delegation`]; when `false`, leaves the
+/// repository untouched.
+#[allow(dead_code)]
+pub fn agent_signer_with_key(
+    repo: &Repo,
+    device: &Signer,
+    key: KeyPair,
+    run: [u8; 16],
+    workload: &[u8],
+    publish: bool,
+) -> Signer {
+    let Signer::Device(device_key) = device else {
+        panic!("expected device signer");
+    };
+    let now = SystemClock.now();
+    let delegation = DelegationRecord {
+        delegator: device_key.key_id(),
+        agent_public_key: key.public().clone(),
+        workload: workload.to_vec(),
+        agent_run: run.to_vec(),
+        scopes: vec![DelegationScope {
+            repository: repo.config().repository.to_vec(),
+            patterns: vec![b"**".to_vec()],
+            actions: vec![ActionType::Land],
+        }],
+        not_before: now.saturating_sub(1_000),
+        expiry: now.saturating_add(3_600_000),
+    };
+    let delegation = SignedRecord::sign(&delegation, device_key, repo.config().profile).unwrap();
+    if publish {
+        publish_delegation(repo, &run, &delegation, device_key.public()).unwrap();
+    }
+    let delegation_id = delegation.entry_id(repo.config().hash);
+    Signer::Agent {
+        key,
+        delegation,
+        delegation_id,
+        run,
+    }
+}
+
+/// Generates a fresh agent key and builds an [`Signer::Agent`] signed by
+/// `device` with explicit `workload` and `publish` parameters.
+#[allow(dead_code)]
+pub fn agent_signer(
+    repo: &Repo,
+    device: &Signer,
+    run: [u8; 16],
+    workload: &[u8],
+    publish: bool,
+) -> Signer {
+    let key = KeyPair::generate(repo.config().profile).unwrap();
+    agent_signer_with_key(repo, device, key, run, workload, publish)
 }
 
 /// Opens the isolated file [`KeyStore`] for `ord`, ensuring Unix `0o700` permissions.
@@ -470,6 +606,52 @@ pub fn shard_indices_with_offset(
     (start..u64::from(total)).step_by(shards).collect()
 }
 
+/// Canonical remainder-rotation schedule for all 22 8-way sharded property
+/// modules in `crates/pqvcs-cli/tests/integration/*.rs`.
+///
+/// Each entry is `(module_name, default_cases, offset, uses_contiguous_range)`.
+/// Complementary offsets (`o` and `(o + 4) % 8`) ensure that when
+/// `default_cases % 8 == 4` (100 cases across 8 shards), remainder cases are
+/// distributed evenly across shards 0..7 rather than stacking on shards 0..3.
+pub const SHARDED_PROPERTY_SCHEDULE: &[(&str, u32, usize, bool)] = &[
+    // Priority-100 Git subprocess-heavy modules (every shard gets 2 remainders)
+    ("prop_git_export", 100, 0, false),
+    ("prop_git_import", 100, 4, false),
+    ("prop_git_no_panic", 100, 2, true),
+    ("prop_git_smudge", 100, 6, false),
+    // Remaining cli_integration Git subprocess-heavy modules
+    ("prop_git_index", 100, 2, false),
+    ("prop_git_agent", 100, 6, false),
+    ("prop_git_clean", 100, 0, false),
+    ("prop_git_drift", 100, 4, false),
+    ("prop_git_ignore", 100, 1, false),
+    ("prop_git_objects", 100, 5, false),
+    ("prop_git_undo", 100, 3, false),
+    ("prop_git_verify", 100, 7, false),
+    ("prop_git_wc", 100, 1, false),
+    // backend_integration + cli_integration ord property modules
+    ("backend_prop_no_panic", 100, 5, true),
+    ("prop_roundtrip", 100, 0, false),
+    ("prop_unmaterialized", 100, 4, false),
+    ("prop_undo", 100, 2, false),
+    ("prop_undo_run", 100, 6, false),
+    ("prop_verify", 100, 3, false),
+    ("prop_no_escape", 256, 7, false),
+    // fault_integration modules (paired 0/4)
+    ("backend_prop_git_crash", 100, 0, false),
+    ("prop_checkout_safety", 100, 4, false),
+];
+
+/// Returns the configured remainder-rotation offset for a sharded property
+/// module listed in [`SHARDED_PROPERTY_SCHEDULE`].
+pub fn shard_offset(module: &str) -> usize {
+    SHARDED_PROPERTY_SCHEDULE
+        .iter()
+        .find(|&&(name, _, _, _)| name == module)
+        .map(|&(_, _, offset, _)| offset)
+        .unwrap_or_else(|| panic!("unknown sharded property module: {module}"))
+}
+
 /// Partitions sequential `0..total` case indices into `shards` disjoint
 /// contiguous balanced ranges without dropping or duplicating any index.
 ///
@@ -504,6 +686,14 @@ pub fn shard_range_with_offset(
     let start = rotated * base + rotated.min(remainder);
     let len = base + u64::from(rotated < remainder);
     start..(start + len)
+}
+
+/// Returns the number of cases assigned to `shard` out of `shards` total
+/// shards for a property whose default case count is `default_cases`.
+#[allow(dead_code)]
+pub fn shard_case_count(default_cases: u32, shard: usize, shards: usize, offset: usize) -> u32 {
+    u32::try_from(shard_indices_with_offset(cases(default_cases), shard, shards, offset).len())
+        .expect("shard case count fits in u32")
 }
 
 pub fn workers_from(

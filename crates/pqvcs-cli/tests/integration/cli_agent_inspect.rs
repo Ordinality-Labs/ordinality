@@ -13,41 +13,12 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::{init_repo, with_write_repo, OrdHarness};
-
-fn current_view(repo: &Repo, idx: &OpIndex) -> View {
-    let id = idx.current_view().unwrap();
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
+use crate::common::{
+    agent_signer as build_agent_signer, current_view, init_repo, with_write_repo, OrdHarness,
+};
 
 fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16], workload: &[u8]) -> Signer {
-    let Signer::Device(device_key) = device else {
-        panic!("fixture signer is not a device");
-    };
-    let key = KeyPair::generate(repo.config().profile).unwrap();
-    let now = SystemClock.now();
-    let delegation = DelegationRecord {
-        delegator: device_key.key_id(),
-        agent_public_key: key.public().clone(),
-        workload: workload.to_vec(),
-        agent_run: run.to_vec(),
-        scopes: vec![DelegationScope {
-            repository: repo.config().repository.to_vec(),
-            patterns: vec![b"**".to_vec()],
-            actions: vec![ActionType::Land],
-        }],
-        not_before: now,
-        expiry: now + 3_600_000,
-    };
-    let delegation = SignedRecord::sign(&delegation, device_key, repo.config().profile).unwrap();
-    publish_delegation(repo, &run, &delegation, device_key.public()).unwrap();
-    let delegation_id = delegation.entry_id(repo.config().hash);
-    Signer::Agent {
-        key,
-        delegation,
-        delegation_id,
-        run,
-    }
+    build_agent_signer(repo, device, run, workload, true)
 }
 
 fn create_active_file(ord: &OrdHarness, run: &[u8; 16], lock: bool) -> File {
@@ -76,7 +47,7 @@ fn snapshot_work(repo: &Repo, idx: &mut OpIndex, signer: &Signer) {
 
 #[test]
 fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
-    let ord = OrdHarness::new("agent-list-statuses");
+    let ord = OrdHarness::shared("agent-list-statuses");
     init_repo(&ord);
 
     let ended_run = [0x11; 16];
@@ -226,7 +197,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
 
 #[test]
 fn agent_show_displays_metadata_changed_files_and_errors() {
-    let ord = OrdHarness::new("agent-show");
+    let ord = OrdHarness::shared("agent-show");
     init_repo(&ord);
 
     let run_a = [0xaa, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -353,7 +324,7 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
 
 #[test]
 fn agent_list_and_show_escape_untrusted_workload_and_paths() {
-    let ord = OrdHarness::new("agent-escape");
+    let ord = OrdHarness::shared("agent-escape");
     init_repo(&ord);
 
     let run = [0x55; 16];
@@ -424,7 +395,7 @@ fn agent_list_and_show_escape_untrusted_workload_and_paths() {
 
 #[test]
 fn agent_list_and_show_outside_repo_emit_json_error_envelope() {
-    let ord = OrdHarness::new("agent-no-repo-json");
+    let ord = OrdHarness::shared("agent-no-repo-json");
     for (args, cmd) in [
         (&["agent", "list", "--json"][..], "agent list"),
         (&["agent", "show", "abcd", "--json"][..], "agent show"),
@@ -444,7 +415,7 @@ fn agent_list_and_show_outside_repo_emit_json_error_envelope() {
 
 #[test]
 fn agent_wrapper_invocation_and_usage_errors_still_work() {
-    let ord = OrdHarness::new("agent-wrapper-regression");
+    let ord = OrdHarness::shared("agent-wrapper-regression");
     init_repo(&ord);
 
     // Usage errors must still exit 2.
@@ -480,7 +451,7 @@ fn agent_wrapper_invocation_and_usage_errors_still_work() {
 
 #[test]
 fn agent_show_displays_active_scope_and_deny_patterns_in_text_and_json() {
-    let ord = OrdHarness::new("agent-show-scopes");
+    let ord = OrdHarness::shared("agent-show-scopes");
     init_repo(&ord);
 
     let run = [0xbc; 16];
@@ -557,7 +528,7 @@ fn agent_show_displays_active_scope_and_deny_patterns_in_text_and_json() {
 
 #[test]
 fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
-    let ord = OrdHarness::new("agent-undo-badge");
+    let ord = OrdHarness::shared("agent-undo-badge");
     init_repo(&ord);
 
     let run = [0xbb; 16];
@@ -644,7 +615,7 @@ fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
 
 #[test]
 fn agent_show_renders_binary_symlink_and_escaped_timeline_descriptions() {
-    let ord = OrdHarness::new("agent-show-binary-symlink-desc");
+    let ord = OrdHarness::shared("agent-show-binary-symlink-desc");
     init_repo(&ord);
 
     let run = [0xcc; 16];
@@ -724,7 +695,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide};
 
-    let sor = OrdHarness::new("agent-diff-and-show");
+    let sor = OrdHarness::shared("agent-diff-and-show");
     init_repo(&sor);
 
     let run_a = [0xc1, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -1105,4 +1076,212 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
 
     // Read-only guarantee: .ord/oplog was never modified.
     assert_eq!(fs::read(&oplog_path).unwrap(), oplog_before);
+}
+
+#[test]
+fn agent_close_records_zero_revision_run_closed_and_passes_verify() {
+    let ord = OrdHarness::shared("agent-close-zero-rev");
+    init_repo(&ord);
+
+    let dead_run = [0xaa; 16];
+    with_write_repo(&ord, |repo, idx, device| {
+        let a = agent_signer(repo, device, dead_run, b"local:crashed-bot");
+        let v = current_view(repo, idx);
+        record(repo, idx, &a, op_type::RUN_START, &v, &[], None).unwrap();
+        drop(create_active_file(&ord, &dead_run, false));
+    });
+
+    // Uncommitted human edit made after the wrapper died.
+    fs::write(ord.work().join("human-later.txt"), b"human edit\n").unwrap();
+
+    let close = ord.run(["agent", "close", "aaaaaaaa"]);
+    assert_eq!(
+        close.status.code(),
+        Some(0),
+        "agent close failed: {}",
+        String::from_utf8_lossy(&close.stderr)
+    );
+    let stdout = String::from_utf8(close.stdout).unwrap();
+    assert!(stdout.contains("closed agent run aaaaaaaa"), "{stdout}");
+    assert!(!stdout.contains("snapshot"), "{stdout}");
+
+    // Verify zero-revision RUN_CLOSED was recorded under the device key.
+    {
+        let repo =
+            pqvcs_cli::repo::Repo::open(&ord.work(), pqvcs_cli::repo::LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        let last = idx.ops().last().unwrap();
+        assert_eq!(last.op_type, op_type::RUN_CLOSED);
+        assert!(last.run.is_none(), "RUN_CLOSED must be Device-signed");
+        assert!(
+            last.created.is_empty(),
+            "default ord agent close must record zero created revisions"
+        );
+    }
+
+    // Run is now closed with no attributed file changes.
+    let show = ord.run(["agent", "show", "aaaaaaaa", "--json"]);
+    assert_eq!(show.status.code(), Some(0));
+    let show_json = String::from_utf8(show.stdout).unwrap();
+    assert!(show_json.contains("\"status\":\"closed\""), "{show_json}");
+    assert!(show_json.contains("\"changed_paths\":[]"), "{show_json}");
+
+    let verify = ord.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+
+    // Later human edit remains on disk untouched.
+    assert_eq!(
+        fs::read_to_string(ord.work().join("human-later.txt")).unwrap(),
+        "human edit\n"
+    );
+}
+
+#[test]
+fn agent_close_snapshot_attributes_working_copy_to_run_closed() {
+    let ord = OrdHarness::shared("agent-close-snapshot");
+    init_repo(&ord);
+
+    let dead_run = [0xbb; 16];
+    with_write_repo(&ord, |repo, idx, device| {
+        let a = agent_signer(repo, device, dead_run, b"local:crashed-snap");
+        let v = current_view(repo, idx);
+        record(repo, idx, &a, op_type::RUN_START, &v, &[], None).unwrap();
+        drop(create_active_file(&ord, &dead_run, false));
+    });
+
+    fs::write(ord.work().join("dead-agent-edit.txt"), b"agent work\n").unwrap();
+
+    let close = ord.run(["agent", "close", "bbbbbbbb", "--snapshot"]);
+    assert_eq!(
+        close.status.code(),
+        Some(0),
+        "agent close --snapshot failed: {}",
+        String::from_utf8_lossy(&close.stderr)
+    );
+    let stdout = String::from_utf8(close.stdout).unwrap();
+    assert!(
+        stdout.contains("closed agent run bbbbbbbb") && stdout.contains("snapshot"),
+        "{stdout}"
+    );
+
+    {
+        let repo =
+            pqvcs_cli::repo::Repo::open(&ord.work(), pqvcs_cli::repo::LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        let last = idx.ops().last().unwrap();
+        assert_eq!(last.op_type, op_type::RUN_CLOSED);
+        assert!(last.run.is_none(), "RUN_CLOSED must be Device-signed");
+        assert_eq!(
+            last.created.len(),
+            1,
+            "ord agent close --snapshot must record a created revision"
+        );
+    }
+
+    let show = ord.run(["agent", "show", "bbbbbbbb", "--json"]);
+    assert_eq!(show.status.code(), Some(0));
+    let show_json = String::from_utf8(show.stdout).unwrap();
+    assert!(show_json.contains("\"status\":\"closed\""), "{show_json}");
+    assert!(
+        show_json.contains("\"dead-agent-edit.txt\""),
+        "expected dead-agent-edit.txt attributed to run: {show_json}"
+    );
+
+    let verify = ord.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[test]
+fn agent_close_all_skips_active_and_refuses_active_or_closed_prefix() {
+    let ord = OrdHarness::shared("agent-close-all");
+    init_repo(&ord);
+
+    let dead1 = [0xd1; 16];
+    let dead2 = [0xd2; 16];
+    let active = [0xd3; 16];
+    let ended = [0xd4; 16];
+
+    with_write_repo(&ord, |repo, idx, device| {
+        for (run, name) in [(dead1, b"local:d1".as_slice()), (dead2, b"local:d2")] {
+            let a = agent_signer(repo, device, run, name);
+            let v = current_view(repo, idx);
+            record(repo, idx, &a, op_type::RUN_START, &v, &[], None).unwrap();
+            drop(create_active_file(&ord, &run, false));
+        }
+
+        let a_active = agent_signer(repo, device, active, b"local:active");
+        let v = current_view(repo, idx);
+        record(repo, idx, &a_active, op_type::RUN_START, &v, &[], None).unwrap();
+
+        let a_ended = agent_signer(repo, device, ended, b"local:ended");
+        let v = current_view(repo, idx);
+        record(repo, idx, &a_ended, op_type::RUN_START, &v, &[], None).unwrap();
+        let v = current_view(repo, idx);
+        record(repo, idx, &a_ended, op_type::RUN_END, &v, &[], None).unwrap();
+    });
+
+    let _active_lock = create_active_file(&ord, &active, true);
+
+    // Refuses active run by prefix.
+    let err_active = ord.run(["agent", "close", "d3d3d3d3"]);
+    assert_eq!(err_active.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&err_active.stderr).contains("still active"),
+        "{}",
+        String::from_utf8_lossy(&err_active.stderr)
+    );
+
+    // Refuses already-ended run by prefix.
+    let err_ended = ord.run(["agent", "close", "d4d4d4d4"]);
+    assert_eq!(err_ended.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&err_ended.stderr).contains("already closed"),
+        "{}",
+        String::from_utf8_lossy(&err_ended.stderr)
+    );
+
+    // Closes both dead runs with --all --json while leaving the active run open.
+    let close_all = ord.run(["agent", "close", "--all", "--json"]);
+    assert_eq!(
+        close_all.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&close_all.stderr)
+    );
+    let json_text = String::from_utf8(close_all.stdout).unwrap();
+    assert!(
+        json_text.contains("\"command\":\"agent close\""),
+        "{json_text}"
+    );
+    assert!(json_text.contains("d1d1d1d1"), "{json_text}");
+    assert!(json_text.contains("d2d2d2d2"), "{json_text}");
+    assert!(!json_text.contains("d3d3d3d3"), "{json_text}");
+    assert!(json_text.contains("\"snapshot\":false"), "{json_text}");
+
+    // Second --all finds no dead runs.
+    let close_again = ord.run(["agent", "close", "--all"]);
+    assert_eq!(close_again.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&close_again.stdout).contains("no dead agent runs"),
+        "{}",
+        String::from_utf8_lossy(&close_again.stdout)
+    );
+
+    let verify = ord.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
 }

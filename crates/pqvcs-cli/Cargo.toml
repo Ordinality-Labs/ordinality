@@ -58,15 +58,17 @@ required-features = ["fault-injection"]
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).
-default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-keystore/default"]
-mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context"]
+default = ["mldsa-context", "pqvcs-cli-core/default", "pqvcs-kernel/default", "pqvcs-keystore/default"]
+mldsa-context = ["pqvcs-cli-core/mldsa-context", "pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context"]
 # Test-only hooks that stop a Checkout or an export at chosen points
 # (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
 # Experiment 2 uses. Off by default; never in a release build.
-fault-injection = []
-hosted-client = ["dep:pqvcs-hosted-net"]
+fault-injection = ["pqvcs-cli-core/fault-injection"]
 
 [dependencies]
+# Lower-level engine crate with features forwarded as above so leaf command
+# edits do not recompile the engine or secondary feature builds.
+pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
 # A path dependency, not the workspace entry: that one keeps the kernel's
 # default features on for pqvcs-bench, and this crate must be able to turn
 # mldsa-context off.
@@ -74,16 +76,13 @@ pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 # Device_Key files (M2 Requirement 1.1), with features passed on as above.
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-wire.workspace = true
-pqvcs-hosted-net = { workspace = true, optional = true }
 clap.workspace = true
-fs-mac-unicode = "=0.2.1"
 getrandom.workspace = true
 hex.workspace = true
 thiserror.workspace = true
-unicode-normalization = "=0.1.26"
-zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+libc.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]

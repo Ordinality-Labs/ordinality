@@ -20,11 +20,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::OrdHarness;
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
+use crate::common::{load_change, load_view, text, OrdHarness};
 
 fn init(ord: &OrdHarness) {
     let out = ord.run(["init", "--no-git"]);
@@ -39,14 +35,6 @@ fn device(ord: &OrdHarness, repo: &Repo) -> Signer {
     let store = KeyStore::file(ord.key_dir());
     let mut sink = io::sink();
     device_signer(repo, &store, &mut sink).unwrap()
-}
-
-fn load_view(repo: &Repo, id: &ObjectId) -> View {
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Change {
-    Change::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn current(repo: &Repo, idx: &OpIndex) -> (View, Change) {
@@ -172,6 +160,7 @@ fn inject_checkout_states(ord: &OrdHarness) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -184,6 +173,7 @@ fn inject_checkout_states(ord: &OrdHarness) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -195,6 +185,7 @@ fn inject_checkout_states(ord: &OrdHarness) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.save(&repo).unwrap();
@@ -208,7 +199,7 @@ fn inject_checkout_states(ord: &OrdHarness) {
 
 #[test]
 fn status_snapshots_and_shows_each_kind_of_change_against_the_parent() {
-    let ord = OrdHarness::new("status-changes");
+    let ord = OrdHarness::shared("status-changes");
     fs::write(ord.work().join("base.txt"), b"before\n").unwrap();
     fs::write(ord.work().join("delete.txt"), b"delete\n").unwrap();
     fs::write(ord.work().join("kind.txt"), b"kind\n").unwrap();
@@ -253,7 +244,7 @@ fn status_snapshots_and_shows_each_kind_of_change_against_the_parent() {
 
 #[test]
 fn crlf_bytes_are_stored_exactly_and_a_crlf_only_change_is_labelled() {
-    let ord = OrdHarness::new("status-crlf");
+    let ord = OrdHarness::shared("status-crlf");
     fs::write(ord.work().join("crlf.txt"), b"a\nb\n").unwrap();
     init(&ord);
     save_fixture(&ord);
@@ -281,7 +272,7 @@ fn crlf_bytes_are_stored_exactly_and_a_crlf_only_change_is_labelled() {
 
 #[test]
 fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
-    let ord = OrdHarness::new("status-sections");
+    let ord = OrdHarness::shared("status-sections");
     init(&ord);
     rescue_fixture(&ord);
     inject_checkout_states(&ord);
@@ -320,11 +311,39 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
         stdout.contains("portability warnings:\n  NUL: reserved name"),
         "{stdout}"
     );
+
+    let json_out = ord.run(["status", "--json"]);
+    assert_eq!(
+        json_out.status.code(),
+        Some(0),
+        "{}",
+        text(&json_out.stderr)
+    );
+    let json_stdout = text(&json_out.stdout);
+    assert!(
+        json_stdout.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":true,\"data\":{"
+        ),
+        "{json_stdout}"
+    );
+    for expected in [
+        "\"conflicts\":[{\"path\":\"conflict.txt\",",
+        "\"unmaterialized_paths\":[{\"path\":\"NUL\",\"reason\":\"reserved name\"}]",
+        "\"pending_paths\":[{\"path\":\"locked.txt\",\"reason\":\"read-only file\"}]",
+        "\"too_large\":[{\"path\":\"big.bin\",\"bytes\":17}]",
+        "\"files_count\":1",
+        "\"portability_warnings\":[{\"path\":\"NUL\",\"reason\":\"reserved name\"}]",
+    ] {
+        assert!(
+            json_stdout.contains(expected),
+            "missing {expected} in {json_stdout}"
+        );
+    }
 }
 
 #[test]
 fn status_without_changes_reports_none() {
-    let ord = OrdHarness::new("status-clean");
+    let ord = OrdHarness::shared("status-clean");
     init(&ord);
     save_fixture(&ord);
     let out = ord.run(["status"]);
@@ -372,7 +391,7 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
 
 #[test]
 fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
-    let ord = OrdHarness::new("status-noop-wc-state");
+    let ord = OrdHarness::shared("status-noop-wc-state");
     let tracked = ord.work().join("tracked.txt");
     fs::write(&tracked, b"stable content\n").unwrap();
     let past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);

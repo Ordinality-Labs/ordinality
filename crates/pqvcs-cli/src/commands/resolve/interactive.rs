@@ -355,43 +355,47 @@ fn commit_wizard_resolution(
         let entry = verify_expected_conflict(&wc.flat, path, expected_conflict_id)?;
         let conflict_target = entry.target.clone();
         let mut target_flat = wc.flat;
-        let how = match mode {
-            ResolutionMode::Take(side_arg) => {
-                let conflict = load_conflict(&repo, &conflict_target)?;
-                let side = select_side(&conflict, side_arg, path)?;
-                apply_conflict_side(repo.store(), &mut target_flat, path, side)?;
-                format!("took {}", side_arg.label_for_origin(conflict.origin))
-            }
-            ResolutionMode::MarkResolved { allow_markers } => {
-                let conflict = load_conflict(&repo, &conflict_target)?;
-                let wc_state = WcState::load(&repo)?;
-                apply_disk_state(
-                    &repo,
-                    &mut target_flat,
-                    path,
-                    &conflict,
-                    &wc_state,
-                    allow_markers,
-                )?;
-                "marked resolved".to_owned()
-            }
-        };
-        let target_tree = build_tree(repo.store(), &target_flat)?;
-        let resolved_change = Change {
-            id: wc.change.id,
-            parents: wc.change.parents.clone(),
-            predecessors: vec![wc.view.working_copy.clone()],
-            tree: target_tree.clone(),
-            description: wc.change.description.clone(),
-            time: SystemClock.now(),
-        };
-        let resolved_id = repo.store().put(&resolved_change.encode()?)?;
-        let next_view = View::new_with_tags(
-            resolved_id.clone(),
-            wc.view.branches().to_vec(),
-            wc.view.tags().to_vec(),
-        )?;
-        Ok((how, wc.change, next_view, resolved_id, target_tree))
+        repo.with_store_batch(|batch| {
+            let how = match mode {
+                ResolutionMode::Take(side_arg) => {
+                    let conflict = load_conflict(&repo, &conflict_target)?;
+                    let side = select_side(&conflict, side_arg, path)?;
+                    apply_conflict_side(batch, &mut target_flat, path, side)?;
+                    format!("took {}", side_arg.label_for_origin(conflict.origin))
+                }
+                ResolutionMode::MarkResolved { allow_markers } => {
+                    let conflict = load_conflict(&repo, &conflict_target)?;
+                    let wc_state = WcState::load(&repo)?;
+                    apply_disk_state(
+                        &repo,
+                        batch,
+                        &mut target_flat,
+                        path,
+                        &conflict,
+                        &wc_state,
+                        allow_markers,
+                    )?;
+                    "marked resolved".to_owned()
+                }
+            };
+            let target_tree = build_tree(batch, &target_flat)?;
+            let resolved_change = Change {
+                id: wc.change.id,
+                parents: wc.change.parents.clone(),
+                predecessors: vec![wc.view.working_copy.clone()],
+                tree: target_tree.clone(),
+                description: wc.change.description.clone(),
+                time: SystemClock.now(),
+            };
+            let resolved_id = batch.put(&resolved_change.encode()?)?;
+            let next_view = View::new_with_tags(
+                resolved_id.clone(),
+                wc.view.branches().to_vec(),
+                wc.view.tags().to_vec(),
+            )?;
+            batch.put(&next_view.encode()?)?;
+            Ok((how, wc.change, next_view, resolved_id, target_tree))
+        })
     })();
 
     let (how, current, next_view, resolved_id, target_tree) = match prepared {

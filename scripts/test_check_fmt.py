@@ -3,8 +3,11 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import io
+import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -26,39 +29,122 @@ def _normalize_rustfmt_verbose_path(raw_path: str, workspace_root: Path) -> str:
     return Path(cleaned).resolve().relative_to(workspace_root.resolve()).as_posix()
 
 
+def _run_cargo_fmt_bucket(
+    packages: list[str], repo_root: Path
+) -> subprocess.CompletedProcess[str]:
+    cmd = ["cargo", "fmt"]
+    for pkg in packages:
+        cmd.extend(["-p", pkg])
+    cmd.extend(["--", "--check", "-v"])
+    return subprocess.run(
+        cmd,
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+
+
 class CheckFmtUnitTests(unittest.TestCase):
     def test_workspace_discovery_matches_cargo_fmt_verbose_1_to_1(self) -> None:
-        workspace_root, files_by_edition = check_fmt.discover_workspace_rust_files(
-            REPO_ROOT
-        )
-        discovered = {
-            rel_path
+        workspace_root, members = check_fmt.load_workspace_packages(REPO_ROOT)
+        files_by_edition = check_fmt.discover_rust_files(workspace_root, members)
+        discovered_entries = [
+            (rel_path, size)
             for entries in files_by_edition.values()
-            for rel_path, _size in entries
-        }
+            for rel_path, size in entries
+        ]
+        discovered = {rel_path for rel_path, _size in discovered_entries}
 
-        proc = subprocess.run(
-            ["cargo", "fmt", "--all", "--", "--check", "-v"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
+        # Attribute discovered file byte sizes to their owning workspace member
+        # without re-walking the filesystem.
+        resolved_root = workspace_root.resolve()
+        ordered_members = sorted(
+            members,
+            key=lambda m: (-len(m.directory.resolve().parts), m.directory.as_posix()),
         )
-        self.assertEqual(
-            proc.returncode,
-            0,
-            msg=f"cargo fmt --all -- --check -v failed:\n{proc.stdout}\n{proc.stderr}",
-        )
-
-        cargo_fmt_files = {
-            _normalize_rustfmt_verbose_path(
-                line[len("Formatting ") :], workspace_root
+        member_prefixes = [
+            (
+                m.name,
+                m.directory.resolve().relative_to(resolved_root).as_posix().rstrip("/")
+                + "/",
             )
-            for line in proc.stdout.splitlines()
-            if line.startswith("Formatting ")
-        }
+            for m in ordered_members
+        ]
+        bytes_by_member: dict[str, int] = {m.name: 0 for m in members}
+        for rel_path, size in discovered_entries:
+            for name, prefix in member_prefixes:
+                if prefix == "./" or rel_path.startswith(prefix):
+                    bytes_by_member[name] += size
+                    break
+
+        package_weights = [(m.name, bytes_by_member[m.name]) for m in members]
+        workers = os.cpu_count() or 1
+        package_buckets = check_fmt.balance_buckets(
+            package_weights, bucket_count=workers
+        )
+        member_names = {member.name for member in members}
+        bucketed_packages = {pkg for bucket in package_buckets for pkg in bucket}
+        self.assertEqual(bucketed_packages, member_names)
+
+        cargo_fmt_files: set[str] = set()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as executor:
+            bucket_futures = [
+                (bucket, executor.submit(_run_cargo_fmt_bucket, bucket, REPO_ROOT))
+                for bucket in package_buckets
+            ]
+            meta_future = executor.submit(
+                subprocess.run,
+                ["cargo", "metadata", "--format-version", "1", "--locked"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+
+            meta_proc = meta_future.result()
+            self.assertEqual(
+                meta_proc.returncode,
+                0,
+                msg=f"cargo metadata --format-version 1 --locked failed:\n{meta_proc.stdout}\n{meta_proc.stderr}",
+            )
+            metadata = json.loads(meta_proc.stdout)
+            local_packages = {
+                str(pkg["name"])
+                for pkg in metadata.get("packages", [])
+                if pkg.get("source") is None
+            }
+            self.assertEqual(
+                member_names,
+                local_packages,
+                msg=(
+                    f"workspace members differ from local path packages: "
+                    f"extra={sorted(member_names - local_packages)}; "
+                    f"missing={sorted(local_packages - member_names)}"
+                ),
+            )
+
+            for bucket, future in bucket_futures:
+                proc = future.result()
+                self.assertEqual(
+                    proc.returncode,
+                    0,
+                    msg=(
+                        f"cargo fmt -p {' -p '.join(bucket)} -- --check -v failed:\n"
+                        f"{proc.stdout}\n{proc.stderr}"
+                    ),
+                )
+                for line in proc.stdout.splitlines():
+                    if line.startswith("Formatting "):
+                        cargo_fmt_files.add(
+                            _normalize_rustfmt_verbose_path(
+                                line[len("Formatting ") :], workspace_root
+                            )
+                        )
 
         self.assertGreater(len(discovered), 0)
         self.assertEqual(
@@ -203,6 +289,89 @@ class CheckFmtUnitTests(unittest.TestCase):
                 )
             self.assertEqual(rc_clean, 0)
             self.assertEqual(stdout_buf.getvalue(), "")
+
+    def test_explicit_path_filtering_formats_only_target_file_with_member_edition(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nresolver = "2"\nmembers = ["crate-a", "crate-b"]\n',
+                encoding="utf-8",
+            )
+            for name, edition, body in (
+                ("crate-a", "2021", "pub fn clean() -> u32 {\n    42\n}\n"),
+                ("crate-b", "2021", "pub fn   unformatted(  x:u32 )->u32{x+1}\n"),
+            ):
+                pkg_dir = root / name
+                (pkg_dir / "src").mkdir(parents=True)
+                (pkg_dir / "Cargo.toml").write_text(
+                    f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "{edition}"\n',
+                    encoding="utf-8",
+                )
+                (pkg_dir / "src" / "lib.rs").write_text(body, encoding="utf-8")
+            (root / "README.md").write_text("# docs\n", encoding="utf-8")
+
+            # Discovery scoped to crate-a/src/lib.rs returns only that file with edition 2021.
+            _, scoped = check_fmt.discover_workspace_rust_files(
+                root, paths=["crate-a/src/lib.rs", "README.md"]
+            )
+            self.assertEqual(list(scoped.keys()), ["2021"])
+            self.assertEqual([p for p, _ in scoped["2021"]], ["crate-a/src/lib.rs"])
+
+            # Running CLI scoped to clean crate-a/src/lib.rs passes even though crate-b is unformatted.
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with (
+                contextlib.redirect_stdout(stdout_buf),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                rc_ok = check_fmt.main(
+                    ["--workspace-root", str(root), "--workers", "2", "crate-a/src/lib.rs"]
+                )
+            self.assertEqual(rc_ok, 0, stderr_buf.getvalue())
+            self.assertEqual(stdout_buf.getvalue(), "")
+
+            # Directory path scopes to crate-b and catches its formatting diff.
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with (
+                contextlib.redirect_stdout(stdout_buf),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                rc_dir = check_fmt.main(
+                    ["--workspace-root", str(root), "--workers", "2", "crate-b"]
+                )
+            self.assertNotEqual(rc_dir, 0)
+            self.assertIn("unformatted", stdout_buf.getvalue())
+
+            # Non-existent path exits non-zero cleanly.
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            with (
+                contextlib.redirect_stdout(stdout_buf),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                rc_missing = check_fmt.main(
+                    ["--workspace-root", str(root), "crate-a/src/does_not_exist.rs"]
+                )
+            self.assertNotEqual(rc_missing, 0)
+            self.assertIn("path not found", stderr_buf.getvalue())
+
+    def test_repo_single_file_scoped_check_passes_with_edition_2021(self) -> None:
+        target = "crates/pqvcs-server-ops/src/lib.rs"
+        _, files_by_edition = check_fmt.discover_workspace_rust_files(
+            REPO_ROOT, paths=[target]
+        )
+        self.assertEqual(list(files_by_edition.keys()), ["2021"])
+        self.assertEqual([p for p, _ in files_by_edition["2021"]], [target])
+
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "check_fmt.py"), target],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

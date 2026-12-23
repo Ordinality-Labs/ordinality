@@ -1,6 +1,6 @@
 //! Closure checkpoint composition tests (M4 task 8.100).
 
-use pqvcs_server_core::closure_checkpoint::{
+use pqvcs_server_admission::closure_checkpoint::{
     closure_case_inventory, evaluate_closure_checkpoint, ClosureArchiveBinding,
     ClosureCaseEvidence, ClosureCaseSpec, ClosureCheckpointError, ClosureCheckpointIncomplete,
     ClosureCheckpointPacket, ClosureDetailsKind, ClosureEvidenceFacts, ClosureMutantEvidence,
@@ -8,9 +8,9 @@ use pqvcs_server_core::closure_checkpoint::{
     IndependentVerifierStatus, CLOSURE_CHECKPOINT_SCHEMA, ERR_CLOSURE_CHECKPOINT_INCOMPLETE,
     EXACT_PASS, REQUIRED_EXPERIMENT1_ROWS, REQUIRED_PREREQUISITE_TASKS, REQUIRED_REQUIREMENTS,
 };
-use pqvcs_server_core::evidence_gate::{FreezeTree, HostPlatform};
-use pqvcs_server_core::evidence_operations_checkpoint::EvidenceCoordinateKind;
-use pqvcs_server_core::measurement_checkpoint::MeasurementOutcome;
+use pqvcs_server_admission::measurement_checkpoint::MeasurementOutcome;
+use pqvcs_server_governance::evidence_operations_checkpoint::EvidenceCoordinateKind;
+use pqvcs_server_qualification::evidence_gate::{FreezeTree, HostPlatform};
 
 fn sha256_hex(label: &str) -> &'static str {
     crate::common::encoding::sha256_hex(label.as_bytes())

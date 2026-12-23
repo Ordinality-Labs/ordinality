@@ -1,14 +1,22 @@
 // Feature: m4-server-core, Property AT-15/AT-C03: stop-priority intake,
 // fenced land exclusion, exact retry and crash-recovery invariants.
 
-use pqvcs_server_core::group_boundary::{StorageRole, Tuple};
-use pqvcs_server_core::rec_codec::{HashAlg, SignedHeader};
-use pqvcs_server_core::{
-    deny_entry_digest, DenyPackage, FloorChallenge, FloorCustodyError, FloorOperatorPin,
-    FloorQuorum, FloorReadResponse, FloorRecoveryInput, FloorStatement, FloorStorageFs,
-    LineageStatus, LineageStops, OrdinaryInstallFence, Profile, ProfileSet, Signed,
-    StopIntakeStatus, StopLineage, StopPriorityError, StopPriorityIntake, StopPriorityRequest,
-    StorageFailure, FLOOR_CONTEXT, FLOOR_READ_CONTEXT,
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::rec_codec::{HashAlg, SignedHeader};
+use pqvcs_server_hosted::stop_priority::{
+    OrdinaryInstallFence, StopIntakeStatus, StopPriorityError, StopPriorityIntake,
+    StopPriorityRequest,
+};
+use pqvcs_server_identity::lineage_stop::{LineageStatus, LineageStops, StopLineage};
+use pqvcs_server_ops::group_boundary::{StorageRole, Tuple};
+use pqvcs_server_proofs::floor_custody::{
+    deny_entry_digest, FloorCustodyError, FloorOperatorPin, FloorQuorum, FloorRecoveryInput,
+    FloorStorageFs,
+};
+use pqvcs_server_proofs::intake_fence::{
+    DenyPackage, FloorChallenge, FloorReadResponse, FloorStatement, Signed, FLOOR_CONTEXT,
+    FLOOR_READ_CONTEXT,
 };
 use pqvcs_server_sim::{SimFs, SimStorageFs, SimStorageOperation};
 
@@ -145,7 +153,10 @@ pub(crate) fn reopen_sim(fs: SimFs) -> StopPriorityIntake<SimFs> {
         .expect("reopen intake")
 }
 
-fn floor_statement(pin: &FloorOperatorPin, entry: &pqvcs_server_core::DenyEntry) -> FloorStatement {
+fn floor_statement(
+    pin: &FloorOperatorPin,
+    entry: &pqvcs_server_proofs::intake_fence::DenyEntry,
+) -> FloorStatement {
     FloorStatement {
         header: SignedHeader {
             profile: pin.profile,
@@ -199,7 +210,7 @@ fn signed_empty_read(pin: &FloorOperatorPin, nonce: [u8; 16]) -> Signed<FloorRea
 
 pub(crate) fn empty_evidence<S: FloorStorageFs>(
     intake: &StopPriorityIntake<S>,
-) -> pqvcs_server_core::VerifiedStopFloor {
+) -> pqvcs_server_hosted::stop_priority::VerifiedStopFloor {
     let nonce = fresh_nonce();
     intake
         .verify_empty_recovery(
@@ -216,7 +227,7 @@ pub(crate) fn empty_evidence<S: FloorStorageFs>(
 
 fn signed_floor_read(
     pin: &FloorOperatorPin,
-    entry: &pqvcs_server_core::DenyEntry,
+    entry: &pqvcs_server_proofs::intake_fence::DenyEntry,
     nonce: [u8; 16],
 ) -> Signed<FloorReadResponse> {
     let mut floor = floor_statement(pin, entry);
@@ -236,9 +247,9 @@ fn signed_floor_read(
 
 pub(crate) fn recovered_evidence<S: FloorStorageFs>(
     intake: &StopPriorityIntake<S>,
-    entry: &pqvcs_server_core::DenyEntry,
+    entry: &pqvcs_server_proofs::intake_fence::DenyEntry,
     signed_count: usize,
-) -> Result<pqvcs_server_core::VerifiedStopFloor, StopPriorityError> {
+) -> Result<pqvcs_server_hosted::stop_priority::VerifiedStopFloor, StopPriorityError> {
     let nonce = fresh_nonce();
     let pins = quorum().operators;
     let reads = pins
@@ -272,7 +283,10 @@ fn signed_reads(count: usize, nonce: [u8; 16]) -> Vec<Signed<FloorReadResponse>>
         .collect()
 }
 
-fn floor_quorum(entry: &pqvcs_server_core::DenyEntry, count: usize) -> Vec<Signed<FloorStatement>> {
+fn floor_quorum(
+    entry: &pqvcs_server_proofs::intake_fence::DenyEntry,
+    count: usize,
+) -> Vec<Signed<FloorStatement>> {
     quorum()
         .operators
         .iter()
@@ -283,7 +297,7 @@ fn floor_quorum(entry: &pqvcs_server_core::DenyEntry, count: usize) -> Vec<Signe
 
 pub(crate) fn install_first(
     intake: &mut StopPriorityIntake<SimFs>,
-) -> pqvcs_server_core::StopIntakeReceipt {
+) -> pqvcs_server_hosted::stop_priority::StopIntakeReceipt {
     intake
         .submit_stop(&request(1, target(), 7), &native_digest)
         .expect("install first stop")
@@ -395,7 +409,9 @@ fn at15_mutant_stale_second_pre_generation_never_advances_target_or_global_fence
         .expect_err("recovered undrained stop edge rejects a distinct old-generation request");
     assert!(matches!(
         err,
-        StopPriorityError::Stop(pqvcs_server_core::StopError::AlreadyStopped { .. })
+        StopPriorityError::Stop(
+            pqvcs_server_identity::lineage_stop::StopError::AlreadyStopped { .. }
+        )
     ));
 }
 

@@ -10,6 +10,7 @@ use clap::{ArgAction, Parser, Subcommand};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
+use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
 use crate::commands::gc::{self, GcArgs};
 use crate::commands::git::{self, GitCommand};
@@ -18,6 +19,7 @@ use crate::commands::init::{self, InitArgs};
 use crate::commands::key::{self, KeyCommand};
 use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
+use crate::commands::op::{self, OpCommand};
 use crate::commands::proof_show::{self, ProofCommand};
 use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
 use crate::commands::rebase::{self, RebaseArgs};
@@ -26,12 +28,13 @@ use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
+use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
-use crate::commands::{status, undo_run, verify, RunContext};
+use crate::commands::{undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice};
@@ -89,7 +92,7 @@ enum Command {
     /// Create a repository in the current or target directory.
     Init(InitArgs),
     /// Show what changed in the working copy.
-    Status,
+    Status(StatusArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
@@ -108,6 +111,11 @@ enum Command {
     Redo(RedoArgs),
     /// List revisions or operations.
     Log(LogArgs),
+    /// Show the predecessor evolution history of a change.
+    Evolog(EvologArgs),
+    /// Inspect signed operations and compare repository views between operations.
+    #[command(subcommand)]
+    Op(OpCommand),
     /// Show this computer's key, or who changed a path.
     Who(WhoArgs),
     /// Check the whole repository offline.
@@ -200,7 +208,7 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
         FastPath::Status => (
             RunContext::current().and_then(|ctx| {
                 let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
-                status::status(&ctx.with_presentation(presentation))
+                status::status(&StatusArgs::default(), &ctx.with_presentation(presentation))
             }),
             None,
         ),
@@ -249,7 +257,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         .with_presentation(presentation);
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
-        Command::Status => status::status(&ctx),
+        Command::Status(a) => status::status(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
@@ -260,6 +268,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Undo(a) => undo::undo(a, &ctx),
         Command::Redo(a) => redo::redo(a, &ctx),
         Command::Log(a) => log::log(a, &ctx),
+        Command::Evolog(a) => evolog::evolog(a, &ctx),
+        Command::Op(command) => op::op(command, &ctx),
         Command::Who(a) => who::who(a, &ctx),
         Command::Verify(a) => verify::verify(a, &ctx),
         Command::Provenance(a) => provenance::provenance(a, &ctx),
@@ -280,6 +290,14 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Status(args) if args.json => Some("status"),
+        Command::Evolog(args) if args.json => Some("evolog"),
+        Command::Op(command) => match command {
+            OpCommand::Log(args) if args.json => Some("op log"),
+            OpCommand::Show(args) if args.json => Some("op show"),
+            OpCommand::Diff(args) if args.json => Some("op diff"),
+            _ => None,
+        },
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
         Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),
@@ -320,6 +338,8 @@ fn json_command(command: &Command) -> Option<&'static str> {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),
             Some(AgentCommand::Diff(diff_args)) if diff_args.json => Some("agent diff"),
+            Some(AgentCommand::Policy(policy_args)) if policy_args.json => Some("agent policy"),
+            Some(AgentCommand::Close(close_args)) if close_args.json => Some("agent close"),
             _ => None,
         },
         _ => None,

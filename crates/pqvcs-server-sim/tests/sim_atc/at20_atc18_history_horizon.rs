@@ -9,7 +9,20 @@ use crate::common::closure_backup::{
     fixture as closure_fixture, paths as backup_paths, verification_input, GENERATION,
 };
 use crate::common::stop_observation as stop;
-use pqvcs_server_core::history_horizon::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::storage::{
+    PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
+};
+use pqvcs_server_hosted::closure_backup::{
+    verify_backup_closure, BackupInstallOutcome, ClosureBackupError, ClosureBackupStore,
+    RedactionFence, RestoreOutcome,
+};
+use pqvcs_server_hosted::stop_observation::{
+    ExactCutRequest, IndependentStopObservation, StopObservationError, StopObservationLimits,
+};
+use pqvcs_server_ops::history_horizon::{
     qualify_history_horizon, HistoryHorizonError, HistoryHorizonExecution, HorizonCase,
     HorizonCaseFact, HorizonObservation, ALARM_PROBE_EVENT_LIMIT,
     HISTORY_HORIZON_EXECUTION_SCHEMA_VERSION, REQUIRED_HELD_BACKUP_BYTES,
@@ -17,22 +30,19 @@ use pqvcs_server_core::history_horizon::{
     SETTLEMENT_CONSUMED_EVENTS, SETTLEMENT_DIRECT_BYTES, SETTLEMENT_DIRECT_EVENTS,
     SETTLEMENT_HEADROOM_BYTES, SETTLEMENT_HEADROOM_EVENTS,
 };
-use pqvcs_server_core::offline_bundle::{
+use pqvcs_server_ops::quota::{
+    ByteLimits, CasObjectMeasurement, GroupCharge, ProofIoCharge, QuotaLedger, QuotaLimits,
+    QuotaScope, ReservationId, RetainedBytes, RetentionVerification,
+};
+use pqvcs_server_ops::unpublished_work::{
+    HeadroomCharge, ObligationId, ObligationInput, ObligationKind, UnpublishedWorkError,
+    UnpublishedWorkLedger, UnpublishedWorkLimits, WorkCharge, HARD_MAX_COLD_BUNDLE_BYTES,
+    HARD_MAX_JOURNAL_EVENTS,
+};
+use pqvcs_server_proofs::intake_fence::{verify_intake_response, MonitorPins};
+use pqvcs_server_proofs::offline_bundle::{
     export_offline_bundle, read_offline_capsule, OfflineBundleBudget, OfflineBundleChunkSink,
     OfflineBundleExportSpool, OfflineBundleInput, OfflineBundleSectionInput, StorageObjectBytes,
-};
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::storage::{
-    PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
-};
-use pqvcs_server_core::{
-    verify_backup_closure, verify_intake_response, BackupInstallOutcome, ByteLimits,
-    CasObjectMeasurement, ClosureBackupError, ClosureBackupStore, ExactCutRequest, GroupCharge,
-    HeadroomCharge, IndependentStopObservation, MonitorPins, ObligationId, ObligationInput,
-    ObligationKind, Profile, ProofIoCharge, QuotaLedger, QuotaLimits, QuotaScope, RedactionFence,
-    ReservationId, RestoreOutcome, RetainedBytes, RetentionVerification, StopObservationError,
-    StopObservationLimits, StorageFailure, UnpublishedWorkError, UnpublishedWorkLedger,
-    UnpublishedWorkLimits, WorkCharge, HARD_MAX_COLD_BUNDLE_BYTES, HARD_MAX_JOURNAL_EVENTS,
 };
 use pqvcs_server_sim::{SimFs, SimStorageFs};
 
@@ -335,7 +345,10 @@ fn boundary_fact() -> HorizonCaseFact {
             current,
             additional,
         } => {
-            assert_eq!(resource, pqvcs_server_core::FiniteResource::JournalEvents);
+            assert_eq!(
+                resource,
+                pqvcs_server_ops::unpublished_work::FiniteResource::JournalEvents
+            );
             assert_eq!(limit, HARD_MAX_JOURNAL_EVENTS);
             assert_eq!(current, HARD_MAX_JOURNAL_EVENTS);
             assert_eq!(additional, 1);

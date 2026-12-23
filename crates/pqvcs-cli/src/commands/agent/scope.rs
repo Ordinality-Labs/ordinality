@@ -23,63 +23,7 @@ use crate::repo::Repo;
 use crate::term::Style;
 use crate::wc::tree::TreeCache;
 
-/// Validates and normalizes a repository-relative path glob passed to `--scope`
-/// or `--deny-path`. Rejects empty patterns, NUL bytes, leading `!`, absolute
-/// paths, backslashes, empty segments, and `..` segments.
-pub(super) fn normalize_scope_pattern(raw: &str) -> Result<Vec<u8>, CliError> {
-    if raw.is_empty() {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must not be empty",
-        ));
-    }
-    if raw.as_bytes().contains(&0) {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must not contain NUL bytes",
-        ));
-    }
-    if raw.starts_with('!') {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must not start with '!' (use --deny-path instead)",
-        ));
-    }
-    if raw.starts_with('/') || raw.starts_with('\\') || has_windows_drive_prefix(raw) {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must be repository-relative, not absolute",
-        ));
-    }
-    if raw.contains('\\') {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must use '/' separators",
-        ));
-    }
-    let mut normalized = Vec::new();
-    for segment in raw.split('/') {
-        if segment.is_empty() {
-            return Err(CliError::BadAgentArgs(
-                "path scope pattern must not contain empty segments or trailing '/'",
-            ));
-        }
-        if segment == ".." {
-            return Err(CliError::BadAgentArgs(
-                "path scope pattern must not contain '..'",
-            ));
-        }
-        if segment == "." {
-            continue;
-        }
-        normalized.push(segment);
-    }
-    if normalized.is_empty() {
-        return Err(CliError::BadAgentArgs(
-            "path scope pattern must not be empty",
-        ));
-    }
-    Ok(normalized.join("/").into_bytes())
-}
-
-fn has_windows_drive_prefix(raw: &str) -> bool {
-    matches!(raw.as_bytes(), [first, b':', ..] if first.is_ascii_alphabetic())
-}
+pub(crate) use crate::prefs::normalize_scope_pattern;
 
 /// Builds the signed `DelegationScope.patterns` list from validated `--scope`
 /// and `--deny-path` arguments. Defaults to `**` only when `--scope` is omitted.

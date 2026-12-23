@@ -1,8 +1,8 @@
 //! Integration evidence tests for the M4 task-8.2 M5 handoff checker.
 
-use pqvcs_server_core::evidence_gate::{FreezeTree, HostPlatform};
-use pqvcs_server_core::m4_experiment2::{PassBarMeasurement, NH13_SPAN_NAMES};
-use pqvcs_server_core::m5_handoff::{
+use pqvcs_server_qualification::evidence_gate::{FreezeTree, HostPlatform};
+use pqvcs_server_qualification::m4_experiment2::{PassBarMeasurement, NH13_SPAN_NAMES};
+use pqvcs_server_qualification::m5_handoff::{
     evaluate_m5_handoff, ArtifactPins, Experiment1Algorithm, Experiment1LogMetrics,
     Experiment1Measurement, Experiment1Row, HandoffReviews, HotMainEvidence, HotMainQualification,
     M5HandoffError, M5HandoffPacket, MatchedTimingPair, ReviewDisposition, StoragePackingReview,
@@ -11,7 +11,7 @@ use pqvcs_server_core::m5_handoff::{
     EXPERIMENT1_WRITERS, HOT_MAIN_END_TO_END_SPAN, M5_HANDOFF_PACKET_SCHEMA,
     TIME_TO_FIRST_SAVED_CHANGE_SPAN,
 };
-use pqvcs_server_core::storage_performance::{MeasurementScope, PerformanceResultLabel};
+use pqvcs_server_qualification::storage_performance::{MeasurementScope, PerformanceResultLabel};
 
 const A40: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B40: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -248,7 +248,7 @@ fn expected_freeze() -> FreezeTree<'static> {
 
 fn evaluate(
     packet: &M5HandoffPacket<'static>,
-) -> Result<pqvcs_server_core::m5_handoff::M5HandoffReport, M5HandoffError> {
+) -> Result<pqvcs_server_qualification::m5_handoff::M5HandoffReport, M5HandoffError> {
     evaluate_m5_handoff(expected_freeze(), packet)
 }
 

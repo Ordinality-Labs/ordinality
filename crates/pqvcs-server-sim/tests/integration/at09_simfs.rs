@@ -1,8 +1,7 @@
 use std::collections::BTreeMap;
 
-use pqvcs_server_core::{
-    BackendError, BackendErrorKind, FenceToken, PublishMode, StorageFailure, StorageFs, StoragePath,
-};
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::storage::{FenceToken, PublishMode, StorageFs, StoragePath};
 use pqvcs_server_sim::{
     CrashMode, CrashPlan, CrashPosition, SimFs, SimFsFileState, SimStorageOperation,
 };
@@ -383,7 +382,7 @@ fn at09_positive_list_prefix_is_sorted_bounded_and_crash_counted() {
 
 #[test]
 fn at09_positive_enumerate_crash_plans_matches_run_crash_plan_with_faults_and_overrides() {
-    use pqvcs_server_core::PhysicalDisposalFs;
+    use pqvcs_server_hosted::physical_disposal::PhysicalDisposalFs;
 
     let fault = StorageFailure::Backend(BackendError::with_detail(
         BackendErrorKind::Unavailable,

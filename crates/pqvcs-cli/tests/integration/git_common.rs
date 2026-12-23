@@ -2,8 +2,9 @@
 
 #[allow(unused_imports)]
 pub(super) use crate::common::git::{
-    append_git_config, git, git_executable, init_git, init_git_on_branch, isolate_git,
-    test_git_shim, verify_git_version, RepoTemplate,
+    append_git_config, cat_file_batch, cat_file_batch_all, format_git_filter_command, git,
+    git_executable, init_git, init_git_on_branch, isolate_git, parse_cat_file_batch, test_git_shim,
+    verify_git_version, RepoTemplate,
 };
 
 #[cfg(test)]
@@ -11,10 +12,8 @@ mod tests {
     use std::process::Output;
 
     use super::*;
-    use crate::common::OrdHarness;
+    use crate::common::{op_types, OrdHarness};
     use ::pqvcs_kernel::record::op_type;
-    use pqvcs_cli::ops::OpIndex;
-    use pqvcs_cli::repo::{LockMode, Repo};
     use std::fs;
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
@@ -23,15 +22,9 @@ mod tests {
         command.output().unwrap()
     }
 
-    fn op_types(ord: &OrdHarness) -> Vec<u64> {
-        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
-        idx.ops().iter().map(|op| op.op_type).collect()
-    }
-
     #[test]
     fn git_helpers_leave_m2_commands_working() {
-        let ord = OrdHarness::new("git-scaffold");
+        let ord = OrdHarness::shared("git-scaffold");
         init_git(&ord, "true");
         assert!(ord.work().join(".git").is_dir());
         let config = git(&ord, ["config", "--local", "--get", "core.autocrlf"]);
@@ -72,7 +65,7 @@ mod tests {
 
     #[test]
     fn git_colocate_records_the_first_sync_and_a_second_one_is_a_noop() {
-        let ord = OrdHarness::new("git-colocate-live");
+        let ord = OrdHarness::shared("git-colocate-live");
         let init = run_ord(&ord, &["init", "--no-git"]);
         assert!(init.status.success(), "{init:?}");
         assert!(!ord.work().join(".git").exists());
@@ -105,7 +98,7 @@ mod tests {
 
     #[test]
     fn git_sync_prepares_the_working_copy_and_reports() {
-        let ord = OrdHarness::new("git-sync-live");
+        let ord = OrdHarness::shared("git-sync-live");
         let init = run_ord(&ord, &["init"]);
         assert!(init.status.success(), "{init:?}");
         assert!(ord.work().join(".ord/git/config").is_file());
@@ -174,7 +167,7 @@ mod tests {
 
     #[test]
     fn log_who_and_verify_do_not_run_the_bridge() {
-        let ord = OrdHarness::new("git-readonly-commands");
+        let ord = OrdHarness::shared("git-readonly-commands");
         let init = run_ord(&ord, &["init"]);
         assert!(init.status.success(), "{init:?}");
         assert!(ord.work().join(".ord/git/config").is_file());
@@ -203,7 +196,7 @@ mod tests {
 
     #[test]
     fn two_ord_saves_do_not_drop_a_git_only_commit_from_main() {
-        let ord = OrdHarness::new("git-commit-preserved");
+        let ord = OrdHarness::shared("git-commit-preserved");
         let run_ord = |args: &[&str]| {
             let mut command = ord.command(args);
             isolate_git(&mut command, &ord);
@@ -264,7 +257,7 @@ mod tests {
 
     #[test]
     fn a_save_editing_a_reused_directory_keeps_its_git_only_paths() {
-        let ord = OrdHarness::new("git-reused-foreign");
+        let ord = OrdHarness::shared("git-reused-foreign");
         let init = run_ord(&ord, &["init"]);
         assert!(init.status.success(), "{init:?}");
         let ok = |out: Output| {
@@ -333,5 +326,37 @@ mod tests {
                 "ord git {action} created PQVCS_KEY_DIR inside the working copy"
             );
         }
+    }
+
+    #[test]
+    fn parse_cat_file_batch_handles_binary_frames_and_errors() {
+        assert!(parse_cat_file_batch(b"", Some(&[])).unwrap().is_empty());
+        assert!(parse_cat_file_batch(b"", None).unwrap().is_empty());
+
+        let id1 = "1111111111111111111111111111111111111111";
+        let id2 = "2222222222222222222222222222222222222222";
+        let body1 = b"\x00hello\r\nworld\n\xff";
+        let body2 = b"";
+        let mut stream = Vec::new();
+        stream.extend_from_slice(format!("{id1} blob {}\r\n", body1.len()).as_bytes());
+        stream.extend_from_slice(body1);
+        stream.push(b'\n');
+        stream.extend_from_slice(format!("{id2} tree {}\n", body2.len()).as_bytes());
+        stream.extend_from_slice(body2);
+        stream.push(b'\n');
+
+        let parsed = parse_cat_file_batch(&stream, Some(&[id1, id2])).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[id1], ("blob".to_owned(), body1.to_vec()));
+        assert_eq!(parsed[id2], ("tree".to_owned(), body2.to_vec()));
+
+        let parsed_all = parse_cat_file_batch(&stream, None).unwrap();
+        assert_eq!(parsed_all, parsed);
+
+        assert!(parse_cat_file_batch(format!("{id1} missing\n").as_bytes(), Some(&[id1])).is_err());
+        assert!(parse_cat_file_batch(&stream, Some(&[id2, id1])).is_err());
+        assert!(parse_cat_file_batch(&stream, Some(&[id1])).is_err());
+        assert!(parse_cat_file_batch(&stream[..stream.len() - 1], Some(&[id1, id2])).is_err());
+        assert!(parse_cat_file_batch(b"bad header\n", None).is_err());
     }
 }

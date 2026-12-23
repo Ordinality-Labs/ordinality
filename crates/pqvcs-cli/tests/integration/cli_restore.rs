@@ -1,37 +1,25 @@
 //! CLI integration tests for `ord restore` (Requirements 11.5, 11.6).
 
 use std::fs;
-use std::process::Output;
 
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
+use crate::common::fixture::Hist;
 use crate::common::{
-    init_repo_with_snapshot as init_repo, inspect, ok_output as ok, set_case_insensitive,
-    write_work as write, OrdHarness,
+    init_repo_with_snapshot as init_repo, inspect, load as get, ok_output as ok, read_work as read,
+    set_case_insensitive, stdout, write_work as write, OrdHarness,
 };
 
-fn read(ord: &OrdHarness, path: &str) -> Vec<u8> {
-    fs::read(ord.work().join(path)).unwrap()
-}
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
 fn save(ord: &OrdHarness, message: &str) {
-    ok(ord.run(["save", "-m", message]));
-}
-
-fn get<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
+    let mut hist = Hist::open_ord(ord);
+    hist.save_worktree(message);
+    hist.close();
 }
 
 fn saved_revisions(ord: &OrdHarness) -> Vec<(ObjectId, Change)> {
@@ -91,7 +79,7 @@ fn two_save_history(ord: &OrdHarness) -> Vec<(ObjectId, Change)> {
 
 #[test]
 fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
-    let ord = OrdHarness::new("restore-default-all");
+    let ord = OrdHarness::shared("restore-default-all");
     two_save_history(&ord);
     write(&ord, "a", b"bad");
     write(&ord, "extra", b"extra");
@@ -128,7 +116,7 @@ fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
 
 #[test]
 fn restore_named_path_leaves_other_paths_alone() {
-    let ord = OrdHarness::new("restore-one-path");
+    let ord = OrdHarness::shared("restore-one-path");
     two_save_history(&ord);
     write(&ord, "a", b"bad a");
     write(&ord, "b", b"bad b");
@@ -140,7 +128,7 @@ fn restore_named_path_leaves_other_paths_alone() {
 
 #[test]
 fn restore_directory_from_a_change_prefix_replaces_that_subtree() {
-    let ord = OrdHarness::new("restore-directory-change");
+    let ord = OrdHarness::shared("restore-directory-change");
     init_repo(&ord);
     write(&ord, "dir/a", b"one");
     write(&ord, "dir/sub/b", b"one");
@@ -162,7 +150,7 @@ fn restore_directory_from_a_change_prefix_replaces_that_subtree() {
 
 #[test]
 fn restore_accepts_at_at_minus_main_and_revision_digest_prefixes() {
-    let ord = OrdHarness::new("restore-revision-syntax");
+    let ord = OrdHarness::shared("restore-revision-syntax");
     let saved = two_save_history(&ord);
     for expr in ["@", "@-", "main"] {
         ok(ord.run(["restore", "--from", expr, "a"]));
@@ -180,12 +168,20 @@ fn restore_accepts_at_at_minus_main_and_revision_digest_prefixes() {
 
 #[test]
 fn restore_output_escapes_printed_path_names() {
-    let ord = OrdHarness::new("restore-escaped-path");
+    let ord = OrdHarness::shared("restore-escaped-path");
     init_repo(&ord);
     write(&ord, "caf\u{e9}.txt", b"one");
     save(&ord, "one");
     let out = ok(ord.run(["restore", "caf\u{e9}.txt"]));
-    assert_eq!(stdout(&out), "restored caf\\xc3\\xa9.txt\n");
+    assert_eq!(stdout(&out), "restored caf\u{e9}.txt\n");
+
+    let bidi_missing = ord.run(["restore", "spoof\u{202e}txt"]);
+    assert_eq!(bidi_missing.status.code(), Some(1));
+    let bidi_stderr = String::from_utf8_lossy(&bidi_missing.stderr);
+    assert!(
+        bidi_stderr.contains("path not found: spoof\\xe2\\x80\\xaetxt"),
+        "stderr: {bidi_stderr}"
+    );
 
     let missing = ord.run(["restore", "line\nfeed"]);
     assert_eq!(missing.status.code(), Some(1));
@@ -199,7 +195,7 @@ fn restore_output_escapes_printed_path_names() {
 
 #[test]
 fn restore_path_is_relative_to_the_command_directory() {
-    let ord = OrdHarness::new("restore-relative-subdir");
+    let ord = OrdHarness::shared("restore-relative-subdir");
     init_repo(&ord);
     write(&ord, "dir/a", b"one");
     save(&ord, "one");
@@ -211,7 +207,7 @@ fn restore_path_is_relative_to_the_command_directory() {
 
 #[test]
 fn restore_unknown_from_revision_is_refused_without_recording_or_checking_out() {
-    let ord = OrdHarness::new("restore-unknown-from");
+    let ord = OrdHarness::shared("restore-unknown-from");
     two_save_history(&ord);
     let before = inspect(&ord, |_, idx| idx.ops().len());
 
@@ -226,7 +222,7 @@ fn restore_unknown_from_revision_is_refused_without_recording_or_checking_out() 
 
 #[test]
 fn a_restore_checkout_failure_after_recording_reports_the_operation() {
-    let ord = OrdHarness::new("restore-recorded-then-failed");
+    let ord = OrdHarness::shared("restore-recorded-then-failed");
     let saved = two_save_history(&ord);
     let missing = inspect(&ord, |repo, _| {
         root_target(repo, &saved[0].1.tree, b"a").unwrap()
@@ -255,7 +251,7 @@ fn a_restore_checkout_failure_after_recording_reports_the_operation() {
 #[cfg(unix)]
 #[test]
 fn restore_case_ambiguity_is_refused_without_recording() {
-    let ord = OrdHarness::new("restore-case-ambiguity");
+    let ord = OrdHarness::shared("restore-case-ambiguity");
     init_repo(&ord);
     write(&ord, "Notes.txt", b"upper");
     write(&ord, "notes.txt", b"lower");
@@ -281,7 +277,7 @@ fn restore_case_ambiguity_is_refused_without_recording() {
 /// beside it alone: the disk keeps the two spellings apart.
 #[test]
 fn restore_keeps_an_ignored_normalization_equivalent_sibling() {
-    let ord = OrdHarness::new("restore-nfd-sibling");
+    let ord = OrdHarness::shared("restore-nfd-sibling");
     init_repo(&ord);
     let (nfc, nfd) = ("caf\u{e9}.txt", "cafe\u{301}.txt");
     write(&ord, ".gitignore", format!("{nfd}\n").as_bytes());
@@ -299,14 +295,14 @@ fn restore_keeps_an_ignored_normalization_equivalent_sibling() {
 
     let out = ok(ord.run(["restore", nfc]));
 
-    assert_eq!(stdout(&out), "restored caf\\xc3\\xa9.txt\n");
+    assert_eq!(stdout(&out), "restored caf\u{e9}.txt\n");
     assert_eq!(read(&ord, nfc), b"saved");
     assert_eq!(read(&ord, nfd), b"ignored");
 }
 
 #[test]
 fn restore_case_alias_follows_repo_case_sensitivity() {
-    let ord = OrdHarness::new("restore-case-alias");
+    let ord = OrdHarness::shared("restore-case-alias");
     init_repo(&ord);
     write(&ord, "Notes.txt", b"original");
     write(&ord, "Dir/Item.txt", b"dir-original");
@@ -358,7 +354,7 @@ fn restore_case_alias_follows_repo_case_sensitivity() {
 #[cfg(windows)]
 #[test]
 fn restore_case_alias_works_on_ntfs_by_default() {
-    let ord = OrdHarness::new("restore-ntfs-case-alias");
+    let ord = OrdHarness::shared("restore-ntfs-case-alias");
     init_repo(&ord);
     write(&ord, "Notes.txt", b"saved");
     save(&ord, "initial");
@@ -371,7 +367,7 @@ fn restore_case_alias_works_on_ntfs_by_default() {
 
 #[test]
 fn restore_resolves_non_main_branches_and_ancestor_offsets() {
-    let ord = OrdHarness::new("restore-non-main-branch");
+    let ord = OrdHarness::shared("restore-non-main-branch");
     init_repo(&ord);
     write(&ord, "a", b"v1");
     save(&ord, "v1");
@@ -421,7 +417,7 @@ fn restore_resolves_non_main_branches_and_ancestor_offsets() {
 
 #[test]
 fn restore_missing_path_fails_without_recording_and_preserves_undo_target() {
-    let ord = OrdHarness::new("restore-missing-preserves-undo");
+    let ord = OrdHarness::shared("restore-missing-preserves-undo");
     two_save_history(&ord);
     write(&ord, "a", b"edited");
     ok(ord.run(["restore", "a"]));
@@ -450,7 +446,7 @@ fn restore_missing_path_fails_without_recording_and_preserves_undo_target() {
 
 #[test]
 fn restore_missing_path_fails_on_case_insensitive_repo_without_recording() {
-    let ord = OrdHarness::new("restore-missing-case-insensitive");
+    let ord = OrdHarness::shared("restore-missing-case-insensitive");
     two_save_history(&ord);
     set_case_insensitive(&ord, true);
     let ops_before = inspect(&ord, |_, idx| idx.ops().len());
@@ -467,7 +463,7 @@ fn restore_missing_path_fails_on_case_insensitive_repo_without_recording() {
 
 #[test]
 fn restore_multi_path_with_missing_is_atomic() {
-    let ord = OrdHarness::new("restore-multi-path-missing");
+    let ord = OrdHarness::shared("restore-multi-path-missing");
     two_save_history(&ord);
     write(&ord, "a", b"dirty");
     let restore_count_before = inspect(&ord, |_, idx| {
@@ -498,7 +494,7 @@ fn restore_multi_path_with_missing_is_atomic() {
 
 #[test]
 fn restore_dot_restores_all_paths() {
-    let ord = OrdHarness::new("restore-dot");
+    let ord = OrdHarness::shared("restore-dot");
     two_save_history(&ord);
     write(&ord, "a", b"dirty");
     let out = ok(ord.run(["restore", "."]));
@@ -549,7 +545,7 @@ fn store_snapshot(ord: &OrdHarness) -> StoreSnapshot {
 
 #[test]
 fn restore_dry_run_previews_changes_without_mutation() {
-    let sor = OrdHarness::new("restore-dry-run");
+    let sor = OrdHarness::shared("restore-dry-run");
     two_save_history(&sor);
     // Unsaved edits: modify `a`, add `extra.txt`, delete `b`.
     write(&sor, "a", b"dirty\n");

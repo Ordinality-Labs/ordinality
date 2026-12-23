@@ -351,7 +351,6 @@ fn batch_get_reads_an_object_flushed_between_staged_lookup_and_read() {
     let temp = item.temp.clone();
     let target = item.target.clone();
     batch_get_hook::set(move || {
-        #[cfg(not(target_os = "linux"))]
         drop(item.file);
         fs::rename(&temp, &target).unwrap();
     });
@@ -469,28 +468,145 @@ fn batch_finish_sync_failure_removes_every_staged_temp_file() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn batch_finish_uses_at_most_two_syncfs_barriers_regardless_of_object_count() {
-    let dir = TestDir::new("fs-batch-syncfs-count");
+fn batch_finish_small_batches_use_targeted_sync_and_large_batches_use_syncfs() {
+    let dir = TestDir::new("fs-batch-syncfs-threshold");
     let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let objects = dir.path().join("objects");
+    let alg_dir = objects.join("sha384");
 
-    // Empty batch skips both syncfs calls.
+    // Empty batch skips both syncfs and sync_dir calls.
+    synced::take();
     syncfs_hook::reset();
+    sync_data_hook::reset();
     store.batch().finish().unwrap();
     assert_eq!(syncfs_hook::take_count(), 0);
+    assert_eq!(sync_data_hook::take_count(), 0);
+    assert!(synced::take().is_empty());
 
-    // Varying object counts (including well above BATCH_CHUNK_SIZE) all use
-    // exactly 2 syncfs barriers per non-empty batch and zero sync_dir calls.
-    for count in [1, 5, BATCH_CHUNK_SIZE * 2 + 17] {
+    // Small batches (1, 2, 3 objects) use per-file sync_data + targeted
+    // sync_dir and zero syncfs calls.
+    let mut first_small_bytes = None;
+    for count in 1..LINUX_SYNCFS_THRESHOLD {
         synced::take();
         syncfs_hook::reset();
+        sync_data_hook::reset();
+        let batch = store.batch();
+        let mut ids = Vec::with_capacity(count);
+        let mut expected_shards = HashSet::new();
+        let mut expected_parents = HashSet::new();
+        for i in 0..count {
+            let bytes = encoded_blob(format!("small-batch-{count}-{i}").as_bytes());
+            let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+            let shard = store.object_path(&id).parent().unwrap().to_path_buf();
+            if !shard.exists() {
+                record_missing_parents(&shard, &mut expected_parents).unwrap();
+            }
+            expected_shards.insert(shard);
+            let put_id = batch.put(&bytes).unwrap();
+            assert_eq!(put_id, id);
+            if first_small_bytes.is_none() {
+                first_small_bytes = Some(bytes.clone());
+            }
+            ids.push((id, bytes));
+        }
+        {
+            let state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(state.staged.len(), count);
+            assert!(
+                state.staged.iter().all(|item| item.file.is_some()),
+                "count={count} should retain open file handles below threshold"
+            );
+        }
+        batch.finish().unwrap();
+
+        assert_eq!(syncfs_hook::take_count(), 0, "count={count}");
+        assert_eq!(sync_data_hook::take_count(), count, "count={count}");
+
+        let synced_dirs = synced::take();
+        assert_eq!(
+            synced_dirs.len(),
+            expected_shards.len() + expected_parents.len(),
+            "count={count}: {synced_dirs:?}"
+        );
+        let actual_shards: HashSet<PathBuf> = synced_dirs[..expected_shards.len()]
+            .iter()
+            .cloned()
+            .collect();
+        assert_eq!(actual_shards, expected_shards, "count={count}");
+
+        let mut expected_parents_ordered: Vec<PathBuf> = expected_parents.into_iter().collect();
+        expected_parents_ordered.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
+        if count == 1 {
+            // First batch on an empty store creates objects/, objects/sha384/,
+            // and the shard, so parents are synced deepest-first:
+            // alg_dir -> objects -> root.
+            assert_eq!(
+                expected_parents_ordered,
+                vec![alg_dir.clone(), objects.clone(), dir.path().to_path_buf()]
+            );
+        }
+        assert_eq!(
+            &synced_dirs[expected_shards.len()..],
+            expected_parents_ordered.as_slice(),
+            "count={count}"
+        );
+        assert_no_temp_files(dir.path());
+        for (id, bytes) in &ids {
+            assert_eq!(store.get(id).unwrap(), *bytes);
+        }
+    }
+
+    // Two objects landing in the same existing shard sync that shard only once.
+    let same_shard_first = encoded_blob(b"same-shard-seed");
+    let seed_id = store.put(&same_shard_first).unwrap();
+    let target_shard = store.object_path(&seed_id).parent().unwrap().to_path_buf();
+    let mut same_shard_objs = Vec::new();
+    for n in 0u32.. {
+        let bytes = encoded_blob(format!("same-shard-pair-{n}").as_bytes());
+        let id = ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes);
+        if store.object_path(&id).parent().unwrap() == target_shard {
+            same_shard_objs.push((id, bytes));
+            if same_shard_objs.len() == 2 {
+                break;
+            }
+        }
+    }
+    synced::take();
+    syncfs_hook::reset();
+    sync_data_hook::reset();
+    let batch = store.batch();
+    for (_, bytes) in &same_shard_objs {
+        batch.put(bytes).unwrap();
+    }
+    batch.finish().unwrap();
+    assert_eq!(syncfs_hook::take_count(), 0);
+    assert_eq!(sync_data_hook::take_count(), 2);
+    assert_eq!(synced::take(), vec![target_shard]);
+    assert_no_temp_files(dir.path());
+
+    // Batches at or above LINUX_SYNCFS_THRESHOLD drop retained handles and
+    // use exactly 2 syncfs barriers and zero sync_dir / sync_data calls.
+    for count in [LINUX_SYNCFS_THRESHOLD, 5, BATCH_CHUNK_SIZE * 2 + 17] {
+        synced::take();
+        syncfs_hook::reset();
+        sync_data_hook::reset();
         let batch = store.batch();
         let mut ids = Vec::with_capacity(count);
         for i in 0..count {
             let bytes = encoded_blob(format!("syncfs-count-{count}-{i}").as_bytes());
             ids.push((batch.put(&bytes).unwrap(), bytes));
         }
+        {
+            let state = batch.state.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(state.staged.len(), count);
+            assert!(
+                state.staged.iter().all(|item| item.file.is_none()),
+                "count={count} should drop all retained file handles at/above threshold"
+            );
+        }
         batch.finish().unwrap();
         assert_eq!(syncfs_hook::take_count(), 2, "count={count}");
+        assert_eq!(sync_data_hook::take_count(), 0, "count={count}");
         assert!(synced::take().is_empty(), "count={count}");
         assert_no_temp_files(dir.path());
         for (id, bytes) in &ids {
@@ -498,12 +614,88 @@ fn batch_finish_uses_at_most_two_syncfs_barriers_regardless_of_object_count() {
         }
     }
 
-    // Batch containing only already-existing objects skips both syncfs calls.
+    // Batch containing only already-existing objects skips syncfs, sync_data, and sync_dir.
+    synced::take();
     syncfs_hook::reset();
+    sync_data_hook::reset();
     let batch = store.batch();
-    batch.put(&encoded_blob(b"syncfs-count-1-0")).unwrap();
+    batch.put(first_small_bytes.as_ref().unwrap()).unwrap();
     batch.finish().unwrap();
     assert_eq!(syncfs_hook::take_count(), 0);
+    assert_eq!(sync_data_hook::take_count(), 0);
+    assert!(synced::take().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_finish_small_sync_data_failure_removes_every_staged_temp_file() {
+    let dir = TestDir::new("fs-batch-small-sync-data-failure");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let batch = store.batch();
+    let mut ids = Vec::new();
+    for i in 0..(LINUX_SYNCFS_THRESHOLD - 1) {
+        ids.push(
+            batch
+                .put(&encoded_blob(format!("small-sync-failure-{i}").as_bytes()))
+                .unwrap(),
+        );
+    }
+
+    synced::take();
+    syncfs_hook::reset();
+    // Inject failure on the second staged file's sync_data call (index 1).
+    sync_data_hook::fail_on_call(1);
+    let err = batch.finish().unwrap_err();
+    assert!(matches!(err, KernelError::Io(_)), "{err:?}");
+    assert_eq!(syncfs_hook::take_count(), 0);
+    assert_eq!(sync_data_hook::take_count(), 2);
+    assert!(synced::take().is_empty());
+    assert_no_temp_files(dir.path());
+    for id in &ids {
+        assert!(!store.contains(id).unwrap());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_finish_small_rename_failure_cleans_every_unrenamed_temp_file() {
+    for failing in 0..(LINUX_SYNCFS_THRESHOLD - 1) {
+        let dir = TestDir::new(&format!("fs-batch-small-rename-failure-{failing}"));
+        let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+        let batch = store.batch();
+        let mut objects = Vec::new();
+        for i in 0..(LINUX_SYNCFS_THRESHOLD - 1) {
+            let encoded = encoded_blob(format!("small-rename-failure-{i}").as_bytes());
+            let id = batch.put(&encoded).unwrap();
+            objects.push((id, encoded));
+        }
+
+        fs::create_dir(store.object_path(&objects[failing].0)).unwrap();
+        synced::take();
+        syncfs_hook::reset();
+        sync_data_hook::reset();
+        let err = batch.finish().unwrap_err();
+        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
+        assert_eq!(syncfs_hook::take_count(), 0);
+        assert_eq!(sync_data_hook::take_count(), objects.len());
+        assert!(synced::take().is_empty());
+        assert_no_temp_files(dir.path());
+
+        for (i, (id, encoded)) in objects.iter().enumerate() {
+            let path = store.object_path(id);
+            if i < failing {
+                assert_eq!(fs::read(&path).unwrap(), *encoded);
+            } else if i == failing {
+                assert!(path.is_dir(), "{} is not the blocking dir", path.display());
+            } else {
+                assert!(
+                    !path.exists(),
+                    "{} was renamed after the failure",
+                    path.display()
+                );
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -893,4 +1085,124 @@ fn publish_immutable_object_rejects_directory_target_and_removes_temp() {
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     assert!(!temp.exists());
     assert!(target.is_dir());
+}
+
+#[test]
+fn pack_cache_reuses_verified_index_and_handle_across_repeated_reads() {
+    let dir = TestDir::new("fs-pack-cache-reuse");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let objects: Vec<Vec<u8>> = (0..12)
+        .map(|i| encoded_blob(format!("cached-fs-object-{i}-{}", "a".repeat(128)).as_bytes()))
+        .collect();
+    let refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+    let ids = store.put_batch(&refs).unwrap();
+
+    store.pack_objects(&ids).unwrap();
+    store.remove_loose_objects(&ids).unwrap();
+
+    // Repeated pack_contains, get, and get_batch calls (including through a cloned FsStore)
+    // should load and CRC32C-verify the .idx file once and open the .pack file once.
+    let cloned = store.clone();
+    let id_refs: Vec<&ObjectId> = ids.iter().collect();
+    for _ in 0..3 {
+        for (id, expected) in ids.iter().zip(objects.iter()) {
+            assert!(store.pack_contains(id).unwrap());
+            assert_eq!(store.get(id).unwrap(), *expected);
+        }
+        assert_eq!(cloned.get_batch(&id_refs).unwrap(), objects);
+    }
+
+    assert_eq!(store.pack_cache().index_load_count(), 1);
+    assert_eq!(store.pack_cache().pack_open_count(), 1);
+    assert_eq!(store.pack_cache().open_handle_count(), 1);
+}
+
+#[test]
+fn pack_cache_refreshes_incrementally_after_pack_objects_and_external_writer() {
+    let dir = TestDir::new("fs-pack-cache-incremental");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let b1 = encoded_blob(b"pack-one-object");
+    let id1 = store.put(&b1).unwrap();
+    store.pack_objects(std::slice::from_ref(&id1)).unwrap();
+    store
+        .remove_loose_objects(std::slice::from_ref(&id1))
+        .unwrap();
+
+    assert_eq!(store.get(&id1).unwrap(), b1);
+    assert_eq!(store.pack_cache().index_load_count(), 1);
+
+    // Second pack published in-process via FsStore::pack_objects.
+    let b2 = encoded_blob(b"pack-two-object");
+    let id2 = store.put(&b2).unwrap();
+    store.pack_objects(std::slice::from_ref(&id2)).unwrap();
+    store
+        .remove_loose_objects(std::slice::from_ref(&id2))
+        .unwrap();
+
+    assert!(store.pack_contains(&id2).unwrap());
+    assert_eq!(store.get(&id2).unwrap(), b2);
+    assert_eq!(store.pack_cache().index_load_count(), 2);
+
+    // Third pack published by an external writer (simulated via a separate FsStore).
+    let external = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let b3 = encoded_blob(b"pack-three-external-object");
+    let id3 = external.put(&b3).unwrap();
+    external.pack_objects(std::slice::from_ref(&id3)).unwrap();
+    external
+        .remove_loose_objects(std::slice::from_ref(&id3))
+        .unwrap();
+
+    assert!(store.pack_contains(&id3).unwrap());
+    assert_eq!(store.get(&id3).unwrap(), b3);
+    assert_eq!(store.get(&id1).unwrap(), b1);
+    assert_eq!(store.pack_cache().index_load_count(), 3);
+}
+
+#[test]
+fn pack_cache_preserves_error_parity_on_corrupt_index_and_pack() {
+    let dir_idx = TestDir::new("fs-pack-cache-corrupt-idx");
+    let store_idx = FsStore::new(dir_idx.path(), HashAlgorithm::Sha384);
+    let b1 = encoded_blob(b"corrupt-index-target");
+    let id1 = store_idx.put(&b1).unwrap();
+    let summary1 = store_idx.pack_objects(std::slice::from_ref(&id1)).unwrap();
+    store_idx
+        .remove_loose_objects(std::slice::from_ref(&id1))
+        .unwrap();
+
+    let mut idx_bytes = fs::read(&summary1.idx_path).unwrap();
+    idx_bytes[17] ^= 0x01;
+    fs::write(&summary1.idx_path, &idx_bytes).unwrap();
+
+    for _ in 0..2 {
+        assert!(matches!(
+            store_idx.get(&id1),
+            Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+        ));
+        assert!(matches!(
+            store_idx.pack_contains(&id1),
+            Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+        ));
+    }
+    assert_eq!(store_idx.pack_cache().index_load_count(), 0);
+
+    let dir_pack = TestDir::new("fs-pack-cache-corrupt-pack");
+    let store_pack = FsStore::new(dir_pack.path(), HashAlgorithm::Sha384);
+    let b2 = encoded_blob(&b"corrupt-pack-target ".repeat(64));
+    let id2 = store_pack.put(&b2).unwrap();
+    let summary2 = store_pack.pack_objects(std::slice::from_ref(&id2)).unwrap();
+    store_pack
+        .remove_loose_objects(std::slice::from_ref(&id2))
+        .unwrap();
+
+    let mut pack_bytes = fs::read(&summary2.pack_path).unwrap();
+    let mid = pack_bytes.len() / 2;
+    pack_bytes[mid] ^= 0xFF;
+    fs::write(&summary2.pack_path, &pack_bytes).unwrap();
+
+    assert!(matches!(
+        store_pack.get(&id2),
+        Err(KernelError::Integrity(ref got)) if *got == id2
+    ));
 }

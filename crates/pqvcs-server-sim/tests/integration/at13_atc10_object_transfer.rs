@@ -2,20 +2,26 @@ use crate::common::{fill_id as typed_id, FoldHasher};
 // Feature: m4-server-core, Property AT-13: malformed/oversized object-transfer input fails exactly at its first budget position without allocation, staging or lookup side effects.
 // Feature: m4-server-core, Property AT-C10: object transfer authorizes before lookup, conceals unauthorized/absent targets uniformly, applies tree/object/concurrency budgets, and never stages on an unsupported capability.
 
-use pqvcs_server_core::hard_authorization::AcceptanceWindow;
-use pqvcs_server_core::http_request::{
-    BodyId, Ctx, HashAlgorithm, HttpRequest, Method, SignatureAlgorithm, SignedHeader,
-};
-use pqvcs_server_core::identity_replay::{ReplayedKey, PURPOSE_LAND};
-use pqvcs_server_core::policy::{Policy, Rule};
-use pqvcs_server_core::{
-    evaluate_concealment_acl, object_target_path, ConcealedScope, ConcealmentAclInput,
-    ConcealmentKeyRoster, Digest48, ObjectHasher, ObjectTransfer, ObjectTransferError,
-    ObjectTransferRequest, Profile, ScopePermit, SliceStream, StorageFs, StoragePath,
+use pqvcs_server_admission::object_transfer::{
+    object_target_path, ObjectTransfer, ObjectTransferError, ObjectTransferRequest, SliceStream,
     TransferCapability, TransferId, TransferLimits, TransferResourceDimension, TreeClosureBudget,
     VecSink, TRANSFER_CAPABILITY_ALL, TRANSFER_CAPABILITY_DOWNLOAD, TRANSFER_CAPABILITY_UPLOAD,
 };
+use pqvcs_server_concealment::concealment_acl::{
+    evaluate_concealment_acl, ConcealedScope, ConcealmentAclInput, ConcealmentKeyRoster,
+    ScopePermit,
+};
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_identity::hard_authorization::AcceptanceWindow;
+use pqvcs_server_identity::http_request::{
+    BodyId, Ctx, HashAlgorithm, HttpRequest, Method, SignatureAlgorithm, SignedHeader,
+};
+use pqvcs_server_identity::identity_replay::{ReplayedKey, PURPOSE_LAND};
+use pqvcs_server_ops::cas::ObjectHasher;
 use pqvcs_server_sim::{SimStorageCounts, SimStorageFs};
+use pqvcs_wire::policy::{Policy, Rule};
 
 const DOMAIN: [u8; 16] = [1; 16];
 const JOURNAL: [u8; 16] = [2; 16];
@@ -86,7 +92,7 @@ fn permit_for<'a, R: ConcealmentKeyRoster + ?Sized>(
     roster: &'a R,
     policy: &'a Policy,
     target: &'a [u8],
-) -> Result<ScopePermit<'a>, pqvcs_server_core::ConcealmentAclError> {
+) -> Result<ScopePermit<'a>, pqvcs_server_concealment::concealment_acl::ConcealmentAclError> {
     let mut storage = b"objects/".to_vec();
     storage.extend_from_slice(target);
     evaluate_concealment_acl(ConcealmentAclInput {

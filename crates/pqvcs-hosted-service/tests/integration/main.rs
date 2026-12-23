@@ -1,0 +1,20 @@
+//! Consolidated integration tests for `pqvcs-hosted-service`.
+
+mod support;
+
+mod exit_drill;
+mod lifecycle;
+mod m7_control_plane;
+mod m7_protected_journey;
+mod m8_admission;
+mod m8_collaboration;
+mod m8_daemon_tls;
+mod m8_functional_acceptance;
+mod m8_ingress;
+mod m8_lifecycle;
+mod m8_operations;
+mod m8_operators;
+mod m8_recovery;
+mod m8_transactional_control_plane;
+mod operator_process;
+mod rollout_drill;

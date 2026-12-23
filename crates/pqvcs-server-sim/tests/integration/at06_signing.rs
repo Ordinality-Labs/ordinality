@@ -1,10 +1,13 @@
 use crate::common::{checkpoint, composite_key, digest, hss_key, receipt};
-use pqvcs_server_core::{
-    BackendError, BackendErrorKind, CompositeRootSecret, Digest48, HssL1RootSecret, LogSigner,
-    RefusalReason, Remaining, RootKeyType, RootSigner, RootSignerV2, Scheduler, SchedulerLimits,
-    SignFailure, SignPurpose, SignRequestId, StorageFs, VerifiedPackage, VerifiedPackageParts,
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, RefusalReason, SignFailure};
+use pqvcs_server_foundation::id::{Digest48, SignRequestId};
+use pqvcs_server_foundation::storage::StorageFs;
+use pqvcs_server_identity::sign::{
+    CompositeRootSecret, HssL1RootSecret, LogSigner, Remaining, RootKeyType, RootSigner,
+    RootSignerV2, SignPurpose, VerifiedPackage, VerifiedPackageParts,
 };
-use pqvcs_server_core::{ScheduledTaskKind, SchedulerSeed};
+use pqvcs_server_ops::scheduler::{ScheduledTaskKind, SchedulerSeed};
+use pqvcs_server_ops::scheduler::{Scheduler, SchedulerLimits};
 use pqvcs_server_sim::{
     AdapterConfiguration, HardwareAttestation, RealAdapterBoundary, RealAdapterPolicy,
     SimLogSigner, SimRootSignerV2, SimScheduler, SimSignScript, SimStorageFs,
@@ -28,7 +31,7 @@ fn sign(
     signer: &mut SimRootSignerV2,
     request: u64,
     digest_byte: u8,
-) -> Result<pqvcs_server_core::VerifiedPackage, SignFailure> {
+) -> Result<pqvcs_server_identity::sign::VerifiedPackage, SignFailure> {
     signer.sign(
         SignRequestId::from_u64(request),
         SignPurpose::LogKeyCertificate,
@@ -349,7 +352,7 @@ fn at06_mutant_log_result_cannot_use_root_only_hss_key_type() {
 fn at06_mutant_scheduler_capacity_is_bounded_before_mutation_in_core_and_sim() {
     let limits = SchedulerLimits::new(1).expect("nonzero limits");
     let mut core_scheduler =
-        pqvcs_server_core::SeededScheduler::with_limits(SchedulerSeed::new(8), limits);
+        pqvcs_server_ops::scheduler::SeededScheduler::with_limits(SchedulerSeed::new(8), limits);
     let mut sim_scheduler = SimScheduler::with_limits(SchedulerSeed::new(8), limits);
     for scheduler in [
         &mut core_scheduler as &mut dyn Scheduler,
@@ -361,7 +364,7 @@ fn at06_mutant_scheduler_capacity_is_bounded_before_mutation_in_core_and_sim() {
             .expect("first task");
         assert_eq!(
             scheduler.schedule_after(2, ScheduledTaskKind::Housekeeping),
-            Err(pqvcs_server_core::DomainError::refused(
+            Err(pqvcs_server_error::error::DomainError::refused(
                 RefusalReason::BoundExceeded
             ))
         );

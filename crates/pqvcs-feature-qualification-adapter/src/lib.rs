@@ -35,12 +35,12 @@ use test_list::{
 };
 
 use pqvcs_nextest_adapter_common::{
-    decode_utf8, os_args, parse_test_events, run_cargo as run_cargo_process, TestEventKind,
+    decode_utf8, parse_test_events, run_cargo_with_env as run_cargo_process, TestEventKind,
 };
 use pqvcs_server_qualification::feature_qualification::{
-    compile_qualification, feature_qualification_plan, m4_feature_qualification, FeatureSelection,
-    ListedTest, OutcomeStatus, PackageScope, QualificationVerification, RunEvidence, RunKind,
-    RunPlan, TestOutcome, QUALIFICATION_EXECUTION_SCHEMA_VERSION, QUALIFICATION_SCHEMA_VERSION,
+    compile_qualification, feature_qualification_plan, m4_feature_qualification, ListedTest,
+    OutcomeStatus, QualificationVerification, RunEvidence, RunKind, RunPlan, TestOutcome,
+    QUALIFICATION_EXECUTION_SCHEMA_VERSION, QUALIFICATION_SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -245,14 +245,19 @@ fn ci_profile_enabled() -> bool {
     std::env::var_os("CI").is_some_and(|value| !value.is_empty())
 }
 
-fn run_cargo(args: Vec<OsString>, libtest_json: bool) -> Result<Output, AdapterError> {
-    run_cargo_process(args, libtest_json).map_err(|source| AdapterError::Spawn {
+fn run_cargo(
+    args: Vec<OsString>,
+    libtest_json: bool,
+    extra_env: &[(&str, &str)],
+) -> Result<Output, AdapterError> {
+    run_cargo_process(args, libtest_json, extra_env).map_err(|source| AdapterError::Spawn {
         program: "cargo",
         source,
     })
 }
 
-type CargoRunner<'a> = dyn FnMut(Vec<OsString>, bool) -> Result<Output, AdapterError> + 'a;
+type CargoRunner<'a> =
+    dyn FnMut(Vec<OsString>, bool, &[(&str, &str)]) -> Result<Output, AdapterError> + 'a;
 
 const RUSTC_WRAPPER_OVERRIDE: &str = "build.rustc-wrapper=''";
 const DIAGNOSTIC_STREAM_LIMIT: usize = 2_000;
@@ -409,37 +414,14 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<OwnedOutcome>, Adapter
     parse_execution_events(input).map(|events| events.outcomes)
 }
 
-fn package_args(scope: PackageScope) -> Vec<&'static str> {
-    match scope {
-        PackageScope::Workspace => vec!["--workspace"],
-        PackageScope::Packages(packages) => packages
-            .iter()
-            .flat_map(|package| ["-p", *package])
-            .collect(),
-    }
-}
+mod commands;
 
-fn feature_args(selection: FeatureSelection) -> Vec<String> {
-    match selection {
-        FeatureSelection::Default => Vec::new(),
-        FeatureSelection::NoDefault => vec!["--no-default-features".to_owned()],
-        FeatureSelection::Enabled(feature) => vec!["--features".to_owned(), feature.to_owned()],
-    }
-}
-
-fn target_args(kind: RunKind) -> &'static [&'static str] {
-    match kind {
-        RunKind::NoDefaultBackend => &[
-            "--lib",
-            "--test",
-            "integration",
-            "--test",
-            "backend_integration",
-        ],
-        RunKind::FaultInjection => &["--test", "fault_integration"],
-        RunKind::DefaultWorkspace | RunKind::ProductionRefusals => &[],
-    }
-}
+#[cfg(test)]
+use commands::run_command;
+use commands::{
+    feature_args, lane_run_env, package_args, push_archive_source_args, run_command_with_options,
+    target_args,
+};
 
 const PHASE_RUN_ORDER: &[RunKind] = &[
     RunKind::DefaultWorkspace,
@@ -795,99 +777,6 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn push_archive_source_args(args: &mut Vec<OsString>, source: ArchiveSource<'_>) {
-    match source {
-        ArchiveSource::Extract {
-            archive_file,
-            extract_to,
-            workspace_root,
-        } => {
-            args.push(OsString::from("--archive-file"));
-            args.push(archive_file.as_os_str().to_os_string());
-            args.push(OsString::from("--extract-to"));
-            args.push(extract_to.as_os_str().to_os_string());
-            args.push(OsString::from("--workspace-remap"));
-            args.push(workspace_root.as_os_str().to_os_string());
-        }
-        ArchiveSource::Extracted {
-            extracted_dir,
-            workspace_root,
-        } => {
-            let target_dir = extracted_dir.join("target");
-            let nextest_dir = target_dir.join("nextest");
-            args.push(OsString::from("--cargo-metadata"));
-            args.push(nextest_dir.join("cargo-metadata.json").into_os_string());
-            args.push(OsString::from("--binaries-metadata"));
-            args.push(nextest_dir.join("binaries-metadata.json").into_os_string());
-            args.push(OsString::from("--target-dir-remap"));
-            args.push(target_dir.into_os_string());
-            args.push(OsString::from("--workspace-remap"));
-            args.push(workspace_root.as_os_str().to_os_string());
-        }
-    }
-}
-
-#[cfg(test)]
-fn run_command(
-    kind: RunKind,
-    scope: PackageScope,
-    features: FeatureSelection,
-    selector: &str,
-    cargo_args: &[String],
-    ci_profile: bool,
-) -> Vec<OsString> {
-    run_command_with_options(
-        kind, scope, features, selector, cargo_args, ci_profile, None, None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_command_with_options(
-    kind: RunKind,
-    scope: PackageScope,
-    features: FeatureSelection,
-    selector: &str,
-    cargo_args: &[String],
-    ci_profile: bool,
-    archive: Option<ArchiveSource<'_>>,
-    partition: Option<PartitionSpec>,
-) -> Vec<OsString> {
-    let mut args = os_args(&["nextest", "run"]);
-    if let Some(source) = archive {
-        if ci_profile {
-            args.extend(os_args(&["--profile", "ci"]));
-        }
-        push_archive_source_args(&mut args, source);
-    } else {
-        args.push(OsString::from("--locked"));
-        if ci_profile {
-            args.extend(os_args(&["--profile", "ci"]));
-        }
-        args.extend(package_args(scope).into_iter().map(OsString::from));
-        args.extend(feature_args(features).into_iter().map(OsString::from));
-        args.extend(os_args(target_args(kind)));
-        args.extend(cargo_args.iter().map(OsString::from));
-    }
-    if let Some(spec) = partition {
-        args.push(OsString::from("--partition"));
-        args.push(OsString::from(spec.as_arg()));
-    }
-    args.extend(os_args(&[
-        "--run-ignored",
-        "default",
-        "-E",
-        selector,
-        "--retries",
-        "0",
-        "--no-fail-fast",
-        "--message-format",
-        "libtest-json-plus",
-        "--message-format-version",
-        "0.1",
-    ]));
-    args
-}
-
 fn write_debug_evidence(
     directory: Option<&Path>,
     run: RunKind,
@@ -970,6 +859,7 @@ fn execute_lane_raw(
                 archive,
             ),
             false,
+            &[],
         )?;
         require_success(&list_output, "test list", &context)?;
         write_debug_evidence(debug_evidence_dir, kind, "list.json", &list_output.stdout)?;
@@ -990,6 +880,7 @@ fn execute_lane_raw(
             partition,
         ),
         true,
+        lane_run_env(kind, ci_profile),
     )?;
     if let (Some(precomputed), Some(ArchiveSource::Extract { extract_to, .. })) =
         (precomputed_for_post_check.as_ref(), archive)

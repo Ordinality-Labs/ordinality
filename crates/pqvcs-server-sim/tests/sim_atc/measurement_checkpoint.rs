@@ -1,15 +1,17 @@
 //! Measurement checkpoint composition tests (M4 task 7.100).
 
-use pqvcs_server_core::evidence_gate::{FreezeTree, HostPlatform};
-use pqvcs_server_core::evidence_operations_checkpoint::EvidenceCoordinateKind;
-use pqvcs_server_core::m4_experiment2::{PassBarTarget, PassBarTargetResult, NH13_SPAN_NAMES};
-use pqvcs_server_core::measurement_checkpoint::{
+use pqvcs_server_admission::measurement_checkpoint::{
     evaluate_measurement_checkpoint, measurement_case_inventory, ArchiveBinding,
     MeasurementCaseEvidence, MeasurementCaseSpec, MeasurementCheckpointError,
     MeasurementCheckpointIncomplete, MeasurementCheckpointPacket, MeasurementMutantEvidence,
     MeasurementOutcome, MeasurementPositiveEvidence, PrerequisiteEvidence,
     ERR_MEASUREMENT_CHECKPOINT_INCOMPLETE, EXACT_PASS, MEASUREMENT_CHECKPOINT_SCHEMA,
     REQUIRED_PREREQUISITE_TASKS,
+};
+use pqvcs_server_governance::evidence_operations_checkpoint::EvidenceCoordinateKind;
+use pqvcs_server_qualification::evidence_gate::{FreezeTree, HostPlatform};
+use pqvcs_server_qualification::m4_experiment2::{
+    PassBarTarget, PassBarTargetResult, NH13_SPAN_NAMES,
 };
 
 fn sha256_hex(label: &str) -> &'static str {
@@ -88,7 +90,7 @@ fn positive(spec: &MeasurementCaseSpec) -> MeasurementPositiveEvidence<'static> 
             .required_partitions
             .iter()
             .map(
-                |(label, rows)| pqvcs_server_core::measurement_checkpoint::RowPartition {
+                |(label, rows)| pqvcs_server_admission::measurement_checkpoint::RowPartition {
                     label,
                     rows: *rows,
                 },

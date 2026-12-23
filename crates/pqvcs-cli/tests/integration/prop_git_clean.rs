@@ -16,7 +16,10 @@ use proptest::test_runner::{RngSeed, TestRunner};
 
 use crate::common::git::{git_stdin, AutoCrlfSpec, EolSpec};
 use crate::common::{assert_checked_action, OrdHarness};
-use crate::git_common::{append_git_config, git, init_git_on_branch, RepoTemplate};
+use crate::git_common::{
+    append_git_config, format_git_filter_command, git, init_git_on_branch, test_git_shim,
+    RepoTemplate,
+};
 
 const CASES: u32 = 100;
 const FILES_PER_CASE: usize = 4;
@@ -366,7 +369,17 @@ fn install_crlf_parent(ord: &OrdHarness, files: &[FileCase]) {
     }
     let index = git(ord, args);
     assert_checked_action(&index, "install CRLF parent index entries");
-    let commit = git(ord, ["commit", "--quiet", "-m", "CRLF parent"]);
+    let commit = git(
+        ord,
+        [
+            "-c",
+            "maintenance.auto=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "CRLF parent",
+        ],
+    );
     assert_checked_action(&commit, "commit CRLF parent");
 }
 
@@ -480,7 +493,11 @@ fn compare_file(
     Ok(())
 }
 
-fn run_case(case: &CaseInput, template: &RepoTemplate) -> Result<(), TestCaseError> {
+fn run_case(
+    case: &CaseInput,
+    template: &RepoTemplate,
+    filter_process: &str,
+) -> Result<(), TestCaseError> {
     let ord = template.instantiate("git-clean-prop");
     let mut config = format!(
         "\n[core]\n\tautocrlf = {}\n\teol = {}\n\tquotepath = false\n",
@@ -488,7 +505,9 @@ fn run_case(case: &CaseInput, template: &RepoTemplate) -> Result<(), TestCaseErr
         case.core_eol.git(),
     );
     if case.attrs.uses_filter() {
-        config.push_str("\n[filter \"proptest\"]\n\tclean = tr a-z A-Z\n\trequired = true\n");
+        config.push_str(&format!(
+            "\n[filter \"proptest\"]\n\tprocess = {filter_process}\n\trequired = true\n"
+        ));
     }
     append_git_config(&ord, &config);
 
@@ -532,17 +551,23 @@ fn clean_config(cases: u32, seed: u64) -> ProptestConfig {
     config
 }
 
-fn run_clean_cases(template: &RepoTemplate, crlf_parent: bool, cases: u32, seed: u64) {
+fn run_clean_cases(
+    template: &RepoTemplate,
+    filter_process: &str,
+    crlf_parent: bool,
+    cases: u32,
+    seed: u64,
+) {
     if cases == 0 {
         return;
     }
     let mut runner = TestRunner::new(clean_config(cases, seed));
     runner
-        .run(&case_input(crlf_parent), |case| run_case(&case, template))
+        .run(&case_input(crlf_parent), |case| {
+            run_case(&case, template, filter_process)
+        })
         .unwrap();
 }
-
-const CLEAN_SHARD_OFFSET: usize = 2;
 
 fn clean_conversion_matches_git_add_shard(shard: usize) {
     let cases = u32::try_from(
@@ -550,7 +575,7 @@ fn clean_conversion_matches_git_add_shard(shard: usize) {
             crate::common::cases(CASES),
             shard,
             CLEAN_SHARD_SEEDS.len(),
-            CLEAN_SHARD_OFFSET,
+            crate::common::shard_offset("prop_git_clean"),
         )
         .len(),
     )
@@ -558,14 +583,21 @@ fn clean_conversion_matches_git_add_shard(shard: usize) {
     if cases == 0 {
         return;
     }
+    let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
     let template = RepoTemplate::new("git-clean-template", |sor| {
         init_git_on_branch(sor, "main");
     });
     let parent_cases = cases / 2;
     let plain_cases = cases - parent_cases;
     let seed = CLEAN_SHARD_SEEDS[shard];
-    run_clean_cases(&template, false, plain_cases, seed);
-    run_clean_cases(&template, true, parent_cases, seed ^ CLEAN_PARENT_SEED);
+    run_clean_cases(&template, &filter_process, false, plain_cases, seed);
+    run_clean_cases(
+        &template,
+        &filter_process,
+        true,
+        parent_cases,
+        seed ^ CLEAN_PARENT_SEED,
+    );
 }
 
 // Feature: m3-colocated-git, Property 5: Clean_Conversion matches git add

@@ -23,36 +23,43 @@
 
 mod cli;
 pub mod commands;
-pub mod display;
-pub(crate) mod env;
-pub mod error;
-pub(crate) mod executable;
-pub mod git;
-pub(crate) mod helpers;
-pub mod hooks;
 pub mod json;
-pub mod keys;
-pub mod ops;
-pub mod prefs;
+pub(crate) mod op_resolve;
 pub mod proof;
-pub mod protected_compose;
 pub(crate) mod rehearse;
-pub mod repo;
-pub mod revset;
-pub(crate) mod temp_name;
+mod signal;
 pub mod term;
 pub mod trust;
-#[cfg(any(test, debug_assertions))]
-pub mod test_env {
-    //! Thread-local environment overrides for isolated tests.
 
-    pub use crate::env::{apply_to_command, EnvGuard};
-}
-#[cfg(feature = "hosted-client")]
-pub mod hosted_transport;
-pub mod wc;
-#[cfg(windows)]
-mod windows_owner;
+pub use pqvcs_cli_core::bridge_context;
+pub use pqvcs_cli_core::display;
+pub(crate) use pqvcs_cli_core::env;
+pub use pqvcs_cli_core::error;
+pub(crate) use pqvcs_cli_core::executable;
+pub use pqvcs_cli_core::git;
+pub(crate) use pqvcs_cli_core::helpers;
+pub use pqvcs_cli_core::hooks;
+pub use pqvcs_cli_core::keys;
+pub use pqvcs_cli_core::ops;
+pub use pqvcs_cli_core::prefs;
+pub use pqvcs_cli_core::protected_compose;
+pub use pqvcs_cli_core::repo;
+pub use pqvcs_cli_core::revset;
+pub(crate) use pqvcs_cli_core::temp_name;
+#[cfg(any(test, debug_assertions))]
+pub use pqvcs_cli_core::test_env;
+pub(crate) use pqvcs_cli_core::tree_path;
+pub use pqvcs_cli_core::wc;
 
 pub use cli::run_binary;
-pub use error::CliError;
+pub use pqvcs_cli_core::CliError;
+
+#[cfg(all(test, unix))]
+pub(crate) fn mkfifo_for_test(path: &std::path::Path, mode: &str) {
+    let status = std::process::Command::new("mkfifo")
+        .args(["-m", mode])
+        .arg(path)
+        .status()
+        .expect("invoke mkfifo");
+    assert!(status.success(), "mkfifo failed for {}", path.display());
+}

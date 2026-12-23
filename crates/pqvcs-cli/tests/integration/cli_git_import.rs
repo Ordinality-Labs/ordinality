@@ -11,16 +11,8 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command};
-    use crate::common::OrdHarness;
+    use crate::common::{stderr, stdout, OrdHarness};
     use crate::git_common::git;
-
-    fn stdout(out: &Output) -> String {
-        String::from_utf8_lossy(&out.stdout).into_owned()
-    }
-
-    fn stderr(out: &Output) -> String {
-        String::from_utf8_lossy(&out.stderr).into_owned()
-    }
 
     fn save(ord: &OrdHarness, path: &str, text: &str, message: &str) {
         fs::write(ord.work().join(path), text).unwrap();
@@ -48,7 +40,7 @@ mod tests {
 
     #[test]
     fn sor_alias_paths_import_as_foreign_entries_with_warnings() {
-        let ord = OrdHarness::new("git-import-sor-aliases");
+        let ord = OrdHarness::shared("git-import-sor-aliases");
         ok(ord_command(&ord, &["init"]));
         fs::write(ord.work().join("payload.tmp"), b"reserved path payload\n").unwrap();
         let blob = git_ok(&ord, &["hash-object", "-w", "payload.tmp"]);
@@ -102,7 +94,7 @@ mod tests {
 
     #[test]
     fn parked_commit_report_names_branch_ref_message_and_both_recovery_commands() {
-        let ord = OrdHarness::new("git-import-parked-report");
+        let ord = OrdHarness::shared("git-import-parked-report");
         let message = "git side \u{1b}[31mfirst\nsecond line";
         let out = make_drift(&ord, message);
         let err = stderr(&out);
@@ -133,7 +125,7 @@ mod tests {
 
     #[test]
     fn save_moves_the_feature_branch_head_is_attached_to() {
-        let ord = OrdHarness::new("git-save-feature-branch");
+        let ord = OrdHarness::shared("git-save-feature-branch");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "base.txt", "base\n", "base");
         let checkout = git(&ord, ["checkout", "-q", "-b", "feature"]);
@@ -158,7 +150,7 @@ mod tests {
 
     #[test]
     fn save_with_detached_head_keeps_the_main_branch_rule() {
-        let ord = OrdHarness::new("git-save-detached-head");
+        let ord = OrdHarness::shared("git-save-detached-head");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "base.txt", "base\n", "base");
         let detach = git(&ord, ["checkout", "-q", "--detach", "HEAD"]);
@@ -218,7 +210,7 @@ mod tests {
 
     #[test]
     fn save_during_rebase_leaves_head_and_index_and_undo_refuses_without_force() {
-        let ord = OrdHarness::new("git-rebase-in-progress");
+        let ord = OrdHarness::shared("git-rebase-in-progress");
         start_conflicting_interactive_rebase(&ord);
 
         let head_before = fs::read(ord.work().join(".git/HEAD")).unwrap();
@@ -263,7 +255,7 @@ mod tests {
 
     #[test]
     fn save_during_rebase_then_continue_and_git_sync_reconciles() {
-        let ord = OrdHarness::new("git-rebase-continue-sync");
+        let ord = OrdHarness::shared("git-rebase-continue-sync");
         start_conflicting_interactive_rebase(&ord);
 
         let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);

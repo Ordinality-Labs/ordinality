@@ -56,8 +56,10 @@ EXPECTED_PORT_CONTRACTS = {
 PORT_SOURCE_REQUIREMENTS = {
     "storage-fs-floor": {
         "definitionPins": {
-            "crates/pqvcs-server-core/src/storage.rs": ["pub trait StorageFs"],
-            "crates/pqvcs-server-core/src/floor_custody.rs": ["pub trait FloorStorageFs"],
+            "crates/pqvcs-server-foundation/src/storage.rs": [
+                "pub trait StorageFs",
+                "pub trait FloorStorageFs",
+            ],
         },
         "implementationPins": {
             "crates/pqvcs-hosted-store/src/lib.rs": [
@@ -70,7 +72,7 @@ PORT_SOURCE_REQUIREMENTS = {
     },
     "hosted-archive-store": {
         "definitionPins": {
-            "crates/pqvcs-server-core/src/hosted_archive.rs": ["pub trait HostedArchiveStore"],
+            "crates/pqvcs-server-foundation/src/storage.rs": ["pub trait HostedArchiveStore"],
         },
         "implementationPins": {
             "crates/pqvcs-hosted-store/src/lib.rs": ["impl HostedArchiveStore for PgHostedStore"],
@@ -105,14 +107,14 @@ PORT_SOURCE_REQUIREMENTS = {
         "definitionPins": {},
         "implementationPins": {},
         "absentSymbols": {
-            "crates/pqvcs-server-core/src/seams.rs": ["pub trait ServiceClock"],
-            "crates/pqvcs-server-core/src/hosted_terms.rs": ["pub trait TermsSource"],
+            "crates/pqvcs-server-foundation/src/seams.rs": ["pub trait ServiceClock"],
+            "crates/pqvcs-server-ops/src/hosted_terms.rs": ["pub trait TermsSource"],
         },
     },
     "recovery-store-operations-sink": {
         "definitionPins": {
             "crates/pqvcs-hosted-store/src/recovery.rs": ["pub trait RecoveryStore"],
-            "crates/pqvcs-server-core/src/hosted_operations.rs": ["pub trait OperationsSink"],
+            "crates/pqvcs-server-ops/src/hosted_operations.rs": ["pub trait OperationsSink"],
         },
         "implementationPins": {
             "crates/pqvcs-hosted-store/src/recovery.rs": ["impl RecoveryStore for PgHostedStore"],
@@ -122,11 +124,12 @@ PORT_SOURCE_REQUIREMENTS = {
 }
 
 PRODUCTION_GRAPH_ROOTS = [
+    "pqvcs-cli-core",
     "pqvcs-cli",
+    "pqvcs-hosted-client",
     "pqvcs-hosted-net",
     "pqvcs-hosted-store",
     "pqvcs-hosted-service",
-    "pqvcs-server-core",
     "pqvcs-server-error",
     "pqvcs-server-qualification",
     "pqvcs-kernel",
@@ -226,7 +229,7 @@ EXPECTED_SECONDARY_CRYPTO_WRAPPERS = {
 EXPECTED_VERIFICATION = {
     "BUILD": [
         "cargo build --locked -p pqvcs-hosted-service",
-        "cargo build --locked -p pqvcs-cli --features hosted-client --target-dir target/m8-client",
+        "cargo build --locked -p pqvcs-hosted-client --target-dir target/m8-client",
         "cargo build --locked -p pqvcs-cli",
     ],
     "FIREWALL": [
@@ -492,8 +495,8 @@ def _validate_dependency_inputs(root: Path, manifest: dict) -> None:
     require(isinstance(cli, dict), "cliHostedClient must be an object")
     expect_equal(cli.get("crate"), "pqvcs-cli", "cliHostedClient.crate")
     expect_equal(cli.get("declaredDefaultFeatures"), ["mldsa-context"], "cliHostedClient.declaredDefaultFeatures")
-    expect_equal(cli.get("hostedClientFeature"), "hosted-client", "cliHostedClient.hostedClientFeature")
-    expect_equal(cli.get("hostedClientActivation"), ["dep:pqvcs-hosted-net"], "cliHostedClient.hostedClientActivation")
+    expect_equal(cli.get("hostedClientCrate"), "pqvcs-hosted-client", "cliHostedClient.hostedClientCrate")
+    expect_equal(cli.get("hostedClientActivation"), ["pqvcs-hosted-net"], "cliHostedClient.hostedClientActivation")
     expect_equal(cli.get("forbiddenDefaultNormalDependencies"), DEFAULT_VERIFIER_FORBIDDEN, "cliHostedClient.forbiddenDefaultNormalDependencies")
 
 
@@ -564,11 +567,15 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
     metadata_all = _cargo_metadata(str(root), True)
 
     cli_toml = load_toml(root / "crates/pqvcs-cli/Cargo.toml")
-    expect_equal(cli_toml["features"].get("default"), ["mldsa-context"], "pqvcs-cli default feature declaration")
-    expect_equal(cli_toml["features"].get("hosted-client"), ["dep:pqvcs-hosted-net"], "pqvcs-cli hosted-client feature declaration")
-    hosted_dependency = cli_toml["dependencies"].get("pqvcs-hosted-net")
-    require(isinstance(hosted_dependency, dict), "pqvcs-cli hosted-net dependency missing")
-    expect_equal(hosted_dependency.get("optional"), True, "pqvcs-cli hosted-net optional flag")
+    expect_equal(
+        cli_toml["features"].get("default"),
+        ["mldsa-context", "pqvcs-cli-core/default", "pqvcs-kernel/default", "pqvcs-keystore/default"],
+        "pqvcs-cli default feature declaration",
+    )
+    require("hosted-client" not in cli_toml["features"], "pqvcs-cli must not declare a hosted-client feature")
+    require("pqvcs-hosted-net" not in cli_toml.get("dependencies", {}), "pqvcs-cli must not depend on pqvcs-hosted-net")
+    hosted_client_toml = load_toml(root / "crates/pqvcs-hosted-client/Cargo.toml")
+    require("pqvcs-hosted-net" in hosted_client_toml.get("dependencies", {}), "pqvcs-hosted-client hosted-net dependency missing")
 
     default_proof = proofs.get("defaultVerifier")
     require(isinstance(default_proof, dict), "graphProofs.defaultVerifier must be an object")
@@ -591,11 +598,13 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
     positive = default_proof.get("positiveControl")
     require(isinstance(positive, dict), "defaultVerifier.positiveControl must be an object")
     expect_equal(positive.get("cargoMetadataCommand"), "cargo metadata --format-version 1 --locked --all-features", "positiveControl.cargoMetadataCommand")
-    expect_equal(positive.get("hostedClientFeaturePresent"), True, "positiveControl.hostedClientFeaturePresent")
-    expect_equal(positive.get("optionalHostedNetNormalEdge"), True, "positiveControl.optionalHostedNetNormalEdge")
+    expect_equal(positive.get("hostedClientCratePresent"), True, "positiveControl.hostedClientCratePresent")
+    expect_equal(positive.get("hostedClientHostedNetNormalEdge"), True, "positiveControl.hostedClientHostedNetNormalEdge")
     _cli_package, cli_all_node = _package_node(metadata_all, "pqvcs-cli")
-    require("hosted-client" in cli_all_node["features"], "all-features metadata does not activate hosted-client")
-    require("pqvcs-hosted-net" in _normal_build_dep_names(metadata_all, cli_all_node), "all-features metadata lacks optional hosted-net normal edge")
+    require("hosted-client" not in cli_all_node["features"], "all-features metadata unexpectedly activates hosted-client on pqvcs-cli")
+    require("pqvcs-hosted-net" not in _normal_build_dep_names(metadata_all, cli_all_node), "all-features metadata unexpectedly links pqvcs-hosted-net into pqvcs-cli")
+    _hc_package, hc_all_node = _package_node(metadata_all, "pqvcs-hosted-client")
+    require("pqvcs-hosted-net" in _normal_build_dep_names(metadata_all, hc_all_node), "all-features metadata lacks hosted-net normal edge on pqvcs-hosted-client")
 
     sim_proof = proofs.get("noSimulatorInProduction")
     require(isinstance(sim_proof, dict), "graphProofs.noSimulatorInProduction must be an object")
@@ -622,7 +631,7 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
     runtime = sim_proof.get("runtimeAdapterRefusal")
     require(isinstance(runtime, dict), "noSimulator.runtimeAdapterRefusal must be an object")
     validate_file_pin(root, runtime.get("pin"), "noSimulator.runtimeAdapterRefusal.pin")
-    expect_equal(runtime.get("path"), "crates/pqvcs-server-core/src/seams.rs", "runtimeAdapterRefusal.path")
+    expect_equal(runtime.get("path"), "crates/pqvcs-server-foundation/src/seams.rs", "runtimeAdapterRefusal.path")
     expect_equal(runtime.get("adapterKind"), "AdapterKind::Simulation", "runtimeAdapterRefusal.adapterKind")
     expect_equal(runtime.get("productionGuard"), "ensure_adapter_profile", "runtimeAdapterRefusal.productionGuard")
     expect_equal(runtime.get("error"), "ERR_SIMULATION_ADAPTER_IN_PRODUCTION", "runtimeAdapterRefusal.error")

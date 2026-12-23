@@ -129,7 +129,7 @@
   "schema": "m4-standalone-error-map/v1",
   "sourceWireTable": {
     "path": "docs/m4/approved-wire-table.json",
-    "sha256": "eacf7f10b847d69400ae4ccaf3a3ed56906da7a4f3dd644ef5f139a5ede5ca38"
+    "sha256": "800f9d243ba722cac06d7db2bbdc1d9d1f56241cb0b8acb0332f493917ab425a"
   },
   "stateErrorRule": "semantic/state refusals without an authenticated byte offset use offset 0 and a stable field/predicate name; they never carry payload bytes",
   "status": "private-candidate"

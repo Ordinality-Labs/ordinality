@@ -37,7 +37,13 @@ pub const NO_DEFAULT_BACKEND_SELECTOR: &str = "test(backend_)";
 pub const FAULT_INJECTION_SELECTOR: &str =
     "test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)";
 
-const INTERIM_PACKAGES: &[&str] = &["pqvcs-kernel", "pqvcs-sign", "pqvcs-cli", "pqvcs-keystore"];
+const INTERIM_PACKAGES: &[&str] = &[
+    "pqvcs-kernel",
+    "pqvcs-sign",
+    "pqvcs-cli-core",
+    "pqvcs-cli",
+    "pqvcs-keystore",
+];
 const CLI_PACKAGE: &[&str] = &["pqvcs-cli"];
 
 /// One release selector run whose evidence is independently required.

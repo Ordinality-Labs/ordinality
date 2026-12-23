@@ -132,7 +132,7 @@ mod tests {
 
     #[test]
     fn commit_records_exist_before_the_export_operation_is_appended() {
-        let ord = OrdHarness::new("export-record-order");
+        let ord = OrdHarness::shared("export-record-order");
         ok(ord_command(&ord, &["init"]));
         fs::write(ord.work().join("note.txt"), "exported contents\n").unwrap();
         git_ok(&ord, &["add", "note.txt"]);
@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn next_export_rebuilds_a_pruned_commit_after_undo() {
-        let ord = OrdHarness::new("export-pruned");
+        let ord = OrdHarness::shared("export-pruned");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "first\n");
         let first = git_text(&ord, &["rev-parse", "HEAD"]);
@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn mapping_lists_a_commit_git_gc_pruned_after_undo() {
-        let ord = OrdHarness::new("mapping-pruned");
+        let ord = OrdHarness::shared("mapping-pruned");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "first\n");
         let first = git_text(&ord, &["rev-parse", "HEAD"]);
@@ -280,7 +280,7 @@ mod tests {
 
     #[test]
     fn mapping_is_empty_without_colocated_git() {
-        let ord = OrdHarness::new("mapping-no-git");
+        let ord = OrdHarness::shared("mapping-no-git");
         ok(ord_command(&ord, &["init", "--no-git"]));
         save(&ord, "first\n");
         assert!(mapping_lines(&ord).is_empty());
@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn index_lock_leaves_pending_update_until_the_next_command() {
-        let ord = OrdHarness::new("export-index-lock");
+        let ord = OrdHarness::shared("export-index-lock");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "first\n");
         let index_path = ord.work().join(".git/index");
@@ -299,10 +299,24 @@ mod tests {
         let lock = fs::OpenOptions::new().write(true).open(&lock_path).unwrap();
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
 
+        let retry_count = pqvcs_cli::git::index::INDEX_LOCK_BACKOFF_MS.len() as u64;
+        let test_retry_ms: u64 = 20;
+        let mut save_cmd = ord_command(&ord, &["save", "-m", "second"]);
+        #[cfg(debug_assertions)]
+        save_cmd.env(
+            pqvcs_cli::git::sync::INDEX_RETRY_DELAY_ENV,
+            test_retry_ms.to_string(),
+        );
+        let expected_min_wait = if cfg!(debug_assertions) {
+            Duration::from_millis(test_retry_ms * retry_count)
+        } else {
+            Duration::from_millis(1550)
+        };
+
         let start = Instant::now();
-        let out = ok(ord_command(&ord, &["save", "-m", "second"]));
+        let out = ok(save_cmd);
         assert!(
-            start.elapsed() >= Duration::from_millis(1550),
+            start.elapsed() >= expected_min_wait,
             "index retries were skipped"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -329,7 +343,7 @@ mod tests {
 
     #[test]
     fn second_ord_waits_for_the_repository_lock_during_export() {
-        let ord = OrdHarness::new("export-repo-lock");
+        let ord = OrdHarness::shared("export-repo-lock");
         ok(ord_command(&ord, &["init"]));
         fs::write(ord.work().join("note.txt"), "only one writer\n").unwrap();
         let paused = PausedExport::start(&ord);
@@ -382,7 +396,7 @@ mod tests {
 
     #[test]
     fn export_error_reports_git_failure_and_the_already_recorded_operation() {
-        let ord = OrdHarness::new("export-failure-status");
+        let ord = OrdHarness::shared("export-failure-status");
         let mut init = ord_command(&ord, &["init"]);
         init.env("GIT_DEFAULT_REF_FORMAT", "files");
         ok(init);
@@ -434,7 +448,7 @@ mod tests {
 
     #[test]
     fn recovery_warns_and_keeps_a_ref_whose_target_commit_is_missing() {
-        let ord = OrdHarness::new("export-missing-target-warning");
+        let ord = OrdHarness::shared("export-missing-target-warning");
         struct ReleaseOnDrop(PathBuf);
 
         impl Drop for ReleaseOnDrop {
@@ -539,7 +553,7 @@ mod tests {
 
     #[test]
     fn recovery_warns_when_git_moved_head() {
-        let ord = OrdHarness::new("export-head-drift-warning");
+        let ord = OrdHarness::shared("export-head-drift-warning");
         ok(ord_command(&ord, &["init"]));
         fs::write(ord.work().join("note.txt"), "first\n").unwrap();
         let mut paused = PausedExport::start(&ord);
@@ -559,7 +573,7 @@ mod tests {
 
     #[test]
     fn legacy_recovery_warns_and_keeps_a_ref_git_moved() {
-        let ord = OrdHarness::new("export-legacy-drift-warning");
+        let ord = OrdHarness::shared("export-legacy-drift-warning");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "first\n");
         fs::write(ord.work().join("note.txt"), "second\n").unwrap();
@@ -608,7 +622,7 @@ mod tests {
 
     #[test]
     fn consecutive_clean_saves_skip_git_write_tree() {
-        let ord = OrdHarness::new("export-index-cache-clean");
+        let ord = OrdHarness::shared("export-index-cache-clean");
         let probe = GitProbe::new(&ord);
         ok(probe.command(&ord, &["init"]));
         fs::write(ord.work().join("note.txt"), "first\n").unwrap();
@@ -627,7 +641,7 @@ mod tests {
 
     #[test]
     fn git_add_invalidates_the_index_cache_and_is_rescued() {
-        let ord = OrdHarness::new("export-index-cache-rescue");
+        let ord = OrdHarness::shared("export-index-cache-rescue");
         let probe = GitProbe::new(&ord);
         ok(probe.command(&ord, &["init"]));
         fs::write(ord.work().join("note.txt"), "first\n").unwrap();
@@ -657,7 +671,7 @@ mod tests {
 
     #[test]
     fn packed_mapped_commits_still_resolve_without_being_rehydrated() {
-        let ord = OrdHarness::new("export-packed-mapped-commit");
+        let ord = OrdHarness::shared("export-packed-mapped-commit");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "first\n");
         let first = git_text(&ord, &["rev-parse", "HEAD"]);
@@ -680,7 +694,7 @@ mod tests {
 
     #[test]
     fn no_change_on_the_files_ref_store_starts_no_git_child() {
-        let ord = OrdHarness::new("export-no-change");
+        let ord = OrdHarness::shared("export-no-change");
         init_git(&ord, "false");
         let probe = GitProbe::new(&ord);
         ok(probe.command(&ord, &["init"]));

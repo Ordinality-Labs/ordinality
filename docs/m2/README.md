@@ -96,7 +96,7 @@ ord: the repository is locked by another ord process
 
 Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations. These are:
 
-- `ord log`, `ord who`, and `ord verify`;
+- `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
 - `ord agent list` and `ord agent show`;
 - `ord config list`, `ord config get`, and `ord config path`;
@@ -168,10 +168,12 @@ Human-readable output is for people and may change between releases. Machine con
 The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 
 - `ord version --json`: positive product and binary identification;
+- `ord status --json`: working-copy status, changed paths, conflicts, rescues, warnings, and colocated Git state;
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
 - `ord provenance <revset> --format json`: offline-verified range provenance summary grouping human signers and agent runs;
 - `ord gc --json`: packfile compaction and stale-artifact cleanup counts (or planned counts under `--dry-run`);
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
+- `ord evolog --json` and `ord op <log|show|diff> --json`: change evolution history, signed operation listing, operation details, and repository state diffs between operations;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
 - `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
@@ -256,7 +258,7 @@ Created device key <Key_ID> (stored in <key-store directory>)
 
 The private key is not stored in the repository. See [Device keys and backups](#device-keys-and-backups).
 
-### `ord status`
+### `ord status [--json]`
 
 Snapshots the working copy, then shows the working-copy change and its parent.
 
@@ -275,6 +277,8 @@ rescued <n> files into <Change_ID prefix>
 ```
 
 An unmaterialized path is still in history. It could not be written on this disk. A pending path is still at its old content. The next command retries it.
+
+Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `"command":"status"`. The `data` object contains `working_copy`, `working_copy_prefix`, `parent`, `parent_prefix`, `changes`, `conflicts`, `unmaterialized_paths`, `pending_paths`, `too_large`, `rescues`, `portability_warnings`, `git` (`null` in standalone repositories, or an object with `status` `"active"`, `"unavailable"`, or `"ownership_refused"`), and `warnings`.
 
 ### `ord save [-m <message>] [--message <message>] [--include <path>...] [--allow-empty]`
 
@@ -558,6 +562,30 @@ With `--ops`, operations are listed newest first:
 
 `ord log` is a listing, not a proof. A tampered operation log can make a false claim about a signer. Use `ord verify` to check it.
 
+### `ord evolog [-r <revision>] [-n <count>] [--no-graph] [--stat] [--json]`
+
+Opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and traces the predecessor evolution history (`Change.predecessors`) of a revision (default `@`) newest first.
+
+Flags:
+
+- `-r <revision>` / `--revision <revision>`: revision to trace (default `@`).
+- `-n <count>`: show at most `<count>` predecessor revisions.
+- `--no-graph`: print flat lines without the ASCII DAG graph.
+- `--stat`: show per-step file changes (`A`, `M`, `D`) relative to each revision's first predecessor.
+- `--json`: emit an `ordinality.cli.v1` envelope (`"command":"evolog"`).
+
+Each entry shows the Change_ID prefix, Revision prefix, UTC timestamp, signer, creating `Op_ID` and operation type, optional `[rescue]`/`[run closed]` tag, and escaped description.
+
+### `ord op <log | show | diff>`
+
+Opens the repository with a shared read lock (`LockMode::Read`) and inspects signed operations in `.ord/oplog` without modifying repository state.
+
+Subcommands:
+
+- `ord op log [-n <count>] [--json]`: lists signed operations newest first (matching `ord log --ops`). With `--json`, emits an `ordinality.cli.v1` envelope (`"command":"op log"`).
+- `ord op show <op> [--stat] [--json]`: resolves `<op>` (an `Op_ID` hex prefix, `<alg>:<hex>` prefix, or `@` for the latest operation) and displays operation metadata, signer or agent run, undone state, second input, Git sync summary, created revisions, working-copy change, branch deltas (added/moved/deleted), and optional `--stat` working-copy file changes. With `--json`, emits `"command":"op show"`.
+- `ord op diff --from <op1> [--to <op2>] [--stat] [--json]`: compares the output views of two operations (`--to` defaults to `@`), showing working-copy revision changes, branch deltas, and optional `--stat` working-copy file changes. With `--json`, emits `"command":"op diff"`.
+
 ### `ord provenance <revset> [--format <text|markdown|json>]`
 
 Summarizes signed human and agent provenance for every revision matched by `<revset>` (for example, `main..@`) under a shared read lock (`LockMode::Read`, no working-copy snapshot).
@@ -605,19 +633,35 @@ no revision changed <path>
 
 The path is read relative to the current directory. It does not need to exist.
 
-### `ord config <list | get <key> | set <key> <value> | unset <key> | path> [--json]`
+### `ord config <list | get <key> | set <key> <value> | unset <key> | path> [--global | --local] [--json]`
 
-Inspects or safely updates repository configuration in `.ord/config`.
+Inspects or safely updates strict repository storage configuration in `.ord/config` and layered user-global or repository-local preferences.
+
+`.ord/config` defines 11 repository storage keys:
+
+- Immutable keys fixed at repository initialization (`format`, `repository`, `hash`, `profile`, `case_insensitive`, and `normalization`). Attempting to modify them with `set` or `unset` exits with status `1` without changing `.ord/config`.
+- Mutable keys and their `unset` reset defaults:
+  - `max_new_file_size`: resets to `1048576` (1 MiB);
+  - `git_provenance_trailers`: resets to `false`;
+  - `mergetool`: clears to unset (empty string in text output, `null` in JSON);
+  - `pre_save_hook`: clears to unset (empty string in text output, `null` in JSON);
+  - `git_pre_commit_hook`: resets to `false`.
+
+Layered user preferences (`merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 Subcommands:
 
-- `ord config list [--json]`: prints all 7 `.ord/config` keys and values under a shared read lock.
-- `ord config get <key> [--json]`: reads one key (`format`, `repository`, `hash`, `profile`, `case_insensitive`, `normalization`, or `max_new_file_size`) under a shared read lock.
-- `ord config set <key> <value> [--json]`: updates a mutable key (`max_new_file_size`) under an exclusive write lock, writing `.ord/config` atomically.
-- `ord config unset <key> [--json]`: resets a mutable key (`max_new_file_size` back to `1048576`) under an exclusive write lock.
-- `ord config path [--json]`: prints the path to `.ord/config` under a shared read lock.
+- `ord config list [--global | --local] [--json]`: prints all 11 `.ord/config` keys plus effective preferences under a shared read lock (or only user-global preferences with `--global`, or `.ord/config` plus repository-local preferences with `--local`).
+- `ord config get <key> [--global | --local] [--json]`: reads one `.ord/config` key or preference key under a shared read lock.
+- `ord config set <key> <value> [--global | --local] [--json]`: updates one of the 5 mutable `.ord/config` keys under an exclusive write lock, or writes a preference key atomically to the selected scope (defaults to repository-local when neither `--global` nor `--local` is passed).
+- `ord config unset <key> [--global | --local] [--json]`: resets one of the 5 mutable `.ord/config` keys to its default above, or removes a preference key from the selected scope.
+- `ord config path [--global | --local] [--json]`: prints the path to `.ord/config` (default), the user-global preferences file (`--global`), or `.ord/preferences` (`--local`).
 
-Keys fixed at repository initialization (`format`, `repository`, `hash`, `profile`, `case_insensitive`, and `normalization`) cannot be changed with `set` or `unset`; attempting to modify them exits with status `1` without changing `.ord/config`.
+Scope flags `--global` and `--local` are mutually exclusive:
+
+- `--global`: operates on user-global preferences and works outside a repository. Repository storage keys from `.ord/config` cannot be read, set, or unset with `--global`.
+- `--local`: operates on repository-local `.ord/config` and `.ord/preferences`.
+- Neither flag: merges repository-local preferences over user-global preferences for `list` and `get`, writes preference updates (`set`/`unset`) to `.ord/preferences`, and returns `.ord/config` for `path`.
 
 ### `ord verify [--json]`
 

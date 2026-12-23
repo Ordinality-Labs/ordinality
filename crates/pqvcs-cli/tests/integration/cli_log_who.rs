@@ -19,7 +19,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{Built, By};
-use crate::common::{ok_output as ok, OrdHarness};
+use crate::common::{ok_output as ok, stdout as text, OrdHarness};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 
@@ -43,10 +43,6 @@ fn change8(id: ChangeId) -> String {
 
 fn key12(signer: &Signer) -> String {
     hex::encode(signer.key().key_id().as_bytes())[..12].to_owned()
-}
-
-fn text(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
 }
 
 fn lines(out: &Output) -> Vec<String> {
@@ -100,8 +96,8 @@ struct History {
 }
 
 const T0: u64 = 1_000_000_000_000; // 2001-09-09T01:46:40Z
-const HOSTILE: &[u8] = b"edit\x1b[2J\n\\x41 \xff\xc3\xa9\x00";
-const HOSTILE_SHOWN: &str = "edit\\x1b[2J\\x0a\\\\x41 \\xff\\xc3\\xa9\\x00";
+const HOSTILE: &[u8] = b"edit\x1b[2J\n\\x41 \xff\xc3\xa9\xe2\x80\xae\x00";
+const HOSTILE_SHOWN: &str = "edit\\x1b[2J\\x0a\\\\x41 \\xff\u{e9}\\xe2\\x80\\xae\\x00";
 const WORKLOAD: &[u8] = b"local:ci\x1b[31m\\bot";
 const WORKLOAD_SHOWN: &str = "local:ci\\x1b[31m\\\\bot";
 
@@ -373,15 +369,26 @@ fn log_ops_marks_undone_operations() {
 }
 // Feature: m2-local-daily-driver, Property 18: Displayed untrusted text is safe and unambiguous
 #[test]
-fn every_listing_is_printable_ascii() {
+fn every_listing_is_safe_utf8() {
     let h = history();
     for args in [&["log"][..], &["log", "--ops"]] {
         let out = ok(h.ord.run(args));
+        let rendered = String::from_utf8(out.stdout).expect("valid UTF-8");
         assert!(
-            out.stdout
-                .iter()
-                .all(|&b| b == b'\n' || (0x20..=0x7e).contains(&b)),
-            "ord {args:?}"
+            rendered.chars().all(|ch| {
+                ch == '\n'
+                    || !matches!(
+                        ch,
+                        '\u{0000}'..='\u{001f}'
+                            | '\u{007f}'..='\u{009f}'
+                            | '\u{061c}'
+                            | '\u{200e}'
+                            | '\u{200f}'
+                            | '\u{2028}'..='\u{202e}'
+                            | '\u{2066}'..='\u{2069}'
+                    )
+            }),
+            "ord {args:?}: {rendered:?}"
         );
     }
     // The hostile description and workload are shown as `escape` shows them.
@@ -691,7 +698,8 @@ fn who_path_shows_hostile_names_escaped() {
     // A name no Revision has is shown as `escape` shows it.
     for (name, shown) in [
         ("ghost\u{1b}[31m", "ghost\\x1b[31m"),
-        ("caf\u{e9}", "caf\\xc3\\xa9"),
+        ("caf\u{e9}", "caf\u{e9}"),
+        ("spoof\u{202e}txt", "spoof\\xe2\\x80\\xaetxt"),
     ] {
         let out = ok(f.ord.run(["who", name]));
         assert_eq!(text(&out), format!("no revision changed {shown}\n"));
@@ -1558,4 +1566,109 @@ fn log_ops_filters_by_type_author_time_reverse_and_rejects_revision_only_flags()
             "expected failure for {bad_args:?}, got success"
         );
     }
+}
+
+#[test]
+fn log_and_revsets_display_and_match_non_ascii_utf8() {
+    let mut b = Built::new("log-utf8-search", Profile::Default, true);
+    let agent_run = b.agent([0xdd; 16], "bot:café-日本語".as_bytes());
+    let file_blob = b.put(&Blob {
+        content: "héllo café 日本語\n".as_bytes().to_vec(),
+    });
+    let empty = b.tree(&[]);
+    let with_cafe = b.tree(&[("café file.txt".as_bytes(), EntryKind::File, &file_blob)]);
+
+    let r0 = b.change(ChangeId([10; 16]), None, &empty, b"init", T0);
+    let r1 = b.change(
+        ChangeId([11; 16]),
+        Some(&r0),
+        &with_cafe,
+        "Add café résumé".as_bytes(),
+        T0 + 60_000,
+    );
+    let r2 = b.change(
+        ChangeId([12; 16]),
+        Some(&r1),
+        &with_cafe,
+        "Update 日本語 notes".as_bytes(),
+        T0 + 120_000,
+    );
+
+    b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
+    b.record(
+        agent_run,
+        op_type::SNAPSHOT,
+        &r1,
+        std::slice::from_ref(&r1),
+        None,
+    );
+    b.record(
+        By::You,
+        op_type::SNAPSHOT,
+        &r2,
+        std::slice::from_ref(&r2),
+        None,
+    );
+
+    let ord = b.finish();
+
+    // `ord log` displays valid UTF-8 descriptions and agent workloads without `\xHH` escapes.
+    let log_out = text(&ok(ord.run(["log"])));
+    assert!(log_out.contains("Add café résumé"), "{log_out}");
+    assert!(log_out.contains("bot:café-日本語"), "{log_out}");
+    assert!(log_out.contains("Update 日本語 notes"), "{log_out}");
+    assert!(!log_out.contains("\\xc3\\xa9"), "{log_out}");
+
+    // `ord file list` and `ord file search` preserve UTF-8 paths and lines.
+    let list_out = text(&ok(ord.run(["file", "list"])));
+    assert!(list_out.contains("café file.txt"), "{list_out}");
+    assert!(!list_out.contains("\\xc3\\xa9"), "{list_out}");
+
+    let search_out = text(&ok(ord.run(["file", "search", "café"])));
+    assert!(search_out.contains("café file.txt"), "{search_out}");
+    assert!(search_out.contains("héllo café 日本語"), "{search_out}");
+    assert!(!search_out.contains("\\xc3\\xa9"), "{search_out}");
+
+    // Bounded default log path (`-n` / default limit): case-insensitive `--grep`.
+    for query in ["café", "CAFÉ", "résumé", "RÉSUMÉ"] {
+        let rows = lines(&ok(ord.run(["log", "--grep", query])));
+        assert_eq!(rows.len(), 1, "bounded --grep {query}: {rows:?}");
+        assert!(rows[0].contains("Add café résumé"), "{rows:?}");
+    }
+
+    // Unbounded/revset log path (`-r ancestors(@)`): `--grep` matches non-ASCII queries.
+    for query in ["café", "CAFÉ", "日本語"] {
+        let rows = lines(&ok(ord.run(["log", "-r", "ancestors(@)", "--grep", query])));
+        assert_eq!(rows.len(), 1, "revset --grep {query}: {rows:?}");
+    }
+
+    // Revset `description()`, `author()`, and `agent()` match non-ASCII queries.
+    let desc_rows = lines(&ok(ord.run(["log", "-r", "description(\"café\")"])));
+    assert_eq!(desc_rows.len(), 1, "{desc_rows:?}");
+    assert!(desc_rows[0].contains("Add café résumé"), "{desc_rows:?}");
+
+    let desc_upper = lines(&ok(ord.run(["log", "-r", "description(\"CAFÉ\")"])));
+    assert_eq!(desc_upper.len(), 1, "{desc_upper:?}");
+    assert!(desc_upper[0].contains("Add café résumé"), "{desc_upper:?}");
+
+    let author_bounded = lines(&ok(ord.run(["log", "--author", "CAFÉ-日本語"])));
+    assert_eq!(author_bounded.len(), 1, "{author_bounded:?}");
+    assert!(
+        author_bounded[0].contains("bot:café-日本語"),
+        "{author_bounded:?}"
+    );
+
+    let author_revset = lines(&ok(ord.run(["log", "-r", "author(\"café-日本語\")"])));
+    assert_eq!(author_revset.len(), 1, "{author_revset:?}");
+    assert!(
+        author_revset[0].contains("bot:café-日本語"),
+        "{author_revset:?}"
+    );
+
+    let agent_revset = lines(&ok(ord.run(["log", "-r", "agent(\"CAFÉ\")"])));
+    assert_eq!(agent_revset.len(), 1, "{agent_revset:?}");
+    assert!(
+        agent_revset[0].contains("bot:café-日本語"),
+        "{agent_revset:?}"
+    );
 }
