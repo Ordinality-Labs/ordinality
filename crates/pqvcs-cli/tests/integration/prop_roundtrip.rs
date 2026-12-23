@@ -752,14 +752,12 @@ const ROUNDTRIP_SHARD_SEEDS: [u64; 8] = [
     0x83b6_4a0d_c7e2_9158,
 ];
 
-const ROUNDTRIP_SHARD_OFFSET: usize = 0;
-
 fn shard_case_count(shard: usize) -> u32 {
     crate::common::shard_case_count(
         ROUNDTRIP_CASES,
         shard,
         ROUNDTRIP_SHARD_SEEDS.len(),
-        ROUNDTRIP_SHARD_OFFSET,
+        crate::common::shard_offset("prop_roundtrip"),
     )
 }
 

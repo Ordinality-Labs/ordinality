@@ -354,7 +354,7 @@ fn save_editor_template(diff: &TreeDiffSummary) -> String {
 }
 
 /// Creates the exact device warrant and delegated action attachment for one
-/// agent save, then stores both signed records in the ordinary object store.
+/// agent save, then stages the signed warrant in `store`.
 fn create_agent_proof(
     repo: &Repo,
     store: &dyn ObjectStore,
@@ -508,6 +508,7 @@ fn stage_save_objects_in_batch(
     description: &[u8],
     now: u64,
 ) -> Result<(ObjectId, ObjectId, View), CliError> {
+    let attached = attached_sync_point_branch(repo, idx)?;
     let described_change = Change {
         id: current.id,
         parents: current.parents.clone(),
@@ -518,43 +519,13 @@ fn stage_save_objects_in_batch(
     };
     let described = store.put(&described_change.encode()?)?;
     let (next, next_view) =
-        stage_next_revision_in_batch(repo, idx, store, view, &described, &described_change, now)?;
+        stage_saved_revision(store, view, &described, &described_change, &attached, now)?;
     Ok((described, next, next_view))
 }
 
-fn stage_next_revision_in_batch(
-    repo: &Repo,
-    idx: &OpIndex,
-    store: &dyn ObjectStore,
-    view: &View,
-    saved_revision: &ObjectId,
-    saved_change: &Change,
-    now: u64,
-) -> Result<(ObjectId, View), CliError> {
-    let attached = attached_sync_point_branch(repo, idx)?;
-    let next_change = Change {
-        id: ChangeId::random()?,
-        parents: vec![saved_revision.clone()],
-        predecessors: Vec::new(),
-        tree: saved_change.tree.clone(),
-        description: Vec::new(),
-        time: now,
-    };
-    let next = store.put(&next_change.encode()?)?;
-
-    let branch = branch_to_move(view, saved_change.parents.first(), &attached);
-    let mut branches = view.branches().to_vec();
-    if let Some(branch) = branch {
-        branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
-        branches.push((branch, saved_revision.clone()));
-    }
-    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
-    store.put(&next_view.encode()?)?;
-    Ok((next, next_view))
-}
-
 /// Records the described save change, advances the resolved attached branch
-/// (or `main`), and appends `op_type::SAVE`.
+/// (or `main`), flushes staged objects in a single batch, and appends
+/// `op_type::SAVE`.
 pub fn record_save_commit(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -565,18 +536,18 @@ pub fn record_save_commit(
     description: &[u8],
 ) -> Result<RecordedSave, CliError> {
     let now = SystemClock.now();
-    let batch = repo.store().batch();
-    let (described, next, next_view) = stage_save_objects_in_batch(
-        repo,
-        idx,
-        &batch,
-        view,
-        base_revision,
-        current,
-        description,
-        now,
-    )?;
-    batch.finish()?;
+    let (described, next, next_view) = repo.with_store_batch(|batch| {
+        stage_save_objects_in_batch(
+            repo,
+            idx,
+            batch,
+            view,
+            base_revision,
+            current,
+            description,
+            now,
+        )
+    })?;
     let op = record(
         repo,
         idx,
@@ -600,10 +571,10 @@ pub(super) fn record_saved_revision(
     saved_change: &Change,
     now: u64,
 ) -> Result<RecordedSave, CliError> {
-    let batch = repo.store().batch();
-    let (next, next_view) =
-        stage_next_revision_in_batch(repo, idx, &batch, view, saved_revision, saved_change, now)?;
-    batch.finish()?;
+    let attached = attached_sync_point_branch(repo, idx)?;
+    let (next, next_view) = repo.with_store_batch(|batch| {
+        stage_saved_revision(batch, view, saved_revision, saved_change, &attached, now)
+    })?;
     let op = record(
         repo,
         idx,
@@ -614,6 +585,35 @@ pub(super) fn record_saved_revision(
         None,
     )?;
     Ok(RecordedSave { op, now })
+}
+
+fn stage_saved_revision(
+    store: &dyn ObjectStore,
+    view: &View,
+    saved_revision: &ObjectId,
+    saved_change: &Change,
+    attached: &SyncPointBranch,
+    now: u64,
+) -> Result<(ObjectId, View), CliError> {
+    let next_change = Change {
+        id: ChangeId::random()?,
+        parents: vec![saved_revision.clone()],
+        predecessors: Vec::new(),
+        tree: saved_change.tree.clone(),
+        description: Vec::new(),
+        time: now,
+    };
+    let next = store.put(&next_change.encode()?)?;
+
+    let branch = branch_to_move(view, saved_change.parents.first(), attached);
+    let mut branches = view.branches().to_vec();
+    if let Some(branch) = branch {
+        branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
+        branches.push((branch, saved_revision.clone()));
+    }
+    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
+    store.put(&next_view.encode()?)?;
+    Ok((next, next_view))
 }
 
 /// Branch resolution state from a colocated Git sync point.

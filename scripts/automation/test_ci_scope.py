@@ -285,7 +285,7 @@ class CiScopeTest(unittest.TestCase):
     def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
         for path, expected_check_rust, expected_linux, expected_windows, expected_automation, expected_cache_pruning in (
             ("scripts/check.ps1", "true", "false", "true", "true", "true"),
-            ("scripts/check.sh", "true", "true", "false", "false", "true"),
+            ("scripts/check.sh", "true", "true", "false", "true", "true"),
             ("scripts/ci-scope.sh", "false", "false", "false", "true", "false"),
         ):
             with self.subTest(path=path):
@@ -953,7 +953,7 @@ class CiScopeTest(unittest.TestCase):
 
     def test_classify_stdin_os_scoped_scripts_and_mixed_diffs(self) -> None:
         linux_only_paths = (
-            ("scripts/check.sh", "false", "true"),
+            ("scripts/check.sh", "true", "true"),
             ("scripts/cargo-env.sh", "true", "false"),
             ("scripts/sccache-probe.sh", "false", "false"),
         )
@@ -1275,7 +1275,8 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
             ([".githooks/pre-commit"], ["test_githooks"]),
             (["scripts/cargo-env.sh"], ["test_githooks"]),
-            (["scripts/check.ps1"], ["test_check_ps1"]),
+            (["scripts/check.sh"], ["test_sparse_registry_config"]),
+            (["scripts/check.ps1"], ["test_check_ps1", "test_sparse_registry_config"]),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
             (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet"]),

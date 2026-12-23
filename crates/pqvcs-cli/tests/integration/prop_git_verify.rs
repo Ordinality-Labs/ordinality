@@ -830,15 +830,13 @@ fn verify_config(shard: usize, cases: u32) -> ProptestConfig {
     config
 }
 
-const VERIFY_SHARD_OFFSET: usize = 6;
-
 fn verify_catches_tampered_bridge_records_shard(shard: usize) {
     let cases = u32::try_from(
         crate::common::shard_indices_with_offset(
             crate::common::cases(CASES),
             shard,
             VERIFY_SHARD_SEEDS.len(),
-            VERIFY_SHARD_OFFSET,
+            crate::common::shard_offset("prop_git_verify"),
         )
         .len(),
     )

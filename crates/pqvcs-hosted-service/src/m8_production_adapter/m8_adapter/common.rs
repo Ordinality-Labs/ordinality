@@ -6,6 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::daemon_backup::{
+    encode_key_field as backup_encode_key_field, encode_request as backup_encode_request,
+    ACTION_JOURNAL_HEAD,
+};
+use crate::daemon_telemetry::{encode_request as telemetry_encode_request, ACTION_READ_STATUS};
+use crate::ingress::canonical_scope_digest;
 use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::tls::{
     cert_digest, EndpointRecord, PeerPin, TlsClient, TlsIdentityMaterial, TlsOperatorClient,
@@ -16,14 +22,6 @@ use pqvcs_hosted_net::{
     HostedTransport, OperatorTransport, PeerCredential, PeerRole, TransportError, MAX_FRAME_BYTES,
     MAX_PAYLOAD_BYTES,
 };
-use pqvcs_hosted_service::daemon_backup::{
-    encode_key_field as backup_encode_key_field, encode_request as backup_encode_request,
-    ACTION_JOURNAL_HEAD,
-};
-use pqvcs_hosted_service::daemon_telemetry::{
-    encode_request as telemetry_encode_request, ACTION_READ_STATUS,
-};
-use pqvcs_hosted_service::ingress::canonical_scope_digest;
 use pqvcs_hosted_store::transaction::{
     FencedCommitReceipt, FencedTransactionStore, TransactionCoverage,
 };
@@ -551,7 +549,7 @@ pub(crate) fn probe_payload(
     match logical_id {
         "SVC-HOSTED-01" => Ok(("policy-fetch", Vec::new(), "hosted-control-plane-reread")),
         "BACKUP-CUSTODY-01" => {
-            let scope = pqvcs_hosted_service::ingress::canonical_scope_digest(wire_scope);
+            let scope = crate::ingress::canonical_scope_digest(wire_scope);
             Ok((
                 "status",
                 backup_encode_request(ACTION_JOURNAL_HEAD, |out| {
