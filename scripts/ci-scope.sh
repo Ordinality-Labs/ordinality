@@ -500,6 +500,7 @@ if [[ "$mode" == "check" ]]; then
 
     windows_lanes=()
     [[ "$no_default" == "true" ]] && windows_lanes+=("NoDefaultTests")
+    [[ "$fault" == "true" ]] && windows_lanes+=("FaultTests")
     [[ "$e5" == "true" ]] && windows_lanes+=("E5")
     windows_secondary_lanes="$(build_json_array "${windows_lanes[@]}")"
 
