@@ -1,8 +1,8 @@
 # Ordinality
 
-[![CI check](https://github.com/danielrwhitaker/ordinality/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/danielrwhitaker/ordinality/actions/workflows/check.yml)
-[![CodeQL](https://github.com/danielrwhitaker/ordinality/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/danielrwhitaker/ordinality/actions/workflows/codeql.yml)
-[![Reproducible build](https://github.com/danielrwhitaker/ordinality/actions/workflows/repro.yml/badge.svg?branch=main)](https://github.com/danielrwhitaker/ordinality/actions/workflows/repro.yml)
+[![CI check](https://github.com/Ordinality-Labs/ordinality/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/Ordinality-Labs/ordinality/actions/workflows/check.yml)
+[![CodeQL](https://github.com/Ordinality-Labs/ordinality/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/Ordinality-Labs/ordinality/actions/workflows/codeql.yml)
+[![Reproducible build](https://github.com/Ordinality-Labs/ordinality/actions/workflows/repro.yml/badge.svg?branch=main)](https://github.com/Ordinality-Labs/ordinality/actions/workflows/repro.yml)
 [![License: Apache-2.0](.github/badges/license-apache-2.0.svg)](LICENSE)
 
 > **Early developer preview.** Ordinality is local-first preview software under
@@ -484,4 +484,4 @@ Report vulnerabilities privately through the instructions in
 [SECURITY.md](SECURITY.md). Do not open public issues, discussions, or pull
 requests for vulnerability reports.
 
-Project repository: <https://github.com/danielrwhitaker/ordinality>
+Project repository: <https://github.com/Ordinality-Labs/ordinality>

@@ -98,7 +98,7 @@ check() {
 "$bin" keygen --profile "$profile" --out "$tmp/key" > "$tmp/keygen.out"
 key="$(cat "$tmp/key")"
 key_id="$(awk '/^Created CI signing key/ { print $5 }' "$tmp/keygen.out")"
-repo="danielrwhitaker/ordinality"
+repo="Ordinality-Labs/ordinality"
 
 # A shared fixture template copied into each workspace: random bytes, an empty
 # file, a file in a subdirectory and a file whose name starts with '-'.
@@ -231,7 +231,7 @@ group_dry_run() {
     new_workspace dry-run
     run_action INPUT_DRY_RUN=true > "$log" 2>&1 || { cat "$log"; exit 1; }
     check "dry run runs no gh command" no_calls
-    check "dry run prints the upload command" grep -q '^dry run: would run: gh release upload --repo danielrwhitaker/ordinality -- onramp-test-v0 ' "$log"
+    check "dry run prints the upload command" grep -q '^dry run: would run: gh release upload --repo Ordinality-Labs/ordinality -- onramp-test-v0 ' "$log"
     check "outputs list every signature" test "$(sorted_sigs)" = "$expected_sigs"
     check "key-id output is the key's Key_ID" test "$(output_value key-id)" = "$key_id"
     check "digests output has one line per file" test "$(output_lines digests | grep -c '^sha384:')" = 4

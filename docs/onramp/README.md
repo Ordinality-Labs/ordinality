@@ -49,7 +49,7 @@ Release binaries for Linux and Windows are not published yet.
        steps:
          - uses: actions/checkout@<full commit SHA>
          - run: make dist
-         - uses: danielrwhitaker/ordinality/actions/sign@<full commit SHA>
+         - uses: Ordinality-Labs/ordinality/actions/sign@<full commit SHA>
            with:
              files: dist/*
              key: ${{ secrets.PQVCS_SIGNING_KEY }}
@@ -57,7 +57,7 @@ Release binaries for Linux and Windows are not published yet.
 
    Every release then gets `<file>.pqsig` next to each file.
 
-The `uses: danielrwhitaker/ordinality/actions/sign@…` line works for other repositories because this repository is public.
+The `uses: Ordinality-Labs/ordinality/actions/sign@…` line works for other repositories because this repository is public.
 
 **Immutable releases.** If your repository has GitHub's immutable releases turned on, assets can't be added after a release is published. Sign in the workflow that uploads assets to the draft release, before you publish it.
 

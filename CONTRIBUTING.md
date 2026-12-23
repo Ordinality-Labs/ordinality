@@ -22,9 +22,9 @@ workspace crates retain their `pqvcs-*` package identifiers (`pqvcs-kernel`,
   Security Advisories by following [SECURITY.md](SECURITY.md). Do **not** open
   public issues, discussions, or pull requests for vulnerability reports.
 - **Bug reports and feature requests:** Use the structured templates under
-  [GitHub Issues](https://github.com/danielrwhitaker/ordinality/issues/new/choose).
+  [GitHub Issues](https://github.com/Ordinality-Labs/ordinality/issues/new/choose).
 - **Preview questions and general feedback:** Use
-  [GitHub Discussions](https://github.com/danielrwhitaker/ordinality/discussions).
+  [GitHub Discussions](https://github.com/Ordinality-Labs/ordinality/discussions).
 
 ## Local build prerequisites
 
