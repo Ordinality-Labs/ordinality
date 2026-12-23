@@ -67,8 +67,14 @@ class NativeRehearsalContractTests(unittest.TestCase):
         self.assertEqual(filters["hosted-disabled-unenrolled-cli"], "hosted_disable_sync_preserves_local_cli_and_offline_proof_verification")
         self.assertEqual(filters["m6-complete-exit-journey"], "m6_journey_complete_exit_path_rehearsal")
         self.assertEqual(filters["m6-pilot-walkthrough"], "m6_pilot_internal_synthetic_walkthrough_records_g2_evidence")
-        self.assertEqual(filters["m7-protected-service-journey"], "protected_agent_journey_across_two_roster_rotation_cuts")
-        self.assertEqual(filters["m7-exit-cutoff-restart-drill"], "m7exit_cutoff_before_expiry_exit_drill")
+        self.assertEqual(
+            filters["m7-protected-service-journey"],
+            "m7_protected_journey::protected_agent_journey_across_two_roster_rotation_cuts",
+        )
+        self.assertEqual(
+            filters["m7-exit-cutoff-restart-drill"],
+            "exit_drill::m7exit_cutoff_before_expiry_exit_drill",
+        )
         self.assertEqual(filters["m6-export-replay-matrix"], "m6_export_")
 
     def test_windows_lane_is_appcontainer_and_covers_native_journeys(self) -> None:

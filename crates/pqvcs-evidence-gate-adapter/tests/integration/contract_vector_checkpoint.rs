@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-mod common;
+use crate::common;
 
 use std::fs;
 
@@ -61,7 +61,7 @@ fn malformed_packet_shape_is_an_input_refusal() {
 #[test]
 fn schema_closed_enums_match_checkpoint_constants() {
     let schema: Value = serde_json::from_str(include_str!(
-        "../../../artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json"
+        "../../../../artifacts/contract-vector-checkpoint/contract-vector-checkpoint.schema.json"
     ))
     .unwrap();
     let enum_at = |pointer: &str| {

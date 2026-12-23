@@ -106,6 +106,81 @@ class FileSizeRatchetTests(unittest.TestCase):
             self.assertEqual(checked, 0)
             self.assertEqual(violations, [])
 
+    def test_scoped_paths_check_only_selected_production_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            baseline = self._write_baseline(root, {})
+            self._write_lines(root / "crates" / "good" / "src" / "lib.rs", 50)
+            self._write_lines(root / "crates" / "bad" / "src" / "lib.rs", 1005)
+            self._write_lines(root / "crates" / "good" / "tests" / "big_test.rs", 1500)
+            (root / "README.md").write_text("# readme\n", encoding="utf-8")
+
+            # Scoped to good/src/lib.rs + test file + README passes even though bad/src/lib.rs is oversized.
+            checked, violations, _ = self.mod.check_ratchet(
+                root,
+                baseline,
+                paths=[
+                    "crates/good/src/lib.rs",
+                    "crates/good/tests/big_test.rs",
+                    "README.md",
+                ],
+            )
+            self.assertEqual(checked, 1)
+            self.assertEqual(violations, [])
+
+            # Scoped to bad directory catches the oversized production file.
+            checked_bad, violations_bad, _ = self.mod.check_ratchet(
+                root,
+                baseline,
+                paths=["crates/bad"],
+            )
+            self.assertEqual(checked_bad, 1)
+            self.assertEqual(len(violations_bad), 1)
+            self.assertIn("crates/bad/src/lib.rs", violations_bad[0])
+
+    def test_write_baseline_rejects_explicit_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_lines(root / "crates" / "demo" / "src" / "lib.rs", 10)
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-S",
+                    str(SCRIPT_PATH),
+                    "--root",
+                    str(root),
+                    "--write-baseline",
+                    "crates/demo/src/lib.rs",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("--write-baseline cannot be combined with explicit path arguments", result.stderr)
+
+    def test_scoped_missing_path_exits_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_baseline(root, {})
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-S",
+                    str(SCRIPT_PATH),
+                    "--root",
+                    str(root),
+                    "crates/demo/src/missing.rs",
+                ],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("path not found", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

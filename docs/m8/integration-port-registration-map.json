@@ -48,8 +48,8 @@
     "path": "Cargo.lock",
     "role": "lockfile",
     "required": true,
-    "bytes": 45957,
-    "sha384": "sha384:3fccf6e789d53d1b1d45fc684fae01ab10427da649db0288f83137232d7754eded78f44285b733d2f22ee8612a8a32b6",
+    "bytes": 45981,
+    "sha384": "sha384:a7d571befcc6adc6e4bd184af8c550fcefbbadf2cdf4d980edba8f04f1452e739384e73300cba8a648398b900b599ae1",
     "notes": "locked dependency resolution; any mutation requires integrator review"
    },
    {
@@ -102,8 +102,8 @@
     "path": "crates/pqvcs-cli/Cargo.toml",
     "role": "workspace-member-manifest",
     "required": true,
-    "bytes": 3092,
-    "sha384": "sha384:aa43840024213c175ed52cc531967c2911d957be751f50f92d78f9831162ad7aff90d17d1a90e48d2139f25bc19e2626",
+    "bytes": 3159,
+    "sha384": "sha384:91b4406262740cdd3eaba91db5f1e8ac649e69b0ff46c004afdfe924e38f5c9adc7493a2e6e66b383d5fda982072208e",
     "notes": "integrator-owned manifest for pqvcs-cli"
    },
    {
@@ -120,8 +120,8 @@
     "path": "crates/pqvcs-build-firewall/Cargo.toml",
     "role": "workspace-member-manifest",
     "required": true,
-    "bytes": 615,
-    "sha384": "sha384:50f2aff2f9fbdb952f4622938507977c5a289f93c6db386978c3da05fab8b5c75ae3aaddc887605e4f7736efaa5459e2",
+    "bytes": 543,
+    "sha384": "sha384:84c3d2a694e26e44c61a8c952782d13b649a6c6e15d2eefcf57bf4965eb2df0006473320611b37c1696f78ac911de24a",
     "notes": "integrator-owned manifest for pqvcs-build-firewall"
    },
    {
@@ -210,8 +210,8 @@
     "path": "crates/pqvcs-hosted-service/Cargo.toml",
     "role": "workspace-member-manifest",
     "required": true,
-    "bytes": 1847,
-    "sha384": "sha384:ea2ad7eaa79f46c46787f0136a1f6a89bc7aa283eb5d0bacf67085ad4da0ea4ed25065023223f0ddd06e0a524d90e9a4",
+    "bytes": 1739,
+    "sha384": "sha384:f42a1619d022397fc23942c8c871fd799e6b772a585e9836e722825e2ccfce9aad1384ed8db442269ede324b1d671e6a",
     "notes": "integrator-owned manifest for pqvcs-hosted-service"
    },
    {
@@ -394,8 +394,8 @@
    "registryPackageCount": 172,
    "pin": {
     "path": "Cargo.lock",
-    "bytes": 45957,
-    "sha384": "sha384:3fccf6e789d53d1b1d45fc684fae01ab10427da649db0288f83137232d7754eded78f44285b733d2f22ee8612a8a32b6"
+    "bytes": 45981,
+    "sha384": "sha384:a7d571befcc6adc6e4bd184af8c550fcefbbadf2cdf4d980edba8f04f1452e739384e73300cba8a648398b900b599ae1"
    }
   },
   "workspaceManifest": {

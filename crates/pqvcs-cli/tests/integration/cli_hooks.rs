@@ -68,6 +68,7 @@ fn init_colocated_repo(ord: &OrdHarness) {
 fn native_pre_save_hook_runs_before_write_lock_and_formats_before_snapshot() {
     let ord = OrdHarness::new("hook-native-format");
     init_repo(&ord);
+    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "code.txt", b"unformatted\n");
 
     let ord_bin = binary();
@@ -99,6 +100,7 @@ fn native_pre_save_hook_runs_before_write_lock_and_formats_before_snapshot() {
 fn failing_pre_save_hook_aborts_save_and_leaves_oplog_unchanged() {
     let ord = OrdHarness::new("hook-native-fail");
     init_repo(&ord);
+    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"hello\n");
     let ops_before = op_types(&ord);
 
@@ -151,6 +153,7 @@ fn configured_pre_save_hook_runs_and_can_be_unset() {
 fn human_no_verify_skips_hooks_with_warning() {
     let ord = OrdHarness::new("hook-human-no-verify");
     init_repo(&ord);
+    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"wip\n");
 
     let hook = native_hook_path(&ord.work());
@@ -174,6 +177,7 @@ fn human_no_verify_skips_hooks_with_warning() {
 fn agent_runs_hooks_with_scrubbed_key_and_refuses_no_verify() {
     let ord = OrdHarness::new("hook-agent-enforce");
     init_repo(&ord);
+    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"v1\n");
     ok(ord.run(["save", "-m", "baseline"]));
 
@@ -238,6 +242,7 @@ fn hooks_run_at_repo_root_under_c_and_r_invocations() {
     let ord = OrdHarness::new("hook-c-and-r");
     let caller = TestDir::new("hook-caller");
     init_repo(&ord);
+    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
 
     let hook = native_hook_path(&ord.work());
     write_executable_hook(
@@ -327,6 +332,46 @@ fn colocated_git_pre_commit_bridge_is_opt_in_and_respects_core_hooks_path() {
     assert!(!ord.work().join("post-commit-ran.txt").exists());
 }
 
+#[test]
+fn untrusted_native_pre_save_hook_is_skipped_by_default_until_opted_in() {
+    let ord = OrdHarness::new("hook-untrusted-default");
+    init_colocated_repo(&ord);
+
+    let hook = native_hook_path(&ord.work());
+    write_executable_hook(
+        &hook,
+        "#!/bin/sh\nprintf 'HOOK_RAN_MARKER\\n' > \"$ORD_REPO_ROOT/hook-marker.txt\"\n",
+        "@echo off\r\necho HOOK_RAN_MARKER> \"%ORD_REPO_ROOT%\\hook-marker.txt\"\r\n",
+    );
+
+    // Under default .ord/config (allow_tracked_pre_save_hook = false), save
+    // skips .ord/hooks/pre-save with a clear warning and does not execute it.
+    let out = ok(run_colocated(
+        &ord,
+        &["save", "-m", "routine change", "--allow-empty"],
+    ));
+    assert!(
+        !ord.work().join("hook-marker.txt").exists(),
+        "untrusted .ord/hooks/pre-save must not run under default config"
+    );
+    assert!(
+        stderr(&out).contains("allow_tracked_pre_save_hook"),
+        "expected opt-in warning on stderr, got: {}",
+        stderr(&out)
+    );
+
+    // After explicitly opting in, the hook executes on save.
+    ok(run_colocated(
+        &ord,
+        &["config", "set", "allow_tracked_pre_save_hook", "true"],
+    ));
+    ok(run_colocated(
+        &ord,
+        &["save", "-m", "trusted hook save", "--allow-empty"],
+    ));
+    assert!(ord.work().join("hook-marker.txt").is_file());
+}
+
 #[cfg(unix)]
 #[test]
 fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
@@ -336,6 +381,7 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
 
     let ord = OrdHarness::new("hook-non-regular-cli");
     init_repo(&ord);
+    ok(ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]));
     write(&ord, "a.txt", b"data\n");
 
     let hooks_dir = ord.work().join(".ord").join("hooks");
@@ -349,6 +395,21 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
     assert!(stderr(&out).contains("pre-save hook"), "{}", stderr(&out));
     fs::remove_file(&hook).unwrap();
 
+    // Valid symlink to an executable script is also refused without executing it.
+    let external_dir = TestDir::new("hook-symlink-target");
+    let target_script = external_dir.path().join("real-hook.sh");
+    write_executable_hook(
+        &target_script,
+        "#!/bin/sh\necho ran > symlink-executed.txt\n",
+        "",
+    );
+    symlink(&target_script, &hook).unwrap();
+    let out = ord.run(["save", "-m", "valid symlink"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("symlink"), "{}", stderr(&out));
+    assert!(!ord.work().join("symlink-executed.txt").exists());
+    fs::remove_file(&hook).unwrap();
+
     // FIFO is refused without hanging.
     let status = std::process::Command::new("mkfifo")
         .args(["-m", "0700"])
@@ -360,6 +421,21 @@ fn broken_symlink_and_fifo_hooks_are_refused_without_hanging() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("non-regular"), "{}", stderr(&out));
     fs::remove_file(&hook).unwrap();
+
+    // Symlinked parent directory (.ord/hooks) is refused without executing target.
+    let external_hooks = external_dir.path().join("hooks");
+    write_executable_hook(
+        &external_hooks.join("pre-save"),
+        "#!/bin/sh\necho ran > parent-symlink-executed.txt\n",
+        "",
+    );
+    fs::remove_dir(&hooks_dir).unwrap();
+    symlink(&external_hooks, &hooks_dir).unwrap();
+    let out = ord.run(["save", "-m", "symlinked hooks dir"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("symlink"), "{}", stderr(&out));
+    assert!(!ord.work().join("parent-symlink-executed.txt").exists());
+    fs::remove_file(&hooks_dir).unwrap();
 
     // Verify repo is still clean and openable with no save recorded.
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
