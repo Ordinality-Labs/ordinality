@@ -16,7 +16,7 @@ use crate::rehearse::inventory::{self, Request, DEFAULT_LIMIT, MAX_LIMIT};
 use crate::rehearse::pairs::{self, PairsRequest};
 use crate::rehearse::pairs_render;
 use crate::rehearse::render;
-use crate::repo::{LockMode, Repo};
+use crate::repo::LockMode;
 
 /// Subcommands of `ord rehearse`.
 #[derive(Debug, Subcommand)]
@@ -92,7 +92,7 @@ pub fn rehearse(command: &RehearseCommand, ctx: &RunContext) -> Result<(), CliEr
 }
 
 fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let request = Request {
         explicit: args.candidates.clone(),
         github: args.github.clone(),
@@ -114,7 +114,7 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let request = PairsRequest {
         candidates: Request {
             explicit: args.candidates.clone(),

@@ -77,7 +77,7 @@ fn save_with_terminal(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let mut repo = ctx.open_repo(LockMode::Write)?;
     let signer_kind = if LazySigner::new(&repo, key_store, SystemClock.now())?.is_agent() {
         crate::hooks::SignerKind::Agent
     } else {
@@ -96,7 +96,7 @@ fn save_with_terminal(
             // Drop `repo` and its write lock before running any hook subprocess.
             drop(repo);
             crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
-            repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            repo = ctx.open_repo(LockMode::Write)?;
         }
     }
 
@@ -139,7 +139,7 @@ fn save_with_terminal(
         // `repo` and its write lock are dropped before spawning the editor.
         drop(repo);
         let prompted = editor::prompt_message(&template)?;
-        repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        repo = ctx.open_repo(LockMode::Write)?;
         Some(prompted)
     } else {
         args.message.clone()

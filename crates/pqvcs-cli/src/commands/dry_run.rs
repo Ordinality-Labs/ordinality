@@ -60,7 +60,7 @@ pub(crate) fn run_dry_run<T>(
     command: &str,
     f: impl FnOnce(&DryRunState<'_>) -> Result<T, CliError>,
 ) -> Result<T, CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     refuse_git_in_progress(&repo, force)?;
     let idx = super::open_index_read_only(&repo)?;
     warn_dry_run_preflight(&repo, &idx, command)?;

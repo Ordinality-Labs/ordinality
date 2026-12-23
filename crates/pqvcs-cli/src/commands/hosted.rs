@@ -336,7 +336,7 @@ pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError>
         | HostedCommand::DisableSync
         | HostedCommand::EnableSync => LockMode::Write,
     };
-    let repo = Repo::open(ctx.repo_dir(), mode)?;
+    let repo = ctx.open_repo(mode)?;
     match command {
         HostedCommand::Preview(args) => preview(&repo, args, ctx),
         HostedCommand::Enroll(args) => enroll(&repo, args, ctx),

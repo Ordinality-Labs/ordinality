@@ -4,9 +4,12 @@
 //! never contain key bytes or Secret_Key_Text (Requirement 7.9).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStoreError;
+
+use crate::repo::{LockHolder, LockMode};
 
 /// Everything an `ord` command can fail with.
 #[derive(thiserror::Error, Debug)]
@@ -40,9 +43,32 @@ pub enum CliError {
         /// Why the key cannot change after initialization.
         reason: &'static str,
     },
-    /// Another `ord` process held the repository lock for 30 seconds.
-    #[error("the repository is locked by another ord process")]
-    Locked,
+    /// Another process held the repository lock until the wait timeout expired.
+    #[error(
+        "{}",
+        format_locked(.lock_path, *.requested_mode, *.waited, .holder.as_deref())
+    )]
+    Locked {
+        /// Escaped path to the lock file (`.ord/lock`).
+        lock_path: String,
+        /// Lock mode requested by this command.
+        requested_mode: LockMode,
+        /// How long this command waited before giving up.
+        waited: Duration,
+        /// Best-effort metadata about the lock holder from `.ord/lock.owner`.
+        holder: Option<Box<LockHolder>>,
+    },
+    /// `--lock-timeout` or `ORD_LOCK_TIMEOUT` could not be parsed as a valid duration.
+    #[error(
+        "invalid lock timeout '{}': {reason}",
+        crate::display::escape(.value.as_bytes())
+    )]
+    InvalidLockTimeout {
+        /// The raw timeout value that could not be parsed.
+        value: String,
+        /// Why the timeout value was rejected.
+        reason: &'static str,
+    },
     /// A kernel operation failed.
     #[error(transparent)]
     Kernel(#[from] KernelError),
@@ -295,7 +321,8 @@ impl CliError {
             Self::Config { .. } => "invalid_config",
             Self::ConfigUnknownKey(_) => "unknown_config_key",
             Self::ConfigImmutable { .. } => "immutable_config_key",
-            Self::Locked => "locked",
+            Self::Locked { .. } => "locked",
+            Self::InvalidLockTimeout { .. } => "invalid_lock_timeout",
             Self::Kernel(_) => "kernel_error",
             Self::KeyStore(_) => "key_store_error",
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
@@ -351,6 +378,53 @@ impl CliError {
 /// The directory that holds `path` (the path itself if it has no parent).
 fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
+}
+
+/// Formats a wait duration concisely for human lock diagnostics.
+pub(crate) fn format_wait_duration(waited: Duration) -> String {
+    let millis = waited.as_millis();
+    if millis == 0 {
+        return "0s".to_owned();
+    }
+    if millis < 1000 {
+        return format!("{millis}ms");
+    }
+    let secs = waited.as_secs();
+    let subsec_ms = waited.subsec_millis();
+    if subsec_ms == 0 {
+        format!("{secs}s")
+    } else {
+        let tenths = subsec_ms.checked_div(100).unwrap_or(0);
+        if tenths == 0 {
+            format!("{secs}s")
+        } else {
+            format!("{secs}.{tenths}s")
+        }
+    }
+}
+
+fn format_locked(
+    lock_path: &str,
+    requested_mode: LockMode,
+    waited: Duration,
+    holder: Option<&LockHolder>,
+) -> String {
+    let waited_str = format_wait_duration(waited);
+    let mode = requested_mode.as_str();
+    match holder {
+        Some(h) => {
+            let cmd = crate::display::escape(h.command.as_bytes());
+            let holder_mode = crate::display::escape(h.mode.as_bytes());
+            let started_at = crate::display::escape(h.started_at.as_bytes());
+            format!(
+                "the repository is locked ({lock_path}): timed out waiting {waited_str} for {mode} lock (held by PID {}, command '{cmd}', {holder_mode} lock since {started_at}); wait for it to finish, inspect PID {}, or pass --lock-timeout <DURATION> / set ORD_LOCK_TIMEOUT",
+                h.pid, h.pid
+            )
+        }
+        None => format!(
+            "the repository is locked ({lock_path}): timed out waiting {waited_str} for {mode} lock (holder details unavailable); wait for the other process to finish, inspect processes using {lock_path}, or pass --lock-timeout <DURATION> / set ORD_LOCK_TIMEOUT"
+        ),
+    }
 }
 
 fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
@@ -482,5 +556,47 @@ mod tests {
         assert!(shown.contains("assets/logo\\x1b[31m\\x0a.png"), "{shown}");
         assert!(!shown.contains(['\n', '\x1b']));
         assert_eq!(err.stable_kind(), "binary_file");
+    }
+
+    #[test]
+    fn locked_error_renders_holder_details_escapes_control_bytes_and_keeps_stable_kind() {
+        let err = CliError::Locked {
+            lock_path: crate::display::escape(b"/tmp/repo\x1b[31m/.ord/lock"),
+            requested_mode: LockMode::Write,
+            waited: Duration::from_millis(1500),
+            holder: Some(Box::new(LockHolder {
+                pid: 4242,
+                command: "save\x1b[31m\n".to_owned(),
+                mode: "write".to_owned(),
+                started_at: "2026-12-23T15:53:32Z".to_owned(),
+            })),
+        };
+        let shown = err.to_string();
+        assert!(shown.contains("/tmp/repo\\x1b[31m/.ord/lock"), "{shown}");
+        assert!(shown.contains("1.5s"), "{shown}");
+        assert!(shown.contains("write lock"), "{shown}");
+        assert!(shown.contains("PID 4242"), "{shown}");
+        assert!(shown.contains(r"command 'save\x1b[31m\x0a'"), "{shown}");
+        assert!(shown.contains("--lock-timeout"), "{shown}");
+        assert!(shown.contains("ORD_LOCK_TIMEOUT"), "{shown}");
+        assert!(!shown.contains(['\n', '\x1b']));
+        assert_eq!(err.stable_kind(), "locked");
+    }
+
+    #[test]
+    fn locked_error_without_holder_renders_guidance_and_keeps_stable_kind() {
+        let err = CliError::Locked {
+            lock_path: "/tmp/repo/.ord/lock".to_owned(),
+            requested_mode: LockMode::Read,
+            waited: Duration::from_millis(200),
+            holder: None,
+        };
+        let shown = err.to_string();
+        assert!(shown.contains("/tmp/repo/.ord/lock"), "{shown}");
+        assert!(shown.contains("200ms"), "{shown}");
+        assert!(shown.contains("read lock"), "{shown}");
+        assert!(shown.contains("holder details unavailable"), "{shown}");
+        assert!(shown.contains("--lock-timeout"), "{shown}");
+        assert_eq!(err.stable_kind(), "locked");
     }
 }

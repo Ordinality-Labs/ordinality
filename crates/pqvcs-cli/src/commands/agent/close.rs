@@ -167,7 +167,7 @@ pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(),
         revision: Option<ObjectId>,
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = crate::commands::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let mut stderr = io::stderr();

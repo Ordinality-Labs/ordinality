@@ -25,7 +25,7 @@ use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::op_resolve::resolve_op_or_latest;
 use crate::ops::IndexedOp;
-use crate::repo::{LockMode, Repo};
+use crate::repo::LockMode;
 use crate::wc::tree::TreeCache;
 
 /// Subcommands of `ord op`.
@@ -147,7 +147,7 @@ struct PathChange {
 }
 
 fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
     let limit = args
@@ -177,7 +177,7 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
 
@@ -291,7 +291,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
 

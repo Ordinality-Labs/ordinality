@@ -104,7 +104,13 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| io_error(&staging, source))?;
-        finish_snapshot(&root, &key_store, !args.no_git, preflight)
+        finish_snapshot(
+            &root,
+            &key_store,
+            !args.no_git,
+            preflight,
+            ctx.lock_options(),
+        )
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -180,8 +186,9 @@ fn finish_snapshot(
     key_store: &KeyStore,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    lock_options: &crate::repo::LockOptions,
 ) -> Result<(), CliError> {
-    let repo = Repo::open(cwd, LockMode::Write)?;
+    let repo = Repo::open_with_options(cwd, LockMode::Write, lock_options)?;
     let mut idx = super::open_index_write(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;

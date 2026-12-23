@@ -4,6 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::{ArgAction, Parser, Subcommand};
 
@@ -36,7 +37,7 @@ use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
 use crate::commands::{undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
-use crate::repo::Repo;
+use crate::repo::{parse_lock_timeout, LockOptions, Repo};
 use crate::term::{ColorChoice, Presentation, TimeChoice};
 use crate::CliError;
 
@@ -83,6 +84,14 @@ struct Cli {
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
     #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
     time: Option<TimeChoice>,
+    /// Maximum time to wait for the repository lock (e.g. 0s, 500ms, 5s, 2m).
+    #[arg(
+        long = "lock-timeout",
+        value_name = "DURATION",
+        value_parser = parse_lock_timeout,
+        global = true
+    )]
+    lock_timeout: Option<Duration>,
     #[command(subcommand)]
     command: Command,
 }
@@ -208,32 +217,51 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
         FastPath::Status => (
             RunContext::current().and_then(|ctx| {
                 let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
-                status::status(&StatusArgs::default(), &ctx.with_presentation(presentation))
+                let lock_options = LockOptions {
+                    timeout: None,
+                    suppress_wait_notice: false,
+                    command_name: Some("status".to_owned()),
+                };
+                status::status(
+                    &StatusArgs::default(),
+                    &ctx.with_presentation(presentation)
+                        .with_lock_options(lock_options),
+                )
             }),
             None,
         ),
         FastPath::ConfigList { json } => (
             RunContext::current().and_then(|ctx| {
+                let lock_options = LockOptions {
+                    timeout: None,
+                    suppress_wait_notice: json,
+                    command_name: Some("config list".to_owned()),
+                };
                 config::config(
                     &ConfigCommand::List(ConfigListArgs {
                         global: false,
                         local: false,
                         json,
                     }),
-                    &ctx,
+                    &ctx.with_lock_options(lock_options),
                 )
             }),
             json.then_some("config list"),
         ),
         FastPath::ConfigPath { json } => (
             RunContext::current().and_then(|ctx| {
+                let lock_options = LockOptions {
+                    timeout: None,
+                    suppress_wait_notice: json,
+                    command_name: Some("config path".to_owned()),
+                };
                 config::config(
                     &ConfigCommand::Path(ConfigPathArgs {
                         global: false,
                         local: false,
                         json,
                     }),
-                    &ctx,
+                    &ctx.with_lock_options(lock_options),
                 )
             }),
             json.then_some("config path"),
@@ -247,14 +275,16 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             return version::version(a);
         }
     }
-    let presentation = Presentation::resolve(
-        cli.color,
-        cli.no_pager,
-        cli.time,
-        json_command(&cli.command).is_some(),
-    );
+    let is_json = json_command(&cli.command).is_some();
+    let presentation = Presentation::resolve(cli.color, cli.no_pager, cli.time, is_json);
+    let lock_options = LockOptions {
+        timeout: cli.lock_timeout,
+        suppress_wait_notice: is_json,
+        command_name: Some(command_name(&cli.command).to_owned()),
+    };
     let ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?
-        .with_presentation(presentation);
+        .with_presentation(presentation)
+        .with_lock_options(lock_options);
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
@@ -285,6 +315,63 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+    }
+}
+
+fn command_name(command: &Command) -> &'static str {
+    match command {
+        Command::Init(_) => "init",
+        Command::Status(_) => "status",
+        Command::Save(_) => "save",
+        Command::Rebase(_) => "rebase",
+        Command::Merge(_) => "merge",
+        Command::Duplicate(_) => "duplicate",
+        Command::Resolve(_) => "resolve",
+        Command::Restore(_) => "restore",
+        Command::Undo(args) if args.run.is_some() => "undo --run",
+        Command::Undo(_) => "undo",
+        Command::Redo(_) => "redo",
+        Command::Log(_) => "log",
+        Command::Evolog(_) => "evolog",
+        Command::Op(cmd) => match cmd {
+            OpCommand::Log(_) => "op log",
+            OpCommand::Show(_) => "op show",
+            OpCommand::Diff(_) => "op diff",
+        },
+        Command::Who(_) => "who",
+        Command::Verify(_) => "verify",
+        Command::Provenance(_) => "provenance",
+        Command::Gc(_) => "gc",
+        Command::Config(cmd) => match cmd {
+            ConfigCommand::List(_) => "config list",
+            ConfigCommand::Get(_) => "config get",
+            ConfigCommand::Set(_) => "config set",
+            ConfigCommand::Unset(_) => "config unset",
+            ConfigCommand::Path(_) => "config path",
+        },
+        Command::Proof(cmd) => match cmd {
+            ProofCommand::Create(_) => "proof create",
+            ProofCommand::Warrant(_) => "proof warrant",
+            ProofCommand::Verify(_) => "proof verify",
+            ProofCommand::Show(_) => "proof show",
+            ProofCommand::Protect(_) => "proof protect",
+        },
+        Command::Version(_) => "version",
+        Command::Agent(args) => match &args.subcommand {
+            Some(AgentCommand::List(_)) => "agent list",
+            Some(AgentCommand::Show(_)) => "agent show",
+            Some(AgentCommand::Diff(_)) => "agent diff",
+            Some(AgentCommand::Policy(_)) => "agent policy",
+            Some(AgentCommand::Close(_)) => "agent close",
+            None => "agent",
+        },
+        Command::Hosted(_) => "hosted",
+        Command::Git(_) => "git",
+        Command::File(_) => "file",
+        Command::Blame(_) => "blame",
+        Command::Tag(_) => "tag",
+        Command::Key(_) => "key",
+        Command::Rehearse(_) => "rehearse",
     }
 }
 

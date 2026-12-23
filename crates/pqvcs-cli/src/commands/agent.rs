@@ -216,7 +216,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
             "ord agent cannot start inside an agent run",
         ));
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let layered = LayeredPreferences::load(Some(repo.dir()))?;
     let policy = resolve_agent_policy(
         &layered,
@@ -343,7 +343,7 @@ fn run_agent(args: &AgentArgs, ctx: &RunContext) -> Result<i32, CliError> {
     // end Operation, both as the Agent_Key. When the Delegation expired while
     // the child ran, nothing more is recorded and the next writing command
     // closes the run as dead.
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     if SystemClock.now() < expiry {
         end_run(&repo, &mut idx, &agent)?;
@@ -852,7 +852,7 @@ fn format_duration(secs: Option<u64>) -> String {
 
 /// Lists recorded agent runs under a shared read lock without mutating state.
 fn agent_list(args: &AgentListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
 
     let run_index = RunListIndex::build(&idx);
@@ -976,7 +976,7 @@ fn style_run_status(status: RunStatus, text: &str, style: crate::term::Style) ->
 /// Shows metadata, changed files with diffstats, and operation timeline for one
 /// agent run under a shared read lock.
 fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
 
     let start = resolve_run(&idx, &args.run)?;

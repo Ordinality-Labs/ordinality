@@ -186,9 +186,13 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
     let inner = dir.0.join("inner");
     fs::create_dir(&inner).unwrap();
     let uid = rustix::process::geteuid().as_raw().wrapping_add(1);
-    let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, meta| {
-        require_owner(path, meta, uid)
-    });
+    let result = Repo::open_checked(
+        &inner,
+        LockMode::Write,
+        Duration::ZERO,
+        &LockOptions::default(),
+        |path, meta| require_owner(path, meta, uid),
+    );
     assert!(matches!(
         result,
         Err(CliError::Io { path, source })
@@ -205,9 +209,13 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
     fs::create_dir(&inner).unwrap();
     let wrong_user = wrong_user_sid();
     let mut checker = WindowsOwnerChecker::new(wrong_user);
-    let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, file| {
-        checker.check_handle(path, file)
-    });
+    let result = Repo::open_checked(
+        &inner,
+        LockMode::Write,
+        Duration::ZERO,
+        &LockOptions::default(),
+        |path, file| checker.check_handle(path, file),
+    );
     assert!(matches!(
         result,
         Err(CliError::Io { path, source })
@@ -357,7 +365,12 @@ fn open_refuses_an_unknown_config_value_without_waiting_for_the_lock() {
         .replace("sha384", "md5");
     fs::write(&config, text).unwrap();
     let started = Instant::now();
-    let r = Repo::open_with(&dir.0, LockMode::Write, Duration::from_secs(20));
+    let r = Repo::open_with(
+        &dir.0,
+        LockMode::Write,
+        Duration::from_secs(20),
+        &LockOptions::default(),
+    );
     assert!(
         matches!(r, Err(CliError::Config { ref value, .. }) if value == "md5"),
         "{r:?}"
@@ -372,25 +385,35 @@ fn a_second_writer_gives_up_with_locked_and_readers_share() {
     let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let wait = Duration::from_millis(250);
     let started = Instant::now();
+    let opts = LockOptions::default();
     assert!(matches!(
-        Repo::open_with(&dir.0, LockMode::Write, wait),
-        Err(CliError::Locked)
+        Repo::open_with(&dir.0, LockMode::Write, wait, &opts),
+        Err(CliError::Locked {
+            requested_mode: LockMode::Write,
+            ..
+        })
     ));
     assert!(started.elapsed() >= wait);
     assert!(matches!(
-        Repo::open_with(&dir.0, LockMode::Read, wait),
-        Err(CliError::Locked)
+        Repo::open_with(&dir.0, LockMode::Read, wait, &opts),
+        Err(CliError::Locked {
+            requested_mode: LockMode::Read,
+            ..
+        })
     ));
     drop(writer);
 
-    let r1 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
-    let r2 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
+    let r1 = Repo::open_with(&dir.0, LockMode::Read, wait, &opts).unwrap();
+    let r2 = Repo::open_with(&dir.0, LockMode::Read, wait, &opts).unwrap();
     assert!(matches!(
-        Repo::open_with(&dir.0, LockMode::Write, wait),
-        Err(CliError::Locked)
+        Repo::open_with(&dir.0, LockMode::Write, wait, &opts),
+        Err(CliError::Locked {
+            requested_mode: LockMode::Write,
+            ..
+        })
     ));
     drop((r1, r2));
-    assert!(Repo::open_with(&dir.0, LockMode::Write, wait).is_ok());
+    assert!(Repo::open_with(&dir.0, LockMode::Write, wait, &opts).is_ok());
 }
 
 #[test]
@@ -399,7 +422,13 @@ fn a_waiting_writer_gets_the_lock_when_the_holder_lets_go() {
     let holder = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let root = dir.0.clone();
     let waiter = std::thread::spawn(move || {
-        Repo::open_with(&root, LockMode::Write, Duration::from_secs(20)).map(|_| ())
+        Repo::open_with(
+            &root,
+            LockMode::Write,
+            Duration::from_secs(20),
+            &LockOptions::default(),
+        )
+        .map(|_| ())
     });
     std::thread::sleep(Duration::from_millis(300));
     drop(holder);
@@ -715,4 +744,188 @@ fn open_rejects_symlinked_config_lock_and_oplog() {
             );
         }
     }
+}
+
+#[test]
+fn parse_lock_timeout_accepts_valid_units_and_rejects_invalid_inputs() {
+    assert_eq!(parse_lock_timeout("0").unwrap(), Duration::ZERO);
+    assert_eq!(parse_lock_timeout("0s").unwrap(), Duration::ZERO);
+    assert_eq!(
+        parse_lock_timeout("500ms").unwrap(),
+        Duration::from_millis(500)
+    );
+    assert_eq!(parse_lock_timeout("5s").unwrap(), Duration::from_secs(5));
+    assert_eq!(parse_lock_timeout("2m").unwrap(), Duration::from_secs(120));
+    assert_eq!(parse_lock_timeout("1h").unwrap(), Duration::from_secs(3600));
+    assert_eq!(
+        parse_lock_timeout(" 10s ").unwrap(),
+        Duration::from_secs(10)
+    );
+
+    for bad in [
+        "",
+        "   ",
+        "-1s",
+        "5",
+        "5d",
+        "abc",
+        "1.5s",
+        "999999999999999999999h",
+    ] {
+        assert!(
+            parse_lock_timeout(bad).is_err(),
+            "expected error for {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn resolve_lock_wait_honors_precedence_and_errors_on_invalid_env() {
+    let mut guard = crate::env::EnvGuard::new();
+    guard.remove(LOCK_TIMEOUT_ENV);
+    guard.remove(LOCK_WAIT_ENV);
+
+    assert_eq!(resolve_lock_wait(None).unwrap(), LOCK_WAIT);
+
+    guard.set(LOCK_WAIT_ENV, "250");
+    assert_eq!(resolve_lock_wait(None).unwrap(), Duration::from_millis(250));
+
+    guard.set(LOCK_TIMEOUT_ENV, "5s");
+    assert_eq!(resolve_lock_wait(None).unwrap(), Duration::from_secs(5));
+
+    assert_eq!(
+        resolve_lock_wait(Some(Duration::from_millis(1200))).unwrap(),
+        Duration::from_millis(1200)
+    );
+
+    guard.set(LOCK_TIMEOUT_ENV, "not-a-duration");
+    assert_eq!(
+        resolve_lock_wait(Some(Duration::ZERO)).unwrap(),
+        Duration::ZERO
+    );
+    assert!(matches!(
+        resolve_lock_wait(None),
+        Err(CliError::InvalidLockTimeout { ref value, .. }) if value == "not-a-duration"
+    ));
+}
+
+#[test]
+fn lock_owner_is_written_atomically_removed_on_drop_and_stale_file_is_ignored() {
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let ord_dir = repo.dir().to_path_buf();
+    let owner_path = ord_dir.join(LOCK_OWNER_FILE);
+
+    let holder = read_lock_owner(&ord_dir).expect("init write lock writes lock.owner");
+    assert_eq!(holder.pid, std::process::id());
+    assert_eq!(holder.command, "init");
+    assert_eq!(holder.mode, "write");
+    assert!(holder.started_at.ends_with('Z'), "{}", holder.started_at);
+
+    drop(repo);
+    assert!(!owner_path.exists(), "lock.owner should be removed on drop");
+
+    // Stale or corrupt lock.owner must not block opening the repository.
+    fs::write(&owner_path, "pid = 999999\ncommand = stale\nmode = write\n").unwrap();
+    let opts = LockOptions {
+        timeout: Some(Duration::from_secs(1)),
+        suppress_wait_notice: true,
+        command_name: Some("save".to_owned()),
+    };
+    let writer = Repo::open_with_options(&dir.0, LockMode::Write, &opts).unwrap();
+    let updated = read_lock_owner(&ord_dir).expect("writer replaces stale lock.owner");
+    assert_eq!(updated.pid, std::process::id());
+    assert_eq!(updated.command, "save");
+    drop(writer);
+    assert!(!owner_path.exists());
+
+    // Malformed lock.owner returns None on read and does not block open.
+    fs::write(&owner_path, "garbage without pid").unwrap();
+    assert_eq!(read_lock_owner(&ord_dir), None);
+    let reader = Repo::open(&dir.0, LockMode::Read).unwrap();
+    drop(reader);
+}
+
+#[test]
+fn delayed_wait_notice_emits_once_and_respects_suppression_and_short_timeout() {
+    let dir = TestDir::new();
+    let init_repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let ord_dir = init_repo.dir().to_path_buf();
+    let lock_path = ord_dir.join("lock");
+    drop(init_repo);
+
+    let opts = LockOptions {
+        timeout: Some(Duration::from_secs(1)),
+        suppress_wait_notice: true,
+        command_name: Some("save\x1b[31m".to_owned()),
+    };
+    let _holder = Repo::open_with_options(&dir.0, LockMode::Write, &opts).unwrap();
+
+    // Emits exactly once when wait > notice_delay and not suppressed.
+    let (file, _) = open_file_nofollow(&lock_path, FileAccess::Read).unwrap();
+    let mut notices = Vec::new();
+    let err = lock_open_file_with_notice(
+        &ord_dir,
+        &lock_path,
+        file,
+        LockMode::Read,
+        Duration::from_millis(350),
+        Duration::from_millis(100),
+        false,
+        |n| notices.push(n.to_owned()),
+    )
+    .unwrap_err();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("read lock"), "{}", notices[0]);
+    assert!(
+        notices[0].contains(&format!("PID {}", std::process::id())),
+        "{}",
+        notices[0]
+    );
+    assert!(
+        notices[0].contains(r"command 'save\x1b[31m'"),
+        "{}",
+        notices[0]
+    );
+    assert!(!notices[0].contains('\x1b'));
+    assert!(matches!(
+        err,
+        CliError::Locked {
+            requested_mode: LockMode::Read,
+            holder: Some(_),
+            ..
+        }
+    ));
+
+    // Suppressed when suppress_wait_notice is true.
+    let (file, _) = open_file_nofollow(&lock_path, FileAccess::Read).unwrap();
+    let mut suppressed = Vec::new();
+    let _ = lock_open_file_with_notice(
+        &ord_dir,
+        &lock_path,
+        file,
+        LockMode::Read,
+        Duration::from_millis(250),
+        Duration::from_millis(50),
+        true,
+        |n| suppressed.push(n.to_owned()),
+    )
+    .unwrap_err();
+    assert!(suppressed.is_empty(), "{suppressed:?}");
+
+    // Suppressed when wait <= notice_delay.
+    let (file, _) = open_file_nofollow(&lock_path, FileAccess::Read).unwrap();
+    let mut short = Vec::new();
+    let _ = lock_open_file_with_notice(
+        &ord_dir,
+        &lock_path,
+        file,
+        LockMode::Read,
+        Duration::from_millis(100),
+        Duration::from_millis(100),
+        false,
+        |n| short.push(n.to_owned()),
+    )
+    .unwrap_err();
+    assert!(short.is_empty(), "{short:?}");
 }

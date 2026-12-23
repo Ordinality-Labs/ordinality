@@ -48,7 +48,7 @@ pub struct WhoArgs {
 
 /// Shows the device key, or who changed a path (Requirements 15.4, 15.5).
 pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let limit = args
         .count
         .map_or(usize::MAX, |n| usize::try_from(n).unwrap_or(usize::MAX));

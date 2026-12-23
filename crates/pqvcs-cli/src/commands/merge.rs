@@ -101,7 +101,7 @@ fn merge_with_terminal(
     }
     let message = if args.message.is_none() && is_terminal {
         let prompt = {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let repo = ctx.open_repo(LockMode::Write)?;
             refuse_git_in_progress(&repo, args.force)?;
             let mut idx = super::open_index_write(&repo)?;
             let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
@@ -131,7 +131,7 @@ fn merge_with_terminal(
     } else {
         args.message.clone()
     };
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;

@@ -88,11 +88,15 @@ ord undo
 
 After the first `ord undo`, `bad.txt` is still there. After the second, `bad.txt` is gone. `ord log --ops` shows the snapshot and the save as two operations.
 
-Only one writer uses a repository at a time. A second writer waits up to 30 seconds, then fails with:
+Only one writer uses a repository at a time. When a command must wait for `.ord/lock` (either a writer waiting on any active holder, or a reader waiting on a writer), it stays quiet for the first second so brief contention finishes silently. If contention lasts past 1 second in text mode, `ord` prints one notice on stderr naming the requested lock mode, lock path, and best-effort holder PID and command (recorded in the sibling `.ord/lock.owner` file when a writer acquires the lock). Wait notices are suppressed in `--json` mode and whenever the configured timeout is 1 second or less.
+
+By default, a contending command waits up to 30 seconds before exiting with status 1 and a diagnostic naming the lock path, requested mode, waited duration, holder PID and command (when available), and recovery steps:
 
 ```text
-ord: the repository is locked by another ord process
+ord: the repository is locked (/path/to/repo/.ord/lock): timed out waiting 30s for write lock (held by PID 12345, command 'save', write lock since 2026-12-23T15:53:32Z); wait for it to finish, inspect PID 12345, or pass --lock-timeout <DURATION> / set ORD_LOCK_TIMEOUT
 ```
+
+Override the wait timeout with the global `--lock-timeout <DURATION>` flag (for example `--lock-timeout 0s`, `--lock-timeout 500ms`, or `--lock-timeout 2m`) or the `ORD_LOCK_TIMEOUT` environment variable (`--lock-timeout` takes precedence over `ORD_LOCK_TIMEOUT`). The OS lock on `.ord/lock` remains the sole mutual-exclusion authority; `.ord/lock.owner` is diagnostic only and stale or missing metadata never blocks a command.
 
 Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations. These are:
 

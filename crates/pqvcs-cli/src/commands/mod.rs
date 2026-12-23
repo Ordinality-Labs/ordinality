@@ -65,7 +65,7 @@ use crate::git::sync::ExportSummary;
 use crate::keys::SignerProvider;
 use crate::ops::OpIndex;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
-use crate::repo::Repo;
+use crate::repo::{LockMode, LockOptions, Repo};
 use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
@@ -90,6 +90,7 @@ pub struct RunContext {
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
     presentation: Presentation,
+    lock_options: LockOptions,
 }
 
 impl RunContext {
@@ -144,6 +145,7 @@ impl RunContext {
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
                 presentation: Presentation::plain(),
+                lock_options: LockOptions::default(),
             });
         }
         if let Some(repo_path) = repository {
@@ -162,6 +164,7 @@ impl RunContext {
                 external_dir: caller_abs,
                 child_dir: None,
                 presentation: Presentation::plain(),
+                lock_options: LockOptions::default(),
             });
         }
         Ok(Self {
@@ -169,6 +172,7 @@ impl RunContext {
             external_dir: caller_abs,
             child_dir: None,
             presentation: Presentation::plain(),
+            lock_options: LockOptions::default(),
         })
     }
 
@@ -212,6 +216,24 @@ impl RunContext {
     /// Resolved terminal presentation settings (color, pager, and timestamp format).
     pub const fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Attaches repository lock options (timeout, wait-notice suppression, and
+    /// subcommand name) to this run context.
+    pub fn with_lock_options(mut self, lock_options: LockOptions) -> Self {
+        self.lock_options = lock_options;
+        self
+    }
+
+    /// Repository lock options for this run context.
+    pub fn lock_options(&self) -> &LockOptions {
+        &self.lock_options
+    }
+
+    /// Opens the repository at [`Self::repo_dir`] with `mode` and this
+    /// context's [`LockOptions`].
+    pub fn open_repo(&self, mode: LockMode) -> Result<Repo, CliError> {
+        Repo::open_with_options(self.repo_dir(), mode, &self.lock_options)
     }
 }
 

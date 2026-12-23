@@ -122,7 +122,7 @@ impl ProvenanceReport {
 /// Runs `ord provenance <REVSET>` under a shared read lock without taking a
 /// working-copy snapshot.
 pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let verification = verify::verify_repo(&repo)?;
     if let Some(warning) = verify::tail_warning(&verification.report) {
         eprintln!("ord: warning: {warning}");

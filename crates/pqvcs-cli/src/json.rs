@@ -41,17 +41,58 @@ pub fn try_success_stream<E>(
 /// One runtime-error envelope, terminated by a newline. `message` is a human
 /// diagnostic; `error.kind` is the stable machine-readable field.
 pub fn error(command: &str, error: &CliError) -> String {
+    let extra_fields = match error {
+        CliError::Locked {
+            lock_path,
+            requested_mode,
+            waited,
+            holder,
+        } => {
+            let waited_ms = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
+            let mut fields = vec![
+                ("lock_path", Json::text(lock_path.clone())),
+                ("requested_mode", Json::text(requested_mode.as_str())),
+                ("waited_ms", Json::Number(waited_ms)),
+            ];
+            if let Some(h) = holder {
+                fields.push((
+                    "holder",
+                    Json::Object(vec![
+                        ("pid", Json::Number(u64::from(h.pid))),
+                        (
+                            "command",
+                            Json::text(crate::display::escape(h.command.as_bytes())),
+                        ),
+                        (
+                            "mode",
+                            Json::text(crate::display::escape(h.mode.as_bytes())),
+                        ),
+                        (
+                            "started_at",
+                            Json::text(crate::display::escape(h.started_at.as_bytes())),
+                        ),
+                    ]),
+                ));
+            }
+            fields
+        }
+        _ => Vec::new(),
+    };
     pqvcs_kernel::json::error_envelope(
         SCHEMA,
         command,
         error.stable_kind(),
         error.to_string(),
-        Vec::new(),
+        extra_fields,
     )
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use crate::repo::{LockHolder, LockMode};
+
     use super::*;
 
     #[test]
@@ -70,5 +111,36 @@ mod tests {
             });
         });
         assert_eq!(streamed, dom);
+    }
+
+    #[test]
+    fn locked_error_envelope_includes_additive_lock_metadata() {
+        let err = CliError::Locked {
+            lock_path: "/tmp/repo/.ord/lock".to_owned(),
+            requested_mode: LockMode::Read,
+            waited: Duration::from_millis(2000),
+            holder: Some(Box::new(LockHolder {
+                pid: 1234,
+                command: "save".to_owned(),
+                mode: "write".to_owned(),
+                started_at: "2026-12-23T15:53:32Z".to_owned(),
+            })),
+        };
+        let rendered = error("verify", &err);
+        assert!(rendered.ends_with('\n'));
+        assert!(rendered.contains("\"kind\":\"locked\""), "{rendered}");
+        assert!(
+            rendered.contains("\"lock_path\":\"/tmp/repo/.ord/lock\""),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("\"requested_mode\":\"read\""),
+            "{rendered}"
+        );
+        assert!(rendered.contains("\"waited_ms\":2000"), "{rendered}");
+        assert!(
+            rendered.contains("\"holder\":{\"pid\":1234,\"command\":\"save\",\"mode\":\"write\",\"started_at\":\"2026-12-23T15:53:32Z\"}"),
+            "{rendered}"
+        );
     }
 }
