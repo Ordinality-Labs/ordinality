@@ -329,7 +329,7 @@ mod tests {
     impl TempDir {
         fn new(label: &str) -> Self {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
+            let path = crate::test_tmp::temp_root().join(format!(
                 "pqvcs-proof-protect-{}-{label}-{id}",
                 std::process::id()
             ));

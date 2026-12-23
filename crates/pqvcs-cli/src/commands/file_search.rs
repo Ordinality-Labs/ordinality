@@ -73,6 +73,28 @@ impl PatternMatcher {
             Self::Regex(nfa) => nfa.is_match(line),
         }
     }
+
+    /// Counts non-overlapping occurrences of a fixed-string pattern in
+    /// `haystack`. Returns `0` for empty needles or regex patterns.
+    pub(crate) fn count_literal_occurrences(&self, haystack: &[u8]) -> usize {
+        match self {
+            Self::Fixed {
+                needle,
+                ignore_case,
+            } => {
+                if needle.is_empty() {
+                    return 0;
+                }
+                if *ignore_case {
+                    let folded = String::from_utf8_lossy(haystack).to_lowercase();
+                    count_non_overlapping(folded.as_bytes(), needle)
+                } else {
+                    count_non_overlapping(haystack, needle)
+                }
+            }
+            Self::Regex(_) => 0,
+        }
+    }
 }
 
 fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
@@ -83,6 +105,26 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
         return false;
     }
     haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn count_non_overlapping(haystack: &[u8], needle: &[u8]) -> usize {
+    let nlen = needle.len();
+    if nlen == 0 || nlen > haystack.len() {
+        return 0;
+    }
+    let mut count = 0usize;
+    let mut pos = 0usize;
+    while let Some(remaining) = haystack.get(pos..) {
+        if remaining.len() < nlen {
+            break;
+        }
+        let Some(offset) = remaining.windows(nlen).position(|w| w == needle) else {
+            break;
+        };
+        count = count.saturating_add(1);
+        pos = pos.saturating_add(offset).saturating_add(nlen);
+    }
+    count
 }
 
 /// One NFA instruction.
@@ -850,5 +892,25 @@ mod tests {
         let punct = PatternMatcher::compile(r"a\.b\(c\)\[\-\]\_\\", false, false).unwrap();
         assert!(punct.is_match(br"a.b(c)[-]_\"));
         assert!(!punct.is_match(br"axb(c)[-]_\"));
+    }
+
+    #[test]
+    fn literal_occurrence_counter_is_non_overlapping() {
+        let m = PatternMatcher::compile("aa", true, false).unwrap();
+        assert_eq!(m.count_literal_occurrences(b""), 0);
+        assert_eq!(m.count_literal_occurrences(b"a"), 0);
+        assert_eq!(m.count_literal_occurrences(b"aa"), 1);
+        assert_eq!(m.count_literal_occurrences(b"aaa"), 1);
+        assert_eq!(m.count_literal_occurrences(b"aaaa"), 2);
+        assert_eq!(m.count_literal_occurrences(b"baaaabaa"), 3);
+
+        let empty = PatternMatcher::compile("", true, false).unwrap();
+        assert_eq!(empty.count_literal_occurrences(b"anything"), 0);
+
+        let ci = PatternMatcher::compile("ab", true, true).unwrap();
+        assert_eq!(ci.count_literal_occurrences(b"ABabAb"), 3);
+
+        let re = PatternMatcher::compile("a+", false, false).unwrap();
+        assert_eq!(re.count_literal_occurrences(b"aaa"), 0);
     }
 }

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
-    parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord, HeadState,
+    parse_commit_body, GitCommitRecord, GitId, GitObjectType, GitSyncRecord, HeadState, Origin,
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -751,6 +751,47 @@ fn recorded_target_tree(
     Ok(None)
 }
 
+/// Resolves a reusable `(git_tree, ord_tree)` base pair for staged index rescue
+/// from a recorded [`Origin::Exported`] commit without foreign entries.
+///
+/// Returns `None` when replacement refs may apply (because rescue reads without
+/// replacements), when the commit is unmapped, when it has `foreign_entries`,
+/// or when it was `Origin::Observed` (whose Ordinality tree may contain HFS
+/// repository aliases that rescue must skip with warnings).
+fn recorded_rescue_base(
+    repo: &Repo,
+    mapping: &Mapping,
+    planned: &GitSyncRecord,
+    allow_recorded: bool,
+    commit: &GitId,
+) -> Result<Option<(GitId, ObjectId)>, CliError> {
+    if !allow_recorded {
+        return Ok(None);
+    }
+    let mut record_ids = Vec::new();
+    if let Some(record_id) = mapping.commit_record(commit) {
+        record_ids.push(record_id.clone());
+    }
+    for record_id in &planned.commits {
+        if !record_ids.contains(record_id) {
+            record_ids.push(record_id.clone());
+        }
+    }
+    for record_id in record_ids {
+        let record: GitCommitRecord = load(repo, &record_id)?;
+        if record.id == *commit {
+            if record.origin != Origin::Exported || !record.foreign_entries().is_empty() {
+                return Ok(None);
+            }
+            let parsed =
+                parse_commit_body(commit.format(), &record.body).map_err(KernelError::from)?;
+            let change: Change = load(repo, &record.revision)?;
+            return Ok(Some((parsed.tree, change.tree)));
+        }
+    }
+    Ok(None)
+}
+
 fn working_copy_matches_first_parent(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
     let view = current_view(repo, idx)?;
     let working: Change = load(repo, &view.working_copy)?;
@@ -941,7 +982,26 @@ fn perform_index_update(
                         captured
                     }
                     CaptureOutcome::Rescue(captured) => {
-                        ensure_rescue(repo, idx, signer, git, cfg, &captured.staged, marker)?;
+                        let base = match &reset.target {
+                            ResetTarget::Commit(commit) => recorded_rescue_base(
+                                repo,
+                                mapping,
+                                planned,
+                                allow_recorded,
+                                commit,
+                            )?,
+                            ResetTarget::Empty => None,
+                        };
+                        ensure_rescue(
+                            repo,
+                            idx,
+                            signer,
+                            git,
+                            cfg,
+                            &captured.staged,
+                            base.as_ref().map(|(g, o)| (g, o)),
+                            marker,
+                        )?;
                         checked = Some(captured.staged.clone());
                         captured
                     }
@@ -1090,7 +1150,26 @@ fn perform_index_update(
                 )? {
                     CaptureOutcome::Clean(captured) => captured,
                     CaptureOutcome::Rescue(captured) => {
-                        ensure_rescue(repo, idx, signer, git, cfg, &captured.staged, marker)?;
+                        let base = match old_commit {
+                            Some(commit) => recorded_rescue_base(
+                                repo,
+                                mapping,
+                                planned,
+                                allow_recorded,
+                                commit,
+                            )?,
+                            None => None,
+                        };
+                        ensure_rescue(
+                            repo,
+                            idx,
+                            signer,
+                            git,
+                            cfg,
+                            &captured.staged,
+                            base.as_ref().map(|(g, o)| (g, o)),
+                            marker,
+                        )?;
                         checked_tree = Some(captured.staged.clone());
                         captured
                     }
