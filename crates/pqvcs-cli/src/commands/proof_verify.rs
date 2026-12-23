@@ -641,7 +641,7 @@ mod tests {
 
     impl TempDir {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir()
+            let path = crate::test_tmp::temp_root()
                 .join(format!("pqvcs-proof-verify-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();

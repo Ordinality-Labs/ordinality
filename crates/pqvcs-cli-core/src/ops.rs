@@ -822,7 +822,7 @@ pub mod test_support {
         #[allow(clippy::new_without_default)]
         pub fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
+            let path = crate::test_tmp::temp_root().join(format!(
                 "sor-ops-test-{}-{n}-{}",
                 std::process::id(),
                 hex::encode(ChangeId::random().unwrap().0)

@@ -17,15 +17,15 @@ fn record_parsed_git_tree_miss() {
 }
 
 #[cfg(test)]
-pub(super) fn take_parsed_git_tree_misses() -> usize {
+pub(in crate::git) fn take_parsed_git_tree_misses() -> usize {
     PARSED_GIT_TREE_MISSES.with(|count| count.replace(0))
 }
 
 /// Bounded session cache of parsed Git tree entries keyed by [`GitId`].
 /// Shared across `attribute_probe_tree`, `validate_git_tree_budget`,
-/// `Conversion::enter_directory`, and `flatten_git_tree` so each changed Git
-/// tree is read over `CatFile` and parsed at most once.
-pub(super) struct ParsedGitTreeCache {
+/// `Conversion::enter_directory`, `flatten_git_tree`, and staged index rescue
+/// so each changed Git tree is read over `CatFile` and parsed at most once.
+pub(in crate::git) struct ParsedGitTreeCache {
     pub(super) entries: HashMap<GitId, Rc<[GitTreeEntry]>>,
     pub(super) order: VecDeque<(GitId, usize)>,
     pub(super) total_entries: usize,
@@ -40,7 +40,7 @@ impl Default for ParsedGitTreeCache {
 }
 
 impl ParsedGitTreeCache {
-    pub(super) fn with_limits(max_trees: usize, max_entries: usize) -> Self {
+    pub(in crate::git) fn with_limits(max_trees: usize, max_entries: usize) -> Self {
         Self {
             entries: HashMap::new(),
             order: VecDeque::new(),
@@ -69,7 +69,7 @@ impl ParsedGitTreeCache {
         }
     }
 
-    pub(super) fn get_or_parse(
+    pub(in crate::git) fn get_or_parse(
         &mut self,
         reader: &mut CatFile,
         format: ObjectFormat,
@@ -86,7 +86,7 @@ impl ParsedGitTreeCache {
         Ok(parsed)
     }
 
-    pub(super) fn get_or_parse_optional(
+    pub(in crate::git) fn get_or_parse_optional(
         &mut self,
         reader: &mut CatFile,
         format: ObjectFormat,

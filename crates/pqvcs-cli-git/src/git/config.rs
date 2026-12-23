@@ -62,6 +62,8 @@ pub struct GitConfig {
     pub name: Option<Vec<u8>>,
     /// The configured commit identity email, if set.
     pub email: Option<Vec<u8>>,
+    /// The configured commit editor (`core.editor`), if set.
+    pub editor: Option<Vec<u8>>,
     /// The global excludes file to read, if any.
     pub excludes_file: Option<PathBuf>,
     /// The global attributes file, if configured.
@@ -412,6 +414,7 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
         ignorecase: false,
         name: None,
         email: None,
+        editor: None,
         excludes_file: default_config_file("ignore"),
         attributes_file: default_config_file("attributes"),
         object_format: ObjectFormat::Sha1,
@@ -446,6 +449,12 @@ fn effective_config(entries: &[ConfigEntry]) -> Result<GitConfig, CliError> {
             config.name = Some(entry.value.clone());
         } else if key == b"user.email" {
             config.email = Some(entry.value.clone());
+        } else if key == b"core.editor" {
+            if entry.has_value && !entry.value.is_empty() {
+                config.editor = Some(entry.value.clone());
+            } else {
+                config.editor = None;
+            }
         } else if key == b"core.excludesfile" {
             config.excludes_file = optional_config_path(entry)?;
         } else if key == b"core.attributesfile" {
@@ -763,7 +772,7 @@ fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
 /// is printable ASCII even when a path or identity is not.
 fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
-    line(&mut out, "format", "2");
+    line(&mut out, "format", "3");
     line(
         &mut out,
         "version",
@@ -795,6 +804,11 @@ fn render_cache(cache: &Cache) -> String {
     line(&mut out, "ignorecase", bool_text(cache.config.ignorecase));
     line(&mut out, "name", &render_option_bytes(&cache.config.name));
     line(&mut out, "email", &render_option_bytes(&cache.config.email));
+    line(
+        &mut out,
+        "editor",
+        &render_option_bytes(&cache.config.editor),
+    );
     line(
         &mut out,
         "excludes_file",
@@ -932,6 +946,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     let mut ignorecase = None;
     let mut name = None;
     let mut email = None;
+    let mut editor = None;
     let mut excludes_file = None;
     let mut attributes_file = None;
     let mut object_format = None;
@@ -950,7 +965,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
     for text_line in body.split('\n') {
         let (key, value) = text_line.split_once(" = ")?;
         match key {
-            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "2")?)?,
+            "format" => set_once(&mut format, parse_exact_bool_or_u64(value, "3")?)?,
             "version" => set_once(&mut version, parse_cache_version(value)?)?,
             "binary" => set_once(&mut binary, parse_file_key(value)?)?,
             "autocrlf" => set_once(&mut autocrlf, parse_cache_autocrlf(value)?)?,
@@ -959,6 +974,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             "ignorecase" => set_once(&mut ignorecase, parse_cache_bool(value)?)?,
             "name" => set_once(&mut name, parse_option_bytes(value)?)?,
             "email" => set_once(&mut email, parse_option_bytes(value)?)?,
+            "editor" => set_once(&mut editor, parse_option_bytes(value)?)?,
             "excludes_file" => set_once(&mut excludes_file, parse_option_path(value)?)?,
             "attributes_file" => set_once(&mut attributes_file, parse_option_path(value)?)?,
             "object_format" => set_once(&mut object_format, parse_cache_object_format(value)?)?,
@@ -1000,6 +1016,7 @@ fn parse_cache(bytes: &[u8]) -> Option<Cache> {
             ignorecase: ignorecase?,
             name: name?,
             email: email?,
+            editor: editor?,
             excludes_file: excludes_file?,
             attributes_file: attributes_file?,
             object_format: object_format?,

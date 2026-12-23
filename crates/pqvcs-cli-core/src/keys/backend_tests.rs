@@ -13,7 +13,7 @@ struct TestDir(PathBuf);
 impl TestDir {
     fn new() -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
+        let path = crate::test_tmp::temp_root().join(format!(
             "ord-keys-test-{}-{n}-{}",
             std::process::id(),
             hex::encode(pqvcs_kernel::history::ChangeId::random().unwrap().0)

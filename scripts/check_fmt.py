@@ -42,31 +42,63 @@ class RustfmtJobResult:
 
 def load_workspace_packages(
     workspace_dir: Path,
+    metadata_path: Path | None = None,
 ) -> tuple[Path, list[MemberPackage]]:
-    """Query Cargo metadata for all `[workspace].members` packages."""
-    proc = subprocess.run(
-        ["cargo", "metadata", "--no-deps", "--format-version", "1"],
-        cwd=workspace_dir,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        check=False,
-    )
-    if proc.returncode != 0:
-        if proc.stderr:
-            sys.stderr.write(proc.stderr)
+    """Query Cargo metadata (or read a precomputed JSON file) for `[workspace].members`."""
+    if metadata_path is not None:
+        try:
+            raw_metadata = metadata_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            raise
+        except (OSError, UnicodeDecodeError) as exc:
+            raise RuntimeError(
+                f"failed to read metadata file {metadata_path}: {exc}"
+            ) from exc
+    else:
+        proc = subprocess.run(
+            ["cargo", "metadata", "--no-deps", "--format-version", "1"],
+            cwd=workspace_dir,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        if proc.returncode != 0:
+            if proc.stderr:
+                sys.stderr.write(proc.stderr)
+            raise RuntimeError(
+                f"cargo metadata failed with exit code {proc.returncode}"
+            )
+        raw_metadata = proc.stdout
+
+    try:
+        metadata = json.loads(raw_metadata)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"invalid cargo metadata JSON: {exc}") from exc
+
+    if not isinstance(metadata, dict):
+        raise RuntimeError("invalid cargo metadata JSON: root must be an object")
+
+    raw_root = metadata.get("workspace_root")
+    raw_members = metadata.get("workspace_members")
+    raw_packages = metadata.get("packages")
+    if (
+        not isinstance(raw_root, str)
+        or not raw_root
+        or not isinstance(raw_members, list)
+        or not isinstance(raw_packages, list)
+    ):
         raise RuntimeError(
-            f"cargo metadata failed with exit code {proc.returncode}"
+            "invalid cargo metadata JSON: missing required workspace_root, workspace_members, or packages"
         )
 
-    metadata = json.loads(proc.stdout)
-    workspace_root = Path(metadata["workspace_root"]).resolve()
-    member_ids = set(metadata.get("workspace_members", []))
+    workspace_root = Path(raw_root).resolve()
+    member_ids = set(raw_members)
 
     members: list[MemberPackage] = []
-    for pkg in metadata.get("packages", []):
-        if pkg.get("id") not in member_ids:
+    for pkg in raw_packages:
+        if not isinstance(pkg, dict) or pkg.get("id") not in member_ids:
             continue
         manifest_path = Path(pkg["manifest_path"]).resolve()
         members.append(
@@ -193,9 +225,12 @@ def discover_rust_files(
 def discover_workspace_rust_files(
     workspace_dir: Path,
     paths: list[str] | None = None,
+    metadata_path: Path | None = None,
 ) -> tuple[Path, dict[str, list[tuple[str, int]]]]:
     """Load Cargo metadata and discover workspace `.rs` files grouped by edition."""
-    workspace_root, members = load_workspace_packages(workspace_dir)
+    workspace_root, members = load_workspace_packages(
+        workspace_dir, metadata_path=metadata_path
+    )
     files_by_edition = discover_rust_files(workspace_root, members, paths=paths)
     return workspace_root, files_by_edition
 
@@ -353,6 +388,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Workspace directory to inspect with cargo metadata (default: cwd).",
     )
     parser.add_argument(
+        "--metadata-path",
+        type=Path,
+        default=None,
+        help="Optional precomputed cargo metadata JSON file (skips invoking cargo metadata).",
+    )
+    parser.add_argument(
         "--workers",
         type=int,
         default=os.cpu_count() or 1,
@@ -386,6 +427,7 @@ def main(argv: list[str] | None = None) -> int:
         workspace_root, files_by_edition = discover_workspace_rust_files(
             args.workspace_root,
             paths=args.paths or None,
+            metadata_path=args.metadata_path,
         )
         commands = build_rustfmt_commands(
             files_by_edition,
