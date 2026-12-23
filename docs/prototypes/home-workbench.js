@@ -207,12 +207,19 @@
       const left = document.createElement('div');
       left.className = 'file-row-left';
 
+      const cbWrap = document.createElement('label');
+      cbWrap.className = 'stage-checkbox-target';
+
       const cb = document.createElement('input');
       cb.type = 'checkbox';
       cb.className = 'stage-checkbox';
       cb.checked = Boolean(entry.staged);
       cb.dataset.stageCheckbox = filePath;
       cb.setAttribute('aria-label', 'Stage ' + filePath);
+
+      cbWrap.addEventListener('click', function (e) {
+        e.stopPropagation();
+      });
 
       cb.addEventListener('click', function (e) {
         e.stopPropagation();
@@ -238,7 +245,8 @@
       nameSpan.className = 'file-name';
       nameSpan.textContent = filePath;
 
-      left.appendChild(cb);
+      cbWrap.appendChild(cb);
+      left.appendChild(cbWrap);
       left.appendChild(nameSpan);
 
       const badge = document.createElement('span');
@@ -255,7 +263,13 @@
       li.appendChild(badge);
 
       li.addEventListener('click', function (e) {
-        if (e.target && e.target.type === 'checkbox') return;
+        if (
+          e.target &&
+          (e.target.type === 'checkbox' ||
+            (e.target.closest && e.target.closest('.stage-checkbox-target')))
+        ) {
+          return;
+        }
         selectFile(filePath);
       });
 

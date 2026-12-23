@@ -135,6 +135,42 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert unstaged_json["staged"] == ["src/auth/token.rs"]
             assert unstaged_json["modified"] == ["src/auth/session.rs"]
 
+            # 2b. Verify WCAG 2.2 SC 2.5.8 24x24px target floor, non-overlapping Run button, and wrapper edge click
+            target_metrics = page.evaluate(
+                """() => {
+                    const rect = (el) => {
+                        const r = el.getBoundingClientRect();
+                        return { width: r.width, height: r.height, left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+                    };
+                    return {
+                        runBtn: rect(document.querySelector('#command-run-btn')),
+                        cmdInput: rect(document.querySelector('#command-palette-input')),
+                        checkboxTargets: Array.from(document.querySelectorAll('.stage-checkbox-target')).map(rect),
+                        checkboxes: Array.from(document.querySelectorAll('.stage-checkbox')).map(rect),
+                        hunkBtns: Array.from(document.querySelectorAll('.btn-hunk')).map(rect),
+                    };
+                }"""
+            )
+            assert target_metrics["runBtn"]["width"] >= 24 and target_metrics["runBtn"]["height"] >= 24, (
+                f"Expected #command-run-btn >= 24x24px, got {target_metrics['runBtn']}"
+            )
+            assert target_metrics["cmdInput"]["right"] <= target_metrics["runBtn"]["left"], (
+                f"Expected #command-run-btn not to overlap #command-palette-input: {target_metrics}"
+            )
+            assert len(target_metrics["checkboxTargets"]) == 3
+            for r in target_metrics["checkboxTargets"] + target_metrics["checkboxes"] + target_metrics["hunkBtns"]:
+                assert r["width"] >= 24 and r["height"] >= 24, f"Expected control >= 24x24px, got {r}"
+
+            session_target = page.locator(
+                "label.stage-checkbox-target:has(input[data-stage-checkbox='src/auth/session.rs'])"
+            )
+            session_target.click(position={"x": 1, "y": 1})
+            assert page.locator("#staged-counter").text_content() == "2/3 staged"
+            assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
+            session_target.click(position={"x": 1, "y": 1})
+            assert page.locator("#staged-counter").text_content() == "1/3 staged"
+            assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
+
             # 3. Clicking Stage Hunk updates hunk status and output
             assert page.locator("#hunk-status-badge").text_content() == "UNSTAGED"
             page.locator("#btn-stage-hunk").click()
