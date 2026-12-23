@@ -2,7 +2,7 @@
 
 Signs release files and CI artifacts with post-quantum signatures, verifies every signature, and attaches the `.pqsig` files to the release. It builds `pqvcs-sign` from this repository's own source (`cargo build --release --locked`) and never downloads a binary. See the [user guide](../../docs/onramp/README.md) for what a signature proves and what it doesn't.
 
-**Availability.** Workflows in other repositories can reference `uses: danielrwhitaker/ordinality/actions/sign@<full commit SHA>` because this repository is public.
+**Availability.** Workflows in other repositories can reference `uses: danielrwhitaker/ordinality/actions/sign@<full commit SHA>` because this repository is public. A copy-pasteable starter workflow is in [`examples/ci/sign-release.yml`](../../examples/ci/sign-release.yml). This is a source-only early developer preview with no published release binaries, no release tags, and no GitHub Marketplace listings.
 
 ## Setup
 
@@ -18,10 +18,12 @@ on:
   release:
     types: [published]
 permissions:
-  contents: write          # attaching the .pqsig files needs it
+  contents: read
 jobs:
   sign:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write          # attaching the .pqsig files needs it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the release files
@@ -57,6 +59,7 @@ If your repository has immutable releases turned on, assets can't be added after
 | `dry-run` | `false` | `true` signs and verifies, prints the exact upload command, and runs no `gh` command. |
 | `output-dir` | empty | Where to write the `.pqsig` files. Empty means next to each file. |
 | `token` | `${{ github.token }}` | The token `gh` uses to attach the files. |
+| `cache` | `false` | Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache`. Leave `false` (default) for clean uncached release builds; set `true` only on trusted runners where reusing cached build outputs is acceptable. |
 
 ## Outputs
 
@@ -68,8 +71,8 @@ If your repository has immutable releases turned on, assets can't be added after
 
 ## What it does
 
-1. Validates all inputs (`key`, `hash`, `upload`, `overwrite`, `dry-run`, any required release `tag`, and `files` glob patterns) before building, failing at once if any check fails.
-2. Builds `pqvcs-sign` from `crates.io` and the lockfile without `actions/cache` for either Cargo sources or build outputs, so a poisoned or stale cache entry can't run with your key. The key is not in the build's environment, and building takes a few minutes of runner time on every run.
+1. Validates all inputs (`key`, `hash`, `upload`, `overwrite`, `dry-run`, `cache`, any required release `tag`, and `files` glob patterns) before building, failing at once if any check fails.
+2. By default (`cache: "false"`), builds `pqvcs-sign` from `crates.io` and the lockfile without `actions/cache` for either Cargo sources or build outputs, so a poisoned or stale cache entry can't run with your key. The key is not in the build's environment, and a clean uncached build takes a few minutes of runner time on every run. If you explicitly opt in with `cache: "true"`, the action restores and saves the Cargo registry and `pqvcs-sign` target directory via SHA-pinned `actions/cache` before the signing step receives `INPUT_KEY`, keeping `INPUT_KEY` and `PQVCS_SIGNING_KEY` unset during cache restore, build, and cache save. Only enable `cache: "true"` if your workflow's threat model trusts GitHub Actions cache entries for the signing binary; keep the default `cache: "false"` for clean uncached release builds.
 3. Signs every file with these claims from the run: the repository URL, the commit, the tag, and the run URL. They are claims by the signer; GitHub doesn't vouch for them.
 4. Verifies every signature against the key's own Key_ID.
 5. Attaches the signatures, if `upload` says so, with `gh release upload --repo <repo> [--clobber] -- <tag> <files>`.

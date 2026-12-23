@@ -2364,7 +2364,3 @@ fn ensure_configured_scopes_enrolled(
     }
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "m8_service_ext/tests.rs"]
-mod tests;

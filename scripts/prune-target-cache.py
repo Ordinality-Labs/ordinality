@@ -49,7 +49,7 @@ Supports three phases:
 Usage:
     python3 scripts/prune-target-cache.py --restore-mtimes [--target PATH] [--repo PATH]
     python3 scripts/prune-target-cache.py --prepare [--target PATH] --marker PATH
-    python3 scripts/prune-target-cache.py [--target PATH] [--marker PATH] [--active-units PATH ...] [--max-age-days N] [--repo PATH]
+    python3 scripts/prune-target-cache.py [--target PATH] [--marker PATH] [--active-units PATH ...] [--max-age-days N] [--repo PATH] [--dry-run]
 """
 
 from __future__ import annotations
@@ -183,21 +183,22 @@ def prepare(target_dir: Path, marker_path: Path) -> int:
     return 0
 
 
-def remove_file(path: Path, stats: PruneStats) -> None:
+def remove_file(path: Path, stats: PruneStats, *, dry_run: bool = False) -> None:
     try:
         size = 0 if path.is_symlink() else path.stat().st_size
-        path.unlink()
+        if not dry_run:
+            path.unlink()
         stats.files_removed += 1
         stats.bytes_freed += size
     except OSError:
         pass
 
 
-def remove_tree(path: Path, stats: PruneStats) -> None:
+def remove_tree(path: Path, stats: PruneStats, *, dry_run: bool = False) -> None:
     if not path.exists() and not path.is_symlink():
         return
     if path.is_symlink() or not path.is_dir():
-        remove_file(path, stats)
+        remove_file(path, stats, dry_run=dry_run)
         return
 
     def _remove_dir(current: Path) -> None:
@@ -213,14 +214,16 @@ def remove_tree(path: Path, stats: PruneStats) -> None:
                     _remove_dir(Path(entry.path))
                     continue
                 size = 0 if is_link else entry.stat(follow_symlinks=False).st_size
-                os.unlink(entry.path)
+                if not dry_run:
+                    os.unlink(entry.path)
                 stats.files_removed += 1
                 stats.bytes_freed += size
             except OSError:
                 # Best-effort fallback if a handle is briefly busy on Windows.
                 continue
         try:
-            os.rmdir(current)
+            if not dry_run:
+                os.rmdir(current)
             stats.dirs_removed += 1
         except OSError:
             # Best-effort fallback if a handle is briefly busy on Windows.
@@ -358,6 +361,25 @@ def load_active_unit_hashes(paths: list[Path]) -> set[str]:
     return active_hashes
 
 
+def _is_dir_unit_retained(
+    unit_dir: Path,
+    unit_hash: str,
+    *,
+    active_unit_hashes: set[str] | None,
+    use_atime: bool,
+    build_start: float | None,
+    mtime_cutoff: float,
+) -> bool:
+    if active_unit_hashes:
+        if unit_hash in active_unit_hashes:
+            return True
+        return build_start is not None and unit_timestamps(unit_dir)[0] >= build_start
+    max_mtime, max_touch = unit_timestamps(unit_dir)
+    if use_atime and build_start is not None:
+        return max_touch >= build_start
+    return max_mtime >= mtime_cutoff
+
+
 def prune_modern_build_units(
     build_dir: Path,
     *,
@@ -366,6 +388,7 @@ def prune_modern_build_units(
     build_start: float | None,
     mtime_cutoff: float,
     stats: PruneStats,
+    dry_run: bool = False,
 ) -> None:
     """Prune Cargo 1.100+ `<profile>/build/<pkg>/<16hex>/` unit directories."""
     if not build_dir.is_dir():
@@ -383,29 +406,17 @@ def prune_modern_build_units(
             unit_hash = unit_dir.name.lower()
             if not HEX_HASH_RE.match(unit_hash):
                 continue
-            if active_unit_hashes:
-                if unit_hash in active_unit_hashes:
-                    stats.units_retained += 1
-                    continue
-                if build_start is not None:
-                    max_mtime, _max_touch = unit_timestamps(unit_dir)
-                    if max_mtime >= build_start:
-                        stats.units_retained += 1
-                        continue
-                remove_tree(unit_dir, stats)
-                continue
-
-            max_mtime, max_touch = unit_timestamps(unit_dir)
-            if use_atime and build_start is not None:
-                if max_touch < build_start:
-                    remove_tree(unit_dir, stats)
-                else:
-                    stats.units_retained += 1
+            if _is_dir_unit_retained(
+                unit_dir,
+                unit_hash,
+                active_unit_hashes=active_unit_hashes,
+                use_atime=use_atime,
+                build_start=build_start,
+                mtime_cutoff=mtime_cutoff,
+            ):
+                stats.units_retained += 1
             else:
-                if max_mtime < mtime_cutoff:
-                    remove_tree(unit_dir, stats)
-                else:
-                    stats.units_retained += 1
+                remove_tree(unit_dir, stats, dry_run=dry_run)
 
 
 def prune_classic_units(
@@ -416,6 +427,7 @@ def prune_classic_units(
     build_start: float | None,
     mtime_cutoff: float,
     stats: PruneStats,
+    dry_run: bool = False,
 ) -> None:
     """Prune classic `<profile>/.fingerprint/<pkg>-<16hex>/`, `deps/`, and `build/`."""
     fp_dir = profile_dir / ".fingerprint"
@@ -433,33 +445,19 @@ def prune_classic_units(
             if not match:
                 continue
             unit_hash = match.group(1)
-            if active_unit_hashes:
-                if unit_hash in active_unit_hashes:
-                    active_hashes.add(unit_hash)
-                    stats.units_retained += 1
-                    continue
-                if build_start is not None:
-                    max_mtime, _max_touch = unit_timestamps(entry)
-                    if max_mtime >= build_start:
-                        active_hashes.add(unit_hash)
-                        stats.units_retained += 1
-                        continue
-                stale_hashes.add(unit_hash)
-                remove_tree(entry, stats)
-                continue
-
-            max_mtime, max_touch = unit_timestamps(entry)
-            is_stale = (
-                max_touch < build_start
-                if (use_atime and build_start is not None)
-                else max_mtime < mtime_cutoff
-            )
-            if is_stale:
-                stale_hashes.add(unit_hash)
-                remove_tree(entry, stats)
-            else:
+            if _is_dir_unit_retained(
+                entry,
+                unit_hash,
+                active_unit_hashes=active_unit_hashes,
+                use_atime=use_atime,
+                build_start=build_start,
+                mtime_cutoff=mtime_cutoff,
+            ):
                 active_hashes.add(unit_hash)
                 stats.units_retained += 1
+            else:
+                stale_hashes.add(unit_hash)
+                remove_tree(entry, stats, dry_run=dry_run)
 
     if build_dir.is_dir():
         for entry in sorted(build_dir.iterdir()):
@@ -471,33 +469,21 @@ def prune_classic_units(
             unit_hash = match.group(1)
             if unit_hash in active_hashes:
                 continue
-            if active_unit_hashes:
-                if unit_hash in active_unit_hashes:
-                    active_hashes.add(unit_hash)
-                    stats.units_retained += 1
-                    continue
-                if build_start is not None:
-                    max_mtime, _max_touch = unit_timestamps(entry)
-                    if max_mtime >= build_start:
-                        active_hashes.add(unit_hash)
-                        stats.units_retained += 1
-                        continue
-                remove_tree(entry, stats)
+            if not active_unit_hashes and unit_hash in stale_hashes:
+                remove_tree(entry, stats, dry_run=dry_run)
                 continue
-            if unit_hash in stale_hashes:
-                remove_tree(entry, stats)
-                continue
-            max_mtime, max_touch = unit_timestamps(entry)
-            is_stale = (
-                max_touch < build_start
-                if (use_atime and build_start is not None)
-                else max_mtime < mtime_cutoff
-            )
-            if is_stale:
-                remove_tree(entry, stats)
-            else:
+            if _is_dir_unit_retained(
+                entry,
+                unit_hash,
+                active_unit_hashes=active_unit_hashes,
+                use_atime=use_atime,
+                build_start=build_start,
+                mtime_cutoff=mtime_cutoff,
+            ):
                 active_hashes.add(unit_hash)
                 stats.units_retained += 1
+            else:
+                remove_tree(entry, stats, dry_run=dry_run)
 
     if deps_dir.is_dir():
         for entry in sorted(deps_dir.iterdir()):
@@ -523,10 +509,10 @@ def prune_classic_units(
                         active_hashes.add(unit_hash)
                         stats.units_retained += 1
                         continue
-                remove_file(entry, stats)
+                remove_file(entry, stats, dry_run=dry_run)
                 continue
             if unit_hash in stale_hashes:
-                remove_file(entry, stats)
+                remove_file(entry, stats, dry_run=dry_run)
                 continue
             try:
                 st = entry.stat()
@@ -538,7 +524,7 @@ def prune_classic_units(
                 else st.st_mtime < mtime_cutoff
             )
             if is_stale:
-                remove_file(entry, stats)
+                remove_file(entry, stats, dry_run=dry_run)
 
 
 def remove_empty_dirs(target_dir: Path, stats: PruneStats) -> None:
@@ -743,46 +729,28 @@ def restore_source_mtimes(
     start = time.monotonic()
     manifest_path = target_dir / SOURCE_MTIMES_MANIFEST
 
-    if manifest_path.is_symlink() or not manifest_path.is_file():
-        print(
-            f"prune-target-cache: warning: source mtimes manifest not found at {manifest_path}; skipping.",
-            file=sys.stderr,
-        )
+    def _warn_skip(message: str) -> int:
+        print(f"prune-target-cache: warning: {message}; skipping.", file=sys.stderr)
         return 0
+
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        return _warn_skip(f"source mtimes manifest not found at {manifest_path}")
 
     try:
-        raw_text = manifest_path.read_text(encoding="utf-8")
-        data = json.loads(raw_text)
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        print(
-            f"prune-target-cache: warning: failed to read {manifest_path} ({exc}); skipping.",
-            file=sys.stderr,
-        )
-        return 0
+        return _warn_skip(f"failed to read {manifest_path} ({exc})")
 
     if not isinstance(data, dict):
-        print(
-            f"prune-target-cache: warning: malformed source mtimes manifest at {manifest_path}; skipping.",
-            file=sys.stderr,
-        )
-        return 0
+        return _warn_skip(f"malformed source mtimes manifest at {manifest_path}")
 
     version = data.get("version")
     if type(version) is not int or version != SOURCE_MTIMES_VERSION:
-        print(
-            f"prune-target-cache: warning: unrecognized source mtimes manifest version {version!r} "
-            f"at {manifest_path}; skipping.",
-            file=sys.stderr,
-        )
-        return 0
+        return _warn_skip(f"unrecognized source mtimes manifest version {version!r} at {manifest_path}")
 
     manifest_files = data.get("files")
     if not isinstance(manifest_files, dict):
-        print(
-            f"prune-target-cache: warning: malformed files map in {manifest_path}; skipping.",
-            file=sys.stderr,
-        )
-        return 0
+        return _warn_skip(f"malformed files map in {manifest_path}")
 
     discovered = discover_clean_tracked_files(repo, pathspecs=pathspecs)
     if discovered is None:
@@ -856,14 +824,9 @@ def prune(
     max_age_days: float,
     repo: Path | None = None,
     active_units_paths: list[Path] | None = None,
+    dry_run: bool = False,
 ) -> int:
     start = time.monotonic()
-    if not target_dir.is_dir():
-        print(f"prune-target-cache: {target_dir} does not exist; nothing to prune.")
-        return 0
-
-    stats = PruneStats()
-    build_start, atime_supported = load_marker(marker_path)
     active_unit_hashes: set[str] | None = None
     if active_units_paths:
         loaded = load_active_unit_hashes(active_units_paths)
@@ -871,11 +834,25 @@ def prune(
             active_unit_hashes = loaded
         else:
             joined = ", ".join(str(p) for p in active_units_paths)
+            if dry_run:
+                print(
+                    f"prune-target-cache: error: no active Cargo units loaded from {joined} "
+                    "in --dry-run mode.",
+                    file=sys.stderr,
+                )
+                return 1
             print(
                 f"prune-target-cache: warning: no active Cargo units loaded from {joined}; "
                 "falling back to atime/mtime pruning.",
                 file=sys.stderr,
             )
+
+    if not target_dir.is_dir():
+        print(f"prune-target-cache: {target_dir} does not exist; nothing to prune.")
+        return 0
+
+    stats = PruneStats()
+    build_start, atime_supported = load_marker(marker_path)
 
     use_cargo_units = bool(active_unit_hashes)
     use_atime = (not use_cargo_units) and atime_supported and build_start is not None
@@ -885,13 +862,13 @@ def prune(
     for name in NON_REUSABLE_TOP_DIRS:
         candidate = target_dir / name
         if candidate.exists() or candidate.is_symlink():
-            remove_tree(candidate, stats)
+            remove_tree(candidate, stats, dry_run=dry_run)
 
     # 2. Prune each profile directory (e.g., target/debug, target/<triple>/debug).
     for profile_dir in discover_profile_dirs(target_dir):
         inc_dir = profile_dir / "incremental"
         if inc_dir.exists() or inc_dir.is_symlink():
-            remove_tree(inc_dir, stats)
+            remove_tree(inc_dir, stats, dry_run=dry_run)
 
         prune_modern_build_units(
             profile_dir / "build",
@@ -900,6 +877,7 @@ def prune(
             build_start=build_start,
             mtime_cutoff=mtime_cutoff,
             stats=stats,
+            dry_run=dry_run,
         )
         prune_classic_units(
             profile_dir,
@@ -908,10 +886,12 @@ def prune(
             build_start=build_start,
             mtime_cutoff=mtime_cutoff,
             stats=stats,
+            dry_run=dry_run,
         )
 
     # 3. Clean up empty directories left behind.
-    remove_empty_dirs(target_dir, stats)
+    if not dry_run:
+        remove_empty_dirs(target_dir, stats)
 
     elapsed = time.monotonic() - start
     if use_cargo_units and active_unit_hashes is not None:
@@ -924,11 +904,15 @@ def prune(
     else:
         mode_detail = f"mode=mtime>{max_age_days:g}d"
     freed_mib = stats.bytes_freed / (1024 * 1024)
+    action = "[dry-run] would remove" if dry_run else "removed"
+    freed_verb = "would be freed" if dry_run else "freed"
     print(
-        f"prune-target-cache: removed {stats.files_removed} files and "
-        f"{stats.dirs_removed} dirs ({freed_mib:.2f} MiB freed, {mode_detail}) "
+        f"prune-target-cache: {action} {stats.files_removed} files and "
+        f"{stats.dirs_removed} dirs ({freed_mib:.2f} MiB {freed_verb}, {mode_detail}) "
         f"in {elapsed:.2f}s"
     )
+    if dry_run:
+        return 0
 
     # 4. Write/preserve the content-hash source mtimes manifest inside target/.
     repo_dir = repo if repo is not None else target_dir.resolve().parent
@@ -984,10 +968,21 @@ def main(argv: list[str]) -> int:
         default=7.0,
         help="Fallback age threshold in days when atime tracking is unavailable (default: 7).",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "Compute and print pruning statistics without deleting files or "
+            "writing target/.ci-source-mtimes.json; fails if --active-units "
+            "yields no valid Cargo units."
+        ),
+    )
     args = parser.parse_args(argv)
 
     if args.prepare and args.restore_mtimes:
         parser.error("--prepare and --restore-mtimes cannot be combined")
+    if args.dry_run and (args.prepare or args.restore_mtimes):
+        parser.error("--dry-run cannot be combined with --prepare or --restore-mtimes")
 
     if args.restore_mtimes:
         repo_dir = args.repo if args.repo is not None else args.target.resolve().parent
@@ -1004,6 +999,7 @@ def main(argv: list[str]) -> int:
         args.max_age_days,
         repo=args.repo,
         active_units_paths=args.active_units or None,
+        dry_run=args.dry_run,
     )
 
 

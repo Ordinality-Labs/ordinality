@@ -11,10 +11,16 @@
 //! - A Revision prefix (lowercase hex, at least 6, optionally after the
 //!   Repository's hash name and a colon, such as `sha384:`) names the
 //!   Revision whose digest starts with it.
+//! - `run:<prefix>` resolves an Agent_Run by Run_ID hex prefix to the run's
+//!   after-run working-copy Revision (and `run:<prefix>:before` resolves to
+//!   the pre-run working-copy Revision, useful when a run spans multiple
+//!   changes). Exact branch matching runs first, so branches literally named
+//!   `run:...` still win.
 //! - Any base revision may be followed by repeated `-` suffixes (such as `@-`,
-//!   `@--`, `topic-`), `~N` offsets with `N >= 1` (such as `@~2`, `main~3`)
-//!   walking `Change.parents.first()`, or `^` / `^N` parent selectors with
-//!   `N >= 1` (such as `@^`, `@^1`, `@^2`) selecting the 1-indexed parent.
+//!   `@--`, `topic-`, `run:<prefix>-`), `~N` offsets with `N >= 1` (such as
+//!   `@~2`, `main~3`, `run:<prefix>~2`) walking `Change.parents.first()`, or
+//!   `^` / `^N` parent selectors with `N >= 1` (such as `@^`, `@^1`, `@^2`)
+//!   selecting the 1-indexed parent.
 //!
 //! An unknown name or out-of-bounds parent walk is [`CliError::UnknownRevision`];
 //! a prefix that matches more than one is [`CliError::AmbiguousRevision`] with
@@ -28,12 +34,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
-use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{ChangeId, Tree, View};
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::commands::integrate::load_change;
 use crate::commands::tree_path::{self, TreeEntry};
 use crate::display::escape;
 use crate::error::CliError;
@@ -60,30 +65,59 @@ enum ParentStep {
 
 /// The Revision `expr` names.
 pub fn resolve(repo: &Repo, idx: &OpIndex, expr: &str) -> Result<ObjectId, CliError> {
-    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
-    let mut seen = BTreeSet::new();
-    resolve_with_aliases(repo, idx, expr, &aliases, &mut seen, 0)
+    let view = current_view_from(repo.store(), idx)?;
+    resolve_with(repo, repo.store(), idx, view.as_ref(), expr)
 }
 
-fn resolve_with_aliases(
+/// The Revision `expr` names, reading objects from `store` and using `view` as
+/// the effective current [`View`] (so dry-run overlays see unsaved edits).
+pub fn resolve_with(
     repo: &Repo,
+    store: &dyn ObjectStore,
     idx: &OpIndex,
+    view: Option<&View>,
+    expr: &str,
+) -> Result<ObjectId, CliError> {
+    let remotes = current_remote_branches(repo, store, idx)?;
+    let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
+    let mut seen = BTreeSet::new();
+    let mut cache = HashMap::new();
+    resolve_with_aliases_cached(
+        store,
+        repo.config().hash,
+        idx,
+        view,
+        &remotes,
+        expr,
+        &aliases,
+        &mut seen,
+        0,
+        &mut cache,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_with_aliases_cached(
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
+    idx: &OpIndex,
+    view: Option<&View>,
+    remotes: &BTreeMap<Vec<u8>, ObjectId>,
     expr: &str,
     aliases: &BTreeMap<String, String>,
     seen: &mut BTreeSet<String>,
     depth: usize,
+    cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<ObjectId, CliError> {
     let unknown = || CliError::UnknownRevision(expr.to_owned());
     if expr.is_empty() {
         return Err(unknown());
     }
-    let view = current_view(repo, idx)?;
-    let remotes = current_remote_branches(repo, idx)?;
     let mut remaining = expr;
     let mut steps: Vec<ParentStep> = Vec::new();
     loop {
-        if let Some(base) = resolve_exact_base(view.as_ref(), &remotes, remaining) {
-            return walk_parents(repo, base, &steps, expr);
+        if let Some(base) = resolve_exact_base(view, remotes, remaining) {
+            return walk_parents(store, base, &steps, expr, cache);
         }
         if let Some(target) = aliases.get(remaining) {
             if !seen.insert(remaining.to_owned()) {
@@ -98,17 +132,21 @@ fn resolve_with_aliases(
                     "revset alias expansion exceeded maximum depth ({MAX_REVSET_ALIAS_DEPTH})"
                 )));
             }
-            let base = resolve_with_aliases(
-                repo,
+            let base = resolve_with_aliases_cached(
+                store,
+                hash,
                 idx,
+                view,
+                remotes,
                 target.trim(),
                 aliases,
                 seen,
                 depth.saturating_add(1),
+                cache,
             );
             seen.remove(remaining);
             let base = base?;
-            return walk_parents(repo, base, &steps, expr);
+            return walk_parents(store, base, &steps, expr, cache);
         }
         if let Some(prefix) = remaining.strip_suffix('-') {
             if prefix.is_empty() {
@@ -134,8 +172,8 @@ fn resolve_with_aliases(
             remaining = prefix;
             continue;
         }
-        let base = resolve_prefix_base(repo, idx, remaining, expr)?;
-        return walk_parents(repo, base, &steps, expr);
+        let base = resolve_prefix_base(store, hash, idx, view, remaining, expr, cache)?;
+        return walk_parents(store, base, &steps, expr, cache);
     }
 }
 
@@ -195,39 +233,73 @@ fn strip_caret_offset(expr: &str) -> Option<(&str, usize)> {
     (parent_idx > 0).then_some((prefix, parent_idx))
 }
 
-/// Resolves a Change_ID or Revision prefix base.
+/// Resolves a `run:<prefix>`, Change_ID, or Revision prefix base.
 fn resolve_prefix_base(
-    repo: &Repo,
+    store: &dyn ObjectStore,
+    hash: HashAlgorithm,
     idx: &OpIndex,
+    view: Option<&View>,
     base: &str,
     full_expr: &str,
+    cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<ObjectId, CliError> {
+    if let Some(run_spec) = base.strip_prefix("run:") {
+        return by_run_prefix(store, idx, run_spec, full_expr);
+    }
     if let Some(nibbles) = ChangeId::parse_prefix(base) {
         if nibbles.len() >= MIN_CHANGE_PREFIX {
-            return by_change_prefix(repo, idx, base, full_expr, &nibbles);
+            return by_change_prefix(store, idx, view, base, full_expr, &nibbles, cache);
         }
-    } else if let Some(digits) = revision_digits(repo, base) {
-        return by_revision_prefix(idx, base, full_expr, digits);
+    } else if let Some(digits) = revision_digits(hash, base) {
+        return by_revision_prefix(idx, view, base, full_expr, digits);
     }
     Err(CliError::UnknownRevision(full_expr.to_owned()))
+}
+
+/// Resolves `run:<prefix>` to the run's after-run working-copy Revision, or
+/// `run:<prefix>:before` to its pre-run working-copy Revision.
+fn by_run_prefix(
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    run_spec: &str,
+    full_expr: &str,
+) -> Result<ObjectId, CliError> {
+    let (prefix, before) = match run_spec.strip_suffix(":before") {
+        Some(prefix) => (prefix, true),
+        None => (run_spec, false),
+    };
+    let start = crate::commands::agent::resolve_run(idx, prefix)?;
+    let view_id = if before {
+        start
+            .input_view
+            .as_ref()
+            .ok_or_else(|| CliError::UnknownRevision(full_expr.to_owned()))?
+    } else {
+        let end = crate::commands::agent::run_end(idx, start);
+        &end.output_view
+    };
+    let bytes = store.get(view_id)?;
+    let view = View::decode(&bytes).map_err(KernelError::from)?;
+    Ok(view.working_copy)
 }
 
 /// Applies parent steps (stored in reverse right-to-left strip order) starting
 /// from `start`.
 fn walk_parents(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     mut current: ObjectId,
     reversed_steps: &[ParentStep],
     expr: &str,
+    cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<ObjectId, CliError> {
     for &step in reversed_steps.iter().rev() {
         match step {
             ParentStep::First(count) => {
                 for _ in 0..count {
-                    current = load_change(repo, &current)?
+                    current = load_change_cached(store, &current, cache)?
                         .parents
-                        .into_iter()
-                        .next()
+                        .first()
+                        .cloned()
                         .ok_or_else(|| CliError::UnknownRevision(expr.to_owned()))?;
                 }
             }
@@ -235,10 +307,10 @@ fn walk_parents(
                 let zero_idx = parent_idx
                     .checked_sub(1)
                     .ok_or_else(|| CliError::UnknownRevision(expr.to_owned()))?;
-                current = load_change(repo, &current)?
+                current = load_change_cached(store, &current, cache)?
                     .parents
-                    .into_iter()
-                    .nth(zero_idx)
+                    .get(zero_idx)
+                    .cloned()
                     .ok_or_else(|| CliError::UnknownRevision(expr.to_owned()))?;
             }
         }
@@ -247,8 +319,8 @@ fn walk_parents(
 }
 
 /// The hex digits of a Revision prefix, or `None` if `expr` isn't one.
-fn revision_digits<'a>(repo: &Repo, expr: &'a str) -> Option<&'a str> {
-    let name = repo.config().hash.name();
+fn revision_digits(hash: HashAlgorithm, expr: &str) -> Option<&str> {
+    let name = hash.name();
     let digits = match expr.split_once(':') {
         Some((n, d)) if n == name => d,
         Some(_) => return None,
@@ -262,13 +334,18 @@ fn revision_digits<'a>(repo: &Repo, expr: &'a str) -> Option<&'a str> {
 
 fn by_revision_prefix(
     idx: &OpIndex,
+    view: Option<&View>,
     prefix: &str,
     full_expr: &str,
     digits: &str,
 ) -> Result<ObjectId, CliError> {
+    let extra_wc = view
+        .map(|v| &v.working_copy)
+        .filter(|wc| !idx.revisions().contains(wc));
     let matches: Vec<&ObjectId> = idx
         .revisions()
         .iter()
+        .chain(extra_wc)
         .filter(|r| hex::encode(r.digest()).starts_with(digits))
         .collect();
     match matches.as_slice() {
@@ -286,16 +363,21 @@ fn by_revision_prefix(
 }
 
 fn by_change_prefix(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     idx: &OpIndex,
+    view: Option<&View>,
     prefix: &str,
     full_expr: &str,
     nibbles: &[u8],
+    cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<ObjectId, CliError> {
     // Each matching Change_ID with its latest Revision, in first-seen order.
+    let extra_wc = view
+        .map(|v| &v.working_copy)
+        .filter(|wc| !idx.revisions().contains(wc));
     let mut found: Vec<(ChangeId, ObjectId)> = Vec::new();
-    for rev in idx.revisions() {
-        let id = load_change(repo, rev)?.id;
+    for rev in idx.revisions().iter().chain(extra_wc) {
+        let id = load_change_cached(store, rev, cache)?.id;
         let digits = id.0.iter().flat_map(|b| [b >> 4, b & 0x0f]);
         if !digits.zip(nibbles).all(|(a, b)| a == *b) {
             continue;
@@ -320,24 +402,40 @@ fn by_change_prefix(
 }
 
 /// The current View, from the store, or `None` for an empty Operation_Log.
-fn current_view(repo: &Repo, idx: &OpIndex) -> Result<Option<View>, CliError> {
+fn current_view_from(store: &dyn ObjectStore, idx: &OpIndex) -> Result<Option<View>, CliError> {
     let Some(id) = idx.current_view() else {
         return Ok(None);
     };
-    let bytes = repo.store().get(id)?;
+    let bytes = store.get(id)?;
     Ok(Some(View::decode(&bytes).map_err(KernelError::from)?))
+}
+
+fn load_change_cached<'a>(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    cache: &'a mut HashMap<ObjectId, Change>,
+) -> Result<&'a Change, CliError> {
+    if !cache.contains_key(id) {
+        let bytes = store.get(id)?;
+        let change = Change::decode(&bytes).map_err(KernelError::from)?;
+        cache.insert(id.clone(), change);
+    }
+    cache
+        .get(id)
+        .ok_or_else(|| KernelError::NotFound(id.clone()).into())
 }
 
 /// Remote-tracking refs from the latest `GitSyncRecord`, mapped to Revisions.
 fn current_remote_branches(
     repo: &Repo,
+    store: &dyn ObjectStore,
     idx: &OpIndex,
 ) -> Result<BTreeMap<Vec<u8>, ObjectId>, CliError> {
     let Some(latest_sync_id) = idx.git_syncs().last() else {
         return Ok(BTreeMap::new());
     };
     let latest_sync =
-        GitSyncRecord::decode(&repo.store().get(latest_sync_id)?).map_err(KernelError::from)?;
+        GitSyncRecord::decode(&store.get(latest_sync_id)?).map_err(KernelError::from)?;
     if !latest_sync
         .refs()
         .iter()
@@ -680,10 +778,42 @@ fn parse_revset_path(raw: &str) -> Result<Vec<Vec<u8>>, CliError> {
 /// `View::branches`, and every tag in `View::tags`, following every parent in
 /// `Change.parents`.
 pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, CliError> {
-    let Some(view) = current_view(repo, idx)? else {
+    let mut cache = HashMap::new();
+    all_reachable_cached(repo, repo.store(), idx, &mut cache)
+}
+
+/// All Revisions reachable from `view` using `store`.
+pub fn all_reachable_with(
+    store: &dyn ObjectStore,
+    view: Option<&View>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    let mut cache = HashMap::new();
+    all_reachable_with_remotes_cached(store, view, &BTreeMap::new(), &mut cache)
+}
+
+/// All Revisions reachable from `view.working_copy`, every branch in
+/// `View::branches`, and every tag in `View::tags`, populating `cache` so
+/// callers can reuse decoded `Change` structs without re-reading from `store`.
+pub(crate) fn all_reachable_cached(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    let view = current_view_from(store, idx)?;
+    let remotes = current_remote_branches(repo, store, idx)?;
+    all_reachable_with_remotes_cached(store, view.as_ref(), &remotes, cache)
+}
+
+fn all_reachable_with_remotes_cached(
+    store: &dyn ObjectStore,
+    view: Option<&View>,
+    remotes: &BTreeMap<Vec<u8>, ObjectId>,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    let Some(view) = view else {
         return Ok(HashSet::new());
     };
-    let remotes = current_remote_branches(repo, idx)?;
     let mut roots = Vec::with_capacity(
         view.branches()
             .len()
@@ -701,7 +831,7 @@ pub fn all_reachable(repo: &Repo, idx: &OpIndex) -> Result<HashSet<ObjectId>, Cl
     for rev in remotes.values() {
         roots.push(rev.clone());
     }
-    ancestors_of(repo, roots)
+    ancestors_of_cached(store, roots, cache)
 }
 
 /// All Revisions reachable from `roots` (inclusive), walking every parent in
@@ -710,14 +840,25 @@ pub fn ancestors_of(
     repo: &Repo,
     roots: impl IntoIterator<Item = ObjectId>,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    ancestors_of_store(repo.store(), roots)
+    ancestors_of_with(repo.store(), roots)
 }
 
 /// All Revisions reachable from `roots` (inclusive), reading `Change` objects
-/// from `store` (which may be an active [`FsStoreBatch`](pqvcs_kernel::store::FsStoreBatch)).
-pub fn ancestors_of_store(
+/// from `store`.
+pub fn ancestors_of_with(
     store: &dyn ObjectStore,
     roots: impl IntoIterator<Item = ObjectId>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    let mut cache = HashMap::new();
+    ancestors_of_cached(store, roots, &mut cache)
+}
+
+/// All Revisions reachable from `roots` (inclusive), populating `cache` so
+/// each visited `Change` is decoded once and reused by callers.
+pub(crate) fn ancestors_of_cached(
+    store: &dyn ObjectStore,
+    roots: impl IntoIterator<Item = ObjectId>,
+    cache: &mut HashMap<ObjectId, Change>,
 ) -> Result<HashSet<ObjectId>, CliError> {
     let mut seen = HashSet::new();
     let mut stack: Vec<ObjectId> = roots.into_iter().collect();
@@ -725,8 +866,8 @@ pub fn ancestors_of_store(
         if !seen.insert(id.clone()) {
             continue;
         }
-        let change = crate::helpers::load_change_from_store(store, &id)?;
-        for parent in change.parents {
+        let parents = load_change_cached(store, &id, cache)?.parents.clone();
+        for parent in parents {
             if !seen.contains(&parent) {
                 stack.push(parent);
             }
@@ -749,17 +890,35 @@ pub fn resolve_set(
     expr: &str,
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    let view = current_view(repo, idx)?;
-    let remotes = current_remote_branches(repo, idx)?;
+    let view = current_view_from(repo.store(), idx)?;
+    resolve_set_with(repo, repo.store(), idx, view.as_ref(), expr, ctx)
+}
+
+/// Evaluates a composable revset expression using `store` and an explicit
+/// effective [`View`].
+pub fn resolve_set_with(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: Option<&View>,
+    expr: &str,
+    ctx: &mut impl RevsetContext,
+) -> Result<HashSet<ObjectId>, CliError> {
+    let mut cache = HashMap::new();
+    let remotes = current_remote_branches(repo, store, idx)?;
     let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut seen = BTreeSet::new();
-    let ast = parse_revset_with_aliases(expr, view.as_ref(), &remotes, &aliases, &mut seen, 0)?;
+    let ast = parse_revset_with_aliases(expr, view, &remotes, &aliases, &mut seen, 0)?;
     let mut eval = Evaluator {
-        repo,
+        store,
+        hash: repo.config().hash,
         idx,
+        view,
+        remotes: &remotes,
         ctx,
         aliases: &aliases,
         all_cache: None,
+        changes: &mut cache,
         children_cache: None,
         now_ms: SystemClock.now(),
     };
@@ -777,8 +936,22 @@ pub fn resolve_log_set(
     expr: &str,
     ctx: &mut impl RevsetContext,
 ) -> Result<HashSet<ObjectId>, CliError> {
-    let view = current_view(repo, idx)?;
-    let remotes = current_remote_branches(repo, idx)?;
+    let mut cache = HashMap::new();
+    resolve_log_set_cached(repo, repo.store(), idx, expr, ctx, &mut cache)
+}
+
+/// Evaluates a revset expression for `ord log -r`, populating `cache` with
+/// every `Change` decoded during evaluation.
+pub(crate) fn resolve_log_set_cached(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    expr: &str,
+    ctx: &mut impl RevsetContext,
+    cache: &mut HashMap<ObjectId, Change>,
+) -> Result<HashSet<ObjectId>, CliError> {
+    let view = current_view_from(store, idx)?;
+    let remotes = current_remote_branches(repo, store, idx)?;
     let aliases = LayeredPreferences::load(Some(repo.dir()))?.revset_aliases();
     let mut seen = BTreeSet::new();
     let ast = parse_revset_with_aliases(expr, view.as_ref(), &remotes, &aliases, &mut seen, 0)?;
@@ -787,11 +960,15 @@ pub fn resolve_log_set(
         other => other,
     };
     let mut eval = Evaluator {
-        repo,
+        store,
+        hash: repo.config().hash,
         idx,
+        view: view.as_ref(),
+        remotes: &remotes,
         ctx,
         aliases: &aliases,
         all_cache: None,
+        changes: cache,
         children_cache: None,
         now_ms: SystemClock.now(),
     };
@@ -1343,11 +1520,15 @@ fn find_diff_tilde(word: &str) -> Option<usize> {
 }
 
 struct Evaluator<'a, C: RevsetContext> {
-    repo: &'a Repo,
+    store: &'a dyn ObjectStore,
+    hash: HashAlgorithm,
     idx: &'a OpIndex,
+    view: Option<&'a View>,
+    remotes: &'a BTreeMap<Vec<u8>, ObjectId>,
     ctx: &'a mut C,
     aliases: &'a BTreeMap<String, String>,
     all_cache: Option<HashSet<ObjectId>>,
+    changes: &'a mut HashMap<ObjectId, Change>,
     children_cache: Option<HashMap<ObjectId, Vec<ObjectId>>>,
     now_ms: u64,
 }
@@ -1357,7 +1538,8 @@ impl<C: RevsetContext> Evaluator<'_, C> {
         if let Some(cached) = &self.all_cache {
             return Ok(cached.clone());
         }
-        let set = all_reachable(self.repo, self.idx)?;
+        let set =
+            all_reachable_with_remotes_cached(self.store, self.view, self.remotes, self.changes)?;
         self.all_cache = Some(set.clone());
         Ok(set)
     }
@@ -1369,8 +1551,10 @@ impl<C: RevsetContext> Evaluator<'_, C> {
         let universe = self.all()?;
         let mut map: HashMap<ObjectId, Vec<ObjectId>> = HashMap::new();
         for rev in &universe {
-            let change = load_change(self.repo, rev)?;
-            for parent in change.parents {
+            let parents = load_change_cached(self.store, rev, self.changes)?
+                .parents
+                .clone();
+            for parent in parents {
                 map.entry(parent).or_default().push(rev.clone());
             }
         }
@@ -1386,8 +1570,18 @@ impl<C: RevsetContext> Evaluator<'_, C> {
         match expr {
             RevsetExpr::Symbol(sym) => {
                 let mut seen = BTreeSet::new();
-                let id =
-                    resolve_with_aliases(self.repo, self.idx, sym, self.aliases, &mut seen, 0)?;
+                let id = resolve_with_aliases_cached(
+                    self.store,
+                    self.hash,
+                    self.idx,
+                    self.view,
+                    self.remotes,
+                    sym,
+                    self.aliases,
+                    &mut seen,
+                    0,
+                    self.changes,
+                )?;
                 let mut set = HashSet::with_capacity(1);
                 set.insert(id);
                 Ok(set)
@@ -1400,8 +1594,10 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 };
                 let mut non_heads = HashSet::new();
                 for id in &base {
-                    let change = load_change(self.repo, id)?;
-                    for parent in change.parents {
+                    let parents = load_change_cached(self.store, id, self.changes)?
+                        .parents
+                        .clone();
+                    for parent in parents {
                         if base.contains(&parent) {
                             non_heads.insert(parent);
                         }
@@ -1414,7 +1610,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
             }
             RevsetExpr::Ancestors(inner) => {
                 let roots = self.eval(inner)?;
-                ancestors_of(self.repo, roots)
+                ancestors_of_cached(self.store, roots, self.changes)
             }
             RevsetExpr::Descendants(inner) => {
                 let seeds = self.eval(inner)?;
@@ -1454,8 +1650,10 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let seeds = self.eval(inner)?;
                 let mut out = HashSet::new();
                 for seed in &seeds {
-                    let change = load_change(self.repo, seed)?;
-                    for parent in change.parents {
+                    let parents = load_change_cached(self.store, seed, self.changes)?
+                        .parents
+                        .clone();
+                    for parent in parents {
                         out.insert(parent);
                     }
                 }
@@ -1465,8 +1663,10 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let universe = self.all()?;
                 let mut matched = HashSet::new();
                 for id in universe {
-                    let change = load_change(self.repo, &id)?;
-                    if tree_merge::first_conflict_path(self.repo.store(), &change.tree)?.is_some() {
+                    let tree = load_change_cached(self.store, &id, self.changes)?
+                        .tree
+                        .clone();
+                    if tree_merge::first_conflict_path(self.store, &tree)?.is_some() {
                         matched.insert(id);
                     }
                 }
@@ -1477,17 +1677,23 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let mut lookup_cache: HashMap<ObjectId, TreeEntry> = HashMap::new();
                 let mut matched = HashSet::new();
                 for id in universe {
-                    let change = load_change(self.repo, &id)?;
+                    let (tree, parents) = {
+                        let change = load_change_cached(self.store, &id, self.changes)?;
+                        (change.tree.clone(), change.parents.clone())
+                    };
                     let here =
-                        cached_tree_lookup(self.repo, &change.tree, path_names, &mut lookup_cache)?;
-                    let changed = if change.parents.is_empty() {
+                        cached_tree_lookup(self.store, &tree, path_names, &mut lookup_cache)?;
+                    let changed = if parents.is_empty() {
                         here.is_some()
                     } else {
                         let mut differs_from_all = true;
-                        for parent_id in &change.parents {
-                            let parent_tree = load_change(self.repo, parent_id)?.tree;
+                        for parent_id in &parents {
+                            let parent_tree =
+                                load_change_cached(self.store, parent_id, self.changes)?
+                                    .tree
+                                    .clone();
                             let before = cached_tree_lookup(
-                                self.repo,
+                                self.store,
                                 &parent_tree,
                                 path_names,
                                 &mut lookup_cache,
@@ -1509,16 +1715,22 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let universe = self.all()?;
                 let mut matched = HashSet::new();
                 for id in universe {
-                    let change = load_change(self.repo, &id)?;
-                    let is_empty = if change.parents.is_empty() {
-                        let bytes = self.repo.store().get(&change.tree)?;
-                        let tree = Tree::decode(&bytes).map_err(KernelError::from)?;
-                        tree.entries().is_empty()
+                    let (tree, parents) = {
+                        let change = load_change_cached(self.store, &id, self.changes)?;
+                        (change.tree.clone(), change.parents.clone())
+                    };
+                    let is_empty = if parents.is_empty() {
+                        let bytes = self.store.get(&tree)?;
+                        let decoded = Tree::decode(&bytes).map_err(KernelError::from)?;
+                        decoded.entries().is_empty()
                     } else {
                         let mut matches_parent = false;
-                        for parent_id in &change.parents {
-                            let parent_tree = load_change(self.repo, parent_id)?.tree;
-                            if change.tree == parent_tree {
+                        for parent_id in &parents {
+                            let parent_tree =
+                                load_change_cached(self.store, parent_id, self.changes)?
+                                    .tree
+                                    .clone();
+                            if tree == parent_tree {
                                 matches_parent = true;
                                 break;
                             }
@@ -1535,7 +1747,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let universe = self.all()?;
                 let mut matched = HashSet::new();
                 for id in universe {
-                    let change = load_change(self.repo, &id)?;
+                    let change = load_change_cached(self.store, &id, self.changes)?;
                     if change.parents.len() > 1 {
                         matched.insert(id);
                     }
@@ -1547,7 +1759,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let universe = self.all()?;
                 let mut matched = HashSet::new();
                 for id in universe {
-                    let change = load_change(self.repo, &id)?;
+                    let change = load_change_cached(self.store, &id, self.changes)?;
                     let escaped = escape(&change.description);
                     if escaped.to_lowercase().contains(&needle) {
                         matched.insert(id);
@@ -1603,7 +1815,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let universe = self.all()?;
                 let mut matched = HashSet::new();
                 for id in universe {
-                    let change = load_change(self.repo, &id)?;
+                    let change = load_change_cached(self.store, &id, self.changes)?;
                     if change.time >= threshold {
                         matched.insert(id);
                     }
@@ -1615,7 +1827,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let universe = self.all()?;
                 let mut matched = HashSet::new();
                 for id in universe {
-                    let change = load_change(self.repo, &id)?;
+                    let change = load_change_cached(self.store, &id, self.changes)?;
                     if change.time < threshold {
                         matched.insert(id);
                     }
@@ -1626,14 +1838,14 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let upper = match to {
                     Some(sub) => {
                         let roots = self.eval(sub)?;
-                        ancestors_of(self.repo, roots)?
+                        ancestors_of_cached(self.store, roots, self.changes)?
                     }
                     None => self.all()?,
                 };
                 let lower = match from {
                     Some(sub) => {
                         let roots = self.eval(sub)?;
-                        ancestors_of(self.repo, roots)?
+                        ancestors_of_cached(self.store, roots, self.changes)?
                     }
                     None => HashSet::new(),
                 };
@@ -1660,7 +1872,7 @@ impl<C: RevsetContext> Evaluator<'_, C> {
 }
 
 fn cached_tree_lookup(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     root: &ObjectId,
     names: &[Vec<u8>],
     cache: &mut HashMap<ObjectId, TreeEntry>,
@@ -1668,7 +1880,7 @@ fn cached_tree_lookup(
     if let Some(entry) = cache.get(root) {
         return Ok(entry.clone());
     }
-    let entry = tree_path::lookup(repo, root, names)?;
+    let entry = tree_path::lookup_in_store(store, root, names)?;
     cache.insert(root.clone(), entry.clone());
     Ok(entry)
 }
@@ -1676,5 +1888,4 @@ fn cached_tree_lookup(
 /// Signature-dependent tests: they record signed Operations, so they run in
 /// both builds (the `backend_tests` marker of issue #20).
 #[cfg(test)]
-#[path = "revset_backend_tests.rs"]
 mod backend_tests;

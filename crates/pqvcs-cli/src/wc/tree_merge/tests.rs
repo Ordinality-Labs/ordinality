@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use pqvcs_kernel::history::Conflict;
 use pqvcs_kernel::store::MemoryStore;
 
 use super::*;
@@ -40,66 +41,62 @@ fn store_tree(store: &dyn ObjectStore, entries: &[(&[u8], EntryKind, &[u8])]) ->
 mod reference_flat {
     use super::*;
 
-    fn flat_conflict_side(entry: Option<&Entry>) -> Result<ConflictSide, CliError> {
-        match entry {
-            None => Ok(ConflictSide::absent()),
-            Some(entry) if entry.kind == EntryKind::Conflict => Err(KernelError::InvalidParams(
-                "cannot nest an existing conflict inside a new conflict",
-            )
-            .into()),
-            Some(entry) => Ok(ConflictSide::entry(entry.kind, entry.target.clone())),
-        }
-    }
-
-    fn flat_unwrap_conflict_base(
+    fn flat_entry_to_expr(
         store: &dyn ObjectStore,
         entry: Option<&Entry>,
-    ) -> Result<ConflictSide, CliError> {
-        let Some(entry) = entry else {
-            return Ok(ConflictSide::absent());
-        };
-        if entry.kind == EntryKind::Conflict {
-            let c = Conflict::decode(&store.get(&entry.target)?).map_err(KernelError::from)?;
-            return Ok(c.base);
+    ) -> Result<ConflictExpr, CliError> {
+        match entry {
+            None => Ok(ConflictExpr {
+                bases: Vec::new(),
+                adds: vec![ConflictSide::absent()],
+            }),
+            Some(entry) if entry.kind == EntryKind::Conflict => {
+                let mc = MultiConflict::decode_any(&store.get(&entry.target)?)
+                    .map_err(KernelError::from)?;
+                Ok(ConflictExpr {
+                    bases: mc.bases,
+                    adds: mc.adds,
+                })
+            }
+            Some(entry) => Ok(ConflictExpr {
+                bases: Vec::new(),
+                adds: vec![ConflictSide::entry(entry.kind, entry.target.clone())],
+            }),
         }
-        Ok(ConflictSide::entry(entry.kind, entry.target.clone()))
     }
 
-    fn flat_try_merge_text(
+    fn flat_compose_with_guard(
         store: &dyn ObjectStore,
-        hash_alg: HashAlgorithm,
         base: Option<&Entry>,
         ours: Option<&Entry>,
         theirs: Option<&Entry>,
-    ) -> Result<Option<Entry>, CliError> {
-        let (Some(b), Some(o), Some(t)) = (base, ours, theirs) else {
-            return Ok(None);
-        };
-        if o.kind != b.kind
-            || o.kind != t.kind
-            || !matches!(o.kind, EntryKind::File | EntryKind::Executable)
+    ) -> Result<ConflictExpr, CliError> {
+        let base_expr = flat_entry_to_expr(store, base)?;
+        let ours_expr = flat_entry_to_expr(store, ours)?;
+        let theirs_expr = flat_entry_to_expr(store, theirs)?;
+        let mut composed = compose_exprs(base_expr, ours_expr.clone(), theirs_expr.clone());
+        if base.is_some_and(|e| e.kind == EntryKind::Conflict)
+            && composed.bases.is_empty()
+            && composed.adds.len() == 1
         {
-            return Ok(None);
-        }
-        let b_bytes = read_file(store, &b.target)?;
-        let o_bytes = read_file(store, &o.target)?;
-        let t_bytes = read_file(store, &t.target)?;
-        if !(merge::is_utf8_text(&b_bytes)
-            && merge::is_utf8_text(&o_bytes)
-            && merge::is_utf8_text(&t_bytes))
-        {
-            return Ok(None);
-        }
-        match merge::merge_text(&o_bytes, &b_bytes, &t_bytes) {
-            MergeOutcome::Clean(merged) => {
-                let target = store_file(store, hash_alg, &merged, &ChunkerParams::default())?;
-                Ok(Some(Entry {
-                    kind: o.kind,
-                    target,
-                }))
+            if let (Some(only), Some(o_side), Some(t_side)) = (
+                composed.adds.first(),
+                (ours_expr.bases.is_empty())
+                    .then(|| ours_expr.adds.first())
+                    .flatten(),
+                (theirs_expr.bases.is_empty())
+                    .then(|| theirs_expr.adds.first())
+                    .flatten(),
+            ) {
+                if only != o_side && only != t_side {
+                    composed = ConflictExpr {
+                        bases: vec![only.clone()],
+                        adds: vec![o_side.clone(), t_side.clone()],
+                    };
+                }
             }
-            MergeOutcome::Conflict(_) => Ok(None),
         }
+        Ok(composed)
     }
 
     fn descendant_prefix(path: &[u8]) -> Vec<u8> {
@@ -166,19 +163,19 @@ mod reference_flat {
         if ours_tree == theirs_tree {
             return Ok(TreeMergeResult {
                 tree: ours_tree.clone(),
-                conflicts: Vec::new(),
+                conflicts: conflict_paths(store, ours_tree)?,
             });
         }
         if ours_tree == base_tree {
             return Ok(TreeMergeResult {
                 tree: theirs_tree.clone(),
-                conflicts: Vec::new(),
+                conflicts: conflict_paths(store, theirs_tree)?,
             });
         }
         if theirs_tree == base_tree {
             return Ok(TreeMergeResult {
                 tree: ours_tree.clone(),
-                conflicts: Vec::new(),
+                conflicts: conflict_paths(store, ours_tree)?,
             });
         }
 
@@ -203,62 +200,43 @@ mod reference_flat {
 
             if o == t {
                 if let Some(entry) = o {
+                    if entry.kind == EntryKind::Conflict {
+                        conflicts.insert(path.to_vec());
+                    }
                     result_flat.insert(path.to_vec(), entry.clone());
                 }
                 continue;
             }
             if o == b {
                 if let Some(entry) = t {
+                    if entry.kind == EntryKind::Conflict {
+                        conflicts.insert(path.to_vec());
+                    }
                     result_flat.insert(path.to_vec(), entry.clone());
                 }
                 continue;
             }
             if t == b {
                 if let Some(entry) = o {
+                    if entry.kind == EntryKind::Conflict {
+                        conflicts.insert(path.to_vec());
+                    }
                     result_flat.insert(path.to_vec(), entry.clone());
                 }
                 continue;
             }
 
-            if b.is_some_and(|e| e.kind == EntryKind::Conflict) {
-                let conflict = Conflict {
-                    origin,
-                    base: flat_unwrap_conflict_base(store, b)?,
-                    current: flat_conflict_side(o)?,
-                    other: flat_conflict_side(t)?,
-                };
-                let id = store.put(&conflict.encode()?)?;
-                result_flat.insert(
-                    path.to_vec(),
-                    Entry {
-                        kind: EntryKind::Conflict,
-                        target: id,
-                    },
-                );
-                conflicts.insert(path.to_vec());
-                continue;
+            let composed = flat_compose_with_guard(store, b, o, t)?;
+            match resolve_expr(store, hash_alg, composed, origin, true)? {
+                MergedPath::Absent => {}
+                MergedPath::Clean(entry) => {
+                    result_flat.insert(path.to_vec(), entry);
+                }
+                MergedPath::Conflict(entry) => {
+                    result_flat.insert(path.to_vec(), entry);
+                    conflicts.insert(path.to_vec());
+                }
             }
-
-            if let Some(merged_entry) = flat_try_merge_text(store, hash_alg, b, o, t)? {
-                result_flat.insert(path.to_vec(), merged_entry);
-                continue;
-            }
-
-            let conflict = Conflict {
-                origin,
-                base: flat_conflict_side(b)?,
-                current: flat_conflict_side(o)?,
-                other: flat_conflict_side(t)?,
-            };
-            let id = store.put(&conflict.encode()?)?;
-            result_flat.insert(
-                path.to_vec(),
-                Entry {
-                    kind: EntryKind::Conflict,
-                    target: id,
-                },
-            );
-            conflicts.insert(path.to_vec());
         }
 
         loop {
@@ -278,21 +256,17 @@ mod reference_flat {
             let o = entry_at(store, ours_tree, &path)?;
             let t = entry_at(store, theirs_tree, &path)?;
 
-            let conflict = Conflict {
-                origin,
-                base: flat_unwrap_conflict_base(store, b.as_ref())?,
-                current: flat_conflict_side(o.as_ref())?,
-                other: flat_conflict_side(t.as_ref())?,
-            };
-            let id = store.put(&conflict.encode()?)?;
-            result_flat.insert(
-                path.clone(),
-                Entry {
-                    kind: EntryKind::Conflict,
-                    target: id,
-                },
-            );
-            conflicts.insert(path);
+            let composed = flat_compose_with_guard(store, b.as_ref(), o.as_ref(), t.as_ref())?;
+            match resolve_expr(store, hash_alg, composed, origin, false)? {
+                MergedPath::Absent => {}
+                MergedPath::Clean(entry) => {
+                    result_flat.insert(path, entry);
+                }
+                MergedPath::Conflict(entry) => {
+                    result_flat.insert(path.clone(), entry);
+                    conflicts.insert(path);
+                }
+            }
         }
 
         let tree = build_tree(store, &result_flat)?;
@@ -779,4 +753,104 @@ fn enforces_tree_budget_depth_limit() {
         err.to_string().contains("depth limit"),
         "expected tree depth limit error, got: {err}"
     );
+}
+
+#[test]
+fn large_binary_merge_rejects_via_prefix_without_loading_all_chunks() {
+    let store = CountingStore::new();
+    let mut base_bytes = vec![0x00u8; 3 << 20];
+    let mut ours_bytes = vec![0x00u8; 3 << 20];
+    let mut theirs_bytes = vec![0x00u8; 3 << 20];
+    base_bytes[0] = 1;
+    ours_bytes[0] = 2;
+    theirs_bytes[0] = 3;
+
+    let base = store_tree(
+        &store.inner,
+        &[(b"asset.bin", EntryKind::File, &base_bytes)],
+    );
+    let ours = store_tree(
+        &store.inner,
+        &[(b"asset.bin", EntryKind::File, &ours_bytes)],
+    );
+    let theirs = store_tree(
+        &store.inner,
+        &[(b"asset.bin", EntryKind::File, &theirs_bytes)],
+    );
+
+    store.clear_gets();
+    let res = merge_trees(
+        &store,
+        HashAlgorithm::Sha384,
+        &base,
+        &ours,
+        &theirs,
+        ConflictOrigin::Merge,
+    )
+    .unwrap();
+    assert_eq!(res.conflicts, vec![b"asset.bin".to_vec()]);
+    // 3 tree gets + 1 manifest get + 1 first-chunk get = 5 gets total
+    // (short-circuits on base prefix without loading remaining chunks or ours/theirs).
+    let total_gets = store.gets.borrow().len();
+    assert!(
+        total_gets <= 6,
+        "expected prefix short-circuit, got {total_gets} store.get calls"
+    );
+}
+
+#[test]
+fn composes_three_way_conflict_into_multi_conflict_v2() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let base = store_tree(&store, &[(b"a.txt", EntryKind::File, b"base\n")]);
+    let branch_a = store_tree(&store, &[(b"a.txt", EntryKind::File, b"branch-a\n")]);
+    let branch_b = store_tree(&store, &[(b"a.txt", EntryKind::File, b"branch-b\n")]);
+    let branch_c = store_tree(&store, &[(b"a.txt", EntryKind::File, b"branch-c\n")]);
+
+    let ab = assert_differential_eq(&store, &base, &branch_a, &branch_b, ConflictOrigin::Merge);
+    assert_eq!(ab.conflicts, vec![b"a.txt".to_vec()]);
+
+    let abc = assert_differential_eq(&store, &base, &ab.tree, &branch_c, ConflictOrigin::Merge);
+    assert_eq!(abc.conflicts, vec![b"a.txt".to_vec()]);
+    let flat = flatten_tree(&store, &abc.tree).unwrap();
+    let raw = store.get(&flat[b"a.txt".as_slice()].target).unwrap();
+    assert!(raw.starts_with(b"pqvcs/conflict/v2\0"));
+    let mc = MultiConflict::decode_any(&raw).unwrap();
+    assert_eq!(mc.bases.len(), 2);
+    assert_eq!(mc.adds.len(), 3);
+}
+
+#[test]
+fn cancels_matching_terms_and_collapses_when_resolved() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let base = store_tree(&store, &[(b"a.txt", EntryKind::File, b"base\n")]);
+    let main_t = store_tree(&store, &[(b"a.txt", EntryKind::File, b"main\n")]);
+    let c1 = store_tree(&store, &[(b"a.txt", EntryKind::File, b"c1\n")]);
+    let c2 = store_tree(&store, &[(b"a.txt", EntryKind::File, b"c2\n")]);
+
+    // Rebase c1 onto main -> conflict (main + c1 - base).
+    let c1_rebased = assert_differential_eq(&store, &base, &main_t, &c1, ConflictOrigin::Rebase);
+    assert_eq!(c1_rebased.conflicts, vec![b"a.txt".to_vec()]);
+
+    // Rebase c2 onto c1_rebased -> (main + c1 - base) + c2 - c1 = main + c2 - base.
+    let c2_rebased =
+        assert_differential_eq(&store, &c1, &c1_rebased.tree, &c2, ConflictOrigin::Rebase);
+    assert_eq!(c2_rebased.conflicts, vec![b"a.txt".to_vec()]);
+    let flat = flatten_tree(&store, &c2_rebased.tree).unwrap();
+    let mc =
+        MultiConflict::decode_any(&store.get(&flat[b"a.txt".as_slice()].target).unwrap()).unwrap();
+    assert_eq!(mc.bases.len(), 1);
+    assert_eq!(mc.adds.len(), 2);
+
+    // Now resolve c1_rebased to a clean tree `resolved` and replay a child that
+    // inherited c1_rebased's conflict unchanged -> collapses to `resolved` cleanly!
+    let resolved = store_tree(&store, &[(b"a.txt", EntryKind::File, b"resolved\n")]);
+    let replayed = assert_differential_eq(
+        &store,
+        &c1_rebased.tree,
+        &resolved,
+        &c1_rebased.tree,
+        ConflictOrigin::Rebase,
+    );
+    assert!(replayed.conflicts.is_empty());
+    assert_eq!(replayed.tree, resolved);
 }

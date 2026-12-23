@@ -190,7 +190,7 @@ fn copied_verify_matches(
 
 #[test]
 fn human_proof_create_and_verify_work_in_a_standalone_repository() {
-    let ord = crate::common::OrdHarness::new("proof-human-standalone");
+    let ord = crate::common::OrdHarness::shared("proof-human-standalone");
     let init = ord.run(["init", "--no-git"]);
     assert!(
         init.status.success(),
@@ -206,7 +206,7 @@ fn human_proof_create_and_verify_work_in_a_standalone_repository() {
     );
     assert_human_create_json(&create.stdout, false);
     let proof = proof_path(&create.stdout);
-    assert!(!ord.work().join(".sor/proofs/warrants").exists());
+    assert!(!ord.work().join(".ord/proofs/warrants").exists());
     let publication = decode_publication(&ord.work().join(&proof));
     assert_eq!(publication.kind, b"local-ordinal-status");
     assert!(publication.after_git_commit.is_empty());
@@ -220,7 +220,7 @@ fn human_proof_create_and_verify_work_in_a_standalone_repository() {
 
 #[test]
 fn human_proof_create_and_verify_work_in_a_colocated_repository() {
-    let ord = crate::common::OrdHarness::new("proof-human-colocated");
+    let ord = crate::common::OrdHarness::shared("proof-human-colocated");
     crate::git_common::init_git(&ord, "true");
     let mut init_command = ord.command(["init", "--git"]);
     crate::git_common::isolate_git(&mut init_command, &ord);
@@ -246,7 +246,7 @@ fn human_proof_create_and_verify_work_in_a_colocated_repository() {
 
 #[test]
 fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
-    let ord = crate::common::OrdHarness::new("m7-git-publication-rereads");
+    let ord = crate::common::OrdHarness::shared("m7-git-publication-rereads");
     crate::git_common::init_git(&ord, "true");
     let mut init_command = ord.command(["init", "--git"]);
     crate::git_common::isolate_git(&mut init_command, &ord);
@@ -340,7 +340,7 @@ fn m7_git_publication_first_and_next_proofs_bind_actual_git_rereads() {
 
 #[test]
 fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
-    let ord = crate::common::OrdHarness::new("proof-human-warrant-rejected");
+    let ord = crate::common::OrdHarness::shared("proof-human-warrant-rejected");
     let init = ord.run(["init", "--no-git"]);
     assert!(init.status.success());
     fs::write(ord.work().join("human.txt"), b"human proof\n").unwrap();
@@ -362,7 +362,7 @@ fn human_proof_create_rejects_an_agent_warrant_before_mutation() {
 
 #[test]
 fn proof_create_existing_output_fails_before_mutation() {
-    let ord = crate::common::OrdHarness::new("proof-existing-output");
+    let ord = crate::common::OrdHarness::shared("proof-existing-output");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("file.txt"), b"changed\n").unwrap();
     let existing = ord.dir().join("already-exists.ocp");
@@ -386,7 +386,7 @@ fn proof_create_existing_output_fails_before_mutation() {
 
 #[test]
 fn proof_create_json_reports_custom_output_path() {
-    let ord = crate::common::OrdHarness::new("proof-custom-output");
+    let ord = crate::common::OrdHarness::shared("proof-custom-output");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("file.txt"), b"custom path\n").unwrap();
     let custom = ord.dir().join("custom-dir").join("my-proof.ocp");
@@ -420,7 +420,7 @@ fn proof_create_json_reports_custom_output_path() {
 
 #[test]
 fn proof_create_clean_tree_exits_with_nothing_to_save() {
-    let ord = crate::common::OrdHarness::new("proof-clean-tree");
+    let ord = crate::common::OrdHarness::shared("proof-clean-tree");
     assert!(ord.run(["init", "--no-git"]).status.success());
 
     let create = ord.run(["proof", "create"]);
@@ -444,7 +444,7 @@ fn proof_create_message_advances_colocated_non_main_branch() {
     use pqvcs_kernel::store::ObjectStore;
     use pqvcs_keystore::KeyStore;
 
-    let ord = crate::common::OrdHarness::new("proof-colocated-branch-msg");
+    let ord = crate::common::OrdHarness::shared("proof-colocated-branch-msg");
     crate::cli_git_colocate::ok(crate::cli_git_colocate::ord_command(&ord, &["init"]));
     fs::write(ord.work().join("note.txt"), b"one\n").unwrap();
     crate::cli_git_colocate::ok(crate::cli_git_colocate::ord_command(
@@ -519,11 +519,11 @@ fn proof_create_message_advances_colocated_non_main_branch() {
 
 #[test]
 fn proof_create_post_record_write_failure_returns_recorded_then_failed() {
-    let ord = crate::common::OrdHarness::new("proof-post-record-recovery");
+    let ord = crate::common::OrdHarness::shared("proof-post-record-recovery");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("file.txt"), b"work\n").unwrap();
-    // Block .sor/proofs with a regular file so write_atomic fails after op_type::SAVE.
-    let proofs_blocker = ord.work().join(".sor").join("proofs");
+    // Block .ord/proofs with a regular file so write_atomic fails after op_type::SAVE.
+    let proofs_blocker = ord.work().join(".ord").join("proofs");
     fs::write(&proofs_blocker, b"blocker").unwrap();
 
     let create = ord.run(["proof", "create"]);
@@ -616,7 +616,7 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
 
 #[test]
 fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
-    let ord = crate::common::OrdHarness::new("proof-verify-repo");
+    let ord = crate::common::OrdHarness::shared("proof-verify-repo");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("hello.txt"), b"hello repo verify\n").unwrap();
     let create = ord.run(["proof", "create", "--json"]);
@@ -653,7 +653,7 @@ fn proof_verify_repo_resolves_objects_read_only_and_checks_repository_id() {
     assert_eq!(snapshot(&ord.work()), before);
 
     // Passing a different repository refuses with ERR_PCC_REPOSITORY_MISMATCH.
-    let other = crate::common::OrdHarness::new("proof-verify-other-repo");
+    let other = crate::common::OrdHarness::shared("proof-verify-other-repo");
     assert!(other.run(["init", "--no-git"]).status.success());
     let other_before = snapshot(&other.work());
     let mismatch = ord
@@ -811,7 +811,7 @@ fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
         let hex = hex_bytes(&object_id);
         let store_path = ord
             .work()
-            .join(".sor/objects/sha384")
+            .join(".ord/objects/sha384")
             .join(&hex[..2])
             .join(&hex[2..]);
         let bytes = fs::read(&store_path).unwrap_or_else(|error| {
@@ -1044,4 +1044,122 @@ fn object_root_ignores_many_unrelated_objects() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("\"accepted\":true"));
+}
+
+#[test]
+fn proof_create_multi_file_persists_all_objects_via_batch() {
+    let ord = crate::common::OrdHarness::new("proof-create-batch-persist");
+    let init = ord.run(["init", "--no-git"]);
+    assert!(
+        init.status.success(),
+        "ord init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    for idx in 0..20usize {
+        let dir = ord.work().join(format!("dir_{:02}", idx / 5));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("file_{idx:02}.txt")),
+            format!("batched overlay payload {idx}\n"),
+        )
+        .unwrap();
+    }
+
+    let create = ord.run(["proof", "create", "--json", "-m", "batched multi-file"]);
+    assert!(
+        create.status.success(),
+        "proof create: stdout={} stderr={}",
+        String::from_utf8_lossy(&create.stdout),
+        String::from_utf8_lossy(&create.stderr)
+    );
+
+    let relative_proof = proof_path(&create.stdout);
+    let proof_file = ord.work().join(&relative_proof);
+    let proof_bytes = fs::read(&proof_file).unwrap();
+    let mut source = SliceBundleBytes::new(&proof_bytes);
+    let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).unwrap();
+
+    // Every object referenced by the proof must exist durably in .ord/objects
+    // with matching SHA-384 digest, and no staged temp files may remain.
+    let required: BTreeSet<[u8; 48]> = missing_dependencies(&bundle.envelope, &BTreeSet::new())
+        .into_iter()
+        .filter_map(|item| match item {
+            MissingDependency::Object { object_id, .. } => object_id.as_slice().try_into().ok(),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        required.len() >= 20,
+        "expected at least 20 persisted objects, found {}",
+        required.len()
+    );
+    for object_id in &required {
+        let hex = hex_bytes(object_id);
+        let store_path = ord
+            .work()
+            .join(".ord/objects/sha384")
+            .join(&hex[..2])
+            .join(&hex[2..]);
+        let bytes = fs::read(&store_path).unwrap_or_else(|error| {
+            panic!("missing persisted object {}: {error}", store_path.display())
+        });
+        assert_eq!(sha384(&bytes), *object_id);
+    }
+    let objects_root = ord.work().join(".ord/objects");
+    for (path, _) in snapshot(&objects_root) {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        assert!(
+            !name.starts_with(".tmp-"),
+            "leftover temporary staging file: {}",
+            path.display()
+        );
+    }
+
+    let verified = ord.run(["proof", "verify", &relative_proof, "--json"]);
+    assert!(
+        verified.status.success(),
+        "proof verify failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&verified.stdout),
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    assert!(String::from_utf8_lossy(&verified.stdout).contains("\"accepted\":true"));
+
+    // On Linux when strace is available, verify that a multi-file `ord proof create`
+    // triggers batched `syncfs` barriers via `FsStoreBatch::finish` rather than
+    // falling back to per-object `write_atomically` (which never calls `syncfs`).
+    #[cfg(target_os = "linux")]
+    if std::process::Command::new("strace")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
+        for idx in 0..10usize {
+            let dir = ord.work().join(format!("dir_{:02}", idx / 5));
+            fs::write(
+                dir.join(format!("file_{idx:02}.txt")),
+                format!("batched strace check {idx}\n"),
+            )
+            .unwrap();
+        }
+        let mut cmd = std::process::Command::new("strace");
+        cmd.args(["-e", "trace=syncfs", "--"])
+            .arg(binary())
+            .args(["proof", "create", "--json", "-m", "strace syncfs check"])
+            .current_dir(ord.work())
+            .env("PQVCS_KEY_DIR", ord.key_dir())
+            .env("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir())
+            .env("ORD_CONFIG_HOME", ord.dir().join("config-home"))
+            .env_remove("ORD_AGENT_RUN")
+            .env_remove("ORD_AGENT_KEY");
+        let traced = cmd.output().expect("run strace ord proof create");
+        let stderr = String::from_utf8_lossy(&traced.stderr);
+        if traced.status.success() {
+            let syncfs_calls = stderr.matches("syncfs(").count();
+            assert!(
+                syncfs_calls >= 2,
+                "expected >= 2 batched syncfs calls from FsStoreBatch::finish, got {syncfs_calls}:\n{stderr}"
+            );
+        }
+    }
 }

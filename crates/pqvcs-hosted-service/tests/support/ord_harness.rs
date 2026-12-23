@@ -34,7 +34,7 @@ impl Drop for TestDir {
     }
 }
 
-use crate::real_proof::{target_debug, workspace_root};
+use super::real_proof::{target_debug, workspace_root};
 
 /// Resolves the `ord` binary from nextest/cargo environment variables or
 /// `target/debug/ord`, building `pqvcs-cli` on demand if missing.
@@ -171,7 +171,7 @@ pub mod git {
     /// Initializes the scratch Git repository and sets its local `core.autocrlf`.
     pub fn init_git(sor: &Sor, autocrlf: &str) {
         for args in [
-            &["init", "--quiet", "--template="][..],
+            &["init", "--quiet", "--template=", "-b", "main"][..],
             &["config", "--local", "core.autocrlf", autocrlf],
         ] {
             let out = run_git(sor, args);

@@ -2,7 +2,7 @@
 //! 10.5; design.md, "CLI: checkout", "Crash safety" and "Windows").
 //!
 //! A command that rewrites the Working_Copy calls [`begin`] (the
-//! `.sor/checkout-pending` marker, flushed), appends its Operation, and then
+//! `.ord/checkout-pending` marker, flushed), appends its Operation, and then
 //! calls [`checkout`]. Every writing command first calls [`retry_pending`] and
 //! [`resume`], before its Snapshot.
 //!
@@ -33,7 +33,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::ops::Bound::{Excluded, Included};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::rc::Rc;
 #[cfg(any(test, not(feature = "fault-injection")))]
 use std::time::Duration;
 
@@ -41,25 +41,30 @@ use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, Conflict, EntryKind, Tree, View};
+use pqvcs_kernel::history::{Change, ChangeId, EntryKind, MultiConflict, Tree, View};
 use pqvcs_kernel::object::ObjectKind;
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{FsStoreBatch, ObjectStore};
 use pqvcs_kernel::KernelError;
+#[cfg(unix)]
+use rustix::fs::{renameat, statat, symlinkat, unlinkat, AtFlags, FileType};
 
 use crate::error::CliError;
 use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, Repo};
 use crate::wc::conflict;
-use crate::wc::file_kind;
 use crate::wc::portable::{is_hfs_repository_alias, windows_name_problem, NameFolding, Problem};
+#[cfg(not(target_os = "linux"))]
+use crate::wc::state::fingerprint_of_metadata;
+#[cfg(unix)]
+use crate::wc::state::WcFingerprint;
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
 use crate::wc::tree::{join, CachedObject, EmptyDirs, TreeBudget, TreeCache, TreePatch};
 
-/// The marker's file name in `.sor` (Requirement 9.7).
+/// The marker's file name in `.ord` (Requirement 9.7).
 pub const MARKER: &str = "checkout-pending";
 
 /// The description of every Rescue_Revision (Requirement 9.4).
@@ -67,7 +72,7 @@ pub const RESCUE_DESCRIPTION: &[u8] = b"rescued by ord before checkout";
 
 /// The waits between tries of a rename or removal that fails with access
 /// denied or a sharing violation (Requirement 9.5).
-pub const BACKOFF_MS: [u64; 5] = [50, 100, 200, 400, 800];
+pub const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOFF_MS;
 
 /// Waits between checkout retry attempts in production; unit tests and
 /// fault-injection builds skip the wall-clock delay while keeping the retry
@@ -91,13 +96,14 @@ pub mod reason {
 
 const REPOSITORY_ALIAS: &[u8] = b"repository directory alias";
 
-/// Maximum number of same-depth write entries staged before running parallel
-/// `File::sync_all()` calls, capping open file descriptors and temporary files.
-const WRITE_BATCH_SIZE: usize = 64;
+#[cfg(test)]
+use self::sync::SYNC_WORKERS;
+use self::sync::{PendingSync, SyncPool};
 
-/// Maximum number of scoped worker threads used to overlap `sync_all()` calls
-/// for staged files and dirty directories.
-const SYNC_WORKERS: usize = 16;
+/// Cap for pre-allocating a file read buffer from `st_size` so a corrupt or
+/// sparse size cannot trigger an oversized allocation.
+#[cfg(unix)]
+const MAX_PREALLOC_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 /// One rescue Operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,22 +147,20 @@ pub struct CheckoutReport {
 /// crash would. Built only for unit tests and with the `fault-injection`
 /// feature, which is off by default.
 #[cfg(any(test, feature = "fault-injection"))]
-#[path = "checkout_fault.rs"]
 pub mod fault;
 
 /// Normal builds: the points exist and do nothing.
 #[cfg(not(any(test, feature = "fault-injection")))]
-#[path = "checkout_fault.rs"]
 mod fault;
 
 use fault::Point;
 
-/// The path of `.sor/checkout-pending`.
+/// The path of `.ord/checkout-pending`.
 pub fn marker_path(repo: &Repo) -> PathBuf {
     repo.dir().join(MARKER)
 }
 
-/// Which stage of checkout `.sor/checkout-pending` represents.
+/// Which stage of checkout `.ord/checkout-pending` represents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MarkerDirty {
     /// Legacy marker written before planned dirty directories were persisted.
@@ -168,7 +172,7 @@ enum MarkerDirty {
     Planned(BTreeSet<Vec<u8>>),
 }
 
-/// The decoded `.sor/checkout-pending` marker.
+/// The decoded `.ord/checkout-pending` marker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Marker {
     from: ObjectId,
@@ -220,7 +224,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
             f.write_all(text.as_bytes())?;
             f.sync_all()
         })
-        .and_then(|()| fs::rename(&temp, &target));
+        .and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target));
     if let Err(e) = written {
         // Best effort: the temporary file is ours and useless now.
         let _ = fs::remove_file(&temp);
@@ -229,7 +233,7 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
     flush_dir(dir)
 }
 
-/// Writes `.sor/checkout-pending` naming the source and target Trees, flushed,
+/// Writes `.ord/checkout-pending` naming the source and target Trees, flushed,
 /// before the command appends its Operation (Requirement 9.7).
 ///
 /// The text is `from = <Object_ID>`, `to = <Object_ID>`, `nonce = <hex>`, and
@@ -403,7 +407,20 @@ pub fn retry_pending_report(
     idx: &mut OpIndex,
     signer: &Signer,
 ) -> Result<CheckoutReport, CliError> {
-    let old = WcState::load(repo)?;
+    retry_pending_with_state(repo, idx, signer).map(|(report, _)| report)
+}
+
+/// [`retry_pending_report`], also returning the effective [`WcState`] so the
+/// caller can pass it to the following scan without decoding `.ord/wc-state`
+/// a second time.
+pub(crate) fn retry_pending_with_state(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+) -> Result<(CheckoutReport, Option<WcState>), CliError> {
+    let Some(old) = WcState::load_optional(repo)? else {
+        return Ok((CheckoutReport::default(), None));
+    };
     let mut pending_removals: Vec<(Vec<u8>, ObjectId)> = Vec::new();
     let mut pending_writes: Vec<(Vec<u8>, Entry, ObjectId)> = Vec::new();
     for (p, r) in &old.records {
@@ -415,10 +432,10 @@ pub fn retry_pending_report(
         }
     }
     let Some(view) = idx.current_view().cloned() else {
-        return Ok(CheckoutReport::default());
+        return Ok((CheckoutReport::default(), Some(old)));
     };
     if pending_removals.is_empty() && pending_writes.is_empty() {
-        return Ok(CheckoutReport::default());
+        return Ok((CheckoutReport::default(), Some(old)));
     }
     pending_removals.sort_by(|a, b| depth(&b.0).cmp(&depth(&a.0)).then_with(|| b.0.cmp(&a.0)));
     pending_writes.sort_by(|a, b| depth(&a.0).cmp(&depth(&b.0)).then_with(|| a.0.cmp(&b.0)));
@@ -470,12 +487,8 @@ pub fn retry_pending_report(
         }
         empty_dirs.sort_by(|a, b| depth(b).cmp(&depth(a)).then_with(|| b.cmp(a)));
         for dir in &empty_dirs {
-            if let (Disk::Dir(_), Some(abs)) =
-                (ctx.inspect(dir, false)?, abs_path(repo.root(), dir))
-            {
-                if ctx.actual_disk_path(dir)?.is_none() && fs::remove_dir(abs).is_ok() {
-                    ctx.note_listing(dir, false);
-                }
+            if ctx.remove_empty_dir(dir)? {
+                ctx.note_listing(dir, false);
             }
         }
     }
@@ -523,7 +536,7 @@ pub fn retry_pending_report(
     }
 
     ctx.next.save(repo)?;
-    Ok(ctx.report)
+    Ok((ctx.report, Some(ctx.next)))
 }
 
 /// The Tree of the Working_Copy_Change in the View `view`.
@@ -1015,44 +1028,36 @@ fn is_real_dir(m: &Metadata) -> bool {
     m.file_type().is_dir() && !m.file_type().is_symlink()
 }
 
-/// Whether `name` in the directory `parent` is another entry's 8.3 short
-/// name (Requirement 10.2): it holds `~` and a digit, something answers to
-/// it, and `read_dir` lists no entry of that long name.
-#[cfg(windows)]
-fn is_short_alias(parent: &Path, name: &[u8]) -> io::Result<bool> {
-    if !name
-        .windows(2)
+/// Whether `name` contains an 8.3 short-name tilde-digit pattern (`~[0-9]`).
+#[cfg(any(windows, test))]
+fn has_short_name_pattern(name: &[u8]) -> bool {
+    name.windows(2)
         .any(|w| matches!(w, [b'~', d] if d.is_ascii_digit()))
-    {
-        return Ok(false);
-    }
-    let Some(os) = os_name(name) else {
-        return Ok(false);
-    };
-    match fs::symlink_metadata(parent.join(os)) {
-        Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(e),
-    }
-    // NTFS folds case on the original spelling, without normalizing.
-    let key = crate::wc::portable::fold_key(name);
-    for e in fs::read_dir(parent)? {
-        if os_bytes(&e?.file_name()).is_some_and(|n| crate::wc::portable::fold_key(&n) == key) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
-#[cfg(not(windows))]
-fn is_short_alias(_parent: &Path, _name: &[u8]) -> io::Result<bool> {
-    Ok(false)
+/// Whether `listing` contains any entry matching `name` under NTFS case folding
+/// (`portable::fold_key`, which folds case on the original spelling without
+/// normalizing).
+#[cfg(any(windows, test))]
+fn listing_has_folded_name(listing: &Listing, folding: NameFolding, name: &[u8]) -> bool {
+    let key = crate::wc::portable::fold_key(name);
+    if folding.case && !folding.normalization.insensitive() {
+        // `folding.key` is identical to `portable::fold_key`, so `listing` is
+        // already indexed by `key`.
+        return listing.get(&key).is_some_and(|names| !names.is_empty());
+    }
+    // On volumes with per-directory case sensitivity or normalization
+    // differences, `folding.key` does not match `portable::fold_key`; scan the
+    // cached listing entries in memory.
+    listing
+        .values()
+        .flatten()
+        .any(|n| crate::wc::portable::fold_key(n) == key)
 }
 
 /// Access denied or a sharing violation (Requirement 9.5).
 fn is_busy(e: &io::Error) -> bool {
-    e.kind() == io::ErrorKind::PermissionDenied
-        || (cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32)))
+    pqvcs_kernel::atomic_rename::is_busy_error(e)
 }
 
 /// Creating a symlink failed for lack of privilege (Windows
@@ -1067,7 +1072,7 @@ fn random_hex() -> Result<String, KernelError> {
     Ok(hex::encode(id.0.get(..6).unwrap_or_default()))
 }
 
-/// `.<name>.sor-tmp-<nonce>-<seq>` next to `abs`; the name is cut to 64
+/// `.<name>.ord-tmp-<nonce>-<seq>` next to `abs`; the name is cut to 64
 /// bytes (on a character boundary) so the temporary name stays within 255.
 fn temp_path_with(abs: &Path, nonce: &str, seq: u64) -> PathBuf {
     let parent = abs.parent().unwrap_or(Path::new("."));
@@ -1076,7 +1081,7 @@ fn temp_path_with(abs: &Path, nonce: &str, seq: u64) -> PathBuf {
         .map(OsStr::to_string_lossy)
         .unwrap_or_default();
     let name = name.get(..name.floor_char_boundary(64)).unwrap_or_default();
-    parent.join(format!(".{name}.sor-tmp-{nonce}-{seq}"))
+    parent.join(format!(".{name}.ord-tmp-{nonce}-{seq}"))
 }
 
 #[cfg(test)]
@@ -1139,6 +1144,7 @@ struct Stat {
 }
 
 impl Stat {
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     fn of(m: &Metadata) -> Self {
         let ft = m.file_type();
         let kind = if ft.is_symlink() {
@@ -1167,6 +1173,7 @@ enum Disk {
     /// This ancestor is not a real directory, so nothing of ours is below it.
     Blocked(Vec<u8>),
     /// An 8.3 short name of another entry, or a path through one.
+    #[cfg_attr(unix, allow(dead_code))]
     Alias,
     /// A real directory.
     Dir(Stat),
@@ -1202,6 +1209,9 @@ impl Disk {
 
 /// One directory's listed names, grouped by fold key.
 type Listing = HashMap<Vec<u8>, Vec<Vec<u8>>>;
+
+/// Result of staging a symlink: `(temp_path, is_dir_link, fallback_pending_sync)`.
+type StagedLink = (PathBuf, bool, PendingSync);
 
 /// One Checkout's working state.
 struct Ctx<'a> {
@@ -1244,9 +1254,37 @@ struct Ctx<'a> {
     /// Working-copy directories whose entries this checkout changed. They are
     /// flushed before WC_State and marker removal may commit the checkout.
     dirty_dirs: BTreeSet<PathBuf>,
-    /// Active `.sor/checkout-pending` marker while Step 4 runs, so a directory
+    /// Active `.ord/checkout-pending` marker while Step 4 runs, so a directory
     /// recreated after planning persists its parent before `create_dir`.
     marker: Option<Marker>,
+    #[cfg(test)]
+    listing_reads: usize,
+    #[cfg(test)]
+    force_link_fallback: bool,
+    /// Reusable bounded worker pool for fallback/non-Linux file and directory
+    /// syncs, lazily initialized only when needed and joined on drop.
+    sync_pool: SyncPool,
+    /// On Linux, whether `syncfs(2)` batch barriers are still enabled for this
+    /// checkout. Flipped to `false` if the kernel/sandbox returns `ENOSYS` or
+    /// `EPERM`.
+    #[cfg(target_os = "linux")]
+    syncfs_enabled: bool,
+    /// Bounded cache of verified parent directory FDs (Unix) or verified
+    /// ancestor paths (non-Unix).
+    #[cfg(unix)]
+    dir_cache: DirFdCache,
+    #[cfg(not(unix))]
+    dir_cache: DirCache,
+    /// Step 3 `fstat` fingerprints for regular files read during this checkout.
+    #[cfg(unix)]
+    prepass_files: HashMap<Vec<u8>, PrepassFile>,
+    /// Wall-clock timestamp captured before Step 3 begins, used as the
+    /// conservative racy-clean reference for single-read Step 4 rechecks.
+    #[cfg(unix)]
+    observed_ns: u64,
+    /// Remaining Step 4 staging uses per target `ObjectId` so cached blobs can
+    /// serve duplicate paths and be freed immediately after their last use.
+    remaining_blob_uses: HashMap<ObjectId, usize>,
 }
 
 impl<'a> Ctx<'a> {
@@ -1277,6 +1315,10 @@ impl<'a> Ctx<'a> {
             Some(n) => n,
             None => random_hex()?,
         };
+        #[cfg(unix)]
+        let dir_cache = DirFdCache::new(repo.root(), configured_dir_fd_cache_cap())?;
+        #[cfg(not(unix))]
+        let dir_cache = DirCache::default();
         Ok(Self {
             repo,
             idx,
@@ -1300,6 +1342,19 @@ impl<'a> Ctx<'a> {
             temp_seq: 0,
             dirty_dirs: BTreeSet::new(),
             marker: None,
+            #[cfg(test)]
+            listing_reads: 0,
+            #[cfg(test)]
+            force_link_fallback: false,
+            sync_pool: SyncPool::new(),
+            #[cfg(target_os = "linux")]
+            syncfs_enabled: true,
+            dir_cache,
+            #[cfg(unix)]
+            prepass_files: HashMap::new(),
+            #[cfg(unix)]
+            observed_ns: now_ns(),
+            remaining_blob_uses: HashMap::new(),
         })
     }
 
@@ -1405,81 +1460,9 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    /// Flushes every working-copy directory whose entries changed. Until this
-    /// barrier and the WC_State write both succeed, the checkout marker stays
-    /// in place and recovery remains responsible for the materialization.
-    fn flush_dirty_dirs(&self) -> Result<(), CliError> {
-        let mut surviving: Vec<&PathBuf> = Vec::with_capacity(self.dirty_dirs.len());
-        for dir in &self.dirty_dirs {
-            match fs::symlink_metadata(dir) {
-                Ok(metadata) if is_real_dir(&metadata) => surviving.push(dir),
-                // A later checkout step can replace or remove a directory
-                // whose entries changed earlier. Its own parent is recorded
-                // for that later mutation, so only still-existing directories
-                // need a barrier here.
-                Ok(_) => {}
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) => {}
-                Err(e) => return Err(io_err(dir, e)),
-            }
-        }
-        if surviving.is_empty() {
-            return Ok(());
-        }
-        if let [only] = surviving.as_slice() {
-            return flush_dir(only);
-        }
-        #[cfg(test)]
-        for dir in &surviving {
-            crate::repo::dir_flush_log::record(dir);
-        }
-        let mut queue_items: Vec<(usize, &Path)> = surviving
-            .iter()
-            .enumerate()
-            .map(|(idx, dir)| (idx, dir.as_path()))
-            .collect();
-        queue_items.reverse();
-        let workers = queue_items.len().min(SYNC_WORKERS);
-        let queue = Mutex::new(queue_items);
-        let first_err: Mutex<Option<(usize, CliError)>> = Mutex::new(None);
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                scope.spawn(|| loop {
-                    if first_err
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .is_some()
-                    {
-                        break;
-                    }
-                    let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop();
-                    let Some((idx, dir)) = item else {
-                        break;
-                    };
-                    if let Err(err) = crate::repo::flush_dir_raw(dir) {
-                        let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
-                        if guard.as_ref().is_none_or(|(prev, _)| idx < *prev) {
-                            *guard = Some((idx, err));
-                        }
-                        break;
-                    }
-                });
-            }
-        });
-        if let Some((_, err)) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
-            return Err(err);
-        }
-        Ok(())
-    }
-
-    /// The name the disk lists for `path` on a disk that folds names, when it
-    /// differs from the last component of `path` but has the same fold key.
-    /// `None` when the disk lists the exact name.
-    fn other_case_name(&mut self, path: &[u8]) -> Result<Option<Vec<u8>>, CliError> {
-        let (parent, name) = split_last(path);
+    /// Returns the cached directory listing for `parent`, reading it from disk
+    /// at most once and keeping it indexed by `self.folding.key`.
+    fn ensure_listing(&mut self, parent: &[u8]) -> Result<Option<&Listing>, CliError> {
         if !self.listings.contains_key(parent) {
             let root = self.root();
             let abs = if parent.is_empty() {
@@ -1489,6 +1472,10 @@ impl<'a> Ctx<'a> {
             };
             let mut names = HashMap::new();
             if let Some(abs) = abs {
+                #[cfg(test)]
+                {
+                    self.listing_reads += 1;
+                }
                 match fs::read_dir(&abs) {
                     Ok(rd) => {
                         for e in rd {
@@ -1506,10 +1493,16 @@ impl<'a> Ctx<'a> {
             }
             self.listings.insert(parent.to_vec(), names);
         }
-        let listed = self
-            .listings
-            .get(parent)
-            .and_then(|m| m.get(&self.folding.key(name)));
+        Ok(self.listings.get(parent))
+    }
+
+    /// The name the disk lists for `path` on a disk that folds names, when it
+    /// differs from the last component of `path` but has the same fold key.
+    /// `None` when the disk lists the exact name.
+    fn other_case_name(&mut self, path: &[u8]) -> Result<Option<Vec<u8>>, CliError> {
+        let (parent, name) = split_last(path);
+        let key = self.folding.key(name);
+        let listed = self.ensure_listing(parent)?.and_then(|m| m.get(&key));
         Ok(match listed {
             Some(names) if !names.iter().any(|n| n.as_slice() == name) => names.first().cloned(),
             _ => None,
@@ -1581,21 +1574,16 @@ impl<'a> Ctx<'a> {
         self.repo.store()
     }
 
-    /// Stores the content of the file or link at `abs`, always read from
-    /// disk: Checkout replaces or removes what it looks at, so WC_State's
-    /// size and modification time can't stand in for the bytes (a rewrite
-    /// that keeps both would be lost unrescued). Only when the file can't be
-    /// read (another program holds it), so it can't change unseen, does a
-    /// record whose size and modification time still match give the content.
-    fn content(
-        &self,
+    /// The recorded `ObjectId` for `path` when its kind, size, and non-zero
+    /// mtime still match the disk entry (fallback when a file cannot be read).
+    fn recorded_content_in(
+        old: &WcState,
         path: &[u8],
-        abs: &Path,
-        m: &Metadata,
+        len: u64,
+        mtime: u64,
         link: bool,
-    ) -> Result<Option<ObjectId>, CliError> {
-        // The record's content, when its size, time and kind match the disk.
-        let recorded = self.old.records.get(path).and_then(|r| {
+    ) -> Option<ObjectId> {
+        old.records.get(path).and_then(|r| {
             let rec_link = matches!(
                 r.state,
                 PathState::Normal(Entry {
@@ -1603,102 +1591,104 @@ impl<'a> Ctx<'a> {
                     ..
                 })
             );
-            let same = r.size == m.len() && r.mtime_ns == mtime_ns(m) && r.mtime_ns != 0;
+            let same = r.size == len && r.mtime_ns == mtime && r.mtime_ns != 0;
             let id = r.state.disk_content()?;
-            (rec_link == link && same).then_some(id)
-        });
+            (rec_link == link && same).then(|| id.clone())
+        })
+    }
+
+    /// Stores the content of the file or link at `abs`, always read from
+    /// disk: Checkout replaces or removes what it looks at, so WC_State's
+    /// size and modification time can't stand in for the bytes (a rewrite
+    /// that keeps both would be lost unrescued). Only when the file can't be
+    /// read (another program holds it), so it can't change unseen, does a
+    /// record whose size and modification time still match give the content.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    fn content_with_store(
+        &self,
+        store: &dyn ObjectStore,
+        path: &[u8],
+        abs: &Path,
+        m: &Metadata,
+        link: bool,
+    ) -> Result<Option<ObjectId>, CliError> {
+        let recorded = Self::recorded_content_in(&self.old, path, m.len(), mtime_ns(m), link);
         let data = if link {
             fs::read_link(abs)
                 .ok()
                 .and_then(|t| os_bytes(t.as_os_str()))
         } else {
+            note_file_read();
             fs::read(abs).ok()
         };
         match data {
             Some(d) => Ok(Some(store_file(
-                self.store(),
+                store,
                 self.repo.config().hash,
                 &d,
                 &self.params,
             )?)),
-            None => Ok(recorded.cloned()),
+            None => Ok(recorded),
         }
+    }
+
+    /// Whether `path` is another entry's 8.3 short name (Requirement 10.2):
+    /// its leaf holds `~` and a digit, something answers to it, and the cached
+    /// directory listing holds no entry with that NTFS-folded long name.
+    #[cfg(any(windows, test))]
+    fn is_short_alias(&mut self, path: &[u8]) -> Result<bool, CliError> {
+        let (parent, name) = split_last(path);
+        if !has_short_name_pattern(name) {
+            return Ok(false);
+        }
+        let Some(os) = os_name(name) else {
+            return Ok(false);
+        };
+        let parent_abs = if parent.is_empty() {
+            self.root().to_path_buf()
+        } else {
+            let Some(abs) = abs_path(self.root(), parent) else {
+                return Ok(false);
+            };
+            abs
+        };
+        match fs::symlink_metadata(parent_abs.join(os)) {
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(io_err(&parent_abs, e)),
+        }
+        let folding = self.folding;
+        let found = self
+            .ensure_listing(parent)?
+            .is_some_and(|listing| listing_has_folded_name(listing, folding, name));
+        Ok(!found)
     }
 
     /// Whether the existing entry at `path` answers to an 8.3 short name of
     /// another entry (Windows only).
-    fn is_alias(&self, path: &[u8]) -> Result<bool, CliError> {
-        let (parent, name) = split_last(path);
-        let Some(parent_abs) = abs_path(self.root(), parent).filter(|_| !parent.is_empty()) else {
-            return is_short_alias(self.root(), name).map_err(|e| io_err(self.root(), e));
-        };
-        is_short_alias(&parent_abs, name).map_err(|e| io_err(&parent_abs, e))
+    #[cfg(windows)]
+    fn is_alias(&mut self, path: &[u8]) -> Result<bool, CliError> {
+        self.is_short_alias(path)
     }
 
-    /// Looks at the disk at `path`, walking its parents without following
-    /// any link. `with_content` also stores what a file or link holds.
-    fn inspect(&self, path: &[u8], with_content: bool) -> Result<Disk, CliError> {
-        let root = self.root();
-        for a in ancestors(path) {
-            let Some(abs) = abs_path(root, a) else {
-                return Ok(Disk::Absent);
-            };
-            match fs::symlink_metadata(&abs) {
-                Ok(m) if is_real_dir(&m) => {
-                    if self.is_alias(a)? {
-                        return Ok(Disk::Alias);
-                    }
-                }
-                Ok(_) => return Ok(Disk::Blocked(a.to_vec())),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
-                Err(e) => return Err(io_err(&abs, e)),
-            }
-        }
-        let Some(abs) = abs_path(root, path) else {
-            return Ok(Disk::Absent);
-        };
-        let m = match fs::symlink_metadata(&abs) {
-            Ok(m) => m,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Disk::Absent),
-            Err(e) => return Err(io_err(&abs, e)),
-        };
-        if self.is_alias(path)? {
-            return Ok(Disk::Alias);
-        }
-        let stat = Stat::of(&m);
-        let ft = m.file_type();
-        Ok(if ft.is_symlink() {
-            Disk::Link {
-                stat,
-                content: if with_content {
-                    self.content(path, &abs, &m, true)?
-                } else {
-                    None
-                },
-                dir_link: is_dir_link(&m),
-            }
-        } else if ft.is_dir() {
-            Disk::Dir(stat)
-        } else if ft.is_file() {
-            Disk::File {
-                stat,
-                content: if with_content {
-                    self.content(path, &abs, &m, false)?
-                } else {
-                    None
-                },
-                exec: file_kind::owner_exec_bit(&m),
-            }
-        } else {
-            Disk::Other(stat)
-        })
+    /// Whether the existing entry at `path` answers to an 8.3 short name of
+    /// another entry (Windows only).
+    #[cfg(all(not(unix), not(windows)))]
+    fn is_alias(&mut self, _path: &[u8]) -> Result<bool, CliError> {
+        Ok(false)
     }
-
     /// The content a conflict entry writes, as stored, or `None` for no file.
     fn conflict_content(&self, target: &ObjectId) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
-        let store = self.store();
-        let c = Conflict::decode(&store.get(target)?).map_err(KernelError::from)?;
-        match conflict::render(store, &c)? {
+        self.conflict_content_with_store(self.store(), target)
+    }
+
+    fn conflict_content_with_store(
+        &self,
+        store: &dyn ObjectStore,
+        target: &ObjectId,
+    ) -> Result<Option<(ObjectId, Vec<u8>)>, CliError> {
+        let c = MultiConflict::decode_any(&store.get(target)?).map_err(KernelError::from)?;
+        match conflict::render_multi(store, &c)? {
             Some(bytes) => {
                 let id = store_file(store, self.repo.config().hash, &bytes, &self.params)?;
                 Ok(Some((id, bytes)))
@@ -1709,7 +1699,13 @@ impl<'a> Ctx<'a> {
 
     /// Whether `disk` holds `entry` (`None`: nothing). `exact` also compares
     /// the execute bit where the platform has one.
-    fn holds(&self, disk: &Disk, entry: Option<&Entry>, exact: bool) -> Result<bool, CliError> {
+    fn holds_with_store(
+        &self,
+        store: &dyn ObjectStore,
+        disk: &Disk,
+        entry: Option<&Entry>,
+        exact: bool,
+    ) -> Result<bool, CliError> {
         let Some(e) = entry else {
             return Ok(matches!(
                 disk,
@@ -1740,7 +1736,7 @@ impl<'a> Ctx<'a> {
                     content: Some(id), ..
                 },
             ) => !cfg!(unix) && *id == e.target,
-            (EntryKind::Conflict, d) => match self.conflict_content(&e.target)? {
+            (EntryKind::Conflict, d) => match self.conflict_content_with_store(store, &e.target)? {
                 Some((want, _)) => d.content() == Some(&want) && matches!(d, Disk::File { .. }),
                 None => d.is_absent(),
             },
@@ -1837,21 +1833,36 @@ impl<'a> Ctx<'a> {
     }
 
     /// Records one Rescue_Revision holding `items` in a rescue Operation
-    /// (Requirement 9.4). Nothing for no items. A crash after that append is
-    /// idempotent: recovery reuses the already recorded rescue of the same
-    /// Tree instead of appending a duplicate.
+    /// (Requirement 9.4) using a fresh [`FsStoreBatch`].
+    #[cfg(test)]
     fn rescue(&mut self, items: Vec<(Vec<u8>, Entry)>) -> Result<(), CliError> {
+        let batch = self.repo.store().batch();
+        self.rescue_with_batch(batch, items)
+    }
+
+    /// Records one Rescue_Revision holding `items` in a rescue Operation
+    /// (Requirement 9.4), flushing `batch` durably before appending the
+    /// Operation. Nothing for no items beyond flushing any staged objects in
+    /// `batch`. A crash after that append is idempotent: recovery reuses the
+    /// already recorded rescue of the same Tree instead of appending a
+    /// duplicate.
+    pub(super) fn rescue_with_batch(
+        &mut self,
+        batch: FsStoreBatch<'a>,
+        items: Vec<(Vec<u8>, Entry)>,
+    ) -> Result<(), CliError> {
         if items.is_empty() {
+            batch.finish()?;
             return Ok(());
         }
         let patches: Vec<(Vec<u8>, TreePatch)> = items
             .iter()
             .map(|(p, e)| (p.clone(), TreePatch::Set(e.clone())))
             .collect();
-        let root = self.cache.splice(&self.from_root, &patches)?;
-        let store = self.store();
+        let root = self.cache.splice_into(&batch, &self.from_root, &patches)?;
         let paths: Vec<Vec<u8>> = items.iter().map(|(p, _)| p.clone()).collect();
         if let Some(mut rescued) = self.recorded_rescue(&root)? {
+            batch.finish()?;
             for (p, e) in &items {
                 self.known.insert(p.clone(), e.target.clone());
             }
@@ -1869,7 +1880,9 @@ impl<'a> Ctx<'a> {
             description: RESCUE_DESCRIPTION.to_vec(),
             time: SystemClock.now(),
         };
-        let revision = store.put(&change.encode()?)?;
+        let revision = batch.put(&change.encode()?)?;
+        batch.finish()?;
+        let store = self.store();
         let view_id = self
             .idx
             .current_view()
@@ -1898,58 +1911,6 @@ impl<'a> Ctx<'a> {
         fault::hit(Point::RescueRecorded)
     }
 
-    /// The pre-pass for one path: stores what the disk holds and says
-    /// whether it must be rescued. `None` when it can't be stored, so the
-    /// path must not be touched.
-    fn prepass_content(
-        &mut self,
-        path: &[u8],
-        disk: &Disk,
-        rescue: &mut Vec<(Vec<u8>, Entry)>,
-    ) -> Option<()> {
-        match disk {
-            Disk::Absent | Disk::Blocked(_) | Disk::Alias | Disk::Dir(_) => Some(()),
-            Disk::Other(_) => None,
-            Disk::File { content, .. } | Disk::Link { content, .. } => {
-                let id = content.as_ref()?;
-                if !self.is_stored(path, id) {
-                    rescue.push((path.to_vec(), self.disk_entry(path, disk)?));
-                }
-                self.known.insert(path.to_vec(), id.clone());
-                Some(())
-            }
-        }
-    }
-
-    /// Just before `path` is replaced or removed: reads it again, and
-    /// rescues in its own Operation anything that changed since the pre-pass
-    /// and isn't stored (Requirement 9.4). The bytes are always read: an
-    /// unchanged size and modification time don't show the content is.
-    /// `None` when what is there now can't be stored, so it must not be
-    /// touched. `retrying` is true after a backoff wait following a busy
-    /// error, where the fault point already fired.
-    fn recheck_attempt(&mut self, path: &[u8], retrying: bool) -> Result<Option<Disk>, CliError> {
-        if !retrying {
-            fault::hit(Point::BeforeReplace(path.to_vec()))?;
-        }
-        let disk = self.inspect(path, true)?;
-        match &disk {
-            Disk::File { content, .. } | Disk::Link { content, .. } => {
-                let Some(id) = content.clone() else {
-                    return Ok(None);
-                };
-                if !self.is_stored(path, &id) {
-                    let entry = self.disk_entry(path, &disk);
-                    self.rescue(entry.map(|e| (path.to_vec(), e)).into_iter().collect())?;
-                }
-                self.known.insert(path.to_vec(), id);
-                Ok(Some(disk))
-            }
-            Disk::Other(_) => Ok(None),
-            _ => Ok(Some(disk)),
-        }
-    }
-
     fn path_done(&mut self) -> Result<(), CliError> {
         self.done = self.done.saturating_add(1);
         fault::hit(Point::PathDone(self.done))
@@ -1969,10 +1930,68 @@ impl<'a> Ctx<'a> {
 
     /// Records `state` at `path`, with the disk's size and modification time.
     fn set_record(&mut self, path: &[u8], state: PathState) {
-        let meta = abs_path(self.root(), path).and_then(|a| fs::symlink_metadata(a).ok());
-        let (size, mtime) = match (&state, meta) {
-            (PathState::Unmaterialized { .. }, _) | (_, None) => (0, 0),
-            (_, Some(m)) => (m.len(), mtime_ns(&m)),
+        let (size, mtime, fingerprint) = if matches!(&state, PathState::Unmaterialized { .. }) {
+            (0, 0, None)
+        } else {
+            #[cfg(unix)]
+            {
+                let (parent, name) = split_last(path);
+                let root = self.repo.root();
+                match os_name(name) {
+                    Some(name_os) => match self.dir_cache.resolve(root, parent) {
+                        Ok(DirLookup::Dir(parent_fd)) => {
+                            match statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
+                                Ok(st) => {
+                                    #[allow(clippy::unnecessary_cast)]
+                                    let fp = (FileType::from_raw_mode(st.st_mode as _)
+                                        == FileType::RegularFile)
+                                        .then(|| {
+                                            let f = FileFingerprint::from_stat(&st);
+                                            WcFingerprint {
+                                                dev: f.dev,
+                                                ino: f.ino,
+                                                ctime_ns: f.ctime_ns,
+                                                mode: f.mode,
+                                            }
+                                        });
+                                    (
+                                        u64::try_from(st.st_size).unwrap_or(0),
+                                        stat_mtime_ns(&st),
+                                        fp,
+                                    )
+                                }
+                                Err(_) => (0, 0, None),
+                            }
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        Ok(DirLookup::SearchOnly) => abs_path(root, path)
+                            .and_then(|a| fs::symlink_metadata(a).ok())
+                            .map_or((0, 0, None), |m| {
+                                let fp = m
+                                    .file_type()
+                                    .is_file()
+                                    .then(|| fingerprint_of_metadata(&m))
+                                    .flatten();
+                                (m.len(), mtime_ns(&m), fp)
+                            }),
+                        _ => (0, 0, None),
+                    },
+                    None => (0, 0, None),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                abs_path(self.root(), path)
+                    .and_then(|a| fs::symlink_metadata(a).ok())
+                    .map_or((0, 0, None), |m| {
+                        let fp = m
+                            .file_type()
+                            .is_file()
+                            .then(|| fingerprint_of_metadata(&m))
+                            .flatten();
+                        (m.len(), mtime_ns(&m), fp)
+                    })
+            }
         };
         match &state {
             PathState::Unmaterialized { .. } => self.drop_record_keeping(path, |r| {
@@ -1989,6 +2008,7 @@ impl<'a> Ctx<'a> {
                 state,
                 size,
                 mtime_ns: mtime,
+                fingerprint,
             },
         );
     }
@@ -2008,6 +2028,7 @@ impl<'a> Ctx<'a> {
     fn leave(&mut self, path: &[u8]) {
         if let Some(r) = self.next.records.get_mut(path) {
             r.mtime_ns = 0;
+            r.fingerprint = None;
         }
         self.report.left.push(path.to_vec());
     }
@@ -2045,194 +2066,6 @@ impl<'a> Ctx<'a> {
             },
             _ => PathState::Normal(e.clone()),
         })
-    }
-
-    /// Removes a file or link the source Tree had at `path` (Requirement 9.12).
-    fn remove(&mut self, path: &[u8]) -> Result<(), CliError> {
-        let Some(abs) = abs_path(self.root(), path) else {
-            self.next.records.remove(path);
-            return Ok(());
-        };
-        let mut waits = BACKOFF_MS.iter();
-        let mut retrying = false;
-        loop {
-            let Some(disk) = self.recheck_attempt(path, retrying)? else {
-                self.leave(path);
-                return Ok(());
-            };
-            if !disk.is_absent() && self.actual_disk_path(path)?.is_some() {
-                self.next.records.remove(path);
-                return Ok(());
-            }
-            let (dir_link, readonly) = match &disk {
-                Disk::File { stat, .. } => (false, stat.readonly),
-                Disk::Link { dir_link, .. } => (*dir_link, false),
-                Disk::Other(_) => {
-                    self.leave(path);
-                    return Ok(());
-                }
-                _ => {
-                    self.next.records.remove(path);
-                    return Ok(());
-                }
-            };
-            if readonly {
-                self.pending(path, None, state::reason::READ_ONLY);
-                return Ok(());
-            }
-            match remove_entry(&abs, dir_link) {
-                Ok(()) => {
-                    self.note_dirty_parent(&abs);
-                    self.next.records.remove(path);
-                    self.note_listing(path, false);
-                    self.report.removed.push(path.to_vec());
-                    return Ok(());
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.next.records.remove(path);
-                    self.note_listing(path, false);
-                    return Ok(());
-                }
-                Err(e) if is_busy(&e) => {
-                    if self.retry {
-                        if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
-                            retrying = true;
-                            continue;
-                        }
-                    }
-                    self.pending(path, None, state::reason::IN_USE);
-                    return Ok(());
-                }
-                Err(e) => return Err(io_err(&abs, e)),
-            }
-        }
-    }
-
-    /// Removes the file or link at `path` that is where a directory or a
-    /// differently cased name must go, rescuing it first if it isn't
-    /// stored. `false` when it can't be removed.
-    fn clear_in_the_way(&mut self, path: &[u8]) -> Result<bool, CliError> {
-        let Some(abs) = abs_path(self.root(), path) else {
-            return Ok(false);
-        };
-        let mut waits = BACKOFF_MS.iter();
-        let mut retrying = false;
-        loop {
-            let Some(disk) = self.recheck_attempt(path, retrying)? else {
-                return Ok(false);
-            };
-            let dir_link = match &disk {
-                Disk::Absent => return Ok(true),
-                Disk::File { stat, .. } if stat.readonly => return Ok(false),
-                Disk::File { .. } => false,
-                Disk::Link { dir_link, .. } => *dir_link,
-                _ => return Ok(false),
-            };
-            if !self.known.contains_key(path) {
-                return Ok(false);
-            }
-            self.persist_dirty_parent(path)?;
-            match remove_entry(&abs, dir_link) {
-                Ok(()) => {
-                    self.note_dirty_parent(&abs);
-                    self.next.records.remove(path);
-                    self.note_listing(path, false);
-                    self.report.removed.push(path.to_vec());
-                    return Ok(true);
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.note_listing(path, false);
-                    return Ok(true);
-                }
-                Err(e) if is_busy(&e) => {
-                    if self.retry {
-                        if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
-                            retrying = true;
-                            continue;
-                        }
-                    }
-                    return Ok(false);
-                }
-                Err(e) => return Err(io_err(&abs, e)),
-            }
-        }
-    }
-
-    /// Makes every parent of `path` a real directory (Requirement 9.3):
-    /// a missing one is created with `create_dir`; anything else is removed
-    /// first, as a link and never through it. `Err(reason)` when it can't.
-    fn make_parents(&mut self, path: &[u8]) -> Result<Result<(), Vec<u8>>, CliError> {
-        let root = self.root().to_path_buf();
-        for a in ancestors(path) {
-            let Some(abs) = abs_path(&root, a) else {
-                return Ok(Err(reason_of(Problem::NotUtf8)));
-            };
-            match fs::symlink_metadata(&abs) {
-                Ok(m) if is_real_dir(&m) => {
-                    if self.is_alias(a)? {
-                        return Ok(Err(reason_of(Problem::ShortNameAlias)));
-                    }
-                    continue;
-                }
-                Ok(_) => {
-                    if !self.clear_in_the_way(a)? {
-                        return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(io_err(&abs, e)),
-            }
-            self.persist_dirty_parent(a)?;
-            match fs::create_dir(&abs) {
-                Ok(()) => {
-                    self.note_dirty_parent(&abs);
-                    self.note_listing(a, true);
-                }
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                    if !fs::symlink_metadata(&abs).is_ok_and(|m| is_real_dir(&m)) {
-                        return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
-                    }
-                }
-                Err(e) => return Err(io_err(&abs, e)),
-            }
-        }
-        Ok(Ok(()))
-    }
-
-    /// Stages `bytes` into a temporary file next to `abs` without calling
-    /// `sync_all()` yet, returning the temporary path and open `File` handle
-    /// so the caller can flush a batch concurrently before renaming
-    /// (Requirements 9.2, 9.9). Removes the temporary file if staging fails.
-    fn stage_file(&mut self, abs: &Path, bytes: &[u8], exec: bool) -> io::Result<(PathBuf, File)> {
-        let temp = self.temp_path(abs);
-        let result = File::create_new(&temp).and_then(|mut f| {
-            f.write_all(bytes)?;
-            set_exec(&f, exec)?;
-            Ok(f)
-        });
-        match result {
-            Ok(file) => Ok((temp, file)),
-            Err(e) => {
-                let _ = fs::remove_file(&temp);
-                Err(e)
-            }
-        }
-    }
-
-    #[cfg(not(unix))]
-    fn stage_file_synced(&mut self, abs: &Path, bytes: &[u8], exec: bool) -> io::Result<PathBuf> {
-        let (temp, file) = self.stage_file(abs, bytes, exec)?;
-        let res = file.sync_all();
-        drop(file);
-        if let Err(e) = res {
-            let _ = fs::remove_file(&temp);
-            return Err(e);
-        }
-        Ok(temp)
     }
 
     /// Whether the link at `path` with target text `target` names a
@@ -2281,22 +2114,58 @@ impl<'a> Ctx<'a> {
     }
 
     /// Stages a symlink at a temporary path next to `abs` holding `target`.
-    /// Returns `(temp_path, is_dir_link, fell_back_to_plain_file)`
+    /// Returns `(temp_path, is_dir_link, fallback_pending_sync)` where a
+    /// non-`None` [`PendingSync`] indicates the link fell back to a plain
+    /// staged file whose durability barrier is queued with the batch
     /// (Requirement 10.5).
     #[cfg(unix)]
     fn stage_link(
         &mut self,
-        _path: &[u8],
+        path: &[u8],
         abs: &Path,
         target: &[u8],
-    ) -> io::Result<(PathBuf, bool, bool)> {
+        use_syncfs: bool,
+    ) -> io::Result<StagedLink> {
+        #[cfg(test)]
+        if self.force_link_fallback {
+            let (temp, pending_sync) =
+                self.stage_regular_file(path, abs, target, false, use_syncfs)?;
+            return Ok((temp, false, pending_sync));
+        }
+        #[cfg(not(test))]
+        let _ = use_syncfs;
         use std::os::unix::ffi::OsStrExt;
         let temp = self.temp_path(abs);
-        if let Err(e) = std::os::unix::fs::symlink(OsStr::from_bytes(target), &temp) {
-            let _ = fs::remove_file(&temp);
-            return Err(e);
-        }
-        Ok((temp, false, false))
+        let temp_name = temp
+            .file_name()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing temp name"))?;
+        let (parent, _) = split_last(path);
+        let root = self.repo.root();
+        let res = match self.dir_cache.resolve(root, parent) {
+            Ok(DirLookup::Dir(parent_fd)) => {
+                let r = symlinkat(OsStr::from_bytes(target), parent_fd, temp_name)
+                    .map_err(io::Error::from);
+                if r.is_err() {
+                    let _ = unlinkat(parent_fd, temp_name, AtFlags::empty());
+                }
+                r
+            }
+            Ok(DirLookup::Absent | DirLookup::Unnameable | DirLookup::Blocked(_)) => {
+                Err(io::Error::new(io::ErrorKind::NotFound, "parent absent"))
+            }
+            #[cfg(not(target_os = "linux"))]
+            Ok(DirLookup::SearchOnly) => {
+                let r = std::os::unix::fs::symlink(OsStr::from_bytes(target), &temp);
+                if r.is_err() {
+                    let _ = fs::remove_file(&temp);
+                }
+                r
+            }
+            Err(CliError::Io { source, .. }) => Err(source),
+            Err(_) => Err(io::Error::other("failed to resolve parent directory")),
+        };
+        res?;
+        Ok((temp, false, PendingSync::None))
     }
 
     #[cfg(windows)]
@@ -2305,10 +2174,18 @@ impl<'a> Ctx<'a> {
         path: &[u8],
         abs: &Path,
         target: &[u8],
-    ) -> io::Result<(PathBuf, bool, bool)> {
+        use_syncfs: bool,
+    ) -> io::Result<StagedLink> {
+        #[cfg(test)]
+        if self.force_link_fallback {
+            let (temp, pending_sync) =
+                self.stage_regular_file(path, abs, target, false, use_syncfs)?;
+            return Ok((temp, false, pending_sync));
+        }
         let Ok(text) = std::str::from_utf8(target) else {
-            let temp = self.stage_file_synced(abs, target, false)?;
-            return Ok((temp, false, true));
+            let (temp, pending_sync) =
+                self.stage_regular_file(path, abs, target, false, use_syncfs)?;
+            return Ok((temp, false, pending_sync));
         };
         let is_dir = self.link_names_dir(path, target);
         let temp = self.temp_path(abs);
@@ -2318,10 +2195,11 @@ impl<'a> Ctx<'a> {
             std::os::windows::fs::symlink_file(text, &temp)
         };
         match made {
-            Ok(()) => Ok((temp, is_dir, false)),
+            Ok(()) => Ok((temp, is_dir, PendingSync::None)),
             Err(e) if no_link_privilege(&e) => {
-                let temp = self.stage_file_synced(abs, target, false)?;
-                Ok((temp, false, true))
+                let (temp, pending_sync) =
+                    self.stage_regular_file(path, abs, target, false, use_syncfs)?;
+                Ok((temp, false, pending_sync))
             }
             Err(e) => Err(e),
         }
@@ -2330,12 +2208,13 @@ impl<'a> Ctx<'a> {
     #[cfg(not(any(unix, windows)))]
     fn stage_link(
         &mut self,
-        _path: &[u8],
+        path: &[u8],
         abs: &Path,
         target: &[u8],
-    ) -> io::Result<(PathBuf, bool, bool)> {
-        let temp = self.stage_file_synced(abs, target, false)?;
-        Ok((temp, false, true))
+        use_syncfs: bool,
+    ) -> io::Result<StagedLink> {
+        let (temp, pending_sync) = self.stage_regular_file(path, abs, target, false, use_syncfs)?;
+        Ok((temp, false, pending_sync))
     }
 
     /// Removes abandoned temporary files/links owned by this checkout's
@@ -2348,7 +2227,7 @@ impl<'a> Ctx<'a> {
         nonce: &str,
         staging: &BTreeSet<Vec<u8>>,
     ) -> Result<(), CliError> {
-        let tag = format!(".sor-tmp-{nonce}-");
+        let tag = format!(".ord-tmp-{nonce}-");
         let root = self.root().to_path_buf();
         let to_dirs =
             self.cache
@@ -2423,9 +2302,141 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    /// Stages a regular file, retrying once after invalidating cached ancestors
+    /// and recreating missing parents if an external process removed an empty
+    /// parent directory after planning.
+    fn stage_file_recreating_parents(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        bytes: &[u8],
+        exec: bool,
+        use_syncfs: bool,
+    ) -> Result<Result<(PathBuf, PendingSync), PreparedWrite>, CliError> {
+        match self.stage_regular_file(path, abs, bytes, exec, use_syncfs) {
+            Ok(staged) => Ok(Ok(staged)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Some(first) = ancestors(path).next() {
+                    self.dir_cache.invalidate(first);
+                }
+                if let Err(r) = self.make_parents(path)? {
+                    return Ok(Err(PreparedWrite::Unmat(r)));
+                }
+                match self.stage_regular_file(path, abs, bytes, exec, use_syncfs) {
+                    Ok(staged) => Ok(Ok(staged)),
+                    Err(err) if is_busy(&err) => {
+                        Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
+                    }
+                    Err(err) => Err(io_err(abs, err)),
+                }
+            }
+            Err(err) if is_busy(&err) => Ok(Err(PreparedWrite::Pending(state::reason::IN_USE))),
+            Err(err) => Err(io_err(abs, err)),
+        }
+    }
+
+    /// Stages a stored regular/executable object by streaming it directly to a
+    /// temporary file, retrying once after invalidating cached ancestors and
+    /// recreating missing parents if an external process removed an empty
+    /// parent directory after planning.
+    fn stage_object_file_recreating_parents(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        target: &ObjectId,
+        exec: bool,
+        use_syncfs: bool,
+    ) -> Result<Result<(PathBuf, PendingSync), PreparedWrite>, CliError> {
+        match self.stage_object_regular_file(path, abs, target, exec, use_syncfs)? {
+            Ok(staged) => Ok(Ok(staged)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Some(first) = ancestors(path).next() {
+                    self.dir_cache.invalidate(first);
+                }
+                if let Err(r) = self.make_parents(path)? {
+                    return Ok(Err(PreparedWrite::Unmat(r)));
+                }
+                match self.stage_object_regular_file(path, abs, target, exec, use_syncfs)? {
+                    Ok(staged) => Ok(Ok(staged)),
+                    Err(err) if is_busy(&err) => {
+                        Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
+                    }
+                    Err(err) => Err(io_err(abs, err)),
+                }
+            }
+            Err(err) if is_busy(&err) => Ok(Err(PreparedWrite::Pending(state::reason::IN_USE))),
+            Err(err) => Err(io_err(abs, err)),
+        }
+    }
+
+    /// Stages a symlink, retrying once after invalidating cached ancestors if
+    /// an external process removed an empty parent directory after planning.
+    fn stage_link_recreating_parents(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        bytes: &[u8],
+        use_syncfs: bool,
+    ) -> Result<Result<StagedLink, PreparedWrite>, CliError> {
+        match self.stage_link(path, abs, bytes, use_syncfs) {
+            Ok(staged) => Ok(Ok(staged)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Some(first) = ancestors(path).next() {
+                    self.dir_cache.invalidate(first);
+                }
+                if let Err(r) = self.make_parents(path)? {
+                    return Ok(Err(PreparedWrite::Unmat(r)));
+                }
+                match self.stage_link(path, abs, bytes, use_syncfs) {
+                    Ok(staged) => Ok(Ok(staged)),
+                    Err(err) if is_busy(&err) => {
+                        Ok(Err(PreparedWrite::Pending(state::reason::IN_USE)))
+                    }
+                    Err(err) => Err(io_err(abs, err)),
+                }
+            }
+            Err(err) if is_busy(&err) => Ok(Err(PreparedWrite::Pending(state::reason::IN_USE))),
+            Err(err) => Err(io_err(abs, err)),
+        }
+    }
+
     /// Prepares (stages) the target entry `e` at `path` on the main thread
-    /// without calling `File::sync_all()` yet.
+    /// without calling `File::sync_all()` yet, keeping the staged `File`
+    /// handle open for `write()` or the fallback sync pool.
     fn stage_write(&mut self, path: &[u8], e: &Entry) -> Result<PreparedWrite, CliError> {
+        self.stage_write_with_mode(path, e, false)
+    }
+
+    /// Returns cached decoded blob bytes for `target` from planning, releasing
+    /// the entry from `TreeCache` once its last Step 4 consumer takes it.
+    fn take_cached_blob(&mut self, target: &ObjectId) -> Option<Rc<[u8]>> {
+        let last_use = match self.remaining_blob_uses.get_mut(target) {
+            Some(n) => {
+                *n = n.saturating_sub(1);
+                if *n == 0 {
+                    self.remaining_blob_uses.remove(target);
+                    true
+                } else {
+                    false
+                }
+            }
+            None => true,
+        };
+        if last_use {
+            self.cache.take_blob(target)
+        } else {
+            self.cache.get_blob(target)
+        }
+    }
+
+    fn stage_write_with_mode(
+        &mut self,
+        path: &[u8],
+        e: &Entry,
+        use_syncfs: bool,
+    ) -> Result<PreparedWrite, CliError> {
+        #[cfg(not(target_os = "linux"))]
+        let _ = use_syncfs;
         if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
             return Ok(PreparedWrite::Unmat(REPOSITORY_ALIAS.to_vec()));
         }
@@ -2438,15 +2449,20 @@ impl<'a> Ctx<'a> {
 
         match e.kind {
             EntryKind::File | EntryKind::Executable => {
-                let bytes = read_file(self.store(), &e.target)?;
-                let (temp, file) =
-                    match self.stage_file(&abs, &bytes, e.kind == EntryKind::Executable) {
-                        Ok(staged) => staged,
-                        Err(err) if is_busy(&err) => {
-                            return Ok(PreparedWrite::Pending(state::reason::IN_USE));
-                        }
-                        Err(err) => return Err(io_err(&abs, err)),
-                    };
+                let exec = e.kind == EntryKind::Executable;
+                let staged = if let Some(bytes) = self.take_cached_blob(&e.target) {
+                    note_blob_handoff_hit();
+                    self.stage_file_recreating_parents(path, &abs, &bytes, exec, use_syncfs)?
+                } else {
+                    note_blob_handoff_miss();
+                    self.stage_object_file_recreating_parents(
+                        path, &abs, &e.target, exec, use_syncfs,
+                    )?
+                };
+                let (temp, pending_sync) = match staged {
+                    Ok(staged) => staged,
+                    Err(early) => return Ok(early),
+                };
                 Ok(PreparedWrite::Staged {
                     abs,
                     staged: Staged::Temp {
@@ -2454,22 +2470,29 @@ impl<'a> Ctx<'a> {
                         dir_link: false,
                         state: PathState::Normal(e.clone()),
                     },
-                    pending_sync: Some(file),
+                    pending_sync,
                 })
             }
             EntryKind::Symlink => {
-                let bytes = read_file(self.store(), &e.target)?;
-                if cfg!(windows) && std::str::from_utf8(&bytes).is_err() {
+                let cached = self.take_cached_blob(&e.target);
+                let owned_bytes;
+                let bytes: &[u8] = if let Some(ref b) = cached {
+                    note_blob_handoff_hit();
+                    b
+                } else {
+                    note_blob_handoff_miss();
+                    owned_bytes = read_file(self.store(), &e.target)?;
+                    &owned_bytes
+                };
+                if cfg!(windows) && std::str::from_utf8(bytes).is_err() {
                     return Ok(PreparedWrite::Unmat(reason_of(Problem::NotUtf8)));
                 }
-                let (temp, dir_link, as_file) = match self.stage_link(path, &abs, &bytes) {
-                    Ok(v) => v,
-                    Err(err) if is_busy(&err) => {
-                        return Ok(PreparedWrite::Pending(state::reason::IN_USE));
-                    }
-                    Err(err) => return Err(io_err(&abs, err)),
-                };
-                let state = if as_file {
+                let (temp, dir_link, pending_sync) =
+                    match self.stage_link_recreating_parents(path, &abs, bytes, use_syncfs)? {
+                        Ok(v) => v,
+                        Err(early) => return Ok(early),
+                    };
+                let state = if !matches!(pending_sync, PendingSync::None) {
                     PathState::SymlinkAsFile {
                         target: e.target.clone(),
                     }
@@ -2483,17 +2506,16 @@ impl<'a> Ctx<'a> {
                         dir_link,
                         state,
                     },
-                    pending_sync: None,
+                    pending_sync,
                 })
             }
             EntryKind::Conflict => match self.conflict_content(&e.target)? {
                 Some((id, bytes)) => {
-                    let (temp, file) = match self.stage_file(&abs, &bytes, false) {
+                    let (temp, pending_sync) = match self
+                        .stage_file_recreating_parents(path, &abs, &bytes, false, use_syncfs)?
+                    {
                         Ok(staged) => staged,
-                        Err(err) if is_busy(&err) => {
-                            return Ok(PreparedWrite::Pending(state::reason::IN_USE));
-                        }
-                        Err(err) => return Err(io_err(&abs, err)),
+                        Err(early) => return Ok(early),
                     };
                     Ok(PreparedWrite::Staged {
                         abs,
@@ -2505,7 +2527,7 @@ impl<'a> Ctx<'a> {
                                 written: Some(id),
                             },
                         },
-                        pending_sync: Some(file),
+                        pending_sync,
                     })
                 }
                 None => Ok(PreparedWrite::Staged {
@@ -2516,13 +2538,100 @@ impl<'a> Ctx<'a> {
                             written: None,
                         },
                     },
-                    pending_sync: None,
+                    pending_sync: PendingSync::None,
                 }),
             },
             EntryKind::Submodule => Ok(PreparedWrite::Unmat(
                 state::reason::UNSUPPORTED_KIND.to_vec(),
             )),
             EntryKind::Directory => Ok(PreparedWrite::Unmat(state::reason::KIND_MISMATCH.to_vec())),
+        }
+    }
+
+    fn stage_regular_file(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        bytes: &[u8],
+        exec: bool,
+        use_syncfs: bool,
+    ) -> io::Result<(PathBuf, PendingSync)> {
+        let (temp, file) = self.stage_file(path, abs, bytes, exec)?;
+        Self::finalize_pending_sync(temp, file, use_syncfs, Some(bytes.len()))
+    }
+
+    fn stage_object_regular_file(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        target: &ObjectId,
+        exec: bool,
+        use_syncfs: bool,
+    ) -> Result<io::Result<(PathBuf, PendingSync)>, CliError> {
+        let (temp, file) = match self.stage_object_file(path, abs, target, exec)? {
+            Ok(staged) => staged,
+            Err(err) => return Ok(Err(err)),
+        };
+        Ok(Self::finalize_pending_sync(temp, file, use_syncfs, None))
+    }
+
+    fn finalize_pending_sync(
+        temp: PathBuf,
+        file: File,
+        use_syncfs: bool,
+        bytes_hint: Option<usize>,
+    ) -> io::Result<(PathBuf, PendingSync)> {
+        #[cfg(target_os = "linux")]
+        if use_syncfs {
+            use std::os::unix::fs::MetadataExt;
+            let meta = match file.metadata() {
+                Ok(m) => m,
+                Err(err) => {
+                    drop(file);
+                    let _ = fs::remove_file(&temp);
+                    return Err(err);
+                }
+            };
+            let dev = meta.dev();
+            let bytes =
+                bytes_hint.unwrap_or_else(|| usize::try_from(meta.len()).unwrap_or(usize::MAX));
+            drop(file);
+            return Ok((temp, PendingSync::SyncFs { dev, bytes }));
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (use_syncfs, bytes_hint);
+        Ok((temp, PendingSync::File(file)))
+    }
+
+    /// Renames a staged temporary file into `path` within the same verified
+    /// parent directory on Unix, or via `fs::rename` on non-Unix.
+    fn rename_staged_into_place(&mut self, path: &[u8], temp: &Path, abs: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let (parent, name) = split_last(path);
+            let name_os = os_name(name)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "unnameable path"))?;
+            let temp_name = temp
+                .file_name()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing temp name"))?;
+            let root = self.repo.root();
+            match self.dir_cache.resolve(root, parent) {
+                Ok(DirLookup::Dir(parent_fd)) => {
+                    renameat(parent_fd, temp_name, parent_fd, name_os).map_err(io::Error::from)
+                }
+                Ok(DirLookup::Absent | DirLookup::Unnameable | DirLookup::Blocked(_)) => {
+                    Err(io::Error::new(io::ErrorKind::NotFound, "parent absent"))
+                }
+                #[cfg(not(target_os = "linux"))]
+                Ok(DirLookup::SearchOnly) => fs::rename(temp, abs),
+                Err(CliError::Io { source, .. }) => Err(source),
+                Err(_) => fs::rename(temp, abs),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            fs::rename(temp, abs)
         }
     }
 
@@ -2553,7 +2662,10 @@ impl<'a> Ctx<'a> {
                 staged,
                 pending_sync,
             } => {
-                debug_assert!(pending_sync.is_none(), "staged file must be synced first");
+                debug_assert!(
+                    matches!(pending_sync, PendingSync::None),
+                    "staged file must be synced first"
+                );
                 (abs, staged)
             }
         };
@@ -2602,11 +2714,12 @@ impl<'a> Ctx<'a> {
                 Disk::Dir(_) => {
                     // An empty directory holds nothing to lose; one with ignored or
                     // untracked files stays (Requirement 9.12).
-                    if fs::remove_dir(&abs).is_err() {
+                    if self.rmdir_entry(path, &abs).is_err() {
                         staged_guard.cleanup();
                         self.unmat(path, e, reason::DIRECTORY_IN_THE_WAY);
                         return Ok(());
                     }
+                    self.dir_cache.invalidate(path);
                     self.note_dirty_parent(&abs);
                 }
                 Disk::Other(_) => {
@@ -2631,11 +2744,11 @@ impl<'a> Ctx<'a> {
             }
 
             let op_res = match staged_guard.0.as_ref() {
-                Some(Staged::Temp { temp, .. }) => fs::rename(temp, &abs),
+                Some(Staged::Temp { temp, .. }) => self.rename_staged_into_place(path, temp, &abs),
                 Some(Staged::Absent { .. }) => match &disk {
                     Disk::File { .. } | Disk::Link { .. } => {
                         let dir_link = matches!(disk, Disk::Link { dir_link: true, .. });
-                        remove_entry(&abs, dir_link)
+                        self.unlink_entry(path, &abs, dir_link)
                     }
                     _ => Ok(()),
                 },
@@ -2643,6 +2756,8 @@ impl<'a> Ctx<'a> {
             };
             match op_res {
                 Ok(()) => {
+                    #[cfg(unix)]
+                    self.prepass_files.remove(path);
                     self.note_dirty_parent(&abs);
                     if let Some(staged) = staged_guard.0.take() {
                         let (st, present) = match staged {
@@ -2686,7 +2801,7 @@ impl<'a> Ctx<'a> {
             pending_sync,
         } = &mut prepared
         {
-            if let Some(file) = pending_sync.take() {
+            if let PendingSync::File(file) = std::mem::take(pending_sync) {
                 let res = file.sync_all();
                 drop(file);
                 if let Err(err) = res {
@@ -2697,45 +2812,113 @@ impl<'a> Ctx<'a> {
         }
         self.commit_prepared_write(path, e, prepared)
     }
-
-    /// Stages a bounded batch of same-depth writes on the main thread, runs
-    /// `File::sync_all()` concurrently across the batch, and commits each item
-    /// in deterministic order on the main thread. Any early error cleans up all
-    /// remaining staged temporary files in the batch.
-    fn write_batch(
-        &mut self,
-        batch: &[(Vec<u8>, Entry)],
-        actions: &HashMap<Vec<u8>, Action>,
-    ) -> Result<(), CliError> {
-        let mut guard = BatchGuard(VecDeque::with_capacity(batch.len()));
-        let mut pending_syncs: Vec<(usize, PathBuf, File)> = Vec::new();
-
-        for (idx, (path, e)) in batch.iter().enumerate() {
-            let mut prepared = match actions.get(path) {
-                Some(Action::Proceed) => self.stage_write(path, e)?,
-                Some(Action::Left) => PreparedWrite::Leave,
-                _ => PreparedWrite::Skip,
-            };
-            if let PreparedWrite::Staged {
-                abs, pending_sync, ..
-            } = &mut prepared
-            {
-                if let Some(file) = pending_sync.take() {
-                    pending_syncs.push((idx, abs.clone(), file));
+    /// Checks whether `rel` (`b""` for the working-copy root) is currently a
+    /// real directory on disk, reusing `dir_cache`.
+    fn is_real_dir_cached(&mut self, rel: &[u8]) -> Result<bool, CliError> {
+        if rel.is_empty() {
+            return Ok(true);
+        }
+        #[cfg(unix)]
+        {
+            let root = self.repo.root();
+            match self.dir_cache.resolve(root, rel)? {
+                DirLookup::Dir(_) => Ok(true),
+                #[cfg(not(target_os = "linux"))]
+                DirLookup::SearchOnly => Ok(true),
+                DirLookup::Unnameable | DirLookup::Absent | DirLookup::Blocked(_) => Ok(false),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            if self.dir_cache.is_verified(rel) {
+                return Ok(true);
+            }
+            let root = self.root().to_path_buf();
+            for anc in ancestors(rel).chain(std::iter::once(rel)) {
+                if self.dir_cache.is_verified(anc) {
+                    continue;
+                }
+                let Some(abs) = abs_path(&root, anc) else {
+                    return Ok(false);
+                };
+                note_ancestor_lookup();
+                match fs::symlink_metadata(&abs) {
+                    Ok(m) if is_real_dir(&m) => {
+                        if self.is_alias(anc)? {
+                            return Ok(false);
+                        }
+                        self.dir_cache.mark_verified(anc);
+                    }
+                    Ok(_) => return Ok(false),
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) =>
+                    {
+                        return Ok(false);
+                    }
+                    Err(e) => return Err(io_err(&abs, e)),
                 }
             }
-            guard.0.push_back(prepared);
+            Ok(true)
         }
+    }
 
-        sync_staged_files(pending_syncs)?;
-
-        for (path, e) in batch {
-            if let Some(prepared) = guard.0.pop_front() {
-                self.commit_prepared_write(path, e, prepared)?;
+    /// Working-copy relative parent directories that Step 4 may modify:
+    /// immediate parents of planned removals, existing empty-dir prunes, and
+    /// planned writes, plus parents of write ancestors that do not currently
+    /// exist as real directories on disk. Deduplicates ancestor checks across
+    /// sibling writes and reuses `dir_cache`.
+    fn planned_dirty_dirs(
+        &mut self,
+        removals: &[Vec<u8>],
+        empty_dirs: &[Vec<u8>],
+        writes: &[(Vec<u8>, Entry)],
+        actions: &HashMap<Vec<u8>, Action>,
+    ) -> Result<BTreeSet<Vec<u8>>, CliError> {
+        let mut dirs = BTreeSet::new();
+        for path in removals {
+            if actions.get(path) == Some(&Action::Proceed) {
+                dirs.insert(split_last(path).0.to_vec());
             }
-            self.path_done()?;
         }
-        Ok(())
+        for dir in empty_dirs {
+            if self.is_real_dir_cached(dir)? {
+                dirs.insert(split_last(dir).0.to_vec());
+            }
+        }
+        // Cache ancestor existence per unique ancestor path across all writes
+        // so sibling files check each shared parent at most once.
+        let mut checked: HashMap<&[u8], bool> = HashMap::new();
+        for (path, _) in writes {
+            if actions.get(path) != Some(&Action::Proceed) {
+                continue;
+            }
+            if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
+                continue;
+            }
+            dirs.insert(split_last(path).0.to_vec());
+            let mut ancestor_missing = false;
+            for anc in ancestors(path) {
+                if ancestor_missing {
+                    dirs.insert(split_last(anc).0.to_vec());
+                    continue;
+                }
+                let is_dir = if let Some(&cached) = checked.get(anc) {
+                    cached
+                } else {
+                    let exists = self.is_real_dir_cached(anc)?;
+                    checked.insert(anc, exists);
+                    exists
+                };
+                if !is_dir {
+                    ancestor_missing = true;
+                    dirs.insert(split_last(anc).0.to_vec());
+                }
+            }
+        }
+        Ok(dirs)
     }
 }
 
@@ -2782,7 +2965,7 @@ enum PreparedWrite {
     Staged {
         abs: PathBuf,
         staged: Staged,
-        pending_sync: Option<File>,
+        pending_sync: PendingSync,
     },
 }
 
@@ -2794,7 +2977,7 @@ impl PreparedWrite {
             ..
         } = self
         {
-            drop(pending_sync.take());
+            drop(std::mem::take(pending_sync));
             staged.cleanup();
         }
     }
@@ -2808,57 +2991,6 @@ impl Drop for BatchGuard {
             item.cleanup();
         }
     }
-}
-
-/// Flushes a batch of staged temporary files concurrently using a bounded
-/// `std::thread::scope` worker pool, closing each handle as its sync completes.
-fn sync_staged_files(mut pending: Vec<(usize, PathBuf, File)>) -> Result<(), CliError> {
-    if pending.is_empty() {
-        return Ok(());
-    }
-    if pending.len() == 1 {
-        if let Some((_, abs, file)) = pending.pop() {
-            let res = file.sync_all();
-            drop(file);
-            return res.map_err(|err| io_err(&abs, err));
-        }
-        return Ok(());
-    }
-    pending.reverse();
-    let workers = pending.len().min(SYNC_WORKERS);
-    let queue = Mutex::new(pending);
-    let first_err: Mutex<Option<(usize, PathBuf, io::Error)>> = Mutex::new(None);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| loop {
-                if first_err
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .is_some()
-                {
-                    break;
-                }
-                let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop();
-                let Some((idx, abs, file)) = item else {
-                    break;
-                };
-                let res = file.sync_all();
-                drop(file);
-                if let Err(err) = res {
-                    let mut guard = first_err.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.as_ref().is_none_or(|(prev, _, _)| idx < *prev) {
-                        *guard = Some((idx, abs, err));
-                    }
-                    break;
-                }
-            });
-        }
-    });
-    drop(queue);
-    if let Some((_, abs, err)) = first_err.into_inner().unwrap_or_else(|e| e.into_inner()) {
-        return Err(io_err(&abs, err));
-    }
-    Ok(())
 }
 
 /// The Rescue_Revisions' parent: the Working_Copy_Change's Revision before
@@ -2876,94 +3008,6 @@ fn rescue_parent(store: &dyn ObjectStore, idx: &OpIndex) -> Result<ObjectId, Cli
     Ok(View::decode(&store.get(view)?)
         .map_err(KernelError::from)?
         .working_copy)
-}
-
-fn is_surviving_real_dir(root: &Path, rel: &[u8]) -> Result<bool, CliError> {
-    let mut cur = root.to_path_buf();
-    if rel.is_empty() {
-        return Ok(true);
-    }
-    for comp in rel.split(|&b| b == b'/') {
-        let Some(os) = os_name(comp) else {
-            return Ok(false);
-        };
-        cur.push(os);
-        match fs::symlink_metadata(&cur) {
-            Ok(metadata) if is_real_dir(&metadata) => {}
-            Ok(_) => return Ok(false),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                return Ok(false);
-            }
-            Err(e) => return Err(io_err(&cur, e)),
-        }
-    }
-    Ok(true)
-}
-
-/// Working-copy relative parent directories that Step 4 may modify: immediate
-/// parents of planned removals, existing empty-dir prunes, and planned writes,
-/// plus parents of write ancestors that do not currently exist as real
-/// directories on disk.
-fn planned_dirty_dirs(
-    root: &Path,
-    removals: &[Vec<u8>],
-    empty_dirs: &[Vec<u8>],
-    writes: &[(Vec<u8>, Entry)],
-    actions: &HashMap<Vec<u8>, Action>,
-) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let mut dirs = BTreeSet::new();
-    for path in removals {
-        if actions.get(path) == Some(&Action::Proceed) {
-            dirs.insert(split_last(path).0.to_vec());
-        }
-    }
-    for dir in empty_dirs {
-        if is_surviving_real_dir(root, dir)? {
-            dirs.insert(split_last(dir).0.to_vec());
-        }
-    }
-    for (path, _) in writes {
-        if actions.get(path) != Some(&Action::Proceed) {
-            continue;
-        }
-        if path.split(|&b| b == b'/').any(is_hfs_repository_alias) {
-            continue;
-        }
-        dirs.insert(split_last(path).0.to_vec());
-        let mut ancestor_missing = false;
-        for anc in ancestors(path) {
-            if ancestor_missing {
-                dirs.insert(split_last(anc).0.to_vec());
-                continue;
-            }
-            let Some(abs) = abs_path(root, anc) else {
-                break;
-            };
-            match fs::symlink_metadata(&abs) {
-                Ok(m) if is_real_dir(&m) => {}
-                Ok(_) => {
-                    ancestor_missing = true;
-                    dirs.insert(split_last(anc).0.to_vec());
-                }
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    ancestor_missing = true;
-                    dirs.insert(split_last(anc).0.to_vec());
-                }
-                Err(e) => return Err(io_err(&abs, e)),
-            }
-        }
-    }
-    Ok(dirs)
 }
 
 fn run(
@@ -2985,7 +3029,8 @@ fn run(
         .map(|(p, _)| p.clone())
         .collect();
     let parent = rescue_parent(store, idx)?;
-    let mut cache = TreeCache::new(store);
+    let (blob_budget, max_blob_bytes) = configured_blob_cache_budget();
+    let mut cache = TreeCache::with_blob_budget(store, blob_budget, max_blob_bytes);
     let to_root = cache.load(to)?;
     let from_root = cache.load(from)?;
     let mut plan = Plan::default();
@@ -3086,12 +3131,13 @@ fn run(
     let mut actions: HashMap<Vec<u8>, Action> = HashMap::new();
     let mut rescue = Vec::new();
     let mut looked: HashSet<Vec<u8>> = HashSet::new();
+    let rescue_batch = repo.store().batch();
     let changes = removals
         .iter()
         .map(|p| (p, None))
         .chain(writes.iter().map(|(p, e)| (p, Some(e))));
     for (path, want) in changes {
-        let disk = ctx.inspect(path, true)?;
+        let disk = ctx.inspect_with_store(&rescue_batch, path, true)?;
         let other_case_path = if !disk.is_absent() {
             ctx.actual_disk_path(path)?
         } else {
@@ -3122,9 +3168,10 @@ fn run(
                 }
             }
             (None, _) => {
-                if ctx.holds(&disk, want, true)? {
+                if ctx.holds_with_store(&rescue_batch, &disk, want, true)? {
                     Action::Done
-                } else if (mode == Mode::Resume && !ctx.holds(&disk, had.as_ref(), false)?)
+                } else if (mode == Mode::Resume
+                    && !ctx.holds_with_store(&rescue_batch, &disk, had.as_ref(), false)?)
                     || ctx.prepass_content(path, &disk, &mut rescue).is_none()
                 {
                     Action::Left
@@ -3144,13 +3191,13 @@ fn run(
                     Some(Action::Left) => true,
                     Some(Action::Proceed) => false,
                     _ => {
-                        let in_way = ctx.inspect(&a, true)?;
+                        let in_way = ctx.inspect_with_store(&rescue_batch, &a, true)?;
                         let had_a = if ctx.was_materialized(&a) {
                             ctx.cache.flat_entry_at_with(from, &a, EmptyDirs::Omit)?
                         } else {
                             None
                         };
-                        !ctx.holds(&in_way, had_a.as_ref(), false)?
+                        !ctx.holds_with_store(&rescue_batch, &in_way, had_a.as_ref(), false)?
                     }
                 };
                 if leave_blocker {
@@ -3174,18 +3221,33 @@ fn run(
         // Something that isn't a directory where a directory must go.
         if let (Disk::Blocked(a), Some(_), Action::Proceed) = (&disk, want, action) {
             if looked.insert(a.clone()) {
-                let in_way = ctx.inspect(a, true)?;
+                let in_way = ctx.inspect_with_store(&rescue_batch, a, true)?;
                 // What can't be stored there stays, and the write is refused later.
                 let _ = ctx.prepass_content(a, &in_way, &mut rescue);
             }
         }
     }
-    ctx.rescue(rescue)?;
+    ctx.rescue_with_batch(rescue_batch, rescue)?;
+    #[cfg(test)]
+    note_blob_cache_peak(ctx.cache.peak_blob_bytes());
+    for (p, e) in &writes {
+        if actions.get(p) == Some(&Action::Proceed)
+            && matches!(
+                e.kind,
+                EntryKind::File | EntryKind::Executable | EntryKind::Symlink
+            )
+        {
+            let count = ctx.remaining_blob_uses.entry(e.target.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+    }
+    ctx.cache
+        .retain_blobs(|id| ctx.remaining_blob_uses.contains_key(id));
 
     // Persist the parent directories of planned Step 4 mutations before
     // touching the working copy so recovery flushes only directories that may
     // have changed, not unchanged search-only ancestors.
-    let planned = planned_dirty_dirs(repo.root(), &removals, &empty_dirs, &writes, &actions)?;
+    let planned = ctx.planned_dirty_dirs(&removals, &empty_dirs, &writes, &actions)?;
     if let Some(ref mut m) = marker {
         match &m.dirty {
             MarkerDirty::Legacy if mode == Mode::Resume => {}
@@ -3201,7 +3263,7 @@ fn run(
                     write_marker(repo, m)?;
                 } else {
                     // The previous attempt may have renamed the planned marker
-                    // into place and stopped before syncing `.sor`. Flush `.sor`
+                    // into place and stopped before syncing `.ord`. Flush `.ord`
                     // before mutating or finalizing on replay so a later power
                     // loss cannot revert the marker to `dirty = pending`.
                     flush_dir(repo.dir())?;
@@ -3222,20 +3284,15 @@ fn run(
         ctx.path_done()?;
     }
     for dir in &empty_dirs {
-        if let (Disk::Dir(_), Some(abs)) = (ctx.inspect(dir, false)?, abs_path(repo.root(), dir)) {
-            // Only an empty directory goes; one with ignored or untracked
-            // files stays (Requirement 9.12). Never remove a differently-cased
-            // target directory on a case-insensitive disk.
-            if ctx.actual_disk_path(dir)?.is_none() && fs::remove_dir(&abs).is_ok() {
+        if ctx.remove_empty_dir(dir)? {
+            if let Some(abs) = abs_path(repo.root(), dir) {
                 ctx.note_dirty_parent(&abs);
-                ctx.note_listing(dir, false);
             }
+            ctx.note_listing(dir, false);
         }
     }
     for same_depth in writes.chunk_by(|a, b| depth(&a.0) == depth(&b.0)) {
-        for batch in same_depth.chunks(WRITE_BATCH_SIZE) {
-            ctx.write_batch(batch, &actions)?;
-        }
+        ctx.write_same_depth(same_depth, &actions)?;
     }
 
     // Step 5: WC_State and the marker.
@@ -3303,6 +3360,13 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
+
+mod dir_cache;
+mod fs_ops;
+mod parents;
+mod sync;
+
+use self::dir_cache::*;
 
 #[cfg(test)]
 mod tests;

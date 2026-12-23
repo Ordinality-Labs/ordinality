@@ -31,8 +31,48 @@ resolve_python() {
     fi
 }
 
+_exec_without_hook_git_environment() {
+    (
+        set -f
+        _git_vars="$(export -p)"
+        _had_ifs=0
+        if [ "${IFS+set}" = "set" ]; then
+            _had_ifs=1
+            _old_ifs="$IFS"
+        fi
+        IFS='
+'
+        for _line in $_git_vars; do
+            case "$_line" in
+                "export GIT_"*) _var="${_line#export }" ;;
+                "declare -x GIT_"*) _var="${_line#declare -x }" ;;
+                *) continue ;;
+            esac
+            _var="${_var%%=*}"
+            case "$_var" in
+                ""|*[!A-Za-z0-9_]*) continue ;;
+                GIT_*) unset "$_var" ;;
+            esac
+        done
+        if [ "$_had_ifs" -eq 1 ]; then
+            IFS="$_old_ifs"
+        else
+            unset IFS
+        fi
+        unset _git_vars _had_ifs _old_ifs _line _var
+        exec "$@"
+    )
+}
+
 without_hook_git_environment() {
-    "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
+    case "${OS:-}:$(uname -s 2>/dev/null || true)" in
+        Windows_NT:*|*:MINGW*|*:MSYS*|*:CYGWIN*|*:Windows_NT)
+            "$1" -c 'import os,subprocess,sys; [os.environ.pop(key, None) for key in list(os.environ) if key.startswith("GIT_")]; cmd=sys.argv[1:]; cmd[0]=(__import__("shutil").which(cmd[0]) or cmd[0]) if sys.platform == "win32" else cmd[0]; sys.exit(subprocess.run(cmd).returncode) if os.name == "nt" else os.execvp(cmd[0], cmd)' "$@"
+            ;;
+        *)
+            _exec_without_hook_git_environment "$@"
+            ;;
+    esac
 }
 
 run_automation_tests_for_staged_paths() {
@@ -121,6 +161,7 @@ run_staged_rustfmt() {
     "$1" - <<'PY'
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -306,7 +347,7 @@ def main():
         if blob_res.returncode != 0:
             return 2
         fmt_res = subprocess.run(
-            ["rustfmt", "--edition", "2021", "--check"],
+            [shutil.which("rustfmt") or "rustfmt", "--edition", "2021", "--check"],
             input=blob_res.stdout,
             capture_output=True,
         )

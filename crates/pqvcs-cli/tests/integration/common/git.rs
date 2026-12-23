@@ -1,0 +1,695 @@
+//! Isolated scratch Git repositories and CLI command helpers for bridge
+//! integration tests.
+
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::env;
+use std::ffi::OsStr;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::LazyLock;
+
+use pqvcs_cli::git::config::{AutoCrlf, Eol};
+use pqvcs_cli::ops::OpIndex;
+use pqvcs_cli::repo::Repo;
+use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::GitSyncRecord;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+use pqvcs_kernel::store::ObjectStore;
+
+use super::{checked_args, OrdHarness, TestDir};
+
+/// Isolates Git configuration for a Git command or an ord command that runs Git.
+pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
+    command
+        .env("HOME", ord.dir())
+        .env("USERPROFILE", ord.dir())
+        .env("XDG_CONFIG_HOME", ord.dir().join(".config"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("LC_ALL", "C")
+        .env("GIT_AUTHOR_NAME", "Ord Test Author")
+        .env("GIT_AUTHOR_EMAIL", "author@ord.invalid")
+        .env("GIT_COMMITTER_NAME", "Ord Test Committer")
+        .env("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
+    for variable in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_DEFAULT_HASH",
+        "GIT_DEFAULT_REF_FORMAT",
+        "GIT_TEMPLATE_DIR",
+        "ORD_AGENT_KEY",
+        "ORD_AGENT_RUN",
+        "ORD_TEST_INDEX_RETRY_MS",
+    ] {
+        command.env_remove(variable);
+    }
+}
+
+static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
+    let path = pqvcs_cli::git::binary::find_on_path().expect("Git executable not found on PATH");
+    if path.is_absolute() {
+        path
+    } else {
+        std::path::absolute(&path).unwrap_or(path)
+    }
+});
+static GIT_VERSION_VERIFIED: LazyLock<()> = LazyLock::new(|| {
+    let version = Command::new(git_executable())
+        .arg("version")
+        .env("LC_ALL", "C")
+        .output()
+        .expect("run Git version check");
+    assert!(version.status.success(), "{version:?}");
+    let text = String::from_utf8_lossy(&version.stdout);
+    let mut parts = text
+        .strip_prefix("git version ")
+        .expect("Git version prefix")
+        .split('.');
+    let major: u32 = parts.next().expect("Git major version").parse().unwrap();
+    let minor: u32 = parts.next().expect("Git minor version").parse().unwrap();
+    assert!((major, minor) >= (2, 34), "Git 2.34 required: {text}");
+});
+
+/// Resolves the system Git executable on `PATH` once per test binary, reusing
+/// `pqvcs_cli::git::binary::find_on_path` so Windows unwraps `Git\cmd\git.exe`.
+pub fn git_executable() -> &'static Path {
+    RESOLVED_GIT.as_path()
+}
+
+/// Verifies once per test binary that the resolved Git executable is at least
+/// version 2.34.
+pub fn verify_git_version() {
+    LazyLock::force(&GIT_VERSION_VERIFIED);
+}
+
+/// Runs Git in the scratch work tree with isolated config and a fixed identity.
+pub fn git(ord: &OrdHarness, args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> Output {
+    let mut command = Command::new(git_executable());
+    command.current_dir(ord.work()).args(args);
+    isolate_git(&mut command, ord);
+    command.output().expect("run Git in the scratch repository")
+}
+
+/// Initializes the scratch Git repository on `branch` with an empty template
+/// directory, spawning a single `git init` subprocess.
+pub fn init_git_on_branch(ord: &OrdHarness, branch: &str) {
+    verify_git_version();
+
+    let args = ["init", "--quiet", "--template=", "-b", branch];
+    let out = git(ord, args);
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// Appends raw Git config text directly to `.git/config` in `ord.work()`.
+pub fn append_git_config(ord: &OrdHarness, config: &str) {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+
+    OpenOptions::new()
+        .append(true)
+        .open(ord.work().join(".git/config"))
+        .expect("open scratch .git/config")
+        .write_all(config.as_bytes())
+        .expect("append scratch .git/config");
+}
+
+/// Initializes the scratch Git repository on `main` and sets its local
+/// `core.autocrlf` without spawning a second `git config` subprocess.
+pub fn init_git(ord: &OrdHarness, autocrlf: &str) {
+    init_git_on_branch(ord, "main");
+    append_git_config(ord, &format!("\n[core]\n\tautocrlf = {autocrlf}\n"));
+}
+
+/// A pre-initialized repository directory kept read-only after creation so
+/// parallel cases within a shard can copy its worktree and share its key
+/// directories instead of spawning per-case initialization subprocesses.
+pub struct RepoTemplate {
+    ord: OrdHarness,
+}
+
+impl RepoTemplate {
+    /// Builds a clean template repository in a fresh isolated environment.
+    pub fn new(name: &str, init: impl FnOnce(&OrdHarness)) -> Self {
+        let ord = OrdHarness::new(name);
+        init(&ord);
+        Self { ord }
+    }
+
+    /// Builds a clean template repository sharing `keys`'s key directories.
+    pub fn sharing_keys(name: &str, keys: &OrdHarness, init: impl FnOnce(&OrdHarness)) -> Self {
+        let ord = OrdHarness::sharing_keys(name, keys);
+        init(&ord);
+        Self { ord }
+    }
+
+    /// The underlying read-only template environment.
+    pub fn ord(&self) -> &OrdHarness {
+        &self.ord
+    }
+
+    /// Instantiates a fresh case environment by copying the template worktree
+    /// and sharing the template's key directories.
+    pub fn instantiate(&self, name: &str) -> OrdHarness {
+        let ord = OrdHarness::sharing_keys(name, &self.ord);
+        super::fixture::copy_dir(&self.ord.work(), &ord.work());
+        ord
+    }
+}
+
+pub fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
+    let mut command = ord.command(args);
+    isolate_git(&mut command, ord);
+    command.env_remove("ORD_GIT");
+    command
+}
+
+pub fn ok(mut command: Command) -> Output {
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "{command:?}: {out:?}");
+    out
+}
+
+pub fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+    let out = git(ord, args);
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    out.stdout
+}
+
+pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
+    index
+        .ops()
+        .iter()
+        .zip(index.records())
+        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        .map(|(_, stored)| {
+            stored
+                .to_signed::<LocalOperationRecord>()
+                .unwrap()
+                .decode_record()
+                .unwrap()
+                .outputs
+                .into_iter()
+                .nth(1)
+                .unwrap()
+        })
+        .collect()
+}
+
+pub struct GitProbe {
+    pub exe: PathBuf,
+    real_git: PathBuf,
+    trace: PathBuf,
+    _exe_dir: TestDir,
+}
+
+impl GitProbe {
+    pub fn new(ord: &OrdHarness) -> Self {
+        #[cfg(windows)]
+        let git_name = "git.exe";
+        #[cfg(not(windows))]
+        let git_name = "git";
+        let real_git = env::split_paths(&env::var_os("PATH").unwrap())
+            .map(|dir| dir.join(git_name))
+            .find(|path| path.is_file())
+            .expect("Git on PATH");
+        let real_git = std::path::absolute(real_git).unwrap();
+        let exe_dir = TestDir::new_executable("git-probe");
+        let bin = exe_dir.path().join("probe bin");
+        fs::create_dir(&bin).unwrap();
+        #[cfg(windows)]
+        let exe = bin.join("git.bat");
+        #[cfg(not(windows))]
+        let exe = bin.join("git");
+        #[cfg(windows)]
+        fs::write(&exe, PROBE.replace('\n', "\r\n")).unwrap();
+        #[cfg(not(windows))]
+        fs::write(&exe, PROBE).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let trace = ord.dir().join("git-starts");
+        fs::write(&trace, "").unwrap();
+        Self {
+            exe,
+            real_git,
+            trace,
+            _exe_dir: exe_dir,
+        }
+    }
+
+    pub fn command(&self, ord: &OrdHarness, args: &[&str]) -> Command {
+        let mut command = ord_command(ord, args);
+        let path = env::var_os("PATH").unwrap();
+        let path = env::join_paths(
+            [self.exe.parent().unwrap().to_path_buf()]
+                .into_iter()
+                .chain(env::split_paths(&path)),
+        )
+        .unwrap();
+        command
+            .env("PATH", path)
+            .env("ORD_GIT", &self.exe)
+            .env("TEST_REAL_GIT", &self.real_git)
+            .env("TEST_GIT_STARTS", &self.trace)
+            .env_remove("TEST_GIT_MODE")
+            .env_remove("TEST_GIT_READY")
+            .env_remove("TEST_GIT_RELEASE");
+        command
+    }
+
+    pub fn starts(&self) -> String {
+        fs::read_to_string(&self.trace).unwrap()
+    }
+
+    pub fn clear(&self) {
+        fs::write(&self.trace, "").unwrap();
+    }
+}
+
+#[cfg(not(windows))]
+const PROBE: &str = r#"#!/bin/sh
+verb=other
+for arg in "$@"; do
+    case "$arg" in
+        version|config|rev-parse|rev-list|update-ref|write-tree|cat-file|read-tree|update-index|ls-files) verb=$arg; break ;;
+    esac
+done
+printf '%s\n' "$verb" >> "$TEST_GIT_STARTS"
+case "$TEST_GIT_MODE" in
+    old) printf 'git version 2.33.0\n'; exit 0 ;;
+    env)
+        if [ "${GIT_DIR+x}${GIT_INDEX_FILE+x}${ORD_AGENT_KEY+x}" != '' ]; then
+            echo 'caller environment leaked to Git' >> "$TEST_GIT_STARTS"
+            exit 43
+        fi ;;
+    unsafe)
+        if [ "$verb" = rev-parse ] && [ "$1" = rev-parse ]; then
+            echo 'fatal: detected dubious ownership' >&2
+            exit 128
+        fi ;;
+    fail)
+        if [ "$verb" = update-ref ]; then
+            printf 'test ref transaction failed\n' >&2
+            exit 42
+        fi ;;
+    pause)
+        if [ "$verb" = update-ref ]; then
+            : > "$TEST_GIT_READY"
+            attempts=0
+            while [ ! -f "$TEST_GIT_RELEASE" ]; do
+                [ "$attempts" -lt 400 ] || exit 44
+                attempts=$((attempts + 1))
+                sleep 0.05
+            done
+            "$TEST_REAL_GIT" "$@"
+            code=$?
+            : > "$TEST_GIT_RELEASE.done"
+            exit "$code"
+        fi ;;
+esac
+exec "$TEST_REAL_GIT" "$@"
+"#;
+
+#[cfg(windows)]
+const PROBE: &str = r#"@echo off
+setlocal
+set "verb=other"
+set "first=%~1"
+:scan
+if "%~1"=="" goto dispatch
+for %%v in (version config rev-parse rev-list update-ref write-tree cat-file read-tree update-index ls-files) do if "%~1"=="%%v" (
+    set "verb=%%v"
+    goto dispatch
+)
+shift
+goto scan
+:dispatch
+>>"%TEST_GIT_STARTS%" echo %verb%
+if "%TEST_GIT_MODE%"=="old" (
+    echo git version 2.33.0
+    exit /b 0
+)
+if "%TEST_GIT_MODE%"=="env" (
+    if defined GIT_DIR goto leak
+    if defined GIT_INDEX_FILE goto leak
+    if defined ORD_AGENT_KEY goto leak
+)
+if "%TEST_GIT_MODE%"=="unsafe" if "%first%"=="rev-parse" (
+    >&2 echo fatal: detected dubious ownership
+    exit /b 128
+)
+if "%verb%"=="update-ref" (
+    if "%TEST_GIT_MODE%"=="fail" (
+        >&2 echo test ref transaction failed
+        exit /b 42
+    )
+    if "%TEST_GIT_MODE%"=="pause" goto pause
+)
+:run
+"%TEST_REAL_GIT%" %*
+exit /b %errorlevel%
+:leak
+>>"%TEST_GIT_STARTS%" echo caller environment leaked to Git
+exit /b 43
+:pause
+type nul >"%TEST_GIT_READY%"
+for /l %%n in (1,1,20) do (
+    if exist "%TEST_GIT_RELEASE%" goto paused_run
+    ping -n 2 127.0.0.1 >nul
+)
+exit /b 44
+:paused_run
+"%TEST_REAL_GIT%" %*
+set code=%errorlevel%
+type nul >"%TEST_GIT_RELEASE%.done"
+exit /b %code%
+"#;
+
+/// Runs Git in the scratch work tree with isolated config and `input` piped to
+/// standard input.
+pub fn git_stdin<I, S>(ord: &OrdHarness, args: I, input: &[u8]) -> Output
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(git_executable());
+    command
+        .current_dir(ord.work())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    isolate_git(&mut command, ord);
+    let mut child = command.spawn().expect("spawn Git with piped input");
+    child
+        .stdin
+        .take()
+        .expect("Git stdin")
+        .write_all(input)
+        .expect("write Git stdin");
+    child.wait_with_output().expect("wait for Git")
+}
+
+/// Parses raw stdout from `git cat-file --batch` or
+/// `git cat-file --batch-all-objects --batch`.
+///
+/// When `expected_ids` is `Some`, each frame's object ID and the total frame
+/// count must match `expected_ids` in order. Header lines accept both LF and
+/// CRLF; object bodies are sliced by exact byte length and terminated by LF.
+pub fn parse_cat_file_batch(
+    output: &[u8],
+    expected_ids: Option<&[&str]>,
+) -> Result<HashMap<String, (String, Vec<u8>)>, String> {
+    let mut cursor = 0usize;
+    let mut out = HashMap::new();
+    let mut expected_iter = expected_ids.map(|ids| ids.iter().copied());
+
+    while cursor < output.len() {
+        let end = output[cursor..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map(|offset| cursor + offset)
+            .ok_or_else(|| format!("incomplete cat-file header at byte {cursor}"))?;
+        let raw_header = output[cursor..end]
+            .strip_suffix(b"\r")
+            .unwrap_or(&output[cursor..end]);
+        let header = std::str::from_utf8(raw_header)
+            .map_err(|error| format!("non-UTF8 cat-file header at byte {cursor}: {error}"))?;
+        cursor = end + 1;
+
+        let mut parts = header.split(' ');
+        let id = parts
+            .next()
+            .filter(|part| !part.is_empty())
+            .ok_or_else(|| format!("empty cat-file header: {header:?}"))?;
+        if let Some(expected) = expected_iter.as_mut() {
+            let want = expected.next().ok_or_else(|| {
+                format!("unexpected extra cat-file frame for {id} at byte {cursor}")
+            })?;
+            if id != want {
+                return Err(format!("cat-file ID mismatch: want {want}, got {id}"));
+            }
+        }
+        let kind = parts
+            .next()
+            .ok_or_else(|| format!("missing cat-file object type in header: {header:?}"))?;
+        if kind == "missing" {
+            return Err(format!("Git object {id} is missing"));
+        }
+        let size_str = parts
+            .next()
+            .ok_or_else(|| format!("missing cat-file object size in header: {header:?}"))?;
+        if parts.next().is_some() {
+            return Err(format!(
+                "unexpected extra fields in cat-file header: {header:?}"
+            ));
+        }
+        let size: usize = size_str
+            .parse()
+            .map_err(|error| format!("invalid cat-file object size {size_str:?}: {error}"))?;
+        let body_end = cursor
+            .checked_add(size)
+            .filter(|&end| end <= output.len())
+            .ok_or_else(|| {
+                format!(
+                    "truncated cat-file body for {id}: need {size} bytes, have {}",
+                    output.len().saturating_sub(cursor)
+                )
+            })?;
+        let body = output[cursor..body_end].to_vec();
+        cursor = body_end;
+        if output.get(cursor) != Some(&b'\n') {
+            return Err(format!("missing cat-file LF terminator after {id}"));
+        }
+        cursor += 1;
+
+        if out.insert(id.to_owned(), (kind.to_owned(), body)).is_some() {
+            return Err(format!("duplicate cat-file answer for {id}"));
+        }
+    }
+
+    if let Some(mut expected) = expected_iter {
+        if let Some(missing) = expected.next() {
+            return Err(format!("missing cat-file response for {missing}"));
+        }
+    }
+
+    Ok(out)
+}
+
+/// Fetches the requested object IDs in one `git cat-file --batch` subprocess.
+/// Returns immediately without spawning Git when `ids` is empty.
+pub fn cat_file_batch<I, S>(
+    ord: &OrdHarness,
+    ids: I,
+) -> Result<HashMap<String, (String, Vec<u8>)>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let requested: Vec<String> = ids.into_iter().map(|id| id.as_ref().to_owned()).collect();
+    if requested.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut input = Vec::with_capacity(requested.iter().map(|id| id.len() + 1).sum());
+    for id in &requested {
+        input.extend_from_slice(id.as_bytes());
+        input.push(b'\n');
+    }
+    let output = git_stdin(ord, ["cat-file", "--batch"], &input);
+    if !output.status.success() {
+        return Err(format!(
+            "git cat-file --batch failed ({:?}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let expected: Vec<&str> = requested.iter().map(String::as_str).collect();
+    parse_cat_file_batch(&output.stdout, Some(&expected))
+}
+
+/// Fetches every object in the repository in one
+/// `git cat-file --batch-all-objects --batch` subprocess.
+pub fn cat_file_batch_all(ord: &OrdHarness) -> Result<HashMap<String, (String, Vec<u8>)>, String> {
+    let output = git(ord, ["cat-file", "--batch-all-objects", "--batch"]);
+    if !output.status.success() {
+        return Err(format!(
+            "git cat-file --batch-all-objects --batch failed ({:?}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    parse_cat_file_batch(&output.stdout, None)
+}
+
+/// Runs Git in the scratch work tree, asserts success, and returns trimmed UTF-8 stdout.
+pub fn git_text(ord: &OrdHarness, args: &[&str]) -> String {
+    String::from_utf8(git_ok(ord, args))
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+/// Runs `ord` with isolated Git environment and asserts success.
+pub fn ord_ok(ord: &OrdHarness, args: &[&str]) {
+    let mut command = ord_command(ord, args);
+    checked_args(command.output().unwrap(), args);
+}
+
+/// Iterates over decoded [`GitSyncRecord`] outputs for all Git import/export
+/// Operations in `index`.
+pub fn sync_records<'a>(
+    repo: &'a Repo,
+    index: &'a OpIndex,
+) -> impl Iterator<Item = GitSyncRecord> + 'a {
+    index
+        .ops()
+        .iter()
+        .zip(index.records())
+        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        .map(move |(_, stored)| {
+            let op = stored
+                .to_signed::<LocalOperationRecord>()
+                .unwrap()
+                .decode_record()
+                .unwrap();
+            GitSyncRecord::decode(&repo.store().get(&op.outputs[1]).unwrap()).unwrap()
+        })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum AutoCrlfSpec {
+    False,
+    True,
+    Input,
+}
+
+impl AutoCrlfSpec {
+    pub fn git(self) -> &'static str {
+        match self {
+            Self::False => "false",
+            Self::True => "true",
+            Self::Input => "input",
+        }
+    }
+
+    pub fn convert(self) -> AutoCrlf {
+        match self {
+            Self::False => AutoCrlf::False,
+            Self::True => AutoCrlf::True,
+            Self::Input => AutoCrlf::Input,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum EolSpec {
+    Native,
+    Lf,
+    Crlf,
+}
+
+impl EolSpec {
+    pub fn git(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Lf => "lf",
+            Self::Crlf => "crlf",
+        }
+    }
+
+    pub fn convert(self) -> Eol {
+        match self {
+            Self::Native => Eol::Native,
+            Self::Lf => Eol::Lf,
+            Self::Crlf => Eol::Crlf,
+        }
+    }
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .to_path_buf()
+}
+
+fn target_profile_dir() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    if let Some(deps_dir) = exe.parent() {
+        if deps_dir.file_name().is_some_and(|name| name == "deps") {
+            if let Some(profile_dir) = deps_dir.parent() {
+                return profile_dir.to_path_buf();
+            }
+        }
+    }
+    for ancestor in exe.ancestors().skip(1) {
+        if ancestor.file_name().is_some_and(|name| name == "debug") {
+            return ancestor.to_path_buf();
+        }
+    }
+    workspace_root().join("target/debug")
+}
+
+/// Locates a helper binary from `pqvcs-test-git-shim` (e.g. `race_git` or
+/// `fake_git`), building it on demand if invoked via a single-package test run.
+pub fn test_git_shim(name: &str) -> PathBuf {
+    let nextest_var = format!("NEXTEST_BIN_EXE_{name}");
+    let cargo_var = format!("CARGO_BIN_EXE_{name}");
+    if let Some(path) = std::env::var_os(&nextest_var).or_else(|| std::env::var_os(&cargo_var)) {
+        return PathBuf::from(path);
+    }
+    let filename = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    let binary = target_profile_dir().join(filename);
+    if !binary.is_file() {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+        let status = Command::new(cargo)
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "pqvcs-test-git-shim",
+                "--bin",
+                name,
+            ])
+            .current_dir(workspace_root())
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "cargo build --locked -p pqvcs-test-git-shim --bin {name} failed"
+        );
+    }
+    assert!(
+        binary.is_file(),
+        "{name} binary is missing at {}",
+        binary.display()
+    );
+    binary
+}
