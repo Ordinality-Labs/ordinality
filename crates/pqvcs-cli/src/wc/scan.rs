@@ -11,7 +11,8 @@ use pqvcs_kernel::store::ObjectStore;
 
 pub use pqvcs_cli_wc::wc::scan::{
     record_scan, record_scan_returning_state, scan_revision_with_rules,
-    scan_revision_with_store_and_rules, snapshot_with_rules, RevisionScan, SnapshotReport, Warning,
+    scan_revision_with_store_and_rules, scan_revision_with_store_and_rules_with_flat_tree,
+    snapshot_with_rules, snapshot_with_rules_and_flat_tree, RevisionScan, SnapshotReport, Warning,
 };
 
 /// Reads the working copy and records a snapshot Operation if it changed
@@ -44,8 +45,9 @@ pub fn snapshot_with(
 }
 
 /// Same as [`snapshot_with`], reusing cached Git config/state from `ctx` and
-/// storing the saved [`WcState`](pqvcs_cli_core::wc::state::WcState) into `ctx`
-/// for downstream reuse in the same command.
+/// storing the saved [`WcState`](pqvcs_cli_core::wc::state::WcState) and
+/// flattened working-copy tree into `ctx` for downstream reuse in the same
+/// command.
 pub(crate) fn snapshot_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -55,9 +57,10 @@ pub(crate) fn snapshot_with_context(
 ) -> Result<SnapshotReport, CliError> {
     let cached_wc_state = ctx.take_wc_state();
     let rules = git_wc_rules(repo, Some(ctx))?;
-    let (report, state) =
-        snapshot_with_rules(repo, idx, signer, include, &[], rules, cached_wc_state)?;
+    let (report, state, (tree_id, entries)) =
+        snapshot_with_rules_and_flat_tree(repo, idx, signer, include, &[], rules, cached_wc_state)?;
     ctx.set_wc_state(state);
+    ctx.set_flat_tree(tree_id, entries);
     Ok(report)
 }
 
@@ -131,8 +134,9 @@ pub(crate) fn scan_revision_with_store_and_context(
     mut ctx: Option<&mut BridgeContext>,
 ) -> Result<RevisionScan, CliError> {
     let cached_wc_state = ctx.as_deref_mut().and_then(BridgeContext::take_wc_state);
-    let rules = git_wc_rules(repo, ctx)?;
-    scan_revision_with_store_and_rules(
+    let rules = git_wc_rules(repo, ctx.as_deref_mut())?;
+    let mut flat_tree = None;
+    let scan = scan_revision_with_store_and_rules_with_flat_tree(
         repo,
         idx,
         include,
@@ -141,5 +145,10 @@ pub(crate) fn scan_revision_with_store_and_context(
         None,
         rules,
         cached_wc_state,
-    )
+        ctx.is_some().then_some(&mut flat_tree),
+    )?;
+    if let (Some(ctx), Some((tree_id, entries))) = (ctx, flat_tree) {
+        ctx.set_flat_tree(tree_id, entries);
+    }
+    Ok(scan)
 }

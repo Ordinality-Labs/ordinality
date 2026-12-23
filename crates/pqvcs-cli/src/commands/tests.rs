@@ -365,3 +365,49 @@ fn bridge_context_invalidates_stale_mapping_and_after_export() {
     assert!(ctx.git_state().is_none());
     assert!(ctx.bridge_marked().is_none());
 }
+
+#[test]
+fn bridge_context_flat_tree_keys_by_root_and_invalidates() {
+    use std::collections::BTreeMap;
+
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use pqvcs_kernel::history::EntryKind;
+
+    use crate::wc::state::Entry;
+
+    let tree_a = ObjectId::of_encoded(HashAlgorithm::Sha384, b"tree-a");
+    let tree_b = ObjectId::of_encoded(HashAlgorithm::Sha384, b"tree-b");
+    let blob = ObjectId::of_encoded(HashAlgorithm::Sha384, b"blob");
+    let mut entries = BTreeMap::new();
+    entries.insert(
+        b"a.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob,
+        },
+    );
+
+    let mut ctx = BridgeContext::default();
+    assert!(ctx.flat_tree(&tree_a).is_none());
+    assert!(ctx.take_flat_tree(&tree_a).is_none());
+
+    // Matching root ObjectId returns and consumes the cached map.
+    ctx.set_flat_tree(tree_a.clone(), entries.clone());
+    assert_eq!(ctx.flat_tree(&tree_a), Some(&entries));
+    assert!(ctx.flat_tree(&tree_b).is_none());
+    assert_eq!(ctx.take_flat_tree(&tree_a), Some(entries.clone()));
+    assert!(ctx.flat_tree(&tree_a).is_none());
+
+    // Mismatched root ObjectId returns None and clears the stale entry.
+    ctx.set_flat_tree(tree_a.clone(), entries.clone());
+    assert!(ctx.take_flat_tree(&tree_b).is_none());
+    assert!(
+        ctx.flat_tree(&tree_a).is_none(),
+        "mismatched take_flat_tree must clear the stale cached tree"
+    );
+
+    // Explicit invalidation clears the cached map.
+    ctx.set_flat_tree(tree_a.clone(), entries);
+    ctx.invalidate_flat_tree();
+    assert!(ctx.flat_tree(&tree_a).is_none());
+}

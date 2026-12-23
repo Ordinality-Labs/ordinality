@@ -1375,6 +1375,8 @@ impl<'a> TreeCache<'a> {
         opaque: Option<&mut Vec<Vec<u8>>>,
         empty_dirs: EmptyDirs,
     ) -> Result<(), CliError> {
+        #[cfg(any(test, debug_assertions))]
+        note_flatten();
         let root = self.load(root_id)?;
         self.flatten_at(
             &root,
@@ -2253,6 +2255,28 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     }
     p.extend_from_slice(name);
     p
+}
+
+#[cfg(any(test, debug_assertions))]
+std::thread_local! {
+    static FLATTEN_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(any(test, debug_assertions))]
+fn note_flatten() {
+    FLATTEN_COUNT.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Resets the test-only [`TreeCache::flatten`] counter to zero.
+#[cfg(any(test, debug_assertions))]
+pub fn reset_flatten_count() {
+    FLATTEN_COUNT.with(|c| c.set(0));
+}
+
+/// Returns the number of [`TreeCache::flatten`] calls recorded on the current thread.
+#[cfg(any(test, debug_assertions))]
+pub fn flatten_count() -> usize {
+    FLATTEN_COUNT.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]

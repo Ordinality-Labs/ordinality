@@ -1,11 +1,11 @@
 //! Cached per-invocation Git bridge state and working-copy Git rules.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::ops::OpIndex;
 use pqvcs_cli_core::repo::Repo;
-use pqvcs_cli_core::wc::state::WcState;
+use pqvcs_cli_core::wc::state::{Entry, WcState};
 use pqvcs_cli_core::wc::GitWcRules;
 use pqvcs_kernel::hash::ObjectId;
 
@@ -28,6 +28,7 @@ pub struct BridgeContext {
     git_state: Option<GitState>,
     wc_state: Option<WcState>,
     bridge_marked: Option<BTreeSet<Vec<u8>>>,
+    flat_tree: Option<(ObjectId, BTreeMap<Vec<u8>, Entry>)>,
 }
 
 impl BridgeContext {
@@ -125,6 +126,38 @@ impl BridgeContext {
     /// Stores bridge-marked paths for reuse in this command.
     pub fn set_bridge_marked(&mut self, marked: BTreeSet<Vec<u8>>) {
         self.bridge_marked = Some(marked);
+    }
+
+    /// Stores an `EmptyDirs::Omit` flattened working-copy tree keyed by its
+    /// root tree [`ObjectId`].
+    pub fn set_flat_tree(&mut self, tree_id: ObjectId, entries: BTreeMap<Vec<u8>, Entry>) {
+        self.flat_tree = Some((tree_id, entries));
+    }
+
+    /// Returns the cached flattened tree if its root matches `tree_id`.
+    pub fn flat_tree(&self, tree_id: &ObjectId) -> Option<&BTreeMap<Vec<u8>, Entry>> {
+        let (cached_id, entries) = self.flat_tree.as_ref()?;
+        (cached_id == tree_id).then_some(entries)
+    }
+
+    /// Takes the cached flattened tree if its root matches `tree_id`, clearing
+    /// any stale entry otherwise.
+    pub fn take_flat_tree(&mut self, tree_id: &ObjectId) -> Option<BTreeMap<Vec<u8>, Entry>> {
+        let matches = self
+            .flat_tree
+            .as_ref()
+            .is_some_and(|(cached_id, _)| cached_id == tree_id);
+        if matches {
+            self.flat_tree.take().map(|(_, entries)| entries)
+        } else {
+            self.flat_tree = None;
+            None
+        }
+    }
+
+    /// Clears the cached flattened tree.
+    pub fn invalidate_flat_tree(&mut self) {
+        self.flat_tree = None;
     }
 
     /// Clears the cached [`Mapping`].

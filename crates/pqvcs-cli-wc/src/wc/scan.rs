@@ -99,6 +99,47 @@ pub fn snapshot_with_rules(
     record_scan_returning_state(repo, idx, signer, scan)
 }
 
+/// Same as [`snapshot_with_rules`], also returning the post-scan root tree
+/// [`ObjectId`] and its `EmptyDirs::Omit` flattened entries for downstream
+/// reuse in the same command.
+#[allow(clippy::type_complexity)]
+pub fn snapshot_with_rules_and_flat_tree(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    include: &[Vec<u8>],
+    preserve_conflicts: &[Vec<u8>],
+    git_rules: GitWcRules,
+    cached_wc_state: Option<WcState>,
+) -> Result<
+    (
+        SnapshotReport,
+        WcState,
+        (ObjectId, BTreeMap<Vec<u8>, Entry>),
+    ),
+    CliError,
+> {
+    let batch = repo.store().batch();
+    let mut flat_tree = None;
+    let scan = scan_revision_with_store_and_rules_inner(
+        repo,
+        idx,
+        include,
+        preserve_conflicts,
+        &batch,
+        None,
+        git_rules,
+        cached_wc_state,
+        Some(&mut flat_tree),
+    )?;
+    batch.finish()?;
+    let (report, state) = record_scan_returning_state(repo, idx, signer, scan)?;
+    let flat_tree = flat_tree.ok_or(KernelError::InvalidParams(
+        "working-copy scan did not produce a flattened tree",
+    ))?;
+    Ok((report, state, flat_tree))
+}
+
 /// [`snapshot_with`] that preserves the existing `EntryKind::Conflict` entries
 /// and `WC_State` records for `preserve_conflicts` instead of auto-resolving
 /// them if edited on disk. Used by `ord resolve` so unrelated working-copy
@@ -250,6 +291,58 @@ pub fn scan_revision_with_store_and_rules(
     git_rules: GitWcRules,
     cached_wc_state: Option<WcState>,
 ) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_rules_inner(
+        repo,
+        idx,
+        include,
+        preserve_conflicts,
+        scan_store,
+        change_time,
+        git_rules,
+        cached_wc_state,
+        None,
+    )
+}
+
+/// Same as [`scan_revision_with_store_and_rules`], optionally capturing the
+/// post-scan root tree [`ObjectId`] and its `EmptyDirs::Omit` flattened entries.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn scan_revision_with_store_and_rules_with_flat_tree(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    preserve_conflicts: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    change_time: Option<u64>,
+    git_rules: GitWcRules,
+    cached_wc_state: Option<WcState>,
+    flat_tree_out: Option<&mut Option<(ObjectId, BTreeMap<Vec<u8>, Entry>)>>,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_rules_inner(
+        repo,
+        idx,
+        include,
+        preserve_conflicts,
+        scan_store,
+        change_time,
+        git_rules,
+        cached_wc_state,
+        flat_tree_out,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn scan_revision_with_store_and_rules_inner(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    preserve_conflicts: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    change_time: Option<u64>,
+    git_rules: GitWcRules,
+    cached_wc_state: Option<WcState>,
+    flat_tree_out: Option<&mut Option<(ObjectId, BTreeMap<Vec<u8>, Entry>)>>,
+) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
     let view_id = idx
@@ -340,8 +433,8 @@ pub fn scan_revision_with_store_and_rules(
         mut report,
         ..
     } = scan;
-    let changed = if new == old {
-        None
+    let (changed, post_scan_tree) = if new == old {
+        (None, old_rev.tree.clone())
     } else {
         let delta = diff_flat_entries(&old, &new);
         let root = tree_cache.patch_tree(scan_store, &old_rev.tree, &delta)?;
@@ -350,7 +443,7 @@ pub fn scan_revision_with_store_and_rules(
                 id: old_rev.id,
                 parents: old_rev.parents.clone(),
                 predecessors: vec![view.working_copy.clone()],
-                tree: root,
+                tree: root.clone(),
                 description: old_rev.description.clone(),
                 time: change_time.unwrap_or_else(|| SystemClock.now()),
             };
@@ -358,9 +451,9 @@ pub fn scan_revision_with_store_and_rules(
             let new_view =
                 View::new_with_tags(rev.clone(), view.branches().to_vec(), view.tags().to_vec())?;
             scan_store.put(&new_view.encode()?)?;
-            Some((new_view, rev))
+            (Some((new_view, rev)), root)
         } else {
-            None
+            (None, old_rev.tree.clone())
         }
     };
     // Step 6.
@@ -374,6 +467,11 @@ pub fn scan_revision_with_store_and_rules(
                 });
             }
         }
+    }
+    if let Some(flat_tree_out) = flat_tree_out {
+        let mut entries = if changed.is_some() { new } else { old };
+        omit_empty_dirs(&mut tree_cache, &mut entries)?;
+        *flat_tree_out = Some((post_scan_tree, entries));
     }
     let records_changed = old_state.records != new_state.records;
     let gains_freshness = !records_changed
@@ -389,6 +487,25 @@ pub fn scan_revision_with_store_and_rules(
         save_state,
         report,
     })
+}
+
+/// Removes empty-directory markers from an `EmptyDirs::Keep` flattened map so
+/// it matches `EmptyDirs::Omit` semantics while preserving opaque non-tree
+/// `EntryKind::Directory` entries.
+fn omit_empty_dirs(
+    tree_cache: &mut TreeCache<'_>,
+    entries: &mut BTreeMap<Vec<u8>, Entry>,
+) -> Result<(), CliError> {
+    let mut empty_dirs = Vec::new();
+    for (path, entry) in entries.iter() {
+        if entry.kind == EntryKind::Directory && tree_cache.is_empty_dir_entry(entry)? {
+            empty_dirs.push(path.clone());
+        }
+    }
+    for path in empty_dirs {
+        entries.remove(&path);
+    }
+    Ok(())
 }
 
 mod paths;

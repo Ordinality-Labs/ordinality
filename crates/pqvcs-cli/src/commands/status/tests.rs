@@ -490,3 +490,213 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
     assert!(rendered.contains("\"status\":\"active\""));
     assert!(rendered.contains("\"branch\":\"main\""));
 }
+
+#[test]
+fn prepare_and_collect_status_flattens_once_and_matches_uncached_text_and_json() {
+    use std::fs;
+
+    use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
+    use pqvcs_kernel::object::Blob;
+
+    let mut f = fixture();
+    crate::ops::test_support::init(&mut f);
+
+    // Seed a working copy with nested files, an empty-directory marker (must be
+    // omitted under EmptyDirs::Omit), and an opaque non-tree Directory entry
+    // (must be retained under EmptyDirs::Omit).
+    let file_id = file_entry(&f.repo, b"hello\n");
+    let empty_dir = f
+        .repo
+        .store()
+        .put(&Tree::empty().encode().unwrap())
+        .unwrap();
+    let opaque_target = f
+        .repo
+        .store()
+        .put(
+            &Blob {
+                content: b"not-a-tree".to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let nested_tree = f
+        .repo
+        .store()
+        .put(
+            &Tree::new(vec![TreeEntry {
+                name: b"file.txt".to_vec(),
+                kind: EntryKind::File,
+                target: file_id.target.clone(),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let root_tree = f
+        .repo
+        .store()
+        .put(
+            &Tree::new(vec![
+                TreeEntry {
+                    name: b"CON.txt".to_vec(),
+                    kind: EntryKind::File,
+                    target: file_id.target.clone(),
+                },
+                TreeEntry {
+                    name: b"empty_dir".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: empty_dir.clone(),
+                },
+                TreeEntry {
+                    name: b"nested".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: nested_tree,
+                },
+                TreeEntry {
+                    name: b"opaque_dir".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: opaque_target.clone(),
+                },
+            ])
+            .unwrap()
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+
+    // Materialize the real files on disk so the scan sees a clean working copy
+    // while opaque entries (`empty_dir`, `opaque_dir`) are preserved by add_back.
+    fs::create_dir_all(f.repo.root().join("nested")).unwrap();
+    fs::write(f.repo.root().join("nested/file.txt"), b"hello\n").unwrap();
+    fs::write(f.repo.root().join("CON.txt"), b"hello\n").unwrap();
+
+    // Record a root working-copy change (no parents) so collect_status exercises
+    // the root-change fallback over `current_entries` in addition to portability,
+    // conflicts, submodules, and JSON rendering.
+    let wc_change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: Vec::new(),
+        predecessors: Vec::new(),
+        tree: root_tree.clone(),
+        description: Vec::new(),
+        time: 1,
+    };
+    let wc_rev = f.repo.store().put(&wc_change.encode().unwrap()).unwrap();
+    let view = View::new(wc_rev.clone(), Vec::new()).unwrap();
+    crate::ops::record(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        op_type::SNAPSHOT,
+        &view,
+        &[wc_rev],
+        None,
+    )
+    .unwrap();
+
+    let key_dir = crate::ops::test_support::TestDir::new();
+    let key_store = KeyStore::file(key_dir.0.clone());
+
+    // 1. Clean prepare + collect_status must flatten only once.
+    crate::wc::tree::reset_flatten_count();
+    let (report, mut cached_bridge) =
+        crate::commands::prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+    assert!(report.op.is_none());
+    let cached_entries = cached_bridge
+        .flat_tree(&root_tree)
+        .expect("prepare must cache the post-scan flat tree");
+    assert!(
+        !cached_entries.contains_key(&b"empty_dir"[..]),
+        "empty-directory marker must be omitted from cached flat tree"
+    );
+    assert_eq!(
+        cached_entries.get(&b"opaque_dir"[..]),
+        Some(&Entry {
+            kind: EntryKind::Directory,
+            target: opaque_target.clone(),
+        }),
+        "opaque non-tree Directory entry must be retained in cached flat tree"
+    );
+    let cached_status =
+        collect_status(&f.repo, &f.idx, &report, &mut cached_bridge, Vec::new()).unwrap();
+    assert_eq!(
+        crate::wc::tree::flatten_count(),
+        1,
+        "clean prepare + collect_status must flatten the working-copy tree only once"
+    );
+
+    // 2. Uncached collect_status (empty BridgeContext) must produce identical text and JSON.
+    crate::wc::tree::reset_flatten_count();
+    let mut uncached_bridge = BridgeContext::default();
+    let uncached_status =
+        collect_status(&f.repo, &f.idx, &report, &mut uncached_bridge, Vec::new()).unwrap();
+    assert_eq!(
+        crate::wc::tree::flatten_count(),
+        1,
+        "uncached collect_status must fall back to TreeCache::flatten"
+    );
+
+    let cached_text = status_render::render_status_text(&cached_status, Style::plain());
+    let uncached_text = status_render::render_status_text(&uncached_status, Style::plain());
+    assert_eq!(cached_text, uncached_text);
+    assert!(
+        !cached_text.contains("empty_dir"),
+        "empty_dir must be omitted:\n{cached_text}"
+    );
+    assert!(
+        cached_text.contains("  added opaque_dir\n"),
+        "opaque non-tree directory must be retained:\n{cached_text}"
+    );
+    assert!(
+        cached_text.contains("  added nested/file.txt\n"),
+        "nested file must be present:\n{cached_text}"
+    );
+    assert!(
+        cached_text.contains("  CON.txt:"),
+        "portability warning must be preserved:\n{cached_text}"
+    );
+
+    let cached_json = status_json::render_status_json(&cached_status);
+    let uncached_json = status_json::render_status_json(&uncached_status);
+    assert_eq!(cached_json, uncached_json);
+
+    // 3. Dirty prepare + collect_status also caches the new root tree and flattens once.
+    fs::write(f.repo.root().join("nested/added.txt"), b"new\n").unwrap();
+    crate::wc::tree::reset_flatten_count();
+    let (dirty_report, mut dirty_bridge) =
+        crate::commands::prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
+    assert!(dirty_report.op.is_some());
+    let dirty_cached = collect_status(
+        &f.repo,
+        &f.idx,
+        &dirty_report,
+        &mut dirty_bridge,
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        crate::wc::tree::flatten_count(),
+        1,
+        "dirty prepare + collect_status must flatten only once"
+    );
+    let mut dirty_uncached_bridge = BridgeContext::default();
+    let dirty_uncached = collect_status(
+        &f.repo,
+        &f.idx,
+        &dirty_report,
+        &mut dirty_uncached_bridge,
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        status_render::render_status_text(&dirty_cached, Style::plain()),
+        status_render::render_status_text(&dirty_uncached, Style::plain()),
+    );
+    assert_eq!(
+        status_json::render_status_json(&dirty_cached),
+        status_json::render_status_json(&dirty_uncached),
+    );
+}
