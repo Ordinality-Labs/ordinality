@@ -267,14 +267,19 @@ step() {
     fi
 }
 
+# Swatinem/rust-cache removes config.json from sparse registry indices.
+# Restore it before Cargo runs in CI modes so warm registry caches skip
+# crates.io index network stalls.
 restore_sparse_registry_config() {
-    # Swatinem/rust-cache removes config.json from sparse registry indices.
-    # Restore it before the first Cargo command so warm caches skip fetching.
-    local cargo_home registry_index_root index_dir
-    cargo_home="${CARGO_HOME:-$HOME/.cargo}"
-    registry_index_root="$cargo_home/registry/index"
+    local cargo_home="${CARGO_HOME:-${HOME:+$HOME/.cargo}}"
+    if [[ -z "$cargo_home" ]]; then
+        return 0
+    fi
+    local registry_index_root="$cargo_home/registry/index"
+    local index_dir
     if [[ -d "$registry_index_root" ]]; then
         for index_dir in "$registry_index_root"/index.crates.io-*; do
+            [[ -d "$index_dir" ]] || continue
             if [[ -d "$index_dir/.cache" && ! -f "$index_dir/config.json" ]]; then
                 printf '{"dl":"https://static.crates.io/crates","api":"https://crates.io"}\n' > "$index_dir/config.json"
             fi
@@ -621,12 +626,15 @@ generate_precomputed_test_list() {
     fi
 }
 
+if [[ "$ci_mode_count" -gt 0 || -n "${CI:-}" ]]; then
+    restore_sparse_registry_config
+fi
+
 if [[ -n "$ci_build" ]]; then
     if ! command -v cargo-nextest >/dev/null 2>&1; then
         echo "cargo-nextest is required for --ci-build." >&2
         exit 1
     fi
-    restore_sparse_registry_config
     mkdir -p "$(dirname "$archive_file")"
     step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
     if [[ -n "$test_list_json" ]]; then
@@ -641,8 +649,6 @@ if [[ -n "$ci_build" ]]; then
 fi
 
 if [[ -n "$ci_static" ]]; then
-    restore_sparse_registry_config
-
     static_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
     static_tmp="$(mktemp -d "${static_tmp_base%/}/ord-ci-static-XXXXXX")"
     pid_a=""
@@ -862,7 +868,6 @@ if [[ -n "$ci_shard" ]]; then
         fi
         printf '\033[36m==> using precomputed firewall graph; skipping offline cargo metadata check\033[0m\n'
     else
-        restore_sparse_registry_config
         # Offline AT-C20 firewall tests read the full locked crate graph.
         # Probe offline metadata first so warm shard caches skip fetching.
         if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
