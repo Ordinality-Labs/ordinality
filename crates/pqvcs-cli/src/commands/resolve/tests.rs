@@ -205,6 +205,7 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
             },
             size: 8,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     let empty_conflict = MultiConflict {

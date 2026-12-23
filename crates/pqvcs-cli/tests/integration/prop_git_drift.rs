@@ -7,7 +7,6 @@
 //! Operation_Log supplies the Mapping checks.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -227,15 +226,7 @@ fn race_git() -> PathBuf {
 }
 
 fn real_git() -> PathBuf {
-    #[cfg(windows)]
-    let name = "git.exe";
-    #[cfg(not(windows))]
-    let name = "git";
-    let path = env::split_paths(&env::var_os("PATH").unwrap())
-        .map(|dir| dir.join(name))
-        .find(|path| path.is_file())
-        .expect("Git on PATH");
-    std::path::absolute(path).unwrap()
+    crate::common::git::git_executable().to_path_buf()
 }
 
 struct RaceGit {
