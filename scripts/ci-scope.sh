@@ -40,38 +40,40 @@ usage() {
     printf 'Usage: %s [--mode check|codeql] [--classify-stdin]\n' "$0" >&2
 }
 
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --classify-stdin)
-            classify_stdin=true
-            shift
-            ;;
-        --mode)
-            if [[ $# -lt 2 ]]; then
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --classify-stdin)
+                classify_stdin=true
+                shift
+                ;;
+            --mode)
+                if [[ $# -lt 2 ]]; then
+                    usage
+                    exit 2
+                fi
+                mode="$2"
+                shift 2
+                ;;
+            --mode=*)
+                mode="${1#--mode=}"
+                shift
+                ;;
+            *)
                 usage
                 exit 2
-            fi
-            mode="$2"
-            shift 2
-            ;;
-        --mode=*)
-            mode="${1#--mode=}"
-            shift
-            ;;
+                ;;
+        esac
+    done
+
+    case "$mode" in
+        check|codeql) ;;
         *)
             usage
             exit 2
             ;;
     esac
-done
-
-case "$mode" in
-    check|codeql) ;;
-    *)
-        usage
-        exit 2
-        ;;
-esac
+fi
 
 is_zero_oid() {
     case "${1:-}" in
@@ -122,6 +124,7 @@ classify_paths() {
 
     local saw_path=false
     local crates_list=""
+    local path=""
     rust=false
     linux_rust=false
     windows_rust=false
@@ -304,30 +307,6 @@ classify_paths() {
     fi
 }
 
-if [[ "$classify_stdin" == true ]]; then
-    if input="$(cat)"; then
-        classify_paths "$input"
-    else
-        rust=true
-        linux_rust=true
-        windows_rust=true
-        macos_rust=true
-        static_scripts=true
-        deps=true
-        actions=true
-        action_pins=true
-        automation=true
-        m8_lab=true
-        cache_pruning=true
-        sign_action=true
-        tier=high-risk-core
-        affected_crates=""
-    fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nstatic_scripts=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates"
-    exit 0
-fi
-
 is_valid_oid() {
     case "${1:-}" in
         ""|*[!0-9a-fA-F]*) return 1 ;;
@@ -382,6 +361,31 @@ build_json_array() {
     done
     printf ']'
 }
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+if [[ "$classify_stdin" == true ]]; then
+    if input="$(cat)"; then
+        classify_paths "$input"
+    else
+        rust=true
+        linux_rust=true
+        windows_rust=true
+        macos_rust=true
+        static_scripts=true
+        deps=true
+        actions=true
+        action_pins=true
+        automation=true
+        m8_lab=true
+        cache_pruning=true
+        sign_action=true
+        tier=high-risk-core
+        affected_crates=""
+    fi
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nstatic_scripts=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates"
+    exit 0
+fi
 
 rust=true
 linux_rust=true
@@ -568,4 +572,5 @@ else
     echo "sign_action=$sign_action" >> "$GITHUB_OUTPUT"
     echo "tier=$tier" >> "$GITHUB_OUTPUT"
     echo "affected_crates=$affected_crates" >> "$GITHUB_OUTPUT"
+fi
 fi

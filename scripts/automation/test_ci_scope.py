@@ -1,4 +1,5 @@
 import ast
+import importlib.util
 import json
 import os
 import re
@@ -8,6 +9,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import ModuleType
+from typing import Sequence
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
@@ -110,6 +113,24 @@ class CiScopeTest(unittest.TestCase):
     _template_tmp: tempfile.TemporaryDirectory[str]
     _template_repo: Path
     _template_head_sha: str
+    _graph_module: ModuleType
+    _workspace_member_dir_to_pkg: dict[str, str]
+    _workspace_closures: dict[str, tuple[frozenset[str], frozenset[str]]]
+
+    _CLASSIFY_DEFAULT_KEYS = frozenset(
+        {
+            "rust",
+            "linux_rust",
+            "windows_rust",
+            "deps",
+            "actions",
+            "action_pins",
+            "automation",
+            "m8_lab",
+            "cache_pruning",
+            "sign_action",
+        }
+    )
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -125,6 +146,17 @@ class CiScopeTest(unittest.TestCase):
         git(cls._template_repo, "add", "README.md")
         git(cls._template_repo, "commit", "-m", "initial")
         cls._template_head_sha = git(cls._template_repo, "rev-parse", "HEAD")
+
+        spec = importlib.util.spec_from_file_location("ci_scope_graph", GRAPH_HELPER)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"Unable to load graph helper from {GRAPH_HELPER}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        cls._graph_module = module
+        (
+            cls._workspace_member_dir_to_pkg,
+            cls._workspace_closures,
+        ) = module.load_workspace_closures(ROOT)
 
     @classmethod
     def tearDownClass(cls) -> None:
@@ -158,8 +190,143 @@ class CiScopeTest(unittest.TestCase):
         return {
             key: value
             for key, value in parsed.items()
-            if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action"}
+            if key in self._CLASSIFY_DEFAULT_KEYS
         }
+
+    def run_classify_stdin_batch(
+        self,
+        cases: Sequence[tuple[str | None, str]],
+        *,
+        include_metadata: bool = False,
+    ) -> list[dict[str, str]]:
+        if not cases:
+            return []
+        case_sep = "__CI_SCOPE_CASE_END__"
+        out_sep = "__CI_SCOPE_OUT_END__"
+        stdin_chunks: list[str] = []
+        for case_mode, paths in cases:
+            resolved_mode = case_mode or "check"
+            self.assertIn(resolved_mode, ("check", "codeql"))
+            self.assertNotIn(case_sep, paths)
+            normalized = paths.rstrip("\n")
+            if normalized:
+                stdin_chunks.append(f"{resolved_mode}\n{normalized}\n{case_sep}\n")
+            else:
+                stdin_chunks.append(f"{resolved_mode}\n{case_sep}\n")
+
+        batch_script = (
+            "set -euo pipefail\n"
+            'source "$1"\n'
+            f'case_sep="{case_sep}"\n'
+            f'out_sep="{out_sep}"\n'
+            "while IFS= read -r case_mode; do\n"
+            '    mode="$case_mode"\n'
+            '    payload=""\n'
+            "    first_line=true\n"
+            "    while IFS= read -r line; do\n"
+            '        if [[ "$line" == "$case_sep" ]]; then\n'
+            "            break\n"
+            "        fi\n"
+            '        if [[ "$first_line" == true ]]; then\n'
+            '            payload="$line"\n'
+            "            first_line=false\n"
+            "        else\n"
+            "            payload+=$'\\n'\"$line\"\n"
+            "        fi\n"
+            "    done\n"
+            '    classify_paths "$payload"\n'
+            "    printf 'rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\ntier=%s\\naffected_crates=%s\\n%s\\n' \\\n"
+            '        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates" "$out_sep"\n'
+            "done\n"
+        )
+        result = subprocess.run(
+            [BASH, "-c", batch_script, "ci-scope-batch", SCRIPT.as_posix()],
+            input="".join(stdin_chunks),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        raw_records = result.stdout.split(f"{out_sep}\n")
+        self.assertEqual(raw_records[-1], "", f"unexpected trailing output: {raw_records[-1]!r}")
+        records = raw_records[:-1]
+        self.assertEqual(len(records), len(cases))
+
+        outputs: list[dict[str, str]] = []
+        for record in records:
+            parsed = parse_kv(record)
+            if include_metadata:
+                outputs.append(parsed)
+            else:
+                outputs.append(
+                    {
+                        key: value
+                        for key, value in parsed.items()
+                        if key in self._CLASSIFY_DEFAULT_KEYS
+                    }
+                )
+        return outputs
+
+    def classify_check_mode_pr_in_process(
+        self,
+        rel_paths_list: Sequence[Sequence[str]],
+    ) -> list[dict[str, str]]:
+        classified = self.run_classify_stdin_batch(
+            [("check", "\n".join(rel_paths) + "\n") for rel_paths in rel_paths_list],
+            include_metadata=True,
+        )
+        results: list[dict[str, str]] = []
+        for rel_paths, out in zip(rel_paths_list, classified):
+            gha_rust = out["rust"]
+            gha_linux_rust = out["linux_rust"]
+            gha_windows_rust = out["windows_rust"]
+            if out["deps"] == "true":
+                gha_rust = "true"
+                gha_linux_rust = "true"
+                gha_windows_rust = "true"
+
+            if gha_rust != "true":
+                lanes = {"fault": False, "no_default": False, "e5": False}
+            else:
+                lanes = self._graph_module.classify_paths_with_closures(
+                    self._workspace_member_dir_to_pkg,
+                    self._workspace_closures,
+                    list(rel_paths),
+                )
+
+            linux_lanes = [
+                lane
+                for lane, enabled in (
+                    ("NoDefaultBackend", lanes["no_default"]),
+                    ("FaultInjection", lanes["fault"]),
+                    ("E5", lanes["e5"]),
+                )
+                if enabled
+            ]
+            windows_lanes = [
+                lane
+                for lane, enabled in (
+                    ("NoDefaultTests", lanes["no_default"]),
+                    ("FaultTests", lanes["fault"]),
+                    ("E5", lanes["e5"]),
+                )
+                if enabled
+            ]
+            results.append(
+                {
+                    "rust": gha_rust,
+                    "linux_rust": gha_linux_rust,
+                    "windows_rust": gha_windows_rust,
+                    "actions": out["actions"],
+                    "cache_pruning": out["cache_pruning"],
+                    "sign_action": out["sign_action"],
+                    "fault": "true" if lanes["fault"] else "false",
+                    "no_default": "true" if lanes["no_default"] else "false",
+                    "e5": "true" if lanes["e5"] else "false",
+                    "linux_secondary_lanes": json.dumps(linux_lanes, separators=(",", ":")),
+                    "windows_secondary_lanes": json.dumps(windows_lanes, separators=(",", ":")),
+                }
+            )
+        return results
 
     def run_gha_mode(
         self,
@@ -207,21 +374,20 @@ class CiScopeTest(unittest.TestCase):
         }
 
     def test_classify_stdin_emits_tier_and_affected_crates(self) -> None:
-        scoped_crate = self.run_classify_stdin(
-            "crates/pqvcs-cli/src/main.rs\n", mode="check", include_metadata=True
+        scoped_crate, high_risk_crate, docs = self.run_classify_stdin_batch(
+            [
+                ("check", "crates/pqvcs-cli/src/main.rs\n"),
+                ("check", "crates/pqvcs-kernel/src/lib.rs\n"),
+                ("check", "README.md\n"),
+            ],
+            include_metadata=True,
         )
         self.assertEqual(scoped_crate["tier"], "crate-local")
         self.assertEqual(scoped_crate["affected_crates"], "pqvcs-cli")
 
-        high_risk_crate = self.run_classify_stdin(
-            "crates/pqvcs-kernel/src/lib.rs\n", mode="check", include_metadata=True
-        )
         self.assertEqual(high_risk_crate["tier"], "high-risk-core")
         self.assertEqual(high_risk_crate["affected_crates"], "pqvcs-kernel")
 
-        docs = self.run_classify_stdin(
-            "README.md\n", mode="check", include_metadata=True
-        )
         self.assertEqual(docs["tier"], "docs")
         self.assertEqual(docs["affected_crates"], "")
 
@@ -283,14 +449,30 @@ class CiScopeTest(unittest.TestCase):
         )
 
     def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
-        for path, expected_check_rust, expected_linux, expected_windows, expected_automation, expected_cache_pruning in (
+        script_cases = (
             ("scripts/check.ps1", "true", "false", "true", "true", "true"),
             ("scripts/check.sh", "true", "true", "false", "true", "true"),
             ("scripts/ci-scope.sh", "false", "false", "false", "true", "false"),
-        ):
+        )
+        rust_script_paths = (
+            "scripts/helper.rs",
+            "scripts/nested/tool.rs",
+        )
+        batch_inputs: list[tuple[str, str]] = []
+        for path, *_ in script_cases:
+            batch_inputs.append(("codeql", f"{path}\n"))
+            batch_inputs.append(("check", f"{path}\n"))
+        for rust_script_path in rust_script_paths:
+            batch_inputs.append(("codeql", f"{rust_script_path}\n"))
+        outputs = self.run_classify_stdin_batch(batch_inputs)
+        idx = 0
+        for path, expected_check_rust, expected_linux, expected_windows, expected_automation, expected_cache_pruning in script_cases:
+            codeql_out = outputs[idx]
+            check_out = outputs[idx + 1]
+            idx += 2
             with self.subTest(path=path):
                 self.assertEqual(
-                    self.run_classify_stdin(f"{path}\n", mode="codeql"),
+                    codeql_out,
                     {
                         "rust": "false",
                         "linux_rust": "false",
@@ -305,7 +487,7 @@ class CiScopeTest(unittest.TestCase):
                     },
                 )
                 self.assertEqual(
-                    self.run_classify_stdin(f"{path}\n", mode="check"),
+                    check_out,
                     {
                         "rust": expected_check_rust,
                         "linux_rust": expected_linux,
@@ -320,13 +502,12 @@ class CiScopeTest(unittest.TestCase):
                     },
                 )
 
-        for rust_script_path in (
-            "scripts/helper.rs",
-            "scripts/nested/tool.rs",
-        ):
+        for rust_script_path in rust_script_paths:
+            out = outputs[idx]
+            idx += 1
             with self.subTest(path=rust_script_path):
                 self.assertEqual(
-                    self.run_classify_stdin(f"{rust_script_path}\n", mode="codeql"),
+                    out,
                     {
                         "rust": "true",
                         "linux_rust": "true",
@@ -342,8 +523,27 @@ class CiScopeTest(unittest.TestCase):
                 )
 
     def test_classify_stdin_non_rust_workflow_and_docs(self) -> None:
+        conformance_paths = (
+            "docs/m4/wire_table_data.py",
+            "docs/m5/test_proof_fixtures.py",
+            "docs/m6/test_local_baseline.py",
+            "docs/m7/wire-vectors/manifest.json",
+            "docs/m8/compatibility-manifest.json",
+        )
+        batch_inputs: list[tuple[str, str]] = [
+            ("codeql", ".github/workflows/check.yml\n"),
+            ("check", ".github/workflows/check.yml\n"),
+            ("codeql", "actions/sign/action.yml\n"),
+            ("codeql", "docs/architecture.md\nREADME.md\n"),
+            ("check", "docs/architecture.md\nREADME.md\n"),
+        ]
+        for conformance_path in conformance_paths:
+            batch_inputs.append(("check", f"{conformance_path}\n"))
+            batch_inputs.append(("codeql", f"{conformance_path}\n"))
+        outputs = self.run_classify_stdin_batch(batch_inputs)
+
         self.assertEqual(
-            self.run_classify_stdin(".github/workflows/check.yml\n", mode="codeql"),
+            outputs[0],
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -358,7 +558,7 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            self.run_classify_stdin(".github/workflows/check.yml\n", mode="check"),
+            outputs[1],
             {
                 "rust": "true",
                 "linux_rust": "true",
@@ -373,7 +573,7 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            self.run_classify_stdin("actions/sign/action.yml\n", mode="codeql"),
+            outputs[2],
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -388,7 +588,7 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="codeql"),
+            outputs[3],
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -403,7 +603,7 @@ class CiScopeTest(unittest.TestCase):
             },
         )
         self.assertEqual(
-            self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="check"),
+            outputs[4],
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -417,16 +617,14 @@ class CiScopeTest(unittest.TestCase):
                 "sign_action": "false",
             },
         )
-        for conformance_path in (
-            "docs/m4/wire_table_data.py",
-            "docs/m5/test_proof_fixtures.py",
-            "docs/m6/test_local_baseline.py",
-            "docs/m7/wire-vectors/manifest.json",
-            "docs/m8/compatibility-manifest.json",
-        ):
+        idx = 5
+        for conformance_path in conformance_paths:
+            check_out = outputs[idx]
+            codeql_out = outputs[idx + 1]
+            idx += 2
             with self.subTest(path=conformance_path):
                 self.assertEqual(
-                    self.run_classify_stdin(f"{conformance_path}\n", mode="check"),
+                    check_out,
                     {
                         "rust": "true",
                         "linux_rust": "true",
@@ -441,7 +639,7 @@ class CiScopeTest(unittest.TestCase):
                     },
                 )
                 self.assertEqual(
-                    self.run_classify_stdin(f"{conformance_path}\n", mode="codeql"),
+                    codeql_out,
                     {
                         "rust": "false",
                         "linux_rust": "false",
@@ -457,42 +655,83 @@ class CiScopeTest(unittest.TestCase):
                 )
 
     def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
-        for path, expected_automation in (
+        action_pin_cases = (
             (".github/workflows/privacy-guard.yml", "true"),
             (".github/actions/demo/action.yml", "false"),
             ("actions/sign/action.yml", "false"),
             ("actions/custom/action.yaml", "false"),
             ("scripts/check-action-pins.py", "true"),
-        ):
-            with self.subTest(action_pin_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
-                self.assertEqual(out["action_pins"], "true")
-                self.assertEqual(out["automation"], expected_automation)
-                self.assertEqual(out["m8_lab"], "false")
-
-        for path in (
+        )
+        automation_paths = (
             "scripts/automation/test_githooks.py",
             ".githooks/pre-commit",
             ".githooks/pre-push",
             "scripts/ci-scope.sh",
-        ):
+        )
+        cache_or_mtime_cases = (
+            ("scripts/prune-gha-target-caches.py", "false", "false", "true"),
+            ("scripts/prune-target-cache.py", "false", "true", "true"),
+        )
+        m8_lab_paths = (
+            "scripts/m8-lab/m8_lab.py",
+            "scripts/m8-lab/test_m8_lab.py",
+        )
+        ci_runner_paths = (
+            "scripts/ci-runner/Containerfile",
+            "scripts/ci-runner/entrypoint.sh",
+            "scripts/ci-runner/run.sh",
+            "scripts/ci-runner/runner_staleness.py",
+            "scripts/ci-runner/warm-cache.sh",
+        )
+
+        batch_inputs: list[tuple[str, str]] = []
+        for path, _ in action_pin_cases:
+            batch_inputs.append(("check", f"{path}\n"))
+        for path in automation_paths:
+            batch_inputs.append(("check", f"{path}\n"))
+        for path, *_ in cache_or_mtime_cases:
+            batch_inputs.append(("check", f"{path}\n"))
+            batch_inputs.append(("codeql", f"{path}\n"))
+        batch_inputs.append(("check", "scripts/prune-target-cache.py\nREADME.md\n"))
+        batch_inputs.append(("check", ".github/workflows/privacy-guard.yml\n"))
+        batch_inputs.append(("check", "scripts/automation/test_githooks.py\n"))
+        for path in m8_lab_paths:
+            for mode in ("check", "codeql"):
+                batch_inputs.append((mode, f"{path}\n"))
+        for path in ci_runner_paths:
+            for mode in ("check", "codeql"):
+                batch_inputs.append((mode, f"{path}\n"))
+
+        raw_outputs = self.run_classify_stdin_batch(batch_inputs, include_metadata=True)
+
+        def default_view(parsed: dict[str, str]) -> dict[str, str]:
+            return {k: v for k, v in parsed.items() if k in self._CLASSIFY_DEFAULT_KEYS}
+
+        idx = 0
+        for path, expected_automation in action_pin_cases:
+            out = default_view(raw_outputs[idx])
+            idx += 1
+            with self.subTest(action_pin_path=path):
+                self.assertEqual(out["action_pins"], "true")
+                self.assertEqual(out["automation"], expected_automation)
+                self.assertEqual(out["m8_lab"], "false")
+
+        for path in automation_paths:
+            out = default_view(raw_outputs[idx])
+            idx += 1
             with self.subTest(automation_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(out["action_pins"], "false")
                 self.assertEqual(out["automation"], "true")
                 self.assertEqual(out["m8_lab"], "false")
 
-        for path, expected_check_rust, expected_static_scripts, expected_cache_pruning in (
-            ("scripts/prune-gha-target-caches.py", "false", "false", "true"),
-            ("scripts/prune-target-cache.py", "false", "true", "true"),
-        ):
+        for path, expected_check_rust, expected_static_scripts, expected_cache_pruning in cache_or_mtime_cases:
+            out_check = raw_outputs[idx]
+            out_codeql = default_view(raw_outputs[idx + 1])
+            idx += 2
             with self.subTest(cache_or_mtime_script=path):
-                out_check = self.run_classify_stdin(
-                    f"{path}\n", mode="check", include_metadata=True
-                )
                 self.assertEqual(out_check["static_scripts"], expected_static_scripts)
                 self.assertEqual(
-                    self.run_classify_stdin(f"{path}\n", mode="check"),
+                    default_view(out_check),
                     {
                         "rust": expected_check_rust,
                         "linux_rust": expected_check_rust,
@@ -507,7 +746,7 @@ class CiScopeTest(unittest.TestCase):
                     },
                 )
                 self.assertEqual(
-                    self.run_classify_stdin(f"{path}\n", mode="codeql"),
+                    out_codeql,
                     {
                         "rust": "false",
                         "linux_rust": "false",
@@ -522,17 +761,12 @@ class CiScopeTest(unittest.TestCase):
                     },
                 )
 
-        prune_mixed = self.run_classify_stdin(
-            "scripts/prune-target-cache.py\nREADME.md\n",
-            mode="check",
-            include_metadata=True,
-        )
+        prune_mixed = raw_outputs[idx]
+        idx += 1
         self.assertEqual(prune_mixed["static_scripts"], "true")
         self.assertEqual(prune_mixed["tier"], "automation")
         self.assertEqual(
-            self.run_classify_stdin(
-                "scripts/prune-target-cache.py\nREADME.md\n", mode="check"
-            ),
+            default_view(prune_mixed),
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -547,32 +781,29 @@ class CiScopeTest(unittest.TestCase):
             },
         )
 
-        workflow_only = self.run_classify_stdin(
-            ".github/workflows/privacy-guard.yml\n", mode="check"
-        )
+        workflow_only = default_view(raw_outputs[idx])
+        idx += 1
         self.assertEqual(workflow_only["rust"], "false")
         self.assertEqual(workflow_only["linux_rust"], "false")
         self.assertEqual(workflow_only["windows_rust"], "false")
         self.assertEqual(workflow_only["deps"], "false")
         self.assertEqual(workflow_only["m8_lab"], "false")
 
-        automation_only = self.run_classify_stdin(
-            "scripts/automation/test_githooks.py\n", mode="check"
-        )
+        automation_only = default_view(raw_outputs[idx])
+        idx += 1
         self.assertEqual(automation_only["rust"], "false")
         self.assertEqual(automation_only["linux_rust"], "false")
         self.assertEqual(automation_only["windows_rust"], "false")
         self.assertEqual(automation_only["deps"], "false")
         self.assertEqual(automation_only["m8_lab"], "false")
 
-        for path in (
-            "scripts/m8-lab/m8_lab.py",
-            "scripts/m8-lab/test_m8_lab.py",
-        ):
+        for path in m8_lab_paths:
             for mode in ("check", "codeql"):
+                out = default_view(raw_outputs[idx])
+                idx += 1
                 with self.subTest(m8_lab_path=path, mode=mode):
                     self.assertEqual(
-                        self.run_classify_stdin(f"{path}\n", mode=mode),
+                        out,
                         {
                             "rust": "false",
                             "linux_rust": "false",
@@ -587,17 +818,13 @@ class CiScopeTest(unittest.TestCase):
                         },
                     )
 
-        for path in (
-            "scripts/ci-runner/Containerfile",
-            "scripts/ci-runner/entrypoint.sh",
-            "scripts/ci-runner/run.sh",
-            "scripts/ci-runner/runner_staleness.py",
-            "scripts/ci-runner/warm-cache.sh",
-        ):
+        for path in ci_runner_paths:
             for mode in ("check", "codeql"):
+                out = default_view(raw_outputs[idx])
+                idx += 1
                 with self.subTest(ci_runner_path=path, mode=mode):
                     self.assertEqual(
-                        self.run_classify_stdin(f"{path}\n", mode=mode),
+                        out,
                         {
                             "rust": "false",
                             "linux_rust": "false",
@@ -940,21 +1167,26 @@ class CiScopeTest(unittest.TestCase):
             ),
         )
 
+        batch_inputs: list[tuple[str, str]] = []
+        for path, _, _ in cases:
+            batch_inputs.append(("check", f"{path}\n"))
+            batch_inputs.append(("codeql", f"{path}\n"))
+        batch_inputs.append(("check", ".github/workflows/sample.yml\n"))
+        outputs = self.run_classify_stdin_batch(batch_inputs)
+
+        idx = 0
         for path, expected_check, expected_codeql in cases:
+            check_out = outputs[idx]
+            codeql_out = outputs[idx + 1]
+            idx += 2
             with self.subTest(path=path, mode="check"):
-                self.assertEqual(
-                    self.run_classify_stdin(f"{path}\n", mode="check"),
-                    expected_check,
-                )
+                self.assertEqual(check_out, expected_check)
             with self.subTest(path=path, mode="codeql"):
-                self.assertEqual(
-                    self.run_classify_stdin(f"{path}\n", mode="codeql"),
-                    expected_codeql,
-                )
+                self.assertEqual(codeql_out, expected_codeql)
 
         # Unrelated workflows must remain outside the automation allowlist.
         self.assertEqual(
-            self.run_classify_stdin(".github/workflows/sample.yml\n", mode="check"),
+            outputs[idx],
             {
                 "rust": "false",
                 "linux_rust": "false",
@@ -987,10 +1219,22 @@ class CiScopeTest(unittest.TestCase):
             ("scripts/prune-gha-target-caches.py", "false", "false", "true", "true"),
             ("scripts/update-third-party-notice.py", "false", "false", "false", "false"),
         )
+        codeql_paths = (
+            "sidecars/sentry-telemetry/src/main.rs",
+            ".github/codeql/codeql-config.yml",
+        )
+        batch_inputs: list[tuple[str, str]] = [
+            ("check", f"{path}\n") for path, *_ in excluded_cases
+        ] + [("codeql", f"{path}\n") for path in codeql_paths]
+        outputs = self.run_classify_stdin_batch(batch_inputs)
+
+        idx = 0
         for path, expected_deps, expected_pins, expected_automation, expected_cache_pruning in excluded_cases:
+            out = outputs[idx]
+            idx += 1
             with self.subTest(path=path):
                 self.assertEqual(
-                    self.run_classify_stdin(f"{path}\n", mode="check"),
+                    out,
                     {
                         "rust": "false",
                         "linux_rust": "false",
@@ -1006,12 +1250,10 @@ class CiScopeTest(unittest.TestCase):
                 )
 
         # CodeQL mode must continue analyzing sidecar and CodeQL config paths.
-        for path in (
-            "sidecars/sentry-telemetry/src/main.rs",
-            ".github/codeql/codeql-config.yml",
-        ):
+        for path in codeql_paths:
+            out = outputs[idx]
+            idx += 1
             with self.subTest(codeql_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="codeql")
                 self.assertEqual(out["rust"], "true")
                 self.assertEqual(out["linux_rust"], "true")
                 self.assertEqual(out["windows_rust"], "true")
@@ -1022,10 +1264,22 @@ class CiScopeTest(unittest.TestCase):
             ("scripts/cargo-env.sh", "true", "false"),
             ("scripts/sccache-probe.sh", "true", "false"),
         )
+        batch_inputs: list[tuple[str, str]] = [
+            ("check", f"{path}\n") for path, _, _ in linux_only_paths
+        ] + [
+            ("check", "scripts/check.ps1\n"),
+            ("check", "scripts/check.sh\nscripts/check.ps1\n"),
+            ("check", "scripts/unclassified-new-helper.sh\n"),
+        ]
+        outputs = self.run_classify_stdin_batch(batch_inputs)
+
+        idx = 0
         for path, expected_automation, expected_cache_pruning in linux_only_paths:
+            out = outputs[idx]
+            idx += 1
             with self.subTest(linux_only=path):
                 self.assertEqual(
-                    self.run_classify_stdin(f"{path}\n", mode="check"),
+                    out,
                     {
                         "rust": "true",
                         "linux_rust": "true",
@@ -1041,7 +1295,7 @@ class CiScopeTest(unittest.TestCase):
                 )
 
         self.assertEqual(
-            self.run_classify_stdin("scripts/check.ps1\n", mode="check"),
+            outputs[idx],
             {
                 "rust": "true",
                 "linux_rust": "false",
@@ -1058,9 +1312,7 @@ class CiScopeTest(unittest.TestCase):
 
         # Mixed Linux + Windows diff sets both OS flags and rust=true.
         self.assertEqual(
-            self.run_classify_stdin(
-                "scripts/check.sh\nscripts/check.ps1\n", mode="check"
-            ),
+            outputs[idx + 1],
             {
                 "rust": "true",
                 "linux_rust": "true",
@@ -1077,7 +1329,7 @@ class CiScopeTest(unittest.TestCase):
 
         # Unknown files fail open to both OSes.
         self.assertEqual(
-            self.run_classify_stdin("scripts/unclassified-new-helper.sh\n", mode="check"),
+            outputs[idx + 2],
             {
                 "rust": "true",
                 "linux_rust": "true",
@@ -1101,15 +1353,6 @@ class CiScopeTest(unittest.TestCase):
             "scripts/check-action-pins.py",
             ".github/codeql/codeql-config.yml",
         )
-        for path in excluded_automation_paths:
-            with self.subTest(excluded_automation_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
-                self.assertEqual(out["rust"], "false")
-                self.assertEqual(out["linux_rust"], "false")
-                self.assertEqual(out["windows_rust"], "false")
-                self.assertEqual(out["deps"], "false")
-                self.assertEqual(out["automation"], "true")
-
         excluded_non_rust_paths = (
             "scripts/install-hooks.sh",
             "scripts/install-hooks.ps1",
@@ -1138,32 +1381,7 @@ class CiScopeTest(unittest.TestCase):
             "actions/sign/action.yml",
             "actions/sign/run.sh",
         )
-        for path in excluded_non_rust_paths:
-            with self.subTest(excluded_non_rust_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
-                self.assertEqual(out["rust"], "false")
-                self.assertEqual(out["linux_rust"], "false")
-                self.assertEqual(out["windows_rust"], "false")
-                self.assertEqual(out["deps"], "false")
-
-        for policy_path in ("deny.toml", "supply-chain/approved-graph.toml"):
-            with self.subTest(policy_path=policy_path):
-                self.assertEqual(
-                    self.run_classify_stdin(f"{policy_path}\n", mode="check"),
-                    {
-                        "rust": "false",
-                        "linux_rust": "false",
-                        "windows_rust": "false",
-                        "deps": "true",
-                        "actions": "false",
-                        "action_pins": "false",
-                        "automation": "false",
-                        "m8_lab": "false",
-                        "cache_pruning": "false",
-                        "sign_action": "false",
-                    },
-                )
-
+        policy_paths = ("deny.toml", "supply-chain/approved-graph.toml")
         required_rust_paths = (
             "scripts/check.sh",
             "scripts/check.ps1",
@@ -1181,9 +1399,59 @@ class CiScopeTest(unittest.TestCase):
             "crates/pqvcs-kernel/src/lib.rs",
             "new-top-level/file.txt",
         )
+
+        all_paths = (
+            *excluded_automation_paths,
+            *excluded_non_rust_paths,
+            *policy_paths,
+            *required_rust_paths,
+        )
+        outputs = self.run_classify_stdin_batch([("check", f"{path}\n") for path in all_paths])
+        idx = 0
+
+        for path in excluded_automation_paths:
+            out = outputs[idx]
+            idx += 1
+            with self.subTest(excluded_automation_path=path):
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["windows_rust"], "false")
+                self.assertEqual(out["deps"], "false")
+                self.assertEqual(out["automation"], "true")
+
+        for path in excluded_non_rust_paths:
+            out = outputs[idx]
+            idx += 1
+            with self.subTest(excluded_non_rust_path=path):
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["windows_rust"], "false")
+                self.assertEqual(out["deps"], "false")
+
+        for policy_path in policy_paths:
+            out = outputs[idx]
+            idx += 1
+            with self.subTest(policy_path=policy_path):
+                self.assertEqual(
+                    out,
+                    {
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
+                        "deps": "true",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                        "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
+                    },
+                )
+
         for path in required_rust_paths:
+            out = outputs[idx]
+            idx += 1
             with self.subTest(required_rust_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(out["rust"], "true")
 
     def _extract_referenced_repo_paths(self, test_file: Path) -> set[str]:
@@ -1267,9 +1535,12 @@ class CiScopeTest(unittest.TestCase):
                     referenced.add(rel_path)
 
         self.assertTrue(referenced, "expected scripts/automation tests to reference repo files")
-        for rel_path in sorted(referenced):
+        sorted_referenced = sorted(referenced)
+        outputs = self.run_classify_stdin_batch(
+            [("check", f"{rel_path}\n") for rel_path in sorted_referenced]
+        )
+        for rel_path, out in zip(sorted_referenced, outputs):
             with self.subTest(referenced_path=rel_path):
-                out = self.run_classify_stdin(f"{rel_path}\n", mode="check")
                 self.assertEqual(
                     out["automation"],
                     "true",
@@ -1440,16 +1711,17 @@ class CiScopeTest(unittest.TestCase):
         self.assertIn("nonexistent_module_for_runner_test", import_err_proc.stderr)
 
     def test_classify_stdin_rust_and_sidecar_paths(self) -> None:
-        for path in (
+        paths = (
             "crates/pqvcs-kernel/src/lib.rs",
             "Cargo.toml",
             "Cargo.lock",
             "rust-toolchain.toml",
             "sidecars/sentry-telemetry/src/main.rs",
             "sidecars/sentry-telemetry/Cargo.lock",
-        ):
+        )
+        outputs = self.run_classify_stdin_batch([("codeql", f"{path}\n") for path in paths])
+        for path, out in zip(paths, outputs):
             with self.subTest(path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="codeql")
                 self.assertEqual(out["rust"], "true")
                 self.assertEqual(out["actions"], "false")
 
@@ -1464,30 +1736,36 @@ class CiScopeTest(unittest.TestCase):
             "crates/pqvcs-nextest-adapter-common/src/lib.rs",
             "crates/pqvcs-evidence-gate-adapter/src/main.rs",
         )
+        batch_inputs: list[tuple[str, str]] = []
         for path in ignored_paths:
+            batch_inputs.append(("codeql", f"{path}\n"))
+            batch_inputs.append(("check", f"{path}\n"))
+        outputs = self.run_classify_stdin_batch(batch_inputs)
+        for idx, path in enumerate(ignored_paths):
+            codeql_out = outputs[idx * 2]
+            check_out = outputs[idx * 2 + 1]
             with self.subTest(path=path):
-                codeql_out = self.run_classify_stdin(f"{path}\n", mode="codeql")
                 self.assertEqual(codeql_out["rust"], "false")
                 self.assertEqual(codeql_out["actions"], "false")
 
-                check_out = self.run_classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(check_out["rust"], "true")
                 self.assertEqual(check_out["actions"], "false")
 
     def test_classify_stdin_codeql_nested_src_tests_and_mixed_diffs_trigger_rust(self) -> None:
-        for paths in (
+        cases = (
             "crates/pqvcs-cli/src/tests/example.rs\n",
             "crates/pqvcs-cli/tests/integration.rs\ncrates/pqvcs-kernel/src/lib.rs\n",
             "crates/pqvcs-evidence-gate-adapter/src/main.rs\nsidecars/sentry-telemetry/src/main.rs\n",
             "crates/pqvcs-nextest-adapter-common/src/lib.rs\ncrates/pqvcs-cli/src/tests/example.rs\n",
-        ):
+        )
+        outputs = self.run_classify_stdin_batch([("codeql", paths) for paths in cases])
+        for paths, out in zip(cases, outputs):
             with self.subTest(paths=paths):
-                out = self.run_classify_stdin(paths, mode="codeql")
                 self.assertEqual(out["rust"], "true")
                 self.assertEqual(out["actions"], "false")
 
     def test_classify_stdin_sign_action_paths(self) -> None:
-        for path in (
+        sign_action_paths = (
             "actions/sign/action.yml",
             "actions/sign/run.sh",
             "actions/sign/README.md",
@@ -1497,20 +1775,28 @@ class CiScopeTest(unittest.TestCase):
             "Cargo.lock",
             "rust-toolchain.toml",
             ".github/workflows/check.yml",
-        ):
-            with self.subTest(sign_action_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
-                self.assertEqual(out["sign_action"], "true")
-
-        for path in (
+        )
+        non_sign_action_paths = (
             "README.md",
             "docs/onramp/README.md",
             "crates/pqvcs-kernel/src/lib.rs",
             ".github/workflows/gitleaks.yml",
             "scripts/ci-scope.sh",
-        ):
+        )
+        outputs = self.run_classify_stdin_batch(
+            [("check", f"{path}\n") for path in (*sign_action_paths, *non_sign_action_paths)]
+        )
+        idx = 0
+        for path in sign_action_paths:
+            out = outputs[idx]
+            idx += 1
+            with self.subTest(sign_action_path=path):
+                self.assertEqual(out["sign_action"], "true")
+
+        for path in non_sign_action_paths:
+            out = outputs[idx]
+            idx += 1
             with self.subTest(non_sign_action_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(out["sign_action"], "false")
 
     def test_schedule_and_workflow_dispatch_fail_open(self) -> None:
@@ -3236,11 +3522,6 @@ elif "files" in payload:
             "scripts/prune-target-cache.py",
             "scripts/prune-gha-target-caches.py",
         )
-        for path in trigger_paths:
-            with self.subTest(trigger_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
-                self.assertEqual(out["cache_pruning"], "true")
-
         non_trigger_paths = (
             "crates/pqvcs-kernel/src/lib.rs",
             "crates/pqvcs-cli/src/main.rs",
@@ -3249,13 +3530,25 @@ elif "files" in payload:
             "scripts/restore-git-mtime.py",
             ".github/workflows/codeql.yml",
         )
+        outputs = self.run_classify_stdin_batch(
+            [("check", f"{path}\n") for path in (*trigger_paths, *non_trigger_paths)]
+            + [("check", "")]
+        )
+        idx = 0
+        for path in trigger_paths:
+            out = outputs[idx]
+            idx += 1
+            with self.subTest(trigger_path=path):
+                self.assertEqual(out["cache_pruning"], "true")
+
         for path in non_trigger_paths:
+            out = outputs[idx]
+            idx += 1
             with self.subTest(non_trigger_path=path):
-                out = self.run_classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(out["cache_pruning"], "false")
 
         # Empty input fails open to cache_pruning=true.
-        self.assertEqual(self.run_classify_stdin("", mode="check")["cache_pruning"], "true")
+        self.assertEqual(outputs[idx]["cache_pruning"], "true")
 
     def test_check_workflow_scoped_cache_pruning_dry_run_contract(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -3392,7 +3685,6 @@ elif "files" in payload:
         return repo, git(repo, "rev-parse", "HEAD")
 
     def test_check_mode_pr_secondary_lane_closures_against_real_workspace(self) -> None:
-        repo, base = self.init_workspace_repo()
         cases = (
             ("sim_tests_only", ["crates/pqvcs-server-sim/tests/pr545.rs"], False, False, False),
             ("bench_crate_only", ["crates/pqvcs-bench/src/lib.rs"], False, False, False),
@@ -3409,9 +3701,35 @@ elif "files" in payload:
             ("sim_tests_plus_readme", ["crates/pqvcs-server-sim/tests/pr545.rs", "README.md"], False, False, False),
             ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci-scope.sh"], True, True, True),
         )
-        for idx, (label, rel_paths, exp_fault, exp_no_default, exp_e5) in enumerate(cases):
+        in_process_outputs = self.classify_check_mode_pr_in_process(
+            [rel_paths for _, rel_paths, _, _, _ in cases]
+        )
+        for (label, rel_paths, exp_fault, exp_no_default, exp_e5), out in zip(
+            cases, in_process_outputs
+        ):
             with self.subTest(case=label):
-                git(repo, "checkout", "-B", f"pr-{idx}", base)
+                self.assertEqual(
+                    out,
+                    expected_check_outputs(
+                        True,
+                        False,
+                        sign_action=any(p.startswith("crates/pqvcs-sign/") for p in rel_paths),
+                        fault=exp_fault,
+                        no_default=exp_no_default,
+                        e5=exp_e5,
+                    ),
+                )
+
+        # Preserve end-to-end GHA-mode PR wiring coverage for an isolated crate PR
+        # (false, false, false) and a multi-lane crate PR (true, true, true).
+        repo, base = self.init_workspace_repo()
+        e2e_cases = (
+            ("e2e_isolated_crate", ["crates/pqvcs-server-sim/tests/pr545.rs"], False, False, False),
+            ("e2e_multi_lane_crate", ["crates/pqvcs-wire/src/lib.rs"], True, True, True),
+        )
+        for idx, (label, rel_paths, exp_fault, exp_no_default, exp_e5) in enumerate(e2e_cases):
+            with self.subTest(e2e_case=label):
+                git(repo, "checkout", "-B", f"pr-e2e-{idx}", base)
                 for rel_path in rel_paths:
                     target = repo / rel_path
                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -3434,7 +3752,7 @@ elif "files" in payload:
                     expected_check_outputs(
                         True,
                         False,
-                        sign_action=any(p.startswith("crates/pqvcs-sign/") for p in rel_paths),
+                        sign_action=False,
                         fault=exp_fault,
                         no_default=exp_no_default,
                         e5=exp_e5,
@@ -3487,7 +3805,6 @@ elif "files" in payload:
                 )
 
     def test_check_mode_pr_fail_closed_triggers_and_graph_errors(self) -> None:
-        repo, base = self.init_workspace_repo()
         fail_closed_cases = (
             ("root_cargo_toml", "Cargo.toml", False, True, True, False),
             ("cargo_lock", "Cargo.lock", False, True, True, False),
@@ -3502,28 +3819,13 @@ elif "files" in payload:
             ("unknown_crate_dir", "crates/pqvcs-unknown/src/lib.rs", False, True, True, False),
             ("unknown_top_level", "new-top-level/file.txt", False, True, True, False),
         )
-        for idx, (label, rel_path, exp_actions, exp_linux_rust, exp_windows_rust, exp_cache_pruning) in enumerate(fail_closed_cases):
+        in_process_outputs = self.classify_check_mode_pr_in_process(
+            [[rel_path] for _, rel_path, _, _, _, _ in fail_closed_cases]
+        )
+        for (label, rel_path, exp_actions, exp_linux_rust, exp_windows_rust, exp_cache_pruning), out in zip(
+            fail_closed_cases, in_process_outputs
+        ):
             with self.subTest(case=label):
-                git(repo, "checkout", "-B", f"fc-{idx}", base)
-                target = repo / rel_path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if rel_path == "Cargo.toml":
-                    target.write_text(target.read_text(encoding="utf-8") + "\n# touch\n", encoding="utf-8")
-                else:
-                    target.write_text(f"# touch {label}\n", encoding="utf-8")
-                git(repo, "add", rel_path)
-                git(repo, "commit", "-m", label)
-                head = git(repo, "rev-parse", "HEAD")
-
-                out = self.run_gha_mode(
-                    repo,
-                    {
-                        "EVENT_NAME": "pull_request",
-                        "BASE_SHA": base,
-                        "HEAD_SHA": head,
-                    },
-                    mode="check",
-                )
                 self.assertEqual(
                     out,
                     expected_check_outputs(
@@ -3543,6 +3845,41 @@ elif "files" in payload:
                         e5=True,
                     ),
                 )
+
+        # Preserve end-to-end GHA-mode PR coverage for a fail-closed path PR
+        # and malformed root Cargo.toml graph-error fallback.
+        repo, base = self.init_workspace_repo()
+        git(repo, "checkout", "-B", "fc-e2e-workflow", base)
+        workflow_target = repo / ".github" / "workflows" / "check.yml"
+        workflow_target.parent.mkdir(parents=True, exist_ok=True)
+        workflow_target.write_text("# touch check_workflow\n", encoding="utf-8")
+        git(repo, "add", ".github/workflows/check.yml")
+        git(repo, "commit", "-m", "check_workflow")
+        fc_head = git(repo, "rev-parse", "HEAD")
+
+        fc_out = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": base,
+                "HEAD_SHA": fc_head,
+            },
+            mode="check",
+        )
+        self.assertEqual(
+            fc_out,
+            expected_check_outputs(
+                True,
+                True,
+                linux_rust=True,
+                windows_rust=True,
+                cache_pruning=True,
+                sign_action=True,
+                fault=True,
+                no_default=True,
+                e5=True,
+            ),
+        )
 
         # Malformed root Cargo.toml on an isolated crate PR must fail closed.
         git(repo, "checkout", "-B", "bad-manifest", base)
@@ -4234,16 +4571,39 @@ elif "files" in payload:
             "scripts/test_doc_honesty.py",
         )
 
+        sidecar_manifests = (
+            "sidecars/sentry-telemetry/Cargo.toml",
+            "sidecars/sentry-telemetry/Cargo.lock",
+        )
+        batch_inputs: list[tuple[str, str]] = [
+            ("check", ""),
+            ("codeql", ""),
+        ]
+        for path in non_rust_paths:
+            batch_inputs.append(("check", f"{path}\n"))
+            batch_inputs.append(("codeql", f"{path}\n"))
+        for path in static_script_paths:
+            batch_inputs.append(("check", f"{path}\n"))
+            batch_inputs.append(("codeql", f"{path}\n"))
+        batch_inputs.append(("check", "artifacts/m5-handoff/m5-handoff-packet.schema.json\n"))
+        for sidecar_manifest in sidecar_manifests:
+            batch_inputs.append(("check", f"{sidecar_manifest}\n"))
+
+        outputs = self.run_classify_stdin_batch(batch_inputs, include_metadata=True)
+        idx = 0
+
         # Empty diff must fail open to static_scripts=true as well.
-        for mode in ("check", "codeql"):
-            empty_out = self.run_classify_stdin("", mode=mode, include_metadata=True)
+        for _mode in ("check", "codeql"):
+            empty_out = outputs[idx]
+            idx += 1
             self.assertEqual(empty_out["static_scripts"], "true")
             self.assertEqual(empty_out["rust"], "true")
 
         for path in non_rust_paths:
             for mode in ("check", "codeql"):
+                out = outputs[idx]
+                idx += 1
                 with self.subTest(non_rust_path=path, mode=mode):
-                    out = self.run_classify_stdin(f"{path}\n", mode=mode, include_metadata=True)
                     self.assertEqual(out["rust"], "false")
                     self.assertEqual(out["linux_rust"], "false")
                     self.assertEqual(out["windows_rust"], "false")
@@ -4251,8 +4611,10 @@ elif "files" in payload:
                     self.assertEqual(out["deps"], "false")
 
         for path in static_script_paths:
+            out_check = outputs[idx]
+            out_codeql = outputs[idx + 1]
+            idx += 2
             with self.subTest(static_script_path=path):
-                out_check = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
                 self.assertEqual(out_check["static_scripts"], "true")
                 self.assertEqual(out_check["rust"], "false")
                 self.assertEqual(out_check["linux_rust"], "false")
@@ -4260,7 +4622,6 @@ elif "files" in payload:
                 self.assertEqual(out_check["deps"], "false")
                 self.assertEqual(out_check["tier"], "automation")
 
-                out_codeql = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
                 self.assertEqual(out_codeql["static_scripts"], "true")
                 self.assertEqual(out_codeql["rust"], "false")
 
@@ -4268,37 +4629,28 @@ elif "files" in payload:
         # when paired with a crate-local change that needs no secondary lanes.
         for path in (*non_rust_paths, *static_script_paths):
             with self.subTest(graph_allowlist_path=path):
-                proc = subprocess.run(
-                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
-                    input=f"crates/pqvcs-bench/src/lib.rs\n{path}\n",
-                    capture_output=True,
-                    text=True,
-                    check=True,
+                lanes = self._graph_module.classify_paths_with_closures(
+                    self._workspace_member_dir_to_pkg,
+                    self._workspace_closures,
+                    ["crates/pqvcs-bench/src/lib.rs", path],
                 )
                 self.assertEqual(
-                    parse_kv(proc.stdout),
-                    {"fault": "false", "no_default": "false", "e5": "false"},
+                    lanes,
+                    {"fault": False, "no_default": False, "e5": False},
                 )
 
         # Preserve existing Rust and dependency coverage for artifacts/* and sidecars/sentry-telemetry/Cargo.{toml,lock}.
-        artifact_out = self.run_classify_stdin(
-            "artifacts/m5-handoff/m5-handoff-packet.schema.json\n",
-            mode="check",
-            include_metadata=True,
-        )
+        artifact_out = outputs[idx]
+        idx += 1
         self.assertEqual(artifact_out["rust"], "true")
         self.assertEqual(artifact_out["linux_rust"], "true")
         self.assertEqual(artifact_out["windows_rust"], "true")
         self.assertEqual(artifact_out["static_scripts"], "false")
 
-        for sidecar_manifest in (
-            "sidecars/sentry-telemetry/Cargo.toml",
-            "sidecars/sentry-telemetry/Cargo.lock",
-        ):
+        for sidecar_manifest in sidecar_manifests:
+            out = outputs[idx]
+            idx += 1
             with self.subTest(sidecar_manifest=sidecar_manifest):
-                out = self.run_classify_stdin(
-                    f"{sidecar_manifest}\n", mode="check", include_metadata=True
-                )
                 self.assertEqual(out["deps"], "true")
                 self.assertEqual(out["tier"], "high-risk-core")
 
@@ -4387,9 +4739,12 @@ elif "files" in payload:
             ("docs/onramp/README.md\n", "false"),
             ("", "true"),
         )
-        for paths, expected_macos_rust in cases:
+        outputs = self.run_classify_stdin_batch(
+            [("check", paths) for paths, _ in cases],
+            include_metadata=True,
+        )
+        for (paths, expected_macos_rust), out in zip(cases, outputs):
             with self.subTest(paths=paths.strip() or "<empty>"):
-                out = self.run_classify_stdin(paths, mode="check", include_metadata=True)
                 self.assertEqual(out["macos_rust"], expected_macos_rust)
 
         # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
@@ -4478,6 +4833,110 @@ elif "files" in payload:
                 env_lines = {line.strip() for line in env_match.group(1).splitlines()}
                 self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
+
+    def test_classify_stdin_cli_wrapper_and_batch_parity(self) -> None:
+        # Verify --mode=codeql equals-syntax CLI wrapper directly.
+        eq_proc = subprocess.run(
+            [BASH, SCRIPT.as_posix(), "--mode=codeql", "--classify-stdin"],
+            input=".github/workflows/codeql.yml\n",
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        eq_parsed = parse_kv(eq_proc.stdout)
+        self.assertEqual(eq_parsed["rust"], "true")
+        self.assertEqual(eq_parsed["actions"], "true")
+
+        # Verify invalid arguments exit 2 with usage text on stderr.
+        for bad_args in (
+            ["--unknown-flag"],
+            ["--mode"],
+            ["--mode", "invalid"],
+            ["--mode=invalid"],
+        ):
+            with self.subTest(bad_args=bad_args):
+                bad_proc = subprocess.run(
+                    [BASH, SCRIPT.as_posix(), *bad_args],
+                    input="",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(bad_proc.returncode, 2)
+                self.assertIn("Usage:", bad_proc.stderr)
+
+        # Verify exact output parity between batched classify_paths and standalone
+        # `bash scripts/ci-scope.sh --classify-stdin` across both modes.
+        parity_cases: list[tuple[str, str]] = [
+            ("check", ""),
+            ("check", "\n  \n"),
+            ("check", "README.md\n"),
+            ("check", "crates/pqvcs-cli/src/main.rs\nscripts/check.ps1\n"),
+            ("codeql", ""),
+            ("codeql", "\n  \n"),
+            ("codeql", ".github/workflows/codeql.yml\n"),
+            ("codeql", "crates/pqvcs-cli/tests/integration.rs\n"),
+        ]
+        batched = self.run_classify_stdin_batch(parity_cases, include_metadata=True)
+        for (mode, payload), batch_out in zip(parity_cases, batched):
+            with self.subTest(mode=mode, payload=payload):
+                standalone_out = self.run_classify_stdin(
+                    payload, mode=mode, include_metadata=True
+                )
+                self.assertEqual(batch_out, standalone_out)
+
+    def test_run_tests_batching_and_in_process_graph_parity(self) -> None:
+        automation_dir = ROOT / "scripts" / "automation"
+        if str(automation_dir) not in sys.path:
+            sys.path.insert(0, str(automation_dir))
+        import run_tests  # noqa: E402
+
+        loader = unittest.TestLoader()
+        suite = loader.loadTestsFromTestCase(CiScopeTest)
+        ci_scope_ids = [case.id() for case in run_tests._iter_test_cases(suite)]
+        batches = run_tests._build_batches(ci_scope_ids, workers=4)
+
+        self.assertTrue(batches)
+        self.assertEqual(sorted(tid for batch in batches for tid in batch), sorted(ci_scope_ids))
+        for batch in batches:
+            self.assertLessEqual(
+                len(batch),
+                2,
+                f"test_ci_scope batch exceeded max_chunk=2: {batch}",
+            )
+
+        slow_fail_closed = (
+            f"{CiScopeTest.__module__}.{CiScopeTest.__qualname__}"
+            ".test_check_mode_pr_fail_closed_triggers_and_graph_errors"
+        )
+        slow_closures = (
+            f"{CiScopeTest.__module__}.{CiScopeTest.__qualname__}"
+            ".test_check_mode_pr_secondary_lane_closures_against_real_workspace"
+        )
+        for batch in batches:
+            self.assertFalse(
+                slow_fail_closed in batch and slow_closures in batch,
+                f"slowest PR graph tests must not be co-located in the same batch: {batch}",
+            )
+
+        # Verify classify_paths_with_closures matches classify_secondary_lanes.
+        parity_path_sets = (
+            [],
+            ["crates/pqvcs-server-sim/tests/pr545.rs"],
+            ["crates/pqvcs-wire/src/lib.rs"],
+            ["crates/pqvcs-bench/src/lib.rs", "README.md"],
+            ["Cargo.toml"],
+        )
+        for paths in parity_path_sets:
+            with self.subTest(paths=paths):
+                self.assertEqual(
+                    self._graph_module.classify_paths_with_closures(
+                        self._workspace_member_dir_to_pkg,
+                        self._workspace_closures,
+                        paths,
+                    ),
+                    self._graph_module.classify_secondary_lanes(ROOT, paths),
+                )
 
 
 if __name__ == "__main__":

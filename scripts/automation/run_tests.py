@@ -217,10 +217,15 @@ def _build_batches(test_ids: list[str], workers: int) -> list[list[str]]:
         if len(ids) <= 1 or workers <= 1:
             batches.append(ids)
             continue
-        max_chunk = 2 if "test_githooks" in class_key else 4
+        max_chunk = (
+            2
+            if ("test_githooks" in class_key or "test_ci_scope" in class_key)
+            else 4
+        )
         chunk_size = max(1, min(max_chunk, math.ceil(len(ids) / workers)))
-        for idx in range(0, len(ids), chunk_size):
-            batches.append(ids[idx : idx + chunk_size])
+        num_batches = math.ceil(len(ids) / chunk_size)
+        for batch_idx in range(num_batches):
+            batches.append(ids[batch_idx::num_batches])
 
     batches.sort(key=_batch_priority)
     return batches

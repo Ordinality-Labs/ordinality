@@ -327,9 +327,11 @@ def load_workspace_closures(
     return member_dir_to_pkg, closures
 
 
-def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, bool]:
-    member_dir_to_pkg, closures = load_workspace_closures(repo_root)
-
+def classify_paths_with_closures(
+    member_dir_to_pkg: dict[str, str],
+    closures: dict[str, tuple[frozenset[str], frozenset[str]]],
+    paths: list[str],
+) -> dict[str, bool]:
     cleaned: list[str] = []
     for raw in paths:
         norm = raw.strip().replace("\\", "/")
@@ -370,6 +372,11 @@ def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, boo
         return {"fault": True, "no_default": True, "e5": True}
 
     return lanes
+
+
+def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, bool]:
+    member_dir_to_pkg, closures = load_workspace_closures(repo_root)
+    return classify_paths_with_closures(member_dir_to_pkg, closures, paths)
 
 
 def main(argv: list[str] | None = None) -> int:
