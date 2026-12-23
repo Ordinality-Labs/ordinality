@@ -345,3 +345,76 @@ fn check_discovery_succeeds_under_symlinked_parent_directory() {
     let git = Git::find(&link_parent.join("repo")).unwrap();
     git.check_discovery().unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn run_interactive_scrubs_env_applies_hooks_override_and_respects_tty() {
+    let dir = TestDir::new("interactive-env-tty");
+    let root = dir.path().join("repo");
+    fs::create_dir(&root).unwrap();
+    let capture_tty = dir.path().join("capture-tty.txt");
+    let capture_pipe = dir.path().join("capture-pipe.txt");
+    let fake = fake_git(
+        dir.path(),
+        "git-interactive-probe",
+        "#!/bin/sh\n\
+         for arg in \"$@\"; do\n\
+           if [ \"$arg\" = \"version\" ]; then\n\
+             echo 'git version 2.40.0'\n\
+             exit 0\n\
+           fi\n\
+         done\n\
+         {\n\
+           printf 'ARGS=%s\\n' \"$*\"\n\
+           printf 'ORD_AGENT_KEY=%s\\n' \"${ORD_AGENT_KEY-<unset>}\"\n\
+           printf 'GIT_DIR=%s\\n' \"${GIT_DIR-<unset>}\"\n\
+           printf 'GIT_CONFIG_GLOBAL=%s\\n' \"${GIT_CONFIG_GLOBAL-<unset>}\"\n\
+           printf 'GIT_TERMINAL_PROMPT=%s\\n' \"${GIT_TERMINAL_PROMPT-<unset>}\"\n\
+         } > \"$ORD_TEST_CAPTURE\"\n\
+         exit 0\n",
+        "",
+    );
+
+    let mut env = EnvGuard::new();
+    env.set("ORD_GIT", &fake);
+    env.set("ORD_AGENT_KEY", "secret-agent-key");
+    env.set("GIT_DIR", "/tmp/bogus-git-dir");
+    env.set("GIT_CONFIG_GLOBAL", "/tmp/bogus-global-config");
+    env.remove("GIT_TERMINAL_PROMPT");
+
+    let git = Git::find(&root).unwrap();
+
+    env.set("ORD_TEST_CAPTURE", &capture_tty);
+    git.run_interactive_with_tty(&[OsStr::new("fetch")], true)
+        .unwrap();
+    let tty_out = fs::read_to_string(&capture_tty).unwrap();
+    assert!(
+        tty_out.contains(&format!("-c {HOOKS_OVERRIDE}")),
+        "expected hooks override in args:\n{tty_out}"
+    );
+    assert!(
+        tty_out.contains("ORD_AGENT_KEY=<unset>\n"),
+        "expected ORD_AGENT_KEY scrubbed:\n{tty_out}"
+    );
+    assert!(
+        tty_out.contains("GIT_DIR=<unset>\n"),
+        "expected GIT_DIR scrubbed:\n{tty_out}"
+    );
+    assert!(
+        tty_out.contains("GIT_CONFIG_GLOBAL=<unset>\n"),
+        "expected GIT_CONFIG_GLOBAL scrubbed:\n{tty_out}"
+    );
+    assert!(
+        tty_out.contains("GIT_TERMINAL_PROMPT=<unset>\n"),
+        "expected GIT_TERMINAL_PROMPT not forced to 0 on TTY:\n{tty_out}"
+    );
+
+    env.set("ORD_TEST_CAPTURE", &capture_pipe);
+    git.run_interactive_with_tty(&[OsStr::new("fetch")], false)
+        .unwrap();
+    let pipe_out = fs::read_to_string(&capture_pipe).unwrap();
+    assert!(
+        pipe_out.contains("GIT_TERMINAL_PROMPT=0\n"),
+        "expected GIT_TERMINAL_PROMPT=0 when stdin is not a TTY:\n{pipe_out}"
+    );
+}
