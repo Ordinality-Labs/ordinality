@@ -465,6 +465,19 @@ fn shape(t: u64) -> Option<Shape> {
     })
 }
 
+/// One operation specification passed to [`record_batch`].
+#[derive(Debug)]
+pub struct PendingOp<'a> {
+    /// Operation type (`op_type::*`).
+    pub op_type: u64,
+    /// Output [`View`] of the operation.
+    pub view: &'a View,
+    /// Additional outputs after the view (revisions or a `Git_Sync_Record`).
+    pub created: &'a [ObjectId],
+    /// Optional second input (for undo, undo-by-agent-run, or run closed).
+    pub second_input: Option<&'a ObjectId>,
+}
+
 /// Records one Operation of type `t` whose View is `view`, with additional
 /// outputs `created` (Revisions, or one Git_Sync_Record for git import/export).
 /// For undo, undo-by-agent-run and run closed, also takes `second_input`
@@ -492,108 +505,199 @@ pub fn record(
     created: &[ObjectId],
     second_input: Option<&ObjectId>,
 ) -> Result<ObjectId, CliError> {
-    let bad = |m| CliError::Kernel(KernelError::InvalidParams(m));
-    let shape = shape(t).ok_or(bad("unknown operation type"))?;
-    if !shape.extra_outputs.allows(created.len()) {
-        return Err(bad("wrong number of outputs for the operation type"));
-    }
-    if shape.second != second_input.is_some() {
-        return Err(bad("second input doesn't fit the operation type"));
-    }
-    let is_agent = matches!(signer, Signer::Agent { .. });
-    if shape.agent.is_some_and(|a| a != is_agent) {
-        return Err(bad("this operation type can't be signed by this signer"));
-    }
-    let previous_view = idx.current_view().cloned();
-    if (t == op_type::INIT) != previous_view.is_none() {
-        return Err(bad("init must be the first operation, and only init"));
-    }
-    if let Some(second) = second_input {
-        if idx.by_id(second).is_none() {
-            return Err(bad("second input names no earlier operation"));
-        }
-        // Only a run with no end and no closure can be closed (Requirement
-        // 13.10; design.md, "verify" step 5).
-        if t == op_type::RUN_CLOSED && !idx.run_is_open(second) {
-            return Err(bad(
-                "run closed must name the start of a run that is still open",
-            ));
-        }
-    }
+    let op = PendingOp {
+        op_type: t,
+        view,
+        created,
+        second_input,
+    };
+    let mut ids = record_batch(repo, idx, signer, std::slice::from_ref(&op))?;
+    ids.pop()
+        .ok_or_else(|| KernelError::InvalidParams("record_batch returned no op id").into())
+}
 
-    // Step 1: objects first (Requirement 5.8).
+/// Records one or more chained Operations in a single durable operation-log
+/// append (`OpLogFile::append_batch`).
+///
+/// All operations in `ops` are validated before the signer file is written or
+/// any frame is appended. Each operation's `inputs[0]` chains to the previous
+/// operation's output `View` and its `previous` head hash chains to the
+/// previous operation's `Op_ID` digest. For an Agent signer, delegation expiry
+/// is verified against `SystemClock.now()` at signing time for every operation
+/// in the batch.
+pub fn record_batch(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    ops: &[PendingOp<'_>],
+) -> Result<Vec<ObjectId>, CliError> {
+    if ops.is_empty() {
+        return Ok(Vec::new());
+    }
+    let bad = |m| CliError::Kernel(KernelError::InvalidParams(m));
     let config = repo.config();
     let store = repo.store();
-    let encoded_view = view.encode()?;
-    if shape.same_view
-        && previous_view.as_ref() != Some(&ObjectId::of_encoded(config.hash, &encoded_view))
-    {
-        return Err(bad("this operation type keeps the view unchanged"));
-    }
-    let view_id = store.put(&encoded_view)?;
-    let named = std::iter::once(&view.working_copy)
-        .chain(view.branches().iter().map(|(_, id)| id))
-        .chain(view.tags().iter().map(|(_, id)| id))
-        .chain(created);
-    for id in named {
-        if !store.contains(id)? {
-            return Err(KernelError::NotFound(id.clone()).into());
-        }
-    }
-
-    // Step 2: the record.
+    let is_agent = matches!(signer, Signer::Agent { .. });
     let key = signer.key();
-    let (delegation, agent_run) = match signer {
+    let (delegation_id, agent_run) = match signer {
         Signer::Device(_) => (None, None),
         Signer::Agent {
             delegation_id, run, ..
         } => (Some(delegation_id.clone()), Some(run.to_vec())),
     };
-    let previous = idx
-        .head(&key.key_id())
-        .map_or_else(|| config.hash.zero(), <[u8]>::to_vec);
-    let inputs = previous_view
-        .into_iter()
-        .chain(second_input.cloned())
-        .collect();
-    let outputs = std::iter::once(view_id)
-        .chain(created.iter().cloned())
-        .collect();
-    let client_time = SystemClock.now();
-    if let Signer::Agent { delegation, .. } = signer {
-        let window = delegation.decode_record().map_err(KernelError::from)?;
-        if client_time < window.not_before || client_time >= window.expiry {
-            return Err(CliError::AgentWindow);
+    let agent_window = match signer {
+        Signer::Device(_) => None,
+        Signer::Agent { delegation, .. } => {
+            let window = delegation.decode_record().map_err(KernelError::from)?;
+            Some((window.not_before, window.expiry))
         }
-    }
-    let op = LocalOperationRecord {
-        operation_type: t,
-        repository: config.repository.to_vec(),
-        signer: key.key_id(),
-        delegation,
-        agent_run,
-        previous,
-        inputs,
-        outputs,
-        client_time,
     };
 
-    let git_sync = read_git_sync(repo, &op)?;
-    if let Some((_, sync)) = &git_sync {
-        for id in sync.commits.iter().chain(&sync.revisions) {
+    struct ValidatedOp {
+        op_type: u64,
+        inputs: Vec<ObjectId>,
+        outputs: Vec<ObjectId>,
+        git_sync: Option<(ObjectId, GitSyncRecord)>,
+    }
+
+    // Step 1: validate every operation and ensure all referenced objects exist.
+    let mut previous_view = idx.current_view().cloned();
+    let mut validated = Vec::with_capacity(ops.len());
+    let mut unstored_views: Vec<Vec<u8>> = Vec::new();
+    for spec in ops {
+        let shape = shape(spec.op_type).ok_or(bad("unknown operation type"))?;
+        if !shape.extra_outputs.allows(spec.created.len()) {
+            return Err(bad("wrong number of outputs for the operation type"));
+        }
+        if shape.second != spec.second_input.is_some() {
+            return Err(bad("second input doesn't fit the operation type"));
+        }
+        if shape.agent.is_some_and(|a| a != is_agent) {
+            return Err(bad("this operation type can't be signed by this signer"));
+        }
+        if (spec.op_type == op_type::INIT) != previous_view.is_none() {
+            return Err(bad("init must be the first operation, and only init"));
+        }
+        if let Some(second) = spec.second_input {
+            if idx.by_id(second).is_none() {
+                return Err(bad("second input names no earlier operation"));
+            }
+            // Only a run with no end and no closure can be closed (Requirement
+            // 13.10; design.md, "verify" step 5).
+            if spec.op_type == op_type::RUN_CLOSED && !idx.run_is_open(second) {
+                return Err(bad(
+                    "run closed must name the start of a run that is still open",
+                ));
+            }
+        }
+
+        let encoded_view = spec.view.encode()?;
+        let view_id = ObjectId::of_encoded(config.hash, &encoded_view);
+        if shape.same_view && previous_view.as_ref() != Some(&view_id) {
+            return Err(bad("this operation type keeps the view unchanged"));
+        }
+        let named = std::iter::once(&spec.view.working_copy)
+            .chain(spec.view.branches().iter().map(|(_, id)| id))
+            .chain(spec.view.tags().iter().map(|(_, id)| id))
+            .chain(spec.created);
+        for id in named {
             if !store.contains(id)? {
                 return Err(KernelError::NotFound(id.clone()).into());
             }
         }
+        if !store.contains(&view_id)? {
+            unstored_views.push(encoded_view);
+        }
+
+        let inputs: Vec<ObjectId> = previous_view
+            .into_iter()
+            .chain(spec.second_input.cloned())
+            .collect();
+        let outputs: Vec<ObjectId> = std::iter::once(view_id.clone())
+            .chain(spec.created.iter().cloned())
+            .collect();
+
+        let probe_op = LocalOperationRecord {
+            operation_type: spec.op_type,
+            repository: config.repository.to_vec(),
+            signer: key.key_id(),
+            delegation: delegation_id.clone(),
+            agent_run: agent_run.clone(),
+            previous: Vec::new(),
+            inputs: inputs.clone(),
+            outputs: outputs.clone(),
+            client_time: 0,
+        };
+        let git_sync = read_git_sync(repo, &probe_op)?;
+        if let Some((_, sync)) = &git_sync {
+            for id in sync.commits.iter().chain(&sync.revisions) {
+                if !store.contains(id)? {
+                    return Err(KernelError::NotFound(id.clone()).into());
+                }
+            }
+        }
+
+        previous_view = Some(view_id);
+        validated.push(ValidatedOp {
+            op_type: spec.op_type,
+            inputs,
+            outputs,
+            git_sync,
+        });
     }
 
-    // Step 3: signer file, signature, durable append.
+    // Check delegation window before persisting any view or signer file.
+    if let Some((not_before, expiry)) = agent_window {
+        let now = SystemClock.now();
+        if now < not_before || now >= expiry {
+            return Err(CliError::AgentWindow);
+        }
+    }
+
+    // Store any views that were not already flushed by the caller's batch.
+    for encoded_view in &unstored_views {
+        store.put(encoded_view)?;
+    }
+
+    // Step 2: signer file, sign chained records, and append durably in one batch.
     ensure_signer_file(repo, key.public())?;
-    let signed = SignedRecord::sign(&op, key, config.profile)?;
-    idx.log.append(&StoredRecord::from_signed(&signed))?;
-    let id = op_id(&signed, config.hash);
-    idx.apply(id.clone(), op, git_sync);
-    Ok(id)
+    let mut previous_head = idx
+        .head(&key.key_id())
+        .map_or_else(|| config.hash.zero(), <[u8]>::to_vec);
+    let mut prepared = Vec::with_capacity(validated.len());
+    let mut stored_records = Vec::with_capacity(validated.len());
+    for item in validated {
+        let client_time = SystemClock.now();
+        if let Some((not_before, expiry)) = agent_window {
+            if client_time < not_before || client_time >= expiry {
+                return Err(CliError::AgentWindow);
+            }
+        }
+        let op = LocalOperationRecord {
+            operation_type: item.op_type,
+            repository: config.repository.to_vec(),
+            signer: key.key_id(),
+            delegation: delegation_id.clone(),
+            agent_run: agent_run.clone(),
+            previous: previous_head,
+            inputs: item.inputs,
+            outputs: item.outputs,
+            client_time,
+        };
+        let signed = SignedRecord::sign(&op, key, config.profile)?;
+        let id = op_id(&signed, config.hash);
+        previous_head = id.digest().to_vec();
+        stored_records.push(StoredRecord::from_signed(&signed));
+        prepared.push((id, op, item.git_sync));
+    }
+
+    idx.log.append_batch(&stored_records)?;
+    let mut ids = Vec::with_capacity(prepared.len());
+    for (id, op, git_sync) in prepared {
+        idx.apply(id.clone(), op, git_sync);
+        ids.push(id);
+    }
+    Ok(ids)
 }
 
 /// Replays the operation log without modifying it, for commands holding
@@ -823,5 +927,103 @@ pub mod test_support {
             Some(target),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn record_batch_chains_snapshot_and_save_in_single_append() {
+        let mut f = fixture();
+        let init_rev = init(&mut f);
+        let init_op_id = f.idx.ops()[0].op_id.clone();
+
+        let snap_rev = revision(&f.repo, ChangeId::random().unwrap(), Some(&init_rev), b"");
+        let snap_view = view(&snap_rev, None);
+        let described_rev = revision(
+            &f.repo,
+            ChangeId::random().unwrap(),
+            Some(&init_rev),
+            b"saved msg",
+        );
+        let next_rev = revision(
+            &f.repo,
+            ChangeId::random().unwrap(),
+            Some(&described_rev),
+            b"",
+        );
+        let save_view = view(&next_rev, Some(&described_rev));
+
+        let batch = f.repo.store().batch();
+        let snap_view_id = batch.put(&snap_view.encode().unwrap()).unwrap();
+        batch.put(&save_view.encode().unwrap()).unwrap();
+        batch.finish().unwrap();
+
+        let save_created = [described_rev, next_rev];
+        let ids = record_batch(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            &[
+                PendingOp {
+                    op_type: op_type::SNAPSHOT,
+                    view: &snap_view,
+                    created: std::slice::from_ref(&snap_rev),
+                    second_input: None,
+                },
+                PendingOp {
+                    op_type: op_type::SAVE,
+                    view: &save_view,
+                    created: &save_created,
+                    second_input: None,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_eq!(f.idx.ops().len(), 3);
+        assert_eq!(f.idx.ops()[1].op_type, op_type::SNAPSHOT);
+        assert_eq!(f.idx.ops()[2].op_type, op_type::SAVE);
+        assert_eq!(f.idx.ops()[2].input_view.as_ref(), Some(&snap_view_id));
+
+        // Verify SAVE.previous chains to op_id(SNAPSHOT).digest() and
+        // SNAPSHOT.previous chains to op_id(INIT).digest().
+        let snap_record = f.idx.records()[1]
+            .decode_signed_payload::<LocalOperationRecord>()
+            .unwrap()
+            .record;
+        let save_record = f.idx.records()[2]
+            .decode_signed_payload::<LocalOperationRecord>()
+            .unwrap()
+            .record;
+        assert_eq!(snap_record.previous, init_op_id.digest());
+        assert_eq!(save_record.previous, ids[0].digest());
+
+        // Validation error on second op leaves index and oplog untouched.
+        let before_len = f.idx.ops().len();
+        let bad_rev = revision(&f.repo, ChangeId::random().unwrap(), None, b"");
+        let bad_view = view(&bad_rev, None);
+        let err = record_batch(
+            &f.repo,
+            &mut f.idx,
+            &f.device,
+            &[
+                PendingOp {
+                    op_type: op_type::SNAPSHOT,
+                    view: &bad_view,
+                    created: std::slice::from_ref(&bad_rev),
+                    second_input: None,
+                },
+                PendingOp {
+                    op_type: op_type::SAVE,
+                    view: &bad_view,
+                    created: &[], // SAVE requires 2 created revisions
+                    second_input: None,
+                },
+            ],
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            CliError::Kernel(KernelError::InvalidParams(_))
+        ));
+        assert_eq!(f.idx.ops().len(), before_len);
     }
 }

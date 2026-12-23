@@ -24,6 +24,7 @@
 mod cli;
 pub mod commands;
 pub mod json;
+pub(crate) mod op_resolve;
 pub mod proof;
 pub(crate) mod rehearse;
 mod signal;
