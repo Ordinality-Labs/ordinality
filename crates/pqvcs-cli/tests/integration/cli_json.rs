@@ -1,14 +1,6 @@
 //! FD-17's stable JSON envelope and exit-code contract examples.
 
-use crate::common::OrdHarness;
-
-fn stdout(out: &std::process::Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn stderr(out: &std::process::Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
-}
+use crate::common::{stderr, stdout, OrdHarness};
 
 #[test]
 fn version_identifies_ordinality_in_text_and_json() {
