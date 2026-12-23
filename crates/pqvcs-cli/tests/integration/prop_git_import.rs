@@ -23,7 +23,7 @@ use proptest::prelude::*;
 
 use crate::common::git::{git_ok, git_stdin, ok, GitProbe};
 use crate::common::{self, checked, load, OrdHarness, Rng};
-use crate::git_common::{cat_file_batch_all, git, init_git, RepoTemplate};
+use crate::git_common::{cat_file_batch_all, init_git, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
