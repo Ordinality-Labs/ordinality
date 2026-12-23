@@ -3,6 +3,7 @@
 mod tests {
     use std::fs;
     use std::process::Output;
+    use std::sync::OnceLock;
 
     use pqvcs_cli::ops::OpIndex;
     use pqvcs_cli::repo::{LockMode, Repo};
@@ -11,7 +12,8 @@ mod tests {
     use pqvcs_kernel::store::ObjectStore;
 
     use crate::cli_git_colocate::{git_ok, git_sync_ids, ok, ord_command};
-    use crate::common::{stderr, stdout, OrdHarness};
+    use crate::common::git::{colocated_repo, colocated_with_save_repo, init_git, RepoTemplate};
+    use crate::common::{shared_keys, stderr, stdout, OrdHarness};
     use crate::git_common::git;
 
     fn save(ord: &OrdHarness, path: &str, text: &str, message: &str) {
@@ -20,9 +22,6 @@ mod tests {
     }
 
     fn make_drift(ord: &OrdHarness, git_message: &str) -> Output {
-        ok(ord_command(ord, &["init"]));
-        save(ord, "base.txt", "base\n", "base");
-
         fs::write(ord.work().join("ord-side.txt"), "ord side\n").unwrap();
         let mut save = ord_command(ord, &["save", "-m", "ord side"]);
         save.env("ORD_GIT", ord.dir().join("missing-git"));
@@ -40,8 +39,7 @@ mod tests {
 
     #[test]
     fn sor_alias_paths_import_as_foreign_entries_with_warnings() {
-        let ord = OrdHarness::shared("git-import-sor-aliases");
-        ok(ord_command(&ord, &["init"]));
+        let ord = colocated_repo("git-import-sor-aliases");
         fs::write(ord.work().join("payload.tmp"), b"reserved path payload\n").unwrap();
         let blob = git_ok(&ord, &["hash-object", "-w", "payload.tmp"]);
         let blob = std::str::from_utf8(&blob).unwrap().trim().to_owned();
@@ -94,7 +92,7 @@ mod tests {
 
     #[test]
     fn parked_commit_report_names_branch_ref_message_and_both_recovery_commands() {
-        let ord = OrdHarness::shared("git-import-parked-report");
+        let ord = colocated_with_save_repo("git-import-parked-report");
         let message = "git side \u{1b}[31mfirst\nsecond line";
         let out = make_drift(&ord, message);
         let err = stderr(&out);
@@ -125,9 +123,7 @@ mod tests {
 
     #[test]
     fn save_moves_the_feature_branch_head_is_attached_to() {
-        let ord = OrdHarness::shared("git-save-feature-branch");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "base.txt", "base\n", "base");
+        let ord = colocated_with_save_repo("git-save-feature-branch");
         let checkout = git(&ord, ["checkout", "-q", "-b", "feature"]);
         assert!(checkout.status.success(), "{checkout:?}");
         ok(ord_command(&ord, &["git", "sync"]));
@@ -150,9 +146,7 @@ mod tests {
 
     #[test]
     fn save_with_detached_head_keeps_the_main_branch_rule() {
-        let ord = OrdHarness::shared("git-save-detached-head");
-        ok(ord_command(&ord, &["init"]));
-        save(&ord, "base.txt", "base\n", "base");
+        let ord = colocated_with_save_repo("git-save-detached-head");
         let detach = git(&ord, ["checkout", "-q", "--detach", "HEAD"]);
         assert!(detach.status.success(), "{detach:?}");
         assert!(
@@ -182,36 +176,44 @@ mod tests {
         );
     }
 
-    fn start_conflicting_interactive_rebase(ord: &OrdHarness) {
-        ok(ord_command(ord, &["init"]));
-        save(ord, "conflict.txt", "base\n", "base");
+    static CONFLICTING_REBASE: OnceLock<RepoTemplate> = OnceLock::new();
 
-        let checkout = git(ord, ["checkout", "-q", "-b", "topic"]);
-        assert!(checkout.status.success(), "{checkout:?}");
-        fs::write(ord.work().join("conflict.txt"), "topic\n").unwrap();
-        let add = git(ord, ["add", "conflict.txt"]);
-        assert!(add.status.success(), "{add:?}");
-        let commit = git(ord, ["commit", "-q", "-m", "topic edit"]);
-        assert!(commit.status.success(), "{commit:?}");
-        let checkout = git(ord, ["checkout", "-q", "main"]);
-        assert!(checkout.status.success(), "{checkout:?}");
-        fs::write(ord.work().join("conflict.txt"), "main\n").unwrap();
-        let add = git(ord, ["add", "conflict.txt"]);
-        assert!(add.status.success(), "{add:?}");
-        let commit = git(ord, ["commit", "-q", "-m", "main edit"]);
-        assert!(commit.status.success(), "{commit:?}");
-        ok(ord_command(ord, &["git", "sync"]));
-        let checkout = git(ord, ["checkout", "-q", "topic"]);
-        assert!(checkout.status.success(), "{checkout:?}");
-        let rebase = git(ord, ["-c", "sequence.editor=true", "rebase", "-i", "main"]);
-        assert!(!rebase.status.success(), "rebase should stop: {rebase:?}");
-        assert!(ord.work().join(".git/rebase-merge").is_dir());
+    fn conflicting_interactive_rebase(name: &str) -> OrdHarness {
+        CONFLICTING_REBASE
+            .get_or_init(|| {
+                RepoTemplate::sharing_keys("git-rebase-template", shared_keys(), |ord| {
+                    init_git(ord, "false");
+                    ok(ord_command(ord, &["init"]));
+                    save(ord, "conflict.txt", "base\n", "base");
+
+                    let checkout = git(ord, ["checkout", "-q", "-b", "topic"]);
+                    assert!(checkout.status.success(), "{checkout:?}");
+                    fs::write(ord.work().join("conflict.txt"), "topic\n").unwrap();
+                    let add = git(ord, ["add", "conflict.txt"]);
+                    assert!(add.status.success(), "{add:?}");
+                    let commit = git(ord, ["commit", "-q", "-m", "topic edit"]);
+                    assert!(commit.status.success(), "{commit:?}");
+                    let checkout = git(ord, ["checkout", "-q", "main"]);
+                    assert!(checkout.status.success(), "{checkout:?}");
+                    fs::write(ord.work().join("conflict.txt"), "main\n").unwrap();
+                    let add = git(ord, ["add", "conflict.txt"]);
+                    assert!(add.status.success(), "{add:?}");
+                    let commit = git(ord, ["commit", "-q", "-m", "main edit"]);
+                    assert!(commit.status.success(), "{commit:?}");
+                    ok(ord_command(ord, &["git", "sync"]));
+                    let checkout = git(ord, ["checkout", "-q", "topic"]);
+                    assert!(checkout.status.success(), "{checkout:?}");
+                    let rebase = git(ord, ["-c", "sequence.editor=true", "rebase", "-i", "main"]);
+                    assert!(!rebase.status.success(), "rebase should stop: {rebase:?}");
+                    assert!(ord.work().join(".git/rebase-merge").is_dir());
+                })
+            })
+            .instantiate(name)
     }
 
     #[test]
     fn save_during_rebase_leaves_head_and_index_and_undo_refuses_without_force() {
-        let ord = OrdHarness::shared("git-rebase-in-progress");
-        start_conflicting_interactive_rebase(&ord);
+        let ord = conflicting_interactive_rebase("git-rebase-in-progress");
 
         let head_before = fs::read(ord.work().join(".git/HEAD")).unwrap();
         let index_before = fs::read(ord.work().join(".git/index")).unwrap();
@@ -255,8 +257,7 @@ mod tests {
 
     #[test]
     fn save_during_rebase_then_continue_and_git_sync_reconciles() {
-        let ord = OrdHarness::shared("git-rebase-continue-sync");
-        start_conflicting_interactive_rebase(&ord);
+        let ord = conflicting_interactive_rebase("git-rebase-continue-sync");
 
         let main_before = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
         let topic_before = git_ok(&ord, &["rev-parse", "refs/heads/topic"]);

@@ -47,9 +47,9 @@ fn read_object_from_preallocates_for_typical_object() {
     let bytes = read_object_from(&mut reader, payload.len() as u64).unwrap();
 
     assert_eq!(bytes, payload);
-    assert!(
-        reader.reads <= 2,
-        "expected at most 2 read() calls, got {}",
+    assert_eq!(
+        reader.reads, 1,
+        "expected exactly 1 read() call, got {}",
         reader.reads
     );
 }
@@ -61,9 +61,9 @@ fn read_object_from_handles_empty_object() {
     let bytes = read_object_from(&mut reader, 0).unwrap();
 
     assert!(bytes.is_empty());
-    assert!(
-        reader.reads <= 2,
-        "expected at most 2 read() calls, got {}",
+    assert_eq!(
+        reader.reads, 1,
+        "expected exactly 1 read() call, got {}",
         reader.reads
     );
 }
@@ -100,6 +100,101 @@ fn read_object_from_rejects_oversized_hint_before_reading() {
 
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     assert_eq!(reader.reads, 0);
+}
+
+struct ChunkedReader<'a> {
+    data: &'a [u8],
+    chunk_size: usize,
+    reads: usize,
+}
+
+impl<'a> ChunkedReader<'a> {
+    fn new(data: &'a [u8], chunk_size: usize) -> Self {
+        Self {
+            data,
+            chunk_size,
+            reads: 0,
+        }
+    }
+}
+
+impl Read for ChunkedReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reads += 1;
+        let n = self.data.len().min(buf.len()).min(self.chunk_size);
+        buf[..n].copy_from_slice(&self.data[..n]);
+        self.data = &self.data[n..];
+        Ok(n)
+    }
+}
+
+#[test]
+fn read_object_from_handles_chunked_short_reads() {
+    let payload: Vec<u8> = (0u8..100).collect();
+    let mut reader = ChunkedReader::new(&payload, 17);
+
+    let bytes = read_object_from(&mut reader, payload.len() as u64).unwrap();
+
+    assert_eq!(bytes, payload);
+    // 100 bytes in 17-byte chunks takes 6 reads (5*17 + 15) with no trailing EOF probe.
+    assert_eq!(reader.reads, 6);
+}
+
+#[test]
+fn read_object_from_handles_concurrent_growth_within_limit() {
+    let payload: Vec<u8> = (0u8..200).collect();
+    let mut reader = CountingReader::new(payload.as_slice());
+
+    let bytes = read_object_from(&mut reader, 64).unwrap();
+
+    assert_eq!(bytes, payload);
+}
+
+#[test]
+fn read_object_from_handles_concurrent_growth_from_empty_hint() {
+    let payload: Vec<u8> = (0u8..42).collect();
+    let mut reader = CountingReader::new(payload.as_slice());
+
+    let bytes = read_object_from(&mut reader, 0).unwrap();
+
+    assert_eq!(bytes, payload);
+}
+
+struct InterruptedReader<'a> {
+    data: &'a [u8],
+    interrupt_every_other: bool,
+    step: usize,
+}
+
+impl Read for InterruptedReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.step += 1;
+        if self.interrupt_every_other && self.step % 2 == 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "simulated EINTR",
+            ));
+        }
+        let n = self.data.len().min(buf.len()).min(16);
+        buf[..n].copy_from_slice(&self.data[..n]);
+        self.data = &self.data[n..];
+        Ok(n)
+    }
+}
+
+#[test]
+fn read_object_from_retries_on_interrupted() {
+    let payload: Vec<u8> = (0u8..50).collect();
+    let mut reader = InterruptedReader {
+        data: &payload,
+        interrupt_every_other: true,
+        step: 0,
+    };
+
+    let bytes = read_object_from(&mut reader, payload.len() as u64).unwrap();
+
+    assert_eq!(bytes, payload);
+    assert!(reader.step > 4);
 }
 
 #[cfg(unix)]
@@ -1205,4 +1300,105 @@ fn pack_cache_preserves_error_parity_on_corrupt_index_and_pack() {
         store_pack.get(&id2),
         Err(KernelError::Integrity(ref got)) if *got == id2
     ));
+}
+
+#[test]
+fn pack_index_snapshot_reuses_cache_and_invalidates_after_pack_objects() {
+    let dir = TestDir::new("fs-pack-snapshot");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let b1 = encoded_blob(b"snapshot-pack-one");
+    let b2 = encoded_blob(b"snapshot-pack-two");
+    let id1 = store.put(&b1).unwrap();
+    let id2 = store.put(&b2).unwrap();
+
+    let snap0 = store.pack_index_snapshot().unwrap();
+    assert!(!snap0.contains(&id1).unwrap());
+    assert!(!snap0.contains(&id2).unwrap());
+    assert_eq!(store.pack_cache().index_load_count(), 0);
+
+    store.pack_objects(std::slice::from_ref(&id1)).unwrap();
+    let snap1 = store.pack_index_snapshot().unwrap();
+    assert!(snap1.contains(&id1).unwrap());
+    assert!(!snap1.contains(&id2).unwrap());
+    assert_eq!(store.pack_cache().index_load_count(), 1);
+
+    // Subsequent snapshot and batch writes reuse the cached index without reloading.
+    let batch = store.batch();
+    let id1_again = batch.put(&b1).unwrap();
+    assert_eq!(id1_again, id1);
+    batch.finish().unwrap();
+    assert_eq!(store.pack_cache().index_load_count(), 1);
+
+    // Packing a second object invalidates the cache so a new snapshot sees both.
+    store.pack_objects(std::slice::from_ref(&id2)).unwrap();
+    let snap2 = store.pack_index_snapshot().unwrap();
+    assert!(snap2.contains(&id1).unwrap());
+    assert!(snap2.contains(&id2).unwrap());
+    assert_eq!(store.pack_cache().index_load_count(), 2);
+}
+
+#[test]
+fn in_place_corrupt_cached_index_is_detected_by_fs_store() {
+    let dir = TestDir::new("fs-inplace-corrupt-idx");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let b1 = encoded_blob(b"warm-cached-idx-target");
+    let id1 = store.put(&b1).unwrap();
+    let summary = store.pack_objects(std::slice::from_ref(&id1)).unwrap();
+    store
+        .remove_loose_objects(std::slice::from_ref(&id1))
+        .unwrap();
+
+    // Warm the cache first.
+    assert!(store.pack_contains(&id1).unwrap());
+    assert_eq!(store.pack_cache().index_load_count(), 1);
+
+    // Corrupt the cached .idx file in place (append a byte so length changes
+    // without touching the parent directory's entry list).
+    let mut idx_bytes = fs::read(&summary.idx_path).unwrap();
+    idx_bytes.push(0xFF);
+    fs::write(&summary.idx_path, &idx_bytes).unwrap();
+
+    assert!(matches!(
+        store.pack_contains(&id1),
+        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+    ));
+    assert!(matches!(
+        store.pack_index_snapshot(),
+        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+    ));
+    assert!(matches!(
+        store.get(&id1),
+        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+    ));
+}
+
+#[test]
+fn pack_objects_produces_byte_identical_pack_and_index_with_parallel_io() {
+    let dir_a = TestDir::new("fs-pack-det-a");
+    let dir_b = TestDir::new("fs-pack-det-b");
+    let store_a = FsStore::new(dir_a.path(), HashAlgorithm::Sha384);
+    let store_b = FsStore::new(dir_b.path(), HashAlgorithm::Sha384);
+
+    let objects: Vec<Vec<u8>> = (0..48)
+        .map(|i| encoded_blob(format!("parallel-pack-item-{i}-{}", "z".repeat(i * 16)).as_bytes()))
+        .collect();
+    let refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+    let ids_a = store_a.put_batch(&refs).unwrap();
+    let mut ids_b = store_b.put_batch(&refs).unwrap();
+    ids_b.reverse();
+
+    let sum_a = store_a.pack_objects(&ids_a).unwrap();
+    let sum_b = store_b.pack_objects(&ids_b).unwrap();
+
+    assert_eq!(sum_a.pack_path.file_name(), sum_b.pack_path.file_name());
+    assert_eq!(
+        fs::read(&sum_a.pack_path).unwrap(),
+        fs::read(&sum_b.pack_path).unwrap()
+    );
+    assert_eq!(
+        fs::read(&sum_a.idx_path).unwrap(),
+        fs::read(&sum_b.idx_path).unwrap()
+    );
 }

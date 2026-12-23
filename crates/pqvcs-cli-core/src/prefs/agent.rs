@@ -169,7 +169,8 @@ pub fn validate_agent_pref_value(key: &PrefKey, value: &str) -> Result<(), CliEr
             let _ = parse_agent_pattern_list(&key_str, value)?;
             Ok(())
         }
-        PrefKey::MergeTool
+        PrefKey::CoreEditor
+        | PrefKey::MergeTool
         | PrefKey::MergeToolCmd
         | PrefKey::LogDefaultRevset
         | PrefKey::LogTemplate

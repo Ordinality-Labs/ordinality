@@ -24,9 +24,7 @@ use crate::store::{available_parallel_workers, try_map_parallel, ObjectStore};
 
 mod pipeline;
 
-use pipeline::{
-    prepare_chunk, put_prepared_batch_with, run_pipelined_chunks, slice_chunk, store_chunks_serial,
-};
+use pipeline::{prepare_chunk, run_pipelined_chunks, slice_chunk, store_chunks_serial};
 
 /// Maximum number of chunks processed in one parallel batch window.
 const MAX_BATCH_CHUNKS: usize = 64;
@@ -141,6 +139,54 @@ fn put_with(
     }
 }
 
+/// Stores a batch of encoded objects and checks the store named every object with `alg`.
+fn put_batch_with(
+    store: &dyn ObjectStore,
+    alg: HashAlgorithm,
+    encoded: &[&[u8]],
+) -> Result<Vec<ObjectId>, KernelError> {
+    let ids = store.put_batch(encoded)?;
+    if ids.len() != encoded.len() {
+        return Err(KernelError::InvalidParams(
+            "the store returned a different number of object IDs than requested",
+        ));
+    }
+    if ids.iter().all(|id| id.alg() == alg) {
+        Ok(ids)
+    } else {
+        Err(KernelError::InvalidParams(
+            "the store's hash algorithm differs from the one requested",
+        ))
+    }
+}
+
+/// Flushes a bounded window of streamed chunk payloads to `store` and appends their
+/// `(ObjectId, length)` entries to `chunks`.
+fn flush_chunk_window(
+    store: &dyn ObjectStore,
+    alg: HashAlgorithm,
+    window: &mut Vec<(Vec<u8>, u64)>,
+    chunks: &mut Vec<(ObjectId, u64)>,
+) -> Result<(), KernelError> {
+    match window.as_slice() {
+        [] => return Ok(()),
+        [(data, len)] => {
+            let id = put_with(store, alg, &encode_chunk(data)?)?;
+            chunks.push((id, *len));
+        }
+        items => {
+            let encoded = try_map_parallel(items, |(data, _)| encode_chunk(data))?;
+            let refs: Vec<&[u8]> = encoded.iter().map(Vec::as_slice).collect();
+            let ids = put_batch_with(store, alg, &refs)?;
+            for (id, (_, len)) in ids.into_iter().zip(items.iter()) {
+                chunks.push((id, *len));
+            }
+        }
+    }
+    window.clear();
+    Ok(())
+}
+
 /// Returns how many leading items fit in the next bounded batch window (at least 1 when non-empty).
 fn next_window_len<T>(items: &[T], item_len: impl Fn(&T) -> u64) -> usize {
     let mut count: usize = 0;
@@ -220,7 +266,7 @@ pub fn store_file(
 fn read_up_to<R: io::Read>(reader: &mut R, limit: usize) -> io::Result<Vec<u8>> {
     const READ_STEP: usize = 64 << 10;
     let mut out = Vec::new();
-    let mut scratch = [0u8; 8192];
+    let mut scratch = [0u8; READ_STEP];
     while out.len() < limit {
         let remaining = limit.saturating_sub(out.len());
         let to_read = remaining.min(scratch.len());
@@ -260,30 +306,6 @@ impl<R: io::Read> io::Read for RetryInterrupted<R> {
     }
 }
 
-/// Encodes, hashes, and stages one bounded window of streaming chunks in input order.
-fn flush_stream_window(
-    store: &dyn ObjectStore,
-    alg: HashAlgorithm,
-    window: &mut Vec<(Vec<u8>, u64)>,
-    chunks: &mut Vec<(ObjectId, u64)>,
-) -> Result<(), KernelError> {
-    if window.is_empty() {
-        return Ok(());
-    }
-    let batch = std::mem::take(window);
-    if let [(data, len)] = batch.as_slice() {
-        let id = put_with(store, alg, &encode_chunk(data)?)?;
-        chunks.push((id, *len));
-        return Ok(());
-    }
-    let prepared = try_map_parallel(&batch, |(data, _)| prepare_chunk(alg, data))?;
-    let ids = put_prepared_batch_with(store, alg, prepared)?;
-    for (id, (_, len)) in ids.into_iter().zip(batch) {
-        chunks.push((id, len));
-    }
-    Ok(())
-}
-
 /// Streams a file from `reader` into `store` and returns its Object_ID and
 /// total byte length.
 ///
@@ -319,9 +341,9 @@ pub fn store_file_reader<R: io::Read>(
         level,
     );
     let mut chunks = Vec::new();
+    let mut total_length: u64 = 0;
     let mut window: Vec<(Vec<u8>, u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
     let mut window_bytes: u64 = 0;
-    let mut total_length: u64 = 0;
     for chunk_res in cdc {
         let c = chunk_res.map_err(|e| KernelError::Io(io::Error::from(e)))?;
         let len = u64::try_from(c.length)
@@ -335,17 +357,17 @@ pub fn store_file_reader<R: io::Read>(
             && (window.len() >= MAX_BATCH_CHUNKS
                 || window_bytes.saturating_add(len) > MAX_BATCH_BYTES)
         {
-            flush_stream_window(store, alg, &mut window, &mut chunks)?;
+            flush_chunk_window(store, alg, &mut window, &mut chunks)?;
             window_bytes = 0;
         }
-        window_bytes = window_bytes.saturating_add(len);
         window.push((c.data, len));
+        window_bytes = window_bytes.saturating_add(len);
         if window.len() >= MAX_BATCH_CHUNKS {
-            flush_stream_window(store, alg, &mut window, &mut chunks)?;
+            flush_chunk_window(store, alg, &mut window, &mut chunks)?;
             window_bytes = 0;
         }
     }
-    flush_stream_window(store, alg, &mut window, &mut chunks)?;
+    flush_chunk_window(store, alg, &mut window, &mut chunks)?;
     let manifest = FileManifest {
         chunker_id: CHUNKER_ID.to_owned(),
         params: *params,
@@ -759,24 +781,106 @@ pub fn open_file<'a>(
     }
 }
 
-/// Streams a stored file's verified bytes directly into `writer`, one chunk at
-/// a time, and returns the total number of bytes written.
+fn non_file_object_error(kind: ObjectKind) -> KernelError {
+    match kind {
+        ObjectKind::Chunk => KernelError::InvalidParams("object is a chunk, not a file"),
+        ObjectKind::Tree | ObjectKind::Change | ObjectKind::View | ObjectKind::Conflict => {
+            KernelError::InvalidParams("object is a history object, not a file")
+        }
+        ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => {
+            KernelError::InvalidParams("object is a Git bridge object, not a file")
+        }
+        ObjectKind::AgentChangeWarrant => {
+            KernelError::InvalidParams("object is a proof object, not a file")
+        }
+        ObjectKind::Blob | ObjectKind::FileManifest => {
+            KernelError::InvalidParams("unexpected file object kind")
+        }
+    }
+}
+
+fn read_manifest_to_writer<W: io::Write>(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    manifest: &FileManifest,
+    writer: &mut W,
+) -> Result<u64, KernelError> {
+    validate_manifest_for_read(id, manifest)?;
+    let bad = || KernelError::Integrity(id.clone());
+    let mut total: u64 = 0;
+    let mut write_chunk = |encoded_chunk: &[u8], len: u64| -> Result<(), KernelError> {
+        let content = decode_content_slice(encoded_chunk, Chunk::TAG)?;
+        if u64::try_from(content.len()).ok() != Some(len) {
+            return Err(bad());
+        }
+        total = total.checked_add(len).ok_or_else(bad)?;
+        if total > manifest.total_length {
+            return Err(bad());
+        }
+        writer.write_all(content)?;
+        Ok(())
+    };
+    match manifest.chunks.as_slice() {
+        [] => {}
+        [(chunk_id, len)] => {
+            let chunk_encoded = store.get(chunk_id)?;
+            write_chunk(&chunk_encoded, *len)?;
+        }
+        mut remaining => {
+            while !remaining.is_empty() {
+                let take = next_window_len(remaining, |(_, len)| *len);
+                let Some((window, rest)) = remaining.split_at_checked(take) else {
+                    break;
+                };
+                remaining = rest;
+                let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
+                let fetched = store.get_batch(&ids)?;
+                if fetched.len() != window.len() {
+                    return Err(bad());
+                }
+                for ((_, len), encoded_chunk) in window.iter().zip(fetched) {
+                    write_chunk(&encoded_chunk, *len)?;
+                }
+            }
+        }
+    }
+    if total == manifest.total_length {
+        Ok(total)
+    } else {
+        Err(bad())
+    }
+}
+
+/// Streams a stored file's verified bytes directly into `writer` in bounded
+/// parallel chunk windows, and returns the total number of bytes written.
 pub fn read_file_to_writer<W: io::Write>(
     store: &dyn ObjectStore,
     id: &ObjectId,
     writer: &mut W,
 ) -> Result<u64, KernelError> {
-    let mut reader = open_file(store, id)?;
-    let mut total: u64 = 0;
-    while let Some(chunk) = reader.next_chunk()? {
-        writer.write_all(chunk)?;
-        let len = u64::try_from(chunk.len())
-            .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
-        total = total
-            .checked_add(len)
-            .ok_or_else(|| KernelError::Integrity(id.clone()))?;
+    let encoded = store.get(id)?;
+    let write_blob = |encoded: &[u8], writer: &mut W| -> Result<u64, KernelError> {
+        let content = decode_content_slice(encoded, Blob::TAG)?;
+        let total = u64::try_from(content.len())
+            .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
+        writer.write_all(content)?;
+        Ok(total)
+    };
+    if has_tag(&encoded, Blob::TAG) {
+        return write_blob(&encoded, writer);
     }
-    Ok(total)
+    if has_tag(&encoded, FileManifest::TAG) {
+        let manifest = FileManifest::decode(&encoded)?;
+        return read_manifest_to_writer(store, id, &manifest, writer);
+    }
+    match check_object(&encoded)? {
+        ObjectKind::Blob => write_blob(&encoded, writer),
+        ObjectKind::FileManifest => {
+            let manifest = FileManifest::decode(&encoded)?;
+            read_manifest_to_writer(store, id, &manifest, writer)
+        }
+        other => Err(non_file_object_error(other)),
+    }
 }
 
 /// Reads at most `max_bytes` leading bytes of a stored file without fetching

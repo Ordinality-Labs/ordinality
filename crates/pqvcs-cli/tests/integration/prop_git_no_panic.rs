@@ -470,6 +470,7 @@ fn test_git_config() -> GitConfig {
         ignorecase: false,
         name: None,
         email: None,
+        editor: None,
         excludes_file: None,
         attributes_file: None,
         object_format: FORMAT,
