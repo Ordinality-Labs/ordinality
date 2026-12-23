@@ -80,7 +80,7 @@ fn assert_set_up(repo: &Repo, format: &str) {
     let ignored = git_ok(root, &["status", "--porcelain", "--ignored"]);
     assert_eq!(
         ignored,
-        "!! .sor/
+        "!! .ord/
 "
     );
     assert_eq!(git_ok(root, &["clean", "-ndx"]), "");
@@ -135,7 +135,7 @@ fn an_existing_empty_git_is_used_and_the_exclude_line_added_once() {
 
     assert_eq!(colocate(&repo).unwrap().object_format, ObjectFormat::Sha256);
     assert_set_up(&repo, "sha256");
-    let expected = b"# mine\r\n*.log\n/.sor/\n";
+    let expected = b"# mine\r\n*.log\n/.ord/\n";
     assert_eq!(fs::read(&exclude).unwrap(), expected);
     assert_eq!(
         fs::read(root.join(".git").join("config")).unwrap(),
@@ -148,7 +148,7 @@ fn an_existing_empty_git_is_used_and_the_exclude_line_added_once() {
     colocate(&repo).unwrap();
     assert_eq!(tree(&root.join(".git")), before);
 
-    // A setup that stopped before writing `.sor/git/config` is redone
+    // A setup that stopped before writing `.ord/git/config` is redone
     // without a second exclude line.
     fs::remove_file(config_path(&repo)).unwrap();
     colocate(&repo).unwrap();
@@ -341,7 +341,7 @@ fn read_config_rejects_oversized_and_non_regular_files() {
     fs::create_dir_all(repo.dir().join("git")).unwrap();
     let path = config_path(&repo);
 
-    // Oversized .sor/git/config fails closed.
+    // Oversized .ord/git/config fails closed.
     File::create(&path)
         .unwrap()
         .set_len(MAX_BRIDGE_CONFIG_BYTES + 1)
@@ -380,7 +380,7 @@ fn colocate_creates_missing_info_dir_and_exclude_file() {
 
     colocate(&repo).unwrap();
     assert_set_up(&repo, "sha1");
-    assert_eq!(fs::read(info.join("exclude")).unwrap(), b"/.sor/\n");
+    assert_eq!(fs::read(info.join("exclude")).unwrap(), b"/.ord/\n");
 }
 
 #[test]

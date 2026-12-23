@@ -386,9 +386,9 @@ pub fn write_work(ord: &OrdHarness, name: &str, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
 }
 
-/// Toggles `case_insensitive` in `ord.work()/.sor/config`.
+/// Toggles `case_insensitive` in `ord.work()/.ord/config`.
 pub fn set_case_insensitive(ord: &OrdHarness, ci: bool) {
-    let path = ord.work().join(".sor/config");
+    let path = ord.work().join(".ord/config");
     let text = std::fs::read_to_string(&path).unwrap();
     let updated = if ci {
         text.replace("case_insensitive = false", "case_insensitive = true")

@@ -1760,7 +1760,7 @@ fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
     )
 }
 
-/// The workload ID in `.sor/runs/<run>/delegation`, only if its Entry_ID is
+/// The workload ID in `.ord/runs/<run>/delegation`, only if its Entry_ID is
 /// `named`, the Delegation the Operation says it ran under.
 pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec<u8>> {
     let run: [u8; 16] = run.try_into().ok()?;

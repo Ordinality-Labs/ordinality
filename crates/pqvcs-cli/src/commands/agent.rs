@@ -399,7 +399,7 @@ fn end_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> Result<(), CliErro
     }
 }
 
-/// Creates `.sor/runs/<Run_ID hex>/active` and holds its exclusive lock in
+/// Creates `.ord/runs/<Run_ID hex>/active` and holds its exclusive lock in
 /// the returned open file (Requirement 13.9).
 fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
     let path = repo
@@ -1361,7 +1361,7 @@ fn summarize_run_with_precomputed(
 }
 
 /// Classifies an agent run using [`OpIndex::run_is_open`] and a non-mutating
-/// shared lock probe on `.sor/runs/<run>/active`.
+/// shared lock probe on `.ord/runs/<run>/active`.
 #[cfg_attr(not(test), allow(dead_code))]
 fn classify_run_status(
     repo: &Repo,

@@ -987,14 +987,14 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         }
         let envelope_bytes =
             change_proof::encode(&envelope).map_err(|error| CliError::Proof(error.to_string()))?;
-        let default_relative_proof_path = format!(".sor/proofs/{}.ocp", hex::encode(proof_digest));
+        let default_relative_proof_path = format!(".ord/proofs/{}.ocp", hex::encode(proof_digest));
         let proof_path = resolved_output
             .clone()
             .unwrap_or_else(|| repo.root().join(&default_relative_proof_path));
         write_atomic(&proof_path, &envelope_bytes, false)?;
         let warrant_file = warrant_object.as_ref().map(|object| {
             repo.root()
-                .join(".sor")
+                .join(".ord")
                 .join("proofs")
                 .join("warrants")
                 .join(format!("{}.acw", hex::encode(object.digest())))
@@ -1024,7 +1024,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
                 "warrant_path",
                 warrant_object.as_ref().map_or(Json::Null, |object| {
                     Json::text(format!(
-                        ".sor/proofs/warrants/{}.acw",
+                        ".ord/proofs/warrants/{}.acw",
                         hex::encode(object.digest())
                     ))
                 }),

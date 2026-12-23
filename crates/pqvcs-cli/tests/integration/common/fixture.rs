@@ -108,8 +108,8 @@ impl Hist {
         self.idx.as_ref().unwrap()
     }
 
-    pub(crate) fn sor(&self) -> PathBuf {
-        self.root.join(".sor")
+    pub(crate) fn ord(&self) -> PathBuf {
+        self.root.join(".ord")
     }
 
     pub(crate) fn alg(&self) -> HashAlgorithm {
@@ -361,7 +361,7 @@ impl Hist {
     }
 
     /// An Agent signer for a new run, with its Delegation written to
-    /// `.sor/runs/<run>/delegation`, valid from an hour ago for `hours`.
+    /// `.ord/runs/<run>/delegation`, valid from an hour ago for `hours`.
     pub(crate) fn agent(&self, run: [u8; 16], hours: u64) -> Signer {
         let key = KeyPair::generate(self.profile).unwrap();
         let now = SystemClock.now();
@@ -425,7 +425,7 @@ impl Hist {
         self.idx = None;
         let key = signer.unwrap_or(&self.device).key();
         let signed = SignedRecord::sign(rec, key, self.profile).unwrap();
-        let (mut log, _) = pqvcs_kernel::log::OpLogFile::open(self.sor().join("oplog")).unwrap();
+        let (mut log, _) = pqvcs_kernel::log::OpLogFile::open(self.ord().join("oplog")).unwrap();
         log.append(&StoredRecord::from_signed(&signed)).unwrap();
         drop(log);
         self.idx = Some(OpIndex::open(self.repo()).unwrap().0);
@@ -501,18 +501,18 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) {
 }
 
 /// Copies a directory tree, hardlinking immutable object files inside
-/// `.sor/objects` and `.git/objects` (falling back to `fs::copy` if hardlinking
+/// `.ord/objects` and `.git/objects` (falling back to `fs::copy` if hardlinking
 /// fails, e.g. across filesystems or link-count limits) while copying all other
 /// files normally.
 pub(crate) fn copy_dir_linking_objects(from: &Path, to: &Path) {
     let parent_is_repo_meta = from
         .file_name()
-        .is_some_and(|name| name == ".sor" || name == ".git");
+        .is_some_and(|name| name == ".ord" || name == ".git");
     let link_files = from.file_name().is_some_and(|name| name == "objects")
         && from
             .parent()
             .and_then(Path::file_name)
-            .is_some_and(|name| name == ".sor" || name == ".git");
+            .is_some_and(|name| name == ".ord" || name == ".git");
     copy_dir_linking_objects_inner(from, to, parent_is_repo_meta, link_files);
 }
 
@@ -530,7 +530,7 @@ fn copy_dir_linking_objects_inner(
         let target = to.join(&name);
         if entry.file_type().unwrap().is_dir() {
             let next_link = link_files || (parent_is_repo_meta && name == "objects");
-            let next_meta = !next_link && (name == ".sor" || name == ".git");
+            let next_meta = !next_link && (name == ".ord" || name == ".git");
             copy_dir_linking_objects_inner(&src, &target, next_meta, next_link);
         } else if link_files {
             if fs::hard_link(&src, &target).is_err() {
@@ -548,20 +548,20 @@ pub(crate) type FileState = BTreeMap<Vec<u8>, Vec<u8>>;
 /// Which metadata directories [`disk_files`] skips when walking a working copy.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DiskSkip {
-    /// Skip `.sor` at the working-copy root only.
+    /// Skip `.ord` at the working-copy root only.
     RootSor,
-    /// Skip `.sor` and `.git` at the working-copy root.
+    /// Skip `.ord` and `.git` at the working-copy root.
     RootSorAndGit,
-    /// Skip `.sor` and `.git` at any depth.
+    /// Skip `.ord` and `.git` at any depth.
     AnySorAndGit,
 }
 
 impl DiskSkip {
     fn should_skip(self, prefix: &[u8], name: &[u8]) -> bool {
         match self {
-            Self::RootSor => prefix.is_empty() && name == b".sor",
-            Self::RootSorAndGit => prefix.is_empty() && matches!(name, b".sor" | b".git"),
-            Self::AnySorAndGit => matches!(name, b".sor" | b".git"),
+            Self::RootSor => prefix.is_empty() && name == b".ord",
+            Self::RootSorAndGit => prefix.is_empty() && matches!(name, b".ord" | b".git"),
+            Self::AnySorAndGit => matches!(name, b".ord" | b".git"),
         }
     }
 }
@@ -702,7 +702,7 @@ pub(crate) fn read_side<S, C>(
     }
 }
 
-/// Snapshot of `.sor`'s persisted store state (`oplog`, `wc-state`, and `objects/`).
+/// Snapshot of `.ord`'s persisted store state (`oplog`, `wc-state`, and `objects/`).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct OrdStoreSnapshot {
     pub(crate) oplog: Vec<u8>,
@@ -726,13 +726,13 @@ fn collect_dir_bytes(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8
     }
 }
 
-/// Reads `.sor/oplog`, `.sor/wc-state`, and every file under `.sor/objects`.
+/// Reads `.ord/oplog`, `.ord/wc-state`, and every file under `.ord/objects`.
 pub(crate) fn ord_store_snapshot(ord: &OrdHarness) -> OrdStoreSnapshot {
-    let sor_dir = ord.work().join(".sor");
-    let oplog = fs::read(sor_dir.join("oplog")).unwrap();
-    let wc_state = fs::read(sor_dir.join("wc-state")).ok();
+    let ord_dir = ord.work().join(".ord");
+    let oplog = fs::read(ord_dir.join("oplog")).unwrap();
+    let wc_state = fs::read(ord_dir.join("wc-state")).ok();
     let mut objects = BTreeMap::new();
-    let objects_dir = sor_dir.join("objects");
+    let objects_dir = ord_dir.join("objects");
     collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
     OrdStoreSnapshot {
         oplog,

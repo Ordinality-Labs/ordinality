@@ -254,9 +254,9 @@ fn git_sync_record_accepts_only_managed_ref_names() {
     for good in [
         &b"refs/heads/main"[..],
         b"refs/heads/feature/x",
-        b"refs/sor/parked/main/1",
-        b"refs/sor/parked/feature/x/12",
-        b"refs/sor/parked/HEAD/3",
+        b"refs/ord/parked/main/1",
+        b"refs/ord/parked/feature/x/12",
+        b"refs/ord/parked/HEAD/3",
         b"refs/tags/v1",
         b"refs/tags/release/v1.0.0",
         b"refs/remotes/origin/main",
@@ -282,11 +282,11 @@ fn git_sync_record_accepts_only_managed_ref_names() {
         b"refs/remotes//main",
         b"refs/remotes/origin/HEAD",
         b"refs/notes/commits",
-        b"refs/sor/other",
-        b"refs/sor/parked/main",
-        b"refs/sor/parked/main/",
-        b"refs/sor/parked//1",
-        b"refs/sor/parked/main/x1",
+        b"refs/ord/other",
+        b"refs/ord/parked/main",
+        b"refs/ord/parked/main/",
+        b"refs/ord/parked//1",
+        b"refs/ord/parked/main/x1",
     ] {
         assert!(GitSyncRecord::new(
             ObjectFormat::Sha1,
@@ -304,13 +304,13 @@ fn git_sync_record_accepts_only_managed_ref_names() {
 }
 
 #[test]
-fn parse_commit_body_reads_parents_multiline_headers_and_sor_change() {
+fn parse_commit_body_reads_parents_multiline_headers_and_ord_change() {
     let tree = "11".repeat(20);
     let parent1 = "22".repeat(20);
     let parent2 = "33".repeat(20);
     let change = "z".repeat(32);
     let body = format!(
-        "tree {tree}\nparent {parent1}\nparent {parent2}\nauthor A <a@example> 111 +0000\ncommitter C <c@example> 1234567890 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n first continuation\n second continuation\nsor-change {change}\n\nmessage line\nsecond\n"
+        "tree {tree}\nparent {parent1}\nparent {parent2}\nauthor A <a@example> 111 +0000\ncommitter C <c@example> 1234567890 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n first continuation\n second continuation\nord-change {change}\n\nmessage line\nsecond\n"
     );
     let parsed = parse_commit_body(ObjectFormat::Sha1, body.as_bytes()).unwrap();
     assert_eq!(hex::encode(parsed.tree.bytes()), tree);
@@ -320,14 +320,14 @@ fn parse_commit_body_reads_parents_multiline_headers_and_sor_change() {
     assert_eq!(parsed.author, b"A <a@example> 111 +0000");
     assert_eq!(parsed.committer, b"C <c@example> 1234567890 +0000");
     assert_eq!(parsed.committer_time, Some(1234567890));
-    assert_eq!(parsed.sor_change, Some(ChangeId([0; 16])));
+    assert_eq!(parsed.ord_change, Some(ChangeId([0; 16])));
     assert_eq!(parsed.message, b"message line\nsecond\n");
 
     let malformed = body.replace(&change, "not-a-change-id");
     assert_eq!(
         parse_commit_body(ObjectFormat::Sha1, malformed.as_bytes())
             .unwrap()
-            .sor_change,
+            .ord_change,
         None
     );
 }
@@ -478,15 +478,15 @@ fn parse_commit_body_rejects_bad_header_structure() {
     );
 }
 
-/// Pins how `parse_commit_body` treats repeated `sor-change` headers and
+/// Pins how `parse_commit_body` treats repeated `ord-change` headers and
 /// continuation lines: the last header wins unless a continuation line
 /// follows it, and the first optional header must be a real header.
 #[test]
-fn parse_commit_body_sor_change_headers_and_continuations() {
-    fn sor_change_of(text: &str) -> Option<ChangeId> {
+fn parse_commit_body_ord_change_headers_and_continuations() {
+    fn ord_change_of(text: &str) -> Option<ChangeId> {
         parse_commit_body(ObjectFormat::Sha1, text.as_bytes())
             .unwrap()
-            .sor_change
+            .ord_change
     }
 
     let valid = "z".repeat(32);
@@ -498,15 +498,15 @@ fn parse_commit_body_sor_change_headers_and_continuations() {
     head.push_str("\nauthor A <a@example> 1 +0000\ncommitter C <c@example> 2 +0000\n");
     // Valid, then malformed: the later header wins, so there is no
     // Change_ID.
-    let text = format!("{head}sor-change {valid}\nsor-change {malformed}\n\nmessage\n");
-    assert_eq!(sor_change_of(&text), None);
+    let text = format!("{head}ord-change {valid}\nord-change {malformed}\n\nmessage\n");
+    assert_eq!(ord_change_of(&text), None);
     // Malformed, then valid: the later header wins again.
-    let text = format!("{head}sor-change {malformed}\nsor-change {valid}\n\nmessage\n");
-    assert_eq!(sor_change_of(&text), Some(ChangeId([0; 16])));
+    let text = format!("{head}ord-change {malformed}\nord-change {valid}\n\nmessage\n");
+    assert_eq!(ord_change_of(&text), Some(ChangeId([0; 16])));
     // A continuation line makes the header multi-line, so it holds no
     // Change_ID.
-    let text = format!("{head}sor-change {valid}\n more\n\nmessage\n");
-    assert_eq!(sor_change_of(&text), None);
+    let text = format!("{head}ord-change {valid}\n more\n\nmessage\n");
+    assert_eq!(ord_change_of(&text), None);
     // A continuation line may not come before any optional header.
     let text = format!("{head} more\n\nmessage\n");
     assert_eq!(

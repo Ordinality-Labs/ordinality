@@ -433,9 +433,9 @@ fn sor_alias(name: &[u8]) -> bool {
         Ok(s) => fold(s).into_bytes(),
         Err(_) => trimmed.to_ascii_uppercase(),
     };
-    folded == b".SOR"
+    folded == b".ORD"
         || folded
-            .strip_prefix(b"SOR~")
+            .strip_prefix(b"ORD~")
             .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
 }
 
@@ -446,7 +446,7 @@ fn sor_alias_in_path(path: &[u8]) -> bool {
 fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
     sor_alias_in_path(path).then(|| {
         format!(
-            "imported commit {} leaves Git path {} inside .sor as a foreign entry",
+            "imported commit {} leaves Git path {} inside .ord as a foreign entry",
             hex::encode(commit.bytes()),
             escape(path)
         )
@@ -1292,7 +1292,7 @@ fn filter_wc_state(repo: &Repo, tree: &ObjectId) -> Result<(), CliError> {
 pub struct ImportSummary {
     /// Number of Git commits imported into the repository.
     pub commits: usize,
-    /// Parked Git refs created during import (for example, `refs/sor/parked/main/1`).
+    /// Parked Git refs created during import (for example, `refs/ord/parked/main/1`).
     pub parked_refs: Vec<Vec<u8>>,
 }
 
@@ -1509,11 +1509,11 @@ fn prepare_import(
             print_warning(warning);
         }
 
-        let takes_working_id = parsed.sor_change.is_none()
+        let takes_working_id = parsed.ord_change.is_none()
             && wc_first_git.is_some()
             && git_parents.first() == wc_first_git
             && !used_working_change;
-        let change_id = if let Some(id) = parsed.sor_change {
+        let change_id = if let Some(id) = parsed.ord_change {
             id
         } else if takes_working_id {
             old_working.id
@@ -1731,7 +1731,7 @@ fn resolve_fast_state(
 /// Reports whether colocated Git refs or `HEAD` have drifted from the last
 /// recorded sync point and would be imported by `commands::prepare`.
 ///
-/// Strictly read-only: never invokes mutating Git commands or writes to `.sor/`.
+/// Strictly read-only: never invokes mutating Git commands or writes to `.ord/`.
 /// Returns `Ok(false)` if the repository is not colocated or if Git is
 /// unavailable or refuses ownership.
 pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
@@ -1780,7 +1780,7 @@ fn state_is_stale(state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
 }
 
 /// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
-/// recorded `GitSyncRecord` without mutating `.ord`/`.sor`, the working copy,
+/// recorded `GitSyncRecord` without mutating `.ord`, the working copy,
 /// or `.git`, and writes a warning to `stderr` when stale.
 pub(crate) fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
     if matches!(has_pending_import(repo, idx), Ok(true)) {

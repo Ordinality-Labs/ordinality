@@ -13,7 +13,7 @@ use crate::common::git::{git, git_ok, git_text, init_git, ok, ord_command};
 use crate::common::OrdHarness;
 
 const FAULT_EXIT: i32 = 86;
-const MARKER: &str = ".sor/git/export-pending";
+const MARKER: &str = ".ord/git/export-pending";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn colocated(name: &str) -> OrdHarness {

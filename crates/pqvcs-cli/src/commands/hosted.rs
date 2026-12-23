@@ -86,7 +86,7 @@ pub enum HostedCommand {
     Unenroll(UnenrollArgs),
     /// Show the installed enrollment pin and sync state.
     Status(StatusArgs),
-    /// Validate and install a trusted policy publisher public key into `.sor/signers/`.
+    /// Validate and install a trusted policy publisher public key into `.ord/signers/`.
     TrustPublisher(TrustPublisherArgs),
     /// Verify and activate a signed policy release from a local file.
     PolicyImport(PolicyImportArgs),
@@ -175,7 +175,7 @@ pub struct PolicyImportArgs {
     pub json: bool,
 }
 
-/// Complete enrollment input. Repository identity is read from `.sor/config`;
+/// Complete enrollment input. Repository identity is read from `.ord/config`;
 /// every hosted identity and opt-in remains explicit on the command line.
 #[derive(Debug, Args)]
 pub struct EnrollmentArgs {

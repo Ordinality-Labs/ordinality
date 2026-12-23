@@ -104,7 +104,7 @@ fn git_section_escapes_refs_paths_and_reports_git_state() {
     let branch = b"refs/heads/fe\x1bature".to_vec();
     let mut refs = BTreeMap::new();
     refs.insert(branch.clone(), id.clone());
-    let parked_ref = b"refs/sor/parked/main/1".to_vec();
+    let parked_ref = b"refs/ord/parked/main/1".to_vec();
     refs.insert(parked_ref.clone(), id.clone());
     let revision = ObjectId::of_encoded(f.repo.config().hash, b"revision");
     let view = View::new(
@@ -137,7 +137,7 @@ fn git_section_escapes_refs_paths_and_reports_git_state() {
     assert!(out.contains("  branch: fe\\x1bature\n"), "{out}");
     assert!(out.contains("  HEAD: abababababab\n"), "{out}");
     assert!(
-        out.contains("  parked branch parked:main:1: refs/sor/parked/main/1 abababababab\n"),
+        out.contains("  parked branch parked:main:1: refs/ord/parked/main/1 abababababab\n"),
         "{out}"
     );
     assert!(out.contains("  index update: pending"), "{out}");

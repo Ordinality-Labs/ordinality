@@ -116,7 +116,7 @@ enum Command {
     Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
-    /// Inspect or update repository configuration in `.sor/config`.
+    /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
     Config(ConfigCommand),
     /// Create, warrant, verify, protect, or show proof bundles.
