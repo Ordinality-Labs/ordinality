@@ -206,11 +206,13 @@ fi
 
 run_staged_rustfmt() {
     "$1" - <<'PY'
+import concurrent.futures
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 
 try:
     import tomllib
@@ -218,6 +220,81 @@ except ImportError:
     tomllib = None
 
 RUSTFMT_CONFIGS = {"rustfmt.toml", ".rustfmt.toml"}
+DEFAULT_MAX_CMD_CHARS = 24_000
+
+
+def balance_buckets(files_with_sizes, bucket_count):
+    if not files_with_sizes:
+        return []
+    num_buckets = max(1, min(bucket_count, len(files_with_sizes)))
+    ordered = sorted(files_with_sizes, key=lambda item: (-item[1], item[0]))
+    buckets = [[] for _ in range(num_buckets)]
+    loads = [0] * num_buckets
+    for rel_path, size_bytes in ordered:
+        lightest_idx = min(range(num_buckets), key=lambda idx: (loads[idx], idx))
+        buckets[lightest_idx].append(rel_path)
+        loads[lightest_idx] += size_bytes
+    return [bucket for bucket in buckets if bucket]
+
+
+def arg_cmd_len(arg):
+    # Account for separating space and potential quoting on Windows.
+    return len(arg) + 3
+
+
+def chunk_bucket(base_cmd, files, max_cmd_chars=DEFAULT_MAX_CMD_CHARS):
+    if not files:
+        return []
+    base_len = sum(arg_cmd_len(arg) for arg in base_cmd)
+    chunks = []
+    current_chunk = []
+    current_len = base_len
+    for rel_path in files:
+        al = arg_cmd_len(rel_path)
+        if current_chunk and current_len + al > max_cmd_chars:
+            chunks.append(current_chunk)
+            current_chunk = [rel_path]
+            current_len = base_len + al
+        else:
+            current_chunk.append(rel_path)
+            current_len += al
+    if current_chunk:
+        chunks.append(current_chunk)
+    return chunks
+
+
+def build_tmp_prefixes(tmp_dir):
+    candidates = set()
+    for root in (tmp_dir, os.path.realpath(tmp_dir)):
+        raw = root.rstrip("/\\")
+        if not raw:
+            continue
+        posix = raw.replace("\\", "/")
+        for base in (raw, posix):
+            candidates.add(base + os.sep)
+            candidates.add(base + "/")
+            if os.name == "nt":
+                candidates.add("\\\\?\\" + base + "\\")
+                candidates.add("//?/" + base + "/")
+    return sorted(candidates, key=len, reverse=True)
+
+
+def remap_tmp_paths(text, prefixes):
+    for prefix in prefixes:
+        text = text.replace(prefix, "")
+    return text
+
+
+def resolve_worker_count():
+    override = os.environ.get("ORD_PRE_COMMIT_RUSTFMT_WORKERS", "").strip()
+    if override:
+        try:
+            parsed = int(override)
+            if parsed >= 1:
+                return parsed
+        except ValueError:
+            pass
+    return os.cpu_count() or 1
 
 
 def check_manifest_bytes(raw, is_root, root_ws_edition_2021):
@@ -324,17 +401,45 @@ def main():
                 return 2
             staged_rs.append(rel_path)
 
-    worktree_manifests = []
-    for root, dirs, files in os.walk("."):
-        dirs[:] = [d for d in dirs if d not in (".git", "target")]
-        for name in files:
-            if name in RUSTFMT_CONFIGS:
-                return 2
-            if name == "Cargo.toml":
-                rel = os.path.normpath(os.path.join(root, name)).replace("\\", "/")
-                if rel.startswith("./"):
-                    rel = rel[2:]
-                worktree_manifests.append(rel)
+    ls_res = subprocess.run(
+        [
+            "git",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "Cargo.toml",
+            "*/Cargo.toml",
+            "rustfmt.toml",
+            "*/rustfmt.toml",
+            ".rustfmt.toml",
+            "*/.rustfmt.toml",
+        ],
+        capture_output=True,
+    )
+    if ls_res.returncode != 0:
+        return 2
+
+    ls_parts = ls_res.stdout.split(b"\0")
+    if ls_parts and ls_parts[-1] == b"":
+        ls_parts.pop()
+
+    worktree_manifests = set()
+    for raw_path in ls_parts:
+        try:
+            rel = raw_path.decode("utf-8")
+        except UnicodeDecodeError:
+            return 2
+        rel = rel.replace("\\", "/")
+        if rel.startswith("./"):
+            rel = rel[2:]
+        base = os.path.basename(rel)
+        if base in RUSTFMT_CONFIGS:
+            return 2
+        if base == "Cargo.toml":
+            worktree_manifests.add(rel)
 
     root_ws_edition_2021 = False
     any_inherits_ws = False
@@ -387,27 +492,111 @@ def main():
         print("==> [pre-commit] no staged .rs files; skipping rustfmt", flush=True)
         return 0
 
-    print("==> [pre-commit] rustfmt --check (staged .rs)", flush=True)
-    failed = False
     for rel_path in staged_rs:
-        blob_res = subprocess.run(["git", "show", f":{rel_path}"], capture_output=True)
-        if blob_res.returncode != 0:
+        if "\n" in rel_path or "\r" in rel_path:
             return 2
-        fmt_res = subprocess.run(
-            [shutil.which("rustfmt") or "rustfmt", "--edition", "2021", "--check"],
-            input=blob_res.stdout,
-            capture_output=True,
-        )
-        if fmt_res.returncode != 0 or fmt_res.stdout:
-            failed = True
-            if fmt_res.stdout:
-                sys.stdout.write(
-                    fmt_res.stdout.decode("utf-8", errors="replace").replace("<stdin>", rel_path)
-                )
-            if fmt_res.stderr:
-                sys.stderr.write(
-                    fmt_res.stderr.decode("utf-8", errors="replace").replace("<stdin>", rel_path)
-                )
+        if os.path.isabs(rel_path) or ".." in rel_path.split("/"):
+            return 2
+
+    batch_input = "".join(f":{rel_path}\n" for rel_path in staged_rs).encode("utf-8")
+    cat_res = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        input=batch_input,
+        capture_output=True,
+    )
+    if cat_res.returncode != 0:
+        return 2
+
+    stdout = cat_res.stdout
+    pos = 0
+    extracted = []
+    for rel_path in staged_rs:
+        nl = stdout.find(b"\n", pos)
+        if nl == -1:
+            return 2
+        header = stdout[pos:nl].decode("utf-8", errors="replace").split()
+        pos = nl + 1
+        if len(header) != 3 or header[1] != "blob":
+            return 2
+        try:
+            size = int(header[2])
+        except ValueError:
+            return 2
+        if size < 0 or pos + size > len(stdout):
+            return 2
+        blob = stdout[pos : pos + size]
+        pos += size
+        if pos >= len(stdout) or stdout[pos : pos + 1] != b"\n":
+            return 2
+        pos += 1
+        extracted.append((rel_path, blob))
+    if pos != len(stdout):
+        return 2
+
+    rustfmt_bin = shutil.which("rustfmt") or "rustfmt"
+    base_cmd = [
+        rustfmt_bin,
+        "--edition",
+        "2021",
+        "--check",
+        "--config",
+        "skip_children=true",
+    ]
+    workers = resolve_worker_count()
+
+    print("==> [pre-commit] rustfmt --check (staged .rs)", flush=True)
+    with tempfile.TemporaryDirectory(prefix="ord-pre-commit-fmt-") as tmp_dir:
+        files_with_sizes = []
+        for rel_path, blob in extracted:
+            dest = os.path.join(tmp_dir, *rel_path.split("/"))
+            parent = os.path.dirname(dest)
+            try:
+                if parent:
+                    os.makedirs(parent, exist_ok=True)
+                with open(dest, "wb") as handle:
+                    handle.write(blob)
+            except OSError:
+                return 2
+            files_with_sizes.append((rel_path, len(blob)))
+
+        commands = []
+        for bucket in balance_buckets(files_with_sizes, workers):
+            for chunk in chunk_bucket(base_cmd, bucket, DEFAULT_MAX_CMD_CHARS):
+                commands.append(base_cmd + chunk)
+
+        max_workers = max(1, min(workers, len(commands)))
+        results = [None] * len(commands)
+
+        def run_one(index, command):
+            proc = subprocess.run(
+                command,
+                cwd=tmp_dir,
+                capture_output=True,
+            )
+            return index, proc.returncode, proc.stdout, proc.stderr
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [
+                executor.submit(run_one, idx, cmd)
+                for idx, cmd in enumerate(commands)
+            ]
+            for future in concurrent.futures.as_completed(futures):
+                idx, rc, out, err = future.result()
+                results[idx] = (rc, out, err)
+
+        prefixes = build_tmp_prefixes(tmp_dir)
+        failed = False
+        for rc, out, err in results:
+            if rc != 0 or out:
+                failed = True
+                if out:
+                    sys.stdout.write(
+                        remap_tmp_paths(out.decode("utf-8", errors="replace"), prefixes)
+                    )
+                if err:
+                    sys.stderr.write(
+                        remap_tmp_paths(err.decode("utf-8", errors="replace"), prefixes)
+                    )
 
     if failed:
         print("FAILED [pre-commit]: rustfmt --check (staged .rs)", file=sys.stderr)
