@@ -3,7 +3,7 @@
 
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -18,7 +18,11 @@ use super::{io_err, open_file_nofollow, FileAccess};
 /// How long a command waits for the lock (Requirement 6.8).
 pub(super) const LOCK_WAIT: Duration = Duration::from_secs(30);
 /// How often a waiting command retries the lock.
+#[cfg(not(test))]
 const LOCK_POLL: Duration = Duration::from_millis(100);
+/// Shorter retry cadence in unit tests so lock-contention tests stay fast.
+#[cfg(test)]
+const LOCK_POLL: Duration = Duration::from_millis(5);
 /// Grace period before emitting a delayed wait notice on stderr.
 const LOCK_WAIT_NOTICE_DELAY: Duration = Duration::from_secs(1);
 /// Sibling metadata file recording best-effort write-lock holder info.
@@ -270,6 +274,80 @@ fn format_wait_notice(lock_path: &str, mode: LockMode, holder: Option<&LockHolde
     }
 }
 
+#[cfg(test)]
+pub(super) mod lock_would_block_hook {
+    use std::cell::RefCell;
+
+    type Hook = Box<dyn FnMut()>;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::repo) struct Guard(Option<Hook>);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOOK.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+
+    pub(in crate::repo) fn install(hook: impl FnMut() + 'static) -> Guard {
+        let prev = HOOK.with(|slot| slot.borrow_mut().replace(Box::new(hook)));
+        Guard(prev)
+    }
+
+    pub(super) fn notify() {
+        HOOK.with(|slot| {
+            if let Some(hook) = slot.borrow_mut().as_mut() {
+                hook();
+            }
+        });
+    }
+}
+
+/// Holds the `.ord/lock` file handle and best-effort removes `.ord/lock.owner`
+/// on drop while the OS lock is still held.
+#[derive(Debug)]
+pub(super) struct RepoLock {
+    dir: PathBuf,
+    owns_lock_owner: bool,
+    _file: File,
+}
+
+impl RepoLock {
+    pub(super) fn acquire(
+        dir: &Path,
+        path: &Path,
+        file: File,
+        mode: LockMode,
+        wait: Duration,
+        options: &LockOptions,
+    ) -> Result<Self, CliError> {
+        let locked = lock_open_file(dir, path, file, mode, wait, options.suppress_wait_notice)?;
+        let owns_lock_owner = if mode == LockMode::Write {
+            let cmd = options.command_name.as_deref().unwrap_or("ord");
+            write_lock_owner(dir, mode, cmd);
+            true
+        } else {
+            false
+        };
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            owns_lock_owner,
+            _file: locked,
+        })
+    }
+}
+
+impl Drop for RepoLock {
+    fn drop(&mut self) {
+        if self.owns_lock_owner {
+            let _ = fs::remove_file(self.dir.join(LOCK_OWNER_FILE));
+        }
+    }
+}
+
 /// Takes the lock on an already-opened lock file, retrying every 100 ms until
 /// `wait` is up. Emits at most one delayed stderr wait notice after
 /// [`LOCK_WAIT_NOTICE_DELAY`] unless suppressed or `wait <= LOCK_WAIT_NOTICE_DELAY`.
@@ -316,6 +394,8 @@ pub(super) fn lock_open_file_with_notice(
         match tried {
             Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                lock_would_block_hook::notify();
                 let elapsed = started.elapsed();
                 if elapsed >= wait {
                     let holder = read_lock_owner(dir).map(Box::new);

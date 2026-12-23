@@ -116,6 +116,11 @@ pub enum CliError {
     /// source revision.
     #[error("path not found: {}", crate::display::escape(.0))]
     PathNotFound(Vec<u8>),
+    /// `ord restore --from` resolved to the working-copy revision (`@`).
+    #[error(
+        "cannot restore from the working copy (@); pass '--from @-' or omit '--from' to restore from the parent revision"
+    )]
+    RestoreFromWorkingCopy,
     /// A file inspection command targeted a conflicted path.
     #[error(
         "path is conflicted: {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
@@ -333,6 +338,7 @@ impl CliError {
             Self::NothingToUndo => "nothing_to_undo",
             Self::NothingToRedo => "nothing_to_redo",
             Self::PathNotFound(_) => "path_not_found",
+            Self::RestoreFromWorkingCopy => "restore_from_working_copy",
             Self::PathConflicted(_) => "path_conflicted",
             Self::BinaryFile(_) => "binary_file",
             Self::UnknownRevision(_) => "unknown_revision",
@@ -598,5 +604,14 @@ mod tests {
         assert!(shown.contains("holder details unavailable"), "{shown}");
         assert!(shown.contains("--lock-timeout"), "{shown}");
         assert_eq!(err.stable_kind(), "locked");
+    }
+
+    #[test]
+    fn restore_from_working_copy_hints_parent_and_has_stable_kind() {
+        let err = CliError::RestoreFromWorkingCopy;
+        let shown = err.to_string();
+        assert!(shown.contains("--from @-"), "{shown}");
+        assert!(shown.contains("omit '--from'"), "{shown}");
+        assert_eq!(err.stable_kind(), "restore_from_working_copy");
     }
 }

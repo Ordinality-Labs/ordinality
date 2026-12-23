@@ -27,13 +27,13 @@ use crate::wc::portable::{NameFolding, Normalization};
 
 mod lock;
 
-use self::lock::{lock_open_file, write_lock_owner, LOCK_WAIT};
 #[cfg(test)]
-use self::lock::{lock_open_file_with_notice, lock_wait};
+use self::lock::{lock_open_file_with_notice, lock_wait, lock_would_block_hook};
 pub use self::lock::{
     parse_lock_timeout, read_lock_owner, resolve_lock_wait, LockHolder, LockMode, LockOptions,
     LOCK_OWNER_FILE, LOCK_TIMEOUT_ENV, LOCK_WAIT_ENV,
 };
+use self::lock::{RepoLock, LOCK_WAIT};
 
 /// The repository directory's name (`Repo_Dir`).
 const REPO_DIR: &str = ".ord";
@@ -294,18 +294,8 @@ pub struct Repo {
     config: Config,
     store: FsStore,
     mode: LockMode,
-    /// Whether this handle wrote `.ord/lock.owner` and should best-effort remove it on drop.
-    owns_lock_owner: bool,
     /// Holds the lock until the `Repo` is dropped, or the process dies.
-    _lock: File,
-}
-
-impl Drop for Repo {
-    fn drop(&mut self) {
-        if self.owns_lock_owner {
-            let _ = fs::remove_file(self.dir.join(LOCK_OWNER_FILE));
-        }
-    }
+    _lock: RepoLock,
 }
 
 impl Repo {
@@ -562,28 +552,13 @@ impl Repo {
         // Config first, so a repository that must not run is refused without
         // waiting for its lock.
         let config = read_config_from_file(&files.config_path, files.config_file)?;
-        let lock = lock_open_file(
-            dir,
-            &files.lock_path,
-            files.lock_file,
-            mode,
-            wait,
-            options.suppress_wait_notice,
-        )?;
-        let owns_lock_owner = if mode == LockMode::Write {
-            let cmd = options.command_name.as_deref().unwrap_or("ord");
-            write_lock_owner(dir, mode, cmd);
-            true
-        } else {
-            false
-        };
+        let lock = RepoLock::acquire(dir, &files.lock_path, files.lock_file, mode, wait, options)?;
         Ok(Self {
             root: root.to_path_buf(),
             dir: dir.to_path_buf(),
             store: FsStore::new(dir, config.hash),
             config,
             mode,
-            owns_lock_owner,
             _lock: lock,
         })
     }

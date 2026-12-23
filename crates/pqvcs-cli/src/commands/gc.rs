@@ -136,9 +136,10 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
     let mut unreachable_loose: Vec<ObjectId> = Vec::new();
     let mut unreachable_loose_bytes: u64 = 0;
 
+    let pack_snapshot = store.pack_index_snapshot()?;
     for (id, len) in loose {
         if reachable.contains(&id) {
-            if store.pack_contains(&id)? {
+            if pack_snapshot.contains(&id)? {
                 redundant_loose.push(id);
                 redundant_loose_bytes = redundant_loose_bytes.saturating_add(len);
             } else {
