@@ -626,27 +626,18 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
         let current_wc = view.working_copy(self.repo.workspace())?;
-        let mut roots = Vec::with_capacity(if query.all {
+        let roots: Vec<ObjectId> = if query.all {
+            let remote = self.ensure_git_metadata()?.mapping.remote_branches();
             view.workspaces()
-                .len()
-                .saturating_add(view.branches().len())
-                .saturating_add(view.tags().len())
+                .iter()
+                .chain(view.branches())
+                .chain(view.tags())
+                .map(|(_, rev)| rev.clone())
+                .chain(remote.into_values())
+                .collect()
         } else {
-            1
-        });
-        if query.all {
-            roots.extend(view.workspaces().iter().map(|(_, rev)| rev.clone()));
-            roots.extend(view.branches().iter().map(|(_, rev)| rev.clone()));
-            roots.extend(view.tags().iter().map(|(_, rev)| rev.clone()));
-            roots.extend(
-                self.ensure_git_metadata()?
-                    .mapping
-                    .remote_branches()
-                    .into_values(),
-            );
-        } else {
-            roots.push(current_wc.clone());
-        }
+            vec![current_wc.clone()]
+        };
 
         let grep_needle = query.grep.map(str::to_lowercase);
         let author_needle = query.author.map(str::to_lowercase);
