@@ -1257,13 +1257,34 @@ try {
         $firewallBin = Join-Path (Join-Path $targetDir "debug") $firewallExeName
         $pythonCommand = Resolve-PythonCommand "the static Python conformance, corpus, and M8 lab tests"
 
-        # Worker A: formatting and cargo-deny policy checks (do not lock target/).
+        $staticMetadataPath = Join-Path $staticTmpDir "cargo-metadata.json"
+        Step "cargo metadata (shared static graph)" {
+            $metadata = $null
+            $offlineOk = $false
+            try {
+                $metadata = & {
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features --offline 2>$null
+                }
+                $offlineOk = ($LASTEXITCODE -eq 0)
+            } catch {
+                $offlineOk = $false
+            }
+            if (-not $offlineOk) {
+                $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
+                if ($LASTEXITCODE -ne 0) {
+                    return
+                }
+            }
+            [IO.File]::WriteAllText($staticMetadataPath, ($metadata -join "`n"), [Text.UTF8Encoding]::new($false))
+        }
+
+        # Worker A: formatting and cargo-deny policy checks (do not lock target/ or package cache).
         $workerA = Start-Job -ScriptBlock {
-            param([string]$root, [string]$tmpDir, [string[]]$wrapperArgs, [string]$pyCmd)
+            param([string]$root, [string]$tmpDir, [string]$metadataPath, [string]$pyCmd)
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
             Set-Location -LiteralPath $root
-            if ($null -eq $wrapperArgs) { $wrapperArgs = @() }
 
             function Invoke-BgStep([string]$prefix, [scriptblock]$cmd) {
                 $logPath = "$prefix.log"
@@ -1282,20 +1303,10 @@ try {
                 [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
             }
 
-            Invoke-BgStep (Join-Path $tmpDir "fmt") { & $pyCmd scripts/check_fmt.py }
+            Invoke-BgStep (Join-Path $tmpDir "fmt") { & $pyCmd scripts/check_fmt.py --metadata-path $metadataPath }
 
             Invoke-BgStep (Join-Path $tmpDir "deny") {
-                $denyArgs = @()
-                if ($wrapperArgs.Count -gt 0) {
-                    $denyMetaPath = Join-Path $tmpDir "deny-metadata.json"
-                    $metadata = cargo metadata @wrapperArgs --locked --format-version 1 --all-features
-                    if ($LASTEXITCODE -ne 0) {
-                        return
-                    }
-                    [IO.File]::WriteAllText($denyMetaPath, ($metadata -join "`n"), [Text.UTF8Encoding]::new($false))
-                    $denyArgs += @("--metadata-path", $denyMetaPath)
-                }
-                $denyArgs += @("--locked", "--all-features", "check")
+                $denyArgs = @("--metadata-path", $metadataPath, "--locked", "--all-features", "check")
                 for ($attempt = 1; $attempt -le 3; $attempt++) {
                     cargo deny @denyArgs
                     $denyExit = $LASTEXITCODE
@@ -1307,31 +1318,32 @@ try {
                     }
                 }
             }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $cargoWrapperArgs, $pythonCommand)
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $staticMetadataPath, $pythonCommand)
 
         # Worker B: prebuilt firewall binary and Python conformance/corpus/M8 lab suites.
         # Run independent checks concurrently with a bounded RunspacePool (longest first)
         # while flushing results in exact deterministic order below.
         $workerBJobs = Get-BoundedBgJobLimit
         $workerB = Start-Job -ScriptBlock {
-            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$pyCmd, [int]$maxJobs)
+            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$metadataPath, [string]$pyCmd, [int]$maxJobs)
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
+            $env:PYTHONDONTWRITEBYTECODE = "1"
             Set-Location -LiteralPath $root
 
             $stepSpecs = @(
                 @{ Prefix = (Join-Path $tmpDir "m9_corpus"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") },
                 @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") },
-                @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
                 @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pyCmd; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
-                @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @(".") },
+                @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
+                @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @("--metadata-path", $metadataPath, ".") },
                 @{ Prefix = (Join-Path $tmpDir "m8_lab"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/m8-lab", "-p", "test_*.py") },
                 @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
                 @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
                 @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pyCmd; Args = @("scripts/check-legacy-names.py") },
                 @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pyCmd; Args = @("scripts/check-no-path-attrs.py") },
                 @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pyCmd; Args = @("scripts/check-wildcard-reexports.py") },
-                @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pyCmd; Args = @("scripts/check-file-size-ratchet.py") },
+                @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pyCmd; Args = @("scripts/check-file-size-ratchet.py", "--check-slack") },
                 @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pyCmd; Args = @("scripts/check-cli-docs-coverage.py") },
                 @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pyCmd; Args = @("scripts/automation/stitch_snapshot.py", "check") },
                 @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") }
@@ -1388,7 +1400,7 @@ try {
                 try { $pool.Close() } catch {}
                 try { $pool.Dispose() } catch {}
             }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $pythonCommand, $workerBJobs)
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $staticMetadataPath, $pythonCommand, $workerBJobs)
 
         $staticJobs = @($workerA, $workerB)
 
@@ -1645,7 +1657,8 @@ if not fail_closed:
             $workerStaticSteps.Add(@{ Name = "cargo fmt --check"; Prefix = (Join-Path $staticTmpDir "fmt"); Script = "scripts/check_fmt.py"; Args = $existingArgs })
             $workerStaticSteps.Add(@{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names"); Script = "scripts/check-legacy-names.py"; Args = $existingArgs })
             $workerStaticSteps.Add(@{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs"); Script = "scripts/check-no-path-attrs.py"; Args = $existingArgs })
-            $workerStaticSteps.Add(@{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet"); Script = "scripts/check-file-size-ratchet.py"; Args = $existingArgs })
+            $ratchetArgs = @("--check-slack") + $existingArgs
+            $workerStaticSteps.Add(@{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet"); Script = "scripts/check-file-size-ratchet.py"; Args = $ratchetArgs })
             if (-not $workerScoped -or $wildcardArgs.Count -gt 0) {
                 $workerStaticSteps.Add(@{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports"); Script = "scripts/check-wildcard-reexports.py"; Args = $wildcardArgs })
             }
@@ -1734,7 +1747,7 @@ if not fail_closed:
     }
     if (Test-StepEnabled "FileSizeRatchet") {
         $pythonCommand = Resolve-PythonCommand "the file-size ratchet check"
-        Step "file-size ratchet" { & $pythonCommand scripts/check-file-size-ratchet.py }
+        Step "file-size ratchet" { & $pythonCommand scripts/check-file-size-ratchet.py --check-slack }
     }
     if (Test-StepEnabled "BuildFirewall") {
         if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
@@ -1799,11 +1812,22 @@ if not fail_closed:
         $originalReplayBin = $env:ORD_M8_REPLAY_BIN
         try {
             if (-not $hadReplayBin -or [string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) {
-                $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Get-Location).Path "target" }
-                $ordCandidate = Join-Path (Join-Path $targetDir "debug") "ord.exe"
-                if (Test-Path -LiteralPath $ordCandidate -PathType Leaf) {
-                    $env:ORD_M8_REPLAY_BIN = $ordCandidate
+                $targetDir = if ($env:CARGO_TARGET_DIR) {
+                    if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $env:CARGO_TARGET_DIR)) }
+                } else {
+                    Join-Path (Get-Location).Path "target"
                 }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                    Record-CargoJsonUnits "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord }
+                } else {
+                    Step "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-cli --bin ord }
+                }
+                $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }
+                $ordCandidate = Join-Path (Join-Path $targetDir "debug") $ordExeName
+                if (-not (Test-Path -LiteralPath $ordCandidate -PathType Leaf)) {
+                    throw "Expected ord binary at $ordCandidate after cargo build -p pqvcs-cli --bin ord."
+                }
+                $env:ORD_M8_REPLAY_BIN = $ordCandidate
             }
             Step "conformance suites (docs/m8 binary)" { & $pythonCommand -m unittest docs/m8/test_qualification_cases.py }
         } finally {

@@ -3,7 +3,9 @@
 
 pub mod absorb;
 pub mod agent;
+pub mod apply;
 pub mod config;
+pub mod diff;
 pub(crate) mod dry_run;
 pub mod duplicate;
 pub(crate) mod editor;

@@ -402,9 +402,15 @@ flush_bg_step() {
 }
 
 run_cargo_deny() {
+    local metadata_path="${1:-}"
+    local deny_args=()
+    if [[ -n "$metadata_path" ]]; then
+        deny_args+=(--metadata-path "$metadata_path")
+    fi
+    deny_args+=(--locked --all-features check)
     local attempt rc=0
     for attempt in 1 2 3; do
-        if cargo deny --locked --all-features check; then
+        if cargo deny "${deny_args[@]}"; then
             return 0
         else
             rc=$?
@@ -416,6 +422,22 @@ run_cargo_deny() {
         fi
     done
     return "$rc"
+}
+
+generate_static_cargo_metadata() {
+    local out_path="$1"
+    local tmp_path="${out_path}.tmp.$$"
+    if cargo metadata --locked --format-version 1 --all-features --offline > "$tmp_path" 2>/dev/null; then
+        mv "$tmp_path" "$out_path"
+        return 0
+    fi
+    rm -f "$tmp_path"
+    if cargo metadata --locked --format-version 1 --all-features > "$tmp_path"; then
+        mv "$tmp_path" "$out_path"
+        return 0
+    fi
+    rm -f "$tmp_path"
+    return 1
 }
 
 run_qualification_adapter() {
@@ -482,18 +504,24 @@ run_m8_binary_conformance_suite() {
     local target_dir ord_bin
     target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
     ord_bin="${ORD_M8_REPLAY_BIN:-}"
-    if [[ -z "$ord_bin" && -x "${target_dir%/}/debug/ord" ]]; then
+    if [[ -z "$ord_bin" ]]; then
         ord_bin="${target_dir%/}/debug/ord"
+        if [[ ! -x "$ord_bin" ]]; then
+            cargo build --locked -q -p pqvcs-cli --bin ord
+        fi
     fi
-    if [[ -n "$ord_bin" ]]; then
-        env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
-    else
-        "$python" -m unittest docs/m8/test_qualification_cases.py
-    fi
+    env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
 }
 
 run_binary_conformance_suites() {
-    step "conformance suites (docs/m8 binary)" run_m8_binary_conformance_suite
+    local target_dir ord_bin
+    target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
+    ord_bin="${ORD_M8_REPLAY_BIN:-}"
+    if [[ -z "$ord_bin" ]]; then
+        step "cargo build (pqvcs-cli)" cargo build --locked -q -p pqvcs-cli --bin ord
+        ord_bin="${target_dir%/}/debug/ord"
+    fi
+    step "conformance suites (docs/m8 binary)" env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
 }
 
 resolve_onramp_bash() {
@@ -641,7 +669,12 @@ if [[ -n "$ci_build" ]]; then
         exit 1
     fi
     mkdir -p "$(dirname "$archive_file")"
-    step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    if command -v zstd >/dev/null 2>&1; then
+        step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+        step "prune unreferenced archive binaries" "$python" scripts/prune_nextest_archive.py --archive "$archive_file"
+    else
+        step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    fi
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
@@ -676,11 +709,13 @@ if [[ -n "$ci_static" ]]; then
     target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
     step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall --no-default-features
     firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
+    static_metadata_json="$static_tmp/cargo-metadata.json"
+    step "cargo metadata (shared static graph)" generate_static_cargo_metadata "$static_metadata_json"
 
-    # Worker A: formatting and cargo-deny policy checks (do not lock target/).
+    # Worker A: formatting and cargo-deny policy checks (do not lock target/ or package cache).
     (
-        run_bg_step "$static_tmp/fmt" "$python" scripts/check_fmt.py
-        run_bg_step "$static_tmp/deny" run_cargo_deny
+        run_bg_step "$static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$static_metadata_json"
+        run_bg_step "$static_tmp/deny" run_cargo_deny "$static_metadata_json"
     ) &
     pid_a=$!
 
@@ -689,24 +724,24 @@ if [[ -n "$ci_static" ]]; then
     # to avoid straggler tails) while flushing logs in exact deterministic order below.
     worker_b_jobs="$(bg_job_limit)"
     (
+        export PYTHONDONTWRITEBYTECODE=1
         bg_pool_pids=()
         trap bg_pool_cleanup EXIT INT TERM
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m8_static" run_m8_static_conformance_suites
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/experiment2" bash scripts/experiment-2/selftest.sh
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" .
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m8_static" run_m8_static_conformance_suites
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" --metadata-path "$static_metadata_json" .
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m5" "$python" -m unittest discover -s docs/m5 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m6" "$python" -m unittest discover -s docs/m6 -p 'test_*.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
@@ -789,7 +824,6 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "CLI user-guide documentation coverage" "$static_tmp/cli_docs" || bg_rc=$?
     flush_bg_step "M8 lab harness unit tests" "$static_tmp/m8_lab" || bg_rc=$?
     flush_bg_step "M9 corpus, schema and byte-identical tests" "$static_tmp/m9_corpus" || bg_rc=$?
-    flush_bg_step "automation and snapshot contract tests" "$static_tmp/automation_tests" || bg_rc=$?
     flush_bg_step "context doc and snapshot drift check" "$static_tmp/snapshot_drift" || bg_rc=$?
     flush_bg_step "artifact JSON Schema validation" "$static_tmp/artifact_schemas" || bg_rc=$?
     flush_bg_step "parallel rustfmt helper unit tests" "$static_tmp/check_fmt_tests" || bg_rc=$?
@@ -879,7 +913,7 @@ if [[ -n "$ci_shard" ]]; then
         if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
             printf '\033[36m==> offline cargo metadata cache warm; skipping cargo fetch\033[0m\n'
         elif [[ -n "$archive_file" && "$ci_shard" != "1" ]]; then
-            if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "count:${ci_shard}/4")"; then
+            if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "hash:${ci_shard}/4")"; then
                 archive_extracted=1
                 if printf '%s' "$list_json" | "$python" -c '
 import json, sys
@@ -918,15 +952,15 @@ sys.exit(1)
     fi
     if [[ -n "$archive_file" ]]; then
         if [[ -n "$archive_extracted" ]]; then
-            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --extracted-archive-dir "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --extracted-archive-dir "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "hash:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         else
-            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "hash:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         fi
         if [[ "$ci_shard" == "1" ]]; then
             step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --extracted-archive-dir "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
         fi
     else
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "hash:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         if [[ "$ci_shard" == "1" ]]; then
             step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
         fi
@@ -1088,7 +1122,7 @@ if not fail_closed:
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py "${worker_existing_files[@]}" &
             worker_pids+=("$!")
-            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py "${worker_existing_files[@]}" &
+            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack "${worker_existing_files[@]}" &
             worker_pids+=("$!")
             if [[ ${#worker_wildcard_files[@]} -gt 0 ]]; then
                 run_bg_step "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py "${worker_wildcard_files[@]}" &
@@ -1103,7 +1137,7 @@ if not fail_closed:
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py &
             worker_pids+=("$!")
-            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py &
+            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack &
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py &
             worker_pids+=("$!")
@@ -1168,7 +1202,7 @@ if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" "$python" scripts/check_fmt.py
     step "legacy naming guard" "$python" scripts/check-legacy-names.py
     step "no #[path] attributes" "$python" scripts/check-no-path-attrs.py
-    step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py
+    step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack
 fi
 step "wildcard re-export check" "$python" scripts/check-wildcard-reexports.py
 step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .

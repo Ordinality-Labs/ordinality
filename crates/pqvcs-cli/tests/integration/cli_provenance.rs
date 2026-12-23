@@ -14,10 +14,10 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
+use crate::common::git::colocated_repo;
 use crate::common::{
     agent_signer as build_agent_signer, current_view, key_store, stderr, stdout, OrdHarness,
 };
-use crate::git_common::init_git;
 
 fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16], workload: &[u8]) -> Signer {
     build_agent_signer(repo, device, run, workload, true)
@@ -249,10 +249,7 @@ fn provenance_fails_on_tampered_operation_log() {
 
 #[test]
 fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
-    let sor = OrdHarness::new("git-trailers");
-    let _ = key_store(&sor);
-    init_git(&sor, "false");
-    ok(ord_command(&sor, &["init"]));
+    let sor = colocated_repo("git-trailers");
 
     // Default config keeps git_provenance_trailers = false.
     let default_get = sor.run(["config", "get", "git_provenance_trailers"]);
@@ -334,4 +331,36 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
     let unset = sor.run(["config", "unset", "git_provenance_trailers"]);
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
     assert_eq!(stdout(&unset), "git_provenance_trailers = false\n");
+}
+
+#[test]
+fn provenance_supports_diff_contains_revset() {
+    let ord = OrdHarness::new("provenance-diff-contains");
+    let _ = key_store(&ord);
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    fs::write(ord.work().join("safe.rs"), b"pub fn safe() {}\n").unwrap();
+    let save_safe = ord.run(["save", "-m", "human safe commit"]);
+    assert_eq!(save_safe.status.code(), Some(0), "{}", stderr(&save_safe));
+
+    let run = [0x88; 16];
+    let _agent_key_hex = record_agent_save(
+        &ord,
+        run,
+        b"local:unsafe-auditor",
+        "driver.rs",
+        b"pub fn raw() { unsafe { /* audited */ } }\n",
+        b"agent unsafe edit",
+    );
+
+    let out = ord.run([
+        "provenance",
+        r#"agent() & diff_contains("unsafe\\s*\\{", "driver.rs")"#,
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let report = stdout(&out);
+    assert!(report.contains("agent unsafe edit"), "{report}");
+    assert!(report.contains("local:unsafe-auditor"), "{report}");
+    assert!(!report.contains("human safe commit"), "{report}");
 }

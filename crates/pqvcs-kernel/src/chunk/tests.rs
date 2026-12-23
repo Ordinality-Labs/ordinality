@@ -1030,3 +1030,331 @@ fn run_pipelined_chunks_propagates_worker_panic_without_deadlock() {
         "expected Io error for worker panic, got {err:?}"
     );
 }
+
+#[test]
+fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
+    struct CountingBatchStore {
+        inner: MemoryStore,
+        put_calls: Cell<usize>,
+        put_batch_calls: Cell<usize>,
+        max_put_batch: Cell<usize>,
+        get_calls: Cell<usize>,
+        get_batch_calls: Cell<usize>,
+        max_get_batch: Cell<usize>,
+    }
+
+    impl CountingBatchStore {
+        fn new() -> Self {
+            Self {
+                inner: MemoryStore::new(HashAlgorithm::Sha384),
+                put_calls: Cell::new(0),
+                put_batch_calls: Cell::new(0),
+                max_put_batch: Cell::new(0),
+                get_calls: Cell::new(0),
+                get_batch_calls: Cell::new(0),
+                max_get_batch: Cell::new(0),
+            }
+        }
+
+        fn reset_counts(&self) {
+            self.put_calls.set(0);
+            self.put_batch_calls.set(0);
+            self.max_put_batch.set(0);
+            self.get_calls.set(0);
+            self.get_batch_calls.set(0);
+            self.max_get_batch.set(0);
+        }
+    }
+
+    impl ObjectStore for CountingBatchStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.put_calls.set(self.put_calls.get() + 1);
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.get_calls.set(self.get_calls.get() + 1);
+            self.inner.get(id)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+
+        fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+            self.put_batch_calls.set(self.put_batch_calls.get() + 1);
+            self.max_put_batch
+                .set(self.max_put_batch.get().max(encoded.len()));
+            self.inner.put_batch(encoded)
+        }
+
+        fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+            self.get_batch_calls.set(self.get_batch_calls.get() + 1);
+            self.max_get_batch
+                .set(self.max_get_batch.get().max(ids.len()));
+            self.inner.get_batch(ids)
+        }
+    }
+
+    struct NonSendReader {
+        inner: io::Cursor<Vec<u8>>,
+        _not_send: Rc<RefCell<()>>,
+    }
+
+    impl io::Read for NonSendReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.inner.read(buf)
+        }
+    }
+
+    // Small chunks over 2 MiB exceed MAX_BATCH_CHUNKS (64), exercising multiple windows.
+    let data = filler(2 * MIB);
+    let params = ChunkerParams {
+        min: 8 << 10,
+        avg: 16 << 10,
+        max: 32 << 10,
+        normalization: 1,
+    };
+
+    let ref_store = MemoryStore::new(HashAlgorithm::Sha384);
+    let expected_id = store_file(&ref_store, HashAlgorithm::Sha384, &data, &params).unwrap();
+
+    let store = CountingBatchStore::new();
+    let reader = NonSendReader {
+        inner: io::Cursor::new(data.clone()),
+        _not_send: Rc::new(RefCell::new(())),
+    };
+    let (stream_id, stream_len) =
+        store_file_reader(&store, HashAlgorithm::Sha384, reader, &params).unwrap();
+    assert_eq!(stream_id, expected_id);
+    assert_eq!(stream_len, data.len() as u64);
+    assert!(
+        store.put_batch_calls.get() >= 2,
+        "expected multiple put_batch windows, got {}",
+        store.put_batch_calls.get()
+    );
+    assert!(store.max_put_batch.get() <= MAX_BATCH_CHUNKS);
+    assert_eq!(
+        store.inner.get(&stream_id).unwrap(),
+        ref_store.get(&expected_id).unwrap()
+    );
+
+    // read_file_to_writer fetches manifest chunks via get_batch in bounded windows.
+    store.reset_counts();
+    let mut out = Vec::new();
+    let written = read_file_to_writer(&store, &stream_id, &mut out).unwrap();
+    assert_eq!(written, data.len() as u64);
+    assert_eq!(out, data);
+    assert_eq!(store.get_calls.get(), 1, "only root manifest uses get");
+    assert!(
+        store.get_batch_calls.get() >= 2,
+        "expected multiple get_batch windows, got {}",
+        store.get_batch_calls.get()
+    );
+    assert!(store.max_get_batch.get() <= MAX_BATCH_CHUNKS);
+
+    // read_file_prefix remains strictly lazy: 2 get calls (manifest + first chunk) and 0 get_batch calls.
+    store.reset_counts();
+    let prefix = read_file_prefix(&store, &stream_id, 4_096).unwrap();
+    assert_eq!(prefix, &data[..4_096]);
+    assert_eq!(store.get_calls.get(), 2);
+    assert_eq!(store.get_batch_calls.get(), 0);
+
+    // Single-chunk manifest uses put and get directly without batch calls.
+    let single_data = filler(MIB);
+    let single_params = ChunkerParams {
+        min: MIB as u32,
+        avg: MIB as u32,
+        max: MIB as u32,
+        normalization: 1,
+    };
+    store.reset_counts();
+    let (single_id, single_len) = store_file_reader(
+        &store,
+        HashAlgorithm::Sha384,
+        io::Cursor::new(&single_data),
+        &single_params,
+    )
+    .unwrap();
+    assert_eq!(single_len, single_data.len() as u64);
+    assert_eq!(store.put_batch_calls.get(), 0);
+
+    store.reset_counts();
+    let mut single_out = Vec::new();
+    let single_written = read_file_to_writer(&store, &single_id, &mut single_out).unwrap();
+    assert_eq!(single_written, single_data.len() as u64);
+    assert_eq!(single_out, single_data);
+    assert_eq!(store.get_batch_calls.get(), 0);
+    assert_eq!(store.get_calls.get(), 2);
+}
+
+#[test]
+fn store_file_reader_and_read_file_to_writer_batch_error_paths() {
+    use std::cell::Cell;
+
+    struct ShortPutBatchStore(MemoryStore);
+    impl ObjectStore for ShortPutBatchStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.0.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.0.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.0.contains(id)
+        }
+        fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+            let mut ids = self.0.put_batch(encoded)?;
+            ids.pop();
+            Ok(ids)
+        }
+    }
+
+    struct ShortGetBatchStore(MemoryStore);
+    impl ObjectStore for ShortGetBatchStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.0.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.0.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.0.contains(id)
+        }
+        fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+            let mut vals = self.0.get_batch(ids)?;
+            vals.pop();
+            Ok(vals)
+        }
+    }
+
+    struct FailingWriter {
+        remaining: usize,
+    }
+    impl io::Write for FailingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.remaining == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "synthetic write error",
+                ));
+            }
+            let n = buf.len().min(self.remaining);
+            self.remaining -= n;
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let data = filler(2 * MIB);
+    let params = ChunkerParams::default();
+
+    // Short put_batch response -> InvalidParams.
+    let short_put = ShortPutBatchStore(MemoryStore::new(HashAlgorithm::Sha384));
+    assert!(matches!(
+        store_file_reader(
+            &short_put,
+            HashAlgorithm::Sha384,
+            io::Cursor::new(&data),
+            &params
+        ),
+        Err(KernelError::InvalidParams(_))
+    ));
+
+    // Wrong hash algorithm from store -> InvalidParams.
+    let wrong_alg = MemoryStore::new(HashAlgorithm::Sha512);
+    assert!(matches!(
+        store_file_reader(
+            &wrong_alg,
+            HashAlgorithm::Sha384,
+            io::Cursor::new(&data),
+            &params
+        ),
+        Err(KernelError::InvalidParams(_))
+    ));
+
+    // Short get_batch response -> Integrity(manifest_id).
+    let inner = MemoryStore::new(HashAlgorithm::Sha384);
+    let id = store_file(&inner, HashAlgorithm::Sha384, &data, &params).unwrap();
+    let short_get = ShortGetBatchStore(inner);
+    let mut sink = Vec::new();
+    assert!(matches!(
+        read_file_to_writer(&short_get, &id, &mut sink),
+        Err(KernelError::Integrity(ref bad)) if *bad == id
+    ));
+
+    // Non-file object (Chunk) -> InvalidParams.
+    let chunk_id = short_get.0.put(&encode_chunk(b"hello").unwrap()).unwrap();
+    assert!(matches!(
+        read_file_to_writer(&short_get.0, &chunk_id, &mut sink),
+        Err(KernelError::InvalidParams(_))
+    ));
+
+    // Mid-window writer error stops streaming and surfaces KernelError::Io.
+    struct WindowCountStore {
+        inner: MemoryStore,
+        get_batch_calls: Cell<usize>,
+    }
+    impl ObjectStore for WindowCountStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            self.inner.put(encoded)
+        }
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            self.inner.get(id)
+        }
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+        fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+            self.get_batch_calls.set(self.get_batch_calls.get() + 1);
+            self.inner.get_batch(ids)
+        }
+    }
+    let small_params = ChunkerParams {
+        min: 8 << 10,
+        avg: 16 << 10,
+        max: 32 << 10,
+        normalization: 1,
+    };
+    let wc_store = WindowCountStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        get_batch_calls: Cell::new(0),
+    };
+    let multi_win_id =
+        store_file(&wc_store.inner, HashAlgorithm::Sha384, &data, &small_params).unwrap();
+    let mut failing = FailingWriter { remaining: 1024 };
+    assert!(matches!(
+        read_file_to_writer(&wc_store, &multi_win_id, &mut failing),
+        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::BrokenPipe
+    ));
+    assert_eq!(
+        wc_store.get_batch_calls.get(),
+        1,
+        "should stop after first window when writer fails mid-window"
+    );
+
+    // Deterministic lowest-index corruption error across multiple corrupt chunks in FsStore.
+    let dir = crate::store::test_dir::TestDir::new("chunk-rftw-corrupt-lowest");
+    let fs_store = crate::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let fs_id = store_file(&fs_store, HashAlgorithm::Sha384, &data, &params).unwrap();
+    let manifest = FileManifest::decode(&fs_store.get(&fs_id).unwrap()).unwrap();
+    assert!(manifest.chunks.len() >= 4);
+    let corrupt_low = manifest.chunks[1].0.clone();
+    let corrupt_high = manifest.chunks[3].0.clone();
+    for bad_cid in [&corrupt_low, &corrupt_high] {
+        let path = fs_store.object_path(bad_cid);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[0] ^= 0xff;
+        std::fs::write(&path, bytes).unwrap();
+    }
+    let mut out = Vec::new();
+    assert!(matches!(
+        read_file_to_writer(&fs_store, &fs_id, &mut out),
+        Err(KernelError::Integrity(ref bad)) if *bad == corrupt_low
+    ));
+}

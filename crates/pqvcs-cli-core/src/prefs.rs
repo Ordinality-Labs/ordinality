@@ -62,6 +62,7 @@ const TEMP_TRIES: u32 = 16;
 pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
     "status",
+    "diff",
     "save",
     "absorb",
     "rebase",
@@ -69,6 +70,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "duplicate",
     "resolve",
     "restore",
+    "apply",
     "undo",
     "log",
     "evolog",
@@ -167,6 +169,8 @@ impl AgentProfileField {
 /// Supported preference keys in the layered preference store.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PrefKey {
+    /// Preferred interactive commit/merge editor (`core.editor`).
+    CoreEditor,
     /// Default merge tool preset or `custom`/`env` (`merge.tool`).
     MergeTool,
     /// Custom merge tool command template (`merge.tool_cmd`).
@@ -200,6 +204,7 @@ impl PrefKey {
     /// Parses a preference key string, validating namespace, profile, and alias names.
     pub fn parse(key: &str) -> Result<Self, CliError> {
         match key {
+            "core.editor" => Ok(Self::CoreEditor),
             "merge.tool" => Ok(Self::MergeTool),
             "merge.tool_cmd" => Ok(Self::MergeToolCmd),
             "log.default_revset" => Ok(Self::LogDefaultRevset),
@@ -237,6 +242,7 @@ impl PrefKey {
     /// Canonical string form of this preference key.
     pub fn as_key_string(&self) -> String {
         match self {
+            Self::CoreEditor => "core.editor".to_owned(),
             Self::MergeTool => "merge.tool".to_owned(),
             Self::MergeToolCmd => "merge.tool_cmd".to_owned(),
             Self::LogDefaultRevset => "log.default_revset".to_owned(),

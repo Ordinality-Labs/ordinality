@@ -9,7 +9,9 @@ use clap::{ArgAction, Parser, Subcommand};
 
 use crate::commands::absorb::{self, AbsorbArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
+use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
+use crate::commands::diff::{self, DiffArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
@@ -48,7 +50,7 @@ use crate::CliError;
 /// or daemon. Every change is recorded as a signed operation, and
 /// `ord undo` takes it back.
 #[derive(Debug, Parser)]
-#[command(name = "ord", arg_required_else_help = true)]
+#[command(name = "ord", version = version::CLAP_VERSION, arg_required_else_help = true)]
 struct Cli {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
@@ -94,6 +96,8 @@ enum Command {
     Init(InitArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
+    /// Show line-level changes in the working copy or between revisions.
+    Diff(DiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Deterministically fold working-copy fixups into their originating ancestor changes.
@@ -108,6 +112,8 @@ enum Command {
     Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
+    /// Apply unified diff patches to the working copy.
+    Apply(ApplyArgs),
     /// Take back the last step, files included.
     Undo(UndoArgs),
     /// Redo the last undone step, files included.
@@ -171,7 +177,12 @@ enum FastPath {
 
 fn match_fast_path(args: &[OsString]) -> Option<FastPath> {
     match args {
-        [a] if a.as_os_str() == OsStr::new("version") => Some(FastPath::Version { json: false }),
+        [a] if a.as_os_str() == OsStr::new("version")
+            || a.as_os_str() == OsStr::new("--version")
+            || a.as_os_str() == OsStr::new("-V") =>
+        {
+            Some(FastPath::Version { json: false })
+        }
         [a, b]
             if a.as_os_str() == OsStr::new("version") && b.as_os_str() == OsStr::new("--json") =>
         {
@@ -261,6 +272,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
+        Command::Diff(a) => diff::diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Absorb(a) => absorb::absorb(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
@@ -268,6 +280,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
+        Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
         Command::Redo(a) => redo::redo(a, &ctx),
@@ -294,8 +307,10 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Apply(args) if args.json => Some("apply"),
         Command::Status(args) if args.json => Some("status"),
         Command::Absorb(args) if args.json => Some("absorb"),
+        Command::Diff(args) if args.json => Some("diff"),
         Command::Evolog(args) if args.json => Some("evolog"),
         Command::Op(command) => match command {
             OpCommand::Log(args) if args.json => Some("op log"),
@@ -507,6 +522,14 @@ mod tests {
             Some(FastPath::Version { json: false })
         );
         assert_eq!(
+            match_fast_path(&os_args(&["--version"])),
+            Some(FastPath::Version { json: false })
+        );
+        assert_eq!(
+            match_fast_path(&os_args(&["-V"])),
+            Some(FastPath::Version { json: false })
+        );
+        assert_eq!(
             match_fast_path(&os_args(&["version", "--json"])),
             Some(FastPath::Version { json: true })
         );
@@ -543,6 +566,10 @@ mod tests {
             &["version", "--json", "--json"],
             &["--json", "version"],
             &["-C", ".", "version"],
+            &["-C", ".", "--version"],
+            &["-C", ".", "-V"],
+            &["--version", "--extra"],
+            &["-V", "--extra"],
             &["-R", ".", "version"],
             &["--repository", ".", "version"],
             &["status", "--help"],
