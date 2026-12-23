@@ -5,12 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ørdinality — Action Log Inspector</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="../workbench-layout.css">
 </head>
 <body>
-  <div class="workbench-shell" data-purpose="workbench-shell">
+  <div class="workbench-shell wb-shell" data-purpose="workbench-shell">
     <!-- Topbar -->
-    <header class="topbar" data-purpose="workbench-topbar">
-      <div class="topbar-left">
+    <header class="topbar wb-topbar" data-purpose="workbench-topbar">
+      <div class="topbar-left wb-topbar-group">
         <span class="wordmark">Ørdinality</span>
         <span class="crumb-sep" aria-hidden="true">/</span>
         <nav aria-label="Repository breadcrumb" class="breadcrumb">
@@ -19,7 +20,7 @@
           <span class="branch-badge">main</span>
         </nav>
       </div>
-      <div class="topbar-right">
+      <div class="topbar-right wb-topbar-group">
         <button
           id="topbar-verify-btn"
           class="status-badge-btn"
@@ -36,9 +37,9 @@
     </header>
 
     <!-- Three-Column 1280px Workbench -->
-    <main class="workbench-grid">
+    <main class="workbench-grid wb-split">
       <!-- Left Rail (240px) -->
-      <aside class="left-rail" data-purpose="left-rail">
+      <aside class="left-rail wb-rail" data-purpose="left-rail">
         <section aria-label="Action filters" class="rail-section">
           <h2 class="section-label">Filter Stream</h2>
           <div class="filter-pills" id="filter-pills" role="group" aria-label="Actor filter">
@@ -75,7 +76,7 @@
       </aside>
 
       <!-- Center Action Stream (460px) -->
-      <section class="center-stream" data-purpose="action-log-stream" aria-label="Action Log">
+      <section class="center-stream wb-main" data-purpose="action-log-stream" aria-label="Action Log">
         <div class="stream-header">
           <h1 class="section-label">Action Log</h1>
           <span class="stream-count" id="stream-count">3 events</span>
@@ -192,7 +193,7 @@
       </section>
 
       <!-- Right Detail Inspector (520px+) -->
-      <section class="right-inspector" data-purpose="right-inspector-pane" aria-label="Action detail inspector">
+      <section class="right-inspector wb-rail" data-purpose="right-inspector-pane" aria-label="Action detail inspector">
         <div class="inspector-header">
           <div class="inspector-title-row">
             <span class="inspector-id" id="inspector-action-id">#4091</span>
@@ -248,7 +249,7 @@
               <span class="diff-filename" id="diff-filename">src/auth/token.rs</span>
               <span class="diff-stats tabular-nums" id="diff-stats">+3 -2</span>
             </div>
-            <div class="diff-scroll" id="diff-lines" tabindex="0" role="region" aria-label="File diff code"></div>
+            <div class="diff-scroll wb-2d-scroll" id="diff-lines" tabindex="0" role="region" aria-label="File diff code"></div>
           </div>
 
           <!-- Compact Offline Verification Checklist Summary -->
