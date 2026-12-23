@@ -572,7 +572,8 @@ mod tests {
     impl Scratch {
         fn new() -> Self {
             let random = hex::encode(ChangeId::random().unwrap().0);
-            let path = std::env::temp_dir().join(format!("sor-git-objects-{random}"));
+            let path =
+                pqvcs_cli_core::test_tmp::temp_root().join(format!("sor-git-objects-{random}"));
             fs::create_dir(&path).unwrap();
             Self(path)
         }
