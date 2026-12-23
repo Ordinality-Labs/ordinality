@@ -76,7 +76,7 @@ fn snapshot_work(repo: &Repo, idx: &mut OpIndex, signer: &Signer) {
 
 #[test]
 fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
-    let ord = OrdHarness::new("agent-list-statuses");
+    let ord = OrdHarness::shared("agent-list-statuses");
     init_repo(&ord);
 
     let ended_run = [0x11; 16];
@@ -226,7 +226,7 @@ fn agent_list_classifies_active_ended_closed_and_dead_runs_read_only() {
 
 #[test]
 fn agent_show_displays_metadata_changed_files_and_errors() {
-    let ord = OrdHarness::new("agent-show");
+    let ord = OrdHarness::shared("agent-show");
     init_repo(&ord);
 
     let run_a = [0xaa, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
@@ -353,7 +353,7 @@ fn agent_show_displays_metadata_changed_files_and_errors() {
 
 #[test]
 fn agent_list_and_show_escape_untrusted_workload_and_paths() {
-    let ord = OrdHarness::new("agent-escape");
+    let ord = OrdHarness::shared("agent-escape");
     init_repo(&ord);
 
     let run = [0x55; 16];
@@ -430,7 +430,7 @@ fn agent_list_and_show_escape_untrusted_workload_and_paths() {
 
 #[test]
 fn agent_list_and_show_outside_repo_emit_json_error_envelope() {
-    let ord = OrdHarness::new("agent-no-repo-json");
+    let ord = OrdHarness::shared("agent-no-repo-json");
     for (args, cmd) in [
         (&["agent", "list", "--json"][..], "agent list"),
         (&["agent", "show", "abcd", "--json"][..], "agent show"),
@@ -450,7 +450,7 @@ fn agent_list_and_show_outside_repo_emit_json_error_envelope() {
 
 #[test]
 fn agent_wrapper_invocation_and_usage_errors_still_work() {
-    let ord = OrdHarness::new("agent-wrapper-regression");
+    let ord = OrdHarness::shared("agent-wrapper-regression");
     init_repo(&ord);
 
     // Usage errors must still exit 2.
@@ -486,7 +486,7 @@ fn agent_wrapper_invocation_and_usage_errors_still_work() {
 
 #[test]
 fn agent_show_displays_active_scope_and_deny_patterns_in_text_and_json() {
-    let ord = OrdHarness::new("agent-show-scopes");
+    let ord = OrdHarness::shared("agent-show-scopes");
     init_repo(&ord);
 
     let run = [0xbc; 16];
@@ -563,7 +563,7 @@ fn agent_show_displays_active_scope_and_deny_patterns_in_text_and_json() {
 
 #[test]
 fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
-    let ord = OrdHarness::new("agent-undo-badge");
+    let ord = OrdHarness::shared("agent-undo-badge");
     init_repo(&ord);
 
     let run = [0xbb; 16];
@@ -650,7 +650,7 @@ fn agent_list_and_show_display_undone_badge_after_undo_run_and_clear_on_redo() {
 
 #[test]
 fn agent_show_renders_binary_symlink_and_escaped_timeline_descriptions() {
-    let ord = OrdHarness::new("agent-show-binary-symlink-desc");
+    let ord = OrdHarness::shared("agent-show-binary-symlink-desc");
     init_repo(&ord);
 
     let run = [0xcc; 16];
@@ -731,7 +731,7 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide};
 
-    let sor = OrdHarness::new("agent-diff-and-show");
+    let sor = OrdHarness::shared("agent-diff-and-show");
     init_repo(&sor);
 
     let run_a = [0xc1, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];

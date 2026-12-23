@@ -86,7 +86,7 @@ fn head_written_exits_after_undoing_a_git_head_move() {
 
 #[test]
 fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
-    let ord = OrdHarness::new("export-fault-env-head-written-autocrlf");
+    let ord = OrdHarness::shared("export-fault-env-head-written-autocrlf");
     init_git(&ord, "true");
     ok(ord_command(&ord, &["init"]));
     fs::write(ord.work().join("note.txt"), "first\n").unwrap();

@@ -79,7 +79,7 @@ fn enrollment_args_for(verb: &str, publisher: [u8; 48]) -> Vec<String> {
 }
 
 fn init() -> OrdHarness {
-    let ord = OrdHarness::new("hosted-enrollment");
+    let ord = OrdHarness::shared("hosted-enrollment");
     let init = ord.run(["init", "--no-git"]);
     assert!(
         init.status.success(),

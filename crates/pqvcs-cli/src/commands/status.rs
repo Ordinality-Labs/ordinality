@@ -18,7 +18,7 @@ use pqvcs_keystore::KeyStore;
 use super::integrate::load_change;
 use super::log::{prefix, print};
 use super::{BridgeContext, RunContext};
-use crate::display::{escape, shell_quote};
+use crate::display::escape;
 use crate::error::CliError;
 use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
@@ -30,7 +30,7 @@ use crate::helpers::{load_view, write_warning};
 use crate::keys::{current_signer, ensure_key_store_outside_repo};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
-use crate::term::{shortest_unique_prefixes, Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
+use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
 use crate::wc::conflict;
 use crate::wc::portable::portability_warnings;
 use crate::wc::scan::{self, Warning};
@@ -43,6 +43,9 @@ pub struct StatusArgs {
     /// Inspect working-copy status under a shared read lock without snapshotting or mutating the repository.
     #[arg(long)]
     pub read_only: bool,
+    /// Write the JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Snapshots the working copy and shows what changed.
@@ -50,19 +53,31 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     let style = ctx.presentation().style();
     if args.read_only {
         let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-        return render_and_print_read_only(&repo, style);
+        return render_and_print_read_only(&repo, args.json, Vec::new(), style);
     }
     if !super::agent::in_agent_shell() {
         let read_repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-        if try_active_agent_read_only(&read_repo, style)? {
+        if try_active_agent_read_only(&read_repo, args.json, style)? {
             return Ok(());
         }
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    if !super::agent::in_agent_shell() && try_active_agent_read_only(&repo, style)? {
+    if !super::agent::in_agent_shell() && try_active_agent_read_only(&repo, args.json, style)? {
         return Ok(());
     }
-    let mut idx = super::open_index_write(&repo)?;
+    let (mut idx, open_report) = OpIndex::open(&repo)?;
+    let mut warnings = Vec::new();
+    if open_report.discarded_tail_bytes != 0 {
+        let warning = format!(
+            "discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
+            open_report.discarded_tail_bytes
+        );
+        if args.json {
+            warnings.push(warning);
+        } else {
+            write_warning(&warning);
+        }
+    }
     let key_store = KeyStore::device_default()?;
     ensure_key_store_outside_repo(repo.root(), &key_store)?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
@@ -82,41 +97,135 @@ pub fn status(args: &StatusArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         for warning in &report.warnings {
             if !matches!(warning, Warning::Portability { .. }) {
-                write_warning(&warning.to_string());
+                let message = warning.to_string();
+                if args.json {
+                    warnings.push(message);
+                } else {
+                    write_warning(&message);
+                }
             }
         }
         if bridge.wc_state().is_none() {
             bridge.set_wc_state(WcState::load(&repo)?);
         }
-        let text = render_status(&repo, &idx, &report, &mut bridge, style)?;
+        let status_report = collect_status(&repo, &idx, &report, &mut bridge, warnings)?;
+        let text = if args.json {
+            status_json::render_status_json(&status_report)
+        } else {
+            status_render::render_status_text(&status_report, style)
+        };
         print(&text)?;
         super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
     })();
     result.map_err(wrap_err)
 }
 
-fn try_active_agent_read_only(repo: &Repo, style: Style) -> Result<bool, CliError> {
+fn try_active_agent_read_only(repo: &Repo, json: bool, style: Style) -> Result<bool, CliError> {
     let Some(run_id) = super::agent::active_run_in_workspace(repo)? else {
         return Ok(false);
     };
     let run_prefix = super::log::prefix(&run_id, super::log::RUN_PREFIX);
-    write_warning(&format!(
+    let warning = format!(
         "agent run {run_prefix} is active in workspace '{}'; showing read-only status without snapshotting (use `ord status --read-only` to suppress this warning)",
         repo.workspace()
-    ));
-    render_and_print_read_only(repo, style)?;
+    );
+    let mut warnings = Vec::new();
+    if json {
+        warnings.push(warning);
+    } else {
+        write_warning(&warning);
+    }
+    render_and_print_read_only(repo, json, warnings, style)?;
     Ok(true)
 }
 
-fn render_and_print_read_only(repo: &Repo, style: Style) -> Result<(), CliError> {
+fn render_and_print_read_only(
+    repo: &Repo,
+    json: bool,
+    warnings: Vec<String>,
+    style: Style,
+) -> Result<(), CliError> {
     let idx = super::open_index_read_only(repo)?;
     let mut bridge = BridgeContext::default();
     bridge.set_wc_state(WcState::load(repo)?);
     let report = scan::SnapshotReport::default();
-    let text = render_status(repo, &idx, &report, &mut bridge, style)?;
+    let status_report = collect_status(repo, &idx, &report, &mut bridge, warnings)?;
+    let text = if json {
+        status_json::render_status_json(&status_report)
+    } else {
+        status_render::render_status_text(&status_report, style)
+    };
     print(&text)
 }
 
+struct ConflictItem {
+    path: Vec<u8>,
+    kind: &'static str,
+    origin: Option<&'static str>,
+    is_multi_sided: bool,
+    sides_count: usize,
+    bases_count: usize,
+    current_label: &'static str,
+    base_label: &'static str,
+    other_label: &'static str,
+    current_kind: &'static str,
+    base_kind: &'static str,
+    other_kind: &'static str,
+}
+
+struct PathReason {
+    path: Vec<u8>,
+    reason: Vec<u8>,
+}
+
+struct TooLargeItem {
+    path: Vec<u8>,
+    bytes: u64,
+}
+
+struct RescueItem {
+    change_id: String,
+    change_id_prefix: String,
+    files_count: u64,
+    summary: String,
+}
+
+struct PortabilityItem {
+    path: Vec<u8>,
+    reason: &'static str,
+}
+
+struct SubmoduleItem {
+    path: Vec<u8>,
+    description: String,
+}
+
+struct LfsMissingItem {
+    path: Vec<u8>,
+    oid_prefix: String,
+    size: u64,
+}
+
+struct StatusReport {
+    workspace: Option<String>,
+    working_copy: String,
+    working_copy_prefix: String,
+    parent: Option<String>,
+    parent_prefix: Option<String>,
+    git: Option<(GitObservation, View)>,
+    changes: Vec<PathChange>,
+    conflicts: Vec<ConflictItem>,
+    unmaterialized: Vec<PathReason>,
+    pending: Vec<PathReason>,
+    too_large: Vec<TooLargeItem>,
+    submodules: Vec<SubmoduleItem>,
+    lfs_missing: Vec<LfsMissingItem>,
+    rescues: Vec<RescueItem>,
+    portability: Vec<PortabilityItem>,
+    warnings: Vec<String>,
+}
+
+#[cfg(test)]
 fn render_status(
     repo: &Repo,
     idx: &OpIndex,
@@ -124,6 +233,17 @@ fn render_status(
     bridge: &mut BridgeContext,
     style: Style,
 ) -> Result<String, CliError> {
+    let status_report = collect_status(repo, idx, report, bridge, Vec::new())?;
+    Ok(status_render::render_status_text(&status_report, style))
+}
+
+fn collect_status(
+    repo: &Repo,
+    idx: &OpIndex,
+    report: &scan::SnapshotReport,
+    bridge: &mut BridgeContext,
+    warnings: Vec<String>,
+) -> Result<StatusReport, CliError> {
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "status needs the init operation first",
     ))?;
@@ -168,242 +288,112 @@ fn render_status(
             })
             .collect(),
     };
-    let conflicts: Vec<(&Vec<u8>, &Entry)> = current_entries
+    let mut conflicts = Vec::new();
+    for (path, entry) in current_entries
         .iter()
         .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
-        .collect();
+    {
+        let conflict = MultiConflict::decode_any(&repo.store().get(&entry.target)?)
+            .map_err(KernelError::from)?;
+        let summary = conflict::summarize_multi(repo.store(), &conflict)?;
+        let (current_label, base_label, other_label) = conflict::side_labels(summary.origin);
+        conflicts.push(ConflictItem {
+            path: path.clone(),
+            kind: summary.kind.as_str(),
+            origin: conflict::origin_label(summary.origin),
+            is_multi_sided: summary.is_multi_sided(),
+            sides_count: summary.adds.len(),
+            bases_count: summary.bases.len(),
+            current_label,
+            base_label,
+            other_label,
+            current_kind: summary.current.kind_name,
+            base_kind: summary.after.kind_name,
+            other_kind: summary.before.kind_name,
+        });
+    }
     let tree_paths: Vec<&[u8]> = current_entries.keys().map(Vec::as_slice).collect();
-    let portable = portability_warnings(repo.root(), &tree_paths);
-    let rescues = rescue_entries(repo, idx, &mut cache)?;
-
-    let wc_change_full = change.id.render();
-    let mut visible_changes: Vec<&str> = vec![wc_change_full.as_str()];
-    for (_, rescue_id) in &rescues {
-        visible_changes.push(rescue_id.as_str());
-    }
-    let change_unique = shortest_unique_prefixes(visible_changes, MIN_UNIQUE_PREFIX);
-
-    let parent_hex = parent_revision
-        .as_ref()
-        .map(|parent| hex::encode(parent.digest()));
-    let parked_hexes: Vec<String> = view
-        .branches()
-        .iter()
-        .filter(|(name, _)| name.starts_with(b"parked:"))
-        .map(|(_, rev)| hex::encode(rev.digest()))
+    let portability = portability_warnings(repo.root(), &tree_paths)
+        .into_iter()
+        .map(|(path, problem)| PortabilityItem {
+            path: path.to_vec(),
+            reason: problem.reason(),
+        })
         .collect();
-    let mut visible_revs: Vec<&str> = Vec::new();
-    if let Some(ref hex_id) = parent_hex {
-        visible_revs.push(hex_id.as_str());
-    }
-    for hex_id in &parked_hexes {
-        visible_revs.push(hex_id.as_str());
-    }
-    let rev_unique = shortest_unique_prefixes(visible_revs, MIN_UNIQUE_PREFIX);
-
-    let mut out = String::new();
-    if !repo.is_default_workspace() {
-        line(
-            &mut out,
-            &format!("{} {}", style.header("workspace:"), repo.workspace()),
-        );
-    }
-    let wc_u = change_unique
-        .get(&wc_change_full)
-        .copied()
-        .unwrap_or(MIN_UNIQUE_PREFIX);
-    line(
-        &mut out,
-        &format!(
-            "{} {}",
-            style.header("working copy:"),
-            style.format_unique_prefix(
-                prefix(&wc_change_full, CHANGE_PREFIX),
-                wc_u,
-                Style::change_id_unique,
-            )
-        ),
-    );
-    line(
-        &mut out,
-        &match (&parent_revision, &parent_hex) {
-            (Some(parent), Some(hex_id)) => {
-                let rev_u = rev_unique.get(hex_id).copied().unwrap_or(MIN_UNIQUE_PREFIX);
-                format!(
-                    "{} {}:{}",
-                    style.header("parent:"),
-                    parent.alg().name(),
-                    style.format_unique_prefix(
-                        prefix(hex_id, HEX_PREFIX),
-                        rev_u,
-                        Style::revision_id_unique,
-                    )
-                )
-            }
-            _ => format!("{} {}", style.header("parent:"), style.dim("none")),
-        },
-    );
-    if let Some(observation) = &git {
-        render_git_section(&mut out, observation, &view, &rev_unique, style);
-    }
-    if changes.is_empty() {
-        line(
-            &mut out,
-            &format!("{} {}", style.header("changes:"), style.dim("none")),
-        );
-    } else {
-        line(&mut out, &style.header("changes:"));
-        for change in &changes {
-            line(&mut out, &change.render(style));
-        }
-    }
-    if !conflicts.is_empty() {
-        line(&mut out, &style.conflict("conflicts:"));
-        for (path, entry) in conflicts {
-            let conflict = MultiConflict::decode_any(&repo.store().get(&entry.target)?)
-                .map_err(KernelError::from)?;
-            let summary = conflict::summarize_multi(repo.store(), &conflict)?;
-            let kind_desc = match conflict::origin_label(summary.origin) {
-                Some(origin) => format!("{}, {origin}", summary.kind.as_str()),
-                None => summary.kind.as_str().to_owned(),
-            };
-            if summary.is_multi_sided() {
-                line(
-                    &mut out,
-                    &format!(
-                        "  {} ({kind_desc}; {} sides, {} bases)",
-                        style.conflict(&escape(path)),
-                        summary.adds.len(),
-                        summary.bases.len(),
-                    ),
-                );
-            } else {
-                let (cur_label, base_label, oth_label) = conflict::side_labels(summary.origin);
-                line(
-                    &mut out,
-                    &format!(
-                        "  {} ({kind_desc}; {cur_label}: {}, {base_label}: {}, {oth_label}: {})",
-                        style.conflict(&escape(path)),
-                        summary.current.kind_name,
-                        summary.after.kind_name,
-                        summary.before.kind_name,
-                    ),
-                );
-            }
-        }
-        line(
-            &mut out,
-            &format!(
-                "  {}",
-                style.dim(
-                    "hint: run 'ord resolve --list' to inspect or 'ord resolve --take <side> <path>' to resolve"
-                )
-            ),
-        );
-    }
+    let rescues = rescue_items(repo, idx, &mut cache)?;
     let unmaterialized = state
         .records
         .iter()
         .filter_map(|(path, record)| match &record.state {
-            PathState::Unmaterialized { reason, .. } => Some((path, reason)),
+            PathState::Unmaterialized { reason, .. } => Some(PathReason {
+                path: path.clone(),
+                reason: reason.clone(),
+            }),
             _ => None,
-        });
-    let mut unmaterialized = unmaterialized.peekable();
-    if unmaterialized.peek().is_some() {
-        line(&mut out, &style.warning("unmaterialized paths:"));
-        for (path, reason) in unmaterialized {
-            line(&mut out, &format!("  {}: {}", escape(path), escape(reason)));
-        }
-    }
+        })
+        .collect();
     let pending = state
         .records
         .iter()
         .filter_map(|(path, record)| match &record.state {
-            PathState::Pending { reason, .. } => Some((path, reason)),
+            PathState::Pending { reason, .. } => Some(PathReason {
+                path: path.clone(),
+                reason: reason.clone(),
+            }),
             _ => None,
-        });
-    let mut pending = pending.peekable();
-    if pending.peek().is_some() {
-        line(&mut out, &style.warning("pending paths:"));
-        for (path, reason) in pending {
-            line(&mut out, &format!("  {}: {}", escape(path), escape(reason)));
-        }
-    }
-    if !report.too_large.is_empty() {
-        line(&mut out, &style.warning("too large to add automatically:"));
-        for (path, size) in &report.too_large {
-            line(
-                &mut out,
-                &format!(
-                    "  {} ({} bytes); add with: ord save --include {}",
-                    escape(path),
-                    size,
-                    shell_quote(&escape(path))
-                ),
-            );
-        }
-    }
-    let submodules: Vec<_> = submodule::report(repo.store(), repo.root(), &current_entries)?
+        })
+        .collect();
+    let too_large = report
+        .too_large
+        .iter()
+        .map(|(path, bytes)| TooLargeItem {
+            path: path.clone(),
+            bytes: *bytes,
+        })
+        .collect();
+    let submodules = submodule::report(repo.store(), repo.root(), &current_entries)?
         .into_iter()
         .filter(|state| {
             !matches!(&state.worktree, submodule::SubmoduleWorktree::At(head) if *head == state.recorded)
         })
+        .map(|state| SubmoduleItem {
+            description: state.describe(),
+            path: state.path,
+        })
         .collect();
-    if !submodules.is_empty() {
-        line(&mut out, "submodules (read-only; ord never writes them):");
-        for state in &submodules {
-            line(
-                &mut out,
-                &format!("  {}: {}", escape(&state.path), state.describe()),
-            );
-        }
-    }
-    if matches!(git, Some(GitObservation::Active { .. })) {
-        let missing =
-            lfs::missing_objects(repo.store(), &repo.root().join(".git"), &current_entries)?;
-        if !missing.is_empty() {
-            line(&mut out, "lfs objects missing (pointer kept as is):");
-            for item in &missing {
-                line(
-                    &mut out,
-                    &format!(
-                        "  {} (oid {}, {} bytes); run: git lfs pull",
-                        escape(&item.path),
-                        &item.pointer.oid[..12],
-                        item.pointer.size
-                    ),
-                );
-            }
-        }
-    }
-    if !rescues.is_empty() {
-        line(&mut out, &style.warning("rescues:"));
-        for (count, rescue_id) in rescues {
-            let u = change_unique
-                .get(&rescue_id)
-                .copied()
-                .unwrap_or(MIN_UNIQUE_PREFIX);
-            let styled_id = style.format_unique_prefix(
-                prefix(&rescue_id, CHANGE_PREFIX),
-                u,
-                Style::change_id_unique,
-            );
-            line(
-                &mut out,
-                &format!("  rescued {count} files into {styled_id}"),
-            );
-        }
-    }
-    if !portable.is_empty() {
-        line(&mut out, &style.warning("portability warnings:"));
-        for (path, problem) in portable {
-            line(
-                &mut out,
-                &format!("  {}: {}", escape(path), problem.reason()),
-            );
-        }
-    }
-    Ok(out)
+    let lfs_missing = if matches!(git, Some(GitObservation::Active { .. })) {
+        lfs::missing_objects(repo.store(), &repo.root().join(".git"), &current_entries)?
+            .into_iter()
+            .map(|item| LfsMissingItem {
+                oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
+                size: item.pointer.size,
+                path: item.path,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let working_copy = change.id.render();
+    let working_copy_prefix = prefix(&working_copy, CHANGE_PREFIX).to_owned();
+    Ok(StatusReport {
+        workspace: (!repo.is_default_workspace()).then(|| repo.workspace().to_owned()),
+        working_copy,
+        working_copy_prefix,
+        parent: parent_revision.as_ref().map(revision_full),
+        parent_prefix: parent_revision.as_ref().map(revision_prefix),
+        git: git.map(|observation| (observation, view)),
+        changes,
+        conflicts,
+        unmaterialized,
+        pending,
+        too_large,
+        submodules,
+        lfs_missing,
+        rescues,
+        portability,
+        warnings,
+    })
 }
 
 /// Lazily loads Git attributes for line-ending-only status annotations so
@@ -1089,11 +1079,11 @@ fn kind_name(kind: EntryKind) -> &'static str {
     }
 }
 
-fn rescue_entries(
+fn rescue_items(
     repo: &Repo,
     idx: &OpIndex,
     cache: &mut TreeCache<'_>,
-) -> Result<Vec<(usize, String)>, CliError> {
+) -> Result<Vec<RescueItem>, CliError> {
     let mut out = Vec::new();
     for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
         for revision in &op.created {
@@ -1111,10 +1101,22 @@ fn rescue_entries(
                 }
                 None => 0,
             };
-            out.push((count, change.id.render()));
+            let change_id = change.id.render();
+            let change_id_prefix = prefix(&change_id, CHANGE_PREFIX).to_owned();
+            let files_count = u64::try_from(count).unwrap_or(u64::MAX);
+            out.push(RescueItem {
+                change_id,
+                summary: format!("rescued {count} files into {change_id_prefix}"),
+                change_id_prefix,
+                files_count,
+            });
         }
     }
     Ok(out)
+}
+
+fn revision_full(id: &ObjectId) -> String {
+    format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
 }
 
 fn revision_prefix(id: &ObjectId) -> String {
@@ -1128,5 +1130,7 @@ fn line(out: &mut String, text: &str) {
     out.push('\n');
 }
 
+mod status_json;
+mod status_render;
 #[cfg(test)]
 mod tests;

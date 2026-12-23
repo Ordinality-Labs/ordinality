@@ -49,7 +49,7 @@ fn op_count(ord: &OrdHarness) -> usize {
 
 #[test]
 fn restore_refuses_during_git_operation_unless_forced() {
-    let ord = OrdHarness::new("git-restore-in-progress");
+    let ord = OrdHarness::shared("git-restore-in-progress");
     colocated_with_save(&ord);
     merge_in_progress(&ord);
     let before = op_count(&ord);
@@ -63,7 +63,7 @@ fn restore_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_refuses_during_git_operation_unless_forced() {
-    let ord = OrdHarness::new("git-undo-in-progress");
+    let ord = OrdHarness::shared("git-undo-in-progress");
     colocated_with_save(&ord);
     merge_in_progress(&ord);
     let before = op_count(&ord);
@@ -77,7 +77,7 @@ fn undo_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_run_refuses_during_git_operation_unless_forced() {
-    let ord = OrdHarness::new("git-undo-run-in-progress");
+    let ord = OrdHarness::shared("git-undo-run-in-progress");
     colocated_with_save(&ord);
     merge_in_progress(&ord);
     let before = op_count(&ord);
@@ -93,7 +93,7 @@ fn undo_run_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_in_a_noncolocated_repository_ignores_git_markers() {
-    let ord = OrdHarness::new("git-undo-no-git");
+    let ord = OrdHarness::shared("git-undo-no-git");
     init_git(&ord, "false");
     ok(ord_command(&ord, &["init", "--no-git"]));
     assert!(!ord.work().join(".ord/git/config").exists());
@@ -146,7 +146,7 @@ fn add_attached_topic_sync_point(ord: &OrdHarness, first_git: GitId) {
 
 #[test]
 fn save_moves_the_attached_sync_point_branch_instead_of_main() {
-    let ord = OrdHarness::new("git-save-attached-branch");
+    let ord = OrdHarness::shared("git-save-attached-branch");
     colocated_with_save(&ord);
     let first = git_ok(&ord, &["rev-parse", "HEAD"]);
     git_ok(&ord, &["branch", "topic"]);
@@ -209,7 +209,7 @@ fn agent_end_snapshot_child_helper() {
 
 #[test]
 fn colocated_agent_run_finalizes_and_preserves_child_status() {
-    let ord = OrdHarness::new("git-agent-finalizes");
+    let ord = OrdHarness::shared("git-agent-finalizes");
     ok(ord_command(&ord, &["init"]));
 
     let out = idle_agent_command(&ord, "7").output().unwrap();
@@ -268,7 +268,7 @@ fn agent_git_commit_child_helper() {
 
 #[test]
 fn colocated_agent_git_commits_are_imported_as_the_agent_key() {
-    let ord = OrdHarness::new("git-agent-import-warning");
+    let ord = OrdHarness::shared("git-agent-import-warning");
     ok(ord_command(&ord, &["init"]));
 
     let out = agent_command_for_helper(&ord, "git_commands::agent_git_commit_child_helper", "0")
@@ -342,7 +342,7 @@ fn agent_child_helper() {
 
 #[test]
 fn agent_imports_git_work_inside_and_at_end_as_the_agent_key() {
-    let ord = OrdHarness::new("git-agent-import");
+    let ord = OrdHarness::shared("git-agent-import");
     ok(ord_command(&ord, &["init"]));
     let helper = std::env::current_exe().unwrap();
     let mut args: Vec<OsString> = ["agent", "--name", "git import", "--hours", "1", "--"]
@@ -394,7 +394,7 @@ fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
         return;
     }
 
-    let ord = OrdHarness::new("git-status-reftable-leading-hyphen");
+    let ord = OrdHarness::shared("git-status-reftable-leading-hyphen");
     git_ok(
         &ord,
         &[
@@ -790,7 +790,7 @@ fn status_reports_upstream_ahead_behind_counts() {
 
 #[test]
 fn readonly_commands_warn_on_stderr_when_git_is_stale_without_mutating_repo() {
-    let ord = OrdHarness::new("git-stale-readonly");
+    let ord = OrdHarness::shared("git-stale-readonly");
     colocated_with_save(&ord);
 
     // Advance Git directly without running `ord git sync`.

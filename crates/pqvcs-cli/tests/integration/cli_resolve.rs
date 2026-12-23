@@ -104,7 +104,7 @@ fn working_tree_id(ord: &OrdHarness) -> ObjectId {
 
 #[test]
 fn binary_conflict_list_extract_take_current_undo_and_verify() {
-    let ord = OrdHarness::new("resolve-binary");
+    let ord = OrdHarness::shared("resolve-binary");
     init_repo(&ord);
     write_work(&ord, "blob.bin", b"\x00before");
     write_work(&ord, "clean.txt", b"unchanged\n");
@@ -237,7 +237,7 @@ fn binary_conflict_list_extract_take_current_undo_and_verify() {
 
 #[test]
 fn absent_binary_conflict_mark_resolved_and_unblocks_undo_run() {
-    let ord = OrdHarness::new("resolve-absent");
+    let ord = OrdHarness::shared("resolve-absent");
     init_repo(&ord);
     write_work(&ord, "gone.bin", b"\x00v1");
     write_work(&ord, "other.txt", b"initial\n");
@@ -329,7 +329,7 @@ fn absent_binary_conflict_mark_resolved_and_unblocks_undo_run() {
 
 #[test]
 fn directory_conflict_inspect_extract_take_and_undo() {
-    let ord = OrdHarness::new("resolve-dir");
+    let ord = OrdHarness::shared("resolve-dir");
     init_repo(&ord);
     write_work(&ord, "item", b"before file\n");
     with_write_repo(&ord, |repo, idx, device| {
@@ -441,7 +441,7 @@ fn directory_conflict_inspect_extract_take_and_undo() {
 
 #[test]
 fn resolve_list_reports_no_conflicts_when_clean() {
-    let ord = OrdHarness::new("resolve-clean");
+    let ord = OrdHarness::shared("resolve-clean");
     init_repo(&ord);
     let list = ord.run(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
@@ -450,7 +450,7 @@ fn resolve_list_reports_no_conflicts_when_clean() {
 
 #[test]
 fn resolve_refuses_while_colocated_git_operation_is_in_progress_without_force() {
-    let ord = OrdHarness::new("resolve-git-in-progress");
+    let ord = OrdHarness::shared("resolve-git-in-progress");
     crate::cli_git_colocate::ok(crate::cli_git_colocate::ord_command(&ord, &["init"]));
     write_work(&ord, "blob.bin", b"\x00before");
     with_write_repo(&ord, |repo, idx, device| {
@@ -490,7 +490,7 @@ fn resolve_refuses_while_colocated_git_operation_is_in_progress_without_force() 
 fn symlink_conflict_inspect_extract_and_take() {
     use std::os::unix::fs::symlink;
 
-    let ord = OrdHarness::new("resolve-symlink");
+    let ord = OrdHarness::shared("resolve-symlink");
     init_repo(&ord);
     symlink("target-before", ord.work().join("link")).unwrap();
     with_write_repo(&ord, |repo, idx, device| {
@@ -562,7 +562,7 @@ fn symlink_conflict_inspect_extract_and_take() {
 fn resolve_extract_rejects_file_side_onto_existing_symlink() {
     use std::os::unix::fs::{symlink, PermissionsExt};
 
-    let ord = OrdHarness::new("resolve-extract-file-symlink");
+    let ord = OrdHarness::shared("resolve-extract-file-symlink");
     init_repo(&ord);
     write_work(&ord, "script.sh", b"#!/bin/sh\necho before\n");
     fs::set_permissions(
@@ -630,7 +630,7 @@ fn resolve_extract_rejects_directory_side_when_dest_root_is_symlink() {
     fs::write(&canary, b"ORIGINAL_SAFE_CONTENT").unwrap();
     fs::set_permissions(&canary, fs::Permissions::from_mode(0o644)).unwrap();
 
-    let ord = OrdHarness::new("resolve-extract-dir-root-symlink");
+    let ord = OrdHarness::shared("resolve-extract-dir-root-symlink");
     init_repo(&ord);
     write_work(&ord, "pkg/sub/canary.txt", b"OVERWRITTEN_BY_BEFORE");
     fs::set_permissions(
@@ -730,7 +730,7 @@ fn resolve_extract_rejects_directory_side_when_dest_root_is_symlink() {
 fn resolve_extract_rejects_intermediate_symlink_inside_dest_directory() {
     use std::os::unix::fs::{symlink, PermissionsExt};
 
-    let ord = OrdHarness::new("resolve-extract-nested-symlink");
+    let ord = OrdHarness::shared("resolve-extract-nested-symlink");
     init_repo(&ord);
     write_work(&ord, "item", b"before file\n");
     with_write_repo(&ord, |repo, idx, device| {
@@ -792,7 +792,7 @@ fn resolve_extract_rejects_intermediate_symlink_inside_dest_directory() {
 fn resolve_extract_symlink_side_rejects_symlink_ancestor_but_replaces_leaf_symlink() {
     use std::os::unix::fs::symlink;
 
-    let ord = OrdHarness::new("resolve-extract-symlink-parent");
+    let ord = OrdHarness::shared("resolve-extract-symlink-parent");
     init_repo(&ord);
     symlink("target-before", ord.work().join("link")).unwrap();
     with_write_repo(&ord, |repo, idx, device| {
@@ -878,7 +878,7 @@ fn create_two_text_conflicts(ord: &OrdHarness) {
 
 #[test]
 fn resolve_all_takes_side_and_marks_resolved_and_rejects_explicit_paths() {
-    let ord = OrdHarness::new("resolve-all-batch");
+    let ord = OrdHarness::shared("resolve-all-batch");
     create_two_text_conflicts(&ord);
 
     // Combining --all with an explicit path must be rejected.
@@ -944,7 +944,7 @@ fn resolve_all_takes_side_and_marks_resolved_and_rejects_explicit_paths() {
 fn resolve_tool_launches_custom_mergetool_records_result_and_cleans_up() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("resolve-tool-success");
+    let ord = OrdHarness::shared("resolve-tool-success");
     create_two_text_conflicts(&ord);
 
     let tool_dir = TestDir::new("resolve-tool-script");
@@ -1006,7 +1006,7 @@ fn resolve_tool_launches_custom_mergetool_records_result_and_cleans_up() {
 fn resolve_tool_aborts_on_nonzero_exit_or_remaining_markers_and_cleans_up() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("resolve-tool-failure");
+    let ord = OrdHarness::shared("resolve-tool-failure");
     create_two_text_conflicts(&ord);
     let orig_a = fs::read(ord.work().join("a.txt")).unwrap();
 
@@ -1087,7 +1087,7 @@ fn prepend_to_path(dir: &std::path::Path) -> std::ffi::OsString {
 
 #[test]
 fn resolve_tool_code_preset_launches_shim_on_path() {
-    let sor = OrdHarness::new("resolve-tool-code-shim");
+    let sor = OrdHarness::shared("resolve-tool-code-shim");
     create_two_text_conflicts(&sor);
 
     let bin_dir = TestDir::new("resolve-tool-code-bin");
@@ -1142,7 +1142,7 @@ fn resolve_tool_code_preset_launches_shim_on_path() {
 
 #[test]
 fn resolve_tool_custom_extensionless_mergetool_launches_shim() {
-    let sor = OrdHarness::new("resolve-tool-custom-shim");
+    let sor = OrdHarness::shared("resolve-tool-custom-shim");
     create_two_text_conflicts(&sor);
 
     let bin_dir = TestDir::new("resolve-tool-custom-bin");
@@ -1215,7 +1215,7 @@ fn resolve_tool_custom_extensionless_mergetool_launches_shim() {
 
 #[test]
 fn resolve_tool_rejects_non_text_conflicts_with_actionable_error() {
-    let ord = OrdHarness::new("resolve-tool-nontext");
+    let ord = OrdHarness::shared("resolve-tool-nontext");
     init_repo(&ord);
     write_work(&ord, "blob.bin", b"\x00before");
     write_work(&ord, "gone.bin", b"\x00v1");
@@ -1254,7 +1254,7 @@ fn resolve_tool_rejects_non_text_conflicts_with_actionable_error() {
 
 #[test]
 fn text_conflict_edit_then_mark_resolved_and_marker_guard() {
-    let ord = OrdHarness::new("resolve-text-mark");
+    let ord = OrdHarness::shared("resolve-text-mark");
     init_repo(&ord);
     write_work(&ord, "notes.txt", b"before\n");
     write_work(&ord, "unrelated.txt", b"initial\n");
@@ -1339,7 +1339,7 @@ fn text_conflict_edit_then_mark_resolved_and_marker_guard() {
 
 #[test]
 fn text_conflict_mark_resolved_allow_markers_override() {
-    let ord = OrdHarness::new("resolve-allow-markers");
+    let ord = OrdHarness::shared("resolve-allow-markers");
     init_repo(&ord);
     write_work(&ord, "doc.md", b"before\n");
     with_write_repo(&ord, |repo, idx, device| {
@@ -1378,7 +1378,7 @@ fn text_conflict_mark_resolved_allow_markers_override() {
 
 #[test]
 fn text_conflict_edit_then_take_restores_selected_side_and_preserves_unrelated_edits() {
-    let ord = OrdHarness::new("resolve-edit-take");
+    let ord = OrdHarness::shared("resolve-edit-take");
     init_repo(&ord);
     write_work(&ord, "doc.txt", b"before\n");
     write_work(&ord, "other.txt", b"initial\n");
@@ -1418,7 +1418,7 @@ fn text_conflict_edit_then_take_restores_selected_side_and_preserves_unrelated_e
 
 #[test]
 fn resolve_non_conflicted_path_with_dirty_wc_fails_without_recording_snapshot() {
-    let ord = OrdHarness::new("resolve-invalid-dirty");
+    let ord = OrdHarness::shared("resolve-invalid-dirty");
     init_repo(&ord);
     write_work(&ord, "a.txt", b"before\n");
     write_work(&ord, "clean.txt", b"initial\n");
@@ -1462,7 +1462,7 @@ fn resolve_non_conflicted_path_with_dirty_wc_fails_without_recording_snapshot() 
 
 #[test]
 fn resolve_list_flags_only_edited_conflicts_and_remains_read_only() {
-    let ord = OrdHarness::new("resolve-list-modified");
+    let ord = OrdHarness::shared("resolve-list-modified");
     init_repo(&ord);
     write_work(&ord, "first.txt", b"before1\n");
     write_work(&ord, "second.txt", b"before2\n");
@@ -1504,7 +1504,7 @@ fn resolve_list_flags_only_edited_conflicts_and_remains_read_only() {
 
 #[test]
 fn binary_conflict_mark_resolved_skips_text_marker_guard() {
-    let ord = OrdHarness::new("resolve-binary-markers");
+    let ord = OrdHarness::shared("resolve-binary-markers");
     init_repo(&ord);
     write_work(&ord, "bin.dat", b"\x00before");
     with_write_repo(&ord, |repo, idx, device| {
@@ -1537,7 +1537,7 @@ fn binary_conflict_mark_resolved_skips_text_marker_guard() {
 
 #[test]
 fn text_conflict_edit_then_save_auto_resolution_still_works() {
-    let ord = OrdHarness::new("resolve-edit-save");
+    let ord = OrdHarness::shared("resolve-edit-save");
     init_repo(&ord);
     write_work(&ord, "auto.txt", b"before\n");
     with_write_repo(&ord, |repo, idx, device| {
@@ -1576,7 +1576,7 @@ fn resolve_tool_releases_lock_so_concurrent_commands_succeed() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    let ord = OrdHarness::new("resolve-tool-concurrent-lock");
+    let ord = OrdHarness::shared("resolve-tool-concurrent-lock");
     create_two_text_conflicts(&ord);
 
     let tool_dir = TestDir::new("resolve-tool-lock-script");
@@ -1664,7 +1664,7 @@ fn resolve_tool_releases_lock_so_concurrent_commands_succeed() {
 fn resolve_tool_multi_file_abort_preserves_earlier_committed_resolutions() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("resolve-tool-multi-abort");
+    let ord = OrdHarness::shared("resolve-tool-multi-abort");
     create_two_text_conflicts(&ord);
     let orig_b = fs::read(ord.work().join("b.txt")).unwrap();
     let ops_before = op_count(&ord);
@@ -1736,7 +1736,7 @@ fn resolve_tool_multi_file_abort_preserves_earlier_committed_resolutions() {
 
 #[test]
 fn resolve_tool_preflight_rejects_unknown_tool_and_non_text_on_dirty_tree_without_snapshotting() {
-    let ord = OrdHarness::new("resolve-tool-preflight");
+    let ord = OrdHarness::shared("resolve-tool-preflight");
     init_repo(&ord);
     write_work(&ord, "a.txt", b"before\n");
     write_work(&ord, "blob.bin", b"\x00before");
@@ -1809,7 +1809,7 @@ fn resolve_tool_preflight_rejects_unknown_tool_and_non_text_on_dirty_tree_withou
 fn resolve_tool_preserves_prior_manual_on_disk_edits_and_includes_filename_stem() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("resolve-tool-manual-edits");
+    let ord = OrdHarness::shared("resolve-tool-manual-edits");
     create_two_text_conflicts(&ord);
 
     // User makes partial manual edits to `a.txt` on disk before launching a merge tool.
@@ -1868,7 +1868,7 @@ fn resolve_tool_refuses_to_overwrite_concurrent_resolution() {
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
-    let ord = OrdHarness::new("resolve-tool-concurrent-conflict");
+    let ord = OrdHarness::shared("resolve-tool-concurrent-conflict");
     create_two_text_conflicts(&ord);
 
     let tool_dir = TestDir::new("resolve-tool-conflict-script");
@@ -1930,7 +1930,7 @@ fn resolve_tool_refuses_to_overwrite_concurrent_resolution() {
 
 #[test]
 fn resolve_list_and_extract_preserve_torn_tail_and_warn() {
-    let ord = OrdHarness::new("resolve-read-only-torn-tail");
+    let ord = OrdHarness::shared("resolve-read-only-torn-tail");
     create_two_text_conflicts(&ord);
 
     let repo_dir = ord.work().join(".ord");
@@ -1996,7 +1996,7 @@ fn resolve_list_and_extract_preserve_torn_tail_and_warn() {
 
 #[test]
 fn bare_resolve_non_tty_falls_back_to_list_with_hunk_counts_and_show_previews() {
-    let sor = OrdHarness::new("resolve-bare-and-show");
+    let sor = OrdHarness::shared("resolve-bare-and-show");
     init_repo(&sor);
 
     let before = b"l1\nl2\nl3\nl4\nl5\nhunk1_before\nl7\nl8\nl9\nl10\nl11\nl12\nl13\nl14\nl15\nhunk2_before\nl17\nl18\nl19\nl20\n";
@@ -2098,7 +2098,7 @@ fn bare_resolve_non_tty_falls_back_to_list_with_hunk_counts_and_show_previews() 
 #[test]
 fn resolve_take_prints_origin_accurate_labels_for_merge_rebase_and_undo_run() {
     // 1. Undo-run conflict: `--take ours` prints `took current`.
-    let sor_undo = OrdHarness::new("resolve-origin-undo");
+    let sor_undo = OrdHarness::shared("resolve-origin-undo");
     init_repo(&sor_undo);
     write_work(&sor_undo, "u.txt", b"before\n");
     with_write_repo(&sor_undo, |repo, idx, device| {
@@ -2129,7 +2129,7 @@ fn resolve_take_prints_origin_accurate_labels_for_merge_rebase_and_undo_run() {
 
     // 2. Merge and rebase conflicts: `--take ours` prints `took ours`, and
     //    `--show` uses origin-specific diff3 markers.
-    let sor_mr = OrdHarness::new("resolve-origin-merge-rebase");
+    let sor_mr = OrdHarness::shared("resolve-origin-merge-rebase");
     init_repo(&sor_mr);
     with_write_repo(&sor_mr, |repo, idx, device| {
         use pqvcs_kernel::chunk::{store_file, ChunkerParams};
@@ -2242,7 +2242,7 @@ fn resolve_take_prints_origin_accurate_labels_for_merge_rebase_and_undo_run() {
 fn resolve_tool_without_name_uses_config_env_and_path_autodetect() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = OrdHarness::new("resolve-tool-default");
+    let sor = OrdHarness::shared("resolve-tool-default");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"before a\n");
     write_work(&sor, "b.txt", b"before b\n");
@@ -2337,7 +2337,7 @@ fn resolve_tool_without_name_uses_config_env_and_path_autodetect() {
 fn mark_resolved_unix_checks_owner_exec_bit_0610_and_0700() {
     use std::os::unix::fs::PermissionsExt;
 
-    let ord = OrdHarness::new("resolve-unix-exec-bit");
+    let ord = OrdHarness::shared("resolve-unix-exec-bit");
     create_two_text_conflicts(&ord);
 
     let file_a = ord.work().join("a.txt");
@@ -2364,7 +2364,7 @@ fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
     use pqvcs_kernel::chunk::{store_file, ChunkerParams};
     use pqvcs_kernel::history::{ChangeId, Conflict, ConflictOrigin, ConflictSide, TreeEntry};
 
-    let ord = OrdHarness::new("resolve-non-unix-kinds");
+    let ord = OrdHarness::shared("resolve-non-unix-kinds");
     init_repo(&ord);
 
     with_write_repo(&ord, |repo, idx, signer| {
@@ -2508,7 +2508,7 @@ fn mark_resolved_non_unix_preserves_executable_and_symlink_and_refuses_mixed() {
 
     // Isolate the mixed symlink-vs-file conflict in its own repo so the prior
     // `ord resolve --mark-resolved` snapshot does not auto-resolve `mixed`.
-    let ord_mixed = OrdHarness::new("resolve-non-unix-mixed");
+    let ord_mixed = OrdHarness::shared("resolve-non-unix-mixed");
     init_repo(&ord_mixed);
 
     with_write_repo(&ord_mixed, |repo, idx, signer| {

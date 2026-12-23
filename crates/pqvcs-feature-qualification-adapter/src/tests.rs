@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
+use pqvcs_server_qualification::feature_qualification::{FeatureSelection, PackageScope};
+
 use super::*;
 
 #[test]
@@ -220,6 +222,39 @@ fn direct_commands_pin_flags_ignore_modes_and_ci_profile() {
     assert!(run_ci
         .windows(2)
         .any(|window| window[0] == "--profile" && window[1] == "ci"));
+    assert!(lane_run_env(RunKind::DefaultWorkspace, true).is_empty());
+    assert!(lane_run_env(RunKind::NoDefaultBackend, true).is_empty());
+    assert!(lane_run_env(RunKind::ProductionRefusals, true).is_empty());
+
+    let fault_run_local = run_command(
+        RunKind::FaultInjection,
+        PackageScope::Packages(&["pqvcs-cli"]),
+        FeatureSelection::Enabled("fault-injection"),
+        selector,
+        &cargo_args,
+        false,
+    );
+    assert!(!fault_run_local.iter().any(|arg| arg == "--profile"));
+    assert!(lane_run_env(RunKind::FaultInjection, false).is_empty());
+
+    let fault_run_ci = run_command(
+        RunKind::FaultInjection,
+        PackageScope::Packages(&["pqvcs-cli"]),
+        FeatureSelection::Enabled("fault-injection"),
+        selector,
+        &cargo_args,
+        true,
+    );
+    assert!(fault_run_ci
+        .windows(2)
+        .any(|window| window[0] == "--profile" && window[1] == "ci-fault"));
+    assert!(!fault_run_ci
+        .windows(2)
+        .any(|window| window[0] == "--profile" && window[1] == "ci"));
+    assert_eq!(
+        lane_run_env(RunKind::FaultInjection, true),
+        &[("ORD_TEST_WORKERS", "1")]
+    );
 }
 
 fn selector_tests(selector: &str) -> Vec<&'static str> {
@@ -290,22 +325,34 @@ fn execution_json(test_ids: &[&str]) -> String {
     output
 }
 
+struct MockCall {
+    args: Vec<String>,
+    env: Vec<(String, String)>,
+}
+
 fn run_mock_verification(
     cargo_args: &[String],
     ci_profile: bool,
-) -> (QualificationVerification, Vec<Vec<String>>) {
+) -> (QualificationVerification, Vec<MockCall>) {
     let status = Command::new("cargo")
         .arg("--version")
         .output()
         .unwrap()
         .status;
     let mut calls = Vec::new();
-    let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
         let strings: Vec<String> = args
             .iter()
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
-        calls.push(strings.clone());
+        let env: Vec<(String, String)> = extra_env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        calls.push(MockCall {
+            args: strings.clone(),
+            env,
+        });
         let stdout = match strings.get(1).map(String::as_str) {
             Some("list") | Some("run") => {
                 assert_eq!(libtest_json, strings[1] == "run");
@@ -347,13 +394,19 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
     assert_eq!(verification.feature_refusals, 9);
     assert_eq!(verification.startup_refusals, 2);
 
-    let commands: Vec<&str> = calls.iter().map(|call| call[1].as_str()).collect();
+    let commands: Vec<&str> = calls.iter().map(|call| call.args[1].as_str()).collect();
     assert_eq!(
         commands,
         ["list", "run", "list", "run", "list", "run", "list", "run"]
     );
 
     for call in &calls {
+        assert!(
+            call.env.is_empty(),
+            "unexpected env overrides in local run: {:?}",
+            call.env
+        );
+        let call = &call.args;
         assert_ne!(call[1], "archive");
         assert!(call.iter().any(|arg| arg == "--locked"));
         assert!(!call.iter().any(|arg| arg == "--archive-file"));
@@ -367,6 +420,7 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
 
     // Phase 1: DefaultWorkspace and ProductionRefusals share default workspace features.
     for call in &calls[0..4] {
+        let call = &call.args;
         assert!(call.iter().any(|arg| arg == "--workspace"));
         assert!(!call.iter().any(|arg| arg == "--no-default-features"));
         assert!(!call.iter().any(|arg| arg == "--features"));
@@ -375,6 +429,7 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
     }
     // Phase 2: NoDefaultBackend.
     for call in &calls[4..6] {
+        let call = &call.args;
         assert!(!call.iter().any(|arg| arg == "--workspace"));
         assert!(call.iter().any(|arg| arg == "--no-default-features"));
         assert!(call
@@ -390,6 +445,7 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
     }
     // Phase 3: FaultInjection.
     for call in &calls[6..8] {
+        let call = &call.args;
         assert!(!call.iter().any(|arg| arg == "--workspace"));
         assert!(call
             .windows(2)
@@ -411,16 +467,57 @@ fn direct_workspace_runs_execute_sequential_phases_without_archives() {
 fn ci_profile_is_propagated_only_to_nextest_run_invocations() {
     let (_verification, calls) = run_mock_verification(&[], true);
     assert_eq!(calls.len(), 8);
+    let mut fault_runs = 0;
+    let mut standard_runs = 0;
     for call in &calls {
-        let has_ci_profile = call
+        let profile = call
+            .args
             .windows(2)
-            .any(|window| window[0] == "--profile" && window[1] == "ci");
-        if call[1] == "run" {
-            assert!(has_ci_profile, "expected --profile ci in {call:?}");
+            .find(|window| window[0] == "--profile")
+            .map(|window| window[1].as_str());
+        let is_fault_lane = call
+            .args
+            .windows(2)
+            .any(|window| window[0] == "--test" && window[1] == "fault_integration");
+        if call.args[1] == "run" {
+            if is_fault_lane {
+                fault_runs += 1;
+                assert_eq!(
+                    profile,
+                    Some("ci-fault"),
+                    "expected --profile ci-fault in {:?}",
+                    call.args
+                );
+                assert_eq!(
+                    call.env,
+                    vec![("ORD_TEST_WORKERS".to_owned(), "1".to_owned())],
+                    "expected ORD_TEST_WORKERS=1 for fault run"
+                );
+            } else {
+                standard_runs += 1;
+                assert_eq!(
+                    profile,
+                    Some("ci"),
+                    "expected --profile ci in {:?}",
+                    call.args
+                );
+                assert!(
+                    call.env.is_empty(),
+                    "unexpected env overrides in non-fault run {:?}",
+                    call.env
+                );
+            }
         } else {
-            assert!(!has_ci_profile, "unexpected --profile ci in {call:?}");
+            assert_eq!(profile, None, "unexpected --profile in {:?}", call.args);
+            assert!(
+                call.env.is_empty(),
+                "unexpected env overrides in list call {:?}",
+                call.env
+            );
         }
     }
+    assert_eq!(fault_runs, 1);
+    assert_eq!(standard_runs, 3);
 }
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -792,7 +889,8 @@ fn archive_lane_extracts_on_list_and_reuses_metadata_on_run() {
         .status;
     let entries = [("pqvcs-server-core::pqvcs_server_core$sharded::t1", false)];
     let mut seen_cmds: Vec<Vec<String>> = Vec::new();
-    let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+        assert!(extra_env.is_empty());
         let cmd: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -911,7 +1009,8 @@ fn emit_full_sharded_evidence(dir: &Path) {
     ];
 
     for shard_index in 1..=4u32 {
-        let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+        let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+            assert!(extra_env.is_empty());
             let cmd: Vec<String> = args
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -965,11 +1064,16 @@ fn emit_full_sharded_evidence(dir: &Path) {
         RunKind::NoDefaultBackend,
         RunKind::FaultInjection,
     ] {
-        let mut runner = |args: Vec<OsString>, _libtest_json: bool| {
+        let mut runner = |args: Vec<OsString>, _libtest_json: bool, extra_env: &[(&str, &str)]| {
             let cmd: Vec<String> = args
                 .iter()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect();
+            if cmd[1] == "run" && lane == RunKind::FaultInjection {
+                assert_eq!(extra_env, &[("ORD_TEST_WORKERS", "1")]);
+            } else {
+                assert!(extra_env.is_empty());
+            }
             let selector = cmd
                 .windows(2)
                 .find(|w| w[0] == "-E")
@@ -1220,7 +1324,7 @@ fn precomputed_test_list_skips_nextest_list_and_extracts_archive_on_run() {
         .unwrap()
         .status;
     let mut seen_cmds: Vec<Vec<String>> = Vec::new();
-    let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
         let cmd: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -1230,6 +1334,7 @@ fn precomputed_test_list_skips_nextest_list_and_extracts_archive_on_run() {
             "cargo nextest list must not be spawned when --test-list-json is provided"
         );
         assert!(libtest_json);
+        assert!(extra_env.is_empty());
         // Simulate archive extraction performed by `nextest run --archive-file --extract-to`.
         write_archive_binaries_metadata(&extract_dir, &[entries[0].0]);
         seen_cmds.push(cmd);
@@ -1295,13 +1400,14 @@ fn precomputed_default_list_projects_exact_production_refusals_without_listing()
         .map(|test| test.test_id)
         .collect();
     let mut seen_cmds: Vec<Vec<String>> = Vec::new();
-    let mut runner = |args: Vec<OsString>, libtest_json: bool| {
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
         let cmd: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert_eq!(cmd[1], "run");
         assert!(libtest_json);
+        assert!(extra_env.is_empty());
         seen_cmds.push(cmd);
         Ok(Output {
             status,
@@ -1335,7 +1441,10 @@ fn precomputed_default_list_projects_exact_production_refusals_without_listing()
 fn precomputed_test_list_fails_closed_on_missing_malformed_or_mismatched_inputs() {
     let dir = temp_evidence_dir("precomputed-errors");
     let extract_dir = dir.join("extracted");
-    let mut runner = |_args: Vec<OsString>, _libtest_json: bool| -> Result<Output, AdapterError> {
+    let mut runner = |_args: Vec<OsString>,
+                      _libtest_json: bool,
+                      _extra_env: &[(&str, &str)]|
+     -> Result<Output, AdapterError> {
         panic!("runner must not be called when precomputed list validation fails before run");
     };
 

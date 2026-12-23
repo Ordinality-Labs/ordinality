@@ -7,21 +7,21 @@
 use std::fs;
 use std::path::PathBuf;
 
-use pqvcs_cli::keys::{device_signer, Signer};
+use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::log::OpLogFile;
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::ord_store_snapshot;
-use crate::common::{inspect, key_store, with_write_repo, OrdHarness};
+use crate::common::fixture::{ord_store_snapshot, Hist};
+use crate::common::{inspect, with_write_repo, OrdHarness};
 
 struct InitFixture {
     init_op: ObjectId,
@@ -34,37 +34,14 @@ struct Recorded {
 }
 
 fn init_repo(ord: &OrdHarness) -> InitFixture {
-    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let key_store = key_store(ord);
-    let signer = device_signer(&repo, &key_store, &mut Vec::new()).unwrap();
-
-    let empty_tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: Vec::new(),
-        predecessors: Vec::new(),
-        tree: empty_tree,
-        description: Vec::new(),
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(revision.clone(), Vec::new()).unwrap();
-    let init_op = record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_type::INIT,
-        &view,
-        std::slice::from_ref(&revision),
-        None,
-    )
-    .unwrap();
-    assert!(snapshot_in(&repo, &mut idx, &signer).is_none());
+    let mut hist = Hist::for_ord(ord);
+    let init_op = hist.init_wc();
+    let init_revision = hist.view().default_working_copy().unwrap().clone();
+    hist.close();
 
     InitFixture {
         init_op,
-        init_revision: revision,
+        init_revision,
     }
 }
 
@@ -218,7 +195,7 @@ fn record_rescue_and_run_closed(ord: &OrdHarness) {
 
 #[test]
 fn undo_restores_the_view_before_the_latest_undoable_operation() {
-    let ord = OrdHarness::new("undo-latest");
+    let ord = OrdHarness::shared("undo-latest");
     init_repo(&ord);
     write_work(&ord, "a.txt", b"one");
     let first = snapshot(&ord);
@@ -245,7 +222,7 @@ fn undo_restores_the_view_before_the_latest_undoable_operation() {
 
 #[test]
 fn a_second_undo_walks_to_the_next_earlier_undoable_operation() {
-    let ord = OrdHarness::new("undo-twice");
+    let ord = OrdHarness::shared("undo-twice");
     init_repo(&ord);
     write_work(&ord, "a.txt", b"one");
     let first = snapshot(&ord);
@@ -266,7 +243,7 @@ fn a_second_undo_walks_to_the_next_earlier_undoable_operation() {
 
 #[test]
 fn undo_op_restores_the_view_before_the_named_operation() {
-    let ord = OrdHarness::new("undo-op");
+    let ord = OrdHarness::shared("undo-op");
     init_repo(&ord);
     write_work(&ord, "a.txt", b"one");
     snapshot(&ord);
@@ -299,7 +276,7 @@ fn undo_op_restores_the_view_before_the_named_operation() {
 
 #[test]
 fn undo_op_accepts_the_hash_algorithm_prefix_and_refuses_bad_or_unknown_prefixes() {
-    let ord = OrdHarness::new("undo-op-prefix-resolution");
+    let ord = OrdHarness::shared("undo-op-prefix-resolution");
     init_repo(&ord);
     write_work(&ord, "a.txt", b"one");
     snapshot(&ord);
@@ -355,7 +332,7 @@ fn undo_op_accepts_the_hash_algorithm_prefix_and_refuses_bad_or_unknown_prefixes
 
 #[test]
 fn undo_op_refuses_a_prefix_matching_two_operations() {
-    let ord = OrdHarness::new("undo-op-ambiguous-prefix");
+    let ord = OrdHarness::shared("undo-op-ambiguous-prefix");
     init_repo(&ord);
     write_work(&ord, "a.txt", b"one");
     let first = snapshot(&ord);
@@ -381,7 +358,7 @@ fn undo_op_refuses_a_prefix_matching_two_operations() {
 
 #[test]
 fn undoing_an_undo_is_a_redo_and_the_next_undo_targets_the_redone_operation() {
-    let ord = OrdHarness::new("undo-redo");
+    let ord = OrdHarness::shared("undo-redo");
     init_repo(&ord);
     write_work(&ord, "a.txt", b"one");
     snapshot(&ord);
@@ -417,7 +394,7 @@ fn undoing_an_undo_is_a_redo_and_the_next_undo_targets_the_redone_operation() {
 
 #[test]
 fn undo_never_removes_operations_revisions_or_objects() {
-    let ord = OrdHarness::new("undo-keeps-history");
+    let ord = OrdHarness::shared("undo-keeps-history");
     let fixture = init_repo(&ord);
     write_work(&ord, "a.txt", b"one");
     let first = snapshot(&ord);
@@ -455,7 +432,7 @@ fn undo_never_removes_operations_revisions_or_objects() {
 
 #[test]
 fn a_fresh_repository_reports_nothing_to_undo_and_records_nothing() {
-    let ord = OrdHarness::new("undo-fresh");
+    let ord = OrdHarness::shared("undo-fresh");
     init_repo(&ord);
     let operations_before = inspect(&ord, |_, idx| idx.ops().len());
 
@@ -471,7 +448,7 @@ fn a_fresh_repository_reports_nothing_to_undo_and_records_nothing() {
 
 #[test]
 fn rescue_and_run_closed_operations_are_never_plain_undo_targets() {
-    let ord = OrdHarness::new("undo-skips-non-targets");
+    let ord = OrdHarness::shared("undo-skips-non-targets");
     init_repo(&ord);
     write_work(&ord, "a.txt", b"one");
     snapshot(&ord);
@@ -492,7 +469,7 @@ fn rescue_and_run_closed_operations_are_never_plain_undo_targets() {
 
 #[test]
 fn a_checkout_failure_after_the_operation_is_recorded_reports_the_operation() {
-    let ord = OrdHarness::new("undo-recorded-then-failed");
+    let ord = OrdHarness::shared("undo-recorded-then-failed");
     init_repo(&ord);
     write_work(&ord, "a.txt", b"one");
     snapshot(&ord);
@@ -525,7 +502,7 @@ fn a_checkout_failure_after_the_operation_is_recorded_reports_the_operation() {
 
 #[test]
 fn undo_run_unknown_prefix_is_refused() {
-    let ord = OrdHarness::new("undo-run-unknown-from-core-tests");
+    let ord = OrdHarness::shared("undo-run-unknown-from-core-tests");
     init_repo(&ord);
 
     let out = ord.run(["undo", "--run", "abcd", "--yes"]);
@@ -540,7 +517,7 @@ fn undo_run_unknown_prefix_is_refused() {
 
 #[test]
 fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() {
-    let ord = OrdHarness::new("undo-dry-run");
+    let ord = OrdHarness::shared("undo-dry-run");
     init_repo(&ord);
 
     // Fresh repo: dry-run reports nothing to undo without touching oplog.
@@ -608,7 +585,7 @@ fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() 
 
 #[test]
 fn undo_dry_run_simulates_unsaved_working_copy_edits_without_mutation() {
-    let ord = OrdHarness::new("undo-dry-run-dirty");
+    let ord = OrdHarness::shared("undo-dry-run-dirty");
     init_repo(&ord);
 
     write_work(&ord, "keep.txt", b"v1\n");
@@ -667,7 +644,7 @@ fn undo_dry_run_simulates_unsaved_working_copy_edits_without_mutation() {
 
 #[test]
 fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
-    let ord = OrdHarness::new("undo-op-dry-run-dirty");
+    let ord = OrdHarness::shared("undo-op-dry-run-dirty");
     init_repo(&ord);
 
     write_work(&ord, "a.txt", b"v1\n");
@@ -714,7 +691,7 @@ fn undo_op_dry_run_includes_unsaved_files_without_mutation() {
 
 #[test]
 fn undo_dry_run_refuses_active_git_operation_unless_forced() {
-    let ord = OrdHarness::new("undo-dry-run-git-in-progress");
+    let ord = OrdHarness::shared("undo-dry-run-git-in-progress");
     crate::common::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = ord.command(args);
@@ -769,7 +746,7 @@ fn undo_dry_run_refuses_active_git_operation_unless_forced() {
 
 #[test]
 fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
-    let ord = OrdHarness::new("undo-dry-run-preflight-warnings");
+    let ord = OrdHarness::shared("undo-dry-run-preflight-warnings");
     crate::common::git::init_git(&ord, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = ord.command(args);
@@ -821,7 +798,7 @@ fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
 
 #[test]
 fn redo_restores_undone_state_and_clears_undone_flags() {
-    let sor = OrdHarness::new("redo-single");
+    let sor = OrdHarness::shared("redo-single");
     init_repo(&sor);
     write_work(&sor, "a.txt", b"one\n");
     let first = snapshot(&sor);
@@ -880,7 +857,7 @@ fn redo_restores_undone_state_and_clears_undone_flags() {
 
 #[test]
 fn redo_reverses_repeated_undo_chain_and_stops_when_superseded() {
-    let sor = OrdHarness::new("redo-chain");
+    let sor = OrdHarness::shared("redo-chain");
     init_repo(&sor);
 
     // Nothing to redo right after init.
@@ -937,7 +914,7 @@ fn redo_reverses_repeated_undo_chain_and_stops_when_superseded() {
 
 #[test]
 fn redo_dry_run_warns_with_command_name_and_respects_git_in_progress() {
-    let sor = OrdHarness::new("redo-dry-run-preflight");
+    let sor = OrdHarness::shared("redo-dry-run-preflight");
     crate::common::git::init_git(&sor, "false");
     let run_isolated = |args: &[&str]| {
         let mut cmd = sor.command(args);

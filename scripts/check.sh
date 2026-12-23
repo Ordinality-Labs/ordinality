@@ -504,6 +504,8 @@ if [[ -n "$ci_static" ]]; then
         run_bg_step "$static_tmp/m5_m7" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
         run_bg_step "$static_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
         run_bg_step "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
+        run_bg_step "$static_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation
+        run_bg_step "$static_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
         run_bg_step "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
         run_bg_step "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
         run_bg_step "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
@@ -576,6 +578,8 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "M5/M6 mutation, refusal, demo, and baseline corpus" "$static_tmp/m5_m7" || bg_rc=$?
     flush_bg_step "M8 lab harness unit tests" "$static_tmp/m8_lab" || bg_rc=$?
     flush_bg_step "M9 corpus, schema and byte-identical tests" "$static_tmp/m9_corpus" || bg_rc=$?
+    flush_bg_step "automation and snapshot contract tests" "$static_tmp/automation_tests" || bg_rc=$?
+    flush_bg_step "context doc and snapshot drift check" "$static_tmp/snapshot_drift" || bg_rc=$?
     flush_bg_step "artifact JSON Schema validation" "$static_tmp/artifact_schemas" || bg_rc=$?
     flush_bg_step "parallel rustfmt helper unit tests" "$static_tmp/check_fmt_tests" || bg_rc=$?
     flush_bg_step "documentation honesty check" "$static_tmp/doc_honesty" || bg_rc=$?
@@ -797,9 +801,7 @@ else
     printf '\033[33m==> cargo-nextest not found; falling back to cargo test\033[0m\n'
     step_tests "cargo test" cargo test --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
     step_tests "cargo test (no default features, backend_ tests)" cargo test --locked "${interim[@]}" --lib --test integration --test backend_integration backend_
-    step_tests "cargo test (checkout crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration prop_checkout_safety
-    step_tests "cargo test (bridge crash safety)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration backend_prop_git_crash
-    step_tests "cargo test (export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env
+    step_tests "cargo test (checkout, bridge and export fault injection)" cargo test --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env
     step_tests "cargo test (hosted-client)" cargo test --locked -p pqvcs-cli --lib --features hosted-client hosted_transport
 fi
 if [[ -n "$compile_only" ]]; then
@@ -811,6 +813,8 @@ step "CLI user-guide documentation coverage" "$python" scripts/check-cli-docs-co
 step "M5/M6 mutation, refusal, demo, and baseline corpus" "$python" -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py
 step "M8 lab harness unit tests" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
 step "M9 corpus, schema and byte-identical tests" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
+step "automation and snapshot contract tests" "$python" -m unittest discover -s scripts/automation
+step "context doc and snapshot drift check" "$python" scripts/automation/stitch_snapshot.py check
 step "artifact JSON Schema validation" "$python" -m unittest scripts/test_artifact_schemas.py
 step "parallel rustfmt helper unit tests" "$python" -m unittest scripts/test_check_fmt.py
 step "documentation honesty check" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'

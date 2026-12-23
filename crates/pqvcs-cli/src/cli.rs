@@ -205,10 +205,7 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
         FastPath::Status => (
             RunContext::current().and_then(|ctx| {
                 let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
-                status::status(
-                    &StatusArgs { read_only: false },
-                    &ctx.with_presentation(presentation),
-                )
+                status::status(&StatusArgs::default(), &ctx.with_presentation(presentation))
             }),
             None,
         ),
@@ -289,6 +286,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Status(args) if args.json => Some("status"),
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
         Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),

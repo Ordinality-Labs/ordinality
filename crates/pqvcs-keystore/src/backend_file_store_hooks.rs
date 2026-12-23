@@ -16,7 +16,7 @@ use crate::file::unsupported_rename_error_for_test;
     any(target_os = "linux", target_os = "android", target_vendor = "apple")
 ))]
 use crate::file::{fail_next_dir_sync_for_test, DirSyncFault};
-use crate::{device_entry_name, Created, KeyStore, KeyStoreError};
+use crate::{device_entry_name, durability_marker_name, Created, KeyStore, KeyStoreError};
 
 /// A directory under the system temp dir, removed on drop.
 struct TestDir(PathBuf);
@@ -167,7 +167,9 @@ fn the_fallback_leaves_a_file_named_like_a_lock_byte_for_byte() {
     let mut expected = vec![OsString::from(format!("{entry}.lock"))];
     if FALLBACK_PUBLISHES {
         assert!(matches!(r, Ok((_, Created::New))), "{r:?}");
-        expected.insert(0, OsString::from(entry));
+        expected.push(OsString::from(entry));
+        expected.push(OsString::from(durability_marker_name(entry)));
+        expected.sort();
     } else {
         assert!(
             matches!(r, Err(KeyStoreError::NoAtomicCreate { .. })),
@@ -208,8 +210,17 @@ fn the_fallback_keeps_a_key_created_just_before_its_publish() {
         );
     }
     assert_eq!(std::fs::read(dir.join(entry)).unwrap(), rival);
-    // The temporary file is gone and nothing else was made.
-    assert_eq!(sorted_names(&dir), vec![OsString::from(entry)]);
+    // The temporary file is gone and nothing else was made (beyond the
+    // durability marker when confirmation succeeded).
+    let expected = if FALLBACK_PUBLISHES {
+        vec![
+            OsString::from(durability_marker_name(entry)),
+            OsString::from(entry),
+        ]
+    } else {
+        vec![OsString::from(entry)]
+    };
+    assert_eq!(sorted_names(&dir), expected);
 }
 
 /// Where no no-replace rename exists, a store without hard links creates
@@ -278,6 +289,10 @@ fn directory_sync_failure_after_publish_is_uncertain_and_retry_preserves_the_key
             }
             let path = store.path("device-key-strict");
             let published = std::fs::read(&path).unwrap();
+            assert!(
+                !store.durability_marker_path("device-key-strict").exists(),
+                "failed finish_publication must never leave a durability marker"
+            );
 
             // The retry repeats the barrier before it uses the visible key.
             // A second injected failure is therefore still uncertain rather
@@ -290,12 +305,20 @@ fn directory_sync_failure_after_publish_is_uncertain_and_retry_preserves_the_key
                 matches!(retry_err, KeyStoreError::PublicationUncertain { .. }),
                 "{retry_err:?}"
             );
+            assert!(
+                !store.durability_marker_path("device-key-strict").exists(),
+                "failed retry confirmation must never leave a durability marker"
+            );
 
             let (key, created) = store
                 .load_or_create("device-key-strict", Profile::Strict)
                 .unwrap();
             assert_eq!(created, Created::Existing);
             assert_eq!(std::fs::read(&path).unwrap(), published);
+            assert!(
+                store.durability_marker_path("device-key-strict").is_file(),
+                "successful confirmation records the durability marker"
+            );
             let (again, created) = store
                 .load_or_create("device-key-strict", Profile::Strict)
                 .unwrap();
@@ -373,5 +396,156 @@ fn load_or_create_key_pair_lost_race_returns_rival_key_pair() {
         );
     }
     assert_eq!(std::fs::read(dir.join(entry)).unwrap(), rival);
-    assert_eq!(sorted_names(&dir), vec![OsString::from(entry)]);
+    let expected = if FALLBACK_PUBLISHES {
+        vec![
+            OsString::from(durability_marker_name(entry)),
+            OsString::from(entry),
+        ]
+    } else {
+        vec![OsString::from(entry)]
+    };
+    assert_eq!(sorted_names(&dir), expected);
+}
+
+/// Once a key has a valid durability marker, subsequent loads and
+/// `confirm_durability` calls skip both key-directory and parent-directory
+/// `fsync` barriers.
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+#[test]
+fn valid_durability_marker_skips_directory_sync_barriers() {
+    let t = TestDir::new("marker-skip");
+    let dir = t.path().join("keys");
+    let store = KeyStore::file(&dir);
+    let entry = "device-key-strict";
+    let (key, created) = store.load_or_create(entry, Profile::Strict).unwrap();
+    assert_eq!(created, Created::New);
+    assert!(store.durability_marker_path(entry).is_file());
+
+    // Run on a dedicated thread so unconsumed thread-local faults do not leak.
+    let dir_clone = dir.clone();
+    let parent_clone = t.path().to_path_buf();
+    let key_id = key.key_id();
+    std::thread::spawn(move || {
+        let store = KeyStore::file(&dir_clone);
+        fail_next_dir_sync_for_test(&dir_clone, DirSyncFault::Flush);
+        fail_next_dir_sync_for_test(&parent_clone, DirSyncFault::Flush);
+
+        store.confirm_durability(entry).unwrap();
+        let (again, created) = store.load_or_create(entry, Profile::Strict).unwrap();
+        assert_eq!(created, Created::Existing);
+        assert_eq!(again.key_id(), key_id);
+
+        // Removing the marker re-enables the full barrier and consumes the fault.
+        std::fs::remove_file(store.durability_marker_path(entry)).unwrap();
+        let err = store.confirm_durability(entry).unwrap_err();
+        assert!(
+            matches!(err, KeyStoreError::PublicationUncertain { .. }),
+            "{err:?}"
+        );
+    })
+    .join()
+    .unwrap();
+}
+
+/// Externally created keys (without a durability marker) confirm durability on
+/// first load, then record the marker so later loads skip directory syncs.
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+#[test]
+fn externally_created_key_confirms_once_then_skips_directory_sync() {
+    let t = TestDir::new("external-key");
+    let src = t.path().join("src");
+    let dst = t.path().join("dst");
+    let entry = "device-key-strict";
+    let (orig, _) = KeyStore::file(&src)
+        .load_or_create(entry, Profile::Strict)
+        .unwrap();
+    std::fs::create_dir(&dst).unwrap();
+    set_mode(&dst, 0o700);
+    std::fs::copy(src.join(entry), dst.join(entry)).unwrap();
+    set_mode(&dst.join(entry), 0o600);
+
+    let store = KeyStore::file(&dst);
+    assert!(!store.durability_marker_path(entry).exists());
+
+    // First load must run the full barrier (fault is consumed).
+    fail_next_dir_sync_for_test(&dst, DirSyncFault::Flush);
+    let err = store.load_or_create(entry, Profile::Strict).unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::PublicationUncertain { .. }),
+        "{err:?}"
+    );
+    assert!(!store.durability_marker_path(entry).exists());
+
+    // Retry succeeds and writes the marker.
+    let (loaded, created) = store.load_or_create(entry, Profile::Strict).unwrap();
+    assert_eq!(created, Created::Existing);
+    assert_eq!(loaded.key_id(), orig.key_id());
+    assert!(store.durability_marker_path(entry).is_file());
+}
+
+/// A read-only key directory (mode 0500) cannot record a durability marker on
+/// first confirmation, but confirming durability and loading the key must still
+/// succeed safely.
+#[cfg(unix)]
+#[test]
+fn read_only_key_directory_confirms_safely_without_marker() {
+    let t = TestDir::new("readonly-keydir");
+    let dir = t.path().join("keys");
+    let entry = "device-key-strict";
+    let store = KeyStore::file(&dir);
+    let (orig, _) = store.load_or_create(entry, Profile::Strict).unwrap();
+    std::fs::remove_file(store.durability_marker_path(entry)).unwrap();
+
+    set_mode(&dir, 0o500);
+    let result = store.load_or_create(entry, Profile::Strict);
+    let confirm = store.confirm_durability(entry);
+    // Restore write permission so TestDir cleanup can remove the directory.
+    set_mode(&dir, 0o700);
+
+    let (loaded, created) = result.unwrap();
+    assert_eq!(created, Created::Existing);
+    assert_eq!(loaded.key_id(), orig.key_id());
+    confirm.unwrap();
+    assert!(!store.durability_marker_path(entry).exists());
+}
+
+/// A tampered durability marker (group/world readable or symlink) is treated as
+/// invalid and falls back to the full directory barrier.
+#[cfg(all(
+    unix,
+    any(target_os = "linux", target_os = "android", target_vendor = "apple")
+))]
+#[test]
+fn invalid_durability_marker_triggers_full_barrier() {
+    let t = TestDir::new("bad-marker");
+    let dir = t.path().join("keys");
+    let entry = "device-key-strict";
+    let store = KeyStore::file(&dir);
+    store.load_or_create(entry, Profile::Strict).unwrap();
+    let marker = store.durability_marker_path(entry);
+
+    // Group-readable marker must not be trusted.
+    set_mode(&marker, 0o644);
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    let err = store.confirm_durability(entry).unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::PublicationUncertain { .. }),
+        "{err:?}"
+    );
+
+    // Symlink marker must not be trusted.
+    std::fs::remove_file(&marker).unwrap();
+    std::os::unix::fs::symlink(store.path(entry), &marker).unwrap();
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    let err = store.confirm_durability(entry).unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::PublicationUncertain { .. }),
+        "{err:?}"
+    );
 }

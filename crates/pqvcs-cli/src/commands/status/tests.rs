@@ -427,3 +427,68 @@ fn lazy_status_attributes_skips_tree_walk_unless_line_ending_only_change() {
         "line-ending-only edit should load Git attributes lazily"
     );
 }
+
+#[test]
+fn render_status_json_emits_minified_cli_v1_envelope() {
+    let f = fixture();
+    let id = GitId::new(ObjectFormat::Sha1, &[0xab; 20]).unwrap();
+    let branch = b"refs/heads/main".to_vec();
+    let mut refs = BTreeMap::new();
+    refs.insert(branch.clone(), id.clone());
+    let revision = ObjectId::of_encoded(f.repo.config().hash, b"revision");
+    let view = View::new(revision.clone(), vec![]).unwrap();
+    let observation = GitObservation::Active {
+        config: Box::new(test_config(AutoCrlf::False)),
+        state: GitState {
+            head: HeadState::Attached(branch),
+            head_commit: None,
+            refs,
+            raw_tag_oids: BTreeMap::new(),
+        },
+        upstream: None,
+        operation: None,
+        sparse: vec![],
+        pending_index: false,
+    };
+    let status = StatusReport {
+        workspace: None,
+        working_copy: "ord-change:abcd1234ef567890".to_owned(),
+        working_copy_prefix: "ord-chan".to_owned(),
+        parent: Some(revision_full(&revision)),
+        parent_prefix: Some(revision_prefix(&revision)),
+        git: Some((observation, view)),
+        changes: vec![
+            PathChange {
+                path: b"added.txt".to_vec(),
+                kind: PathChangeKind::Added,
+            },
+            PathChange {
+                path: b"mod.txt".to_vec(),
+                kind: PathChangeKind::Modified {
+                    line_endings: LineEndings::Only,
+                },
+            },
+        ],
+        conflicts: vec![],
+        unmaterialized: vec![],
+        pending: vec![],
+        too_large: vec![],
+        submodules: vec![],
+        lfs_missing: vec![],
+        rescues: vec![],
+        portability: vec![],
+        warnings: vec![],
+    };
+    let rendered = status_json::render_status_json(&status);
+    assert!(rendered.ends_with('\n'));
+    assert!(rendered.starts_with(
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":true,\"data\":{"
+    ));
+    assert!(rendered.contains("\"working_copy\":\"ord-change:abcd1234ef567890\""));
+    assert!(rendered.contains("{\"path\":\"added.txt\",\"kind\":\"added\"}"));
+    assert!(
+        rendered.contains("{\"path\":\"mod.txt\",\"kind\":\"modified\",\"line_endings\":\"only\"}")
+    );
+    assert!(rendered.contains("\"status\":\"active\""));
+    assert!(rendered.contains("\"branch\":\"main\""));
+}

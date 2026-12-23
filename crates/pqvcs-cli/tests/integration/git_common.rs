@@ -31,7 +31,7 @@ mod tests {
 
     #[test]
     fn git_helpers_leave_m2_commands_working() {
-        let ord = OrdHarness::new("git-scaffold");
+        let ord = OrdHarness::shared("git-scaffold");
         init_git(&ord, "true");
         assert!(ord.work().join(".git").is_dir());
         let config = git(&ord, ["config", "--local", "--get", "core.autocrlf"]);
@@ -72,7 +72,7 @@ mod tests {
 
     #[test]
     fn git_colocate_records_the_first_sync_and_a_second_one_is_a_noop() {
-        let ord = OrdHarness::new("git-colocate-live");
+        let ord = OrdHarness::shared("git-colocate-live");
         let init = run_ord(&ord, &["init", "--no-git"]);
         assert!(init.status.success(), "{init:?}");
         assert!(!ord.work().join(".git").exists());
@@ -105,7 +105,7 @@ mod tests {
 
     #[test]
     fn git_sync_prepares_the_working_copy_and_reports() {
-        let ord = OrdHarness::new("git-sync-live");
+        let ord = OrdHarness::shared("git-sync-live");
         let init = run_ord(&ord, &["init"]);
         assert!(init.status.success(), "{init:?}");
         assert!(ord.work().join(".ord/git/config").is_file());
@@ -174,7 +174,7 @@ mod tests {
 
     #[test]
     fn log_who_and_verify_do_not_run_the_bridge() {
-        let ord = OrdHarness::new("git-readonly-commands");
+        let ord = OrdHarness::shared("git-readonly-commands");
         let init = run_ord(&ord, &["init"]);
         assert!(init.status.success(), "{init:?}");
         assert!(ord.work().join(".ord/git/config").is_file());
@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn two_ord_saves_do_not_drop_a_git_only_commit_from_main() {
-        let ord = OrdHarness::new("git-commit-preserved");
+        let ord = OrdHarness::shared("git-commit-preserved");
         let run_ord = |args: &[&str]| {
             let mut command = ord.command(args);
             isolate_git(&mut command, &ord);
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn a_save_editing_a_reused_directory_keeps_its_git_only_paths() {
-        let ord = OrdHarness::new("git-reused-foreign");
+        let ord = OrdHarness::shared("git-reused-foreign");
         let init = run_ord(&ord, &["init"]);
         assert!(init.status.success(), "{init:?}");
         let ok = |out: Output| {
