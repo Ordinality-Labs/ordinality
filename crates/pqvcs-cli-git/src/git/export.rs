@@ -409,10 +409,8 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
             let boundary_parents = old.boundary_parents().to_vec();
             return Ok((old.body, boundary_parents));
         }
-        Ok((
-            replace_tree_and_parents(&old.body, tree, parents),
-            Vec::new(),
-        ))
+        let body = replace_tree_and_parents(&old.body, tree, parents);
+        Ok((body, Vec::new()))
     }
 }
 
@@ -447,9 +445,8 @@ struct Objects<'a> {
 impl Objects<'_> {
     fn exists(&mut self, id: &GitId, expected: GitObjectType) -> Result<bool, CliError> {
         if id.format() != self.cfg.object_format {
-            return Err(CliError::GitData(
-                "object ID does not match Git's object format",
-            ));
+            let msg = "object ID does not match Git's object format";
+            return Err(CliError::GitData(msg));
         }
         if self.writer.staged_exists(id, expected)? || loose_object_exists(self.git, id) {
             return Ok(true);

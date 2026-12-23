@@ -936,12 +936,9 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
             id: blob_id.clone(),
         })
         .collect();
-    let wide_tree = writer
-        .write(
-            GitObjectType::Tree,
-            &super::super::objects::tree_body(&wide_entries).unwrap(),
-        )
-        .unwrap();
+    let wide_body = super::super::objects::tree_body(&wide_entries).unwrap();
+    let wide_tree = writer.write(GitObjectType::Tree, &wide_body).unwrap();
+    // Flush staged wide tree before validating via CatFile.
     writer.flush().unwrap();
     validate_git_tree_budget(
         &mut reader,

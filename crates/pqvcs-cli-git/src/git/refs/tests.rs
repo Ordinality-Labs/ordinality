@@ -1735,16 +1735,15 @@ fn loose_lightweight_tags_flat_and_nested_use_fast_path() {
         "tree {}\nauthor Test <test@example.invalid> 1700000000 +0000\ncommitter Test <test@example.invalid> 1700000000 +0000\n\nstored commit\n",
         output_text(&git_ok(&scratch, &["rev-parse", "HEAD^{tree}"]))
     );
-    let writer = super::super::objects::LooseWriter::new(
-        scratch.git_dir().join("objects"),
-        ObjectFormat::Sha1,
-    );
+    let objects_dir = scratch.git_dir().join("objects");
+    let writer = super::super::objects::LooseWriter::new(objects_dir, ObjectFormat::Sha1);
     let stored = writer
         .write(
             pqvcs_kernel::git::GitObjectType::Commit,
             stored_body.as_bytes(),
         )
         .unwrap();
+    // Flush staged commit before invoking `git tag`.
     writer.flush().unwrap();
     let stored_hex = hex::encode(stored.bytes());
 

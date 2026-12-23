@@ -163,9 +163,8 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter) -> Observed {
     .into_bytes();
     let commit = writer.write(GitObjectType::Commit, &body).unwrap();
     writer.flush().unwrap();
-    for name in [MAIN, TOPIC] {
-        fixture_ref(ord, name, &commit);
-    }
+    fixture_ref(ord, MAIN, &commit);
+    fixture_ref(ord, TOPIC, &commit);
     git_ok(ord, &["read-tree", &git_hex(&commit)]);
 
     let observed = GitCommitRecord::new(
@@ -243,9 +242,8 @@ fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
     ord_ok(ord, &["init", "--no-git"]);
 
     let writer = LooseWriter::new(dot_git.join("objects"), FORMAT);
-    let sentinel = writer
-        .write(GitObjectType::Blob, b"keep this ref\n")
-        .unwrap();
+    let sentinel_blob = b"keep this ref\n";
+    let sentinel = writer.write(GitObjectType::Blob, sentinel_blob).unwrap();
     writer.flush().unwrap();
     let protected: Refs = ["refs/tags/fixture", "refs/ord/parked/topic/not-a-number"]
         .into_iter()

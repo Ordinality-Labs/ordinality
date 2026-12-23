@@ -976,24 +976,21 @@ mod export {
         let writer = corrupt.writer();
         let wrong_type_id = writer.write(GitObjectType::Tree, b"").unwrap();
         let edit_git_id = writer.write(GitObjectType::Blob, b"a\n").unwrap();
-        let bad_root = writer
-            .write(
-                GitObjectType::Tree,
-                &tree_body(&[
-                    GitTreeEntry {
-                        mode: 0o100644,
-                        name: b"keep".to_vec(),
-                        id: wrong_type_id,
-                    },
-                    GitTreeEntry {
-                        mode: 0o100644,
-                        name: b"edit".to_vec(),
-                        id: edit_git_id,
-                    },
-                ])
-                .unwrap(),
-            )
-            .unwrap();
+        let bad_body = tree_body(&[
+            GitTreeEntry {
+                mode: 0o100644,
+                name: b"keep".to_vec(),
+                id: wrong_type_id,
+            },
+            GitTreeEntry {
+                mode: 0o100644,
+                name: b"edit".to_vec(),
+                id: edit_git_id,
+            },
+        ])
+        .unwrap();
+        let bad_root = writer.write(GitObjectType::Tree, &bad_body).unwrap();
+        // Flush staged loose objects before observing and running `git gc`.
         writer.flush().unwrap();
         let bad_commit = observe(&mut corrupt, &old_wc, &parent_rev, bad_root, vec![], vec![]);
         corrupt.git(&["update-ref", "refs/heads/main", &git_hex(&bad_commit)]);
