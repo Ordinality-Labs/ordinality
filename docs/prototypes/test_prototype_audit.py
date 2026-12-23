@@ -135,6 +135,15 @@ class PrototypeAuditTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 main([str(bad)])
 
+    def test_live_announcer_wired_across_all_four_prototypes(self) -> None:
+        self.assertTrue((PROTOTYPES_DIR / "live-announcer.js").exists())
+        for name in ("Home.html", "HowItWorks.html", "TryIt.html", "index.html"):
+            html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("live-announcer.js", html, f"{name} must include live-announcer.js")
+        report = audit()
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["a11y_error_count"], 0)
+
     def test_shipped_tokens_meet_wcag_aa_contrast_minimums(self) -> None:
         report = audit_token_contrast(PROTOTYPES_DIR / "tokens.css")
         self.assertTrue(report["passed"], report)

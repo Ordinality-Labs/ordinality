@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <title>Ordinality — How It Works</title>
+  <link rel="stylesheet" href="./tokens.css">
   <link href="https://fonts.googleapis.com" rel="preconnect">
   <link crossorigin href="https://fonts.gstatic.com" rel="preconnect">
   <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&amp;family=Geist:wght@400;500;600&amp;family=Metrophobic&amp;display=swap" rel="stylesheet">
@@ -25,6 +26,8 @@ globalThis.tailwind.config = {
         'canvas': '#F8FAFC',
         'panel': '#FFFFFF',
         'hairline': '#E2E8F0',
+        'control-border': 'var(--control-border, #64748B)',
+        'control-border-hover': 'var(--control-border-hover, #475569)',
         'ink': '#0F172A',
         'ink-secondary': '#475569',
         'ink-muted': '#64748B',
@@ -104,7 +107,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
           <span>Try Locally</span>
           <span class="material-symbols-outlined text-body-md" aria-hidden="true">arrow_forward</span>
         </a>
-        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-menu" class="md:hidden inline-flex items-center justify-center p-2 rounded border border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A]">
+        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="mobile-menu" class="md:hidden inline-flex items-center justify-center p-2 rounded border border-control-border hover:border-control-border-hover bg-[#FFFFFF] text-[#0F172A]">
           <span class="material-symbols-outlined text-headline-sm" aria-hidden="true">menu</span>
         </button>
       </div>
@@ -135,7 +138,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <button type="button" data-stage="1" aria-pressed="true" class="stage-card text-left p-5 rounded-lg border border-[#2151DA] bg-[#FFFFFF] space-y-2 transition-colors duration-fast">
+          <button type="button" data-stage="1" aria-pressed="true" class="stage-card text-left p-5 rounded-lg border border-[#2151DA] bg-[#FFFFFF] hover:border-[#2151DA] space-y-2 transition-colors duration-fast">
             <div class="flex items-center justify-between">
               <span class="font-label text-label-sm text-[#2151DA]">STAGE 01 · CAPTURE</span>
               <span class="material-symbols-outlined text-[#2151DA] text-title-lg" aria-hidden="true">bolt</span>
@@ -144,7 +147,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
             <p class="font-body text-body-sm text-ink-secondary">Every command saves your working copy before making changes, so nothing unsaved is ever lost.</p>
           </button>
 
-          <button type="button" data-stage="2" aria-pressed="false" class="stage-card text-left p-5 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] hover:border-[#2151DA] space-y-2 transition-colors duration-fast">
+          <button type="button" data-stage="2" aria-pressed="false" class="stage-card text-left p-5 rounded-lg border border-control-border bg-[#FFFFFF] hover:border-[#2151DA] space-y-2 transition-colors duration-fast">
             <div class="flex items-center justify-between">
               <span class="font-label text-label-sm text-tertiary">STAGE 02 · ISOLATE</span>
               <span class="material-symbols-outlined text-tertiary text-title-lg" aria-hidden="true">smart_toy</span>
@@ -153,7 +156,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
             <p class="font-body text-body-sm text-ink-secondary">AI tools run under a temporary delegation tied to you, making their edits easy to inspect or undo.</p>
           </button>
 
-          <button type="button" data-stage="3" aria-pressed="false" class="stage-card text-left p-5 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] hover:border-[#2151DA] space-y-2 transition-colors duration-fast">
+          <button type="button" data-stage="3" aria-pressed="false" class="stage-card text-left p-5 rounded-lg border border-control-border bg-[#FFFFFF] hover:border-[#2151DA] space-y-2 transition-colors duration-fast">
             <div class="flex items-center justify-between">
               <span class="font-label text-label-sm text-secondary">STAGE 03 · VERIFY</span>
               <span class="material-symbols-outlined text-secondary text-title-lg" aria-hidden="true">verified</span>
@@ -182,7 +185,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
             <span class="px-2 py-0.5 rounded bg-[#FFFFFF] border border-[#E2E8F0] text-label-sm text-ink-secondary">main</span>
           </div>
           <div class="flex items-center gap-2.5">
-            <button id="verify-offline-btn" type="button" aria-expanded="false" aria-controls="verify-drawer" class="inline-flex items-center gap-1.5 px-3 py-1 rounded border border-[#E2E8F0] bg-[#FFFFFF] font-label text-label-sm text-[#2151DA] hover:border-[#2151DA] hover:bg-[#2151DA] hover:text-[#FFFFFF] transition-colors duration-fast">
+            <button id="verify-offline-btn" type="button" aria-expanded="false" aria-controls="verify-drawer" class="inline-flex items-center gap-1.5 px-3 py-1 rounded border border-control-border bg-[#FFFFFF] font-label text-label-sm text-[#2151DA] hover:border-[#2151DA] hover:bg-[#2151DA] hover:text-[#FFFFFF] transition-colors duration-fast">
               <span class="material-symbols-outlined text-body-sm" aria-hidden="true">shield</span>
               <span>ord proof verify</span>
             </button>
@@ -293,6 +296,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
   </footer>
 
   <script src="./a11y-controls.js"></script>
+  <script src="./live-announcer.js"></script>
   <script>
     var menuBtn = document.getElementById('mobile-menu-btn');
     var mobileMenu = document.getElementById('mobile-menu');
@@ -311,12 +315,15 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
         var s = card.getAttribute('data-stage');
         stageCards.forEach(function (c) {
           c.classList.remove('border-[#2151DA]');
-          c.classList.add('border-[#E2E8F0]');
+          c.classList.add('border-control-border');
         });
-        card.classList.remove('border-[#E2E8F0]');
+        card.classList.remove('border-control-border');
         card.classList.add('border-[#2151DA]');
         if (readout && stageCopy[s]) {
           readout.innerHTML = '<div class="font-body text-body-sm text-ink-secondary"><span class="font-label text-[#2151DA] mr-2">' + stageCopy[s][0] + '</span> ' + stageCopy[s][1] + '</div><span class="px-2.5 py-0.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] font-label text-label-sm text-[#0F172A]">' + stageCopy[s][2] + '</span>';
+          if (window.OrdLiveAnnouncer) {
+            window.OrdLiveAnnouncer.announceStatus(readout.textContent.replace(/\s+/g, ' ').trim());
+          }
         }
       }
     });
@@ -328,15 +335,39 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
           b.className = 'filter-btn w-full flex items-center justify-between px-3 py-2 rounded border border-transparent text-ink-secondary hover:bg-[#FFFFFF] hover:border-[#E2E8F0] font-label text-label-md';
         });
         btn.className = 'filter-btn w-full flex items-center justify-between px-3 py-2 rounded bg-[#FFFFFF] border border-[#2151DA] text-[#2151DA] font-label text-label-md';
+        var visibleCount = 0;
         document.querySelectorAll('.action-card').forEach(function (c) {
-          c.classList.toggle('hidden', f !== 'all' && c.getAttribute('data-type') !== f);
+          var hide = f !== 'all' && c.getAttribute('data-type') !== f;
+          c.classList.toggle('hidden', hide);
+          if (!hide) {
+            visibleCount += 1;
+          }
         });
+        if (window.OrdLiveAnnouncer) {
+          var filterLabelEl = btn.querySelector('span:first-child');
+          var filterLabel = filterLabelEl ? filterLabelEl.textContent.trim() : f;
+          window.OrdLiveAnnouncer.announceStatus(
+            'Showing ' + visibleCount + ' action' + (visibleCount === 1 ? '' : 's') + ' for ' + filterLabel + '.'
+          );
+        }
       }
     });
     var verifyBtn = document.getElementById('verify-offline-btn');
     var verifyDrawer = document.getElementById('verify-drawer');
     if (verifyBtn && verifyDrawer) {
-      window.OrdA11y.bindDisclosure(verifyBtn, verifyDrawer, { hiddenClass: 'hidden' });
+      window.OrdA11y.bindDisclosure(verifyBtn, verifyDrawer, {
+        hiddenClass: 'hidden',
+        onToggle: function (expanded) {
+          if (window.OrdLiveAnnouncer) {
+            if (expanded) {
+              var verifyText = verifyDrawer.textContent.replace(/\s+/g, ' ').trim().replace(/^✓\s*/, '');
+              window.OrdLiveAnnouncer.announceStatus(verifyText);
+            } else {
+              window.OrdLiveAnnouncer.announceStatus('Offline verification details hidden.');
+            }
+          }
+        }
+      });
     }
   </script>
 </body>
