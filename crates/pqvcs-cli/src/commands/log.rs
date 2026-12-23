@@ -1790,9 +1790,7 @@ pub(crate) fn format_time(ms: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "log_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "log_git_tests.rs"]
 mod git_tests;

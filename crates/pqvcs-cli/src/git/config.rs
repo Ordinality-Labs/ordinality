@@ -1188,5 +1188,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "config_tests.rs"]
 mod tests;
