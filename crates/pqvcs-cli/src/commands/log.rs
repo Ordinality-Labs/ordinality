@@ -69,7 +69,8 @@ mod topo;
 
 pub(super) use format::render_git_operation;
 use format::{
-    changed_git_refs, classify_node, collect_conflicts, empty_format_output, normalize_op_type,
+    changed_git_refs, classify_node, collect_conflicts, empty_format_output, format_device_signer,
+    format_imported_signer, imported_agent_fields, is_agent_revision, normalize_op_type,
     render_export_format, render_local_operation, resolve_render_options, ExportInput,
 };
 pub use format::{GraphStyleArg, LogFormat};
@@ -303,6 +304,7 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::MERGE => "merge",
         op_type::DUPLICATE => "duplicate",
         op_type::TAG => "tag",
+        op_type::BUNDLE_IMPORT => "bundle import",
         other => return format!("type {other}"),
     }
     .to_owned()
@@ -974,7 +976,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             };
             let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
             let is_wc = working_copy == Some(id);
-            let is_agent = self.idx.creator(id).is_some_and(|op| op.run.is_some());
+            let is_agent = is_agent_revision(self.idx, id);
             let kind = classify_node(is_wc, has_conflict, is_agent);
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
             let remotes = remote_map.get(id).map_or(&[][..], Vec::as_slice);
@@ -1238,9 +1240,12 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// The signer label of a Revision (without needing its `Change` object).
     fn revision_signer(&mut self, id: &ObjectId) -> String {
-        match self.idx.creator(id) {
-            Some(op) => self.signer(op),
-            None => "unknown signer".to_owned(),
+        if let Some(op) = self.idx.creator(id) {
+            self.signer(op)
+        } else if let Some(imp) = self.idx.imported_creator(id) {
+            format_imported_signer(self.repo, imp, self.you.as_ref(), &self.trust)
+        } else {
+            "unknown signer".to_owned()
         }
     }
 
@@ -1315,15 +1320,19 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         id: &ObjectId,
         change: &Change,
     ) -> (u64, String, &'static str) {
-        let Some(op) = self.idx.creator(id) else {
-            return (change.time, "unknown signer".to_owned(), "");
-        };
-        let tag = match op.op_type {
-            op_type::RESCUE => " [rescue]",
-            op_type::RUN_CLOSED => " [run closed]",
-            _ => "",
-        };
-        (change.time, self.signer(op), tag)
+        if let Some(op) = self.idx.creator(id) {
+            let tag = match op.op_type {
+                op_type::RESCUE => " [rescue]",
+                op_type::RUN_CLOSED => " [run closed]",
+                _ => "",
+            };
+            return (change.time, self.signer(op), tag);
+        }
+        if let Some(imp) = self.idx.imported_creator(id) {
+            let signer = format_imported_signer(self.repo, imp, self.you.as_ref(), &self.trust);
+            return (change.time, signer, "");
+        }
+        (change.time, "unknown signer".to_owned(), "")
     }
 
     /// An Operation's signer as listings show it (Requirement 15.2).
@@ -1335,20 +1344,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 None => format!("agent {run_prefix} (workload unknown)"),
             };
         }
-        let key = hex_prefix(op.signer.as_bytes(), HEX_PREFIX);
-        let is_you = self.you.as_ref() == Some(&op.signer);
-        if let Some(label) = self.trust.label(&op.signer) {
-            let escaped = escape(label.as_bytes());
-            if is_you {
-                format!("you ({escaped}) {key}")
-            } else {
-                format!("{escaped} {key}")
-            }
-        } else if is_you {
-            format!("you {key}")
-        } else {
-            format!("other device {key}")
-        }
+        format_device_signer(&op.signer, self.you.as_ref(), &self.trust)
     }
 
     /// The workload ID of the Delegation `op` names, read from the run's
@@ -1520,24 +1516,30 @@ impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
     }
 
     fn is_mine(&mut self, id: &ObjectId) -> Result<bool, CliError> {
-        let Some(op) = self.idx.creator(id) else {
-            return Ok(false);
-        };
-        Ok(op.run.is_none() && self.you.as_ref() == Some(&op.signer))
+        if let Some(op) = self.idx.creator(id) {
+            return Ok(op.run.is_none() && self.you.as_ref() == Some(&op.signer));
+        }
+        Ok(self
+            .idx
+            .imported_creator(id)
+            .is_some_and(|imp| imp.run.is_none() && self.you.as_ref() == Some(&imp.signer)))
     }
 
     fn agent_fields(&mut self, id: &ObjectId) -> Result<Option<Vec<String>>, CliError> {
-        let Some(op) = self.idx.creator(id) else {
-            return Ok(None);
-        };
-        let Some(run) = op.run.clone() else {
-            return Ok(None);
-        };
-        let mut fields = vec![hex::encode(&run), self.signer(op)];
-        if let Some(workload) = self.workload(op, &run) {
-            fields.push(utf8_or_escape(&workload).into_owned());
+        if let Some(op) = self.idx.creator(id) {
+            let Some(run) = op.run.clone() else {
+                return Ok(None);
+            };
+            let mut fields = vec![hex::encode(&run), self.signer(op)];
+            if let Some(workload) = self.workload(op, &run) {
+                fields.push(utf8_or_escape(&workload).into_owned());
+            }
+            return Ok(Some(fields));
         }
-        Ok(Some(fields))
+        Ok(self
+            .idx
+            .imported_creator(id)
+            .and_then(|imp| imported_agent_fields(self.repo, imp, self.you.as_ref(), &self.trust)))
     }
 }
 

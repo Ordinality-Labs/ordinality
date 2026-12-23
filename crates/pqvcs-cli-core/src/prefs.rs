@@ -76,6 +76,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "verify",
     "config",
     "proof",
+    "bundle",
     "version",
     "agent",
     "hosted",

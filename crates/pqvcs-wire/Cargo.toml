@@ -11,6 +11,7 @@ doctest = false
 
 [dependencies]
 aws-lc-rs.workspace = true
+lz4_flex.workspace = true
 pqvcs-server-error.workspace = true
 
 [dev-dependencies]

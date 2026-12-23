@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use clap::ValueEnum;
+use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
@@ -13,10 +14,13 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::super::log_export::{self, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
-use super::{hex_prefix, prefix, GitOperationInfo, CHANGE_PREFIX, HEX_PREFIX};
-use crate::display::escape;
-use crate::ops::OpIndex;
+use super::{
+    hex_prefix, prefix, read_workload, GitOperationInfo, CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX,
+};
+use crate::display::{escape, utf8_or_escape};
+use crate::ops::{ImportedCreator, OpIndex};
 use crate::repo::Repo;
+use crate::trust::TrustStore;
 use crate::wc::tree::TreeCache;
 
 /// Graph connector and glyph style for `ord log`.
@@ -126,7 +130,7 @@ pub(super) fn render_export_format(input: &ExportInput<'_>) -> String {
         };
         let has_conflict = input.conflict_by_rev.get(id).copied().unwrap_or(false);
         let is_wc = input.working_copy == Some(id);
-        let is_agent = input.idx.creator(id).is_some_and(|op| op.run.is_some());
+        let is_agent = is_agent_revision(input.idx, id);
         let kind = classify_node(is_wc, has_conflict, is_agent);
         let branches = input.branch_map.get(id).cloned().unwrap_or_default();
         let parents = input.effective_parents.get(id).map_or_else(Vec::new, |ps| {
@@ -263,4 +267,73 @@ pub(crate) fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) 
         "{} {} {}; ref changes since previous sync: {}",
         verb, info.commits, commits, refs
     )
+}
+
+pub(super) fn is_agent_revision(idx: &OpIndex, id: &ObjectId) -> bool {
+    idx.creator(id).is_some_and(|op| op.run.is_some())
+        || idx
+            .imported_creator(id)
+            .is_some_and(|imp| imp.run.is_some())
+}
+
+pub(super) fn format_device_signer(
+    signer: &KeyId,
+    you: Option<&KeyId>,
+    trust: &TrustStore,
+) -> String {
+    let key = hex_prefix(signer.as_bytes(), HEX_PREFIX);
+    let is_you = you == Some(signer);
+    if let Some(label) = trust.label(signer) {
+        let escaped = escape(label.as_bytes());
+        if is_you {
+            format!("you ({escaped}) {key}")
+        } else {
+            format!("{escaped} {key}")
+        }
+    } else if is_you {
+        format!("you {key}")
+    } else {
+        format!("other device {key}")
+    }
+}
+
+pub(super) fn format_imported_signer(
+    repo: &Repo,
+    imported: &ImportedCreator,
+    you: Option<&KeyId>,
+    trust: &TrustStore,
+) -> String {
+    if let Some(run) = &imported.run {
+        let run_prefix = hex_prefix(run, RUN_PREFIX);
+        let workload = imported
+            .delegation
+            .as_deref()
+            .and_then(|named| read_workload(repo, run, named));
+        return match workload {
+            Some(w) => format!("agent {run_prefix} {}", escape(&w)),
+            None => format!("agent {run_prefix} (workload unknown)"),
+        };
+    }
+    format_device_signer(&imported.signer, you, trust)
+}
+
+pub(super) fn imported_agent_fields(
+    repo: &Repo,
+    imported: &ImportedCreator,
+    you: Option<&KeyId>,
+    trust: &TrustStore,
+) -> Option<Vec<String>> {
+    let run = imported.run.as_ref()?;
+    let mut fields = vec![
+        hex::encode(run),
+        format_imported_signer(repo, imported, you, trust),
+    ];
+    if let Some(workload) = imported
+        .delegation
+        .as_deref()
+        .and_then(|named| read_workload(repo, run, named))
+    {
+        fields.push(utf8_or_escape(&workload).into_owned());
+    }
+    Some(fields)
 }

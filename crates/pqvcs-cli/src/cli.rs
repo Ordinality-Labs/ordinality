@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::{ArgAction, Parser, Subcommand};
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
+use crate::commands::bundle::{self, BundleCommand};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
@@ -130,6 +131,9 @@ enum Command {
     /// Create, warrant, verify, protect, or show proof bundles.
     #[command(subcommand)]
     Proof(ProofCommand),
+    /// Export, inspect, or import draft `.ordb` signed change bundles offline.
+    #[command(subcommand)]
+    Bundle(BundleCommand),
     /// Identify this Ordinality binary.
     Version(VersionArgs),
     /// Run a command (a coding agent) under its own key.
@@ -276,6 +280,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Gc(a) => gc::gc(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
+        Command::Bundle(command) => bundle::bundle(command, &ctx),
         Command::Version(a) => version::version(a),
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
@@ -314,6 +319,9 @@ fn json_command(command: &Command) -> Option<&'static str> {
         Command::Proof(ProofCommand::Warrant(args)) if args.json => Some("proof warrant"),
         Command::Proof(ProofCommand::Verify(args)) if args.json => Some("proof verify"),
         Command::Proof(ProofCommand::Show(args)) if args.json => Some("proof show"),
+        Command::Bundle(BundleCommand::Export(args)) if args.json => Some("bundle export"),
+        Command::Bundle(BundleCommand::Inspect(args)) if args.json => Some("bundle inspect"),
+        Command::Bundle(BundleCommand::Import(args)) if args.json => Some("bundle import"),
         Command::Hosted(command) => match &**command {
             HostedCommand::Preview(args) if args.json => Some("hosted preview"),
             HostedCommand::Status(args) if args.json => Some("hosted status"),

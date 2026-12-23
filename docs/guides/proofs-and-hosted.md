@@ -1,6 +1,6 @@
-# Local proof bundles and offline hosted controls guide
+# Local proof bundles, signed change bundles, and offline hosted controls guide
 
-This guide documents `ord proof` (creating, warranting, protecting, inspecting, and offline-verifying portable `.ocp` proof bundles) and `ord hosted` (strictly local enrollment pins, publisher trust, and policy/sync controls).
+This guide documents `ord proof` (creating, warranting, protecting, inspecting, and offline-verifying portable `.ocp` proof bundles), `ord bundle` (exporting, inspecting, and importing self-contained signed `.ordb` change bundles offline), and `ord hosted` (strictly local enrollment pins, publisher trust, and policy/sync controls).
 
 > **Early developer preview — strictly local operation.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. **`ord hosted` commands operate strictly locally on repository metadata and never contact a server or remote host.** File formats are drafts and not frozen, no FIPS or CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
 
@@ -100,6 +100,58 @@ ord proof verify /tmp/change.ocp --json
 ### Verifying proofs in GitHub Actions
 
 To verify `.ocp` proof bundles automatically on pull requests using a cached source build of `ord`, use the [`actions/verify-proof`](../../actions/verify-proof/README.md) composite action and copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml). Pin the action to a full 40-character commit SHA from this repository (this preview is source-only with no published release binaries, release tags, or GitHub Marketplace listings, and the action is tested on Linux runners only).
+
+---
+
+## Signed change bundles: `ord bundle`
+
+### `ord bundle <export | inspect | import>`
+
+> **Draft format notice.** The `.ordb` (`pqvcs/change-bundle/v1`) container is an early-preview **draft** format with no compatibility guarantee across preview releases. All bundle operations run strictly offline on local files.
+
+`ord bundle` packages, inspects, and imports self-contained signed change bundles (`.ordb`) carrying the full ancestor object closure, signed `LocalOperationRecord` provenance chains, `pqvcs/publickey/v1` signer keys, and agent-run `DelegationRecord` files needed to verify and attribute revisions offline in another repository.
+
+#### `ord bundle export <revset> -o <path> [--json]`
+
+Resolves `<revset>`, walks the full ancestor closure (`Change`, `Tree`, `Blob`, `Chunk`, `FileManifest`, `Conflict`, `MultiConflict`, and `GitLink` objects), collects the creating signed operation records, signer public keys, and agent delegations, and writes a `.ordb` bundle atomically under a shared read lock (`LockMode::Read`).
+
+Flags:
+
+- `<revset>`: revision or revset expression to export.
+- `-o <path>` / `--output <path>`: destination `.ordb` file path.
+- `--json`: emit an `ordinality.cli.v1` JSON envelope.
+
+#### `ord bundle inspect <path> [--json]`
+
+Verifies a `.ordb` bundle offline without taking a repository write lock (and works outside any repository). Checks the SHA-384 transport integrity digest, object content hashes, canonical decoding, operation signatures and hash chains, and agent delegation signatures and path scopes. When run inside a repository, reports each signer's status against the merged `TrustStore`.
+
+Flags:
+
+- `<path>`: `.ordb` bundle file to inspect.
+- `--json`: emit an `ordinality.cli.v1` JSON envelope.
+
+#### `ord bundle import <path> [--allow-untrusted] [--json]`
+
+Runs full offline verification and checks all device signers and agent delegators against the repository's merged `TrustStore` **before** mutating `.ord`. Rejects untrusted signers or delegators unless `--allow-untrusted` is passed. On success, stores verified objects, signer keys, delegations, and the verified bundle archive under `.ord/bundles/`, creates a non-conflicting `bundle/<digest-prefix>` branch ref without modifying the working copy or existing branches/tags, and appends a single signed `BUNDLE_IMPORT` local operation that can be undone with `ord undo`.
+
+Flags:
+
+- `<path>`: `.ordb` bundle file to import.
+- `--allow-untrusted`: import revisions signed or delegated by keys not yet present in the local `TrustStore`.
+- `--json`: emit an `ordinality.cli.v1` JSON envelope.
+
+Example workflow:
+
+```console
+# Export a revision and its full provenance closure
+ord bundle export @ -o /tmp/change.ordb
+
+# Verify and inspect the bundle offline before importing
+ord bundle inspect /tmp/change.ordb --json
+
+# Import into another repository (after trusting the signer key via `ord key trust`)
+ord bundle import /tmp/change.ordb
+```
 
 ---
 

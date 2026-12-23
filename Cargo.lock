@@ -1132,6 +1132,7 @@ name = "pqvcs-wire"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "lz4_flex",
  "pqvcs-server-error",
  "pqvcs-wire-test-support",
  "serde_json",

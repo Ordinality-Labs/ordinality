@@ -158,9 +158,20 @@ fn collect_report(
 
     for rev_id in selected {
         let change = load_change_cached(repo, rev_id, &mut change_cache)?;
-        let Some(op) = idx.creator(rev_id) else {
-            return Err(KernelError::Corrupt { index: 0 }.into());
-        };
+        let (op_position, signer, run_opt, imported_delegation) =
+            if let Some(imported) = idx.imported_creator(rev_id) {
+                (
+                    imported.import_position,
+                    imported.signer,
+                    imported.run.clone(),
+                    imported.delegation.clone(),
+                )
+            } else {
+                let Some(op) = idx.creator(rev_id) else {
+                    return Err(KernelError::Corrupt { index: 0 }.into());
+                };
+                (op.position, op.signer, op.run.clone(), None)
+            };
 
         let mut rev_paths = BTreeSet::new();
         if let Some(parent_id) = change.parents.first() {
@@ -171,18 +182,22 @@ fn collect_report(
         }
 
         let rev_info = RevisionInfo {
-            op_position: op.position,
+            op_position,
             change_id_prefix: prefix(&change.id.render(), CHANGE_PREFIX).to_owned(),
             revision_prefix: hex_prefix(rev_id.digest(), HEX_PREFIX),
             revision_id: rev_id.render(),
             description: change.description,
         };
 
-        if let Some(run_id) = &op.run {
+        if let Some(run_id) = &run_opt {
             let workload = match workloads.get(run_id) {
                 Some(cached) => cached.clone(),
                 None => {
-                    let found = lookup_workload(repo, idx, op.position, run_id)?;
+                    let found = if let Some(del_id) = imported_delegation.as_deref() {
+                        read_workload(repo, run_id, del_id)
+                    } else {
+                        lookup_workload(repo, idx, op_position, run_id)?
+                    };
                     workloads.insert(run_id.clone(), found.clone());
                     found
                 }
@@ -191,7 +206,7 @@ fn collect_report(
                 .entry(run_id.clone())
                 .or_insert_with(|| AgentGroup {
                     run_id: run_id.clone(),
-                    key_id: op.signer,
+                    key_id: signer,
                     workload,
                     revisions: Vec::new(),
                     changed_files: BTreeSet::new(),
@@ -199,10 +214,10 @@ fn collect_report(
             entry.revisions.push(rev_info);
             entry.changed_files.extend(rev_paths);
         } else {
-            let key_bytes = *op.signer.as_bytes();
+            let key_bytes = *signer.as_bytes();
             let entry = human_map.entry(key_bytes).or_insert_with(|| HumanGroup {
-                key_id: op.signer,
-                is_you: you.as_ref() == Some(&op.signer),
+                key_id: signer,
+                is_you: you.as_ref() == Some(&signer),
                 revisions: Vec::new(),
                 changed_files: BTreeSet::new(),
             });

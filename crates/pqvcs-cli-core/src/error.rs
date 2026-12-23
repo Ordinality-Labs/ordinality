@@ -80,6 +80,9 @@ pub enum CliError {
     /// A local proof artifact could not be constructed.
     #[error("proof creation failed: {0}")]
     Proof(String),
+    /// A signed change bundle (`.ordb`) operation failed.
+    #[error("bundle error: {0}")]
+    Bundle(String),
     /// `ord undo` found no Operation that can be undone.
     #[error("nothing to undo")]
     NothingToUndo,
@@ -303,6 +306,7 @@ impl CliError {
             Self::AgentNoVerify => "agent_no_verify",
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
+            Self::Bundle(_) => "bundle_error",
             Self::NothingToUndo => "nothing_to_undo",
             Self::NothingToRedo => "nothing_to_redo",
             Self::PathNotFound(_) => "path_not_found",

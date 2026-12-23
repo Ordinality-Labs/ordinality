@@ -202,12 +202,22 @@ fn verify_repo_with_progress(
     // The M3 bridge checks, after M2's object checks.
     progress("verifying git bridge...");
     v.check_bridge(&ops, &walk)?;
+    // Verify imported `.ord/bundles/*.ordb` provenance archives when present.
+    let imported_signers = v.check_bundles(&ops)?;
     // Step 7.
     if let Some((position, reason)) = v.first {
         return Err(CliError::Verify {
             position: to_u64(position),
             reason,
         });
+    }
+    for imported in imported_signers {
+        if !signers
+            .iter()
+            .any(|s| s.key_id == imported.key_id && s.kind == imported.kind)
+        {
+            signers.push(imported);
+        }
     }
     let global_store = KeyStore::device_default().ok();
     let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
@@ -1026,6 +1036,99 @@ impl<'a> Verify<'a> {
         }
         Ok(())
     }
+
+    /// Verifies `.ord/bundles/*.ordb` provenance archives whenever the log
+    /// contains `BUNDLE_IMPORT` operations or bundle archives exist on disk.
+    fn check_bundles(&mut self, ops: &[Op]) -> Result<Vec<VerifiedSigner>, CliError> {
+        let bundle_ops: Vec<(usize, &Op)> = ops
+            .iter()
+            .enumerate()
+            .take(self.limit(ops.len()))
+            .filter(|(_, op)| op.rec.operation_type == op_type::BUNDLE_IMPORT)
+            .collect();
+        let dir = self.repo.dir().join("bundles");
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                if let Some((pos, _)) = bundle_ops.first() {
+                    self.fail(
+                        *pos,
+                        "bundle import operation has no provenance archive in .ord/bundles",
+                    );
+                }
+                return Ok(Vec::new());
+            }
+            Err(err) => return Err(io_err(&dir, err)),
+        };
+
+        let mut paths: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("ordb"))
+            .collect();
+        paths.sort();
+
+        if paths.is_empty() {
+            if let Some((pos, _)) = bundle_ops.first() {
+                self.fail(
+                    *pos,
+                    "bundle import operation has no provenance archive in .ord/bundles",
+                );
+            }
+            return Ok(Vec::new());
+        }
+
+        let empty_trust = TrustStore::default();
+        let mut covered_revs: HashSet<ObjectId> = HashSet::new();
+        let mut imported_signers: Vec<VerifiedSigner> = Vec::new();
+        let first_bundle_pos = bundle_ops.first().map_or(ops.len(), |(p, _)| *p);
+
+        for path in &paths {
+            match super::bundle::verify::verify_bundle_file(path, &empty_trust) {
+                Ok((_, verified)) => {
+                    for rev in &verified.revisions {
+                        covered_revs.insert(rev.revision_id.clone());
+                    }
+                    imported_signers.extend(verified.signers);
+                }
+                Err(err) => {
+                    self.fail(
+                        first_bundle_pos,
+                        format!("imported bundle provenance failed verification: {err}"),
+                    );
+                    return Ok(Vec::new());
+                }
+            }
+        }
+
+        // Track locally-created revisions before each BUNDLE_IMPORT op.
+        let mut local_revs: HashSet<ObjectId> = HashSet::new();
+        for (pos, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
+            if op.rec.operation_type == op_type::BUNDLE_IMPORT {
+                for rev in op.rec.outputs.iter().skip(1) {
+                    if !local_revs.contains(rev) && !covered_revs.contains(rev) {
+                        self.fail(
+                            pos,
+                            format!(
+                                "imported revision {} is not covered by a verified bundle archive",
+                                rev.render()
+                            ),
+                        );
+                        return Ok(Vec::new());
+                    }
+                }
+            } else if !matches!(
+                op.rec.operation_type,
+                op_type::GIT_IMPORT | op_type::GIT_EXPORT
+            ) {
+                for rev in op.rec.outputs.iter().skip(1) {
+                    local_revs.insert(rev.clone());
+                }
+            }
+        }
+
+        Ok(imported_signers)
+    }
 }
 
 /// Decodes one stored object, turning content or decode failures into verify
@@ -1094,7 +1197,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
         op_type::UNDO_RUN => (2, CreatedCount::Exact(&[1]), None),
         op_type::RUN_CLOSED => (2, CreatedCount::Exact(&[0, 1]), Some(false)),
         op_type::GIT_IMPORT | op_type::GIT_EXPORT => (1, CreatedCount::Exact(&[1]), None),
-        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
+        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE | op_type::BUNDLE_IMPORT => {
             (1, CreatedCount::AtLeast(1), None)
         }
         op_type::TAG => (1, CreatedCount::Exact(&[0]), None),
