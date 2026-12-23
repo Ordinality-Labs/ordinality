@@ -10,6 +10,9 @@ pub const MAX_BUILD_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum size in bytes for workspace manifests, lockfiles, and policy files (16 MiB).
 pub const MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
+/// Maximum size in bytes for a precomputed `cargo metadata` JSON file (32 MiB).
+pub const MAX_METADATA_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Maximum size in bytes for a single Rust source file scanned by the firewall (4 MiB).
 pub const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 
