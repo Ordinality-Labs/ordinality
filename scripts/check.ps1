@@ -1257,13 +1257,34 @@ try {
         $firewallBin = Join-Path (Join-Path $targetDir "debug") $firewallExeName
         $pythonCommand = Resolve-PythonCommand "the static Python conformance, corpus, and M8 lab tests"
 
-        # Worker A: formatting and cargo-deny policy checks (do not lock target/).
+        $staticMetadataPath = Join-Path $staticTmpDir "cargo-metadata.json"
+        Step "cargo metadata (shared static graph)" {
+            $metadata = $null
+            $offlineOk = $false
+            try {
+                $metadata = & {
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features --offline 2>$null
+                }
+                $offlineOk = ($LASTEXITCODE -eq 0)
+            } catch {
+                $offlineOk = $false
+            }
+            if (-not $offlineOk) {
+                $metadata = cargo metadata @cargoWrapperArgs --locked --format-version 1 --all-features
+                if ($LASTEXITCODE -ne 0) {
+                    return
+                }
+            }
+            [IO.File]::WriteAllText($staticMetadataPath, ($metadata -join "`n"), [Text.UTF8Encoding]::new($false))
+        }
+
+        # Worker A: formatting and cargo-deny policy checks (do not lock target/ or package cache).
         $workerA = Start-Job -ScriptBlock {
-            param([string]$root, [string]$tmpDir, [string[]]$wrapperArgs, [string]$pyCmd)
+            param([string]$root, [string]$tmpDir, [string]$metadataPath, [string]$pyCmd)
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
             Set-Location -LiteralPath $root
-            if ($null -eq $wrapperArgs) { $wrapperArgs = @() }
 
             function Invoke-BgStep([string]$prefix, [scriptblock]$cmd) {
                 $logPath = "$prefix.log"
@@ -1282,20 +1303,10 @@ try {
                 [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
             }
 
-            Invoke-BgStep (Join-Path $tmpDir "fmt") { & $pyCmd scripts/check_fmt.py }
+            Invoke-BgStep (Join-Path $tmpDir "fmt") { & $pyCmd scripts/check_fmt.py --metadata-path $metadataPath }
 
             Invoke-BgStep (Join-Path $tmpDir "deny") {
-                $denyArgs = @()
-                if ($wrapperArgs.Count -gt 0) {
-                    $denyMetaPath = Join-Path $tmpDir "deny-metadata.json"
-                    $metadata = cargo metadata @wrapperArgs --locked --format-version 1 --all-features
-                    if ($LASTEXITCODE -ne 0) {
-                        return
-                    }
-                    [IO.File]::WriteAllText($denyMetaPath, ($metadata -join "`n"), [Text.UTF8Encoding]::new($false))
-                    $denyArgs += @("--metadata-path", $denyMetaPath)
-                }
-                $denyArgs += @("--locked", "--all-features", "check")
+                $denyArgs = @("--metadata-path", $metadataPath, "--locked", "--all-features", "check")
                 for ($attempt = 1; $attempt -le 3; $attempt++) {
                     cargo deny @denyArgs
                     $denyExit = $LASTEXITCODE
@@ -1307,14 +1318,14 @@ try {
                     }
                 }
             }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $cargoWrapperArgs, $pythonCommand)
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $staticMetadataPath, $pythonCommand)
 
         # Worker B: prebuilt firewall binary and Python conformance/corpus/M8 lab suites.
         # Run independent checks concurrently with a bounded RunspacePool (longest first)
         # while flushing results in exact deterministic order below.
         $workerBJobs = Get-BoundedBgJobLimit
         $workerB = Start-Job -ScriptBlock {
-            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$pyCmd, [int]$maxJobs)
+            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$metadataPath, [string]$pyCmd, [int]$maxJobs)
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
             Set-Location -LiteralPath $root
@@ -1324,7 +1335,7 @@ try {
                 @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") },
                 @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
                 @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pyCmd; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
-                @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @(".") },
+                @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @("--metadata-path", $metadataPath, ".") },
                 @{ Prefix = (Join-Path $tmpDir "m8_lab"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/m8-lab", "-p", "test_*.py") },
                 @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
                 @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
@@ -1388,7 +1399,7 @@ try {
                 try { $pool.Close() } catch {}
                 try { $pool.Dispose() } catch {}
             }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $pythonCommand, $workerBJobs)
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $staticMetadataPath, $pythonCommand, $workerBJobs)
 
         $staticJobs = @($workerA, $workerB)
 
