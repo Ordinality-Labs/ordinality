@@ -35,7 +35,7 @@ use crate::wc::tree::{join, EmptyDirs, TreeCache};
 
 mod helpers;
 use helpers::{list_dir, nested_repository};
-pub use helpers::{SnapshotReport, Warning};
+pub use helpers::{RevisionScan, SnapshotReport, Warning};
 
 /// Reads the working copy and records a snapshot Operation if it changed
 /// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
@@ -148,43 +148,6 @@ fn record_scan_with_context(
         ctx.set_wc_state(state);
     }
     Ok(report)
-}
-
-/// What [`scan_revision`] found, before any Operation is recorded.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RevisionScan {
-    /// When the Working_Copy's Tree differs: the new View and the new
-    /// Revision it names, both already stored and flushed.
-    pub changed: Option<(View, ObjectId)>,
-    /// The new WC_State, not yet saved. Save it only after the Operation
-    /// naming the Revision is appended: until then it describes files the
-    /// Operation_Log doesn't hold, and Checkout would replace them unrescued.
-    pub state: WcState,
-    /// Whether [`record_scan`] must save `state` to disk: true when the working
-    /// copy changed, `wc-state` did not yet exist on disk, `records` differ, or
-    /// any record newly satisfies [`WcState::is_fresh`] under the new
-    /// `written_ms`.
-    pub(crate) save_state: bool,
-    /// Warnings and too-large files; `op` is `None`.
-    pub report: SnapshotReport,
-}
-
-#[cfg(any(test, debug_assertions))]
-impl RevisionScan {
-    /// Constructs a synthetic [`RevisionScan`] for tests without widening
-    /// `save_state` visibility in production builds.
-    pub fn synthetic(
-        changed: Option<(View, ObjectId)>,
-        state: WcState,
-        report: SnapshotReport,
-    ) -> Self {
-        Self {
-            changed,
-            state,
-            save_state: true,
-            report,
-        }
-    }
 }
 
 /// Git's working-copy rules for one Snapshot (Requirements 11.1, 11.3).
@@ -350,6 +313,19 @@ pub(crate) fn scan_revision_with_store_at(
     change_time: Option<u64>,
 ) -> Result<RevisionScan, CliError> {
     scan_revision_with_store_and_preserved(repo, idx, include, &[], scan_store, change_time, None)
+}
+
+/// [`scan_revision`] over a caller-supplied object store, reusing cached
+/// [`BridgeContext`] state. Objects written while scanning remain the caller's
+/// responsibility; no batch is finished here.
+pub(crate) fn scan_revision_with_store_and_context(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    ctx: Option<&mut crate::commands::BridgeContext>,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_preserved(repo, idx, include, &[], scan_store, None, ctx)
 }
 
 fn scan_revision_with_store_and_preserved(

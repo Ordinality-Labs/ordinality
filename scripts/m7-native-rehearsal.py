@@ -150,11 +150,15 @@ def cargo_step(
     test_target: str,
     filter_text: str | None,
     timeout_seconds: int = 900,
+    skip_filters: tuple[str, ...] = (),
 ) -> Step:
     argv = ["cargo", "test", "--locked", "-p", package, "--test", test_target]
     if filter_text:
         argv.append(filter_text)
-    argv.extend(["--", "--test-threads=1"])
+    argv.append("--")
+    for skip_filter in skip_filters:
+        argv.extend(["--skip", skip_filter])
+    argv.append("--test-threads=1")
     return Step(step_id, tuple(argv), timeout_seconds, "cargo-test")
 
 
@@ -251,14 +255,14 @@ def rehearsal_cases(lane: str, runner: str, archive_root: Path, ord_path: Path |
                     cargo_step(
                         "m7-protected-service-journey",
                         "pqvcs-hosted-service",
-                        "hosted_integration",
-                        "protected_agent_journey_across_two_roster_rotation_cuts",
+                        "integration",
+                        "m7_protected_journey::protected_agent_journey_across_two_roster_rotation_cuts",
                     ),
                     cargo_step(
                         "m7-exit-cutoff-restart-drill",
                         "pqvcs-hosted-service",
-                        "hosted_integration",
-                        "m7exit_cutoff_before_expiry_exit_drill",
+                        "integration",
+                        "exit_drill::m7exit_cutoff_before_expiry_exit_drill",
                     ),
                 ),
             ),
@@ -321,12 +325,19 @@ def rehearsal_cases(lane: str, runner: str, archive_root: Path, ord_path: Path |
                     cargo_step(
                         "m7-protected-journey",
                         "pqvcs-hosted-service",
-                        "hosted_integration",
-                        "protected_agent_journey_across_two_roster_rotation_cuts",
+                        "integration",
+                        "m7_protected_journey::protected_agent_journey_across_two_roster_rotation_cuts",
                         900,
                     ),
-                    cargo_step("hosted-lifecycle", "pqvcs-hosted-service", "hosted_integration", "lifecycle::", 900),
-                    cargo_step("hosted-exit", "pqvcs-hosted-service", "hosted_integration", "exit_drill::", 900),
+                    cargo_step(
+                        "hosted-lifecycle",
+                        "pqvcs-hosted-service",
+                        "integration",
+                        "lifecycle::",
+                        900,
+                        skip_filters=("m8_lifecycle::",),
+                    ),
+                    cargo_step("hosted-exit", "pqvcs-hosted-service", "integration", "exit_drill::", 900),
                 ),
             ),
             Case(

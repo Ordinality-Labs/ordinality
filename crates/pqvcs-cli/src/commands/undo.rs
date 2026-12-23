@@ -20,7 +20,8 @@ use crate::commands::{prepare, prepare_for_recovery, RunContext};
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::keys::LazySigner;
-use crate::ops::{record, IndexedOp, OpIndex};
+use crate::op_resolve::resolve_op;
+use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 
@@ -264,43 +265,6 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
         super::log::print(&out)
     })
-}
-
-/// The Operation named by an Op_ID digest prefix: lowercase hex, at least six
-/// digits, optionally after the Repository's hash name and a colon.
-fn resolve_op(idx: &OpIndex, prefix: &str) -> Result<IndexedOp, CliError> {
-    let unknown = || CliError::Kernel(KernelError::InvalidParams("unknown operation"));
-    let digits = match prefix.split_once(':') {
-        Some((name, digits)) => {
-            let matches = idx
-                .ops()
-                .first()
-                .is_some_and(|op| op.op_id.alg().name() == name);
-            if !matches {
-                return Err(unknown());
-            }
-            digits
-        }
-        None => prefix,
-    };
-    let hex_digits = digits
-        .bytes()
-        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if digits.len() < 6 || !hex_digits {
-        return Err(unknown());
-    }
-    let matches: Vec<&IndexedOp> = idx
-        .ops()
-        .iter()
-        .filter(|op| hex::encode(op.op_id.digest()).starts_with(digits))
-        .collect();
-    match matches.as_slice() {
-        [one] => Ok((*one).clone()),
-        [] => Err(unknown()),
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            "ambiguous operation",
-        ))),
-    }
 }
 
 pub(crate) fn working_copy_tree(

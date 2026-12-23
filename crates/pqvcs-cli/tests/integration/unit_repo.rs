@@ -41,6 +41,7 @@ fn sample() -> Config {
         git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         mergetool: None,
         pre_save_hook: None,
+        allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
     }
 }
@@ -262,17 +263,31 @@ fn config_without_normalization_key_reads_as_sensitive() {
 fn config_hook_settings_round_trip_and_reject_invalid_values() {
     let with_hooks = Config {
         pre_save_hook: Some("cargo fmt --all -- --check".to_owned()),
+        allow_tracked_pre_save_hook: true,
         git_pre_commit_hook: true,
         ..sample()
     };
     let rendered = with_hooks.render();
     assert!(rendered.contains("pre_save_hook = cargo fmt --all -- --check\n"));
+    assert!(rendered.contains("allow_tracked_pre_save_hook = true\n"));
     assert!(rendered.contains("git_pre_commit_hook = true\n"));
     assert_eq!(Config::parse(rendered.as_bytes()).unwrap(), with_hooks);
 
-    // Explicit git_pre_commit_hook = false parses and normalizes to default.
-    let explicit_false = format!("{}git_pre_commit_hook = false\n", sample().render());
+    // Explicit allow_tracked_pre_save_hook = false and git_pre_commit_hook = false
+    // parse and normalize to default.
+    let explicit_false = format!(
+        "{}allow_tracked_pre_save_hook = false\ngit_pre_commit_hook = false\n",
+        sample().render()
+    );
     assert_eq!(Config::parse(explicit_false.as_bytes()).unwrap(), sample());
+
+    // Invalid boolean value for allow_tracked_pre_save_hook is rejected.
+    let bad_tracked = format!("{}allow_tracked_pre_save_hook = yes\n", sample().render());
+    assert!(is_config_error(
+        Config::parse(bad_tracked.as_bytes()),
+        "allow_tracked_pre_save_hook",
+        "yes"
+    ));
 
     // Invalid boolean value for git_pre_commit_hook is rejected.
     let bad_bool = format!("{}git_pre_commit_hook = yes\n", sample().render());
