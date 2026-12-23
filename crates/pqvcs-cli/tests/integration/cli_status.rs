@@ -172,6 +172,7 @@ fn inject_checkout_states(ord: &OrdHarness) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -184,6 +185,7 @@ fn inject_checkout_states(ord: &OrdHarness) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -195,6 +197,7 @@ fn inject_checkout_states(ord: &OrdHarness) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.save(&repo).unwrap();

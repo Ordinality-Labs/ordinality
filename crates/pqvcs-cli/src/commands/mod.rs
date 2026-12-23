@@ -617,6 +617,7 @@ mod tests {
                     },
                     size: 3,
                     mtime_ns: 1,
+                    fingerprint: None,
                 },
             );
             s.save(&f.repo).unwrap();

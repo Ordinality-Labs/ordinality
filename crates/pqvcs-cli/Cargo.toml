@@ -58,14 +58,7 @@ required-features = ["fault-injection"]
 [features]
 # Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
 # --no-default-features gives the Interim_Build (interim algorithm ID).
-default = [
-    "mldsa-context",
-    "pqvcs-cli-core/default",
-    "pqvcs-cli-wc/default",
-    "pqvcs-cli-git/default",
-    "pqvcs-kernel/default",
-    "pqvcs-keystore/default",
-]
+default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-keystore/default"]
 mldsa-context = [
     "pqvcs-cli-core/mldsa-context",
     "pqvcs-cli-wc/mldsa-context",

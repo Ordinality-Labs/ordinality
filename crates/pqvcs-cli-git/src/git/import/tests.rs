@@ -1547,6 +1547,104 @@ fn delegated_smudge_filter_reimports_unchanged_subdirectory_with_override() {
 }
 
 #[test]
+fn delegated_smudge_filter_only_in_pruned_subdir_reimports_after_filter_change() {
+    let (mut f, _env) = start_repo("import-delegated-smudge-pruned-subdir-only");
+    let root = root(&f);
+    git(&root, &["config", "filter.tag.clean", "cat"]);
+    git(&root, &["config", "filter.tag.smudge", "sed 's/^/v1:/'"]);
+    git(&root, &["config", "filter.tag.required", "true"]);
+
+    fs::create_dir_all(root.join("sub/override")).unwrap();
+    fs::write(root.join("root.txt"), b"one\n").unwrap();
+    fs::write(root.join("sub/.gitattributes"), b"*.dat filter=tag\n").unwrap();
+    fs::write(root.join("sub/file.dat"), b"hello\n").unwrap();
+    fs::write(root.join("sub/override/.gitattributes"), b"*.dat -filter\n").unwrap();
+    fs::write(root.join("sub/override/keep.dat"), b"keep\n").unwrap();
+    git(&root, &["add", "root.txt", "sub"]);
+    commit_empty(&f, "initial");
+    super::super::colocate::colocate(&f.repo).unwrap();
+    import_now(&mut f);
+
+    let tip1 = branch_revision(&f, b"main");
+    let flat1 = flat(&f, &change(&f, &tip1).tree);
+    let git_v1 = git(&root, &["cat-file", "--filters", "HEAD:sub/file.dat"]);
+    assert_eq!(git_v1, b"v1:hello\n");
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat1[b"sub/file.dat".as_slice()].target)
+            .unwrap(),
+        git_v1
+    );
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(
+            f.repo.store(),
+            &flat1[b"sub/override/keep.dat".as_slice()].target
+        )
+        .unwrap(),
+        b"keep\n"
+    );
+
+    // Update the smudge filter and commit an unrelated root edit so `sub/` is
+    // unchanged relative to its parent tree and pruned by the initial probe.
+    git(&root, &["config", "filter.tag.smudge", "sed 's/^/v2:/'"]);
+    fs::write(root.join("root.txt"), b"two\n").unwrap();
+    git(&root, &["add", "root.txt"]);
+    commit_empty(&f, "unrelated root edit");
+    import_now(&mut f);
+
+    let tip2 = branch_revision(&f, b"main");
+    let flat2 = flat(&f, &change(&f, &tip2).tree);
+    let git_v2 = git(&root, &["cat-file", "--filters", "HEAD:sub/file.dat"]);
+    assert_eq!(git_v2, b"v2:hello\n");
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(f.repo.store(), &flat2[b"sub/file.dat".as_slice()].target)
+            .unwrap(),
+        git_v2
+    );
+    assert_eq!(
+        pqvcs_kernel::chunk::read_file(
+            f.repo.store(),
+            &flat2[b"sub/override/keep.dat".as_slice()].target
+        )
+        .unwrap(),
+        b"keep\n"
+    );
+}
+
+#[test]
+fn pruned_subdir_gitattributes_without_delegated_rules_keeps_pruned_probe_fast_path() {
+    let (mut f, _env) = start_repo("import-pruned-non-delegated-fast-path");
+    let root = root(&f);
+    fs::write(root.join(".gitattributes"), b"*.txt text eol=lf\n").unwrap();
+    fs::write(root.join("root.txt"), b"v1\n").unwrap();
+    let dir_count = 32_usize;
+    for i in 0..dir_count {
+        let dir = root.join(format!("d{i:02}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".gitattributes"), b"*.log text eol=lf\n").unwrap();
+        fs::write(dir.join("file.log"), format!("initial {i}\n")).unwrap();
+    }
+    git(&root, &["add", "."]);
+    commit_empty(&f, "initial non-delegated attrs");
+    super::super::colocate::colocate(&f.repo).unwrap();
+    import_now(&mut f);
+
+    fs::write(root.join("root.txt"), b"v2\n").unwrap();
+    git(&root, &["add", "root.txt"]);
+    commit_empty(&f, "unrelated root edit");
+
+    let _ = take_attribute_probe_tree_reads();
+    import_now(&mut f);
+    let reads = take_attribute_probe_tree_reads();
+    // Without delegated rules in root or subdirectory `.gitattributes`,
+    // incremental import must keep the pruned probe fast path and avoid an
+    // unpruned re-probe that would walk all 32 unchanged subdirectories.
+    assert!(
+        reads < dir_count,
+        "expected pruned probe fast path (< {dir_count} tree reads), got {reads}"
+    );
+}
+
+#[test]
 fn fallback_on_loose_annotated_tag_scans_loose_refs_only_once() {
     let mut f = fixture();
     let mut env = EnvGuard::new();
@@ -2395,6 +2493,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             }),
             size: 6,
             mtime_ns: 1,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -2405,6 +2504,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             },
             size: 4,
             mtime_ns: 1,
+            fingerprint: None,
         },
     );
     state.save(&f.repo).unwrap();
@@ -2438,6 +2538,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.save(&f.repo).unwrap();
@@ -2470,6 +2571,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -2485,6 +2587,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             },
             size: 1,
             mtime_ns: 1,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -2496,6 +2599,7 @@ fn filter_wc_state_skips_tree_walk_and_save_without_special_records() {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.save(&f.repo).unwrap();

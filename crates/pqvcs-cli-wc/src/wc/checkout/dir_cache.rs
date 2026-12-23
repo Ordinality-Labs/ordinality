@@ -73,6 +73,58 @@ pub(in crate::wc::checkout) fn note_dir_fd_eviction() {
 pub(in crate::wc::checkout) fn note_dir_fd_eviction() {}
 
 #[cfg(all(test, unix))]
+#[inline]
+pub(in crate::wc::checkout) fn note_settled_prepass_hit() {
+    checkout_probe::note_settled_prepass_hit();
+}
+
+#[cfg(all(not(test), unix))]
+#[inline]
+pub(in crate::wc::checkout) fn note_settled_prepass_hit() {}
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_blob_handoff_hit() {
+    checkout_probe::note_blob_handoff_hit();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_blob_handoff_hit() {}
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_blob_handoff_miss() {
+    checkout_probe::note_blob_handoff_miss();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_blob_handoff_miss() {}
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_blob_cache_peak(bytes: usize) {
+    checkout_probe::note_blob_cache_peak(bytes);
+}
+
+#[cfg(test)]
+pub(super) fn configured_blob_cache_budget() -> (usize, usize) {
+    checkout_probe::blob_cache_budget().unwrap_or((
+        crate::wc::tree::DEFAULT_BLOB_CACHE_BUDGET,
+        crate::wc::tree::DEFAULT_MAX_CACHED_BLOB_BYTES,
+    ))
+}
+
+#[cfg(not(test))]
+pub(super) fn configured_blob_cache_budget() -> (usize, usize) {
+    (
+        crate::wc::tree::DEFAULT_BLOB_CACHE_BUDGET,
+        crate::wc::tree::DEFAULT_MAX_CACHED_BLOB_BYTES,
+    )
+}
+
+#[cfg(all(test, unix))]
 pub(super) fn configured_dir_fd_cache_cap() -> usize {
     checkout_probe::dir_fd_cache_cap().unwrap_or(DEFAULT_DIR_FD_CACHE_CAP)
 }
@@ -92,6 +144,10 @@ pub(super) mod checkout_probe {
         pub(in crate::wc::checkout) file_reads: u64,
         pub(in crate::wc::checkout) recheck_hits: u64,
         pub(in crate::wc::checkout) dir_fd_evictions: u64,
+        pub(in crate::wc::checkout) settled_prepass_hits: u64,
+        pub(in crate::wc::checkout) blob_handoff_hits: u64,
+        pub(in crate::wc::checkout) blob_handoff_misses: u64,
+        pub(in crate::wc::checkout) blob_cache_peak_bytes: usize,
     }
 
     thread_local! {
@@ -99,6 +155,11 @@ pub(super) mod checkout_probe {
         static FILE_READS: Cell<u64> = const { Cell::new(0) };
         static RECHECK_HITS: Cell<u64> = const { Cell::new(0) };
         static DIR_FD_EVICTIONS: Cell<u64> = const { Cell::new(0) };
+        static SETTLED_PREPASS_HITS: Cell<u64> = const { Cell::new(0) };
+        static BLOB_HANDOFF_HITS: Cell<u64> = const { Cell::new(0) };
+        static BLOB_HANDOFF_MISSES: Cell<u64> = const { Cell::new(0) };
+        static BLOB_CACHE_PEAK_BYTES: Cell<usize> = const { Cell::new(0) };
+        static BLOB_BUDGET_OVERRIDE: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
         #[cfg(unix)]
         static DIR_FD_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
     }
@@ -108,6 +169,10 @@ pub(super) mod checkout_probe {
         FILE_READS.with(|c| c.set(0));
         RECHECK_HITS.with(|c| c.set(0));
         DIR_FD_EVICTIONS.with(|c| c.set(0));
+        SETTLED_PREPASS_HITS.with(|c| c.set(0));
+        BLOB_HANDOFF_HITS.with(|c| c.set(0));
+        BLOB_HANDOFF_MISSES.with(|c| c.set(0));
+        BLOB_CACHE_PEAK_BYTES.with(|c| c.set(0));
     }
 
     pub(in crate::wc::checkout) fn note_ancestor_lookup() {
@@ -129,6 +194,31 @@ pub(super) mod checkout_probe {
     }
 
     #[cfg(unix)]
+    pub(in crate::wc::checkout) fn note_settled_prepass_hit() {
+        SETTLED_PREPASS_HITS.with(|c| c.set(c.get().saturating_add(1)));
+    }
+
+    pub(in crate::wc::checkout) fn note_blob_handoff_hit() {
+        BLOB_HANDOFF_HITS.with(|c| c.set(c.get().saturating_add(1)));
+    }
+
+    pub(in crate::wc::checkout) fn note_blob_handoff_miss() {
+        BLOB_HANDOFF_MISSES.with(|c| c.set(c.get().saturating_add(1)));
+    }
+
+    pub(in crate::wc::checkout) fn note_blob_cache_peak(bytes: usize) {
+        BLOB_CACHE_PEAK_BYTES.with(|c| c.set(c.get().max(bytes)));
+    }
+
+    pub(in crate::wc::checkout) fn set_blob_cache_budget(budget: Option<(usize, usize)>) {
+        BLOB_BUDGET_OVERRIDE.with(|c| c.set(budget));
+    }
+
+    pub(in crate::wc::checkout) fn blob_cache_budget() -> Option<(usize, usize)> {
+        BLOB_BUDGET_OVERRIDE.with(Cell::get)
+    }
+
+    #[cfg(unix)]
     pub(in crate::wc::checkout) fn set_dir_fd_cache_cap(cap: Option<usize>) {
         DIR_FD_CAP_OVERRIDE.with(|c| c.set(cap));
     }
@@ -144,6 +234,10 @@ pub(super) mod checkout_probe {
             file_reads: FILE_READS.with(Cell::get),
             recheck_hits: RECHECK_HITS.with(Cell::get),
             dir_fd_evictions: DIR_FD_EVICTIONS.with(Cell::get),
+            settled_prepass_hits: SETTLED_PREPASS_HITS.with(Cell::get),
+            blob_handoff_hits: BLOB_HANDOFF_HITS.with(Cell::get),
+            blob_handoff_misses: BLOB_HANDOFF_MISSES.with(Cell::get),
+            blob_cache_peak_bytes: BLOB_CACHE_PEAK_BYTES.with(Cell::get),
         }
     }
 }

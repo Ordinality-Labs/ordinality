@@ -646,3 +646,47 @@ fn config_read_and_cache_reject_bare_and_worktree_layouts() {
         Err(CliError::NotColocatable(_))
     ));
 }
+
+#[test]
+fn cache_round_trips_non_ascii_identities_and_paths_in_printable_ascii() {
+    let mut cache = sample_cache();
+    cache.config.name = Some("René 日本語".as_bytes().to_vec());
+    cache.config.email = Some("rené@example.test".as_bytes().to_vec());
+    cache.config.excludes_file = Some(PathBuf::from("/tmp/café/ignore"));
+    cache.config.attributes_file = Some(PathBuf::from("/tmp/日本語/attributes"));
+    cache.home = Some(b"/tmp/caf\xc3\xa9/home".to_vec());
+    cache.files.push(FileKey {
+        path: PathBuf::from("/tmp/café/.gitconfig"),
+        size: 42,
+        mtime_ns: 123_456,
+    });
+    cache.candidates.push(CandidateFile {
+        path: PathBuf::from("/tmp/café/missing"),
+        key: None,
+    });
+    cache.config.filters.insert(
+        b"filter.caf\xc3\xa9.clean".to_vec(),
+        b"clean-cmd --name caf\xc3\xa9".to_vec(),
+    );
+
+    let rendered = render_cache(&cache);
+    assert!(
+        rendered
+            .bytes()
+            .all(|b| b == b'\n' || (0x20..=0x7e).contains(&b)),
+        "cache text must stay printable ASCII: {rendered}"
+    );
+    assert!(rendered.contains("\\xc3\\xa9"), "{rendered}");
+
+    let parsed = parse_cache(rendered.as_bytes()).expect("valid cache");
+    assert_eq!(parsed.config.name, cache.config.name);
+    assert_eq!(parsed.config.email, cache.config.email);
+    assert_eq!(parsed.config.excludes_file, cache.config.excludes_file);
+    assert_eq!(parsed.config.attributes_file, cache.config.attributes_file);
+    assert_eq!(parsed.home, cache.home);
+    assert_eq!(parsed.files.len(), 1);
+    assert_eq!(parsed.files[0].path, cache.files[0].path);
+    assert_eq!(parsed.candidates.len(), 1);
+    assert_eq!(parsed.candidates[0].path, cache.candidates[0].path);
+    assert_eq!(parsed.config.filters, cache.config.filters);
+}

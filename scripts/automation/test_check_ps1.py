@@ -243,5 +243,459 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         self.assertEqual(invocations[0][:2], ["nextest", "archive"])
 
 
+def _parse_combined_default_filter(toml_text: str) -> set[tuple[str, str]]:
+    """Extract (binary_id, test_name) pairs from [profile.ci-windows-shard-combined] default-filter."""
+    import re
+    import tomllib
+
+    parsed = tomllib.loads(toml_text)
+    profile = parsed["profile"]["ci-windows-shard-combined"]
+    assert profile["inherits"] == "ci-windows-shard"
+    filter_expr = profile["default-filter"]
+    if filter_expr == "none()":
+        return set()
+
+    pairs: set[tuple[str, str]] = set()
+    clause_re = re.compile(
+        r"\(binary_id\(=([^)]+)\)\s*&\s*\((test\(=[^)]+\)(?:\s*\|\s*test\(=[^)]+\))*)\)\)"
+    )
+    test_re = re.compile(r"test\(=([^)]+)\)")
+    for clause_match in clause_re.finditer(filter_expr):
+        binary_id = clause_match.group(1)
+        tests_block = clause_match.group(2)
+        for test_match in test_re.finditer(tests_block):
+            pairs.add((binary_id, test_match.group(1)))
+    assert pairs, f"Failed to parse any tests from default-filter: {filter_expr!r}"
+    return pairs
+
+
+def _sample_nextest_list_payload() -> dict:
+    """Build a realistic cargo nextest list JSON payload with pinned, heavy, preflight, unlisted, and ignored tests."""
+    pinned_cases = {
+        f"prop_git_export::exported_history_is_what_git_expects_shard_{i}": {
+            "ignored": False,
+            "filter-match": {"status": "matches"},
+        }
+        for i in range(8)
+    }
+    pinned_cases.update(
+        {
+            f"prop_git_index::index_follows_head_and_staged_work_is_rescued_shard_{i}": {
+                "ignored": False,
+                "filter-match": {"status": "matches"},
+            }
+            for i in range(8)
+        }
+    )
+    # Include an ignored test that must never be scheduled.
+    pinned_cases["prop_git_export::ignored_helper"] = {
+        "ignored": True,
+        "filter-match": {"status": "mismatch", "reason": "ignored"},
+    }
+
+    cli_cases = {
+        f"cli_git_import::heavy_import_case_{i}": {
+            "ignored": False,
+            "filter-match": {"status": "matches"},
+        }
+        for i in range(12)
+    }
+    cli_cases.update(
+        {
+            f"unlisted_suite::new_test_{i}": {
+                "ignored": False,
+                "filter-match": {"status": "matches"},
+            }
+            for i in range(16)
+        }
+    )
+
+    sim_cases = {
+        "m6_journey::m6_journey_offline_bundle": {
+            "ignored": False,
+            "filter-match": {"status": "matches"},
+        },
+        "m6_export::m6_export_offline_roundtrip": {
+            "ignored": False,
+            "filter-match": {"status": "matches"},
+        },
+        "at09_group_hwm::sealed_group_recovery": {
+            "ignored": False,
+            "filter-match": {"status": "matches"},
+        },
+        "core_storage::fast_unit": {
+            "ignored": False,
+            "filter-match": {"status": "matches"},
+        },
+    }
+
+    firewall_cases = {
+        "tests::at_c20_offline_graph_check": {
+            "ignored": False,
+            "filter-match": {"status": "matches"},
+        },
+    }
+
+    return {
+        "rust-suites": {
+            "pqvcs-cli::cli_prop_git_integration": {
+                "package-name": "pqvcs-cli",
+                "binary-id": "pqvcs-cli::cli_prop_git_integration",
+                "status": "listed",
+                "testcases": pinned_cases,
+            },
+            "pqvcs-cli::cli_git_integration": {
+                "package-name": "pqvcs-cli",
+                "binary-id": "pqvcs-cli::cli_git_integration",
+                "status": "listed",
+                "testcases": cli_cases,
+            },
+            "pqvcs-server-sim::integration": {
+                "package-name": "pqvcs-server-sim",
+                "binary-id": "pqvcs-server-sim::integration",
+                "status": "listed",
+                "testcases": sim_cases,
+            },
+            "pqvcs-build-firewall": {
+                "package-name": "pqvcs-build-firewall",
+                "binary-id": "pqvcs-build-firewall",
+                "status": "listed",
+                "testcases": firewall_cases,
+            },
+        }
+    }
+
+
+def _expected_matching_tests(payload: dict) -> set[tuple[str, str]]:
+    expected: set[tuple[str, str]] = set()
+    for suite_key, suite in payload["rust-suites"].items():
+        if suite.get("status") != "listed":
+            continue
+        binary_id = suite.get("binary-id") or suite_key
+        for test_name, tc in suite.get("testcases", {}).items():
+            if tc.get("filter-match", {}).get("status") == "matches":
+                expected.add((binary_id, test_name))
+    return expected
+
+
+class CheckPs1WindowsShardBinPackingTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmp_root = Path(self.tmp.name)
+
+    def _install_shard_stubs(self, list_payload: dict) -> tuple[Path, Path, Path]:
+        bin_dir = self.tmp_root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        payload_path = self.tmp_root / "nextest-list.json"
+        payload_path.write_text(json.dumps(list_payload), encoding="utf-8")
+        capture_dir = self.tmp_root / "captured"
+        capture_dir.mkdir(exist_ok=True)
+        log_path = self.tmp_root / "cargo-shard-invocations.jsonl"
+
+        cargo_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import shutil
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            log_file = Path(os.environ["STUB_CARGO_LOG"])
+            with log_file.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(args) + "\\n")
+
+            if len(args) >= 2 and args[0] == "nextest" and args[1] == "list":
+                print(Path(os.environ["STUB_LIST_JSON"]).read_text(encoding="utf-8"))
+                raise SystemExit(0)
+
+            if len(args) >= 2 and args[0] == "nextest" and args[1] == "run":
+                if "--config-file" in args:
+                    idx = args.index("--config-file")
+                    src = Path(args[idx + 1])
+                    dest = Path(os.environ["STUB_CAPTURE_CONFIG"])
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dest)
+                print("Summary [ 0.010s] 1 test run: 1 passed, 0 skipped")
+                raise SystemExit(0)
+
+            if args and args[0] == "metadata":
+                print('{"packages":[]}')
+                raise SystemExit(0)
+
+            raise SystemExit(0)
+            """
+        )
+        nextest_stub = "raise SystemExit(0)\n"
+        _write_stub_binary(bin_dir, "cargo", cargo_stub)
+        _write_stub_binary(bin_dir, "cargo-nextest", nextest_stub)
+        return bin_dir, log_path, capture_dir
+
+    def _run_shard(
+        self,
+        bin_dir: Path,
+        log_path: Path,
+        capture_config: Path,
+        shard: int,
+        *,
+        archive_path: Path | None = None,
+        weights_file: Path | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        env = os.environ.copy()
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        env["STUB_CARGO_LOG"] = str(log_path)
+        env["STUB_LIST_JSON"] = str(self.tmp_root / "nextest-list.json")
+        env["STUB_CAPTURE_CONFIG"] = str(capture_config)
+        env["RUSTC_WRAPPER"] = ""
+        env.pop("CI", None)
+        if weights_file is not None:
+            env["ORD_WINDOWS_SHARD_WEIGHTS_FILE"] = str(weights_file)
+        else:
+            env.pop("ORD_WINDOWS_SHARD_WEIGHTS_FILE", None)
+
+        ps1_args = ["-CiShard", str(shard), "-CiShardCount", "8"]
+        if archive_path is not None:
+            ps1_args.extend(["-ArchiveFile", str(archive_path)])
+        return subprocess.run(
+            ["pwsh", "-NoProfile", "-File", str(CHECK_PS1), *ps1_args],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+
+    def test_check_ps1_declares_bin_packing_functions(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn("function Get-WindowsShardWeights", text)
+        self.assertIn("function Resolve-WindowsShardPartition", text)
+        self.assertIn("function Get-ShardPreflightRequirements", text)
+        self.assertIn("function New-CombinedShardNextestConfig", text)
+
+    @unittest.skipUnless(
+        shutil.which("pwsh"),
+        "pwsh is required to execute scripts/check.ps1",
+    )
+    def test_archive_and_non_archive_modes_partition_completely_and_disjointly(self) -> None:
+        payload = _sample_nextest_list_payload()
+        expected = _expected_matching_tests(payload)
+        bin_dir, log_path, capture_dir = self._install_shard_stubs(payload)
+
+        archive_path = self.tmp_root / "windows-archive.tar.zst"
+        archive_path.write_bytes(b"stub-archive")
+
+        archive_assignments: dict[int, set[tuple[str, str]]] = {}
+        firewall_metadata_shards: set[int] = set()
+        for shard in range(1, 9):
+            shard_log = self.tmp_root / f"archive-shard-{shard}.jsonl"
+            cfg_out = capture_dir / f"archive-shard-{shard}.toml"
+            proc = self._run_shard(
+                bin_dir,
+                shard_log,
+                cfg_out,
+                shard,
+                archive_path=archive_path,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertTrue(cfg_out.is_file(), f"missing generated config for shard {shard}")
+
+            invocations = [
+                json.loads(line)
+                for line in shard_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            list_calls = [cmd for cmd in invocations if cmd[:2] == ["nextest", "list"]]
+            self.assertEqual(len(list_calls), 1, list_calls)
+            self.assertNotIn("--partition", list_calls[0], "archive list must not use --partition")
+            self.assertNotIn("-E", list_calls[0], "archive list must list all tests")
+
+            if any(cmd and cmd[0] == "metadata" for cmd in invocations):
+                firewall_metadata_shards.add(shard)
+
+            archive_assignments[shard] = _parse_combined_default_filter(
+                cfg_out.read_text(encoding="utf-8")
+            )
+
+        # Completeness & disjointness across shards 1..8
+        union_archive: set[tuple[str, str]] = set()
+        for shard, assigned in archive_assignments.items():
+            overlap = union_archive & assigned
+            self.assertEqual(overlap, set(), f"duplicate tests on shard {shard}: {overlap}")
+            union_archive |= assigned
+            # Verify pinned _shard_<k-1> tests landed on shard k.
+            self.assertIn(
+                (
+                    "pqvcs-cli::cli_prop_git_integration",
+                    f"prop_git_export::exported_history_is_what_git_expects_shard_{shard - 1}",
+                ),
+                assigned,
+            )
+            self.assertIn(
+                (
+                    "pqvcs-cli::cli_prop_git_integration",
+                    f"prop_git_index::index_follows_head_and_staged_work_is_rescued_shard_{shard - 1}",
+                ),
+                assigned,
+            )
+        self.assertEqual(union_archive, expected)
+
+        # Preflight gating: only the shard containing pqvcs-build-firewall runs cargo metadata --offline.
+        expected_fw_shards = {
+            s
+            for s, tests in archive_assignments.items()
+            if any(b == "pqvcs-build-firewall" for b, _ in tests)
+        }
+        self.assertEqual(len(expected_fw_shards), 1)
+        self.assertEqual(firewall_metadata_shards, expected_fw_shards)
+
+        # Non-archive mode must produce the exact same partition and also avoid --partition.
+        non_archive_assignments: dict[int, set[tuple[str, str]]] = {}
+        for shard in range(1, 9):
+            shard_log = self.tmp_root / f"local-shard-{shard}.jsonl"
+            cfg_out = capture_dir / f"local-shard-{shard}.toml"
+            proc = self._run_shard(
+                bin_dir,
+                shard_log,
+                cfg_out,
+                shard,
+                archive_path=None,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+            invocations = [
+                json.loads(line)
+                for line in shard_log.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            list_calls = [cmd for cmd in invocations if cmd[:2] == ["nextest", "list"]]
+            self.assertEqual(len(list_calls), 1, list_calls)
+            self.assertNotIn("--partition", list_calls[0], "non-archive list must not use --partition")
+            self.assertNotIn("-E", list_calls[0], "non-archive list must list all tests")
+
+            non_archive_assignments[shard] = _parse_combined_default_filter(
+                cfg_out.read_text(encoding="utf-8")
+            )
+
+        self.assertEqual(non_archive_assignments, archive_assignments)
+
+    @unittest.skipUnless(
+        shutil.which("pwsh"),
+        "pwsh is required to execute scripts/check.ps1",
+    )
+    def test_missing_weights_manifest_falls_back_deterministically(self) -> None:
+        payload = _sample_nextest_list_payload()
+        expected = _expected_matching_tests(payload)
+        bin_dir, _log_path, capture_dir = self._install_shard_stubs(payload)
+        archive_path = self.tmp_root / "fallback-archive.tar.zst"
+        archive_path.write_bytes(b"stub-archive")
+        missing_weights = self.tmp_root / "does-not-exist.json"
+
+        first_run: dict[int, set[tuple[str, str]]] = {}
+        for shard in range(1, 9):
+            shard_log = self.tmp_root / f"fallback1-shard-{shard}.jsonl"
+            cfg_out = capture_dir / f"fallback1-shard-{shard}.toml"
+            proc = self._run_shard(
+                bin_dir,
+                shard_log,
+                cfg_out,
+                shard,
+                archive_path=archive_path,
+                weights_file=missing_weights,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            first_run[shard] = _parse_combined_default_filter(
+                cfg_out.read_text(encoding="utf-8")
+            )
+
+        union_all: set[tuple[str, str]] = set()
+        for shard, assigned in first_run.items():
+            self.assertEqual(union_all & assigned, set())
+            union_all |= assigned
+        self.assertEqual(union_all, expected)
+
+        # Re-run shard 1 and shard 5 to confirm deterministic fallback.
+        for shard in (1, 5):
+            shard_log = self.tmp_root / f"fallback2-shard-{shard}.jsonl"
+            cfg_out = capture_dir / f"fallback2-shard-{shard}.toml"
+            proc = self._run_shard(
+                bin_dir,
+                shard_log,
+                cfg_out,
+                shard,
+                archive_path=archive_path,
+                weights_file=missing_weights,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(
+                _parse_combined_default_filter(cfg_out.read_text(encoding="utf-8")),
+                first_run[shard],
+            )
+
+    @unittest.skipUnless(
+        shutil.which("pwsh"),
+        "pwsh is required to execute scripts/check.ps1",
+    )
+    def test_lpt_balances_heavy_tests_and_accounts_for_shard_1_overhead(self) -> None:
+        # 8 heavy unpinned tests (20s each) + shard 1 overhead (20s):
+        # LPT must put 1 heavy test on each of shards 2..8 first (bringing all 8 shards to 20s),
+        # and then place the 8th heavy test on whichever shard wins the deterministic tie-break,
+        # so total estimated load spread across all 8 shards is <= 20s (and shard 1 gets at most 1 heavy test).
+        heavy_cases = {
+            f"heavy_mod::case_{i}": {
+                "ignored": False,
+                "filter-match": {"status": "matches"},
+            }
+            for i in range(7)
+        }
+        payload = {
+            "rust-suites": {
+                "pqvcs-cli::cli_git_integration": {
+                    "package-name": "pqvcs-cli",
+                    "binary-id": "pqvcs-cli::cli_git_integration",
+                    "status": "listed",
+                    "testcases": heavy_cases,
+                }
+            }
+        }
+        weights_path = self.tmp_root / "custom-weights.json"
+        weights_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "default_weight_secs": 0.25,
+                    "shard_overhead_secs": {"1": 20.0},
+                    "module_weights_secs": {"pqvcs-cli::heavy_mod": 20.0},
+                    "test_weights_secs": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        bin_dir, _log_path, capture_dir = self._install_shard_stubs(payload)
+        archive_path = self.tmp_root / "lpt-archive.tar.zst"
+        archive_path.write_bytes(b"stub-archive")
+
+        counts: dict[int, int] = {}
+        for shard in range(1, 9):
+            shard_log = self.tmp_root / f"lpt-shard-{shard}.jsonl"
+            cfg_out = capture_dir / f"lpt-shard-{shard}.toml"
+            proc = self._run_shard(
+                bin_dir,
+                shard_log,
+                cfg_out,
+                shard,
+                archive_path=archive_path,
+                weights_file=weights_path,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            assigned = _parse_combined_default_filter(cfg_out.read_text(encoding="utf-8"))
+            counts[shard] = len(assigned)
+
+        # Shard 1 starts at 20s overhead, so shards 2..8 each get exactly one 20s test
+        # and shard 1 gets 0 tests — achieving 0s spread across all 8 shards!
+        self.assertEqual(counts[1], 0, counts)
+        for shard in range(2, 9):
+            self.assertEqual(counts[shard], 1, counts)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -153,6 +153,21 @@ impl PathState {
     }
 }
 
+/// Strong Unix file fingerprint metadata recorded alongside `size` and
+/// `mtime_ns` in local `.ord/wc-state` records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WcFingerprint {
+    /// Device ID (`st_dev`).
+    pub dev: u64,
+    /// Inode number (`st_ino`).
+    pub ino: u64,
+    /// Status-change time in ns since the Unix epoch (`st_ctime` /
+    /// `st_ctime_nsec`), or 0 when unknown or before the epoch.
+    pub ctime_ns: u64,
+    /// Raw file mode bits (`st_mode`).
+    pub mode: u32,
+}
+
 /// One path's record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WcRecord {
@@ -163,6 +178,10 @@ pub struct WcRecord {
     /// The disk file's modification time in ns since the Unix epoch when
     /// recorded; 0 when unknown, which never matches (see [`mtime_ns`]).
     pub mtime_ns: u64,
+    /// Strong Unix file fingerprint metadata (`dev`, `ino`, `ctime_ns`, `mode`)
+    /// when captured on Unix, or `None` on non-Unix platforms or when decoded
+    /// from records without fingerprint metadata.
+    pub fingerprint: Option<WcFingerprint>,
 }
 
 /// The decoded `.ord/wc-state`.
@@ -183,6 +202,37 @@ pub fn mtime_ns(meta: &Metadata) -> u64 {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .and_then(|d| u64::try_from(d.as_nanos()).ok())
         .unwrap_or(0)
+}
+
+/// Strong Unix file fingerprint metadata from `meta`, or `None` on non-Unix
+/// platforms.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+pub fn fingerprint_of_metadata(meta: &Metadata) -> Option<WcFingerprint> {
+    use std::os::unix::fs::MetadataExt;
+    let ctime_sec = meta.ctime();
+    let ctime_nsec = meta.ctime_nsec();
+    let ctime_ns = if ctime_sec < 0 || ctime_nsec < 0 {
+        0
+    } else {
+        (ctime_sec as u64)
+            .checked_mul(1_000_000_000)
+            .and_then(|s| s.checked_add(ctime_nsec as u64))
+            .unwrap_or(0)
+    };
+    Some(WcFingerprint {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        ctime_ns,
+        mode: meta.mode(),
+    })
+}
+
+/// Strong Unix file fingerprint metadata from `meta`, or `None` on non-Unix
+/// platforms.
+#[cfg(not(unix))]
+pub fn fingerprint_of_metadata(_meta: &Metadata) -> Option<WcFingerprint> {
+    None
 }
 
 /// The path of `.ord/wc-state`.
@@ -335,6 +385,18 @@ impl Canonical for WcState {
                 _ => e.bytes(b""),
             }
         });
+        if self.records.values().any(|rec| rec.fingerprint.is_some()) {
+            e.list_iter(self.records.values(), |e, rec| match rec.fingerprint {
+                Some(fp) => {
+                    e.u64(1);
+                    e.u64(fp.dev);
+                    e.u64(fp.ino);
+                    e.u64(fp.ctime_ns);
+                    e.u64(u64::from(fp.mode));
+                }
+                None => e.u64(0),
+            });
+        }
         e.finish()
     }
 
@@ -344,7 +406,7 @@ impl Canonical for WcState {
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Decoder::new(bytes, Self::TAG)?;
         let written_ms = d.u64()?;
-        let list = d.list(MIN_RECORD_LEN, |d| {
+        let mut list = d.list(MIN_RECORD_LEN, |d| {
             let path = d.bytes()?.to_vec();
             check_path(&path)?;
             let code = d.u64()?;
@@ -366,9 +428,35 @@ impl Canonical for WcState {
                     state,
                     size,
                     mtime_ns,
+                    fingerprint: None,
                 },
             ))
         })?;
+        if !d.is_empty() {
+            let fps = d.list(Decoder::MIN_U64_LEN, |d| match d.u64()? {
+                0 => Ok(None),
+                1 => {
+                    let dev = d.u64()?;
+                    let ino = d.u64()?;
+                    let ctime_ns = d.u64()?;
+                    let mode = u32::try_from(d.u64()?)
+                        .map_err(|_| invalid("wc-state fingerprint mode"))?;
+                    Ok(Some(WcFingerprint {
+                        dev,
+                        ino,
+                        ctime_ns,
+                        mode,
+                    }))
+                }
+                _ => Err(invalid("wc-state fingerprint")),
+            })?;
+            if fps.len() != list.len() || !fps.iter().any(Option::is_some) {
+                return Err(invalid("wc-state fingerprints"));
+            }
+            for ((_, rec), fp) in list.iter_mut().zip(fps) {
+                rec.fingerprint = fp;
+            }
+        }
         d.finish()?;
         if !list.iter().zip(list.iter().skip(1)).all(|(a, b)| a.0 < b.0) {
             return Err(invalid("wc-state path order"));
@@ -467,6 +555,7 @@ mod tests {
             state,
             size: 7,
             mtime_ns: 1_000,
+            fingerprint: None,
         }
     }
 
@@ -544,6 +633,7 @@ mod tests {
                 },
                 size: 2,
                 mtime_ns: 3,
+                fingerprint: None,
             },
         );
         let mut want = b"pqvcs/wcstate/v1\0".to_vec();
@@ -810,6 +900,7 @@ mod tests {
             state: PathState::Normal(entry(EntryKind::File, 1)),
             size: 4,
             mtime_ns: 10_000_000_000,
+            fingerprint: None,
         };
         let at = |ms| WcState::new(ms);
         assert!(at(12_000).is_fresh(&r, 4, 10_000_000_000));
@@ -818,5 +909,74 @@ mod tests {
         assert!(!at(12_000).is_fresh(&r, 4, 10_000_000_001));
         let unknown = WcRecord { mtime_ns: 0, ..r };
         assert!(!at(u64::MAX).is_fresh(&unknown, 4, 0));
+    }
+
+    #[test]
+    fn fingerprints_round_trip_and_reject_malformed_trailers() {
+        let mut s = WcState::new(9_000);
+        s.records.insert(
+            b"a.txt".to_vec(),
+            WcRecord {
+                state: PathState::Normal(entry(EntryKind::File, 1)),
+                size: 42,
+                mtime_ns: 1_000_000_000,
+                fingerprint: Some(WcFingerprint {
+                    dev: 7,
+                    ino: 99,
+                    ctime_ns: 2_000_000_000,
+                    mode: 0o100644,
+                }),
+            },
+        );
+        s.records.insert(
+            b"link".to_vec(),
+            WcRecord {
+                state: PathState::Normal(entry(EntryKind::Symlink, 2)),
+                size: 5,
+                mtime_ns: 1_000_000_000,
+                fingerprint: None,
+            },
+        );
+
+        let encoded = s.encode().unwrap();
+        assert_eq!(WcState::decode(&encoded).unwrap(), s);
+
+        // An older v1 encoding without the fingerprint list decodes with None.
+        let mut legacy = s.clone();
+        for rec in legacy.records.values_mut() {
+            rec.fingerprint = None;
+        }
+        let legacy_bytes = legacy.encode().unwrap();
+        let decoded_legacy = WcState::decode(&legacy_bytes).unwrap();
+        assert_eq!(decoded_legacy, legacy);
+
+        // Every strict prefix except the exact v1 boundary and any trailing
+        // byte must fail.
+        for n in 0..encoded.len() {
+            if n == legacy_bytes.len() {
+                assert_eq!(WcState::decode(&encoded[..n]).unwrap(), legacy);
+            } else {
+                assert!(WcState::decode(&encoded[..n]).is_err(), "prefix {n}");
+            }
+        }
+        let mut trailing = encoded.clone();
+        trailing.push(0);
+        assert!(WcState::decode(&trailing).is_err());
+
+        // Appending an all-None fingerprint list or wrong-length list is rejected.
+        let mut all_none = legacy_bytes.clone();
+        all_none.extend(2u32.to_be_bytes());
+        all_none.extend(0u64.to_be_bytes());
+        all_none.extend(0u64.to_be_bytes());
+        assert_eq!(invalid_field(&all_none), "wc-state fingerprints");
+
+        let mut wrong_len = legacy_bytes;
+        wrong_len.extend(1u32.to_be_bytes());
+        wrong_len.extend(1u64.to_be_bytes());
+        wrong_len.extend(7u64.to_be_bytes());
+        wrong_len.extend(99u64.to_be_bytes());
+        wrong_len.extend(2_000_000_000u64.to_be_bytes());
+        wrong_len.extend(0o100644u64.to_be_bytes());
+        assert_eq!(invalid_field(&wrong_len), "wc-state fingerprints");
     }
 }
