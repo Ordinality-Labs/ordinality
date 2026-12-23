@@ -2,16 +2,19 @@ use std::collections::BTreeMap;
 
 use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
-use pqvcs_server_core::certificate_lifecycle::typed_key_ids;
-use pqvcs_server_core::external_pin::PinFile;
-use pqvcs_server_core::identity_replay::PURPOSE_LAND;
-use pqvcs_server_core::wire::ALG_STRICT;
-use pqvcs_server_core::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::storage::{StorageFs, StorageObjectMetadata, StoragePath};
+use pqvcs_server_foundation::wire::ALG_STRICT;
+use pqvcs_server_hosted::enrollment_pins::{
     enrollment_pop_input, evaluate_first_land, publish_pins, EnrollmentKeyFacts,
     EnrollmentPinError, EnrollmentPins, EnrollmentRoster, FirstLandProof, FirstLandScope,
-    LineageStatus, PinAdvance, PinAssurance, PinPublicationState, PopRefusal, PopVerifier,
-    StorageFailure, StorageFs, StorageObjectMetadata, StoragePath, VerifiedHead, POP_CONTEXT,
+    PinAdvance, PinAssurance, PinPublicationState, PopRefusal, PopVerifier, VerifiedHead,
+    POP_CONTEXT,
 };
+use pqvcs_server_identity::certificate_lifecycle::typed_key_ids;
+use pqvcs_server_identity::identity_replay::PURPOSE_LAND;
+use pqvcs_server_identity::lineage_stop::LineageStatus;
+use pqvcs_server_proofs::external_pin::PinFile;
 use pqvcs_server_sim::SimStorageFs;
 
 use crate::common::fill_id as id;

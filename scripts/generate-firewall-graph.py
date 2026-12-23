@@ -25,6 +25,8 @@ TREE_SCOPES: dict[str, tuple[str, ...]] = {
         "-p",
         "pqvcs-sign",
         "-p",
+        "pqvcs-cli-core",
+        "-p",
         "pqvcs-cli",
         "-p",
         "pqvcs-keystore",

@@ -2,28 +2,28 @@ use crate::common::{b, fill_id as typed, list};
 // Feature: m4-server-core, Property AT-C18: HTTP proof export parity is established by independently verified closure, hashes, interruption behavior and exact retry bytes, not by returned HTTP status alone.
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::capsule::SubjectKind;
-use pqvcs_server_core::config::Profile;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::export_parity::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::storage::PublishReceipt;
+use pqvcs_server_hosted::export_parity::{
     verify_http_offline_parity, verify_interrupted_http_retry_parity, ExportParityError,
 };
-use pqvcs_server_core::http_export::{
+use pqvcs_server_hosted::http_export::{
     stream_http_export, HttpExportAuthorizationInput, HttpExportEntitlement, HttpExportError,
     HttpExportEvidence, HttpExportPermit, HttpExportReceipt, HttpExportSelector, HttpExportSource,
     HTTP_EXPORT_ROUTE,
 };
-use pqvcs_server_core::http_request::{
+use pqvcs_server_identity::http_request::{
     BodyId, Ctx, HashAlgorithm, HttpRequest, Method, SignatureAlgorithm, SignedHeader,
 };
-use pqvcs_server_core::offline_bundle::{
+use pqvcs_server_proofs::offline_bundle::{
     export_offline_bundle, OfflineBundleBudget, OfflineBundleChunkSink, OfflineBundleExportSpool,
     OfflineBundleInput, OfflineBundleSectionInput, SliceBundleBytes,
 };
-use pqvcs_server_core::proof_composition::ProofCompletion;
-use pqvcs_server_core::proof_preimage::{ClosurePayload, PreimageForm, PreimageItem};
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::storage::PublishReceipt;
+use pqvcs_server_proofs::proof_composition::ProofCompletion;
+use pqvcs_server_proofs::proof_preimage::{ClosurePayload, PreimageForm, PreimageItem};
+use pqvcs_wire::capsule::SubjectKind;
 
 fn u64be(value: u64) -> Vec<u8> {
     value.to_be_bytes().to_vec()

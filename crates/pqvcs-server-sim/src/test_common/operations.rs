@@ -1,11 +1,13 @@
 //! Shared floor-custody, HTTP export, and operations-evidence fixtures for `pqvcs-server-sim` tests.
 
-use pqvcs_server_core::group_boundary::Tuple;
-use pqvcs_server_core::http_request::Ctx;
-use pqvcs_server_core::operations_automation::CertainFloor;
-use pqvcs_server_core::{
-    ExactCutRequest, FloorOperatorPin, HttpExportScope, IntakeChallenge, Profile,
-};
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_hosted::http_export::HttpExportScope;
+use pqvcs_server_hosted::stop_observation::ExactCutRequest;
+use pqvcs_server_identity::http_request::Ctx;
+use pqvcs_server_ops::group_boundary::Tuple;
+use pqvcs_server_ops::operations_automation::CertainFloor;
+use pqvcs_server_proofs::floor_custody::FloorOperatorPin;
+use pqvcs_server_proofs::intake_fence::IntakeChallenge;
 
 pub fn challenge(request: &ExactCutRequest) -> IntakeChallenge {
     IntakeChallenge {

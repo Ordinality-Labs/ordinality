@@ -1,16 +1,16 @@
 //! AT-C02 closure-and-backup verification coverage (M4 task 3.5).
 
 use crate::common::closure_backup::*;
-use pqvcs_server_core::object_role_closure::{
-    MarkerSignatureVerifier, ObjectClosureErrorKind, VerifiedObjectRole,
-};
-use pqvcs_server_core::proof_preimage::PreimageErrorKind;
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::redacted::Redacted;
-use pqvcs_server_core::{
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_hosted::closure_backup::{
     verify_backup_closure, ClosureBackupError, ClosureVerificationInput, ReceiptSignatureVerifier,
     RedactionFence,
 };
+use pqvcs_server_ops::redacted::Redacted;
+use pqvcs_server_proofs::object_role_closure::{
+    MarkerSignatureVerifier, ObjectClosureErrorKind, VerifiedObjectRole,
+};
+use pqvcs_server_proofs::proof_preimage::PreimageErrorKind;
 
 use crate::common::AcceptMarkers;
 #[derive(Debug)]
@@ -37,7 +37,7 @@ fn verify_with(
     markers: &dyn MarkerSignatureVerifier,
     receipts: &dyn ReceiptSignatureVerifier,
     redactions: &[RedactionFence],
-) -> Result<pqvcs_server_core::VerifiedBackup, ClosureBackupError> {
+) -> Result<pqvcs_server_hosted::closure_backup::VerifiedBackup, ClosureBackupError> {
     let input = verification_input(fixture, markers, receipts, redactions);
     verify_backup_closure(&input, &fixture.capsule_bytes)
 }
@@ -100,7 +100,7 @@ fn atc02_old_and_new_are_exclusive_pins_and_generation_is_checked() {
     let receipts = receipt_verifier(&fixture, true);
 
     let mut old_pin = fixture.clone();
-    old_pin.pin.mark = pqvcs_server_core::BoundaryMark::Old;
+    old_pin.pin.mark = pqvcs_server_hosted::closure_backup::BoundaryMark::Old;
     retarget_witnesses(&mut old_pin.witnesses, old_pin.pin.descriptor.old.count);
     let old_verified = verify_with(&old_pin, &AcceptMarkers, &receipts, &[])
         .expect("old boundary is a valid exclusive pin");
@@ -224,7 +224,7 @@ fn atc02_redaction_fence_refuses_raw_resurrection_even_when_bytes_are_well_forme
 fn atc02_hash_capability_is_required_for_pin_and_preimage_closure() {
     #[derive(Debug)]
     struct NoHasher;
-    impl pqvcs_server_core::proof_preimage::NativeHasher for NoHasher {
+    impl pqvcs_server_proofs::proof_preimage::NativeHasher for NoHasher {
         fn hash(&self, _alg: HashAlg, _bytes: &[u8]) -> Option<Vec<u8>> {
             None
         }

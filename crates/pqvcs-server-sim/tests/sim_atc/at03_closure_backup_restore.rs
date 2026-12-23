@@ -1,11 +1,12 @@
 //! AT-03 closure backup install/restore crash and pin coverage (M4 task 3.5).
 
 use crate::common::closure_backup::*;
-use pqvcs_server_core::rec_codec::TypedId;
-use pqvcs_server_core::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::rec_codec::TypedId;
+use pqvcs_server_foundation::storage::{PublishMode, StorageFs};
+use pqvcs_server_hosted::closure_backup::{
     BackupInstallOutcome, ClosureBackupError, ClosureBackupStore, ClosureVerificationInput,
-    PublishMode, ReceiptSignatureVerifier, RedactionFence, RestoreOutcome, StorageFailure,
-    StorageFs,
+    ReceiptSignatureVerifier, RedactionFence, RestoreOutcome,
 };
 use pqvcs_server_sim::{SimFs, SimStorageFs, SimStorageOperation};
 
@@ -26,7 +27,7 @@ fn store() -> ClosureBackupStore<SimStorageFs> {
 fn object_file_bytes(
     store: &ClosureBackupStore<SimStorageFs>,
     bundle: &TypedId,
-    item: &pqvcs_server_core::redacted::CapsuleItem,
+    item: &pqvcs_server_ops::redacted::CapsuleItem,
 ) -> Option<Vec<u8>> {
     let path = paths()
         .object_path(bundle, &item.original)
@@ -39,8 +40,8 @@ fn restore_head_present(store: &ClosureBackupStore<SimStorageFs>) -> bool {
 }
 
 fn injected_fault() -> StorageFailure {
-    StorageFailure::Backend(pqvcs_server_core::BackendError::with_detail(
-        pqvcs_server_core::BackendErrorKind::Unavailable,
+    StorageFailure::Backend(pqvcs_server_error::error::BackendError::with_detail(
+        pqvcs_server_error::error::BackendErrorKind::Unavailable,
         "at03 injected deterministic crash fault",
     ))
 }
@@ -117,12 +118,12 @@ fn at03_positive_install_restore_and_exact_retry_are_durable_and_verified() {
         )
     );
     assert!(restore_head_present(&store));
-    assert!(store
-        .storage()
-        .dir_was_synced(&pqvcs_server_core::StoragePath::parse(b"restore/objects").unwrap()));
-    assert!(store
-        .storage()
-        .dir_was_synced(&pqvcs_server_core::StoragePath::parse(b"restore/receipts").unwrap()));
+    assert!(store.storage().dir_was_synced(
+        &pqvcs_server_foundation::storage::StoragePath::parse(b"restore/objects").unwrap()
+    ));
+    assert!(store.storage().dir_was_synced(
+        &pqvcs_server_foundation::storage::StoragePath::parse(b"restore/receipts").unwrap()
+    ));
 
     let retried = store
         .restore_backup(&verification)
@@ -308,7 +309,7 @@ fn at03_backup_head_cannot_move_sideways_to_another_exclusive_pin_at_same_genera
     install_fixture(&mut store, &fixture);
 
     let mut old = fixture.clone();
-    old.pin.mark = pqvcs_server_core::BoundaryMark::Old;
+    old.pin.mark = pqvcs_server_hosted::closure_backup::BoundaryMark::Old;
     retarget_witnesses(&mut old.witnesses, old.pin.descriptor.old.count);
     let receipts = receipt_verifier(&old);
     let old_input = input(&old, &receipts, &[]);
@@ -316,12 +317,13 @@ fn at03_backup_head_cannot_move_sideways_to_another_exclusive_pin_at_same_genera
         store.install_backup(&old_input, &old.capsule_bytes),
         Err(ClosureBackupError::BackupGenerationConflict)
     );
-    let would_be_bundle = pqvcs_server_core::encode_backup_bundle(&old.pin, &old.capsule_bytes)
-        .expect("encode refused old pin");
+    let would_be_bundle =
+        pqvcs_server_hosted::closure_backup::encode_backup_bundle(&old.pin, &old.capsule_bytes)
+            .expect("encode refused old pin");
     let would_be_id = TypedId {
-        alg: pqvcs_server_core::rec_codec::HashAlg::Sha384,
+        alg: pqvcs_server_foundation::rec_codec::HashAlg::Sha384,
         digest: fake_hash(
-            pqvcs_server_core::rec_codec::HashAlg::Sha384,
+            pqvcs_server_foundation::rec_codec::HashAlg::Sha384,
             &would_be_bundle,
         ),
     };
@@ -362,7 +364,7 @@ fn at03_wrong_verified_pin_is_refused_without_overwriting_restore_head() {
         .to_vec();
 
     let mut wrong = fixture.clone();
-    wrong.pin.mark = pqvcs_server_core::BoundaryMark::Old;
+    wrong.pin.mark = pqvcs_server_hosted::closure_backup::BoundaryMark::Old;
     retarget_witnesses(&mut wrong.witnesses, wrong.pin.descriptor.old.count);
     let wrong_receipts = receipt_verifier(&wrong);
     let wrong_input = input(&wrong, &wrong_receipts, &[]);

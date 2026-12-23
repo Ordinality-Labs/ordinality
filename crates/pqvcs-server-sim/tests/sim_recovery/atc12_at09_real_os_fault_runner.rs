@@ -6,19 +6,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-use pqvcs_server_core::history_checker::HistoryCheckOutcome;
-use pqvcs_server_core::operations_automation::ReadOnlyStorage;
-use pqvcs_server_core::real_os_fault_runner::{
+use pqvcs_server_admission::history_checker::HistoryCheckOutcome;
+use pqvcs_server_admission::real_os_fault_runner::{
     evaluate_real_os_fault_run, RealOsArtifactObservation, RealOsCanonicalVersion,
     RealOsFaultRunInput, RealOsFenceEvidence, RealOsReadOnlyEvidence, RealOsRecoveredObject,
     RealOsRecoveryView, RealOsWriteStage,
 };
-use pqvcs_server_core::real_process_recorder::{
+use pqvcs_server_admission::real_process_recorder::{
     RealProcessCompletion, RealProcessRecorder, RealProcessRecorderErrorKind,
     RealProcessRecorderLimits,
 };
-use pqvcs_server_core::storage::{PublishMode, StorageFs, StoragePath};
-use pqvcs_server_core::{FenceToken, StorageFailure};
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::storage::FenceToken;
+use pqvcs_server_foundation::storage::{PublishMode, StorageFs, StoragePath};
+use pqvcs_server_ops::operations_automation::ReadOnlyStorage;
 use pqvcs_server_sim::real_os_scenario::{
     canonical_versions, capture_scenario_step, scenario_first_invocation, scenario_metadata,
     scenario_paths, REAL_OS_SCENARIO_EVENTS,
@@ -139,7 +140,7 @@ fn evaluate_case(
     target_version: usize,
     stage: RealOsWriteStage,
     fence: Option<RealOsFenceEvidence>,
-) -> pqvcs_server_core::real_os_fault_runner::RealOsCrashOracleReport {
+) -> pqvcs_server_admission::real_os_fault_runner::RealOsCrashOracleReport {
     let (read_only, recovered_events) = read_only_recovery(root);
     let input = RealOsFaultRunInput {
         versions: versions.to_vec(),

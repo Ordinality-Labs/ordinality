@@ -1,20 +1,20 @@
 use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_kernel::record::op_type;
-use pqvcs_server_core::client_land_sync::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::ProfileSet;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::storage::{PublishMode, StorageFs, StoragePath};
+use pqvcs_server_foundation::wire::ALG_COMPOSITE_RFC;
+use pqvcs_server_hosted::client_land_sync::{
     apply_verified_fetch, begin_land, complete_land, fetch_closure_digest, plan_explicit_restore,
     ClientLandSyncError, ClientRemotePaths, FetchedObject, FetchedRevisionRef, LandBeginOutcome,
     LandIntentInput, LandOutbox, LandOutboxState, RemoteCursor, VerifiedFetch,
     VerifiedLandResponse, M2_RESTORE_OPERATION_TYPE,
 };
-use pqvcs_server_core::config::ProfileSet;
-use pqvcs_server_core::enrollment_pins::{publish_pins, EnrollmentPins, PinPublicationState};
-use pqvcs_server_core::envelope_v2::EnvelopeV2;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::external_pin::PinFile;
-use pqvcs_server_core::land_receipt::TAG as LAND_RECEIPT_TAG;
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::storage::{PublishMode, StorageFs, StoragePath};
-use pqvcs_server_core::wire::ALG_COMPOSITE_RFC;
+use pqvcs_server_hosted::enrollment_pins::{publish_pins, EnrollmentPins, PinPublicationState};
+use pqvcs_server_ops::envelope_v2::EnvelopeV2;
+use pqvcs_server_ops::land_receipt::TAG as LAND_RECEIPT_TAG;
+use pqvcs_server_proofs::external_pin::PinFile;
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
 use crate::common::{b, fill_id as id};
@@ -157,14 +157,14 @@ fn pin(seed: u8) -> PinFile {
     }
 }
 
-fn heads() -> Vec<pqvcs_server_core::enrollment_pins::VerifiedHead> {
+fn heads() -> Vec<pqvcs_server_hosted::enrollment_pins::VerifiedHead> {
     vec![
-        pqvcs_server_core::enrollment_pins::VerifiedHead {
+        pqvcs_server_hosted::enrollment_pins::VerifiedHead {
             log: [1; 16],
             size: 4,
             root: id(0x31),
         },
-        pqvcs_server_core::enrollment_pins::VerifiedHead {
+        pqvcs_server_hosted::enrollment_pins::VerifiedHead {
             log: [2; 16],
             size: 6,
             root: id(0x32),

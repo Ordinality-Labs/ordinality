@@ -2,16 +2,19 @@
 
 use crate::{SimFs, SimStorageCounts, SimStorageFs, SimStorageOperation};
 use aws_lc_rs::digest;
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::group_install::{JournalRootVerifier, Rfc9162FrontierVerifier};
-use pqvcs_server_core::object_role_closure::MarkerSignatureVerifier;
-use pqvcs_server_core::proof_preimage::NativeHasher;
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::redacted::Redacted;
-use pqvcs_server_core::{
-    Digest48, FenceToken, FloorStorageFs, ObjectHasher, RequestScope, StorageFailure, StorageFs,
-    StorageObjectMetadata, StoragePath, WorkCharge,
-};
+use pqvcs_server_admission::group_install::{JournalRootVerifier, Rfc9162FrontierVerifier};
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::storage::{FenceToken, StorageFs, StorageObjectMetadata, StoragePath};
+use pqvcs_server_governance::request_index::RequestScope;
+use pqvcs_server_ops::cas::ObjectHasher;
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::redacted::Redacted;
+use pqvcs_server_ops::unpublished_work::WorkCharge;
+use pqvcs_server_proofs::floor_custody::FloorStorageFs;
+use pqvcs_server_proofs::object_role_closure::MarkerSignatureVerifier;
+use pqvcs_server_proofs::proof_preimage::NativeHasher;
 use std::cell::RefCell;
 use std::rc::Rc;
 

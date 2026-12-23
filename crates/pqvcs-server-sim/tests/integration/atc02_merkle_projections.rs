@@ -4,19 +4,20 @@
 //! in memory. They are not credentials and never leave the test process.
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::bounded_proof_harness::{merkle_root_oracle, HarnessLimits};
-use pqvcs_server_core::endorsement::{Package, Role};
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::merkle_projection::{
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::storage::{FenceToken, PublishMode, StorageFs, StoragePath};
+use pqvcs_server_identity::authority_event::{EventType, ProjectionBody};
+use pqvcs_server_identity::endorsement::{Package, Role};
+use pqvcs_server_identity::identity_v2;
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_proofs::bounded_proof_harness::{merkle_root_oracle, HarnessLimits};
+use pqvcs_server_proofs::merkle_projection::{
     materialize_projection, merkle_root_from_leaf_hashes, rebuild_verified_tiles, LeafCut,
     ProjectedRecord, ProjectionError, ProjectionInput, ProjectionInstaller, ProjectionPaths,
     ProjectionPublishMode, ProjectionPublishOutcome, MERKLE_TILE_HASHES,
 };
-use pqvcs_server_core::projected_carrier::CarrierKind;
-use pqvcs_server_core::proof_preimage::{PreimageForm, PreimageItem};
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::{authority_event::EventType, authority_event::ProjectionBody, identity_v2};
-use pqvcs_server_core::{FenceToken, PublishMode, StorageFs, StoragePath};
+use pqvcs_server_proofs::projected_carrier::CarrierKind;
+use pqvcs_server_proofs::proof_preimage::{PreimageForm, PreimageItem};
 use pqvcs_server_sim::SimFs;
 
 use crate::common::RingNativeHasher as TestHasher;
@@ -115,7 +116,7 @@ fn build_record(index: u64, prev_entry_hash: Vec<u8>) -> BuiltRecord {
     let signature = [b"test-signature-".as_slice(), &index.to_be_bytes()].concat();
     let package = Package {
         role: Role::OriginalSubject,
-        signer: pqvcs_server_core::Digest48::from_array(ACTOR),
+        signer: pqvcs_server_foundation::id::Digest48::from_array(ACTOR),
         sig_alg: b"test-signature-algorithm".to_vec(),
         sig: signature,
     };
@@ -382,7 +383,7 @@ fn at09_mutants_wrong_signed_references_fail_exactly() {
     assert!(matches!(
         materialize(&built.pb, &extra_evidence),
         Err(ProjectionError::Carrier(
-            pqvcs_server_core::projected_carrier::CarrierError::EvidenceMismatch
+            pqvcs_server_proofs::projected_carrier::CarrierError::EvidenceMismatch
         ))
     ));
 

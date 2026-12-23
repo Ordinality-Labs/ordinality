@@ -6,12 +6,13 @@ use crate::common::stop_observation::{
     bootstrap, input, native_digest, path, paths, CorruptRead, MonitorFixture, TestKeys, ACCOUNT,
     DOMAIN,
 };
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::StorageFailure;
-use pqvcs_server_core::{
-    verify_ticket, InclusionProof, IndependentStopObservation, MonitorPins, StopObservationError,
-    StopObservationLimits, StopObservationSignFailure, VerifyError,
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_hosted::stop_observation::{
+    IndependentStopObservation, StopObservationError, StopObservationLimits,
+    StopObservationSignFailure,
 };
+use pqvcs_server_proofs::intake_fence::{verify_ticket, InclusionProof, MonitorPins, VerifyError};
 use pqvcs_server_sim::storage::SimStorageOperation;
 use pqvcs_server_sim::SimFs;
 
@@ -19,14 +20,14 @@ fn account_hex() -> String {
     ACCOUNT.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn preimage_path(prefix: &str, serial: u64) -> pqvcs_server_core::StoragePath {
+fn preimage_path(prefix: &str, serial: u64) -> pqvcs_server_foundation::storage::StoragePath {
     path(&format!(
         "{prefix}/preimages/{}/{serial:020}.preimage",
         account_hex()
     ))
 }
 
-fn ticket_path(prefix: &str, serial: u64) -> pqvcs_server_core::StoragePath {
+fn ticket_path(prefix: &str, serial: u64) -> pqvcs_server_foundation::storage::StoragePath {
     path(&format!(
         "{prefix}/tickets/{}/{serial:020}.ticket",
         account_hex()

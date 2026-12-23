@@ -5,9 +5,11 @@
 //! dispatch crosses into the adapter. Its counters let tests prove that a
 //! refusal happened before dispatch rather than merely after it.
 
-use pqvcs_server_core::{
-    AdapterKind, CheckpointStatement, Digest48, LandReceipt, LogSigner, RefusalReason, Remaining,
-    RootKeyType, RootSignerV2, SeamAdapter, SignFailure, SignPurpose, SignRequestId,
+use pqvcs_server_error::error::{RefusalReason, SignFailure};
+use pqvcs_server_foundation::id::{Digest48, SignRequestId};
+use pqvcs_server_foundation::seams::{AdapterKind, SeamAdapter};
+use pqvcs_server_identity::sign::{
+    CheckpointStatement, LandReceipt, LogSigner, Remaining, RootKeyType, RootSignerV2, SignPurpose,
     VerifiedPackage,
 };
 
