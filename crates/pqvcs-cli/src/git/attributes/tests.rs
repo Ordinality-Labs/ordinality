@@ -194,11 +194,10 @@ fn read_optional_rejects_oversized_and_non_regular_files() {
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
         // FIFO returns CliError::Io without blocking.
-        mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&path, "0600");
         assert!(matches!(
             read_optional(&path, false),
             Err(CliError::Io { .. })
@@ -439,4 +438,56 @@ fn from_tree_cached_reads_each_unique_tree_once() {
         &[root, shared_sub],
         "each unique Tree must be read from the object store at most once"
     );
+}
+
+#[test]
+fn from_tree_in_reads_staged_uncommitted_batch_objects() {
+    let dir = TestDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let cfg = config(AutoCrlf::False, Eol::Native);
+    let batch = repo.store().batch();
+
+    let nested_attr = store_file(
+        &batch,
+        repo.config().hash,
+        b"*.txt text eol=crlf\n",
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+    let nested_tree = Tree::new(vec![TreeEntry {
+        name: b".gitattributes".to_vec(),
+        kind: EntryKind::File,
+        target: nested_attr,
+    }])
+    .unwrap();
+    let nested_id = batch.put(&nested_tree.encode().unwrap()).unwrap();
+    let root_tree = Tree::new(vec![TreeEntry {
+        name: b"sub".to_vec(),
+        kind: EntryKind::Directory,
+        target: nested_id,
+    }])
+    .unwrap();
+    let root_id = batch.put(&root_tree.encode().unwrap()).unwrap();
+
+    // Uncommitted batch objects are invisible to the committed store.
+    assert!(matches!(
+        Attributes::from_tree(&repo, &root_id, &cfg),
+        Err(CliError::Kernel(KernelError::NotFound(_)))
+    ));
+
+    // Reading through the batch sees the staged tree and .gitattributes blob.
+    let staged = Attributes::from_tree_in(&repo, &batch, &root_id, &cfg).unwrap();
+    let attrs = staged.for_path(b"sub/note.txt").unwrap();
+    assert_eq!(attrs.text, Text::Set);
+    assert_eq!(attrs.eol, Some(Eol::Crlf));
+
+    // Session-scoped AttributesLoader::load_in also reads from the uncommitted batch.
+    let mut loader = AttributesLoader::new(&repo, &cfg);
+    let loaded = loader.load_in(&batch, &root_id).unwrap();
+    assert_eq!(loaded.for_path(b"sub/note.txt").unwrap(), attrs);
+
+    // After finish, the committed store produces the same result.
+    batch.finish().unwrap();
+    let committed = Attributes::from_tree(&repo, &root_id, &cfg).unwrap();
+    assert_eq!(committed.for_path(b"sub/note.txt").unwrap(), attrs);
 }

@@ -12,11 +12,7 @@ use crate::wc::conflict::{
     MarkerSet, BASE_MARKER, CURRENT_MARKER, END_MARKER, MERGE_MARKERS, REBASE_MARKERS,
     UNDO_RUN_MARKERS,
 };
-
-/// Maximum edit distance explored by the Myers middle-snake search on a single
-/// subproblem before falling back to a whole-subproblem replacement hunk.
-/// Keeps worst-case runtime strictly bounded on huge, completely unrelated files.
-const MAX_EDIT_DISTANCE: usize = 4096;
+use crate::wc::myers::collect_matches;
 
 /// Result of a 3-way text merge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,9 +52,28 @@ impl MergeOutcome {
     }
 }
 
+/// Number of leading bytes sniffed before loading full file contents for a
+/// 3-way text merge.
+pub const MERGE_BINARY_SNIFF_LEN: usize = 8_192;
+
 /// Returns `true` when `bytes` is valid UTF-8 and contains no NUL (`0x00`) byte.
 pub fn is_utf8_text(bytes: &[u8]) -> bool {
     !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
+/// Returns `true` when a leading `prefix` of a file can still be valid UTF-8
+/// text without NUL bytes. When `truncated` is `true` (the file may have more
+/// bytes beyond `prefix`), an incomplete trailing multi-byte UTF-8 sequence is
+/// allowed so valid UTF-8 files straddling the prefix boundary are not falsely
+/// classified as binary.
+pub fn is_utf8_text_prefix(prefix: &[u8], truncated: bool) -> bool {
+    if prefix.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(prefix) {
+        Ok(_) => true,
+        Err(err) => truncated && err.error_len().is_none(),
+    }
 }
 
 /// Returns `true` when `bytes` appears to contain unresolved diff3 / conflict
@@ -383,249 +398,6 @@ fn diff_hunks(base: &[&[u8]], side: &[&[u8]]) -> Vec<DiffHunk> {
     hunks
 }
 
-/// Appends `(base_start, side_start, len)` matching runs in strictly ascending
-/// order using common prefix/suffix trimming and Myers' linear-space
-/// divide-and-conquer algorithm.
-fn collect_matches(
-    base: &[&[u8]],
-    b_lo: usize,
-    b_hi: usize,
-    side: &[&[u8]],
-    s_lo: usize,
-    s_hi: usize,
-    out: &mut Vec<(usize, usize, usize)>,
-) {
-    let mut b_start = b_lo;
-    let mut b_end = b_hi;
-    let mut s_start = s_lo;
-    let mut s_end = s_hi;
-
-    // Trim common prefix.
-    let prefix_b = b_start;
-    let prefix_s = s_start;
-    while b_start < b_end && s_start < s_end && base.get(b_start) == side.get(s_start) {
-        b_start = b_start.saturating_add(1);
-        s_start = s_start.saturating_add(1);
-    }
-    let prefix_len = b_start.saturating_sub(prefix_b);
-    if prefix_len > 0 {
-        push_match(out, prefix_b, prefix_s, prefix_len);
-    }
-
-    // Trim common suffix.
-    let mut suffix_len = 0usize;
-    while b_end > b_start
-        && s_end > s_start
-        && base.get(b_end.saturating_sub(1)) == side.get(s_end.saturating_sub(1))
-    {
-        b_end = b_end.saturating_sub(1);
-        s_end = s_end.saturating_sub(1);
-        suffix_len = suffix_len.saturating_add(1);
-    }
-
-    let n = b_end.saturating_sub(b_start);
-    let m = s_end.saturating_sub(s_start);
-    if n > 0 && m > 0 {
-        if let Some(snake) = find_middle_snake(
-            slice_range(base, b_start..b_end),
-            slice_range(side, s_start..s_end),
-        ) {
-            let mid_b_start = b_start.saturating_add(snake.x);
-            let mid_s_start = s_start.saturating_add(snake.y);
-            let mid_b_end = b_start.saturating_add(snake.u);
-            let mid_s_end = s_start.saturating_add(snake.v);
-
-            if snake.x > 0 && snake.y > 0 {
-                collect_matches(base, b_start, mid_b_start, side, s_start, mid_s_start, out);
-            }
-            let snake_len = snake.u.saturating_sub(snake.x);
-            if snake_len > 0 {
-                push_match(out, mid_b_start, mid_s_start, snake_len);
-            }
-            if snake.u < n && snake.v < m {
-                collect_matches(base, mid_b_end, b_end, side, mid_s_end, s_end, out);
-            }
-        }
-    }
-
-    if suffix_len > 0 {
-        push_match(out, b_end, s_end, suffix_len);
-    }
-}
-
-fn push_match(out: &mut Vec<(usize, usize, usize)>, b: usize, s: usize, len: usize) {
-    if let Some((last_b, last_s, last_len)) = out.last_mut() {
-        if last_b.saturating_add(*last_len) == b && last_s.saturating_add(*last_len) == s {
-            *last_len = last_len.saturating_add(len);
-            return;
-        }
-    }
-    out.push((b, s, len));
-}
-
-#[derive(Debug, Clone, Copy)]
-struct MiddleSnake {
-    x: usize,
-    y: usize,
-    u: usize,
-    v: usize,
-}
-
-/// Finds a middle snake of an optimal edit script between `a` and `b` using
-/// Eugene Myers' linear-space bidirectional algorithm (1986, Section 4b).
-///
-/// Returns `None` if no edit script exists within `MAX_EDIT_DISTANCE`, in which
-/// case the caller treats the remaining subproblem as a single replacement hunk.
-fn find_middle_snake(a: &[&[u8]], b: &[&[u8]]) -> Option<MiddleSnake> {
-    let n = a.len();
-    let m = b.len();
-    let total = n.checked_add(m)?;
-    let max_d = total.saturating_add(1).checked_div(2)?;
-    if max_d > MAX_EDIT_DISTANCE {
-        return None;
-    }
-
-    let n_i = isize::try_from(n).ok()?;
-    let m_i = isize::try_from(m).ok()?;
-    let delta = n_i.checked_sub(m_i)?;
-    let delta_is_odd = delta.rem_euclid(2) != 0;
-
-    let offset = isize::try_from(max_d).ok()?;
-    let v_len = max_d.checked_mul(2)?.checked_add(3)?;
-    let mut vf = vec![0isize; v_len];
-    let mut vb = vec![0isize; v_len];
-
-    let idx = |k: isize| -> Option<usize> {
-        usize::try_from(k.checked_add(offset)?.checked_add(1)?).ok()
-    };
-
-    if let Some(slot) = idx(1).and_then(|i| vf.get_mut(i)) {
-        *slot = 0;
-    }
-    if let Some(slot) = idx(1).and_then(|i| vb.get_mut(i)) {
-        *slot = 0;
-    }
-
-    for d in 0..=max_d {
-        let d_i = isize::try_from(d).ok()?;
-
-        // Forward pass.
-        let mut k = d_i.checked_neg()?;
-        while k <= d_i {
-            let x_start = if k == d_i.checked_neg()?
-                || (k != d_i
-                    && idx(k.checked_sub(1)?).and_then(|i| vf.get(i).copied())
-                        < idx(k.checked_add(1)?).and_then(|i| vf.get(i).copied()))
-            {
-                idx(k.checked_add(1)?).and_then(|i| vf.get(i).copied())?
-            } else {
-                idx(k.checked_sub(1)?)
-                    .and_then(|i| vf.get(i).copied())?
-                    .checked_add(1)?
-            };
-            let y_start = x_start.checked_sub(k)?;
-            let mut x = x_start;
-            let mut y = y_start;
-
-            while x < n_i && y < m_i {
-                let xu = usize::try_from(x).ok()?;
-                let yu = usize::try_from(y).ok()?;
-                if a.get(xu) == b.get(yu) {
-                    x = x.checked_add(1)?;
-                    y = y.checked_add(1)?;
-                } else {
-                    break;
-                }
-            }
-
-            if let Some(slot) = idx(k).and_then(|i| vf.get_mut(i)) {
-                *slot = x;
-            }
-
-            if delta_is_odd {
-                let rev_k = delta.checked_sub(k)?;
-                let bound = d_i.checked_sub(1)?;
-                if rev_k >= bound.checked_neg()? && rev_k <= bound {
-                    let rev_x = idx(rev_k).and_then(|i| vb.get(i).copied())?;
-                    if x.checked_add(rev_x)? >= n_i {
-                        let snake_x = usize::try_from(x_start.clamp(0, n_i)).ok()?;
-                        let snake_y = usize::try_from(y_start.clamp(0, m_i)).ok()?;
-                        let snake_u = usize::try_from(x.clamp(0, n_i)).ok()?;
-                        let snake_v = usize::try_from(y.clamp(0, m_i)).ok()?;
-                        return Some(MiddleSnake {
-                            x: snake_x,
-                            y: snake_y,
-                            u: snake_u,
-                            v: snake_v,
-                        });
-                    }
-                }
-            }
-
-            k = k.checked_add(2)?;
-        }
-
-        // Reverse pass.
-        let mut k = d_i.checked_neg()?;
-        while k <= d_i {
-            let x_start = if k == d_i.checked_neg()?
-                || (k != d_i
-                    && idx(k.checked_sub(1)?).and_then(|i| vb.get(i).copied())
-                        < idx(k.checked_add(1)?).and_then(|i| vb.get(i).copied()))
-            {
-                idx(k.checked_add(1)?).and_then(|i| vb.get(i).copied())?
-            } else {
-                idx(k.checked_sub(1)?)
-                    .and_then(|i| vb.get(i).copied())?
-                    .checked_add(1)?
-            };
-            let y_start = x_start.checked_sub(k)?;
-            let mut x = x_start;
-            let mut y = y_start;
-
-            while x < n_i && y < m_i {
-                let ax = usize::try_from(n_i.checked_sub(1)?.checked_sub(x)?).ok()?;
-                let by = usize::try_from(m_i.checked_sub(1)?.checked_sub(y)?).ok()?;
-                if a.get(ax) == b.get(by) {
-                    x = x.checked_add(1)?;
-                    y = y.checked_add(1)?;
-                } else {
-                    break;
-                }
-            }
-
-            if let Some(slot) = idx(k).and_then(|i| vb.get_mut(i)) {
-                *slot = x;
-            }
-
-            if !delta_is_odd {
-                let fwd_k = delta.checked_sub(k)?;
-                if fwd_k >= d_i.checked_neg()? && fwd_k <= d_i {
-                    let fwd_x = idx(fwd_k).and_then(|i| vf.get(i).copied())?;
-                    if fwd_x.checked_add(x)? >= n_i {
-                        let snake_x = usize::try_from(n_i.checked_sub(x)?.clamp(0, n_i)).ok()?;
-                        let snake_y = usize::try_from(m_i.checked_sub(y)?.clamp(0, m_i)).ok()?;
-                        let snake_u =
-                            usize::try_from(n_i.checked_sub(x_start)?.clamp(0, n_i)).ok()?;
-                        let snake_v =
-                            usize::try_from(m_i.checked_sub(y_start)?.clamp(0, m_i)).ok()?;
-                        return Some(MiddleSnake {
-                            x: snake_x,
-                            y: snake_y,
-                            u: snake_u,
-                            v: snake_v,
-                        });
-                    }
-                }
-            }
-
-            k = k.checked_add(2)?;
-        }
-    }
-
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -798,5 +570,18 @@ b\n";
         assert!(is_utf8_text(b""));
         assert!(!is_utf8_text(b"a\0b"));
         assert!(!is_utf8_text(b"\xff\xfe"));
+    }
+
+    #[test]
+    fn is_utf8_text_prefix_handles_boundary_multibyte_and_binary() {
+        assert!(is_utf8_text_prefix(b"hello\n", false));
+        assert!(!is_utf8_text_prefix(b"a\0b", true));
+        assert!(!is_utf8_text_prefix(b"\xff\xfe", true));
+
+        // Incomplete trailing 4-byte UTF-8 char (first 2 bytes of U+1F600):
+        // allowed when truncated, rejected at EOF.
+        let truncated_char = b"hello\xf0\x9f";
+        assert!(is_utf8_text_prefix(truncated_char, true));
+        assert!(!is_utf8_text_prefix(truncated_char, false));
     }
 }

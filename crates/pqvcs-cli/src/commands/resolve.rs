@@ -1665,7 +1665,7 @@ fn scan_dir_into_flat(
         let name = os_bytes(&os_name).ok_or(CliError::Kernel(KernelError::InvalidParams(
             "path is not valid Unicode on this platform",
         )))?;
-        if name == b".sor" || name == b".git" {
+        if name == b".ord" || name == b".git" {
             continue;
         }
         if check_entry_name(&name).is_err() {

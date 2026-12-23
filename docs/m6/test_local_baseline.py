@@ -86,7 +86,7 @@ class ValidationTests(unittest.TestCase):
             "code": "OK",
             "warrant_id": None,
             "warrant_path": None,
-            "proof_path": ".sor/proofs/" + "a" * 96 + ".ocp",
+            "proof_path": ".ord/proofs/" + "a" * 96 + ".ocp",
             "proof_digest": "sha384:" + "a" * 96,
             "capsule_digest": "sha384:" + "b" * 96,
             "durable_receipt": {"operation_id": "x", "position": 1},
@@ -98,7 +98,7 @@ class ValidationTests(unittest.TestCase):
             result["evidence"]["warrant"]["absence"] = "explicit_human_device"
         else:
             result["warrant_id"] = "c" * 96
-            result["warrant_path"] = ".sor/proofs/warrants/" + "c" * 96 + ".acw"
+            result["warrant_path"] = ".ord/proofs/warrants/" + "c" * 96 + ".acw"
         return result
 
     def test_human_and_agent_positive_shapes_are_accepted(self) -> None:
@@ -151,10 +151,10 @@ class ValidationTests(unittest.TestCase):
     def test_hosted_configuration_marker_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             repo = Path(temp) / "repo"
-            (repo / ".sor").mkdir(parents=True)
-            (repo / ".sor" / "config").write_text("repository = 0123456789abcdef0123456789abcdef\n", encoding="utf-8")
+            (repo / ".ord").mkdir(parents=True)
+            (repo / ".ord" / "config").write_text("repository = 0123456789abcdef0123456789abcdef\n", encoding="utf-8")
             local_baseline.assert_no_hosted_configuration(repo)
-            (repo / ".sor" / "enrollment.json").write_text("{}", encoding="utf-8")
+            (repo / ".ord" / "enrollment.json").write_text("{}", encoding="utf-8")
             with self.assertRaises(local_baseline.HarnessFailure) as raised:
                 local_baseline.assert_no_hosted_configuration(repo)
             self.assertEqual(raised.exception.code, "ERR_M6_HOSTED_CONFIGURATION")

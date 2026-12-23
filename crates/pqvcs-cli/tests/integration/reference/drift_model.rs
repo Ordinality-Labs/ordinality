@@ -90,7 +90,7 @@ pub struct Input {
 pub struct Parked {
     /// The new View branch `parked:<branch>:<n>`.
     pub branch: Name,
-    /// The Git ref `refs/sor/parked/<branch>/<n>`.
+    /// The Git ref `refs/ord/parked/<branch>/<n>`.
     pub git_ref: Name,
     /// The losing commit it names.
     pub commit: Commit,
@@ -162,7 +162,7 @@ fn checked_parts<'a>(
 }
 
 fn parked_ref_parts(name: &[u8]) -> Option<(&[u8], &[u8])> {
-    checked_parts(name, b"refs/sor/parked/", b'/', false)
+    checked_parts(name, b"refs/ord/parked/", b'/', false)
 }
 
 fn parked_branch_parts(branch: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -185,7 +185,7 @@ pub fn branch_for_ref(name: &[u8]) -> Option<Name> {
 /// The Managed_Ref for a View branch.
 pub fn ref_for_branch(branch: &[u8]) -> Name {
     if let Some((base, number)) = parked_branch_parts(branch) {
-        return [b"refs/sor/parked/", base, b"/", number].concat();
+        return [b"refs/ord/parked/", base, b"/", number].concat();
     }
     [b"refs/heads/", branch].concat()
 }
@@ -213,7 +213,7 @@ fn allocate(highest: &mut BTreeMap<Name, u64>, base: &[u8], commit: Commit) -> P
     let digits = number.to_string().into_bytes();
     Parked {
         branch: [b"parked:", base, b":", &digits].concat(),
-        git_ref: [b"refs/sor/parked/", base, b"/", &digits].concat(),
+        git_ref: [b"refs/ord/parked/", base, b"/", &digits].concat(),
         commit,
         number,
     }

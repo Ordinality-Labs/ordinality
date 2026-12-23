@@ -205,6 +205,7 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
             },
             size: 8,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     let empty_conflict = MultiConflict {
@@ -335,12 +336,12 @@ fn prepare_tool_file_reads_torn_tail_without_modifying_oplog() {
     assert_eq!(
         fs::read(&oplog_path).unwrap(),
         torn,
-        "prepare_tool_file must not truncate or rewrite .sor/oplog"
+        "prepare_tool_file must not truncate or rewrite .ord/oplog"
     );
     assert_eq!(
         entries_before(),
         before_names,
-        "prepare_tool_file must not create sidecar files in .sor"
+        "prepare_tool_file must not create sidecar files in .ord"
     );
 
     let _ = fs::remove_dir_all(&dir);

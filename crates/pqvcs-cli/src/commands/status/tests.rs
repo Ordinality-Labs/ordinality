@@ -104,7 +104,7 @@ fn git_section_escapes_refs_paths_and_reports_git_state() {
     let branch = b"refs/heads/fe\x1bature".to_vec();
     let mut refs = BTreeMap::new();
     refs.insert(branch.clone(), id.clone());
-    let parked_ref = b"refs/sor/parked/main/1".to_vec();
+    let parked_ref = b"refs/ord/parked/main/1".to_vec();
     refs.insert(parked_ref.clone(), id.clone());
     let revision = ObjectId::of_encoded(f.repo.config().hash, b"revision");
     let view = View::new(
@@ -137,7 +137,7 @@ fn git_section_escapes_refs_paths_and_reports_git_state() {
     assert!(out.contains("  branch: fe\\x1bature\n"), "{out}");
     assert!(out.contains("  HEAD: abababababab\n"), "{out}");
     assert!(
-        out.contains("  parked branch parked:main:1: refs/sor/parked/main/1 abababababab\n"),
+        out.contains("  parked branch parked:main:1: refs/ord/parked/main/1 abababababab\n"),
         "{out}"
     );
     assert!(out.contains("  index update: pending"), "{out}");
@@ -168,10 +168,9 @@ fn pending_index_update_rejects_oversized_and_non_regular_files() {
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
-        mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&path, "0600");
         assert!(matches!(
             pending_index_update(&f.repo),
             Err(CliError::GitData(_))
@@ -426,4 +425,68 @@ fn lazy_status_attributes_skips_tree_walk_unless_line_ending_only_change() {
         lazy.loaded.is_some(),
         "line-ending-only edit should load Git attributes lazily"
     );
+}
+
+#[test]
+fn render_status_json_emits_minified_cli_v1_envelope() {
+    let f = fixture();
+    let id = GitId::new(ObjectFormat::Sha1, &[0xab; 20]).unwrap();
+    let branch = b"refs/heads/main".to_vec();
+    let mut refs = BTreeMap::new();
+    refs.insert(branch.clone(), id.clone());
+    let revision = ObjectId::of_encoded(f.repo.config().hash, b"revision");
+    let view = View::new(revision.clone(), vec![]).unwrap();
+    let observation = GitObservation::Active {
+        config: Box::new(test_config(AutoCrlf::False)),
+        state: GitState {
+            head: HeadState::Attached(branch),
+            head_commit: None,
+            refs,
+            raw_tag_oids: BTreeMap::new(),
+        },
+        upstream: None,
+        operation: None,
+        sparse: vec![],
+        pending_index: false,
+    };
+    let status = StatusReport {
+        working_copy: "ord-change:abcd1234ef567890".to_owned(),
+        working_copy_prefix: "ord-chan".to_owned(),
+        parent: Some(revision_full(&revision)),
+        parent_prefix: Some(revision_prefix(&revision)),
+        git: Some((observation, view)),
+        changes: vec![
+            PathChange {
+                path: b"added.txt".to_vec(),
+                kind: PathChangeKind::Added,
+            },
+            PathChange {
+                path: b"mod.txt".to_vec(),
+                kind: PathChangeKind::Modified {
+                    line_endings: LineEndings::Only,
+                },
+            },
+        ],
+        conflicts: vec![],
+        unmaterialized: vec![],
+        pending: vec![],
+        too_large: vec![],
+        submodules: vec![],
+        lfs_missing: vec![],
+        rescues: vec![],
+        portability: vec![],
+        warnings: vec![],
+    };
+    let rendered = status_json::render_status_json(&status);
+    assert!(rendered.ends_with('\n'));
+    assert!(rendered.starts_with(
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":true,\"data\":{"
+    ));
+    assert!(rendered.contains("\"working_copy\":\"ord-change:abcd1234ef567890\""));
+    assert!(rendered.contains("{\"path\":\"added.txt\",\"kind\":\"added\"}"));
+    assert!(
+        rendered.contains("{\"path\":\"mod.txt\",\"kind\":\"modified\",\"line_endings\":\"only\"}")
+    );
+    assert!(rendered.contains("\"status\":\"active\""));
+    assert!(rendered.contains("\"branch\":\"main\""));
 }

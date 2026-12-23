@@ -186,9 +186,9 @@ prepare_ord_paths_source() {
     git init -q --template= -b main "$source"
     (
         cd "$source" || exit 1
-        mkdir -p .sor
-        printf 'hostile\n' > .sor/poison.txt
-        git add .sor/poison.txt
+        mkdir -p .ord
+        printf 'hostile\n' > .ord/poison.txt
+        git add .ord/poison.txt
         git commit -q -m 'commit holding ord paths'
     )
 }
@@ -205,7 +205,7 @@ dr_make_parked_ref() {
     local commit
     commit="$(git rev-parse HEAD)"
     git reset --hard -q HEAD~1
-    git update-ref refs/sor/parked/main/1 "$commit"
+    git update-ref refs/ord/parked/main/1 "$commit"
 }
 
 dr_capture_commit_for_retention() {
@@ -263,7 +263,7 @@ run_export_fault_case() {
         printf 'ord did not stop at export point %s (reached=%s exit=%s)\n' "$point" "$([ -f "$dir/$point.reached" ] && printf yes || printf no)" "$code" >&2
         return 90
     fi
-    if [ ! -f .sor/git/export-pending ]; then
+    if [ ! -f .ord/git/export-pending ]; then
         printf 'ord stopped at %s but left no export marker to recover from\n' "$point" >&2
         return 90
     fi

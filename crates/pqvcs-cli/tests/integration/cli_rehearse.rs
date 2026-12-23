@@ -6,22 +6,11 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::git::git_stdin;
-use crate::common::{OrdHarness, TestDir};
+use crate::common::git::{git_stdin, git_text};
+use crate::common::{stdout, OrdHarness, TestDir};
 use crate::m9_support::{digest_diff, tree_digest};
 
 const OID_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn git_text(ord: &OrdHarness, args: &[&str]) -> String {
-    String::from_utf8(git_ok(ord, args))
-        .unwrap()
-        .trim()
-        .to_owned()
-}
 
 /// A colocated repository with one saved revision and Git branch `feature`
 /// one commit ahead of `main`.
@@ -232,7 +221,7 @@ fn m9_rehearse_inventory_reports_a_git_mode_that_import_refuses() {
 fn object_file(ord: &OrdHarness, id: &str) -> PathBuf {
     let (alg, hex) = id.split_once(':').unwrap();
     ord.work()
-        .join(".sor")
+        .join(".ord")
         .join("objects")
         .join(alg)
         .join(&hex[..2])

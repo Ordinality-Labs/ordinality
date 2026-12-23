@@ -69,10 +69,10 @@ pub const ORIGIN_MERGE: u64 = 2;
 /// Conflict origin: rebase or duplicate.
 pub const ORIGIN_REBASE: u64 = 3;
 
-/// Operation type codes (M2 Requirement 5.2), in order: init, snapshot,
-/// save, undo, restore, agent run start, agent run end, undo by agent run,
-/// rescue, run closed.
-pub const OP_TYPES: [(u64, &str); 10] = [
+/// Local operation type codes covered by `vectors/history/operations.txt`, in
+/// order: init, snapshot, save, undo, restore, agent run start, agent run end,
+/// undo by agent run, rescue, run closed, rebase, merge, duplicate, tag.
+pub const OP_TYPES: [(u64, &str); 14] = [
     (1, "init"),
     (2, "snapshot"),
     (3, "save"),
@@ -83,6 +83,10 @@ pub const OP_TYPES: [(u64, &str); 10] = [
     (8, "undo-run"),
     (9, "rescue"),
     (10, "run-closed"),
+    (13, "rebase"),
+    (14, "merge"),
+    (15, "duplicate"),
+    (16, "tag"),
 ];
 
 /// Frame overhead of the Operation_Log (M2 Requirement 4.2): a 4-byte length
@@ -331,7 +335,7 @@ pub fn render_change_id(id: &[u8]) -> String {
 /// Invalid: empty; longer than 255 bytes; `.` or `..`; containing `/` or a
 /// zero byte; or, after removing trailing spaces and periods and folding each
 /// character to its Unicode simple uppercase (ASCII uppercase for a name that
-/// isn't valid UTF-8), equal to `.SOR` or `.GIT`, or to `SOR~` or `GIT~`
+/// isn't valid UTF-8), equal to `.ORD` or `.GIT`, or to `ORD~` or `GIT~`
 /// followed by one or more digits.
 pub fn name_is_valid(name: &[u8]) -> bool {
     if name.is_empty() || name.len() > 255 || name == b"." || name == b".." {
@@ -358,10 +362,10 @@ pub fn name_is_valid(name: &[u8]) -> bool {
         }
         Err(_) => stripped.iter().map(u8::to_ascii_uppercase).collect(),
     };
-    if folded == b".SOR" || folded == b".GIT" {
+    if folded == b".ORD" || folded == b".GIT" {
         return false;
     }
-    for stem in [&b"SOR~"[..], b"GIT~"] {
+    for stem in [&b"ORD~"[..], b"GIT~"] {
         if folded.len() > stem.len()
             && folded.starts_with(stem)
             && folded[stem.len()..].iter().all(|b| b.is_ascii_digit())

@@ -305,8 +305,12 @@ impl AttributesLoader {
         scan_ord_tree(store, tree, prefix, &mut self.subtree_cache)
     }
 
-    fn build_for_tree(&mut self, repo: &Repo, tree: &ObjectId) -> Result<Attributes, CliError> {
-        scan_ord_tree(repo.store(), tree, b"", &mut self.subtree_cache)?;
+    fn build_for_tree(
+        &mut self,
+        store: &dyn ObjectStore,
+        tree: &ObjectId,
+    ) -> Result<Attributes, CliError> {
+        scan_ord_tree(store, tree, b"", &mut self.subtree_cache)?;
         self.ensure_disk_attrs()?;
         let (global, info) = self
             .disk_attrs
@@ -324,7 +328,7 @@ impl AttributesLoader {
         for (dir, blob_id) in attr_files {
             let contents = match self.blob_cache.entry(blob_id.clone()) {
                 Entry::Occupied(entry) => entry.into_mut(),
-                Entry::Vacant(slot) => slot.insert(read_file(repo.store(), &blob_id)?),
+                Entry::Vacant(slot) => slot.insert(read_file(store, &blob_id)?),
             };
             attrs.add_file(&dir, contents);
             attrs.tree_files.push((dir, contents.clone()));
@@ -339,10 +343,19 @@ impl AttributesLoader {
         repo: &Repo,
         tree: &ObjectId,
     ) -> Result<Rc<Attributes>, CliError> {
+        self.load_in(repo.store(), tree)
+    }
+
+    /// Loads and caches [`Attributes`] for `tree` from `store`.
+    pub(crate) fn load_in(
+        &mut self,
+        store: &dyn ObjectStore,
+        tree: &ObjectId,
+    ) -> Result<Rc<Attributes>, CliError> {
         if let Some(cached) = self.resolved.get(tree) {
             return Ok(Rc::clone(cached));
         }
-        let attrs = Rc::new(self.build_for_tree(repo, tree)?);
+        let attrs = Rc::new(self.build_for_tree(store, tree)?);
         self.resolved.insert(tree.clone(), Rc::clone(&attrs));
         Ok(attrs)
     }
@@ -351,7 +364,17 @@ impl AttributesLoader {
 impl Attributes {
     /// Loads rules from the tree and Git's attribute files.
     pub fn from_tree(repo: &Repo, tree: &ObjectId, cfg: &GitConfig) -> Result<Self, CliError> {
-        AttributesLoader::new(repo, cfg).build_for_tree(repo, tree)
+        Self::from_tree_in(repo, repo.store(), tree, cfg)
+    }
+
+    /// Loads rules from the tree in `store` and Git's attribute files.
+    pub fn from_tree_in(
+        repo: &Repo,
+        store: &dyn ObjectStore,
+        tree: &ObjectId,
+        cfg: &GitConfig,
+    ) -> Result<Self, CliError> {
+        AttributesLoader::new(repo, cfg).build_for_tree(store, tree)
     }
 
     /// Loads rules from the tree and Git's attribute files, reusing `cache` so
@@ -359,6 +382,16 @@ impl Attributes {
     pub(crate) fn from_tree_cached(
         repo: &Repo,
         cache: &mut TreeCache<'_>,
+        tree: &ObjectId,
+        cfg: &GitConfig,
+    ) -> Result<Self, CliError> {
+        Self::from_tree_cached_with_blobs(repo, cache, repo.store(), tree, cfg)
+    }
+
+    fn from_tree_cached_with_blobs(
+        repo: &Repo,
+        cache: &mut TreeCache<'_>,
+        blob_store: &dyn ObjectStore,
         tree: &ObjectId,
         cfg: &GitConfig,
     ) -> Result<Self, CliError> {
@@ -378,7 +411,7 @@ impl Attributes {
                         pending.push((join(&dir, &entry.name), entry.target.clone()));
                     }
                     EntryKind::File | EntryKind::Executable if entry.name == b".gitattributes" => {
-                        let contents = read_file(repo.store(), &entry.target)?;
+                        let contents = read_file(blob_store, &entry.target)?;
                         attrs.add_file(&dir, &contents);
                         attrs.tree_files.push((dir.clone(), contents));
                     }

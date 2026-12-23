@@ -34,8 +34,9 @@ use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload, SignedHeader,
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture;
+use crate::common::git::git_ok;
 use crate::common::{checked_args, OrdHarness, Rng};
-use crate::git_common::{git, git_executable, init_git, isolate_git, test_git_shim};
+use crate::git_common::{git_executable, init_git, isolate_git, test_git_shim};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -225,10 +226,6 @@ fn check_git_data_only(seed: u64, target: &'static str, input: &[u8], result: Cl
     );
 }
 
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked_args(git(ord, args), args)
-}
-
 fn git_stdin(ord: &OrdHarness, args: &[&str], input: &[u8]) -> Vec<u8> {
     let mut command = Command::new(git_executable());
     command.current_dir(ord.work()).args(args);
@@ -306,7 +303,7 @@ fn write_loose_ref(ord: &OrdHarness, hex: &str) {
 
 fn sync_objects(root: &Path) -> Vec<(ObjectId, Vec<u8>, Vec<ObjectId>)> {
     let repo = Repo::open(root, LockMode::Read).unwrap();
-    let prefix = OpLogFile::scan_read_only_prefix(root.join(".sor/oplog")).unwrap();
+    let prefix = OpLogFile::scan_read_only_prefix(root.join(".ord/oplog")).unwrap();
     let mut out = Vec::new();
     for stored in prefix.records() {
         let op = stored
@@ -514,9 +511,9 @@ fn target_attributes(seed: u64, template: &Template) {
 fn target_export_pending(seed: u64, template: &Template) {
     let ord = instantiate(template, seed);
     let input = input_for(seed, &valid_export_marker());
-    write_file(&ord.work().join(".sor/git/export-pending"), &input);
+    write_file(&ord.work().join(".ord/git/export-pending"), &input);
     let output = ord_output(&ord, &["status"]);
-    check_process(seed, ".sor/git/export-pending", &input, &output);
+    check_process(seed, ".ord/git/export-pending", &input, &output);
 }
 
 fn git_write_object(ord: &OrdHarness, kind: &str, body: &[u8]) -> String {

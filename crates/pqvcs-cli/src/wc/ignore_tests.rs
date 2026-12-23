@@ -193,7 +193,7 @@ fn git_excludes_need_a_colocated_repository() {
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, home.path());
     let root = dir.path();
-    let sor = root.join(".sor");
+    let sor = root.join(".ord");
     fs::create_dir_all(root.join(".git").join("info")).unwrap();
     fs::create_dir_all(sor.join("git")).unwrap();
     // `.git` alone: not colocated yet, so no Git file is read.
@@ -212,7 +212,7 @@ fn git_excludes_need_a_colocated_repository() {
     // A `.git` that is a file names another repository, so this one isn't
     // colocated either (Requirement 4.5).
     let other = TestDir::new("excludes-file");
-    let other_sor = other.path().join(".sor");
+    let other_sor = other.path().join(".ord");
     fs::create_dir_all(other_sor.join("git")).unwrap();
     fs::write(other.path().join(".git"), b"gitdir: ../elsewhere\n").unwrap();
     fs::write(other_sor.join("git").join("config"), b"format = 1\n").unwrap();
@@ -370,7 +370,6 @@ fn configured_excludes_file_handles_oversized_non_regular_and_global_symlinks() 
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
         // Symlinked global config to a regular file still works.
@@ -389,7 +388,7 @@ fn configured_excludes_file_handles_oversized_non_regular_and_global_symlinks() 
         );
 
         // FIFO and symlink to /dev/null at repo .git/config do not hang and are skipped.
-        mkfifoat(CWD, &repo_cfg, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&repo_cfg, "0600");
         assert_eq!(
             configured_excludes_file(repo.path()),
             Some(ExcludesSetting::File(custom_excl.clone()))
@@ -404,7 +403,7 @@ fn configured_excludes_file_handles_oversized_non_regular_and_global_symlinks() 
 
         // Symlinked global config pointing to a FIFO or /dev/null does not hang and is skipped.
         let fifo_global = home.path().join("fifo-global");
-        mkfifoat(CWD, &fifo_global, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&fifo_global, "0600");
         fs::remove_file(&global_link).unwrap();
         symlink(&fifo_global, &global_link).unwrap();
         assert_eq!(configured_excludes_file(repo.path()), None);
@@ -422,7 +421,7 @@ fn git_excludes_rejects_symlinked_dot_git_and_bridge_config() {
     isolate_git_env(&mut env, home.path());
 
     let root = dir.path().join("repo");
-    let sor = root.join(".sor");
+    let sor = root.join(".ord");
     let foreign_git = dir.path().join("foreign-git");
     fs::create_dir_all(foreign_git.join("info")).unwrap();
     fs::create_dir_all(sor.join("git")).unwrap();
@@ -431,7 +430,7 @@ fn git_excludes_rejects_symlinked_dot_git_and_bridge_config() {
 
     assert!(git_excludes(&root, &sor).is_none());
 
-    // Replace symlinked .git with a real dir, then symlink .sor/git/config.
+    // Replace symlinked .git with a real dir, then symlink .ord/git/config.
     fs::remove_file(root.join(".git")).unwrap();
     fs::create_dir_all(root.join(".git").join("info")).unwrap();
     let outside_cfg = dir.path().join("outside-bridge-config");

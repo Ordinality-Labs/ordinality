@@ -11,9 +11,14 @@
 //! key directory is flushed. A directory-open or directory-flush error there is
 //! [`KeyStoreError::PublicationUncertain`]: publication happened, durability is
 //! uncertain. A retry must load the published key rather than generate a
-//! replacement, and `load_or_create` repeats the directory and ancestry
-//! barriers before returning any existing key because an earlier uncertain
-//! publication is otherwise indistinguishable from a durable one. Where hard
+//! replacement. After all directory barriers succeed (either at publication or
+//! on first confirmation), the store writes a private, empty per-entry
+//! durability marker (`<dir>/.<entry>.durable`, mode 0600 on Unix) on a
+//! best-effort basis so subsequent loads of an already-durable key can skip
+//! redundant ancestor-directory `fsync` calls. When the marker is absent or
+//! invalid (for example after an uncertain publication, for an externally
+//! created key, or in a read-only directory), `confirm_durability` runs the
+//! full directory and ancestry barriers before returning the key. Where hard
 //! links fail, the complete
 //! temporary file is renamed into place with a rename that refuses to replace
 //! (`renameat2(RENAME_NOREPLACE)` on Linux and Android, `renameatx_np(RENAME_EXCL)`
@@ -52,6 +57,9 @@ use pqvcs_kernel::KernelError;
 use zeroize::Zeroizing;
 
 use crate::error::KeyStoreError;
+
+mod durability;
+use durability::{has_valid_marker_file, record_marker_file};
 
 /// Which half of a directory synchronization fails in a test.
 #[cfg(all(test, unix))]
@@ -114,6 +122,11 @@ pub fn device_entry_name(alg: SigAlgorithm) -> &'static str {
         SigAlgorithm::InterimMlDsa87EcdsaP384 => "device-key-default-interim",
         SigAlgorithm::MlDsa87 => "device-key-strict",
     }
+}
+
+/// The per-entry durability marker file name inside a key directory.
+pub fn durability_marker_name(entry: &str) -> String {
+    format!(".{entry}.durable")
 }
 
 /// Whether [`KeyStore::load_or_create`] created the key.
@@ -232,6 +245,11 @@ impl KeyStore {
         self.dir.join(entry)
     }
 
+    /// The per-entry durability marker file for `entry`.
+    pub fn durability_marker_path(&self, entry: &str) -> PathBuf {
+        self.dir.join(durability_marker_name(entry))
+    }
+
     /// Loads `entry`, or `None` if it doesn't exist. Checks the directory's
     /// and the file's permissions first on Unix. Never changes the file.
     pub fn load(&self, entry: &str) -> Result<Option<SecretKey>, KeyStoreError> {
@@ -253,17 +271,44 @@ impl KeyStore {
     }
 
     /// Establishes the directory barriers for an existing `entry` before it
-    /// is used as a durable key. This does not rewrite the file: it flushes
-    /// the key directory after its ancestry, closing the window left by an
-    /// earlier uncertain publication or partially flushed directory creation.
+    /// is used as a durable key. When a valid per-entry durability marker is
+    /// already present, the directory barriers were previously completed and
+    /// are skipped. Otherwise this flushes the key directory after its
+    /// ancestry, closing the window left by an earlier uncertain publication,
+    /// partially flushed directory creation, or externally created key, and
+    /// records the durability marker (best-effort) once the barrier succeeds.
     pub fn confirm_durability(&self, entry: &str) -> Result<(), KeyStoreError> {
+        if self.has_valid_durability_marker(entry) {
+            return Ok(());
+        }
         sync_dir_and_parents(&self.dir).map_err(|(_path, source)| {
             KeyStoreError::PublicationUncertain {
                 entry: entry.to_owned(),
                 dir: self.dir.clone(),
                 source,
             }
-        })
+        })?;
+        self.record_durability_marker(entry);
+        Ok(())
+    }
+
+    /// Returns `true` when `entry` has a valid, private, empty durability
+    /// marker in `self.dir`. Any missing, symlinked, non-regular, non-empty,
+    /// or improperly permissioned marker returns `false` so the caller falls
+    /// back to the full directory barrier.
+    fn has_valid_durability_marker(&self, entry: &str) -> bool {
+        let marker_name = durability_marker_name(entry);
+        let marker_path = self.dir.join(&marker_name);
+        has_valid_marker_file(&self.dir, &marker_name, &marker_path)
+    }
+
+    /// Best-effort creation of the per-entry durability marker after all
+    /// directory barriers have succeeded. Never fails the caller if the key
+    /// directory is read-only or another process created the marker first.
+    fn record_durability_marker(&self, entry: &str) {
+        let marker_name = durability_marker_name(entry);
+        let marker_path = self.dir.join(&marker_name);
+        record_marker_file(&self.dir, &marker_name, &marker_path);
     }
 
     /// Loads `entry`, or creates it with a new `profile` key if it doesn't
@@ -400,13 +445,14 @@ impl KeyStore {
     /// Reports durable creation only after the directory entry is flushed.
     /// Once the link or rename has succeeded, a flush failure means the key
     /// file exists but its durability is uncertain; it must not be retried by
-    /// generating another key.
+    /// generating another key, and no durability marker is written.
     fn finish_publication(&self, entry: &str) -> Result<Written, KeyStoreError> {
         sync_dir(&self.dir).map_err(|source| KeyStoreError::PublicationUncertain {
             entry: entry.to_owned(),
             dir: self.dir.clone(),
             source,
         })?;
+        self.record_durability_marker(entry);
         Ok(Written::Created)
     }
 

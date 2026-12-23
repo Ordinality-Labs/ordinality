@@ -63,12 +63,13 @@ fn print_warning(message: &str) {
 
 mod fast_files;
 use fast_files::{fast_files_state_with_mapping, same_git_dir, FastFilesRead};
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
-    Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+
+fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
+    Ok(T::decode(&object_store.get(id)?).map_err(KernelError::from)?)
 }
 
-fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
-    Ok(repo.store().put(&object.encode()?)?)
+fn store<T: Canonical>(object_store: &dyn ObjectStore, object: &T) -> Result<ObjectId, CliError> {
+    Ok(object_store.put(&object.encode()?)?)
 }
 
 fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
@@ -118,8 +119,8 @@ fn sync_head_commit(
             .rev()
             .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
         {
-            let view: View = load(repo, &op.output_view)?;
-            let working: Change = load(repo, &view.working_copy)?;
+            let view: View = load(repo.store(), &op.output_view)?;
+            let working: Change = load(repo.store(), &view.working_copy)?;
             return Ok(working
                 .parents
                 .first()
@@ -433,9 +434,9 @@ fn sor_alias(name: &[u8]) -> bool {
         Ok(s) => fold(s).into_bytes(),
         Err(_) => trimmed.to_ascii_uppercase(),
     };
-    folded == b".SOR"
+    folded == b".ORD"
         || folded
-            .strip_prefix(b"SOR~")
+            .strip_prefix(b"ORD~")
             .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
 }
 
@@ -446,7 +447,7 @@ fn sor_alias_in_path(path: &[u8]) -> bool {
 fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
     sor_alias_in_path(path).then(|| {
         format!(
-            "imported commit {} leaves Git path {} inside .sor as a foreign entry",
+            "imported commit {} leaves Git path {} inside .ord as a foreign entry",
             hex::encode(commit.bytes()),
             escape(path)
         )
@@ -528,6 +529,7 @@ fn is_supported_git_mode(mode: u64) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn convert_git_file(
     repo: &Repo,
+    object_store: &dyn ObjectStore,
     git: &Git,
     cfg: &GitConfig,
     attrs: &Attributes,
@@ -549,7 +551,7 @@ fn convert_git_file(
         }
     };
     Ok(store_file(
-        repo.store(),
+        object_store,
         repo.config().hash,
         &bytes,
         &ChunkerParams::default(),
@@ -559,6 +561,7 @@ fn convert_git_file(
 #[allow(clippy::too_many_arguments)]
 fn convert_git_leaf(
     repo: &Repo,
+    object_store: &dyn ObjectStore,
     git: &Git,
     cfg: &GitConfig,
     attrs: &Attributes,
@@ -577,7 +580,17 @@ fn convert_git_leaf(
             Ok(TreeEntry {
                 name: entry.name.clone(),
                 kind,
-                target: convert_git_file(repo, git, cfg, attrs, reader, scratch, path, &entry.id)?,
+                target: convert_git_file(
+                    repo,
+                    object_store,
+                    git,
+                    cfg,
+                    attrs,
+                    reader,
+                    scratch,
+                    path,
+                    &entry.id,
+                )?,
             })
         }
         0o120000 => {
@@ -585,7 +598,7 @@ fn convert_git_leaf(
             Ok(TreeEntry {
                 name: entry.name.clone(),
                 kind: EntryKind::Symlink,
-                target: store_blob(repo.store(), &blob)?,
+                target: store_blob(object_store, &blob)?,
             })
         }
         0o160000 => {
@@ -595,7 +608,7 @@ fn convert_git_leaf(
             Ok(TreeEntry {
                 name: entry.name.clone(),
                 kind: EntryKind::Submodule,
-                target: store(repo, &link)?,
+                target: store(object_store, &link)?,
             })
         }
         _ => Err(CliError::GitData("unsupported mode in Git tree")),
@@ -615,6 +628,7 @@ enum AttrReuse<'a> {
 }
 struct Conversion<'a> {
     repo: &'a Repo,
+    store: &'a dyn ObjectStore,
     git: &'a Git,
     cfg: &'a GitConfig,
     attrs: &'a Attributes,
@@ -666,6 +680,7 @@ impl Conversion<'_> {
     ) -> Result<TreeEntry, CliError> {
         convert_git_leaf(
             self.repo,
+            self.store,
             self.git,
             self.cfg,
             self.attrs,
@@ -710,7 +725,7 @@ impl Conversion<'_> {
             })
             .unwrap_or_default();
         let parent_sor_tree = parent_sor
-            .map(|id| load::<Tree>(self.repo, id))
+            .map(|id| load::<Tree>(self.store, id))
             .transpose()?
             .unwrap_or_default();
         Ok(ConvertFrame {
@@ -878,7 +893,7 @@ impl Conversion<'_> {
             };
             frame.converted.sort_by(|a, b| a.name.cmp(&b.name));
             let tree = Tree::new(frame.converted)?;
-            let target = store(self.repo, &tree)?;
+            let target = store(self.store, &tree)?;
             if let Some(parent) = stack.last_mut() {
                 let name = frame
                     .parent_name
@@ -996,10 +1011,13 @@ use move_checkout::{checkout_tree_for_move, CheckoutMove};
 mod import_tree;
 use import_tree::*;
 
-fn latest_revisions(repo: &Repo, idx: &OpIndex) -> Result<HashMap<ChangeId, ObjectId>, CliError> {
+fn latest_revisions(
+    object_store: &dyn ObjectStore,
+    idx: &OpIndex,
+) -> Result<HashMap<ChangeId, ObjectId>, CliError> {
     let mut latest = HashMap::new();
     for revision in idx.revisions() {
-        let change: Change = load(repo, revision)?;
+        let change: Change = load(object_store, revision)?;
         latest.insert(change.id, revision.clone());
     }
     Ok(latest)
@@ -1054,7 +1072,11 @@ fn revision_for_git(
 /// Whether `target` is `start` itself or one of its first-class Revision
 /// ancestors. Predecessor links are snapshot history inside one Change, not
 /// commit ancestry, so they are not followed here.
-fn revision_reaches(repo: &Repo, start: &ObjectId, target: &ObjectId) -> Result<bool, CliError> {
+fn revision_reaches(
+    object_store: &dyn ObjectStore,
+    start: &ObjectId,
+    target: &ObjectId,
+) -> Result<bool, CliError> {
     let mut seen = HashSet::new();
     let mut work = vec![start.clone()];
     while let Some(id) = work.pop() {
@@ -1064,14 +1086,14 @@ fn revision_reaches(repo: &Repo, start: &ObjectId, target: &ObjectId) -> Result<
         if !seen.insert(id.clone()) {
             continue;
         }
-        let change: Change = load(repo, &id)?;
+        let change: Change = load(object_store, &id)?;
         work.extend(change.parents);
     }
     Ok(false)
 }
 
 fn parked_numbering(
-    repo: &Repo,
+    object_store: &dyn ObjectStore,
     idx: &OpIndex,
     state: &GitState,
     sync: Option<&GitSyncRecord>,
@@ -1095,7 +1117,7 @@ fn parked_numbering(
             if !seen.insert(view_id.clone()) {
                 continue;
             }
-            let historical: View = load(repo, view_id)?;
+            let historical: View = load(object_store, view_id)?;
             for (branch, _) in historical.branches() {
                 numbering.observe_branch(branch);
             }
@@ -1111,7 +1133,7 @@ type RefPlan = (
 );
 
 fn update_refs(
-    repo: &Repo,
+    object_store: &dyn ObjectStore,
     mapping: &Mapping,
     imported: &HashMap<GitId, ObjectId>,
     state: &GitState,
@@ -1220,7 +1242,7 @@ fn update_refs(
             .ok_or(CliError::GitData("imported Git ref has no Revision"))?;
         let reachable = match &c {
             Some(repository_revision) => {
-                revision_reaches(repo, repository_revision, &git_revision)?
+                revision_reaches(object_store, repository_revision, &git_revision)?
             }
             None => false,
         };
@@ -1233,7 +1255,7 @@ fn update_refs(
         let mut already_parked = false;
         for (existing, revision) in &branches {
             if base_for_parked_branch(existing) == Some(base.as_slice())
-                && revision_reaches(repo, revision, &git_revision)?
+                && revision_reaches(object_store, revision, &git_revision)?
             {
                 already_parked = true;
                 break;
@@ -1262,7 +1284,11 @@ fn is_special_path_state(state: &PathState) -> bool {
     )
 }
 
-fn filter_wc_state(repo: &Repo, tree: &ObjectId) -> Result<(), CliError> {
+fn filter_wc_state(
+    repo: &Repo,
+    object_store: &dyn ObjectStore,
+    tree: &ObjectId,
+) -> Result<(), CliError> {
     let mut state = WcState::load(repo)?;
     if !state
         .records
@@ -1272,7 +1298,7 @@ fn filter_wc_state(repo: &Repo, tree: &ObjectId) -> Result<(), CliError> {
         return Ok(());
     }
     let mut flat = BTreeMap::new();
-    flatten_tree(repo, tree, b"", &mut flat)?;
+    flatten_tree(object_store, tree, b"", &mut flat)?;
     let before = state.records.len();
     state.records.retain(|path, record| {
         if is_special_path_state(&record.state) {
@@ -1292,7 +1318,7 @@ fn filter_wc_state(repo: &Repo, tree: &ObjectId) -> Result<(), CliError> {
 pub struct ImportSummary {
     /// Number of Git commits imported into the repository.
     pub commits: usize,
-    /// Parked Git refs created during import (for example, `refs/sor/parked/main/1`).
+    /// Parked Git refs created during import (for example, `refs/ord/parked/main/1`).
     pub parked_refs: Vec<Vec<u8>>,
 }
 
@@ -1316,8 +1342,10 @@ struct Prepared {
     parked: Vec<Parked>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_import(
     repo: &Repo,
+    object_store: &dyn ObjectStore,
     idx: &OpIndex,
     mapping: &Mapping,
     git: &Git,
@@ -1329,8 +1357,8 @@ fn prepare_import(
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "Git import needs a current view",
     ))?;
-    let old_view: View = load(repo, view_id)?;
-    let old_working: Change = load(repo, &old_view.working_copy)?;
+    let old_view: View = load(object_store, view_id)?;
+    let old_working: Change = load(object_store, &old_view.working_copy)?;
     let tips_only = sync.is_none();
     let values = changed_values(state, sync);
     let roots: Vec<GitId> = values
@@ -1349,7 +1377,7 @@ fn prepare_import(
         tips_only,
     )?;
 
-    let empty_tree = store(repo, &Tree::empty())?;
+    let empty_tree = store(object_store, &Tree::empty())?;
     let mut probe_cache: ProbeCache = HashMap::new();
     let mut budget_cache: TreeBudgetCache = HashMap::new();
     let mut tree_cache = ParsedGitTreeCache::default();
@@ -1357,7 +1385,7 @@ fn prepare_import(
     let mut scratch = AttributeScratch::new(repo, cfg);
     let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
     let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
-    let mut latest = latest_revisions(repo, idx)?;
+    let mut latest = latest_revisions(object_store, idx)?;
     let mut commits = Vec::new();
     let mut revisions = Vec::new();
     let mut used_working_change = false;
@@ -1404,12 +1432,12 @@ fn prepare_import(
             .as_ref()
             .map(
                 |revision| -> Result<(Option<ObjectId>, Option<GitId>), CliError> {
-                    let change: Change = load(repo, revision)?;
+                    let change: Change = load(object_store, revision)?;
                     let body = if let Some(parent) = first_parent_git.as_ref() {
                         if let Some(body) = walk.bodies.get(parent) {
                             body.clone()
                         } else if let Some(record_id) = mapping.commit_record(parent) {
-                            let record: GitCommitRecord = load(repo, record_id)?;
+                            let record: GitCommitRecord = load(object_store, record_id)?;
                             record.body
                         } else {
                             Vec::new()
@@ -1436,7 +1464,7 @@ fn prepare_import(
                 if let Some(foreign) = imported_foreign.get(parent) {
                     foreign.clone()
                 } else if let Some(record_id) = mapping.commit_record(parent) {
-                    load::<GitCommitRecord>(repo, record_id)?
+                    load::<GitCommitRecord>(object_store, record_id)?
                         .foreign_entries()
                         .to_vec()
                 } else {
@@ -1447,6 +1475,7 @@ fn prepare_import(
         };
         let probe = probe_attributes(
             repo,
+            object_store,
             &mut reader,
             cfg.object_format,
             &parsed.tree,
@@ -1457,10 +1486,25 @@ fn prepare_import(
             true,
         )?;
         let attrs_tree = probe.tree.unwrap_or_else(|| empty_tree.clone());
-        let mut attrs = attrs_loader.load(repo, &attrs_tree)?;
-        if probe.pruned && attrs.has_delegated_rules() {
+        let mut attrs = attrs_loader.load_in(object_store, &attrs_tree)?;
+        let parent_attrs =
+            if probe.pruned || !probe.changed_attr_dirs.is_empty() || attrs.has_delegated_rules() {
+                parent_tree
+                    .as_ref()
+                    .map(|tree| attrs_loader.load_in(object_store, tree))
+                    .transpose()?
+            } else {
+                None
+            };
+        if probe.pruned
+            && (attrs.has_delegated_rules()
+                || parent_attrs
+                    .as_deref()
+                    .is_some_and(Attributes::has_delegated_rules))
+        {
             let full_probe = probe_attributes(
                 repo,
+                object_store,
                 &mut reader,
                 cfg.object_format,
                 &parsed.tree,
@@ -1471,18 +1515,11 @@ fn prepare_import(
                 false,
             )?;
             let full_attrs_tree = full_probe.tree.unwrap_or_else(|| empty_tree.clone());
-            attrs = attrs_loader.load(repo, &full_attrs_tree)?;
+            attrs = attrs_loader.load_in(object_store, &full_attrs_tree)?;
         }
-        let parent_attrs = if !probe.changed_attr_dirs.is_empty() || attrs.has_delegated_rules() {
-            parent_tree
-                .as_ref()
-                .map(|tree| attrs_loader.load(repo, tree))
-                .transpose()?
-        } else {
-            None
-        };
         let mut conversion = Conversion {
             repo,
+            store: object_store,
             git,
             cfg,
             attrs: &attrs,
@@ -1509,11 +1546,11 @@ fn prepare_import(
             print_warning(warning);
         }
 
-        let takes_working_id = parsed.sor_change.is_none()
+        let takes_working_id = parsed.ord_change.is_none()
             && wc_first_git.is_some()
             && git_parents.first() == wc_first_git
             && !used_working_change;
-        let change_id = if let Some(id) = parsed.sor_change {
+        let change_id = if let Some(id) = parsed.ord_change {
             id
         } else if takes_working_id {
             old_working.id
@@ -1536,7 +1573,7 @@ fn prepare_import(
             description: parsed.message.to_vec(),
             time,
         };
-        let revision = store(repo, &change)?;
+        let revision = store(object_store, &change)?;
         let record = GitCommitRecord::with_boundary_parents(
             git_id.clone(),
             body.clone(),
@@ -1545,7 +1582,7 @@ fn prepare_import(
             conversion.foreign,
             boundary_parents,
         )?;
-        let record_id = store(repo, &record)?;
+        let record_id = store(object_store, &record)?;
         imported_foreign.insert(git_id.clone(), record.foreign_entries().to_vec());
         latest.insert(change_id, revision.clone());
         imported.insert(git_id.clone(), revision.clone());
@@ -1553,9 +1590,9 @@ fn prepare_import(
         revisions.push(revision);
     }
 
-    let mut numbering = parked_numbering(repo, idx, state, sync, &old_view)?;
+    let mut numbering = parked_numbering(object_store, idx, state, sync, &old_view)?;
     let (mut branches, tags, mut parked) = update_refs(
-        repo,
+        object_store,
         mapping,
         &imported,
         state,
@@ -1586,9 +1623,10 @@ fn prepare_import(
                 .revision_for_git(head_git)
                 .or_else(|| imported.get(head_git))
                 .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
-            let parent_change: Change = load(repo, parent)?;
+            let parent_change: Change = load(object_store, parent)?;
             let tree = checkout_tree_for_move(
                 repo,
+                object_store,
                 git,
                 cfg,
                 &mut reader,
@@ -1606,7 +1644,7 @@ fn prepare_import(
                 &mut scratch,
             )?;
             let revision = store(
-                repo,
+                object_store,
                 &Change {
                     id: ChangeId::random()?,
                     parents: vec![parent.clone()],
@@ -1617,10 +1655,10 @@ fn prepare_import(
                 },
             )?;
             working_copy = revision;
-            filter_wc_state(repo, &tree)?;
+            filter_wc_state(repo, object_store, &tree)?;
         } else if matches!(state.head, HeadState::Unborn(_)) {
             let tree = checkout_tree_for_unborn(
-                repo,
+                object_store,
                 cfg,
                 &mut reader,
                 old_head.as_ref(),
@@ -1630,7 +1668,7 @@ fn prepare_import(
                 &mut tree_cache,
             )?;
             let revision = store(
-                repo,
+                object_store,
                 &Change {
                     id: ChangeId::random()?,
                     parents: Vec::new(),
@@ -1641,7 +1679,7 @@ fn prepare_import(
                 },
             )?;
             working_copy = revision;
-            filter_wc_state(repo, &tree)?;
+            filter_wc_state(repo, object_store, &tree)?;
         }
     } else if git_head_changed && repo_head_changed {
         if let Some(head_git) = &new_head {
@@ -1649,7 +1687,7 @@ fn prepare_import(
                 .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
             let mut branch_reaches = false;
             for branch_revision in branches.values() {
-                if revision_reaches(repo, branch_revision, &head_revision)? {
+                if revision_reaches(object_store, branch_revision, &head_revision)? {
                     branch_reaches = true;
                     break;
                 }
@@ -1680,7 +1718,7 @@ fn prepare_import(
 }
 
 fn print_parked(repo: &Repo, parked: &Parked) -> Result<(), CliError> {
-    let change: Change = load(repo, &parked.revision)?;
+    let change: Change = load(repo.store(), &parked.revision)?;
     let rendered = change.id.render();
     let prefix: String = rendered.chars().take(8).collect();
     let message = parked_message(
@@ -1731,7 +1769,7 @@ fn resolve_fast_state(
 /// Reports whether colocated Git refs or `HEAD` have drifted from the last
 /// recorded sync point and would be imported by `commands::prepare`.
 ///
-/// Strictly read-only: never invokes mutating Git commands or writes to `.sor/`.
+/// Strictly read-only: never invokes mutating Git commands or writes to `.ord/`.
 /// Returns `Ok(false)` if the repository is not colocated or if Git is
 /// unavailable or refuses ownership.
 pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
@@ -1780,7 +1818,7 @@ fn state_is_stale(state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
 }
 
 /// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
-/// recorded `GitSyncRecord` without mutating `.ord`/`.sor`, the working copy,
+/// recorded `GitSyncRecord` without mutating `.ord`, the working copy,
 /// or `.git`, and writes a warning to `stderr` when stale.
 pub(crate) fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
     if matches!(has_pending_import(repo, idx), Ok(true)) {
@@ -1886,7 +1924,8 @@ fn import_impl(
         return Ok(Some((state, ImportSummary::default())));
     }
     let observed = copy_state(&state);
-    let prepared = prepare_import(repo, idx, &mapping, &git, &cfg, &state, baseline)?;
+    let batch = repo.store().batch();
+    let prepared = prepare_import(repo, &batch, idx, &mapping, &git, &cfg, &state, baseline)?;
     let summary = ImportSummary {
         commits: prepared.commits.len(),
         parked_refs: prepared
@@ -1914,7 +1953,9 @@ fn import_impl(
         prepared.commits,
         prepared.revisions,
     )?;
-    let sync_id = store(repo, &sync)?;
+    let sync_id = store(&batch, &sync)?;
+    store(&batch, &prepared.view)?;
+    batch.finish()?;
     record(
         repo,
         idx,

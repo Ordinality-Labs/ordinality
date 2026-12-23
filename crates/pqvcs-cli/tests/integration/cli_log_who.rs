@@ -19,7 +19,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{Built, By};
-use crate::common::{ok_output as ok, OrdHarness};
+use crate::common::{ok_output as ok, stdout as text, OrdHarness};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 
@@ -43,10 +43,6 @@ fn change8(id: ChangeId) -> String {
 
 fn key12(signer: &Signer) -> String {
     hex::encode(signer.key().key_id().as_bytes())[..12].to_owned()
-}
-
-fn text(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
 }
 
 fn lines(out: &Output) -> Vec<String> {
@@ -100,8 +96,8 @@ struct History {
 }
 
 const T0: u64 = 1_000_000_000_000; // 2001-09-09T01:46:40Z
-const HOSTILE: &[u8] = b"edit\x1b[2J\n\\x41 \xff\xc3\xa9\x00";
-const HOSTILE_SHOWN: &str = "edit\\x1b[2J\\x0a\\\\x41 \\xff\\xc3\\xa9\\x00";
+const HOSTILE: &[u8] = b"edit\x1b[2J\n\\x41 \xff\xc3\xa9\xe2\x80\xae\x00";
+const HOSTILE_SHOWN: &str = "edit\\x1b[2J\\x0a\\\\x41 \\xff\u{e9}\\xe2\\x80\\xae\\x00";
 const WORKLOAD: &[u8] = b"local:ci\x1b[31m\\bot";
 const WORKLOAD_SHOWN: &str = "local:ci\\x1b[31m\\\\bot";
 
@@ -378,15 +374,26 @@ fn log_ops_marks_undone_operations() {
 }
 // Feature: m2-local-daily-driver, Property 18: Displayed untrusted text is safe and unambiguous
 #[test]
-fn every_listing_is_printable_ascii() {
+fn every_listing_is_safe_utf8() {
     let h = history();
     for args in [&["log"][..], &["log", "--ops"]] {
         let out = ok(h.ord.run(args));
+        let rendered = String::from_utf8(out.stdout).expect("valid UTF-8");
         assert!(
-            out.stdout
-                .iter()
-                .all(|&b| b == b'\n' || (0x20..=0x7e).contains(&b)),
-            "ord {args:?}"
+            rendered.chars().all(|ch| {
+                ch == '\n'
+                    || !matches!(
+                        ch,
+                        '\u{0000}'..='\u{001f}'
+                            | '\u{007f}'..='\u{009f}'
+                            | '\u{061c}'
+                            | '\u{200e}'
+                            | '\u{200f}'
+                            | '\u{2028}'..='\u{202e}'
+                            | '\u{2066}'..='\u{2069}'
+                    )
+            }),
+            "ord {args:?}: {rendered:?}"
         );
     }
     // The hostile description and workload are shown as `escape` shows them.
@@ -400,7 +407,7 @@ fn log_and_who_read_without_writing() {
     let h = history();
     // Untracked work that a Snapshot would record.
     std::fs::write(h.ord.work().join("new.txt"), b"not yet snapshotted").unwrap();
-    let before = listing(&h.ord.work().join(".sor"));
+    let before = listing(&h.ord.work().join(".ord"));
     for args in [
         &["log"][..],
         &["log", "--ops"],
@@ -409,7 +416,7 @@ fn log_and_who_read_without_writing() {
     ] {
         ok(h.ord.run(args));
     }
-    assert_eq!(listing(&h.ord.work().join(".sor")), before);
+    assert_eq!(listing(&h.ord.work().join(".ord")), before);
 }
 
 #[test]
@@ -696,7 +703,8 @@ fn who_path_shows_hostile_names_escaped() {
     // A name no Revision has is shown as `escape` shows it.
     for (name, shown) in [
         ("ghost\u{1b}[31m", "ghost\\x1b[31m"),
-        ("caf\u{e9}", "caf\\xc3\\xa9"),
+        ("caf\u{e9}", "caf\u{e9}"),
+        ("spoof\u{202e}txt", "spoof\\xe2\\x80\\xaetxt"),
     ] {
         let out = ok(f.ord.run(["who", name]));
         assert_eq!(text(&out), format!("no revision changed {shown}\n"));
@@ -795,7 +803,7 @@ fn who_treats_a_directory_entry_that_is_not_a_tree_as_absent() {
 fn a_missing_operation_log_is_an_error_not_an_empty_listing() {
     let b = Built::new("no-oplog", Profile::Default, true);
     let ord = b.finish();
-    let oplog = ord.work().join(".sor").join("oplog");
+    let oplog = ord.work().join(".ord").join("oplog");
     std::fs::remove_file(&oplog).unwrap();
     for args in [&["log"][..], &["log", "--ops"], &["who", "a"]] {
         let out = ord.run(args);
@@ -876,7 +884,7 @@ fn reader_outputs(ord: &OrdHarness) -> Vec<String> {
 #[test]
 fn log_and_who_work_on_a_read_only_repository() {
     let h = history();
-    let sor_dir = h.ord.work().join(".sor");
+    let sor_dir = h.ord.work().join(".ord");
     let expected = reader_outputs(&h.ord);
     let before = listing(&sor_dir);
     let oplog = std::fs::read(sor_dir.join("oplog")).unwrap();
@@ -895,7 +903,7 @@ fn log_and_who_work_on_a_read_only_repository() {
 #[test]
 fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
     let h = history();
-    let sor_dir = h.ord.work().join(".sor");
+    let sor_dir = h.ord.work().join(".ord");
     let oplog = sor_dir.join("oplog");
     let expected = reader_outputs(&h.ord);
     // The start of a frame whose write never finished.
@@ -936,11 +944,11 @@ fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
 #[test]
 fn a_tail_longer_than_one_frame_fails_and_changes_nothing() {
     let h = history();
-    let oplog = h.ord.work().join(".sor").join("oplog");
+    let oplog = h.ord.work().join(".ord").join("oplog");
     let mut bytes = std::fs::read(&oplog).unwrap();
     bytes.resize(bytes.len() + MAX_OP_RECORD + 9, 0);
     std::fs::write(&oplog, &bytes).unwrap();
-    let before = listing(&h.ord.work().join(".sor"));
+    let before = listing(&h.ord.work().join(".ord"));
     for args in [&["log"][..], &["log", "--ops"], &["who", "a"]] {
         let out = h.ord.run(args);
         assert_eq!(out.status.code(), Some(1), "ord {args:?}");
@@ -948,7 +956,7 @@ fn a_tail_longer_than_one_frame_fails_and_changes_nothing() {
         assert!(!out.stderr.is_empty(), "ord {args:?}");
     }
     assert_eq!(std::fs::read(&oplog).unwrap(), bytes);
-    assert_eq!(listing(&h.ord.work().join(".sor")), before);
+    assert_eq!(listing(&h.ord.work().join(".ord")), before);
 }
 
 #[test]
@@ -1061,7 +1069,7 @@ fn log_revision_starts_at_branch_or_offset_and_marks_only_working_copy() {
 #[test]
 fn log_path_filters_and_who_revision_and_count() {
     let f = files();
-    let before = listing(&f.ord.work().join(".sor"));
+    let before = listing(&f.ord.work().join(".ord"));
 
     // `ord log a.txt` lists only V4 and V1 (neither is V5 = @, so neither has '@').
     let a_rows = lines(&ok(f.ord.run(["log", "a.txt"])));
@@ -1115,8 +1123,8 @@ fn log_path_filters_and_who_revision_and_count() {
     let who_zero = ok(f.ord.run(["who", "-n", "0", "dir/b.txt"]));
     assert!(who_zero.stdout.is_empty());
 
-    // Neither `ord log` nor `ord who` wrote anything to `.sor`.
-    assert_eq!(listing(&f.ord.work().join(".sor")), before);
+    // Neither `ord log` nor `ord who` wrote anything to `.ord`.
+    assert_eq!(listing(&f.ord.work().join(".ord")), before);
 }
 
 #[test]
@@ -1227,7 +1235,7 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
     );
 
     let ord = b.finish();
-    let before = listing(&ord.work().join(".sor"));
+    let before = listing(&ord.work().join(".ord"));
 
     // 1. Default `ord log` walks all parents of `@` (including non-first merge parent `f1`)
     //    and renders an ASCII DAG graph with `@`, `|\`, `|/`, and `[main]`.
@@ -1319,8 +1327,8 @@ fn log_dag_graph_all_ranges_filters_and_invalid_revsets() {
         String::from_utf8_lossy(&invalid.stderr)
     );
 
-    // Read-only guarantee: `.sor` is completely untouched.
-    assert_eq!(listing(&ord.work().join(".sor")), before);
+    // Read-only guarantee: `.ord` is completely untouched.
+    assert_eq!(listing(&ord.work().join(".ord")), before);
 }
 
 #[test]
@@ -1402,7 +1410,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     );
 
     let sor = b.finish();
-    let before = listing(&sor.work().join(".sor"));
+    let before = listing(&sor.work().join(".ord"));
 
     // 1. Default non-TTY and NO_COLOR=1 produce deterministic plain ASCII with zero ANSI bytes.
     let plain = text(&ok(sor.run(["log", "--all"])));
@@ -1515,7 +1523,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(!mermaid.contains('\x1b'), "{mermaid}");
 
     // Read-only guarantee.
-    assert_eq!(listing(&sor.work().join(".sor")), before);
+    assert_eq!(listing(&sor.work().join(".ord")), before);
 }
 
 #[test]
@@ -1722,7 +1730,7 @@ fn log_stat_name_status_reverse_and_new_revsets_work_in_graph_and_no_graph() {
     );
 
     let ord = b.finish();
-    let before = listing(&ord.work().join(".sor"));
+    let before = listing(&ord.work().join(".ord"));
 
     // 1. `--name-status` in `--no-graph` mode covers root (A), linear (M, D), and merge (A b.txt).
     let ns_no_graph = text(&ok(ord.run(["log", "--no-graph", "--name-status"])));
@@ -1783,8 +1791,8 @@ fn log_stat_name_status_reverse_and_new_revsets_work_in_graph_and_no_graph() {
     assert_eq!(mine_only.len(), 4, "{mine_only:?}");
     assert!(!mine_only.iter().any(|l| l.contains("agent feat")));
 
-    // Read-only guarantee: `.sor` is completely untouched.
-    assert_eq!(listing(&ord.work().join(".sor")), before);
+    // Read-only guarantee: `.ord` is completely untouched.
+    assert_eq!(listing(&ord.work().join(".ord")), before);
 }
 
 #[test]
@@ -1861,4 +1869,109 @@ fn log_ops_filters_by_type_author_time_reverse_and_rejects_revision_only_flags()
             "expected failure for {bad_args:?}, got success"
         );
     }
+}
+
+#[test]
+fn log_and_revsets_display_and_match_non_ascii_utf8() {
+    let mut b = Built::new("log-utf8-search", Profile::Default, true);
+    let agent_run = b.agent([0xdd; 16], "bot:café-日本語".as_bytes());
+    let file_blob = b.put(&Blob {
+        content: "héllo café 日本語\n".as_bytes().to_vec(),
+    });
+    let empty = b.tree(&[]);
+    let with_cafe = b.tree(&[("café file.txt".as_bytes(), EntryKind::File, &file_blob)]);
+
+    let r0 = b.change(ChangeId([10; 16]), None, &empty, b"init", T0);
+    let r1 = b.change(
+        ChangeId([11; 16]),
+        Some(&r0),
+        &with_cafe,
+        "Add café résumé".as_bytes(),
+        T0 + 60_000,
+    );
+    let r2 = b.change(
+        ChangeId([12; 16]),
+        Some(&r1),
+        &with_cafe,
+        "Update 日本語 notes".as_bytes(),
+        T0 + 120_000,
+    );
+
+    b.record(By::You, op_type::INIT, &r0, std::slice::from_ref(&r0), None);
+    b.record(
+        agent_run,
+        op_type::SNAPSHOT,
+        &r1,
+        std::slice::from_ref(&r1),
+        None,
+    );
+    b.record(
+        By::You,
+        op_type::SNAPSHOT,
+        &r2,
+        std::slice::from_ref(&r2),
+        None,
+    );
+
+    let ord = b.finish();
+
+    // `ord log` displays valid UTF-8 descriptions and agent workloads without `\xHH` escapes.
+    let log_out = text(&ok(ord.run(["log"])));
+    assert!(log_out.contains("Add café résumé"), "{log_out}");
+    assert!(log_out.contains("bot:café-日本語"), "{log_out}");
+    assert!(log_out.contains("Update 日本語 notes"), "{log_out}");
+    assert!(!log_out.contains("\\xc3\\xa9"), "{log_out}");
+
+    // `ord file list` and `ord file search` preserve UTF-8 paths and lines.
+    let list_out = text(&ok(ord.run(["file", "list"])));
+    assert!(list_out.contains("café file.txt"), "{list_out}");
+    assert!(!list_out.contains("\\xc3\\xa9"), "{list_out}");
+
+    let search_out = text(&ok(ord.run(["file", "search", "café"])));
+    assert!(search_out.contains("café file.txt"), "{search_out}");
+    assert!(search_out.contains("héllo café 日本語"), "{search_out}");
+    assert!(!search_out.contains("\\xc3\\xa9"), "{search_out}");
+
+    // Bounded default log path (`-n` / default limit): case-insensitive `--grep`.
+    for query in ["café", "CAFÉ", "résumé", "RÉSUMÉ"] {
+        let rows = lines(&ok(ord.run(["log", "--grep", query])));
+        assert_eq!(rows.len(), 1, "bounded --grep {query}: {rows:?}");
+        assert!(rows[0].contains("Add café résumé"), "{rows:?}");
+    }
+
+    // Unbounded/revset log path (`-r ancestors(@)`): `--grep` matches non-ASCII queries.
+    for query in ["café", "CAFÉ", "日本語"] {
+        let rows = lines(&ok(ord.run(["log", "-r", "ancestors(@)", "--grep", query])));
+        assert_eq!(rows.len(), 1, "revset --grep {query}: {rows:?}");
+    }
+
+    // Revset `description()`, `author()`, and `agent()` match non-ASCII queries.
+    let desc_rows = lines(&ok(ord.run(["log", "-r", "description(\"café\")"])));
+    assert_eq!(desc_rows.len(), 1, "{desc_rows:?}");
+    assert!(desc_rows[0].contains("Add café résumé"), "{desc_rows:?}");
+
+    let desc_upper = lines(&ok(ord.run(["log", "-r", "description(\"CAFÉ\")"])));
+    assert_eq!(desc_upper.len(), 1, "{desc_upper:?}");
+    assert!(desc_upper[0].contains("Add café résumé"), "{desc_upper:?}");
+
+    let author_bounded = lines(&ok(ord.run(["log", "--author", "CAFÉ-日本語"])));
+    assert_eq!(author_bounded.len(), 1, "{author_bounded:?}");
+    assert!(
+        author_bounded[0].contains("bot:café-日本語"),
+        "{author_bounded:?}"
+    );
+
+    let author_revset = lines(&ok(ord.run(["log", "-r", "author(\"café-日本語\")"])));
+    assert_eq!(author_revset.len(), 1, "{author_revset:?}");
+    assert!(
+        author_revset[0].contains("bot:café-日本語"),
+        "{author_revset:?}"
+    );
+
+    let agent_revset = lines(&ok(ord.run(["log", "-r", "agent(\"CAFÉ\")"])));
+    assert_eq!(agent_revset.len(), 1, "{agent_revset:?}");
+    assert!(
+        agent_revset[0].contains("bot:café-日本語"),
+        "{agent_revset:?}"
+    );
 }

@@ -19,14 +19,14 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload};
-use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{
     copy_dir_linking_objects, disk_files as read_disk_files, tree_in_view as read_tree_in_view,
     DiskSkip,
 };
-use crate::common::{binary, checked, inspect_read_only_clean, run_ok, OrdHarness, Rng};
-use crate::git_common::{git, git_executable, init_git, isolate_git};
+use crate::common::git::git_ok;
+use crate::common::{binary, checked, inspect_read_only_clean, load, run_ok, OrdHarness, Rng};
+use crate::git_common::{git_executable, init_git, isolate_git};
 use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
 };
@@ -388,10 +388,6 @@ fn run_ord_ok(ord: &OrdHarness, args: &[&str], context: &str) {
     run_ok(ord_command(ord, args).output().unwrap(), context);
 }
 
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked(git(ord, args), "git", args)
-}
-
 fn write_work(ord: &OrdHarness, path: &str, bytes: &[u8]) {
     write_work_path(&ord.work(), path, bytes);
 }
@@ -454,10 +450,6 @@ fn edit_work(ord: &OrdHarness, before: &FileState, after: &FileState) {
             write_work(ord, std::str::from_utf8(path).unwrap(), bytes);
         }
     }
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn indexed_ops(ord: &OrdHarness) -> Vec<IndexedOp> {
@@ -559,7 +551,7 @@ fn validate_agent_imports(
 }
 
 fn only_run_hex(ord: &OrdHarness) -> String {
-    let runs = ord.work().join(".sor").join("runs");
+    let runs = ord.work().join(".ord").join("runs");
     let names: Vec<String> = fs::read_dir(&runs)
         .unwrap()
         .map(|entry| {

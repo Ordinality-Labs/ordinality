@@ -17,6 +17,7 @@ pub(crate) fn rehydrate_commits(
     }
     let mut objects = Objects {
         repo,
+        store: repo.store(),
         git,
         cfg,
         writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
@@ -95,13 +96,13 @@ pub(crate) fn rehydrate_commits(
             Some(parent_rec) => {
                 let parent_parsed = parse_commit_body(parent_rec.id.format(), &parent_rec.body)
                     .map_err(KernelError::from)?;
-                let sor = match load::<Change>(repo, &parent_rec.revision) {
+                let ord = match load::<Change>(repo, &parent_rec.revision) {
                     Ok(parent_change) => Some(parent_change.tree),
                     Err(CliError::Kernel(KernelError::NotFound(_))) => None,
                     Err(err) => return Err(err),
                 };
                 Some(ParentDir {
-                    sor,
+                    ord,
                     git: parent_parsed.tree,
                 })
             }
@@ -115,7 +116,7 @@ pub(crate) fn rehydrate_commits(
                                 .map_err(KernelError::from)
                         })
                         .transpose()?;
-                    let parent_sor = match change.parents.first() {
+                    let parent_ord = match change.parents.first() {
                         Some(id) => match load::<Change>(repo, id) {
                             Ok(parent_change) => Some(parent_change.tree),
                             Err(CliError::Kernel(KernelError::NotFound(_))) => None,
@@ -124,7 +125,7 @@ pub(crate) fn rehydrate_commits(
                         None => None,
                     };
                     first_parent_git_tree.map(|git| ParentDir {
-                        sor: parent_sor,
+                        ord: parent_ord,
                         git,
                     })
                 }
@@ -136,7 +137,7 @@ pub(crate) fn rehydrate_commits(
             .filter(|_| parent_dir.is_some())
             .map_or(&[], GitCommitRecord::foreign_entries);
         let attrs = attrs_loader.load(repo, &change.tree)?;
-        let parent_attrs = match parent_dir.as_ref().and_then(|parent| parent.sor.as_ref()) {
+        let parent_attrs = match parent_dir.as_ref().and_then(|parent| parent.ord.as_ref()) {
             Some(tree) => match attrs_loader.load(repo, tree) {
                 Ok(parent_attrs) => Some(parent_attrs),
                 Err(CliError::Kernel(KernelError::NotFound(_))) => None,

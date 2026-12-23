@@ -11,17 +11,17 @@ use pqvcs_keystore::KeyStoreError;
 /// Everything an `ord` command can fail with.
 #[derive(thiserror::Error, Debug)]
 pub enum CliError {
-    /// No `.sor` directory here or in any parent directory.
-    #[error("not in an ord repository (no .sor directory here or above)")]
+    /// No `.ord` directory here or in any parent directory.
+    #[error("not in an ord repository (no .ord directory here or above)")]
     NoRepository,
     /// `ord init` found an existing repository.
     ///
-    /// The recovery hint names the literal `rmdir .sor` and the directory to
+    /// The recovery hint names the literal `rmdir .ord` and the directory to
     /// run it in, never a shell command with the path interpolated: a path
     /// with spaces would split into several operands.
-    #[error("a repository already exists at {}; if it is an empty directory left by an interrupted init, remove it by running 'rmdir .sor' in {}", .0.display(), containing_dir(.0).display())]
+    #[error("a repository already exists at {}; if it is an empty directory left by an interrupted init, remove it by running 'rmdir .ord' in {}", .0.display(), containing_dir(.0).display())]
     RepositoryExists(PathBuf),
-    /// `.sor/config` has an unknown, repeated or invalid entry.
+    /// `.ord/config` has an unknown, repeated or invalid entry.
     #[error("invalid config entry {key} = {value}")]
     Config {
         /// The key, as read.
@@ -29,7 +29,7 @@ pub enum CliError {
         /// The value, as read.
         value: String,
     },
-    /// `ord config` was given a key that `.sor/config` does not define.
+    /// `ord config` was given a key that `.ord/config` does not define.
     #[error("unknown config key '{}'", crate::display::escape(.0.as_bytes()))]
     ConfigUnknownKey(String),
     /// `ord config set` or `unset` targeted a key fixed at repository initialization.
@@ -174,6 +174,19 @@ pub enum CliError {
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
     AgentWindow,
+    /// An agent operation attempted to modify paths outside its signed delegation scope.
+    #[error(
+        "{}",
+        format_agent_scope_violation(.paths, .allow_patterns, .deny_patterns)
+    )]
+    AgentScopeViolation {
+        /// Escaped repository-relative paths rejected by the delegation scope.
+        paths: Vec<String>,
+        /// Escaped active allow patterns from the delegation scope.
+        allow_patterns: Vec<String>,
+        /// Escaped active deny patterns from the delegation scope.
+        deny_patterns: Vec<String>,
+    },
     /// `ord agent` was given arguments it refuses.
     #[error("invalid agent arguments: {0}")]
     BadAgentArgs(&'static str),
@@ -310,6 +323,7 @@ impl CliError {
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
+            Self::AgentScopeViolation { .. } => "agent_scope_violation",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::NeedsYes => "confirmation_required",
             Self::Verify { .. } => "verification_failed",
@@ -346,16 +360,44 @@ fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
     }
 }
 
+fn format_agent_scope_violation(
+    paths: &[String],
+    allow_patterns: &[String],
+    deny_patterns: &[String],
+) -> String {
+    let rejected = if paths.is_empty() {
+        "(unknown path)".to_owned()
+    } else {
+        paths.join(", ")
+    };
+    let allow = if allow_patterns.is_empty() {
+        "(none)".to_owned()
+    } else {
+        allow_patterns.join(", ")
+    };
+    let mut details = format!("allowed: {allow}");
+    if !deny_patterns.is_empty() {
+        details.push_str("; denied: ");
+        details.push_str(&deny_patterns.join(", "));
+    }
+    let hint = match paths.first() {
+        Some(first) if paths.len() == 1 => format!("run 'ord restore {first}'"),
+        Some(first) => format!("run 'ord restore {first}' (or restore each out-of-scope path)"),
+        None => "run 'ord restore <path>'".to_owned(),
+    };
+    format!("path(s) out of delegation scope: {rejected} ({details}; hint: {hint})")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn repository_exists_hint_does_not_interpolate_path_into_rmdir() {
-        let err = CliError::RepositoryExists(PathBuf::from("/home/alex/My Project/.sor"));
+        let err = CliError::RepositoryExists(PathBuf::from("/home/alex/My Project/.ord"));
         let shown = err.to_string();
         assert!(
-            shown.contains("'rmdir .sor' in /home/alex/My Project"),
+            shown.contains("'rmdir .ord' in /home/alex/My Project"),
             "{shown}"
         );
         assert!(!shown.contains("rmdir /"), "{shown}");
@@ -401,6 +443,21 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.contains("ord git colocate"), "{shown}");
         assert_eq!(err.stable_kind(), "not_colocated");
+    }
+
+    #[test]
+    fn agent_scope_violation_lists_paths_patterns_and_restore_hint() {
+        let err = CliError::AgentScopeViolation {
+            paths: vec!["Cargo.toml".to_owned()],
+            allow_patterns: vec!["docs/**".to_owned()],
+            deny_patterns: vec!["docs/secret/**".to_owned()],
+        };
+        let shown = err.to_string();
+        assert!(shown.contains("Cargo.toml"), "{shown}");
+        assert!(shown.contains("allowed: docs/**"), "{shown}");
+        assert!(shown.contains("denied: docs/secret/**"), "{shown}");
+        assert!(shown.contains("ord restore Cargo.toml"), "{shown}");
+        assert_eq!(err.stable_kind(), "agent_scope_violation");
     }
 
     #[test]

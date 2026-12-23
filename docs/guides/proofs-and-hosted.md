@@ -97,6 +97,10 @@ ord proof show /tmp/change.ocp --json
 ord proof verify /tmp/change.ocp --json
 ```
 
+### Verifying proofs in GitHub Actions
+
+To verify `.ocp` proof bundles automatically on pull requests using a cached source build of `ord`, use the [`actions/verify-proof`](../../actions/verify-proof/README.md) composite action and copy-pasteable starter workflow in [`examples/ci/verify-proofs.yml`](../../examples/ci/verify-proofs.yml). Pin the action to a full 40-character commit SHA from this repository (this preview is source-only with no published release binaries, release tags, or GitHub Marketplace listings, and the action is tested on Linux runners only).
+
 ---
 
 ## Offline hosted controls: `ord hosted`

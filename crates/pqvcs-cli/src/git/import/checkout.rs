@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use pqvcs_kernel::git::GitId;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree};
+use pqvcs_kernel::store::ObjectStore;
 
 use super::{
     available_commit_tree, flatten_git_tree, load, GitTreeShape, ParsedGitTreeCache,
@@ -11,14 +12,16 @@ use super::{
 use crate::error::CliError;
 use crate::git::config::GitConfig;
 use crate::git::objects::CatFile;
-use crate::repo::Repo;
 use crate::wc::state::Entry;
 
-fn checkout_entries(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
-    let root: Tree = load(repo, tree)?;
+fn checkout_entries(
+    object_store: &dyn ObjectStore,
+    tree: &ObjectId,
+) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
+    let root: Tree = load(object_store, tree)?;
     let mut out = BTreeMap::new();
     crate::wc::tree::flatten(
-        repo.store(),
+        object_store,
         &root,
         &mut out,
         None,
@@ -29,7 +32,7 @@ fn checkout_entries(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, En
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn checkout_tree_for_unborn(
-    repo: &Repo,
+    object_store: &dyn ObjectStore,
     cfg: &GitConfig,
     reader: &mut CatFile,
     old_commit: Option<&GitId>,
@@ -47,7 +50,7 @@ pub(super) fn checkout_tree_for_unborn(
             Some(tree)
         }
     };
-    let mut hybrid = checkout_entries(repo, old_working_tree)?;
+    let mut hybrid = checkout_entries(object_store, old_working_tree)?;
     let mut old_shape = GitTreeShape::default();
     if let Some(tree) = old_git_tree.as_ref() {
         flatten_git_tree(
@@ -65,5 +68,5 @@ pub(super) fn checkout_tree_for_unborn(
         hybrid.remove(path);
     }
     hybrid.retain(|_, entry| entry.kind != EntryKind::Directory);
-    crate::wc::tree::build_tree(repo.store(), &hybrid)
+    crate::wc::tree::build_tree(object_store, &hybrid)
 }

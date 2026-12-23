@@ -129,6 +129,7 @@ fn build_wc_state(case: &Case) -> WcState {
                 state,
                 size: be_u64(sizes[i]),
                 mtime_ns: be_u64(mtime_nss[i]),
+                fingerprint: None,
             },
         );
     }

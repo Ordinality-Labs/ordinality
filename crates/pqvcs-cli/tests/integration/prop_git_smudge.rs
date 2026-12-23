@@ -14,16 +14,14 @@ use std::process::{Command, Output};
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitId, ObjectFormat, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry};
-use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
 use crate::common::fixture::copy_dir;
-use crate::common::git::{sync_records, AutoCrlfSpec, EolSpec};
-use crate::common::{self, checked_action, join, OrdHarness};
+use crate::common::git::{ord_command, sync_records, AutoCrlfSpec, EolSpec};
+use crate::common::{self, checked_action, join, load, trimmed_text as text, OrdHarness};
 use crate::git_common::{
     append_git_config, git_executable, init_git, init_git_on_branch, isolate_git, RepoTemplate,
 };
@@ -343,14 +341,7 @@ fn git_ok(ord: &OrdHarness, args: &[&str], action: &str) -> Vec<u8> {
 }
 
 fn ord_ok(ord: &OrdHarness, args: &[&str], action: &str) {
-    let mut command = ord.command(args);
-    isolate_git(&mut command, ord);
-    command.env_remove("ORD_GIT");
-    checked_action(command.output().unwrap(), action);
-}
-
-fn text(bytes: &[u8]) -> String {
-    std::str::from_utf8(bytes).unwrap().trim().to_owned()
+    checked_action(ord_command(ord, args).output().unwrap(), action);
 }
 
 fn oid(hex_text: &str) -> GitId {
@@ -405,14 +396,7 @@ fn commit_tree(ord: &OrdHarness, message: &str) -> String {
     git_ok(ord, &["add", "--", "."], "git add generated tree");
     git_ok(
         ord,
-        &[
-            "-c",
-            "maintenance.auto=false",
-            "commit",
-            "-q",
-            "-m",
-            message,
-        ],
+        &["commit", "-q", "-m", message],
         "git commit generated tree",
     );
     text(&git_ok(ord, &["rev-parse", "HEAD"], "read committed HEAD"))
@@ -487,10 +471,6 @@ fn oracle_files(root: &Path, entries: &GitEntries) -> OracleFiles {
             )
         })
         .collect()
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], files: &mut OrdEntries) {
@@ -686,7 +666,7 @@ fn check_child_import(
 }
 
 fn copy_initialized_repo(template: &Path, ord: &OrdHarness) {
-    let target = ord.work().join(".sor");
+    let target = ord.work().join(".ord");
     copy_dir(template, &target);
     fs::remove_file(target.join("git/config-cache")).unwrap();
     let exclude = ord.work().join(".git/info/exclude");
@@ -695,7 +675,7 @@ fn copy_initialized_repo(template: &Path, ord: &OrdHarness) {
     if !lines.ends_with(b"\n") {
         lines.push(b'\n');
     }
-    lines.extend_from_slice(b"/.sor/\n");
+    lines.extend_from_slice(b"/.ord/\n");
     fs::write(exclude, lines).unwrap();
 }
 
@@ -782,7 +762,7 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
         &["init"],
         "initialize template repository",
     );
-    let ord_template = ord_template_repo.work().join(".sor");
+    let ord_template = ord_template_repo.work().join(".ord");
     let git_template =
         RepoTemplate::sharing_keys("git-smudge-git-template", &ord_template_repo, |ord| {
             init_git_on_branch(ord, "main");

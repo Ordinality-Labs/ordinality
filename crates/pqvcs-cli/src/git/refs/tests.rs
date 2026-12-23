@@ -178,7 +178,7 @@ fn ref_get<'a>(refs: &'a BTreeMap<Vec<u8>, GitId>, name: &[u8]) -> Option<&'a Gi
 
 fn files_state(scratch: &Scratch) -> GitState {
     let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
-    match read_files_state(&scratch.git_dir(), cfg.object_format).unwrap() {
+    match read_files_state(&scratch.git_dir(), cfg.object_format, false).unwrap() {
         FastRead::State(state) => state,
         FastRead::Fallback => panic!("files backend needed the fallback"),
     }
@@ -194,9 +194,9 @@ fn files_ref_store_reads_packed_and_loose_override() {
     git_ok(&scratch, &["branch", "topic", &first_hex]);
     git_ok(
         &scratch,
-        &["update-ref", "refs/sor/parked/topic/1", &first_hex],
+        &["update-ref", "refs/ord/parked/topic/1", &first_hex],
     );
-    git_ok(&scratch, &["update-ref", "refs/sor/other", &first_hex]);
+    git_ok(&scratch, &["update-ref", "refs/ord/other", &first_hex]);
     git_ok(&scratch, &["pack-refs", "--all"]);
     assert!(
         !scratch.git_dir().join("refs/heads/topic").exists(),
@@ -211,10 +211,10 @@ fn files_ref_store_reads_packed_and_loose_override() {
         "the loose value must override the packed value"
     );
     assert_eq!(
-        ref_get(&state.refs, b"refs/sor/parked/topic/1"),
+        ref_get(&state.refs, b"refs/ord/parked/topic/1"),
         Some(&first)
     );
-    assert_eq!(ref_get(&state.refs, b"refs/sor/other"), None);
+    assert_eq!(ref_get(&state.refs, b"refs/ord/other"), None);
     assert_eq!(state.head, HeadState::Attached(b"refs/heads/main".to_vec()));
 }
 
@@ -234,7 +234,7 @@ fn unmanaged_refs_sor_parked_file_is_ignored() {
     fs::create_dir_all(&sor).unwrap();
     fs::write(sor.join("parked"), hex::encode(id.bytes())).unwrap();
     let state = files_state(&scratch);
-    assert!(ref_get(&state.refs, b"refs/sor/parked").is_none());
+    assert!(ref_get(&state.refs, b"refs/ord/parked").is_none());
     assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&id));
 }
 
@@ -270,7 +270,7 @@ fn loose_symbolic_ref_needs_fallback() {
     );
     let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
     assert!(matches!(
-        read_files_state(&scratch.git_dir(), cfg.object_format).unwrap(),
+        read_files_state(&scratch.git_dir(), cfg.object_format, false).unwrap(),
         FastRead::Fallback
     ));
 }
@@ -296,7 +296,7 @@ fn malformed_or_invalid_loose_refs_need_fallback() {
         let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
         assert!(
             matches!(
-                read_files_state(&scratch.git_dir(), cfg.object_format).unwrap(),
+                read_files_state(&scratch.git_dir(), cfg.object_format, false).unwrap(),
                 FastRead::Fallback
             ),
             "{file_name} must need the fallback"
@@ -313,7 +313,7 @@ fn ref_name_rules_match_git_check_ref_format() {
         b"refs/heads/foo]bar",
         b"refs/heads/foo{bar",
         b"refs/heads/foo@bar",
-        b"refs/sor/parked/main/1",
+        b"refs/ord/parked/main/1",
     ] {
         assert!(valid_ref_name(name), "valid: {}", escape_bytes(name));
     }
@@ -764,7 +764,7 @@ fn reftable_repository_is_read_through_fallback() {
     let first_hex = hex::encode(first.bytes());
     git_ok(
         &scratch,
-        &["update-ref", "refs/sor/parked/main/1", &first_hex],
+        &["update-ref", "refs/ord/parked/main/1", &first_hex],
     );
     let Some(git) = find_git(&scratch) else {
         return;
@@ -774,7 +774,7 @@ fn reftable_repository_is_read_through_fallback() {
     assert_eq!(state.head, HeadState::Attached(b"refs/heads/main".to_vec()));
     assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&first));
     assert_eq!(
-        ref_get(&state.refs, b"refs/sor/parked/main/1"),
+        ref_get(&state.refs, b"refs/ord/parked/main/1"),
         Some(&first)
     );
 }
@@ -889,75 +889,99 @@ fn moved_error_classifies_directory_file_lock_conflicts() {
     let exists_err = CliError::Git {
         command: "update-ref".to_owned(),
         status: Some(128),
-        stderr: "fatal: cannot lock ref 'refs/sor/parked/foo/1/1': 'refs/sor/parked/foo/1' exists; cannot create 'refs/sor/parked/foo/1/1'\n".to_owned(),
+        stderr: "fatal: cannot lock ref 'refs/ord/parked/foo/1/1': 'refs/ord/parked/foo/1' exists; cannot create 'refs/ord/parked/foo/1/1'\n".to_owned(),
     };
     let blocking_err = CliError::Git {
         command: "update-ref".to_owned(),
         status: Some(128),
-        stderr: "fatal: cannot lock ref 'refs/sor/parked/foo/1': blocking reference 'refs/sor/parked/foo/1/1'\n".to_owned(),
+        stderr: "fatal: cannot lock ref 'refs/ord/parked/foo/1': blocking reference 'refs/ord/parked/foo/1/1'\n".to_owned(),
+    };
+    let reftable_exists_err = CliError::Git {
+        command: "update-ref".to_owned(),
+        status: Some(128),
+        stderr: "fatal: prepare: 'refs/ord/parked/foo/1' exists; cannot create 'refs/ord/parked/foo/1/1'\n"
+            .to_owned(),
+    };
+    let reftable_blocking_err = CliError::Git {
+        command: "update-ref".to_owned(),
+        status: Some(128),
+        stderr: "fatal: prepare: blocking reference 'refs/ord/parked/foo/1/1'\n".to_owned(),
     };
     let unrelated_err = CliError::Git {
         command: "update-ref".to_owned(),
         status: Some(128),
-        stderr: "fatal: 'refs/sor/parked/foo/1' exists; cannot create 'refs/sor/parked/foo/1/1'\n"
+        stderr: "fatal: cannot lock ref 'refs/ord/parked/foo/1': Unable to create '.git/refs/ord/parked/foo/1.lock': Permission denied\n"
             .to_owned(),
     };
     assert!(moved_error(&exists_err));
     assert!(moved_error(&blocking_err));
+    assert!(moved_error(&reftable_exists_err));
+    assert!(moved_error(&reftable_blocking_err));
     assert!(!moved_error(&unrelated_err));
 
-    let scratch = init_scratch("df-moved-error");
-    let first = commit_file(&scratch, "x", "first");
-    let first_hex = hex::encode(first.bytes());
-    git_ok(
-        &scratch,
-        &["update-ref", "refs/sor/parked/foo/1", &first_hex],
-    );
-    let args = ["update-ref", "--stdin", "-z", "-m", "ord: df conflict"];
-    let child_create = [RefUpdate {
-        name: b"refs/sor/parked/foo/1/1".to_vec(),
-        new: Some(first.clone()),
-        old: None,
-    }];
-    let out = run_git_stdin(&scratch, &args, &transaction_input(&child_create));
-    assert!(
-        !out.status.success(),
-        "child D/F create unexpectedly applied"
-    );
-    let error = CliError::Git {
-        command: "update-ref".to_owned(),
-        status: out.status.code(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    let backends: &[(&str, &[&str])] = if git_version_at_least(2, 45) {
+        &[
+            ("df-moved-error-files", &["--ref-format=files"]),
+            ("df-moved-error-reftable", &["--ref-format=reftable"]),
+        ]
+    } else {
+        &[("df-moved-error-files", &[])]
     };
-    assert!(
-        moved_error(&error),
-        "child D/F error is not Moved: {error:?}"
-    );
 
-    git_ok(&scratch, &["update-ref", "-d", "refs/sor/parked/foo/1"]);
-    git_ok(
-        &scratch,
-        &["update-ref", "refs/sor/parked/foo/1/1", &first_hex],
-    );
-    let parent_create = [RefUpdate {
-        name: b"refs/sor/parked/foo/1".to_vec(),
-        new: Some(first),
-        old: None,
-    }];
-    let out = run_git_stdin(&scratch, &args, &transaction_input(&parent_create));
-    assert!(
-        !out.status.success(),
-        "parent D/F create unexpectedly applied"
-    );
-    let error = CliError::Git {
-        command: "update-ref".to_owned(),
-        status: out.status.code(),
-        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
-    };
-    assert!(
-        moved_error(&error),
-        "parent D/F error is not Moved: {error:?}"
-    );
+    for (name, init_args) in backends {
+        let scratch = init_repo(name, init_args);
+        let first = commit_file(&scratch, "x", "first");
+        let first_hex = hex::encode(first.bytes());
+        git_ok(
+            &scratch,
+            &["update-ref", "refs/ord/parked/foo/1", &first_hex],
+        );
+        let args = ["update-ref", "--stdin", "-z", "-m", "ord: df conflict"];
+        let child_create = [RefUpdate {
+            name: b"refs/ord/parked/foo/1/1".to_vec(),
+            new: Some(first.clone()),
+            old: None,
+        }];
+        let out = run_git_stdin(&scratch, &args, &transaction_input(&child_create));
+        assert!(
+            !out.status.success(),
+            "{name}: child D/F create unexpectedly applied"
+        );
+        let error = CliError::Git {
+            command: "update-ref".to_owned(),
+            status: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        };
+        assert!(
+            moved_error(&error),
+            "{name}: child D/F error is not Moved: {error:?}"
+        );
+
+        git_ok(&scratch, &["update-ref", "-d", "refs/ord/parked/foo/1"]);
+        git_ok(
+            &scratch,
+            &["update-ref", "refs/ord/parked/foo/1/1", &first_hex],
+        );
+        let parent_create = [RefUpdate {
+            name: b"refs/ord/parked/foo/1".to_vec(),
+            new: Some(first),
+            old: None,
+        }];
+        let out = run_git_stdin(&scratch, &args, &transaction_input(&parent_create));
+        assert!(
+            !out.status.success(),
+            "{name}: parent D/F create unexpectedly applied"
+        );
+        let error = CliError::Git {
+            command: "update-ref".to_owned(),
+            status: out.status.code(),
+            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+        };
+        assert!(
+            moved_error(&error),
+            "{name}: parent D/F error is not Moved: {error:?}"
+        );
+    }
 }
 
 #[test]
@@ -1055,11 +1079,11 @@ fn dangling_branch_alias_is_present_on_disk() {
     dangle_release(&scratch, &hex::encode(first.bytes()));
     fs::create_dir_all(scratch.git_dir().join("refs/heads/emptied")).unwrap();
     let git_dir = scratch.git_dir();
-    assert!(files_ref_present(&git_dir, b"refs/heads/release").unwrap());
-    assert!(files_ref_present(&git_dir, b"refs/heads/main").unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/absent").unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/emptied").unwrap());
-    assert!(!files_ref_present(&git_dir, b"refs/heads/main/below").unwrap());
+    assert!(files_ref_present(&git_dir, b"refs/heads/release", false).unwrap());
+    assert!(files_ref_present(&git_dir, b"refs/heads/main", false).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/absent", false).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/emptied", false).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/main/below", false).unwrap());
 }
 
 #[test]
@@ -1078,7 +1102,7 @@ fn creation_over_a_dangling_alias_is_refused_before_git_runs() {
         new: None,
         old: None,
     }];
-    let present = |name: &[u8]| files_ref_present(&scratch.git_dir(), name);
+    let present = |name: &[u8]| files_ref_present(&scratch.git_dir(), name, false);
     for updates in [&create, &verify] {
         assert!(!expected_absence_holds(updates, present).unwrap());
     }
@@ -1320,7 +1344,7 @@ fn head_only_change_after_the_read_is_moved() {
         git_ok(&scratch, checkout);
         let link = read_files_head_link(&scratch.git_dir()).unwrap();
         assert!(
-            !head_link_matches(&link, &observed),
+            !head_link_matches(&link, &observed, false),
             "{case}: a HEAD-only change must not match the observed HEAD"
         );
         let Some(git) = find_git(&scratch) else {
@@ -1455,7 +1479,7 @@ fn fifo_packed_refs_fails_closed_without_blocking() {
     let _ = fs::remove_file(&packed_path);
     make_fifo(&packed_path);
 
-    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             fast,
@@ -1487,7 +1511,7 @@ fn fifo_head_fails_closed_without_blocking() {
     fs::remove_file(&head_path).unwrap();
     make_fifo(&head_path);
 
-    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             fast,
@@ -1514,7 +1538,7 @@ fn fifo_loose_ref_fails_closed_without_blocking() {
     let fifo_ref = scratch.git_dir().join("refs/heads/fifo-branch");
     make_fifo(&fifo_ref);
 
-    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             fast,
@@ -1537,7 +1561,7 @@ fn symlinked_ref_files_fail_closed_without_following() {
     // Symlinked loose ref file
     let loose_sym = scratch.git_dir().join("refs/heads/sym-branch");
     symlink(&target, &loose_sym).unwrap();
-    let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             loose_res,
@@ -1550,7 +1574,7 @@ fn symlinked_ref_files_fail_closed_without_following() {
     // Symlinked packed-refs
     let packed_sym = scratch.git_dir().join("packed-refs");
     symlink(&target, &packed_sym).unwrap();
-    let packed_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let packed_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             packed_res,
@@ -1564,7 +1588,7 @@ fn symlinked_ref_files_fail_closed_without_following() {
     let head_path = scratch.git_dir().join("HEAD");
     fs::remove_file(&head_path).unwrap();
     symlink(&target, &head_path).unwrap();
-    let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             head_state_res,
@@ -1590,7 +1614,7 @@ fn oversized_loose_ref_and_head_fail_closed() {
 
     let loose_path = scratch.git_dir().join("refs/heads/huge");
     fs::write(&loose_path, &oversized).unwrap();
-    let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let loose_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             loose_res,
@@ -1602,7 +1626,7 @@ fn oversized_loose_ref_and_head_fail_closed() {
 
     let head_path = scratch.git_dir().join("HEAD");
     fs::write(&head_path, &oversized).unwrap();
-    let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let head_state_res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             head_state_res,
@@ -1634,6 +1658,7 @@ fn oversized_packed_refs_falls_back_cleanly() {
     let res = read_files_state_with_limits(
         &scratch.git_dir(),
         ObjectFormat::Sha1,
+        false,
         packed_len - 1,
         None,
         &mut budget,
@@ -1656,7 +1681,7 @@ fn deeply_nested_loose_ref_dirs_fall_back_without_recursion() {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("leaf"), format!("{}\n", hex::encode(id.bytes()))).unwrap();
 
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
     assert!(
         matches!(res, FastRead::Fallback),
         "deeply nested loose ref directories must fall back, got {res:?}"
@@ -1679,6 +1704,7 @@ fn loose_ref_entry_budget_exhaustion_falls_back() {
     let res = read_files_state_with_limits(
         &scratch.git_dir(),
         ObjectFormat::Sha1,
+        false,
         MAX_PACKED_REFS_BYTES,
         None,
         &mut tight_budget,
@@ -1772,7 +1798,7 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
 
     // Without Mapping, an unmapped packed commit falls back cleanly.
     let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, None).unwrap();
+        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None).unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
         "unmapped packed commit must fall back, got {without_mapping:?}"
@@ -1794,9 +1820,13 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
     .unwrap();
     mapping.add_commit(&record_id, &commit_rec);
 
-    let with_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, Some(&mapping))
-            .unwrap();
+    let with_mapping = read_files_state_with_mapping(
+        &scratch.git_dir(),
+        ObjectFormat::Sha1,
+        false,
+        Some(&mapping),
+    )
+    .unwrap();
     let FastRead::State(state) = with_mapping else {
         panic!("expected FastRead::State when packed commit is in Mapping");
     };
@@ -1857,7 +1887,7 @@ fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
         let scratch = init_scratch("loose-annotated-tag");
         commit_file(&scratch, "a", "first");
         git_ok(&scratch, &["tag", "-a", "v1.0", "-m", "annotated"]);
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "loose annotated tag must fall back, got {res:?}"
@@ -1870,7 +1900,7 @@ fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
         commit_file(&scratch, "a", "first");
         let blob_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD:a"]));
         git_ok(&scratch, &["tag", "blob-tag", &blob_hex]);
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "loose blob tag must fall back, got {res:?}"
@@ -1883,7 +1913,7 @@ fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
         commit_file(&scratch, "a", "first");
         let tree_hex = output_text(&git_ok(&scratch, &["rev-parse", "HEAD^{tree}"]));
         git_ok(&scratch, &["tag", "tree-tag", &tree_hex]);
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "loose tree tag must fall back, got {res:?}"
@@ -1898,7 +1928,7 @@ fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
             &scratch,
             &["symbolic-ref", "refs/tags/sym-tag", "refs/heads/main"],
         );
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "symbolic loose tag must fall back, got {res:?}"
@@ -1918,7 +1948,7 @@ fn loose_tag_depth_and_budget_exhaustion_fall_back() {
         }
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("leaf"), format!("{}\n", hex::encode(id.bytes()))).unwrap();
-        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1).unwrap();
+        let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
         assert!(
             matches!(res, FastRead::Fallback),
             "deeply nested loose tag dirs must fall back, got {res:?}"
@@ -1940,6 +1970,7 @@ fn loose_tag_depth_and_budget_exhaustion_fall_back() {
         let res = read_files_state_with_limits(
             &scratch.git_dir(),
             ObjectFormat::Sha1,
+            false,
             MAX_PACKED_REFS_BYTES,
             None,
             &mut tight_budget,
@@ -1962,7 +1993,7 @@ fn oversized_loose_tag_fails_closed_without_spawning_git() {
     let tag_path = nested_dir.join("huge");
     fs::write(&tag_path, &oversized).unwrap();
 
-    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let fast = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             fast,
@@ -2001,7 +2032,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
     // 1. Symlinked nested loose tag file
     let sym_tag = nested_dir.join("sym-tag");
     symlink(&target, &sym_tag).unwrap();
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             res,
@@ -2014,7 +2045,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
     // 2. FIFO nested loose tag file
     let fifo_tag = nested_dir.join("fifo-tag");
     make_fifo(&fifo_tag);
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             res,
@@ -2039,7 +2070,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
     let tags_dir = scratch.git_dir().join("refs/tags");
     fs::remove_dir_all(&tags_dir).unwrap();
     symlink(&target, &tags_dir).unwrap();
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             res,
@@ -2051,7 +2082,7 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
 
     // 4. FIFO replacing .git/refs/tags itself
     make_fifo(&tags_dir);
-    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1);
+    let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false);
     assert!(
         matches!(
             res,
@@ -2060,6 +2091,70 @@ fn symlinked_and_fifo_loose_tags_fail_closed_without_spawning_git() {
         "expected FIFO refs/tags rejection, got {res:?}"
     );
     fs::remove_file(&tags_dir).unwrap();
+}
+
+#[test]
+fn ignorecase_files_state_deduplicates_loose_over_packed_and_resolves_mixed_case_head() {
+    let scratch = init_scratch("ignorecase-packed-loose-head");
+    let first = commit_file(&scratch, "x", "first");
+    let second = commit_file(&scratch, "x", "second");
+    let first_hex = hex::encode(first.bytes());
+    let second_hex = hex::encode(second.bytes());
+
+    // Pack `refs/heads/main` at `first`, then write a loose `refs/heads/Main`
+    // at `second` and point `HEAD` at `refs/heads/MAIN`.
+    git_ok(&scratch, &["update-ref", "refs/heads/main", &first_hex]);
+    git_ok(&scratch, &["pack-refs", "--all"]);
+    let loose_main = scratch.git_dir().join("refs/heads/Main");
+    fs::write(&loose_main, format!("{second_hex}\n")).unwrap();
+    fs::write(scratch.git_dir().join("HEAD"), b"ref: refs/heads/MAIN\n").unwrap();
+
+    // With `ignorecase = true`, loose `refs/heads/Main` replaces packed
+    // `refs/heads/main` and `HEAD` resolves to `Attached(refs/heads/Main)`.
+    let FastRead::State(state) =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, true).unwrap()
+    else {
+        panic!("expected FastRead::State");
+    };
+    assert_eq!(state.refs.len(), 1, "{:?}", state.refs);
+    assert_eq!(ref_get(&state.refs, b"refs/heads/Main"), Some(&second));
+    assert_eq!(ref_get(&state.refs, b"refs/heads/main"), None);
+    assert_eq!(state.head, HeadState::Attached(b"refs/heads/Main".to_vec()));
+
+    // With `ignorecase = false`, exact-byte behavior keeps both entries and
+    // treats `refs/heads/MAIN` as unborn.
+    let FastRead::State(exact) =
+        read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap()
+    else {
+        panic!("expected FastRead::State");
+    };
+    assert_eq!(exact.head, HeadState::Unborn(b"refs/heads/MAIN".to_vec()));
+}
+
+#[test]
+fn ignorecase_read_head_fallback_resolves_mixed_case_head_on_files_only() {
+    let scratch = init_scratch("ignorecase-head-fallback");
+    let first = commit_file(&scratch, "x", "first");
+    fs::write(scratch.git_dir().join("HEAD"), b"ref: refs/heads/Main\n").unwrap();
+    let Some(git) = find_git(&scratch) else {
+        return;
+    };
+    let mut refs = BTreeMap::new();
+    refs.insert(b"refs/heads/main".to_vec(), first);
+
+    let mut files_cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    files_cfg.ignorecase = true;
+    assert_eq!(
+        read_head_fallback(&scratch.git_dir(), &files_cfg, &git, &refs).unwrap(),
+        (HeadState::Attached(b"refs/heads/main".to_vec()), None)
+    );
+
+    let mut exact_cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+    exact_cfg.ignorecase = false;
+    assert_eq!(
+        read_head_fallback(&scratch.git_dir(), &exact_cfg, &git, &refs).unwrap(),
+        (HeadState::Unborn(b"refs/heads/Main".to_vec()), None)
+    );
 }
 
 fn assert_unmanaged_symbolic_head_resolution(name: &str, init_args: &[&str], storage: RefStorage) {
@@ -2134,6 +2229,32 @@ fn unmanaged_symbolic_head_resolves_commit_in_reftable_repo() {
 }
 
 #[test]
+fn files_ref_present_verifies_exact_component_spelling_when_ignorecase() {
+    let scratch = init_scratch("ignorecase-ref-present");
+    let first = commit_file(&scratch, "x", "first");
+    let git_dir = scratch.git_dir();
+    fs::create_dir_all(git_dir.join("refs/heads/Topic")).unwrap();
+    fs::write(
+        git_dir.join("refs/heads/Topic/Main"),
+        format!("{}\n", hex::encode(first.bytes())),
+    )
+    .unwrap();
+
+    assert!(files_ref_present(&git_dir, b"refs/heads/Topic/Main", true).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/topic/main", true).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/Topic/main", true).unwrap());
+    assert!(!files_ref_present(&git_dir, b"refs/heads/topic/Main", true).unwrap());
+}
+
+#[test]
+fn head_link_matches_mixed_case_only_when_ignorecase() {
+    let link = HeadLink::Symbolic(b"refs/heads/Main".to_vec());
+    let state = HeadState::Attached(b"refs/heads/main".to_vec());
+    assert!(head_link_matches(&link, &state, true));
+    assert!(!head_link_matches(&link, &state, false));
+}
+
+#[test]
 fn packed_refs_skips_unmanaged_hex_decode_and_falls_back_on_malformed() {
     let valid_oid = "0123456789abcdef0123456789abcdef01234567";
     let parked_oid = "fedcba9876543210fedcba9876543210fedcba98";
@@ -2144,7 +2265,7 @@ fn packed_refs_skips_unmanaged_hex_decode_and_falls_back_on_malformed() {
         data.push_str(&format!("{valid_oid} refs/pull/{i}/head\n"));
     }
     data.push_str(&format!("{valid_oid} refs/heads/main\n"));
-    data.push_str(&format!("{parked_oid} refs/sor/parked/main/1\n"));
+    data.push_str(&format!("{parked_oid} refs/ord/parked/main/1\n"));
 
     let (parsed, raw_tag_oids) = packed_refs(data.as_bytes(), ObjectFormat::Sha1).unwrap();
     assert_eq!(parsed.len(), 2);
@@ -2154,7 +2275,7 @@ fn packed_refs_skips_unmanaged_hex_decode_and_falls_back_on_malformed() {
         Some(&parse_git_id(ObjectFormat::Sha1, valid_oid.as_bytes()).unwrap())
     );
     assert_eq!(
-        parsed.get(b"refs/sor/parked/main/1".as_slice()),
+        parsed.get(b"refs/ord/parked/main/1".as_slice()),
         Some(&parse_git_id(ObjectFormat::Sha1, parked_oid.as_bytes()).unwrap())
     );
 

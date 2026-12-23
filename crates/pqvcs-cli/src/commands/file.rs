@@ -17,10 +17,15 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+mod blob_cache;
+
+use blob_cache::{BlobCache, BLAME_BLOB_CACHE_BUDGET_BYTES};
+
 use clap::{Args, Subcommand};
-use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -29,7 +34,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::file_diff::match_lines;
-use super::file_search::{is_binary_content, PatternMatcher};
+use super::file_search::{is_binary_content, PatternMatcher, BINARY_SNIFF_LEN};
 use super::integrate::load_change;
 use super::log::{
     format_time, hex_prefix, io_err, prefix, print, print_paged, warn_unreadable_key, Listing,
@@ -138,7 +143,12 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
         None => None,
     };
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
+    let names = tree_path::repo_names(
+        repo.root(),
+        ctx.work_dir(),
+        &args.path,
+        repo.config().case_insensitive,
+    )?;
     let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let mut listing =
@@ -188,12 +198,6 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
     let target_lines = split_lines(&target_bytes);
     let total_lines = target_lines.len();
 
-    let attributed = if total_lines == 0 {
-        Vec::new()
-    } else {
-        blame_dag(repo, listing, &rev_id, names, total_lines)?
-    };
-
     // Determine inclusive 0-based index slice from optional 1-based `-L START,END`.
     let (start_idx, end_exclusive) = match range {
         None => (0usize, total_lines),
@@ -207,12 +211,19 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         }
     };
 
+    let attributed = if start_idx >= end_exclusive {
+        Vec::new()
+    } else {
+        blame_dag(repo, listing, &rev_id, names, start_idx..end_exclusive)?
+    };
+
     // Cache revision metadata (Change_ID, time, signer) per originating revision.
     let mut rev_meta: HashMap<ObjectId, RevisionMeta> = HashMap::new();
     let mut rows = Vec::with_capacity(end_exclusive.saturating_sub(start_idx));
     for idx_0 in start_idx..end_exclusive {
+        let attr_idx = idx_0.saturating_sub(start_idx);
         let origin_id = attributed
-            .get(idx_0)
+            .get(attr_idx)
             .and_then(|opt| opt.as_ref())
             .unwrap_or(&rev_id);
         if !rev_meta.contains_key(origin_id) {
@@ -339,7 +350,12 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
 /// Prints the verified raw bytes of a file at a revision to stdout.
 pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
+    let names = tree_path::repo_names(
+        repo.root(),
+        ctx.work_dir(),
+        &args.path,
+        repo.config().case_insensitive,
+    )?;
     let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
@@ -358,14 +374,27 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Err(KernelError::InvalidParams("path is not a file").into());
     }
 
-    let bytes = read_file(repo.store(), &target_id)?;
-    write_raw_stdout(&bytes)
+    let mut reader = open_file(repo.store(), &target_id)?;
+    let mut out = io::stdout().lock();
+    while let Some(chunk) = reader.next_chunk()? {
+        match out.write_all(chunk) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
+            Err(e) => return Err(io_err(PathBuf::from("stdout"), e)),
+        }
+    }
+    Ok(())
 }
 
 /// Lists tracked files in a revision tree in deterministic sorted order.
 pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
+    let filters = normalize_path_filters(
+        repo.root(),
+        ctx.work_dir(),
+        &args.paths,
+        repo.config().case_insensitive,
+    )?;
     let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
@@ -422,7 +451,12 @@ pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
 pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let matcher = PatternMatcher::compile(&args.pattern, args.fixed_strings, args.ignore_case)?;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
+    let filters = normalize_path_filters(
+        repo.root(),
+        ctx.work_dir(),
+        &args.paths,
+        repo.config().case_insensitive,
+    )?;
     let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
@@ -450,22 +484,21 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
                         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
                             continue;
                         }
-                        let bytes = read_file(repo.store(), &entry.target)?;
-                        if is_binary_content(&bytes) {
-                            continue;
-                        }
                         let path_str = bytes_to_json_str(path);
-                        for (idx_0, line) in split_lines(&bytes).into_iter().enumerate() {
-                            if matcher.is_match(line) {
-                                let line_no = u64::try_from(idx_0.saturating_add(1)).unwrap_or(0);
+                        search_file_streaming(
+                            repo.store(),
+                            &entry.target,
+                            &matcher,
+                            |line_no, line| {
+                                let line_no = u64::try_from(line_no).unwrap_or(0);
                                 let line_str = bytes_to_json_str(line);
                                 arr.object(|m| {
                                     m.field_str("path", &path_str);
                                     m.field_u64("line_number", line_no);
                                     m.field_str("line", &line_str);
                                 });
-                            }
-                        }
+                            },
+                        )?;
                     }
                     Ok(())
                 })?;
@@ -487,7 +520,8 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         return print(&out);
     }
 
-    let mut matches: Vec<(Vec<u8>, usize, Vec<u8>)> = Vec::new();
+    let style = ctx.presentation().style();
+    let mut out = String::new();
     let mut skipped_conflicted: Vec<&[u8]> = Vec::new();
     for (path, entry) in &entries {
         if !matches_any_filter(path, &filters) {
@@ -500,32 +534,22 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
         if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
             continue;
         }
-        let bytes = read_file(repo.store(), &entry.target)?;
-        if is_binary_content(&bytes) {
-            continue;
-        }
-        for (idx_0, line) in split_lines(&bytes).into_iter().enumerate() {
-            if matcher.is_match(line) {
-                matches.push((path.clone(), idx_0.saturating_add(1), line.to_vec()));
-            }
-        }
+        let styled_path = style.path(&escape(path));
+        search_file_streaming(repo.store(), &entry.target, &matcher, |line_no, line| {
+            let _ = writeln!(
+                out,
+                "{}:{}:{}",
+                styled_path,
+                style.line_number(&line_no.to_string()),
+                escape(line)
+            );
+        })?;
     }
 
     for path in &skipped_conflicted {
         eprintln!(
             "ord: warning: skipping conflicted path {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
             escape(path)
-        );
-    }
-    let style = ctx.presentation().style();
-    let mut out = String::new();
-    for (path, line_no, line) in &matches {
-        let _ = writeln!(
-            out,
-            "{}:{}:{}",
-            style.path(&escape(path)),
-            style.line_number(&line_no.to_string()),
-            escape(line)
         );
     }
     print_paged(&out, ctx)
@@ -546,15 +570,20 @@ struct BlameNode {
 }
 
 /// Walks the revision DAG in reverse topological order (children before parents)
-/// to attribute every line `0..line_count` of `names` at `target_rev` to the
+/// to attribute every line in `target_range` of `names` at `target_rev` to the
 /// revision that introduced it.
 fn blame_dag<S: ObjectStore>(
     repo: &Repo,
     listing: &Listing<'_, S>,
     target_rev: &ObjectId,
     names: &[Vec<u8>],
-    line_count: usize,
+    target_range: Range<usize>,
 ) -> Result<Vec<Option<ObjectId>>, CliError> {
+    let blame_len = target_range.end.saturating_sub(target_range.start);
+    if blame_len == 0 {
+        return Ok(Vec::new());
+    }
+
     // Phase 1: discover reachable ancestor subgraph where `names` exists as a regular file.
     let mut nodes: HashMap<ObjectId, BlameNode> = HashMap::new();
     let mut in_degree: HashMap<ObjectId, usize> = HashMap::new();
@@ -594,13 +623,13 @@ fn blame_dag<S: ObjectStore>(
     // Phase 2: Kahn's topological traversal propagating unattributed lines to parents.
     let mut active: HashMap<ObjectId, BTreeMap<usize, Vec<usize>>> = HashMap::new();
     let mut initial_lines: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for i in 0..line_count {
-        initial_lines.insert(i, vec![i]);
+    for line_idx in target_range.clone() {
+        initial_lines.insert(line_idx, vec![line_idx.saturating_sub(target_range.start)]);
     }
     active.insert(target_rev.clone(), initial_lines);
 
-    let mut blame: Vec<Option<ObjectId>> = vec![None; line_count];
-    let mut blob_cache: HashMap<ObjectId, Vec<u8>> = HashMap::new();
+    let mut blame: Vec<Option<ObjectId>> = vec![None; blame_len];
+    let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
 
     let mut ready: VecDeque<ObjectId> = VecDeque::new();
     for (id, &deg) in &in_degree {
@@ -610,6 +639,9 @@ fn blame_dag<S: ObjectStore>(
     }
 
     while let Some(rev_id) = ready.pop_front() {
+        if active.is_empty() {
+            break;
+        }
         let Some(node) = nodes.get(&rev_id) else {
             continue;
         };
@@ -645,44 +677,32 @@ fn blame_dag<S: ObjectStore>(
 
         // Diff against each parent in order; lines matching a parent pass to it.
         if !node.parents.is_empty() {
-            if !blob_cache.contains_key(&node.blob_id) {
-                let bytes = read_file(repo.store(), &node.blob_id)?;
-                blob_cache.insert(node.blob_id.clone(), bytes);
-            }
-            for parent_id in &node.parents {
-                if pending.is_empty() {
-                    break;
-                }
-                let Some(p_node) = nodes.get(parent_id) else {
-                    continue;
-                };
-                if !blob_cache.contains_key(&p_node.blob_id) {
-                    let bytes = read_file(repo.store(), &p_node.blob_id)?;
-                    blob_cache.insert(p_node.blob_id.clone(), bytes);
-                }
-                let Some(child_bytes) = blob_cache.get(&node.blob_id) else {
-                    continue;
-                };
-                if is_binary_content(child_bytes) {
-                    break;
-                }
-                let Some(parent_bytes) = blob_cache.get(&p_node.blob_id) else {
-                    continue;
-                };
-                if is_binary_content(parent_bytes) {
-                    continue;
-                }
-                let parent_lines = split_lines(parent_bytes);
-                let child_lines = split_lines(child_bytes);
-                let matched = match_lines(&parent_lines, &child_lines);
+            let child_bytes = blob_cache.get_or_load(repo.store(), &node.blob_id)?;
+            if !is_binary_content(&child_bytes) {
+                let child_lines = split_lines(&child_bytes);
+                for parent_id in &node.parents {
+                    if pending.is_empty() {
+                        break;
+                    }
+                    let Some(p_node) = nodes.get(parent_id) else {
+                        continue;
+                    };
+                    let parent_bytes = blob_cache.get_or_load(repo.store(), &p_node.blob_id)?;
+                    if is_binary_content(&parent_bytes) {
+                        continue;
+                    }
+                    let parent_lines = split_lines(&parent_bytes);
+                    let matched = match_lines(&parent_lines, &child_lines);
 
-                let parent_entry = active.entry(parent_id.clone()).or_default();
-                for (parent_line_idx, child_line_idx) in matched {
-                    if let Some(targets) = pending.remove(&child_line_idx) {
-                        parent_entry
-                            .entry(parent_line_idx)
-                            .or_default()
-                            .extend(targets);
+                    for (parent_line_idx, child_line_idx) in matched {
+                        if let Some(targets) = pending.remove(&child_line_idx) {
+                            active
+                                .entry(parent_id.clone())
+                                .or_default()
+                                .entry(parent_line_idx)
+                                .or_default()
+                                .extend(targets);
+                        }
                     }
                 }
             }
@@ -775,10 +795,18 @@ fn normalize_path_filters(
     root: &Path,
     cwd: &Path,
     paths: &[PathBuf],
+    case_insensitive: bool,
 ) -> Result<Vec<Vec<u8>>, CliError> {
     paths
         .iter()
-        .map(|p| Ok(join_names(&tree_path::repo_names(root, cwd, p)?)))
+        .map(|p| {
+            Ok(join_names(&tree_path::repo_names(
+                root,
+                cwd,
+                p,
+                case_insensitive,
+            )?))
+        })
         .collect()
 }
 
@@ -851,6 +879,91 @@ fn parse_line_range(spec: &str) -> Result<(usize, usize), CliError> {
     Ok((start, end))
 }
 
+/// Streams a tracked file chunk-by-chunk, skipping binary files after
+/// inspecting at most [`BINARY_SNIFF_LEN`] leading bytes, and matching text
+/// lines across chunk boundaries with identical line-splitting semantics to
+/// [`split_lines`].
+fn search_file_streaming(
+    store: &dyn ObjectStore,
+    target: &ObjectId,
+    matcher: &PatternMatcher,
+    mut on_match: impl FnMut(usize, &[u8]),
+) -> Result<(), CliError> {
+    let mut reader = open_file(store, target)?;
+    let Some(first) = reader.next_chunk()? else {
+        return Ok(());
+    };
+
+    let mut line_buf: Vec<u8> = Vec::new();
+    let mut line_no: usize = 0;
+
+    if first.len() >= BINARY_SNIFF_LEN {
+        if is_binary_content(first) {
+            return Ok(());
+        }
+        feed_search_chunk(first, matcher, &mut line_buf, &mut line_no, &mut on_match);
+    } else {
+        let mut prefix = first.to_vec();
+        while prefix.len() < BINARY_SNIFF_LEN {
+            let Some(chunk) = reader.next_chunk()? else {
+                break;
+            };
+            prefix.extend_from_slice(chunk);
+        }
+        if is_binary_content(&prefix) {
+            return Ok(());
+        }
+        feed_search_chunk(&prefix, matcher, &mut line_buf, &mut line_no, &mut on_match);
+    }
+
+    while let Some(chunk) = reader.next_chunk()? {
+        feed_search_chunk(chunk, matcher, &mut line_buf, &mut line_no, &mut on_match);
+    }
+
+    if !line_buf.is_empty() {
+        let line = line_buf.strip_suffix(b"\r").unwrap_or(&line_buf);
+        line_no = line_no.saturating_add(1);
+        if matcher.is_match(line) {
+            on_match(line_no, line);
+        }
+    }
+    Ok(())
+}
+
+fn feed_search_chunk(
+    chunk: &[u8],
+    matcher: &PatternMatcher,
+    line_buf: &mut Vec<u8>,
+    line_no: &mut usize,
+    on_match: &mut impl FnMut(usize, &[u8]),
+) {
+    let mut rest = chunk;
+    while let Some(pos) = rest.iter().position(|&b| b == b'\n') {
+        let (head, after_nl) = match rest.split_at_checked(pos) {
+            Some((h, tail)) => (h, tail.get(1..).unwrap_or_default()),
+            None => break,
+        };
+        *line_no = line_no.saturating_add(1);
+        if line_buf.is_empty() {
+            let line = head.strip_suffix(b"\r").unwrap_or(head);
+            if matcher.is_match(line) {
+                on_match(*line_no, line);
+            }
+        } else {
+            line_buf.extend_from_slice(head);
+            let line = line_buf.strip_suffix(b"\r").unwrap_or(line_buf);
+            if matcher.is_match(line) {
+                on_match(*line_no, line);
+            }
+            line_buf.clear();
+        }
+        rest = after_nl;
+    }
+    if !rest.is_empty() {
+        line_buf.extend_from_slice(rest);
+    }
+}
+
 fn bytes_to_json_str(bytes: &[u8]) -> Cow<'_, str> {
     match std::str::from_utf8(bytes) {
         Ok(text) => Cow::Borrowed(text),
@@ -858,45 +971,5 @@ fn bytes_to_json_str(bytes: &[u8]) -> Cow<'_, str> {
     }
 }
 
-fn write_raw_stdout(bytes: &[u8]) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    match out.write_all(bytes) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
-        Err(e) => Err(io_err(PathBuf::from("stdout"), e)),
-    }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn split_lines_handles_empty_lf_crlf_and_no_trailing_newline() {
-        assert!(split_lines(b"").is_empty());
-        assert_eq!(split_lines(b"\n"), vec![&b""[..]]);
-        assert_eq!(split_lines(b"a\nb\n"), vec![&b"a"[..], &b"b"[..]]);
-        assert_eq!(split_lines(b"a\r\nb\r\n"), vec![&b"a"[..], &b"b"[..]]);
-        assert_eq!(split_lines(b"a\nb"), vec![&b"a"[..], &b"b"[..]]);
-    }
-
-    #[test]
-    fn parse_line_range_validates_bounds() {
-        assert_eq!(parse_line_range("1,5").unwrap(), (1, 5));
-        assert_eq!(parse_line_range("3,3").unwrap(), (3, 3));
-        assert!(parse_line_range("0,5").is_err());
-        assert!(parse_line_range("5,3").is_err());
-        assert!(parse_line_range("1").is_err());
-        assert!(parse_line_range("a,b").is_err());
-    }
-
-    #[test]
-    fn path_filter_matches_exact_file_and_directory_prefix() {
-        let filters = vec![b"src".to_vec()];
-        assert!(matches_any_filter(b"src", &filters));
-        assert!(matches_any_filter(b"src/lib.rs", &filters));
-        assert!(!matches_any_filter(b"src2/lib.rs", &filters));
-        assert!(matches_any_filter(b"anything", &[]));
-        assert!(matches_any_filter(b"anything", &[Vec::new()]));
-    }
-}
+mod tests;

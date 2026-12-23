@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, Metadata};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::keys::Signer;
@@ -12,7 +12,7 @@ use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::portable::Problem;
 use pqvcs_cli::wc::scan::*;
 use pqvcs_cli::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
-use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
+use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitLink, ObjectFormat};
@@ -26,7 +26,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::common::lib_fixture::{
-    fixture, init, isolate_git_env, EnvGuard, Fixture, GitTestDir, OpsTestDir as TestDir,
+    blob, init, isolate_git_env, root, setup, snap_report as snap, write, EnvGuard, Fixture,
+    GitTestDir, OpsTestDir as TestDir,
 };
 
 const MAX_EXCLUDE_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -45,12 +46,6 @@ fn flatten(
 ) -> Result<(), CliError> {
     crate::common::lib_fixture::flatten_tree(store, tree, b"", out);
     Ok(())
-}
-
-fn setup() -> Fixture {
-    let mut f = fixture();
-    init(&mut f);
-    f
 }
 
 fn logical_units(path: &Path) -> usize {
@@ -75,16 +70,6 @@ fn setup_long_root() -> Fixture {
     };
     init(&mut f);
     f
-}
-
-fn root(f: &Fixture) -> PathBuf {
-    f.repo.root().to_path_buf()
-}
-
-fn write(f: &Fixture, path: &str, bytes: &[u8]) {
-    let p = root(f).join(path);
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, bytes).unwrap();
 }
 
 /// Whether writing `path` creates a directory entry a scan can see. Some
@@ -113,10 +98,6 @@ fn visible_file_supported(path: &str) -> bool {
         );
     }
     visible
-}
-
-fn snap(f: &mut Fixture) -> SnapshotReport {
-    snap_with(f, &[])
 }
 
 fn snap_with(f: &mut Fixture, include: &[&str]) -> SnapshotReport {
@@ -191,16 +172,6 @@ fn set_tree(f: &mut Fixture, entries: &[(&str, Entry)]) {
     .unwrap();
 }
 
-fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
-    store_file(
-        f.repo.store(),
-        HashAlgorithm::Sha384,
-        bytes,
-        &ChunkerParams::default(),
-    )
-    .unwrap()
-}
-
 fn state(f: &Fixture) -> WcState {
     WcState::load(&f.repo).unwrap()
 }
@@ -227,6 +198,7 @@ fn put_record(f: &Fixture, path: &str, state: PathState) {
             state,
             size: meta.as_ref().map_or(0, Metadata::len),
             mtime_ns: meta.as_ref().map_or(0, mtime_ns),
+            fingerprint: None,
         },
     );
     s.save(&f.repo).unwrap();
@@ -355,12 +327,12 @@ fn skips_repository_dirs_ignored_untracked_paths_and_bad_names() {
     write(&f, "src/local", b"ignored");
     write(&f, "src/main.rs", b"fn main() {}");
     write(&f, ".git/config", b"x");
-    write(&f, "sub/.sor/config", b"x");
+    write(&f, "sub/.ord/config", b"x");
     write(&f, "sub/file", b"x");
-    write(&f, ".sor-init-abc/config", b"x");
+    write(&f, ".ord-init-abc/config", b"x");
     write(
         &f,
-        "deep/.sor-init-abc",
+        "deep/.ord-init-abc",
         b"kept: only the root's are skipped",
     );
     let r = snap(&mut f);
@@ -370,7 +342,7 @@ fn skips_repository_dirs_ignored_untracked_paths_and_bad_names() {
         paths,
         [
             ".gitignore",
-            "deep/.sor-init-abc",
+            "deep/.ord-init-abc",
             "src/.gitignore",
             "src/main.rs",
             "tracked.log"
@@ -507,7 +479,7 @@ fn include_case_aliases_follow_repo_case_sensitivity() {
         } = f;
         let root_path = repo.root().to_path_buf();
         drop(repo);
-        let config_path = root_path.join(".sor/config");
+        let config_path = root_path.join(".ord/config");
         let text = fs::read_to_string(&config_path).unwrap();
         let updated = if ci {
             text.replace("case_insensitive = false", "case_insensitive = true")
@@ -554,6 +526,7 @@ fn fast_path_reuses_the_record_only_two_seconds_after_the_mtime() {
                 }),
                 size: meta.len(),
                 mtime_ns: mtime_ns(&meta),
+                fingerprint: None,
             },
         );
         s
@@ -1095,16 +1068,16 @@ fn git_excludes_apply_only_when_colocated() {
     let mut f = setup();
     write(&f, ".git/info/exclude", b"*.log\n");
     write(&f, "a.log", b"a");
-    // Not colocated, `.sor/git/config` missing: the Snapshot reads no Git
+    // Not colocated, `.ord/git/config` missing: the Snapshot reads no Git
     // file and the log file stays (Requirement 5.1).
     snap(&mut f);
     assert_eq!(tree(&f)["a.log"], file("a"));
-    // Colocation writes `.sor/git/config` (Requirement 4.4); from then on
+    // Colocation writes `.ord/git/config` (Requirement 4.4); from then on
     // `.git/info/exclude` keeps new files out, but a recorded path stays.
     init_git_repo(&f);
     write(
         &f,
-        ".sor/git/config",
+        ".ord/git/config",
         b"format = 1\nobject_format = sha384\n",
     );
     write(&f, "b.log", b"b");
@@ -1124,7 +1097,7 @@ fn core_excludes_file_applies_when_colocated() {
     let mut env = EnvGuard::new();
     isolate_git_env(&mut env, home.path());
     let mut f = setup();
-    write(&f, ".sor/git/config", b"format = 1\n");
+    write(&f, ".ord/git/config", b"format = 1\n");
     // Colocation needs `.git` to be a directory too (Requirement 4.4).
     fs::create_dir_all(root(&f).join(".git")).unwrap();
     init_git_repo(&f);
@@ -1167,7 +1140,7 @@ fn an_unreadable_exclude_file_keeps_the_working_copy() {
     // Colocated, with a `.git/info/exclude` that is a directory, so it
     // can't be read: its patterns are missing, so the whole working copy
     // is kept as it was.
-    write(&f, ".sor/git/config", b"format = 1\n");
+    write(&f, ".ord/git/config", b"format = 1\n");
     fs::create_dir_all(root(&f).join(".git").join("info").join("exclude")).unwrap();
     init_git_repo(&f);
     write(&f, "a", b"two");
@@ -1197,7 +1170,7 @@ mod git_tests {
     }
 
     fn mark_colocated(f: &Fixture) {
-        write(f, ".sor/git/config", b"format = 1\nobject_format = sha1\n");
+        write(f, ".ord/git/config", b"format = 1\nobject_format = sha1\n");
     }
 
     #[test]
@@ -1315,7 +1288,7 @@ mod git_tests {
 
         // The same index bit is not a sparse-checkout rule when the Bridge
         // made it itself; then WC_State alone decides whether to keep it.
-        write(&f, ".sor/git/skip-worktree", b"sparse/keep\0");
+        write(&f, ".ord/git/skip-worktree", b"sparse/keep\0");
         let r = snap(&mut f);
         assert!(r.op.is_some());
         assert!(!tree(&f).contains_key("sparse/keep"));
@@ -1379,7 +1352,7 @@ mod git_tests {
         assert_eq!(r.op, None, "the sparse file enables the mark");
         assert_eq!(tree(&f)["sparse/keep"], file("base"));
         assert!(
-            root(&f).join(".sor/git/config-cache").is_file(),
+            root(&f).join(".ord/git/config-cache").is_file(),
             "test setup: the second snapshot must use the config cache"
         );
 
@@ -1446,7 +1419,7 @@ fn add_excludes_rejects_oversized_and_non_regular_files_and_allows_symlinked_exc
     isolate_git_env(&mut env, home.path());
     let mut f = setup();
     init_git_repo(&f);
-    write(&f, ".sor/git/config", b"format = 1\nobject_format = sha1\n");
+    write(&f, ".ord/git/config", b"format = 1\nobject_format = sha1\n");
 
     // Oversized .git/info/exclude fails closed with Warning::Unreadable.
     let info_exclude = root(&f).join(".git/info/exclude");
@@ -1468,11 +1441,18 @@ fn add_excludes_rejects_oversized_and_non_regular_files_and_allows_symlinked_exc
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
+        let mkfifo = |path: &std::path::Path| {
+            let status = std::process::Command::new("mkfifo")
+                .args(["-m", "0600"])
+                .arg(path)
+                .status()
+                .expect("invoke mkfifo");
+            assert!(status.success(), "mkfifo failed for {}", path.display());
+        };
 
         // FIFO .git/info/exclude does not hang and warns Unreadable.
-        mkfifoat(CWD, &info_exclude, Mode::RUSR | Mode::WUSR).unwrap();
+        mkfifo(&info_exclude);
         let report = snap(&mut f);
         assert!(report
             .warnings
@@ -1505,7 +1485,7 @@ fn add_excludes_rejects_oversized_and_non_regular_files_and_allows_symlinked_exc
 
         // core.excludesFile symlinked to a FIFO does not hang and warns Unreadable.
         let fifo_excl = home.path().join("fifo-excludes");
-        mkfifoat(CWD, &fifo_excl, Mode::RUSR | Mode::WUSR).unwrap();
+        mkfifo(&fifo_excl);
         fs::remove_file(&xdg_ignore).unwrap();
         symlink(&fifo_excl, &xdg_ignore).unwrap();
         let report = snap(&mut f);

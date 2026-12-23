@@ -3,7 +3,6 @@
 //! `verify`, and `ord verify --trusted-only`.
 
 use std::fs;
-use std::process::Output;
 
 use pqvcs_cli::keys::{ensure_signer_file, signer_path, Signer};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -13,15 +12,7 @@ use pqvcs_kernel::history::{ChangeId, EntryKind};
 use pqvcs_kernel::record::{op_type, PublicKeyFile};
 
 use crate::common::fixture::{Built, By, Hist, Item};
-use crate::common::{ok_output as ok, OrdHarness};
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
-}
+use crate::common::{ok_output as ok, stderr, stdout, OrdHarness};
 
 #[test]
 fn export_and_trust_across_two_devices_installs_signer_and_lists_json() {
@@ -41,7 +32,7 @@ fn export_and_trust_across_two_devices_installs_signer_and_lists_json() {
     let raw_text = String::from_utf8_lossy(&file_bytes);
     assert!(!raw_text.contains("pqvcs/secretkey"));
 
-    // Exporting by explicit Key_ID from `.sor/signers/` produces the same bytes.
+    // Exporting by explicit Key_ID from `.ord/signers/` produces the same bytes.
     let by_id = ok(laptop.run(["key", "export", &laptop_id]));
     assert_eq!(by_id.stdout, file_bytes);
 
@@ -58,8 +49,8 @@ fn export_and_trust_across_two_devices_installs_signer_and_lists_json() {
     assert!(stdout(&trust_out).contains(&laptop_id));
     assert!(stdout(&trust_out).contains("laptop"));
 
-    // Signer file was installed in desktop's `.sor/signers/<key_id>`.
-    let installed = desktop.work().join(".sor").join("signers").join(&laptop_id);
+    // Signer file was installed in desktop's `.ord/signers/<key_id>`.
+    let installed = desktop.work().join(".ord").join("signers").join(&laptop_id);
     assert!(installed.is_file(), "expected signer file at {installed:?}");
     assert_eq!(fs::read(&installed).unwrap(), file_bytes);
 
@@ -321,12 +312,12 @@ fn untrust_keeps_signer_file_and_verify_trusted_only_checks_device_and_agent_del
         "{ok_json}"
     );
 
-    // Untrust `other`: signer file remains in `.sor/signers/`, plain `ord verify`
+    // Untrust `other`: signer file remains in `.ord/signers/`, plain `ord verify`
     // still succeeds, and `ord verify --trusted-only` rejects it.
     ok(sor.run(["key", "untrust", &other_hex]));
     assert!(
         other_signer_file.is_file(),
-        "untrust must not delete .sor/signers/<key_id>"
+        "untrust must not delete .ord/signers/<key_id>"
     );
     let plain_verify = ok(sor.run(["verify"]));
     assert!(stdout(&plain_verify).contains(&format!("  {other_hex} device (laptop, untrusted)\n")));

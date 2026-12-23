@@ -26,12 +26,13 @@ use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
+use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
-use crate::commands::{status, undo_run, verify, RunContext};
+use crate::commands::{undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice};
@@ -89,7 +90,7 @@ enum Command {
     /// Create a repository in the current or target directory.
     Init(InitArgs),
     /// Show what changed in the working copy.
-    Status,
+    Status(StatusArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
@@ -116,7 +117,7 @@ enum Command {
     Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
-    /// Inspect or update repository configuration in `.sor/config`.
+    /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
     Config(ConfigCommand),
     /// Create, warrant, verify, protect, or show proof bundles.
@@ -200,7 +201,7 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
         FastPath::Status => (
             RunContext::current().and_then(|ctx| {
                 let presentation = Presentation::resolve(ColorChoice::Auto, false, None, false);
-                status::status(&ctx.with_presentation(presentation))
+                status::status(&StatusArgs::default(), &ctx.with_presentation(presentation))
             }),
             None,
         ),
@@ -249,7 +250,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         .with_presentation(presentation);
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
-        Command::Status => status::status(&ctx),
+        Command::Status(a) => status::status(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
@@ -280,6 +281,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Status(args) if args.json => Some("status"),
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
         Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),

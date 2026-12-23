@@ -51,16 +51,7 @@ const VERIFY_SHARD_SEEDS: [u64; 8] = [
 const VERIFY_SHARD_OFFSET: usize = 4;
 
 fn shard_case_count(shard: usize) -> u32 {
-    u32::try_from(
-        crate::common::shard_indices_with_offset(
-            crate::common::cases(CASES),
-            shard,
-            VERIFY_SHARD_SEEDS.len(),
-            VERIFY_SHARD_OFFSET,
-        )
-        .len(),
-    )
-    .expect("shard case count fits in u32")
+    crate::common::shard_case_count(CASES, shard, VERIFY_SHARD_SEEDS.len(), VERIFY_SHARD_OFFSET)
 }
 
 fn verify_config(shard: usize, test_name: &'static str) -> ProptestConfig {
@@ -374,7 +365,7 @@ fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
     // The links, read independently from the log: first output to next
     // first input, and each record's previous hash is its predecessor's
     // payload hash (the zero hash first), never covering the signature.
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let bodies = frames(&oplog);
     assert_eq!(bodies.len(), n);
     let decoded: Vec<_> = bodies.iter().map(|b| decode(b)).collect();
@@ -396,7 +387,7 @@ fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
     // the entire log for each variant and restoring each other file after use.
     let to = dir.path().join("tampered");
     copy_dir(&root, &to);
-    let log = to.join(".sor/oplog");
+    let log = to.join(".ord/oplog");
 
     // 1. One changed byte in one Operation's payload.
     {
@@ -481,7 +472,7 @@ fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
         ids.sort_by_key(|id| id.render());
         let id = (*p.object.get(&ids)).clone();
         let expected = first_reach[&id] as u64;
-        let store = FsStore::new(to.join(".sor"), hash);
+        let store = FsStore::new(to.join(".ord"), hash);
         let path = store.object_path(&id);
         if p.object_remove {
             std::fs::remove_file(&path).unwrap();
@@ -497,7 +488,7 @@ fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
             "object {}",
             id.render()
         );
-        let original = FsStore::new(root.join(".sor"), hash);
+        let original = FsStore::new(root.join(".ord"), hash);
         std::fs::copy(original.object_path(&id), &path).unwrap();
     }
 

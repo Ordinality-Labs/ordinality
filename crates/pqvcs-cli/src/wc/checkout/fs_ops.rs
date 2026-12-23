@@ -11,12 +11,13 @@ use std::io::{self, Write};
 use std::os::fd::BorrowedFd;
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::chunk::read_file_to_writer;
 #[cfg(unix)]
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 #[cfg(unix)]
 use rustix::fs::{
-    fstat, mkdirat, openat, readlinkat, statat, unlinkat, AtFlags, FileType, Mode as FsMode,
-    OFlags, Stat as UnixStat,
+    fstat, openat, readlinkat, statat, unlinkat, AtFlags, FileType, Mode as FsMode, OFlags,
+    Stat as UnixStat,
 };
 #[cfg(unix)]
 use rustix::io::Errno;
@@ -31,8 +32,9 @@ impl<'a> Ctx<'a> {
     /// Path-based fallback for `inspect` on non-Unix platforms (and non-Linux
     /// Unix when an ancestor directory is search-only).
     #[cfg(not(target_os = "linux"))]
-    pub(super) fn inspect_via_path(
+    pub(super) fn inspect_via_path_with_store(
         &mut self,
+        store: &dyn ObjectStore,
         path: &[u8],
         with_content: bool,
     ) -> Result<Disk, CliError> {
@@ -79,7 +81,7 @@ impl<'a> Ctx<'a> {
             Disk::Link {
                 stat,
                 content: if with_content {
-                    self.content(path, &abs, &m, true)?
+                    self.content_with_store(store, path, &abs, &m, true)?
                 } else {
                     None
                 },
@@ -91,7 +93,7 @@ impl<'a> Ctx<'a> {
             Disk::File {
                 stat,
                 content: if with_content {
-                    self.content(path, &abs, &m, false)?
+                    self.content_with_store(store, path, &abs, &m, false)?
                 } else {
                     None
                 },
@@ -106,6 +108,7 @@ impl<'a> Ctx<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn inspect_unix_stat(
         repo: &Repo,
+        store: &dyn ObjectStore,
         old: &WcState,
         params: &ChunkerParams,
         parent_fd: BorrowedFd<'_>,
@@ -122,7 +125,7 @@ impl<'a> Ctx<'a> {
                 let content = if with_content {
                     match readlinkat(parent_fd, name_os, Vec::new()) {
                         Ok(target) => Some(store_file(
-                            repo.store(),
+                            store,
                             repo.config().hash,
                             &target.into_bytes(),
                             params,
@@ -155,9 +158,116 @@ impl<'a> Ctx<'a> {
     /// Looks at the disk at `path`, walking its parents without following
     /// any link. `with_content` also stores what a file or link holds.
     pub(super) fn inspect(&mut self, path: &[u8], with_content: bool) -> Result<Disk, CliError> {
+        let store = self.repo.store();
+        self.inspect_with_store(store, path, with_content)
+    }
+
+    /// Like [`Self::inspect`], writing any stored objects into `store` (for
+    /// example an [`FsStoreBatch`] during Step 3 prepass or Step 4 rescue).
+    pub(super) fn inspect_with_store(
+        &mut self,
+        store: &dyn ObjectStore,
+        path: &[u8],
+        with_content: bool,
+    ) -> Result<Disk, CliError> {
+        self.inspect_with_store_inner(store, path, with_content, true)
+    }
+
+    /// Attempts to satisfy Step 3 regular-file inspection via a single
+    /// `statat(SYMLINK_NOFOLLOW)` when `.ord/wc-state` recorded a settled
+    /// strong Unix fingerprint `(dev, ino, size, mtime_ns, ctime_ns, mode)` and
+    /// the recorded content object exists in the store.
+    #[cfg(unix)]
+    fn try_settled_prepass(
+        repo: &Repo,
+        old: &WcState,
+        observed_ns: u64,
+        prepass_files: &mut HashMap<Vec<u8>, PrepassFile>,
+        parent_fd: BorrowedFd<'_>,
+        name_os: &OsStr,
+        path: &[u8],
+    ) -> Result<Option<Disk>, CliError> {
+        let Some(rec) = old.records.get(path) else {
+            return Ok(None);
+        };
+        if matches!(
+            rec.state,
+            PathState::Normal(Entry {
+                kind: EntryKind::Symlink,
+                ..
+            })
+        ) {
+            return Ok(None);
+        }
+        let Some(rec_fp) = rec.fingerprint else {
+            return Ok(None);
+        };
+        let Some(recorded_id) = rec.state.disk_content() else {
+            return Ok(None);
+        };
+        if rec.mtime_ns == 0 || rec_fp.ctime_ns == 0 {
+            return Ok(None);
+        }
+        let old_written_ns = old.written_ms.checked_mul(1_000_000);
+        let threshold = rec_fp.ctime_ns.checked_add(FAST_PATH_MARGIN_NS);
+        let settled = matches!(
+            (threshold, old_written_ns),
+            (Some(t), Some(w)) if t < w && t < observed_ns
+        );
+        if !settled {
+            return Ok(None);
+        }
+        let Ok(st) = statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) else {
+            return Ok(None);
+        };
+        #[allow(clippy::unnecessary_cast)]
+        if FileType::from_raw_mode(st.st_mode as _) != FileType::RegularFile {
+            return Ok(None);
+        }
+        let fp = FileFingerprint::from_stat(&st);
+        if fp.dev != rec_fp.dev
+            || fp.ino != rec_fp.ino
+            || fp.size != rec.size
+            || fp.mtime_ns != rec.mtime_ns
+            || fp.ctime_ns != rec_fp.ctime_ns
+            || fp.mode != rec_fp.mode
+        {
+            return Ok(None);
+        }
+        let recorded_id = recorded_id.clone();
+        if !repo.store().contains(&recorded_id)? {
+            return Ok(None);
+        }
+        let stat = stat_of_unix(&st);
+        let exec = stat_exec_bit(&st);
+        let disk = Disk::File {
+            stat,
+            content: Some(recorded_id),
+            exec,
+        };
+        prepass_files.insert(
+            path.to_vec(),
+            PrepassFile {
+                fingerprint: fp,
+                observed_ns,
+                disk: disk.clone(),
+            },
+        );
+        note_settled_prepass_hit();
+        Ok(Some(disk))
+    }
+
+    fn inspect_with_store_inner(
+        &mut self,
+        store: &dyn ObjectStore,
+        path: &[u8],
+        with_content: bool,
+        allow_settled: bool,
+    ) -> Result<Disk, CliError> {
         #[cfg(not(unix))]
         {
-            self.inspect_via_path(path, with_content)
+            let _ = allow_settled;
+            self.inspect_via_path_with_store(store, path, with_content)
         }
         #[cfg(unix)]
         {
@@ -173,13 +283,16 @@ impl<'a> Ctx<'a> {
                 DirLookup::Unnameable | DirLookup::Absent => return Ok(Disk::Absent),
                 DirLookup::Blocked(a) => return Ok(Disk::Blocked(a)),
                 #[cfg(not(target_os = "linux"))]
-                DirLookup::SearchOnly => return self.inspect_via_path(path, with_content),
+                DirLookup::SearchOnly => {
+                    return self.inspect_via_path_with_store(store, path, with_content)
+                }
             };
 
             if !with_content {
                 return match statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
                     Ok(st) => Self::inspect_unix_stat(
                         repo,
+                        store,
                         &self.old,
                         &self.params,
                         parent_fd,
@@ -191,6 +304,20 @@ impl<'a> Ctx<'a> {
                     Err(Errno::NOENT) => Ok(Disk::Absent),
                     Err(e) => Err(io_err(&abs_path_or_root(root, path), io::Error::from(e))),
                 };
+            }
+
+            if allow_settled {
+                if let Some(disk) = Self::try_settled_prepass(
+                    repo,
+                    &self.old,
+                    self.observed_ns,
+                    &mut self.prepass_files,
+                    parent_fd,
+                    name_os,
+                    path,
+                )? {
+                    return Ok(disk);
+                }
             }
 
             // Open regular files once via `openat(O_RDONLY | O_NOFOLLOW | O_CLOEXEC)`
@@ -218,12 +345,9 @@ impl<'a> Ctx<'a> {
                         let mut file = File::from(fd);
                         note_file_read();
                         let content = match file.read_to_end(&mut buf) {
-                            Ok(_) => Some(store_file(
-                                repo.store(),
-                                repo.config().hash,
-                                &buf,
-                                &self.params,
-                            )?),
+                            Ok(_) => {
+                                Some(store_file(store, repo.config().hash, &buf, &self.params)?)
+                            }
                             Err(_) => Self::recorded_content_in(
                                 &self.old, path, stat.len, stat.mtime, false,
                             ),
@@ -255,6 +379,7 @@ impl<'a> Ctx<'a> {
                         drop(fd);
                         Self::inspect_unix_stat(
                             repo,
+                            store,
                             &self.old,
                             &self.params,
                             parent_fd,
@@ -280,6 +405,7 @@ impl<'a> Ctx<'a> {
                     match statat(parent_fd, name_os, AtFlags::SYMLINK_NOFOLLOW) {
                         Ok(st) => Self::inspect_unix_stat(
                             repo,
+                            store,
                             &self.old,
                             &self.params,
                             parent_fd,
@@ -392,7 +518,8 @@ impl<'a> Ctx<'a> {
                 return Ok(Some(disk));
             }
         }
-        let disk = self.inspect(path, true)?;
+        let batch = self.repo.store().batch();
+        let disk = self.inspect_with_store_inner(&batch, path, true, false)?;
         match &disk {
             Disk::File { content, .. } | Disk::Link { content, .. } => {
                 let Some(id) = content.clone() else {
@@ -400,7 +527,10 @@ impl<'a> Ctx<'a> {
                 };
                 if !self.is_stored(path, &id) {
                     let entry = self.disk_entry(path, &disk);
-                    self.rescue(entry.map(|e| (path.to_vec(), e)).into_iter().collect())?;
+                    self.rescue_with_batch(
+                        batch,
+                        entry.map(|e| (path.to_vec(), e)).into_iter().collect(),
+                    )?;
                 }
                 self.known.insert(path.to_vec(), id);
                 Ok(Some(disk))
@@ -625,135 +755,6 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    /// Makes every parent of `path` a real directory (Requirement 9.3):
-    /// a missing one is created with `mkdirat`/`create_dir`; anything else is
-    /// removed first, as a link and never through it. `Err(reason)` when it
-    /// can't.
-    pub(super) fn make_parents(&mut self, path: &[u8]) -> Result<Result<(), Vec<u8>>, CliError> {
-        #[cfg(unix)]
-        {
-            let (parent, _) = split_last(path);
-            if parent.is_empty() {
-                return Ok(Ok(()));
-            }
-            let root = self.root().to_path_buf();
-            // Fast path: if the full parent chain is already verified and cached,
-            // no ancestor syscalls are needed.
-            match self.dir_cache.resolve(&root, parent)? {
-                DirLookup::Dir(_) => return Ok(Ok(())),
-                DirLookup::Unnameable => return Ok(Err(reason_of(Problem::NotUtf8))),
-                DirLookup::Absent | DirLookup::Blocked(_) => {}
-                #[cfg(not(target_os = "linux"))]
-                DirLookup::SearchOnly => return Ok(Ok(())),
-            }
-
-            let ancs: Vec<Vec<u8>> = ancestors(path).map(<[u8]>::to_vec).collect();
-            for a in ancs {
-                match self.dir_cache.resolve(&root, &a)? {
-                    DirLookup::Dir(_) => continue,
-                    DirLookup::Unnameable => return Ok(Err(reason_of(Problem::NotUtf8))),
-                    #[cfg(not(target_os = "linux"))]
-                    DirLookup::SearchOnly => continue,
-                    DirLookup::Blocked(blocker) => {
-                        if blocker != a {
-                            return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
-                        }
-                        if !self.clear_in_the_way(&a)? {
-                            return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
-                        }
-                    }
-                    DirLookup::Absent => {}
-                }
-                let Some(abs) = abs_path(&root, &a) else {
-                    return Ok(Err(reason_of(Problem::NotUtf8)));
-                };
-                self.persist_dirty_parent(&a)?;
-                let (anc_parent, comp) = split_last(&a);
-                let Some(comp_os) = os_name(comp) else {
-                    return Ok(Err(reason_of(Problem::NotUtf8)));
-                };
-                let mk_res = match self.dir_cache.resolve(&root, anc_parent)? {
-                    DirLookup::Dir(parent_fd) => mkdirat(
-                        parent_fd,
-                        comp_os,
-                        FsMode::RWXU | FsMode::RWXG | FsMode::RWXO,
-                    )
-                    .map_err(io::Error::from),
-                    #[cfg(not(target_os = "linux"))]
-                    DirLookup::SearchOnly => fs::create_dir(&abs),
-                    DirLookup::Unnameable => return Ok(Err(reason_of(Problem::NotUtf8))),
-                    DirLookup::Absent | DirLookup::Blocked(_) => {
-                        return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
-                    }
-                };
-                match mk_res {
-                    Ok(()) => {
-                        self.note_dirty_parent(&abs);
-                        self.note_listing(&a, true);
-                        // Cache the newly created directory FD immediately.
-                        let _ = self.dir_cache.resolve(&root, &a)?;
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                        match self.dir_cache.resolve(&root, &a)? {
-                            DirLookup::Dir(_) => {}
-                            #[cfg(not(target_os = "linux"))]
-                            DirLookup::SearchOnly => {}
-                            _ => return Ok(Err(reason::PATH_IN_THE_WAY.to_vec())),
-                        }
-                    }
-                    Err(e) => return Err(io_err(&abs, e)),
-                }
-            }
-            Ok(Ok(()))
-        }
-        #[cfg(not(unix))]
-        {
-            let root = self.root().to_path_buf();
-            let ancs: Vec<Vec<u8>> = ancestors(path).map(<[u8]>::to_vec).collect();
-            for a in ancs {
-                if self.dir_cache.is_verified(&a) {
-                    continue;
-                }
-                let Some(abs) = abs_path(&root, &a) else {
-                    return Ok(Err(reason_of(Problem::NotUtf8)));
-                };
-                note_ancestor_lookup();
-                match fs::symlink_metadata(&abs) {
-                    Ok(m) if is_real_dir(&m) => {
-                        if self.is_alias(&a)? {
-                            return Ok(Err(reason_of(Problem::ShortNameAlias)));
-                        }
-                        self.dir_cache.mark_verified(&a);
-                        continue;
-                    }
-                    Ok(_) => {
-                        if !self.clear_in_the_way(&a)? {
-                            return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
-                        }
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(io_err(&abs, e)),
-                }
-                self.persist_dirty_parent(&a)?;
-                match fs::create_dir(&abs) {
-                    Ok(()) => {
-                        self.dir_cache.mark_verified(&a);
-                        self.note_dirty_parent(&abs);
-                        self.note_listing(&a, true);
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                        if !fs::symlink_metadata(&abs).is_ok_and(|m| is_real_dir(&m)) {
-                            return Ok(Err(reason::PATH_IN_THE_WAY.to_vec()));
-                        }
-                        self.dir_cache.mark_verified(&a);
-                    }
-                    Err(e) => return Err(io_err(&abs, e)),
-                }
-            }
-            Ok(Ok(()))
-        }
-    }
-
     /// Stages `bytes` into a temporary file next to `abs` without calling
     /// `sync_all()` yet, returning the temporary path and open `File` handle
     /// so the caller can flush a batch concurrently before renaming
@@ -836,5 +837,136 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+    }
+    /// Streams a stored object's verified bytes directly into a staged
+    /// temporary file next to `abs` via [`read_file_to_writer`], without
+    /// buffering the whole file in memory. Removes the temporary file if
+    /// reading, verification, writing, or permission update fails mid-stream.
+    pub(super) fn stage_object_file(
+        &mut self,
+        path: &[u8],
+        abs: &Path,
+        target: &ObjectId,
+        exec: bool,
+    ) -> Result<Result<(PathBuf, File), io::Error>, CliError> {
+        struct TrackedWriter<'a> {
+            file: &'a mut File,
+            write_err: Option<io::Error>,
+        }
+
+        impl Write for TrackedWriter<'_> {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                match self.file.write(buf) {
+                    Ok(n) => Ok(n),
+                    Err(e) => {
+                        let kind = e.kind();
+                        let msg = e.to_string();
+                        self.write_err = Some(e);
+                        Err(io::Error::new(kind, msg))
+                    }
+                }
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.file.flush()
+            }
+        }
+
+        let temp = self.temp_path(abs);
+
+        #[cfg(unix)]
+        let (mut file, cleanup_via_fd) = {
+            let (parent, _) = split_last(path);
+            let Some(temp_name) = temp.file_name() else {
+                return Ok(Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "missing temp name",
+                )));
+            };
+            let root = self.repo.root();
+            match self.dir_cache.resolve(root, parent) {
+                Ok(DirLookup::Dir(parent_fd)) => match openat(
+                    parent_fd,
+                    temp_name,
+                    OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+                    FsMode::RUSR
+                        | FsMode::WUSR
+                        | FsMode::RGRP
+                        | FsMode::WGRP
+                        | FsMode::ROTH
+                        | FsMode::WOTH,
+                ) {
+                    Ok(fd) => (File::from(fd), true),
+                    Err(e) => return Ok(Err(io::Error::from(e))),
+                },
+                Ok(DirLookup::Absent | DirLookup::Unnameable | DirLookup::Blocked(_)) => {
+                    return Ok(Err(io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "parent absent",
+                    )));
+                }
+                #[cfg(not(target_os = "linux"))]
+                Ok(DirLookup::SearchOnly) => match File::create_new(&temp) {
+                    Ok(f) => (f, false),
+                    Err(e) => return Ok(Err(e)),
+                },
+                Err(CliError::Io { source, .. }) => return Ok(Err(source)),
+                Err(_) => {
+                    return Ok(Err(io::Error::other("failed to resolve parent directory")));
+                }
+            }
+        };
+
+        #[cfg(not(unix))]
+        let mut file = {
+            let _ = path;
+            match File::create_new(&temp) {
+                Ok(f) => f,
+                Err(e) => return Ok(Err(e)),
+            }
+        };
+
+        let cleanup = |ctx: &mut Self| {
+            #[cfg(not(unix))]
+            let _ = ctx;
+            #[cfg(unix)]
+            if cleanup_via_fd {
+                let (parent, _) = split_last(path);
+                if let Some(temp_name) = temp.file_name() {
+                    let root = ctx.repo.root();
+                    if let Ok(DirLookup::Dir(parent_fd)) = ctx.dir_cache.resolve(root, parent) {
+                        let _ = unlinkat(parent_fd, temp_name, AtFlags::empty());
+                        return;
+                    }
+                }
+            }
+            let _ = fs::remove_file(&temp);
+        };
+
+        let mut writer = TrackedWriter {
+            file: &mut file,
+            write_err: None,
+        };
+        let stream_res = read_file_to_writer(self.store(), target, &mut writer);
+        let write_err = writer.write_err;
+        if let Err(err) = stream_res {
+            drop(file);
+            cleanup(self);
+            if let Some(io_e) = write_err {
+                return Ok(Err(io_e));
+            }
+            return Err(err.into());
+        }
+        let exec_res = if cfg!(unix) && !exec {
+            Ok(())
+        } else {
+            set_exec(&file, exec)
+        };
+        if let Err(e) = exec_res {
+            drop(file);
+            cleanup(self);
+            return Ok(Err(e));
+        }
+        Ok(Ok((temp, file)))
     }
 }

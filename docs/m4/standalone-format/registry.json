@@ -227,7 +227,7 @@
       "rowClass": "format",
       "signer": "H delegator, never A",
       "source": "D: Event bodies and endorsements (scoped native delegation/v2); docs/format-spec/04-signed-records.md 4.6; R: 11.1; decision DW-06",
-      "sourceRowSha256": "7660afb96b2e31d8a74eeb7c167852bdfe8eaae52d66a986731b640b02dde06f",
+      "sourceRowSha256": "70350304a92c8434e8f569a5705fef55135e2666ccfdaa8ca3ab2988c8cf6d09",
       "tag": "pqvcs/delegation/v2\\0",
       "tagBytes": 20,
       "task": "1.18"
@@ -575,7 +575,7 @@
   "sourceWireTable": {
     "path": "docs/m4/approved-wire-table.json",
     "schema": "m4-approved-wire-table/v1",
-    "sha256": "eacf7f10b847d69400ae4ccaf3a3ed56906da7a4f3dd644ef5f139a5ede5ca38",
+    "sha256": "800f9d243ba722cac06d7db2bbdc1d9d1f56241cb0b8acb0332f493917ab425a",
     "specRevision": "f54ac66424d770302dee747409e1f2048fa5d5e9"
   },
   "status": "private-candidate"

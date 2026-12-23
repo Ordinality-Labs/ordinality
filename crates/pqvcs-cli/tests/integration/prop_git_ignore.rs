@@ -3,13 +3,13 @@
 //! For any set of `.gitignore` files, `.git/info/exclude` and
 //! `core.excludesFile` contents, and any untracked path, the CLI ignores the
 //! path exactly when `git check-ignore --no-index` does, and never records
-//! anything under `.sor` (Requirements 5.1, 5.2).
+//! anything under `.ord` (Requirements 5.1, 5.2).
 //!
 //! Task 4.1's colocation is not merged yet, so each case makes the
 //! Colocated_Git itself: a real `git init` beside a hand-written
-//! `.sor/git/config`, the Mark_Config of Requirement 4.4. The Snapshot is then
+//! `.ord/git/config`, the Mark_Config of Requirement 4.4. The Snapshot is then
 //! observed through `ord status`, whose `changes:` list is the Tree's paths, so
-//! one run covers the read of Git's exclude files and the hiding of `.sor` at
+//! one run covers the read of Git's exclude files and the hiding of `.ord` at
 //! once.
 
 use std::collections::BTreeSet;
@@ -35,15 +35,15 @@ const MAX_FILES: usize = 15;
 /// this test writes it by hand.
 const MARK_CONFIG: &str = "format = 1\nobject_format = sha1\n";
 
-/// Paths no ignore rule may let in: `.sor` holds the Repository's own files,
+/// Paths no ignore rule may let in: `.ord` holds the Repository's own files,
 /// which never belong in a Tree (Requirement 5.2).
-const SOR_PATHS: &[&str] = &[".sor/prop-probe/one", ".sor/prop-probe/two"];
+const SOR_PATHS: &[&str] = &[".ord/prop-probe/one", ".ord/prop-probe/two"];
 
 /// Git's private directory, which the Snapshot must skip as well.
 const GIT_DIR: &str = ".git";
 
 /// The Repository's own directory.
-const SOR_DIR: &str = ".sor";
+const SOR_DIR: &str = ".ord";
 
 /// Names a generated path can end in, chosen to overlap the pattern segments.
 const NAMES: &[&str] = &[
@@ -461,7 +461,7 @@ fn run_case(
     for path in &case.paths {
         write_file(&ord, path);
     }
-    // `.sor` holding files of its own is the one place the CLI must differ from
+    // `.ord` holding files of its own is the one place the CLI must differ from
     // Git, whose "no pattern matches" answer would record them; that half of
     // the property is Requirement 5.2, checked after the comparison.
     for path in SOR_PATHS {
@@ -544,9 +544,9 @@ fn ignore_rules_match_git_shard(shard: usize) {
         let init = run_ord(ord, &["init"]);
         assert_checked_action(&init, "ord init");
 
-        let mark = ord.work().join(".sor").join("git");
-        fs::create_dir_all(&mark).expect("create .sor/git");
-        fs::write(mark.join("config"), MARK_CONFIG).expect("write .sor/git/config");
+        let mark = ord.work().join(".ord").join("git");
+        fs::create_dir_all(&mark).expect("create .ord/git");
+        fs::write(mark.join("config"), MARK_CONFIG).expect("write .ord/git/config");
     });
     let ignored = AtomicUsize::new(0);
     let recorded = AtomicUsize::new(0);

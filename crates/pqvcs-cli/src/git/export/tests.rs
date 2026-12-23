@@ -257,7 +257,7 @@ mod export {
             b"Export Test <export@ord.invalid> 1700000000 +0000"
         );
         assert_eq!(body.committer, body.author);
-        assert_eq!(body.sor_change, Some(ChangeId([3; 16])));
+        assert_eq!(body.ord_change, Some(ChangeId([3; 16])));
         assert_eq!(body.message, b"revision 3\n");
         let expected = [
             (b"regular".as_slice(), 0o100644, b"one\ntwo\n".as_slice()),
@@ -333,7 +333,7 @@ mod export {
         let new_body = parse_commit_body(FORMAT, &new.body).unwrap();
         assert_eq!(new_body.author, parsed.author);
         assert_eq!(new_body.committer, parsed.committer);
-        assert_eq!(new_body.sor_change, parsed.sor_change);
+        assert_eq!(new_body.ord_change, parsed.ord_change);
         assert_eq!(new_body.message, parsed.message);
         assert_eq!(
             scratch.raw("blob", &get(&scratch.tree_of(&new_body.tree), b"file").id),
@@ -421,7 +421,7 @@ mod export {
         assert_eq!(blocked.commits[0].revision, independent);
         assert!(blocked.head.is_none());
         assert_eq!(blocked.updates.len(), 1);
-        assert_eq!(blocked.updates[0].name, b"refs/sor/parked/other%2Ftopic/2");
+        assert_eq!(blocked.updates[0].name, b"refs/ord/parked/other%2Ftopic/2");
         assert!(blocked
             .warnings
             .iter()
@@ -438,13 +438,13 @@ mod export {
         view: &View,
         revision: &ObjectId,
         tree: GitId,
-        parents: Vec<GitId>,
+        boundary_parents: Vec<GitId>,
         foreign: Vec<ForeignEntry>,
     ) -> GitId {
         let change: Change = load(&scratch.fixture.repo, revision).unwrap();
         let body = commit_body(&NewCommit {
             tree,
-            parents,
+            parents: boundary_parents.clone(),
             name: b"Original".to_vec(),
             email: b"original@ord.invalid".to_vec(),
             time_ms: 1000,
@@ -458,12 +458,13 @@ mod export {
             .writer()
             .write(GitObjectType::Commit, &body)
             .unwrap();
-        let record = GitCommitRecord::new(
+        let record = GitCommitRecord::with_boundary_parents(
             git.clone(),
             body,
             revision.clone(),
             Origin::Observed,
             foreign,
+            boundary_parents,
         )
         .unwrap();
         let record = store(&scratch.fixture.repo, &record).unwrap();
@@ -675,6 +676,7 @@ mod export {
         let mut scratch_attr = AttributeScratch::new(repo, &cfg);
         let mut objects = Objects {
             repo,
+            store: repo.store(),
             git: &scratch.git,
             cfg: &cfg,
             writer: scratch.writer(),
@@ -740,6 +742,7 @@ mod export {
         let mut scratch_attr = AttributeScratch::new(repo, &cfg);
         let mut objects = Objects {
             repo,
+            store: repo.store(),
             git: &scratch.git,
             cfg: &cfg,
             writer: scratch.writer(),
@@ -778,7 +781,7 @@ mod export {
         for _ in 0..300 {
             deep_path.extend_from_slice(b"d/");
         }
-        deep_path.extend_from_slice(b".sor");
+        deep_path.extend_from_slice(b".ord");
         let foreign = [ForeignEntry {
             path: deep_path,
             mode: 0o100644,
@@ -1104,6 +1107,163 @@ mod export {
         ));
     }
 
+    fn collect_object_files(objects_dir: &std::path::Path) -> BTreeSet<std::path::PathBuf> {
+        let mut out = BTreeSet::new();
+        let mut stack = vec![objects_dir.to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    out.insert(path);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn export_batch_reads_staged_parent_records_and_flushes_atomically() {
+        let mut scratch = Scratch::new();
+        let repo = &scratch.fixture.repo;
+        let tree1 = tree(
+            repo,
+            vec![entry(b"a.txt", EntryKind::File, blob(repo, b"v1\n"))],
+        );
+        let tree2 = tree(
+            repo,
+            vec![
+                entry(b"a.txt", EntryKind::File, blob(repo, b"v1\n")),
+                entry(b"b.txt", EntryKind::File, blob(repo, b"v2\n")),
+            ],
+        );
+        let tree3 = tree(
+            repo,
+            vec![
+                entry(b"a.txt", EntryKind::File, blob(repo, b"v1\n")),
+                entry(b"b.txt", EntryKind::File, blob(repo, b"v2\n")),
+                entry(b"c.txt", EntryKind::File, blob(repo, b"v3\n")),
+            ],
+        );
+        let rev1 = scratch.revision(1, &tree1, &[]);
+        let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+        let rev3 = scratch.revision(3, &tree3, std::slice::from_ref(&rev2));
+        scratch.save(&rev3, &[(b"main", &rev3)]);
+
+        // First exercise Exporter directly on an uncommitted FsStoreBatch so
+        // rev2 and rev3 must read rev1/rev2's staged GitCommitRecord via record_for.
+        let cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+        let mapping = mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
+        let wc = load::<View>(
+            &scratch.fixture.repo,
+            scratch.fixture.idx.current_view().unwrap(),
+        )
+        .unwrap()
+        .working_copy;
+        let batch = scratch.fixture.repo.store().batch();
+        let staged_records: Vec<ObjectId> = {
+            let mut exporter = Exporter {
+                objects: Objects {
+                    repo: &scratch.fixture.repo,
+                    store: &batch,
+                    git: &scratch.git,
+                    cfg: &cfg,
+                    writer: scratch.writer(),
+                    reader: None,
+                    checker: None,
+                },
+                attrs_loader: AttributesLoader::new(&scratch.fixture.repo, &cfg),
+                scratch: AttributeScratch::new(&scratch.fixture.repo, &cfg),
+                idx: &scratch.fixture.idx,
+                signer: &scratch.fixture.device,
+                mapping: &mapping,
+                resolved: HashMap::new(),
+                written: HashMap::new(),
+                commits: Vec::new(),
+            };
+            exporter.resolve(&rev3, &wc).unwrap();
+            assert_eq!(exporter.commits.len(), 3);
+            exporter.commits.iter().map(|c| c.record.clone()).collect()
+        };
+        for record_id in &staged_records {
+            assert!(batch.contains(record_id).unwrap());
+            assert!(
+                !scratch.fixture.repo.store().contains(record_id).unwrap(),
+                "staged GitCommitRecord must not be visible before finish()"
+            );
+        }
+        drop(batch);
+
+        // Now run export_with_config end-to-end and verify all 3 records are durable.
+        let report = export_with_config(
+            &scratch.fixture.repo,
+            &mut scratch.fixture.idx,
+            &scratch.fixture.device,
+            &mapping,
+            &scratch.git,
+            &cfg,
+            None,
+        )
+        .unwrap();
+        assert_eq!(report.commits.len(), 3);
+        for commit in &report.commits {
+            assert!(scratch
+                .fixture
+                .repo
+                .store()
+                .contains(&commit.record)
+                .unwrap());
+        }
+    }
+
+    #[test]
+    fn aborted_export_leaves_zero_stray_temp_files_or_uncommitted_records() {
+        let mut scratch = Scratch::new();
+        let repo = &scratch.fixture.repo;
+        let ok_tree = tree(
+            repo,
+            vec![entry(b"ok.txt", EntryKind::File, blob(repo, b"ok\n"))],
+        );
+        let ok_rev = scratch.revision(1, &ok_tree, &[]);
+
+        // Build a second revision whose tree exceeds the depth budget so
+        // ok_rev stages its GitCommitRecord into &batch, then bad_rev fails.
+        let file = blob(repo, b"deep\n");
+        let mut deep_tree = tree(repo, vec![entry(b"f.txt", EntryKind::File, file)]);
+        for _ in 0..300 {
+            deep_tree = tree(repo, vec![entry(b"d", EntryKind::Directory, deep_tree)]);
+        }
+        let bad_rev = scratch.revision(2, &deep_tree, std::slice::from_ref(&ok_rev));
+        scratch.save(&ok_rev, &[(b"main", &ok_rev), (b"broken", &bad_rev)]);
+
+        let cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+        let mapping = mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
+        let objects_dir = scratch.fixture.repo.dir().join("objects");
+        let before_objects = collect_object_files(&objects_dir);
+
+        let err = export_with_config(
+            &scratch.fixture.repo,
+            &mut scratch.fixture.idx,
+            &scratch.fixture.device,
+            &mapping,
+            &scratch.git,
+            &cfg,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err, CliError::Kernel(KernelError::Decode(_))));
+
+        let after_objects = collect_object_files(&objects_dir);
+        assert_eq!(
+            after_objects, before_objects,
+            "aborted batched export must not leave uncommitted records or temp files"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn rehydrate_commits_reuses_batch_sessions_across_chain() {
@@ -1182,7 +1342,6 @@ mod export {
             assert!(loose_object_exists(&git, &commit.git));
         }
     }
-
     #[test]
     fn sequential_export_skips_parent_tree_reads_and_reloads_disk_attributes_once() {
         let mut scratch = Scratch::new();
@@ -1837,6 +1996,154 @@ mod export {
                 .all(|u| !u.name.starts_with(b"refs/remotes/")),
             "export unexpectedly targeted a remote-tracking ref: {:?}",
             report2.updates
+        );
+    }
+
+    #[test]
+    fn plan_refs_skips_case_colliding_branches_on_ignorecase_files_backend() {
+        let mut scratch = Scratch::new();
+        let repo = &scratch.fixture.repo;
+        let tree1 = tree(
+            repo,
+            vec![entry(b"a.txt", EntryKind::File, blob(repo, b"one\n"))],
+        );
+        let tree2 = tree(
+            repo,
+            vec![entry(b"a.txt", EntryKind::File, blob(repo, b"two\n"))],
+        );
+        let rev1 = scratch.revision(1, &tree1, &[]);
+        let rev2 = scratch.revision(2, &tree2, std::slice::from_ref(&rev1));
+        scratch.save(&rev2, &[(b"Feature", &rev1), (b"feature", &rev2)]);
+
+        let mut cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+        cfg.ref_storage = RefStorage::Files;
+        cfg.ignorecase = true;
+        let mapping = mapping::Mapping::empty();
+        let report = export_with_config(
+            &scratch.fixture.repo,
+            &mut scratch.fixture.idx,
+            &scratch.fixture.device,
+            &mapping,
+            &scratch.git,
+            &cfg,
+            None,
+        )
+        .unwrap();
+
+        // Exactly one of the two colliding branches is planned; the other is
+        // skipped with a case-collision warning.
+        assert_eq!(report.updates.len(), 1, "{:?}", report.updates);
+        assert_eq!(report.updates[0].name, b"refs/heads/Feature");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("refs/heads/feature") && w.contains("case collision")),
+            "{:?}",
+            report.warnings
+        );
+
+        // Reftable stores ref names case-sensitively even when ignorecase is true.
+        cfg.ref_storage = RefStorage::Reftable;
+        let mut reftable_report = ExportReport {
+            observed: GitState {
+                head: HeadState::Unborn(MAIN_REF.to_vec()),
+                head_commit: None,
+                refs: BTreeMap::new(),
+                raw_tag_oids: BTreeMap::new(),
+            },
+            updates: Vec::new(),
+            head: None,
+            head_commit: None,
+            commits: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let view: View = load(
+            &scratch.fixture.repo,
+            scratch.fixture.idx.current_view().unwrap(),
+        )
+        .unwrap();
+        let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
+        let mut resolved = HashMap::new();
+        resolved.insert(rev1.clone(), Ok(GitId::new(FORMAT, &[1; 20]).unwrap()));
+        resolved.insert(rev2.clone(), Ok(GitId::new(FORMAT, &[2; 20]).unwrap()));
+        plan_refs(
+            &scratch.fixture.repo,
+            &scratch.fixture.idx,
+            &mapping,
+            &cfg,
+            &view,
+            wc.parents.first(),
+            &resolved,
+            &mut reftable_report,
+        )
+        .unwrap();
+        assert_eq!(reftable_report.updates.len(), 2);
+        assert!(reftable_report.warnings.is_empty());
+    }
+
+    #[test]
+    fn plan_refs_skips_new_branch_colliding_with_existing_ref_on_ignorecase_files() {
+        let mut scratch = Scratch::new();
+        let repo = &scratch.fixture.repo;
+        let tree1 = tree(
+            repo,
+            vec![entry(b"a.txt", EntryKind::File, blob(repo, b"one\n"))],
+        );
+        let rev1 = scratch.revision(1, &tree1, &[]);
+        scratch.save(&rev1, &[(b"Main", &rev1)]);
+
+        let mut cfg = config::read(&scratch.git, &scratch.fixture.repo).unwrap();
+        cfg.ref_storage = RefStorage::Files;
+        cfg.ignorecase = true;
+        let mapping = mapping::Mapping::empty();
+        let view: View = load(
+            &scratch.fixture.repo,
+            scratch.fixture.idx.current_view().unwrap(),
+        )
+        .unwrap();
+        let wc: Change = load(&scratch.fixture.repo, &view.working_copy).unwrap();
+        let mut observed_refs = BTreeMap::new();
+        observed_refs.insert(
+            b"refs/heads/main".to_vec(),
+            GitId::new(FORMAT, &[9; 20]).unwrap(),
+        );
+        let mut report = ExportReport {
+            observed: GitState {
+                head: HeadState::Attached(b"refs/heads/main".to_vec()),
+                head_commit: None,
+                refs: observed_refs,
+                raw_tag_oids: BTreeMap::new(),
+            },
+            updates: Vec::new(),
+            head: None,
+            head_commit: None,
+            commits: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let mut resolved = HashMap::new();
+        resolved.insert(rev1.clone(), Ok(GitId::new(FORMAT, &[1; 20]).unwrap()));
+        plan_refs(
+            &scratch.fixture.repo,
+            &scratch.fixture.idx,
+            &mapping,
+            &cfg,
+            &view,
+            wc.parents.first(),
+            &resolved,
+            &mut report,
+        )
+        .unwrap();
+
+        assert!(report.updates.is_empty(), "{:?}", report.updates);
+        assert!(
+            report.warnings.iter().any(|w| {
+                w.contains("refs/heads/Main")
+                    && w.contains("refs/heads/main")
+                    && w.contains("case collision")
+            }),
+            "{:?}",
+            report.warnings
         );
     }
 }
