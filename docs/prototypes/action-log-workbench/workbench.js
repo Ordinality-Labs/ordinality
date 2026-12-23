@@ -217,7 +217,10 @@
     el.cards.forEach((card) => {
       const selected = card.dataset.id === state.selectedId;
       card.classList.toggle('is-selected', selected);
-      card.setAttribute('aria-current', String(selected));
+      const selectBtn = card.querySelector('.action-card-select');
+      if (selectBtn) {
+        selectBtn.setAttribute('aria-pressed', String(selected));
+      }
     });
   }
 
@@ -354,16 +357,13 @@
       el.proofRunStatus.classList.add('is-hidden');
       renderAll();
     };
+    const selectBtn = card.querySelector('.action-card-select');
+    if (selectBtn) {
+      selectBtn.addEventListener('click', selectCard);
+    }
     card.addEventListener('click', (event) => {
       if (event.target.closest('button')) return;
       selectCard();
-    });
-    card.addEventListener('keydown', (event) => {
-      if (event.target.closest('button')) return;
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        selectCard();
-      }
     });
   });
 
