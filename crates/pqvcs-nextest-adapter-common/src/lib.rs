@@ -21,15 +21,13 @@ pub fn os_args(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
 
-/// Spawn `cargo` with piped stdout, inherited stderr, optional
-/// `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`, and extra child environment
-/// variables.
-pub fn run_cargo_with_env(
+fn run_program_with_env(
+    program: &str,
     args: Vec<OsString>,
     libtest_json: bool,
     extra_env: &[(&str, &str)],
 ) -> io::Result<Output> {
-    let mut command = Command::new("cargo");
+    let mut command = Command::new(program);
     command
         .args(args)
         .stdout(Stdio::piped())
@@ -41,6 +39,31 @@ pub fn run_cargo_with_env(
         command.env(key, value);
     }
     command.output()
+}
+
+/// Spawn `cargo` with piped stdout, inherited stderr, optional
+/// `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`, and extra child environment
+/// variables.
+pub fn run_cargo_with_env(
+    args: Vec<OsString>,
+    libtest_json: bool,
+    extra_env: &[(&str, &str)],
+) -> io::Result<Output> {
+    run_program_with_env("cargo", args, libtest_json, extra_env)
+}
+
+/// Spawn `cargo-nextest` directly with piped stdout, inherited stderr,
+/// optional `NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`, and extra child environment
+/// variables.
+///
+/// Prebuilt archive shards invoke `cargo-nextest` directly so `rustup` never
+/// downloads a toolchain on shards that intentionally skip Rust toolchain setup.
+pub fn run_nextest_with_env(
+    args: Vec<OsString>,
+    libtest_json: bool,
+    extra_env: &[(&str, &str)],
+) -> io::Result<Output> {
+    run_program_with_env("cargo-nextest", args, libtest_json, extra_env)
 }
 
 /// Spawn `cargo` with piped stdout, inherited stderr, and optional

@@ -402,9 +402,15 @@ flush_bg_step() {
 }
 
 run_cargo_deny() {
+    local metadata_path="${1:-}"
+    local deny_args=()
+    if [[ -n "$metadata_path" ]]; then
+        deny_args+=(--metadata-path "$metadata_path")
+    fi
+    deny_args+=(--locked --all-features check)
     local attempt rc=0
     for attempt in 1 2 3; do
-        if cargo deny --locked --all-features check; then
+        if cargo deny "${deny_args[@]}"; then
             return 0
         else
             rc=$?
@@ -416,6 +422,22 @@ run_cargo_deny() {
         fi
     done
     return "$rc"
+}
+
+generate_static_cargo_metadata() {
+    local out_path="$1"
+    local tmp_path="${out_path}.tmp.$$"
+    if cargo metadata --locked --format-version 1 --all-features --offline > "$tmp_path" 2>/dev/null; then
+        mv "$tmp_path" "$out_path"
+        return 0
+    fi
+    rm -f "$tmp_path"
+    if cargo metadata --locked --format-version 1 --all-features > "$tmp_path"; then
+        mv "$tmp_path" "$out_path"
+        return 0
+    fi
+    rm -f "$tmp_path"
+    return 1
 }
 
 run_qualification_adapter() {
@@ -637,7 +659,7 @@ generate_precomputed_test_list() {
     fi
 }
 
-if [[ "$ci_mode_count" -gt 0 || -n "${CI:-}" ]]; then
+if [[ ( "$ci_mode_count" -gt 0 || -n "${CI:-}" ) && ( -z "$ci_shard" || "$ci_shard" == "1" ) ]]; then
     restore_sparse_registry_config
 fi
 
@@ -687,11 +709,13 @@ if [[ -n "$ci_static" ]]; then
     target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
     step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall --no-default-features
     firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
+    static_metadata_json="$static_tmp/cargo-metadata.json"
+    step "cargo metadata (shared static graph)" generate_static_cargo_metadata "$static_metadata_json"
 
-    # Worker A: formatting and cargo-deny policy checks (do not lock target/).
+    # Worker A: formatting and cargo-deny policy checks (do not lock target/ or package cache).
     (
-        run_bg_step "$static_tmp/fmt" "$python" scripts/check_fmt.py
-        run_bg_step "$static_tmp/deny" run_cargo_deny
+        run_bg_step "$static_tmp/fmt" "$python" scripts/check_fmt.py --metadata-path "$static_metadata_json"
+        run_bg_step "$static_tmp/deny" run_cargo_deny "$static_metadata_json"
     ) &
     pid_a=$!
 
@@ -710,7 +734,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/experiment2" bash scripts/experiment-2/selftest.sh
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" .
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" --metadata-path "$static_metadata_json" .
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m5" "$python" -m unittest discover -s docs/m5 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m6" "$python" -m unittest discover -s docs/m6 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
@@ -877,43 +901,19 @@ if [[ -n "$ci_shard" ]]; then
         fi
         export PQVCS_FIREWALL_PRECOMPUTED_GRAPH="$firewall_graph_json"
     fi
-    if [[ -n "$archive_file" && -n "${PQVCS_FIREWALL_PRECOMPUTED_GRAPH:-}" ]]; then
+    if [[ "$ci_shard" != "1" ]]; then
+        printf '\033[36m==> shard %s/4 excludes pqvcs-build-firewall (pinned to shard 1); skipping offline cargo metadata check\033[0m\n' "$ci_shard"
+    elif [[ -n "$archive_file" && -n "${PQVCS_FIREWALL_PRECOMPUTED_GRAPH:-}" ]]; then
         if [[ ! -f "$PQVCS_FIREWALL_PRECOMPUTED_GRAPH" ]]; then
             echo "Precomputed firewall graph not found: $PQVCS_FIREWALL_PRECOMPUTED_GRAPH" >&2
             exit 1
         fi
         printf '\033[36m==> using precomputed firewall graph; skipping offline cargo metadata check\033[0m\n'
     else
-        # Offline AT-C20 firewall tests read the full locked crate graph.
+        # Offline AT-C20 firewall tests (pinned to shard 1) read the full locked crate graph.
         # Probe offline metadata first so warm shard caches skip fetching.
         if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
             printf '\033[36m==> offline cargo metadata cache warm; skipping cargo fetch\033[0m\n'
-        elif [[ -n "$archive_file" && "$ci_shard" != "1" ]]; then
-            if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "hash:${ci_shard}/4")"; then
-                archive_extracted=1
-                if printf '%s' "$list_json" | "$python" -c '
-import json, sys
-data = json.load(sys.stdin)
-for suite_name, suite in (data.get("rust-suites") or {}).items():
-    if suite.get("status") != "listed":
-        continue
-    pkg = suite.get("package-name") or ""
-    binary_id = suite.get("binary-id") or suite_name
-    if pkg != "pqvcs-build-firewall" and binary_id != "pqvcs-build-firewall" and not binary_id.startswith("pqvcs-build-firewall::"):
-        continue
-    for tc in (suite.get("testcases") or {}).values():
-        fm = tc.get("filter-match") or {}
-        if fm.get("status") == "matches":
-            sys.exit(0)
-sys.exit(1)
-'; then
-                    step "fetch locked dependencies for offline tests" cargo fetch --locked
-                else
-                    printf '\033[36m==> shard %s/4 has no pqvcs-build-firewall tests; skipping cargo fetch\033[0m\n' "$ci_shard"
-                fi
-            else
-                step "fetch locked dependencies for offline tests" cargo fetch --locked
-            fi
         else
             step "fetch locked dependencies for offline tests" cargo fetch --locked
         fi

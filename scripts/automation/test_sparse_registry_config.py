@@ -142,10 +142,13 @@ class SparseRegistryConfigParityTest(unittest.TestCase):
         self.assertIn('[[ -d "$index_dir" ]] || continue', helper)
 
         ci_guard = re.search(
-            r'if \[\[ "\$ci_mode_count" -gt 0 \|\| -n "\$\{CI:-\}" \]\]; then\s+restore_sparse_registry_config\s+fi',
+            r'if \[\[ \( "\$ci_mode_count" -gt 0 \|\| -n "\$\{CI:-\}" \) && \( -z "\$ci_shard" \|\| "\$ci_shard" == "1" \) \]\]; then\s+restore_sparse_registry_config\s+fi',
             sh_text,
         )
-        self.assertIsNotNone(ci_guard, "check.sh must call restore_sparse_registry_config for all CI modes")
+        self.assertIsNotNone(
+            ci_guard,
+            "check.sh must call restore_sparse_registry_config for CI modes (excluding non-shard-1 --ci-shard runs)",
+        )
 
         ci_build_pos = sh_text.index('if [[ -n "$ci_build" ]]; then')
         self.assertLess(
@@ -157,7 +160,13 @@ class SparseRegistryConfigParityTest(unittest.TestCase):
         # Inline restoration loop must only appear once (inside the helper).
         self.assertEqual(sh_text.count('index.crates.io-*'), 1)
         self.assertEqual(sh_text.count('static.crates.io/crates'), 1)
-        # Offline metadata probe in --ci-shard must remain intact.
+        # Shards 2..4 skip offline cargo metadata because pqvcs-build-firewall is pinned to shard 1.
+        self.assertIn(
+            'if [[ "$ci_shard" != "1" ]]; then\n'
+            '        printf \'\\033[36m==> shard %s/4 excludes pqvcs-build-firewall (pinned to shard 1); skipping offline cargo metadata check\\033[0m\\n\' "$ci_shard"',
+            sh_text,
+        )
+        # Offline metadata probe on shard 1 in --ci-shard must remain intact.
         self.assertIn("cargo metadata --format-version 1 --locked --all-features --offline", sh_text)
 
     def test_powershell_script_matches_bash_parity(self):

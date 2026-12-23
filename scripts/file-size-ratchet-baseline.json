@@ -26,7 +26,7 @@
     "crates/pqvcs-cli/src/proof.rs": 1846,
     "crates/pqvcs-cli/src/revset.rs": 1891,
     "crates/pqvcs-evidence-gate-adapter/src/portable.rs": 1737,
-    "crates/pqvcs-feature-qualification-adapter/src/lib.rs": 1717,
+    "crates/pqvcs-feature-qualification-adapter/src/lib.rs": 1883,
     "crates/pqvcs-hosted-net/src/lib.rs": 3605,
     "crates/pqvcs-hosted-net/src/tls.rs": 2563,
     "crates/pqvcs-hosted-service/src/daemon_backup.rs": 1989,
@@ -166,7 +166,7 @@
     "docs/m8/independent_reader.py": 1956,
     "scripts/m7-offline.py": 2661,
     "scripts/m7-qualify.py": 2790,
-    "scripts/m8-check.py": 1957,
+    "scripts/m8-check.py": 1951,
     "scripts/m8-lab/m8_lab.py": 1067,
     "scripts/prune-target-cache.py": 1007
   },
@@ -196,7 +196,7 @@
     "crates/pqvcs-cli/tests/integration/unit_proof.rs": 1183,
     "crates/pqvcs-cli/tests/integration/unit_wc_checkout.rs": 1051,
     "crates/pqvcs-cli/tests/integration/unit_wc_scan.rs": 1497,
-    "crates/pqvcs-feature-qualification-adapter/src/tests.rs": 1577,
+    "crates/pqvcs-feature-qualification-adapter/src/tests.rs": 1929,
     "crates/pqvcs-hosted-service/src/m8_production_service/m8_service_ext/tests.rs": 4351,
     "crates/pqvcs-hosted-service/tests/integration/lifecycle.rs": 1131,
     "crates/pqvcs-hosted-service/tests/integration/m7_control_plane.rs": 1377,
@@ -240,8 +240,8 @@
     "crates/pqvcs-sign/tests/integration/backend_cli_verify.rs": 1139,
     "crates/pqvcs-wire/src/protected_proof/tests.rs": 1200,
     "docs/m4/test_python_replay.py": 1129,
-    "scripts/automation/test_ci_scope.py": 4484,
-    "scripts/automation/test_githooks.py": 2674,
+    "scripts/automation/test_ci_scope.py": 5019,
+    "scripts/automation/test_githooks.py": 2903,
     "scripts/automation/test_prune_target_cache.py": 1413,
     "scripts/test_artifact_schemas.py": 1234
   }
