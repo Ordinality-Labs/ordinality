@@ -641,7 +641,12 @@ if [[ -n "$ci_build" ]]; then
         exit 1
     fi
     mkdir -p "$(dirname "$archive_file")"
-    step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    if command -v zstd >/dev/null 2>&1; then
+        step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+        step "prune unreferenced archive binaries" "$python" scripts/prune_nextest_archive.py --archive "$archive_file"
+    else
+        step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 6 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    fi
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
@@ -878,7 +883,7 @@ if [[ -n "$ci_shard" ]]; then
         if cargo metadata --format-version 1 --locked --all-features --offline >/dev/null 2>&1; then
             printf '\033[36m==> offline cargo metadata cache warm; skipping cargo fetch\033[0m\n'
         elif [[ -n "$archive_file" && "$ci_shard" != "1" ]]; then
-            if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "count:${ci_shard}/4")"; then
+            if list_json="$(cargo nextest list --archive-file "$archive_file" --extract-to "$extract_dir" --workspace-remap "$PWD" --message-format json --partition "hash:${ci_shard}/4")"; then
                 archive_extracted=1
                 if printf '%s' "$list_json" | "$python" -c '
 import json, sys
@@ -917,15 +922,15 @@ sys.exit(1)
     fi
     if [[ -n "$archive_file" ]]; then
         if [[ -n "$archive_extracted" ]]; then
-            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --extracted-archive-dir "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --extracted-archive-dir "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "hash:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         else
-            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+            step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace --archive-file "$archive_file" --extract-to "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --partition "hash:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         fi
         if [[ "$ci_shard" == "1" ]]; then
             step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals --extracted-archive-dir "$extract_dir" ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
         fi
     else
-        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "count:${ci_shard}/4" --write-evidence "$target_evidence_dir"
+        step "feature qualification lane (DefaultWorkspace shard $ci_shard/4)" run_qualification_adapter --lane DefaultWorkspace ${test_list_args[@]+"${test_list_args[@]}"} --partition "hash:${ci_shard}/4" --write-evidence "$target_evidence_dir"
         if [[ "$ci_shard" == "1" ]]; then
             step "feature qualification lane (ProductionRefusals)" run_qualification_adapter --lane ProductionRefusals ${test_list_args[@]+"${test_list_args[@]}"} --write-evidence "$target_evidence_dir"
         fi
