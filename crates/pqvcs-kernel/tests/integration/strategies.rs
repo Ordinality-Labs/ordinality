@@ -1265,6 +1265,7 @@ pub fn conflict_for(alg: HashAlgorithm) -> impl Strategy<Value = Conflict> {
         Just(ConflictOrigin::UndoRun),
         Just(ConflictOrigin::Merge),
         Just(ConflictOrigin::Rebase),
+        Just(ConflictOrigin::Revert),
     ];
     (
         origin,

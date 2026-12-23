@@ -498,6 +498,8 @@ pub enum ConflictOrigin {
     Merge,
     /// `ord rebase` or `ord duplicate` met divergent changes on a path (3).
     Rebase,
+    /// `ord revert` met overlapping changes on a path (4).
+    Revert,
 }
 
 impl ConflictOrigin {
@@ -507,6 +509,7 @@ impl ConflictOrigin {
             Self::UndoRun => 1,
             Self::Merge => 2,
             Self::Rebase => 3,
+            Self::Revert => 4,
         }
     }
 
@@ -516,6 +519,7 @@ impl ConflictOrigin {
             1 => Some(Self::UndoRun),
             2 => Some(Self::Merge),
             3 => Some(Self::Rebase),
+            4 => Some(Self::Revert),
             _ => None,
         }
     }
@@ -1043,11 +1047,8 @@ mod tests {
                 Err(DecodeError::InvalidValue { .. })
             ));
         }
-        for origin in [
-            ConflictOrigin::UndoRun,
-            ConflictOrigin::Merge,
-            ConflictOrigin::Rebase,
-        ] {
+        use ConflictOrigin as O;
+        for origin in [O::UndoRun, O::Merge, O::Rebase, O::Revert] {
             let round = Conflict {
                 origin,
                 ..c.clone()
@@ -1055,7 +1056,7 @@ mod tests {
             assert_eq!(Conflict::decode(&round.encode().unwrap()).unwrap(), round);
         }
         let mut e = Encoder::new(DomainTag::CONFLICT);
-        e.u64(4);
+        e.u64(5);
         assert_eq!(
             Conflict::decode(&e.finish().unwrap()),
             Err(DecodeError::InvalidValue {

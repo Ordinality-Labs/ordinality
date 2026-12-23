@@ -202,6 +202,15 @@ fn contains_markers_detects_text_markers_and_skips_binary() {
     assert!(contains_markers(b"hello\r\n||||||| after agent run\r\n"));
     assert!(contains_markers(b"hello\n=======\nworld\n"));
     assert!(contains_markers(b"hello\n>>>>>>> before agent run"));
+    assert!(contains_markers(b"hello\n||||||| base (reverted)\n"));
+    assert!(contains_markers(
+        b"hello\n>>>>>>> theirs (parent of reverted)\n"
+    ));
+    assert_eq!(origin_label(ConflictOrigin::Revert), Some("revert"));
+    assert_eq!(
+        side_labels(ConflictOrigin::Revert),
+        ("ours", "base", "theirs")
+    );
 
     // Clean text and near-miss lines do not trigger.
     assert!(!contains_markers(b"resolved content\n"));

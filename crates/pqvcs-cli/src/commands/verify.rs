@@ -1094,7 +1094,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
         op_type::UNDO_RUN => (2, CreatedCount::Exact(&[1]), None),
         op_type::RUN_CLOSED => (2, CreatedCount::Exact(&[0, 1]), Some(false)),
         op_type::GIT_IMPORT | op_type::GIT_EXPORT => (1, CreatedCount::Exact(&[1]), None),
-        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
+        op_type::REBASE | op_type::MERGE | op_type::DUPLICATE | op_type::REVERT => {
             (1, CreatedCount::AtLeast(1), None)
         }
         op_type::TAG => (1, CreatedCount::Exact(&[0]), None),

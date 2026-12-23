@@ -33,6 +33,7 @@ pub mod redo;
 pub mod rehearse;
 pub mod resolve;
 pub mod restore;
+pub mod revert;
 pub mod save;
 pub mod status;
 pub mod tag;

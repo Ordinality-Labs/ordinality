@@ -68,6 +68,8 @@ pub const ORIGIN_UNDO_RUN: u64 = 1;
 pub const ORIGIN_MERGE: u64 = 2;
 /// Conflict origin: rebase or duplicate.
 pub const ORIGIN_REBASE: u64 = 3;
+/// Conflict origin: revert.
+pub const ORIGIN_REVERT: u64 = 4;
 
 /// Local operation type codes covered by `vectors/history/operations.txt`, in
 /// order: init, snapshot, save, undo, restore, agent run start, agent run end,

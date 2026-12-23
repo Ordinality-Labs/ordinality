@@ -124,6 +124,8 @@ pub mod op_type {
     pub const DUPLICATE: u64 = 15;
     /// 16: `ord tag`.
     pub const TAG: u64 = 16;
+    /// 17: `ord revert`.
+    pub const REVERT: u64 = 17;
 }
 
 /// The Op_ID of `op`: `alg` applied to its signed payload only, written as an

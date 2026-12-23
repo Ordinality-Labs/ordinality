@@ -1,20 +1,20 @@
 # Revision integration and conflict resolution guide
 
-Ordinality supports conflict-preserving revision integration (`ord rebase`, `ord merge`, `ord duplicate`) and structured working-copy conflict inspection and resolution (`ord resolve`).
+Ordinality supports conflict-preserving revision integration (`ord rebase`, `ord merge`, `ord duplicate`, `ord revert`) and structured working-copy conflict inspection and resolution (`ord resolve`).
 
 > **Early developer preview.** Ordinality is a local-first early developer preview with no server, no background daemon, and no multi-user landing service. File formats are drafts and not frozen, no FIPS or CNSA 2.0 compliance claim is offered, and Git author/committer identities remain unverified claims.
 
 ## How conflict-preserving integration works
 
-Unlike workflows that halt mid-rebase or mid-merge in an unrecorded state, `ord rebase`, `ord merge`, and `ord duplicate` record a signed operation in the append-only operation log even when paths conflict. Any conflicting path is recorded as a first-class conflict entry in the resulting tree and materialized with 3-way conflict markers for text files (or the current side for binary files).
+Unlike workflows that halt mid-rebase or mid-merge in an unrecorded state, `ord rebase`, `ord merge`, `ord duplicate`, and `ord revert` record a signed operation in the append-only operation log even when paths conflict. Any conflicting path is recorded as a first-class conflict entry in the resulting tree and materialized with 3-way conflict markers for text files (or the current side for binary files).
 
 Every integration command can be undone cleanly with `ord undo`.
 
 ### Locking and Git colocation behavior
 
-- `ord rebase`, `ord merge`, `ord duplicate`, and mutating `ord resolve` modes (`--take`, `--mark-resolved`, `--tool`) acquire an exclusive write lock (`LockMode::Write`), recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
-- `ord resolve --list` and `ord resolve --extract` acquire a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations.
-- In a colocated Git repository, `ord rebase`, `ord merge`, `ord duplicate`, and mutating `ord resolve` refuse to run while a Git operation (such as `git merge`, `git rebase`, or `git cherry-pick`) is in progress unless `--force` is passed.
+- `ord rebase`, `ord merge`, `ord duplicate`, `ord revert`, and mutating `ord resolve` modes (`--take`, `--mark-resolved`, `--tool`) acquire an exclusive write lock (`LockMode::Write`), recover any interrupted checkout, close dead agent runs, and snapshot the working copy before performing their work.
+- `ord revert --dry-run`, `ord resolve --list`, and `ord resolve --extract` acquire a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations.
+- In a colocated Git repository, `ord rebase`, `ord merge`, `ord duplicate`, `ord revert`, and mutating `ord resolve` refuse to run while a Git operation (such as `git merge`, `git rebase`, or `git cherry-pick`) is in progress unless `--force` is passed.
 
 ---
 
@@ -96,9 +96,44 @@ ord duplicate topic -d main
 
 ---
 
+### `ord revert <rev>... [--into <dest> | --no-save] [--exclude <path>] [--dry-run] [--json] [--force] [-- <path>...]`
+
+Backs out one or more historical revisions (human saves, single saves inside an agent run, or Git-imported commits) by applying each revision's 3-way inverse delta while keeping later non-overlapping edits and append-only signed history intact.
+
+Arguments and flags:
+
+- `<rev>...`: one or more revisions (or revset expressions) to revert. Multiple revisions are ordered in reverse topological order so children are inverted before their parents.
+- `--into <dest>`: destination revision onto which the inverse change chain is created (default `@`; conflicts with `--no-save`).
+- `--no-save`: fold the inverse 3-way merge directly into the working-copy change without creating separate history nodes (conflicts with `--into`).
+- `--exclude <path>`: exclude a file or directory path prefix from the revert (may be repeated).
+- `-- <path>...`: restrict the revert to specific file or directory paths while keeping untouched paths equal to the destination tree.
+- `-n` / `--dry-run`: preview planned changes and conflicts under `LockMode::Read` without modifying `.ord` state or working-copy files.
+- `--json`: emit structured JSON output (`ordinality.cli.v1`) for both normal execution and `--dry-run` previews.
+- `--force`: allow reverting while a colocated Git operation is in progress.
+
+Example:
+
+```console
+# Revert an earlier revision onto @ while preserving later edits
+ord revert @--
+
+# Revert multiple revisions onto another destination in reverse topological order
+ord revert rev1 rev2 --into main
+
+# Preview a revert without mutating repository state
+ord revert rev1 --dry-run
+
+# Apply only selected paths into the working copy before saving
+ord revert rev1 --no-save -- src/lib.rs
+```
+
+When later edits overlap the reverted revision, `ord revert` records first-class conflict entries (`ConflictOrigin::Revert`) with dedicated diff3 markers and prints an `ord resolve` hint. Running `ord undo` reverses the recorded revert operation and restores the prior `View` and working copy in one step.
+
+---
+
 ### `ord resolve <mode> [--all | <path>...] [--force]`
 
-Inspects and resolves working-copy conflicts created by `ord rebase`, `ord merge`, `ord duplicate`, or `ord undo --run`.
+Inspects and resolves working-copy conflicts created by `ord rebase`, `ord merge`, `ord duplicate`, `ord revert`, or `ord undo --run`.
 
 Exactly one mode flag must be chosen:
 

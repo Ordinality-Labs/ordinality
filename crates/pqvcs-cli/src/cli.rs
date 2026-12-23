@@ -27,6 +27,7 @@ use crate::commands::redo::{self, RedoArgs};
 use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
+use crate::commands::revert::{self, RevertArgs};
 use crate::commands::save::{self, SaveArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
@@ -105,6 +106,8 @@ enum Command {
     Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
+    /// Revert one or more revisions with a 3-way inverse merge, preserving later edits.
+    Revert(RevertArgs),
     /// Take back the last step, files included.
     Undo(UndoArgs),
     /// Redo the last undone step, files included.
@@ -264,6 +267,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
+        Command::Revert(a) => revert::revert(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
         Command::Redo(a) => redo::redo(a, &ctx),
@@ -291,6 +295,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Status(args) if args.json => Some("status"),
+        Command::Revert(args) if args.json => Some("revert"),
         Command::Evolog(args) if args.json => Some("evolog"),
         Command::Op(command) => match command {
             OpCommand::Log(args) if args.json => Some("op log"),

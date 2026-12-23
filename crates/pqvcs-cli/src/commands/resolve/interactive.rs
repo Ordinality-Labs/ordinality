@@ -33,7 +33,7 @@ fn wizard_prompt(origin: ConflictOrigin) -> String {
         ConflictOrigin::UndoRun => format!(
             "Action [p=preview, c={cur}, a={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
         ),
-        ConflictOrigin::Merge | ConflictOrigin::Rebase => format!(
+        ConflictOrigin::Merge | ConflictOrigin::Rebase | ConflictOrigin::Revert => format!(
             "Action [p=preview, o={cur}, b={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
         ),
     }

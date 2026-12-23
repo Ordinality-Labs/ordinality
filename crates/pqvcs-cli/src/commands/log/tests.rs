@@ -30,7 +30,7 @@ fn prefixes_cut_and_never_panic() {
 
 #[test]
 fn type_names_cover_every_type() {
-    for t in 1..=12 {
+    for t in 1..=17 {
         assert!(!type_name(t).starts_with("type "), "type {t}");
     }
     assert_eq!(type_name(99), "type 99");
