@@ -1285,3 +1285,392 @@ fn agent_close_all_skips_active_and_refuses_active_or_closed_prefix() {
         String::from_utf8_lossy(&verify.stderr)
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn agent_metadata_records_label_command_exit_status_and_failed_filter() {
+    let ord = OrdHarness::shared("agent-metadata-e2e");
+    init_repo(&ord);
+
+    // 1. Successful labeled run (exit 0).
+    let ok_run = ord.run([
+        "agent",
+        "--name",
+        "ok-bot",
+        "-m",
+        "Fix tests",
+        "--",
+        "sh",
+        "-c",
+        "exit 0",
+    ]);
+    assert_eq!(
+        ok_run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&ok_run.stderr)
+    );
+
+    // 2. Failing labeled run (exit 7) — exact child exit code preserved.
+    let fail_run = ord.run([
+        "agent",
+        "--name",
+        "fail-bot",
+        "--message",
+        "Broken build",
+        "--",
+        "sh",
+        "-c",
+        "exit 7",
+    ]);
+    assert_eq!(
+        fail_run.status.code(),
+        Some(7),
+        "{}",
+        String::from_utf8_lossy(&fail_run.stderr)
+    );
+
+    // 3. Unlabeled run (exit 0) — falls back to command summary in list.
+    let unlabeled_run = ord.run(["agent", "--name", "plain-bot", "--", "sh", "-c", "exit 0"]);
+    assert_eq!(
+        unlabeled_run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&unlabeled_run.stderr)
+    );
+
+    // Verify metadata files exist and never store ORD_AGENT_KEY.
+    let runs_dir = ord.work().join(".ord/runs");
+    let mut meta_count = 0usize;
+    for entry in fs::read_dir(&runs_dir).unwrap() {
+        let meta_path = entry.unwrap().path().join("metadata");
+        assert!(meta_path.is_file(), "missing metadata at {meta_path:?}");
+        let raw = fs::read(&meta_path).unwrap();
+        assert!(!raw.windows(13).any(|w| w == b"ORD_AGENT_KEY"));
+        meta_count += 1;
+    }
+    assert_eq!(meta_count, 3);
+
+    // Human `agent list`: newest first, failed(7) badge, label, and fallback command.
+    let list = ord.run(["agent", "list"]);
+    assert_eq!(list.status.code(), Some(0));
+    let list_text = String::from_utf8(list.stdout).unwrap();
+    let lines: Vec<&str> = list_text.lines().collect();
+    assert_eq!(lines.len(), 3, "{list_text}");
+    assert!(
+        lines[0].contains("ended")
+            && lines[0].contains("local:plain-bot")
+            && lines[0].contains("sh -c 'exit 0'"),
+        "{}",
+        lines[0]
+    );
+    assert!(
+        lines[1].contains("failed(7)")
+            && lines[1].contains("local:fail-bot")
+            && lines[1].contains("Broken build"),
+        "{}",
+        lines[1]
+    );
+    assert!(
+        lines[2].contains("ended")
+            && lines[2].contains("local:ok-bot")
+            && lines[2].contains("Fix tests"),
+        "{}",
+        lines[2]
+    );
+
+    // Colored `agent list`: failed(7) must be bold red (\x1b[1;31m), NOT bold green (\x1b[1;32m).
+    let colored = ord.run(["--color", "always", "agent", "list"]);
+    assert_eq!(colored.status.code(), Some(0));
+    let colored_text = String::from_utf8(colored.stdout).unwrap();
+    let colored_lines: Vec<&str> = colored_text.lines().collect();
+    assert!(
+        colored_lines[1].contains("\x1b[1;31mfailed(7)"),
+        "expected red badge for failed run: {:?}",
+        colored_lines[1]
+    );
+    assert!(
+        !colored_lines[1].contains("\x1b[1;32mfailed(7)"),
+        "failed run must not be green: {:?}",
+        colored_lines[1]
+    );
+    assert!(
+        colored_lines[2].contains("\x1b[1;32mended"),
+        "expected green badge for zero-exit run: {:?}",
+        colored_lines[2]
+    );
+
+    // `--failed` filter isolates only the non-zero exit run.
+    let failed_only = ord.run(["agent", "list", "--failed"]);
+    assert_eq!(failed_only.status.code(), Some(0));
+    let failed_text = String::from_utf8(failed_only.stdout).unwrap();
+    let failed_lines: Vec<&str> = failed_text.lines().collect();
+    assert_eq!(failed_lines.len(), 1, "{failed_text}");
+    assert!(
+        failed_lines[0].contains("failed(7)") && failed_lines[0].contains("Broken build"),
+        "{}",
+        failed_lines[0]
+    );
+
+    // Extract run prefixes for `agent show`.
+    let fail_prefix = failed_lines[0].split_whitespace().next().unwrap();
+    let ok_prefix = lines[2].split_whitespace().next().unwrap();
+    let plain_prefix = lines[0].split_whitespace().next().unwrap();
+
+    // `agent show` on failed run (human + JSON).
+    let show_fail = ord.run(["agent", "show", fail_prefix]);
+    assert_eq!(show_fail.status.code(), Some(0));
+    let show_fail_text = String::from_utf8(show_fail.stdout).unwrap();
+    assert!(
+        show_fail_text.contains("status:     failed(7)\n"),
+        "{show_fail_text}"
+    );
+    assert!(
+        show_fail_text.contains("message:    Broken build\n"),
+        "{show_fail_text}"
+    );
+    assert!(
+        show_fail_text.contains("command:    sh -c 'exit 7'\n"),
+        "{show_fail_text}"
+    );
+    assert!(
+        show_fail_text.contains("exit_code:  7\n"),
+        "{show_fail_text}"
+    );
+
+    let show_fail_json = ord.run(["agent", "show", fail_prefix, "--json"]);
+    assert_eq!(show_fail_json.status.code(), Some(0));
+    assert!(show_fail_json.stderr.is_empty());
+    let show_fail_json_text = String::from_utf8(show_fail_json.stdout).unwrap();
+    for needle in [
+        "\"description\":\"Broken build\"",
+        "\"command\":[\"sh\",\"-c\",\"exit 7\"]",
+        "\"exit_code\":7",
+    ] {
+        assert!(
+            show_fail_json_text.contains(needle),
+            "missing {needle}: {show_fail_json_text}"
+        );
+    }
+
+    // `agent show` on unlabeled run omits `message:` line and emits `"description":null` in JSON.
+    let show_plain = ord.run(["agent", "show", plain_prefix]);
+    assert_eq!(show_plain.status.code(), Some(0));
+    let show_plain_text = String::from_utf8(show_plain.stdout).unwrap();
+    assert!(!show_plain_text.contains("message:"), "{show_plain_text}");
+    assert!(
+        show_plain_text.contains("command:    sh -c 'exit 0'\n"),
+        "{show_plain_text}"
+    );
+    assert!(
+        show_plain_text.contains("exit_code:  0\n"),
+        "{show_plain_text}"
+    );
+
+    let show_plain_json = ord.run(["agent", "show", plain_prefix, "--json"]);
+    assert_eq!(show_plain_json.status.code(), Some(0));
+    let show_plain_json_text = String::from_utf8(show_plain_json.stdout).unwrap();
+    assert!(
+        show_plain_json_text.contains("\"description\":null"),
+        "{show_plain_json_text}"
+    );
+    assert!(
+        show_plain_json_text.contains("\"exit_code\":0"),
+        "{show_plain_json_text}"
+    );
+
+    // `agent list --json` and `agent list --failed --json`.
+    let list_json = ord.run(["agent", "list", "--json"]);
+    assert_eq!(list_json.status.code(), Some(0));
+    let list_json_text = String::from_utf8(list_json.stdout).unwrap();
+    for needle in [
+        "\"description\":\"Fix tests\"",
+        "\"description\":\"Broken build\"",
+        "\"description\":null",
+        "\"exit_code\":0",
+        "\"exit_code\":7",
+    ] {
+        assert!(
+            list_json_text.contains(needle),
+            "missing {needle}: {list_json_text}"
+        );
+    }
+
+    let failed_json = ord.run(["agent", "list", "--failed", "--json"]);
+    assert_eq!(failed_json.status.code(), Some(0));
+    let failed_json_text = String::from_utf8(failed_json.stdout).unwrap();
+    assert!(failed_json_text.contains("\"exit_code\":7"));
+    assert!(!failed_json_text.contains("\"exit_code\":0"));
+    assert!(!failed_json_text.contains(ok_prefix));
+
+    // `ord verify` must pass cleanly.
+    let verify = ord.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_metadata_records_signal_termination_and_escapes_control_chars() {
+    let ord = OrdHarness::shared("agent-metadata-signal");
+    init_repo(&ord);
+
+    let out = ord.run([
+        "agent",
+        "--name",
+        "sig-bot",
+        "-m",
+        "Bad\x1b[31m\nlabel",
+        "--",
+        "sh",
+        "-c",
+        "kill -9 $$",
+    ]);
+    // Requirement 13.8: signal termination exits the wrapper with status 1.
+    assert_eq!(out.status.code(), Some(1));
+
+    let list = ord.run(["agent", "list"]);
+    assert_eq!(list.status.code(), Some(0));
+    let list_text = String::from_utf8(list.stdout).unwrap();
+    assert!(!list_text.contains('\x1b'), "{list_text}");
+    assert!(list_text.contains("failed(137)"), "{list_text}");
+    assert!(list_text.contains(r"Bad\x1b[31m\x0alabel"), "{list_text}");
+
+    let prefix = list_text.split_whitespace().next().unwrap();
+    let show = ord.run(["agent", "show", prefix]);
+    assert_eq!(show.status.code(), Some(0));
+    let show_text = String::from_utf8(show.stdout).unwrap();
+    assert!(!show_text.contains('\x1b'), "{show_text}");
+    assert!(
+        show_text.contains("status:     failed(137)\n"),
+        "{show_text}"
+    );
+    assert!(
+        show_text.contains("message:    Bad\\x1b[31m\\x0alabel\n"),
+        "{show_text}"
+    );
+    assert!(show_text.contains("exit_code:  137\n"), "{show_text}");
+
+    let show_json = ord.run(["agent", "show", prefix, "--json"]);
+    assert_eq!(show_json.status.code(), Some(0));
+    let show_json_text = String::from_utf8(show_json.stdout).unwrap();
+    assert!(
+        show_json_text.contains("\"exit_code\":137"),
+        "{show_json_text}"
+    );
+
+    let verify = ord.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[test]
+fn agent_metadata_handles_historical_missing_and_malformed_files() {
+    let ord = OrdHarness::shared("agent-metadata-missing-malformed");
+    init_repo(&ord);
+
+    let historical_run = [0xe1; 16];
+    let malformed_run = [0xe2; 16];
+    let oversized_run = [0xe3; 16];
+
+    with_write_repo(&ord, |repo, idx, device| {
+        for (run, workload) in [
+            (historical_run, &b"local:old-bot"[..]),
+            (malformed_run, &b"local:bad-meta"[..]),
+            (oversized_run, &b"local:big-meta"[..]),
+        ] {
+            let agent = agent_signer(repo, device, run, workload);
+            let v = current_view(repo, idx);
+            record(repo, idx, &agent, op_type::RUN_START, &v, &[], None).unwrap();
+            record(repo, idx, &agent, op_type::RUN_END, &v, &[], None).unwrap();
+        }
+    });
+
+    // Write corrupt and oversized metadata files for e2 and e3; leave e1 without metadata.
+    fs::write(
+        ord.work()
+            .join(".ord/runs")
+            .join(hex::encode(malformed_run))
+            .join("metadata"),
+        b"not-valid-metadata",
+    )
+    .unwrap();
+    fs::write(
+        ord.work()
+            .join(".ord/runs")
+            .join(hex::encode(oversized_run))
+            .join("metadata"),
+        vec![b'z'; 70_000],
+    )
+    .unwrap();
+
+    // `agent list` and `agent list --json` succeed cleanly.
+    let list = ord.run(["agent", "list"]);
+    assert_eq!(list.status.code(), Some(0));
+    assert!(list.stderr.is_empty());
+    let list_text = String::from_utf8(list.stdout).unwrap();
+    assert_eq!(list_text.lines().count(), 3, "{list_text}");
+
+    let list_json = ord.run(["agent", "list", "--json"]);
+    assert_eq!(list_json.status.code(), Some(0));
+    assert!(list_json.stderr.is_empty());
+    let list_json_text = String::from_utf8(list_json.stdout).unwrap();
+    assert_eq!(
+        list_json_text
+            .matches("\"description\":null,\"command\":null,\"exit_code\":null")
+            .count(),
+        3,
+        "{list_json_text}"
+    );
+
+    // `agent show` on each omits missing metadata lines and emits nulls in JSON.
+    for prefix in ["e1e1e1e1", "e2e2e2e2", "e3e3e3e3"] {
+        let show = ord.run(["agent", "show", prefix]);
+        assert_eq!(show.status.code(), Some(0));
+        assert!(show.stderr.is_empty());
+        let text = String::from_utf8(show.stdout).unwrap();
+        assert!(!text.contains("message:"), "{prefix}: {text}");
+        assert!(!text.contains("command:"), "{prefix}: {text}");
+        assert!(!text.contains("exit_code:"), "{prefix}: {text}");
+
+        let show_json = ord.run(["agent", "show", prefix, "--json"]);
+        assert_eq!(show_json.status.code(), Some(0));
+        assert!(show_json.stderr.is_empty());
+        let json_text = String::from_utf8(show_json.stdout).unwrap();
+        assert!(
+            json_text.contains("\"description\":null,\"command\":null,\"exit_code\":null"),
+            "{prefix}: {json_text}"
+        );
+    }
+}
+
+#[test]
+fn agent_metadata_rejects_empty_and_oversized_message() {
+    let ord = OrdHarness::shared("agent-message-validation");
+    init_repo(&ord);
+
+    let empty = ord.run(["agent", "-m", "", "--", "true"]);
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&empty.stderr).contains("--message"),
+        "{}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
+
+    let too_long = "a".repeat(4_097);
+    let oversized = ord.run(["agent", "--message", &too_long, "--", "true"]);
+    assert_eq!(oversized.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&oversized.stderr).contains("--message"),
+        "{}",
+        String::from_utf8_lossy(&oversized.stderr)
+    );
+}
