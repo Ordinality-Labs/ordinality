@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use pqvcs_hosted_net::{
-    CancellationToken, Deadline, HostedRequest, HostedResponse, HostedTransport,
-};
-use pqvcs_hosted_service::daemon_telemetry::{
+use crate::daemon_telemetry::{
     encode_key_field as telemetry_encode_key_field, encode_observation,
     encode_request as telemetry_encode_request, encode_u64_field as telemetry_encode_u64_field,
     ACTION_APPEND_AUDIT, ACTION_CHECKPOINT_AUDIT, ACTION_EMIT_OBSERVATION, TELEMETRY_RESPONSE_TAG,
 };
-use pqvcs_hosted_service::recovery::{CanaryRolloutController, RoutingPin, ServiceRecoveryError};
+use crate::recovery::{CanaryRolloutController, RoutingPin, ServiceRecoveryError};
+use pqvcs_hosted_net::{
+    CancellationToken, Deadline, HostedRequest, HostedResponse, HostedTransport,
+};
 use pqvcs_server_foundation::rec_codec::put_b;
 use pqvcs_server_ops::hosted_incident::{
     evaluate_promotion_control, DeploymentCutoverState, EvidenceState, ForwardRecoveryFacts,
@@ -132,7 +132,7 @@ fn record_rollout_telemetry(
         "ERR_M8_ADAPTER_PREREQUISITE: runtime config has no synthetic hosted scope".to_owned()
     })?;
     let wire_scope = case_wire_scope(base_scope, &format!("{case_id}-{run_id}"))?;
-    let audit_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(&wire_scope);
+    let audit_scope = crate::ingress::canonical_scope_digest(&wire_scope);
     let ts = now_ms();
     let obs = OperationsObservation::Metric(MetricObservation {
         operation: ServiceOperation::Lifecycle,

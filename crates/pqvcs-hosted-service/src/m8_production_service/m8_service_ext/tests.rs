@@ -1,4 +1,4 @@
-use crate::*;
+use super::super::*;
 use pqvcs_hosted_store::transaction::ImmutableWriteReceipt;
 use pqvcs_server_foundation::storage::StoragePath;
 use serde_json::json;
@@ -153,7 +153,7 @@ fn scope_parser_preserves_wire_and_repository_identity() {
 
 mod gate_tests {
     use super::*;
-    use pqvcs_hosted_service::daemon_backup::{
+    use crate::daemon_backup::{
         encode_bytes_field, encode_key_field, encode_request, encode_signed_safety_floors,
         encode_u64_field, ACTION_PUT_FLOORS,
     };
@@ -520,7 +520,7 @@ mod gate_tests {
         let wire =
             WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main").expect("wire");
         let scope_digest = [9u8; 48];
-        let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(&wire);
+        let daemon_scope = crate::ingress::canonical_scope_digest(&wire);
 
         // Seed signed safety floors in the backup custody daemon.
         let mut signed = SignedSafetyFloors {
@@ -703,7 +703,7 @@ mod gate_tests {
         let wire =
             WireScope::new([1; 16], [2; 16], [3; 16], [4; 16], "refs/heads/main").expect("wire");
         let scope_digest = [9u8; 48];
-        let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(&wire);
+        let daemon_scope = crate::ingress::canonical_scope_digest(&wire);
 
         let mut signed = SignedSafetyFloors {
             scope: scope_digest,
@@ -985,7 +985,7 @@ mod gate_tests {
     }
 
     fn seed_test_floors(service: &Arc<BackupCustodyService>, wire: &WireScope, scope: [u8; 48]) {
-        let daemon_scope = pqvcs_hosted_service::ingress::canonical_scope_digest(wire);
+        let daemon_scope = crate::ingress::canonical_scope_digest(wire);
         let mut signed = SignedSafetyFloors {
             scope,
             floors: SafetyFloors::zero(),
@@ -1564,7 +1564,7 @@ mod gate_tests {
 
     #[test]
     fn sev1_write_freeze_blocks_inline_enroll_and_audit_checkpoint_verifies_across_reopen() {
-        use pqvcs_hosted_service::payload;
+        use crate::payload;
         use pqvcs_hosted_store::{
             HostedAuditReplay, PendingResolution, StateCommit, StateSnapshot,
         };
@@ -2551,8 +2551,8 @@ mod gate_tests {
 
     #[test]
     fn f1_mixed_control_plane_and_lifecycle_and_multi_team_restart_preserves_scoped_checkpoints() {
-        use pqvcs_hosted_service::operations::AuditChainStream;
-        use pqvcs_hosted_service::payload;
+        use crate::operations::AuditChainStream;
+        use crate::payload;
         use pqvcs_hosted_store::{
             HostedAuditReplay, HostedStateStore, PendingResolution, StateCommit, StateSnapshot,
         };
@@ -3512,7 +3512,7 @@ mod gate_tests {
 
     #[test]
     fn f1_f2_inline_lifecycle_and_control_plane_streams_reconcile_checkpoints_and_restart() {
-        use pqvcs_hosted_service::operations::AuditChainStream;
+        use crate::operations::AuditChainStream;
         use pqvcs_server_ops::hosted_operations::{
             commit_scoped_mutation, AuditAction, AuditEventFact, AuditOutcome, ScopedMutationFact,
         };
