@@ -3138,6 +3138,76 @@ fn replay_lifecycle_audit_chains(
     Ok(chains)
 }
 
+/// Canonical fixed-size lifecycle journal head tag stored in `pqvcs_hosted_store.state`.
+pub const LIFECYCLE_JOURNAL_HEAD_TAG: &[u8] = b"pqvcs/hosted-archive-journal-head/v1\0";
+const LIFECYCLE_JOURNAL_CHAIN_TAG: &[u8] = b"pqvcs/hosted-archive-journal-chain/v1\0";
+/// Fixed byte length of an encoded lifecycle journal head record.
+pub const LIFECYCLE_JOURNAL_HEAD_BYTES: usize = LIFECYCLE_JOURNAL_HEAD_TAG.len() + 8 + 8 + 48;
+/// Default number of lifecycle mutations between compacted journal checkpoints.
+pub const DEFAULT_LIFECYCLE_COMPACTION_INTERVAL: u64 = 256;
+
+fn next_lifecycle_journal_chain_hash(prev: &[u8; 48], entry_bytes: &[u8]) -> [u8; 48] {
+    let mut preimage =
+        Vec::with_capacity(LIFECYCLE_JOURNAL_CHAIN_TAG.len() + 48 + 8 + entry_bytes.len());
+    preimage.extend_from_slice(LIFECYCLE_JOURNAL_CHAIN_TAG);
+    preimage.extend_from_slice(prev);
+    put_u64(&mut preimage, entry_bytes.len() as u64);
+    preimage.extend_from_slice(entry_bytes);
+    sha384(&preimage)
+}
+
+fn encode_lifecycle_journal_head(
+    checkpoint_seq: u64,
+    entry_count: u64,
+    chain_hash: [u8; 48],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(LIFECYCLE_JOURNAL_HEAD_BYTES);
+    out.extend_from_slice(LIFECYCLE_JOURNAL_HEAD_TAG);
+    put_u64(&mut out, checkpoint_seq);
+    put_u64(&mut out, entry_count);
+    out.extend_from_slice(&chain_hash);
+    out
+}
+
+fn parse_lifecycle_journal_head(bytes: &[u8]) -> Result<(u64, u64, [u8; 48]), LifecycleError> {
+    if bytes.len() != LIFECYCLE_JOURNAL_HEAD_BYTES {
+        return Err(LifecycleError::Store(StorageFailure::Corrupted));
+    }
+    let mut r = Reader::new(bytes);
+    r.tag(LIFECYCLE_JOURNAL_HEAD_TAG)
+        .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
+    let checkpoint_seq = r
+        .u64()
+        .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
+    let entry_count = r
+        .u64()
+        .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
+    let remaining = bytes
+        .get(r.pos()..)
+        .ok_or(LifecycleError::Store(StorageFailure::Corrupted))?;
+    let chain_hash: [u8; 48] = remaining
+        .try_into()
+        .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
+    Ok((checkpoint_seq, entry_count, chain_hash))
+}
+
+struct CachedArchiveState {
+    service: HostedArchiveService,
+    revision: u64,
+    fence: FenceToken,
+    checkpoint_seq: u64,
+    entry_count: u64,
+    chain_hash: [u8; 48],
+    legacy_snapshot: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CachedTimeHighWater {
+    high_water_ms: u64,
+    revision: u64,
+    fence: FenceToken,
+}
+
 struct LifecycleAtomicCommitter<'a> {
     executor: &'a mut dyn FencedOperationExecutor,
     subject_digest: [u8; 48],
@@ -3145,6 +3215,8 @@ struct LifecycleAtomicCommitter<'a> {
     expected_revision: u64,
     expected_fence: FenceToken,
     state: Vec<u8>,
+    state_digest: [u8; 48],
+    journal_entry: Option<Vec<u8>>,
     result: Vec<u8>,
     effect_digest: [u8; 48],
     success: Option<TransactionSuccess>,
@@ -3183,7 +3255,7 @@ impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
                 audit,
                 outbox: Vec::new(),
                 quota: Vec::new(),
-                journal_entry: None,
+                journal_entry: self.journal_entry.clone(),
                 journal_backfill: Vec::new(),
             },
         };
@@ -3197,7 +3269,7 @@ impl AuditAtomicCommitter for LifecycleAtomicCommitter<'_> {
         }
         if success.receipt.revision != mutation.revision
             || success.receipt.audit_digest != expected_audit_digest
-            || success.receipt.state_digest != sha384(&self.state)
+            || success.receipt.state_digest != self.state_digest
             || success.receipt.result != self.result
         {
             return Err(HostedOperationsError::AuditChainMismatchAfterCommit);
@@ -3217,6 +3289,9 @@ pub struct LifecycleWorker<S> {
     transaction_executor: Option<Box<dyn FencedOperationExecutor + Send>>,
     operations_audit: Option<ControlPlaneAuditState>,
     pending_context: Option<LifecycleTransactionContext>,
+    cached_service: Option<CachedArchiveState>,
+    cached_time: Option<CachedTimeHighWater>,
+    compaction_interval: u64,
 }
 
 impl<S> LifecycleWorker<S>
@@ -3231,7 +3306,18 @@ where
             transaction_executor: None,
             operations_audit: None,
             pending_context: None,
+            cached_service: None,
+            cached_time: None,
+            compaction_interval: DEFAULT_LIFECYCLE_COMPACTION_INTERVAL,
         }
+    }
+
+    /// Overrides the periodic checkpoint compaction interval (number of journal
+    /// mutations between compacted checkpoint entries). Zero disables automatic
+    /// periodic compaction.
+    pub fn with_compaction_interval(mut self, interval: u64) -> Self {
+        self.compaction_interval = interval;
+        self
     }
 
     /// Installs the M8 fenced transaction coordinator, mandatory custody
@@ -3294,23 +3380,129 @@ where
         &mut self.store
     }
 
-    fn load_service(
-        &mut self,
-    ) -> Result<
-        (
-            HostedArchiveService,
-            Option<pqvcs_hosted_store::StateSnapshot>,
-        ),
-        LifecycleError,
-    > {
-        match self.store.load(&self.subject)? {
-            Some(snapshot) => {
-                let mut service = HostedArchiveService::decode_state_snapshot(&snapshot.bytes)?;
-                service.migrate_legacy_exports(&mut self.store)?;
-                Ok((service, Some(snapshot)))
+    fn hydrate_service(&mut self) -> Result<CachedArchiveState, LifecycleError> {
+        match self.store.load_journal(&self.subject)? {
+            None => {
+                let mut service = HostedArchiveService::new();
+                service.enable_delta_capture();
+                Ok(CachedArchiveState {
+                    service,
+                    revision: 0,
+                    fence: FenceToken::new(0),
+                    checkpoint_seq: 0,
+                    entry_count: 0,
+                    chain_hash: [0u8; 48],
+                    legacy_snapshot: false,
+                })
             }
-            None => Ok((HostedArchiveService::new(), None)),
+            Some(snapshot) if snapshot.head.bytes.starts_with(LIFECYCLE_JOURNAL_HEAD_TAG) => {
+                let (checkpoint_seq, entry_count, expected_chain_hash) =
+                    parse_lifecycle_journal_head(&snapshot.head.bytes)?;
+                if entry_count != snapshot.head.revision {
+                    return Err(LifecycleError::Store(StorageFailure::Corrupted));
+                }
+                if entry_count == 0 {
+                    if checkpoint_seq != 0
+                        || expected_chain_hash != [0u8; 48]
+                        || !snapshot.entries.is_empty()
+                    {
+                        return Err(LifecycleError::Store(StorageFailure::Corrupted));
+                    }
+                    let mut service = HostedArchiveService::new();
+                    service.enable_delta_capture();
+                    return Ok(CachedArchiveState {
+                        service,
+                        revision: snapshot.head.revision,
+                        fence: snapshot.head.fence,
+                        checkpoint_seq: 0,
+                        entry_count: 0,
+                        chain_hash: [0u8; 48],
+                        legacy_snapshot: false,
+                    });
+                }
+
+                let mut service;
+                let mut chain_hash = [0u8; 48];
+                let mut last_seq;
+                let mut iter = snapshot.entries.into_iter().peekable();
+
+                if checkpoint_seq > 0 {
+                    while iter.peek().is_some_and(|e| e.sequence < checkpoint_seq) {
+                        iter.next();
+                    }
+                    let Some(cp_entry) = iter.next() else {
+                        return Err(LifecycleError::Store(StorageFailure::Corrupted));
+                    };
+                    if cp_entry.sequence != checkpoint_seq {
+                        return Err(LifecycleError::Store(StorageFailure::Corrupted));
+                    }
+                    service = HostedArchiveService::decode_checkpoint(&cp_entry.payload)
+                        .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
+                    chain_hash = next_lifecycle_journal_chain_hash(&chain_hash, &cp_entry.payload);
+                    last_seq = checkpoint_seq;
+                } else {
+                    if iter.peek().is_none() {
+                        return Err(LifecycleError::Store(StorageFailure::Corrupted));
+                    }
+                    service = HostedArchiveService::new();
+                    last_seq = 0;
+                }
+
+                for entry in iter {
+                    if entry.sequence <= last_seq {
+                        return Err(LifecycleError::Store(StorageFailure::Corrupted));
+                    }
+                    last_seq = entry.sequence;
+                    chain_hash = next_lifecycle_journal_chain_hash(&chain_hash, &entry.payload);
+                    let deltas = HostedArchiveService::decode_deltas(&entry.payload)
+                        .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
+                    for delta in &deltas {
+                        service
+                            .apply_delta(delta)
+                            .map_err(|_| LifecycleError::Store(StorageFailure::Corrupted))?;
+                    }
+                }
+
+                if last_seq != entry_count || chain_hash != expected_chain_hash {
+                    return Err(LifecycleError::Store(StorageFailure::Corrupted));
+                }
+                service.enable_delta_capture();
+                Ok(CachedArchiveState {
+                    service,
+                    revision: snapshot.head.revision,
+                    fence: snapshot.head.fence,
+                    checkpoint_seq,
+                    entry_count,
+                    chain_hash,
+                    legacy_snapshot: false,
+                })
+            }
+            Some(snapshot) => {
+                if !snapshot.entries.is_empty() {
+                    return Err(LifecycleError::Store(StorageFailure::Corrupted));
+                }
+                let mut service =
+                    HostedArchiveService::decode_state_snapshot(&snapshot.head.bytes)?;
+                service.migrate_legacy_exports(&mut self.store)?;
+                service.enable_delta_capture();
+                Ok(CachedArchiveState {
+                    service,
+                    revision: snapshot.head.revision,
+                    fence: snapshot.head.fence,
+                    checkpoint_seq: 0,
+                    entry_count: snapshot.head.revision,
+                    chain_hash: [0u8; 48],
+                    legacy_snapshot: true,
+                })
+            }
         }
+    }
+
+    fn ensure_cached_service(&mut self) -> Result<(), LifecycleError> {
+        if self.cached_service.is_none() {
+            self.cached_service = Some(self.hydrate_service()?);
+        }
+        Ok(())
     }
 
     fn load_time_high_water(
@@ -3339,17 +3531,30 @@ where
         interval: pqvcs_server_foundation::time::TimeIntervalMs,
     ) -> Result<(), LifecycleError> {
         for _ in 0..MAX_COMMIT_ROUNDS {
-            let (high_water, snapshot) = self.load_time_high_water()?;
+            let (high_water, revision, fence, has_snapshot) = match self.cached_time {
+                Some(cached) => (cached.high_water_ms, cached.revision, cached.fence, true),
+                None => {
+                    let (high_water, snapshot) = self.load_time_high_water()?;
+                    match snapshot {
+                        Some(state) => {
+                            self.cached_time = Some(CachedTimeHighWater {
+                                high_water_ms: high_water,
+                                revision: state.revision,
+                                fence: state.fence,
+                            });
+                            (high_water, state.revision, state.fence, true)
+                        }
+                        None => (0, 0, FenceToken::new(0), false),
+                    }
+                }
+            };
             if interval.end_ms() < high_water {
                 return Err(LifecycleError::TimeRegressed);
             }
             let next_high_water = high_water.max(interval.end_ms());
-            if next_high_water == high_water && snapshot.is_some() {
+            if next_high_water == high_water && has_snapshot {
                 return Ok(());
             }
-            let (revision, fence) = snapshot.as_ref().map_or((0, FenceToken::new(0)), |state| {
-                (state.revision, state.fence)
-            });
             let next_fence = FenceToken::new(fence.get().saturating_add(1));
             let bytes = next_high_water.to_be_bytes();
             let audit = logical_digest(b"lifecycle-time-audit", &bytes);
@@ -3362,12 +3567,25 @@ where
                 &audit,
                 &[],
             ) {
-                Ok(_) => return Ok(()),
+                Ok(committed) => {
+                    self.cached_time = Some(CachedTimeHighWater {
+                        high_water_ms: next_high_water,
+                        revision: committed.revision,
+                        fence: committed.fence,
+                    });
+                    return Ok(());
+                }
                 Err(
                     StorageFailure::GenerationMismatch { .. }
                     | StorageFailure::FenceMismatch { .. },
-                ) => continue,
-                Err(error) => return Err(LifecycleError::Store(error)),
+                ) => {
+                    self.cached_time = None;
+                    continue;
+                }
+                Err(error) => {
+                    self.cached_time = None;
+                    return Err(LifecycleError::Store(error));
+                }
             }
         }
         Err(LifecycleError::Store(StorageFailure::Busy))
@@ -3457,10 +3675,15 @@ where
                 if stored != intent {
                     return Ok(HostOutcome::Conflict);
                 }
-                let snapshot = self.store.load(&self.subject)?;
-                let (expected_revision, expected_fence) = snapshot
-                    .as_ref()
-                    .map_or((0, FenceToken::new(0)), |s| (s.revision, s.fence));
+                let (expected_revision, expected_fence) =
+                    if let Some(cached) = self.cached_service.as_ref() {
+                        (cached.revision, cached.fence)
+                    } else {
+                        let snapshot = self.store.load(&self.subject)?;
+                        snapshot
+                            .as_ref()
+                            .map_or((0, FenceToken::new(0)), |s| (s.revision, s.fence))
+                    };
                 let retry_request = OperationRequest {
                     intent,
                     objects: Vec::new(),
@@ -3485,6 +3708,12 @@ where
                     Ok(success) => success,
                     Err(failure) => return Self::map_tx_outcome(failure),
                 };
+                if self.cached_service.as_ref().is_some_and(|cached| {
+                    cached.revision < success.receipt.revision
+                        || cached.fence != success.receipt.fence
+                }) {
+                    self.cached_service = None;
+                }
                 let local_audit_count = self
                     .operations_audit
                     .as_ref()
@@ -3514,9 +3743,37 @@ where
             Err(failure) => return Self::map_tx_outcome(failure),
         }
 
-        let (mut service, snapshot) = self.load_service()?;
-        let outcome = work(&mut service, &mut self.store)?;
+        self.ensure_cached_service()?;
+        let outcome = {
+            let cached = self
+                .cached_service
+                .as_mut()
+                .expect("cached service hydrated");
+            cached.service.clear_pending_deltas();
+            match work(&mut cached.service, &mut self.store) {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    self.cached_service = None;
+                    return Err(err);
+                }
+            }
+        };
         if !matches!(outcome, HostOutcome::Accepted(_)) {
+            let mutated = !self
+                .cached_service
+                .as_mut()
+                .expect("cached service hydrated")
+                .service
+                .take_deltas()
+                .is_empty();
+            if mutated
+                || matches!(
+                    outcome,
+                    HostOutcome::Indeterminate | HostOutcome::Conflict | HostOutcome::Unavailable
+                )
+            {
+                self.cached_service = None;
+            }
             if let Some(reservation_fence) = pending_fence {
                 if let Err(failure) = self
                     .transaction_executor
@@ -3530,26 +3787,98 @@ where
             return Ok(outcome);
         }
 
-        let after = service.encode_state_snapshot()?;
-        let encoded_result = encode_stored_outcome(&outcome, encode)?;
-        let (expected_revision, expected_fence) = snapshot
-            .as_ref()
-            .map_or((0, FenceToken::new(0)), |s| (s.revision, s.fence));
-        let next_revision = expected_revision
-            .checked_add(1)
-            .ok_or_else(|| malformed("lifecycle revision overflow"))?;
+        let (
+            expected_revision,
+            expected_fence,
+            next_revision,
+            next_checkpoint_seq,
+            next_chain_hash,
+            journal_head,
+            raw_entry,
+        ) = {
+            let cached = self
+                .cached_service
+                .as_mut()
+                .expect("cached service hydrated");
+            let expected_revision = cached.revision;
+            let expected_fence = cached.fence;
+            let next_revision = match expected_revision.checked_add(1) {
+                Some(rev) => rev,
+                None => {
+                    self.cached_service = None;
+                    return Err(malformed("lifecycle revision overflow"));
+                }
+            };
+            let deltas = cached.service.take_deltas();
+            let should_compact = cached.legacy_snapshot
+                || (self.compaction_interval > 0
+                    && next_revision.saturating_sub(cached.checkpoint_seq)
+                        >= self.compaction_interval);
+            let (raw_entry, next_checkpoint_seq, next_chain_hash) = if should_compact {
+                let checkpoint = match cached.service.encode_checkpoint() {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        self.cached_service = None;
+                        return Err(LifecycleError::from(err));
+                    }
+                };
+                let chain = next_lifecycle_journal_chain_hash(&[0u8; 48], &checkpoint);
+                (checkpoint, next_revision, chain)
+            } else {
+                let delta_bytes = match HostedArchiveService::encode_deltas(&deltas) {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        self.cached_service = None;
+                        return Err(LifecycleError::from(err));
+                    }
+                };
+                let chain = next_lifecycle_journal_chain_hash(&cached.chain_hash, &delta_bytes);
+                (delta_bytes, cached.checkpoint_seq, chain)
+            };
+            let head =
+                encode_lifecycle_journal_head(next_checkpoint_seq, next_revision, next_chain_hash);
+            (
+                expected_revision,
+                expected_fence,
+                next_revision,
+                next_checkpoint_seq,
+                next_chain_hash,
+                head,
+                raw_entry,
+            )
+        };
+
+        let encoded_result = match encode_stored_outcome(&outcome, encode) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                self.cached_service = None;
+                return Err(err);
+            }
+        };
         let subject_digest = sha384(&self.subject);
-        let effect_digest = lifecycle_effect_digest(&after, &encoded_result);
-        let action = lifecycle_audit_action(operation)?;
+        let state_digest = sha384(&journal_head);
+        let effect_digest = lifecycle_effect_digest(&journal_head, &encoded_result);
+        let action = match lifecycle_audit_action(operation) {
+            Ok(action) => action,
+            Err(err) => {
+                self.cached_service = None;
+                return Err(err);
+            }
+        };
 
         let Some(audit_state) = self.operations_audit.as_mut() else {
+            self.cached_service = None;
             return Err(malformed("lifecycle operations audit absent"));
         };
         let mut scope_chain = match audit_state.chains.get(&scope_digest) {
             Some(chain) => chain.clone(),
-            None => {
-                AuditChain::new(scope_digest).map_err(|_| malformed("lifecycle audit scope"))?
-            }
+            None => match AuditChain::new(scope_digest) {
+                Ok(chain) => chain,
+                Err(_) => {
+                    self.cached_service = None;
+                    return Err(malformed("lifecycle audit scope"));
+                }
+            },
         };
         let fact = AuditEventFact {
             scope_digest,
@@ -3568,8 +3897,9 @@ where
         };
 
         enum CommitOutcome {
-            Accepted,
+            Accepted(Box<TransactionSuccess>),
             InertRetry(Box<TransactionSuccess>),
+            Failed(HostedOperationsError),
         }
         let commit_outcome = {
             let executor = self
@@ -3582,7 +3912,9 @@ where
                 intent,
                 expected_revision,
                 expected_fence,
-                state: after,
+                state: journal_head,
+                state_digest,
+                journal_entry: Some(raw_entry),
                 result: encoded_result,
                 effect_digest,
                 success: None,
@@ -3592,33 +3924,50 @@ where
                 commit_scoped_mutation(&mut scope_chain, &mut committer, fact, mutation);
             if let Some(inert_success) = committer.inert_retry_success.take() {
                 CommitOutcome::InertRetry(Box::new(inert_success))
+            } else if let Err(error) = commit_result {
+                CommitOutcome::Failed(error)
             } else {
-                if let Err(error) = commit_result {
-                    return match error {
-                        HostedOperationsError::AuditConflict => Ok(HostOutcome::Conflict),
-                        HostedOperationsError::AuditIndeterminate => Ok(HostOutcome::Indeterminate),
-                        HostedOperationsError::AuditUnavailable
-                        | HostedOperationsError::CapacityExceeded(_) => {
-                            Ok(HostOutcome::Unavailable)
-                        }
-                        HostedOperationsError::AuditChainMismatchAfterCommit => {
-                            Err(LifecycleError::Store(StorageFailure::Corrupted))
-                        }
-                        HostedOperationsError::InvalidInput(msg) => Err(malformed(msg)),
-                        _ => Err(malformed("lifecycle atomic audit commit failure")),
-                    };
-                }
                 audit_state.chains.insert(scope_digest, scope_chain);
-                CommitOutcome::Accepted
+                CommitOutcome::Accepted(Box::new(
+                    committer
+                        .success
+                        .take()
+                        .expect("successful atomic lifecycle commit returns success"),
+                ))
             }
         };
 
         match commit_outcome {
+            CommitOutcome::Failed(error) => {
+                self.cached_service = None;
+                match error {
+                    HostedOperationsError::AuditConflict => Ok(HostOutcome::Conflict),
+                    HostedOperationsError::AuditIndeterminate => Ok(HostOutcome::Indeterminate),
+                    HostedOperationsError::AuditUnavailable
+                    | HostedOperationsError::CapacityExceeded(_) => Ok(HostOutcome::Unavailable),
+                    HostedOperationsError::AuditChainMismatchAfterCommit => {
+                        Err(LifecycleError::Store(StorageFailure::Corrupted))
+                    }
+                    HostedOperationsError::InvalidInput(msg) => Err(malformed(msg)),
+                    _ => Err(malformed("lifecycle atomic audit commit failure")),
+                }
+            }
             CommitOutcome::InertRetry(success) => {
+                self.cached_service = None;
                 self.reload_durable_audit_chains()?;
                 decode_stored_outcome(&success.receipt.result, decode)
             }
-            CommitOutcome::Accepted => Ok(outcome),
+            CommitOutcome::Accepted(success) => {
+                if let Some(cached) = self.cached_service.as_mut() {
+                    cached.revision = success.receipt.revision;
+                    cached.fence = success.receipt.fence;
+                    cached.checkpoint_seq = next_checkpoint_seq;
+                    cached.entry_count = next_revision;
+                    cached.chain_hash = next_chain_hash;
+                    cached.legacy_snapshot = false;
+                }
+                Ok(outcome)
+            }
         }
     }
 
@@ -3679,30 +4028,49 @@ where
         }
 
         for _ in 0..MAX_COMMIT_ROUNDS {
-            let (mut service, snapshot) = self.load_service()?;
-            let snapshot_is_v2 = snapshot.as_ref().is_some_and(|s| {
-                s.bytes
-                    .starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG)
-            });
-            let before_audit_len = service.audit_operations().len();
-            let outcome = work(&mut service, &mut self.store)?;
-            let after = service.encode_state_snapshot()?;
-            let changed = if snapshot_is_v2 {
-                after.as_slice() != snapshot.as_ref().unwrap().bytes.as_slice()
-            } else if snapshot.is_none() {
-                !service.is_empty_state()
-            } else {
-                service.audit_operations().len() != before_audit_len
-                    || matches!(
+            self.ensure_cached_service()?;
+            let (outcome, deltas, revision, fence, legacy_snapshot) = {
+                let cached = self
+                    .cached_service
+                    .as_mut()
+                    .expect("cached service hydrated");
+                cached.service.clear_pending_deltas();
+                let outcome = match work(&mut cached.service, &mut self.store) {
+                    Ok(outcome) => outcome,
+                    Err(err) => {
+                        self.cached_service = None;
+                        return Err(err);
+                    }
+                };
+                let deltas = cached.service.take_deltas();
+                (
+                    outcome,
+                    deltas,
+                    cached.revision,
+                    cached.fence,
+                    cached.legacy_snapshot,
+                )
+            };
+            let changed = !deltas.is_empty()
+                || (legacy_snapshot
+                    && matches!(
                         outcome,
                         HostOutcome::Accepted(_) | HostOutcome::Indeterminate
-                    )
-            };
+                    ));
             if changed {
-                let (revision, fence) =
-                    snapshot.as_ref().map_or((0, FenceToken::new(0)), |state| {
-                        (state.revision, state.fence)
-                    });
+                let after = {
+                    let cached = self
+                        .cached_service
+                        .as_ref()
+                        .expect("cached service hydrated");
+                    match cached.service.encode_state_snapshot() {
+                        Ok(bytes) => bytes,
+                        Err(err) => {
+                            self.cached_service = None;
+                            return Err(LifecycleError::from(err));
+                        }
+                    }
+                };
                 let next_fence = FenceToken::new(fence.get().saturating_add(1));
                 let audit = logical_digest(b"lifecycle-audit", &after);
                 match self.store.commit(
@@ -3714,12 +4082,25 @@ where
                     &audit,
                     &[],
                 ) {
-                    Ok(_) => {}
+                    Ok(committed) => {
+                        if let Some(cached) = self.cached_service.as_mut() {
+                            cached.revision = committed.revision;
+                            cached.fence = committed.fence;
+                            cached.entry_count = committed.revision;
+                            cached.legacy_snapshot = true;
+                        }
+                    }
                     Err(
                         StorageFailure::GenerationMismatch { .. }
                         | StorageFailure::FenceMismatch { .. },
-                    ) => continue,
-                    Err(error) => return Err(LifecycleError::Store(error)),
+                    ) => {
+                        self.cached_service = None;
+                        continue;
+                    }
+                    Err(error) => {
+                        self.cached_service = None;
+                        return Err(LifecycleError::Store(error));
+                    }
                 }
             }
             let encoded = encode_stored_outcome(&outcome, encode)?;
@@ -3999,8 +4380,12 @@ where
         now_ms: u64,
         scope_service: &HostedScopeService,
     ) -> Result<HostOutcome<ExportArtifact>, LifecycleError> {
-        let (service, _) = self.load_service()?;
-        Ok(service.download_export(
+        self.ensure_cached_service()?;
+        let cached = self
+            .cached_service
+            .as_ref()
+            .expect("cached service hydrated");
+        Ok(cached.service.download_export(
             caller,
             scope,
             export_request_id,
