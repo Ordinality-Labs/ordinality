@@ -17,7 +17,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 
-RUN cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
+RUN cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
 
 FROM debian:12.11-slim AS runtime
 
@@ -37,9 +37,9 @@ RUN apt-get update \
     && mkdir -p /workspace \
     && chown dev:dev /workspace
 
-COPY --from=builder /src/target/release/ord /usr/local/bin/ord
-COPY --from=builder /src/target/release/ord /usr/local/bin/ordinality
-COPY --from=builder /src/target/release/pqvcs-sign /usr/local/bin/pqvcs-sign
+COPY --from=builder /src/target/release-dist/ord /usr/local/bin/ord
+COPY --from=builder /src/target/release-dist/ord /usr/local/bin/ordinality
+COPY --from=builder /src/target/release-dist/pqvcs-sign /usr/local/bin/pqvcs-sign
 
 RUN chmod 0755 /usr/local/bin/ord /usr/local/bin/ordinality /usr/local/bin/pqvcs-sign
 
