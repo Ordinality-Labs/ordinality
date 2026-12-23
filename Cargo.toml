@@ -30,9 +30,12 @@ zeroize = "=1.9.2"
 # Already in Cargo.lock through tempfile; pinned to that version. Its safe
 # renameat_with(NOREPLACE) is the key store's no-replace publish (issue #30).
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"] }
+# Already in Cargo.lock through rustix/aws-lc-rs; pinned to that version for
+# the isolated Unix signal guard in pqvcs-cli.
+libc = "=0.2.191"
 # Already in Cargo.lock through anstyle; pinned to that version for the
-# isolated Windows ownership module in pqvcs-cli.
-windows-sys = { version = "=0.101.0", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Threading"] }
+# isolated Windows ownership and console signal modules in pqvcs-cli.
+windows-sys = { version = "=0.101.0", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Threading"] }
 postgres = "=0.19.15"
 postgres-native-tls = "=0.5.3"
 native-tls = "=0.2.18"
