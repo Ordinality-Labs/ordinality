@@ -14,7 +14,9 @@ use std::path::Path;
 
 use pqvcs_kernel::crypto::{KeyId, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::{Canonical, DomainTag};
+use pqvcs_kernel::error::DelegationError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::identity::delegation_covers;
 use pqvcs_kernel::record::{
     compute_use_key, previous_operation_hash, ActionRecord, ActionScope, ActionType,
     AgentChangeWarrant, ApprovalRecord, ApproverRole, Base, DelegationRecord, DelegationScope,
@@ -189,7 +191,8 @@ fn approval_vectors() {
 #[test]
 fn delegation_vectors() {
     let cases = parse(include_str!("../../vectors/records/delegation.txt"));
-    assert_eq!(cases.len(), 1);
+    assert_eq!(cases.len(), 2);
+    let mut saw_deny_case = false;
     for case in &cases {
         let mut scopes: Vec<DelegationScope> = Vec::new();
         for (k, v) in case.fields() {
@@ -218,6 +221,51 @@ fn delegation_vectors() {
             expiry: case.u64("expiry"),
         };
         assert_eq!(record.expiry - record.not_before, 604_800_000);
+        if case.id == "scoped-grant-with-deny" {
+            saw_deny_case = true;
+            let action_for = |paths: &[&[u8]]| ActionRecord {
+                action_type: ActionType::Land,
+                actor: record.delegator,
+                device: record.workload.clone(),
+                delegation: None,
+                agent_run: Some(record.agent_run.clone()),
+                scope: ActionScope {
+                    repository: b"acme/widgets".to_vec(),
+                    paths: paths.iter().map(|p| p.to_vec()).collect(),
+                },
+                base: None,
+                inputs: vec![],
+                outputs: vec![],
+                intent: None,
+                client_time: record.not_before,
+            };
+            assert_eq!(
+                delegation_covers(
+                    &record,
+                    &action_for(&[b"src/lib.rs", b"src/a!b.rs"]),
+                    record.not_before
+                ),
+                Ok(())
+            );
+            for denied in [
+                b"secrets/api.key".as_slice(),
+                b"secrets/nested/token.txt",
+                b"secrets",
+            ] {
+                assert_eq!(
+                    delegation_covers(&record, &action_for(&[denied]), record.not_before),
+                    Err(DelegationError::NotCovered { reason: "paths" })
+                );
+            }
+            assert_eq!(
+                delegation_covers(
+                    &record,
+                    &action_for(&[b"src/lib.rs", b"secrets/api.key"]),
+                    record.not_before
+                ),
+                Err(DelegationError::NotCovered { reason: "paths" })
+            );
+        }
         check(
             case,
             Payload {
@@ -226,6 +274,7 @@ fn delegation_vectors() {
             },
         );
     }
+    assert!(saw_deny_case);
 }
 
 #[test]

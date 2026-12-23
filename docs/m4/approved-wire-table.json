@@ -1475,7 +1475,7 @@
         {
           "field": "denyPatterns",
           "encoding": "L(B(pattern))",
-          "rule": "sorted unique"
+          "rule": "sorted unique; moves deny rules out of v1 field 5b's leading-`!` convention"
         }
       ],
       "tag": "pqvcs/delegation/v2\\0",
@@ -3117,9 +3117,9 @@
     {
       "id": "DW-06",
       "question": "delegation/v2 terminal fields",
-      "choice": "After the v1 fields 1..7 (exactly one scope for the CTX repo): U(maxFiles), U(maxDeletes), U(maxBytes), U(maxOperations), L(B(denyPattern)). Zero budget means 'no additional allowance specified'; core refuses nonzero budget or deny fields it cannot enforce.",
+      "choice": "After the v1 fields 1..7 (exactly one scope for the CTX repo): U(maxFiles), U(maxDeletes), U(maxBytes), U(maxOperations), L(B(denyPattern)). Zero budget means 'no additional allowance specified'; core refuses nonzero budget or deny fields it cannot enforce. `delegation/v1` keeps its wire layout unchanged and encodes deny rules with a leading `!` (`0x21`) in field 5b, whereas `delegation/v2` moves them to `denyPatterns`.",
       "why": "Matches D: Event bodies verbatim and the FD-15 R32b input (four U fields and a list); closes FD-15 ambiguity 9.",
-      "reverse": "Edit the delegation/v2 row; v1 is unchanged."
+      "reverse": "Edit the delegation/v2 row; v1 wire layout is unchanged (`!` deny prefix stays in v1 field 5b)."
     },
     {
       "id": "DW-07",
