@@ -2,25 +2,27 @@
 //! requirements 4.6 / 14.3.
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::identity_replay::KeyIdDerivation;
-use pqvcs_server_core::native_role_paths::NativeHeadSignatureVerifier;
-use pqvcs_server_core::note_time::{parse_publication_note, NoteSignatureVerifier};
-use pqvcs_server_core::publication_pair::{PublicationHead, PublicationPaths, PublicationPins};
-use pqvcs_server_core::publication_roles::{
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::storage::StorageFs;
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_identity::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
+use pqvcs_server_identity::identity_replay::KeyIdDerivation;
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_proofs::native_role_paths::NativeHeadSignatureVerifier;
+use pqvcs_server_proofs::note_time::{parse_publication_note, NoteSignatureVerifier};
+use pqvcs_server_proofs::proof_serving::{
+    CheckpointSignature, CheckpointSignatureSource, ObservedNoteComparison,
+    PriorPublicationNotePin, ProofServingEntitlement, ProofServingError, ProofServingServer,
+    PublicationProofRequest,
+};
+use pqvcs_server_proofs::publication_pair::{PublicationHead, PublicationPaths, PublicationPins};
+use pqvcs_server_proofs::publication_roles::{
     PublicationLeafItem, PublicationProofBody, PublicationProofItem, PublicationProofRole,
 };
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::signer_roster::{Operator, Roster};
-use pqvcs_server_core::storage::StorageFs;
-use pqvcs_server_core::witness_quorum::{WitnessQuorumPaths, WitnessQuorumPins};
-use pqvcs_server_core::{
-    CheckpointSignature, CheckpointSignatureSource, ObservedNoteComparison,
-    PriorPublicationNotePin, Profile, ProfileSet, ProofServingEntitlement, ProofServingError,
-    ProofServingServer, PublicationProofRequest, StoragePath,
-};
+use pqvcs_server_proofs::witness_quorum::{WitnessQuorumPaths, WitnessQuorumPins};
 use pqvcs_server_sim::SimFs;
+use pqvcs_wire::signer_roster::{Operator, Roster};
 use std::collections::BTreeSet;
 
 use crate::common::encoding::{base64_encode, sha384_array};
@@ -28,7 +30,7 @@ use crate::common::publication::{operator_key, quorum_paths, witness_payload_wit
 use crate::common::{b, RingNativeHasher as Hasher};
 
 fn witness_payload(
-    checkpoint: &pqvcs_server_core::checkpoint_v2::CheckpointV2,
+    checkpoint: &pqvcs_server_identity::checkpoint_v2::CheckpointV2,
     payload_id: &[u8],
     operator: u8,
     note_digest: &[u8],
@@ -128,7 +130,7 @@ struct SignatureSource;
 impl CheckpointSignatureSource for SignatureSource {
     fn checkpoint_signature(
         &self,
-        _checkpoint: &pqvcs_server_core::checkpoint_v2::CheckpointV2,
+        _checkpoint: &pqvcs_server_identity::checkpoint_v2::CheckpointV2,
         _payload: &[u8],
     ) -> Option<CheckpointSignature> {
         Some(CheckpointSignature {
@@ -153,7 +155,7 @@ struct SignatureVerifier;
 impl NativeHeadSignatureVerifier for SignatureVerifier {
     fn verify_checkpoint_signature(
         &self,
-        _checkpoint: &pqvcs_server_core::checkpoint_v2::CheckpointV2,
+        _checkpoint: &pqvcs_server_identity::checkpoint_v2::CheckpointV2,
         _payload: &[u8],
         algorithm: &[u8],
         signature: &[u8],
@@ -402,7 +404,7 @@ fn request(entitlement: ProofServingEntitlement) -> PublicationProofRequest {
 fn serve<S: StorageFs>(
     server: &mut ProofServingServer<S>,
     request: &PublicationProofRequest,
-) -> Result<pqvcs_server_core::PublicationProofResponse, ProofServingError> {
+) -> Result<pqvcs_server_proofs::proof_serving::PublicationProofResponse, ProofServingError> {
     server.serve_publication_proof(
         request,
         &Notes,
@@ -553,31 +555,40 @@ impl StorageFs for ShortReadFs {
         path: &StoragePath,
         offset: u64,
         buf: &mut [u8],
-    ) -> Result<usize, pqvcs_server_core::StorageFailure> {
+    ) -> Result<usize, pqvcs_server_error::error::StorageFailure> {
         self.0.read_at(path, offset, buf)
     }
     fn stat(
         &mut self,
         path: &StoragePath,
-    ) -> Result<pqvcs_server_core::StorageObjectMetadata, pqvcs_server_core::StorageFailure> {
+    ) -> Result<
+        pqvcs_server_foundation::storage::StorageObjectMetadata,
+        pqvcs_server_error::error::StorageFailure,
+    > {
         self.0.stat(path)
     }
     fn create_exclusive(
         &mut self,
         path: &StoragePath,
         bytes: &[u8],
-    ) -> Result<(), pqvcs_server_core::StorageFailure> {
+    ) -> Result<(), pqvcs_server_error::error::StorageFailure> {
         self.0.create_exclusive(path, bytes)
     }
     fn publish(
         &mut self,
         path: &StoragePath,
         bytes: &[u8],
-        mode: pqvcs_server_core::PublishMode,
-    ) -> Result<pqvcs_server_core::PublishReceipt, pqvcs_server_core::StorageFailure> {
+        mode: pqvcs_server_foundation::storage::PublishMode,
+    ) -> Result<
+        pqvcs_server_foundation::storage::PublishReceipt,
+        pqvcs_server_error::error::StorageFailure,
+    > {
         self.0.publish(path, bytes, mode)
     }
-    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), pqvcs_server_core::StorageFailure> {
+    fn sync_dir(
+        &mut self,
+        path: &StoragePath,
+    ) -> Result<(), pqvcs_server_error::error::StorageFailure> {
         self.0.sync_dir(path)
     }
 }
@@ -814,7 +825,7 @@ fn at18_wrong_leaf_at_promised_index_and_silence_are_distinct_outcomes() {
     fs.publish(
         &leaf2,
         &fixture.payloads[0],
-        pqvcs_server_core::PublishMode::ReplaceExpected { generation, fence },
+        pqvcs_server_foundation::storage::PublishMode::ReplaceExpected { generation, fence },
     )
     .expect("substitute wrong leaf");
     let mut server = server(fs);
@@ -845,7 +856,7 @@ fn at18_head_metadata_must_match_the_final_pair() {
     fs.publish(
         &path,
         &bytes,
-        pqvcs_server_core::PublishMode::ReplaceExpected { generation, fence },
+        pqvcs_server_foundation::storage::PublishMode::ReplaceExpected { generation, fence },
     )
     .expect("replace head");
     let mut server = server(fs);
@@ -909,7 +920,7 @@ fn atc18_cross_scope_note_substitution_and_wrong_prior_digest_are_refused() {
     fs.publish(
         &note4_path,
         &foreign,
-        pqvcs_server_core::PublishMode::ReplaceExpected { generation, fence },
+        pqvcs_server_foundation::storage::PublishMode::ReplaceExpected { generation, fence },
     )
     .expect("substitute foreign note");
     let mut foreign_server = server(fs);
@@ -989,7 +1000,7 @@ fn at18_prior_note_root_mismatch_is_invalid_not_a_served_extension() {
     fs.publish(
         &note2_path,
         &wrong_note,
-        pqvcs_server_core::PublishMode::ReplaceExpected { generation, fence },
+        pqvcs_server_foundation::storage::PublishMode::ReplaceExpected { generation, fence },
     )
     .expect("substitute wrong-root prior note");
     let mut request = request(ProofServingEntitlement::FullDomainAudit);
@@ -1012,7 +1023,7 @@ fn at18_pair_order_and_pair_cut_mismatch_are_invalid_leaf_bytes() {
     fs.publish(
         &leaf1,
         &odd_identity,
-        pqvcs_server_core::PublishMode::ReplaceExpected { generation, fence },
+        pqvcs_server_foundation::storage::PublishMode::ReplaceExpected { generation, fence },
     )
     .expect("substitute misordered identity leaf");
     let mut order_server = server(fs);
@@ -1046,7 +1057,7 @@ fn at18_pair_order_and_pair_cut_mismatch_are_invalid_leaf_bytes() {
     fs.publish(
         &leaf3,
         &mismatched,
-        pqvcs_server_core::PublishMode::ReplaceExpected { generation, fence },
+        pqvcs_server_foundation::storage::PublishMode::ReplaceExpected { generation, fence },
     )
     .expect("substitute pair-cut mismatch");
     let mut mismatch_server = server(fs);
@@ -1087,7 +1098,7 @@ impl StorageFs for SubtreeReadCountFs {
         path: &StoragePath,
         offset: u64,
         buf: &mut [u8],
-    ) -> Result<usize, pqvcs_server_core::StorageFailure> {
+    ) -> Result<usize, pqvcs_server_error::error::StorageFailure> {
         if path == &self.subtree {
             self.reads = self.reads.saturating_add(1);
         }
@@ -1096,25 +1107,34 @@ impl StorageFs for SubtreeReadCountFs {
     fn stat(
         &mut self,
         path: &StoragePath,
-    ) -> Result<pqvcs_server_core::StorageObjectMetadata, pqvcs_server_core::StorageFailure> {
+    ) -> Result<
+        pqvcs_server_foundation::storage::StorageObjectMetadata,
+        pqvcs_server_error::error::StorageFailure,
+    > {
         self.inner.stat(path)
     }
     fn create_exclusive(
         &mut self,
         path: &StoragePath,
         bytes: &[u8],
-    ) -> Result<(), pqvcs_server_core::StorageFailure> {
+    ) -> Result<(), pqvcs_server_error::error::StorageFailure> {
         self.inner.create_exclusive(path, bytes)
     }
     fn publish(
         &mut self,
         path: &StoragePath,
         bytes: &[u8],
-        mode: pqvcs_server_core::PublishMode,
-    ) -> Result<pqvcs_server_core::PublishReceipt, pqvcs_server_core::StorageFailure> {
+        mode: pqvcs_server_foundation::storage::PublishMode,
+    ) -> Result<
+        pqvcs_server_foundation::storage::PublishReceipt,
+        pqvcs_server_error::error::StorageFailure,
+    > {
         self.inner.publish(path, bytes, mode)
     }
-    fn sync_dir(&mut self, path: &StoragePath) -> Result<(), pqvcs_server_core::StorageFailure> {
+    fn sync_dir(
+        &mut self,
+        path: &StoragePath,
+    ) -> Result<(), pqvcs_server_error::error::StorageFailure> {
         self.inner.sync_dir(path)
     }
 }
@@ -1229,7 +1249,7 @@ fn at18_missing_historical_subtree_is_a_distinct_bounded_serving_refusal() {
     assert_eq!(error.http_status(), 503);
     assert_ne!(
         error,
-        ProofServingError::Storage(pqvcs_server_core::StorageFailure::NotFound)
+        ProofServingError::Storage(pqvcs_server_error::error::StorageFailure::NotFound)
     );
 }
 

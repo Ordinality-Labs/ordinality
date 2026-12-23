@@ -399,7 +399,7 @@ RUST_SUITES = [
     ),
     (
         "m8-wire-corpus-rust-authority",
-        "pqvcs-server-core",
+        "pqvcs-server-proofs",
         "m8_wire",
         [
             "m8_wire_v2_reduced_preimage_actual_prefix_and_three_hashes_match",

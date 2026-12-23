@@ -18,11 +18,8 @@ class RegistryTest(unittest.TestCase):
         repo_root = Path(__file__).resolve().parents[2]
         source = (repo_root / REGISTRY).read_text(encoding="utf-8")
         _, modules, _ = parse(source)
-        self.assertEqual(modules["error"], "pub use pqvcs_server_error::error;\n")
-        self.assertEqual(
-            modules["e5_test_inventory"],
-            "pub use pqvcs_server_qualification::e5_test_inventory;\n",
-        )
+        self.assertEqual(modules["change_proof"], "pub mod change_proof;\n")
+        self.assertEqual(modules["proof_composition"], "pub mod proof_composition;\n")
         self.assertEqual(modules["m8_wire"], "#[cfg(test)]\nmod m8_wire;\n")
 
     def test_declines_non_additive_or_ambiguous_changes(self):

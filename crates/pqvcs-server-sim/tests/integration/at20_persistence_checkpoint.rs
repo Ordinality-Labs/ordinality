@@ -7,21 +7,25 @@
 
 use std::collections::BTreeMap;
 
-use pqvcs_server_core::authority_event::{self, EventType};
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::group_install::GroupInstallOutcome;
-use pqvcs_server_core::persistence_checkpoint::{
+use pqvcs_server_admission::group_install::GroupInstallOutcome;
+use pqvcs_server_admission::sealed_install::{install_fenced_sealed, SealedInstallKind};
+use pqvcs_server_admission::sealed_recovery::{
+    DenyRecoveryFacts, KnownReceiptFloor, SealedRecoveryOutcome,
+};
+use pqvcs_server_foundation::config::ProfileSet;
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_governance::closed_run_admission::ClosedRunAdmission;
+use pqvcs_server_hosted::stop_priority::{OrdinaryInstallFence, StopPriorityIntake};
+use pqvcs_server_identity::authority_event::{self, EventType};
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::persistence_checkpoint::{
     qualify_persistence_checkpoint, PersistenceCase, PersistenceCaseFact,
     PersistenceCheckpointExecution, PersistenceObservation,
     PERSISTENCE_CHECKPOINT_EXECUTION_SCHEMA_VERSION,
 };
-use pqvcs_server_core::sealed_recovery::{
-    DenyRecoveryFacts, KnownReceiptFloor, SealedRecoveryOutcome,
-};
-use pqvcs_server_core::{
-    install_fenced_sealed, ClosedRunAdmission, HeadroomCharge, ObligationKind,
-    OrdinaryInstallFence, ProfileSet, ResolutionOutcome, SealedInstallKind, StopPriorityIntake,
-    StoragePath, UnpublishedWorkError, UnpublishedWorkLedger, UnpublishedWorkLimits, WorkLane,
+use pqvcs_server_ops::unpublished_work::{
+    HeadroomCharge, ObligationKind, ResolutionOutcome, UnpublishedWorkError, UnpublishedWorkLedger,
+    UnpublishedWorkLimits, WorkLane,
 };
 use pqvcs_server_sim::CrashPosition;
 
@@ -30,7 +34,7 @@ use crate::at09_at15_atc19_fenced_sealed_install as fenced;
 use crate::at15_stop_priority as stop;
 
 mod work {
-    use pqvcs_server_core::StoragePath;
+    use pqvcs_server_foundation::storage::StoragePath;
 
     pub(super) fn ledger_event_path(sequence: u64) -> StoragePath {
         StoragePath::parse(format!("unpublished/ledger/{sequence:016x}").as_bytes())
@@ -83,7 +87,7 @@ fn terminal_after_stop(order: &[&'static str]) -> bool {
     before_in_order(order, "stop", "quota") && before_in_order(order, "stop", "usage")
 }
 
-fn fake_stop(hwm: pqvcs_server_core::group_boundary::Tuple) -> fenced::FakeStop {
+fn fake_stop(hwm: pqvcs_server_ops::group_boundary::Tuple) -> fenced::FakeStop {
     fenced::FakeStop {
         calls: Vec::new(),
         hwm,

@@ -1,16 +1,21 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::group_boundary::{Descriptor, Hwm, StorageRole, Tuple};
-use pqvcs_server_core::group_install::{
+use pqvcs_server_admission::group_install::{
     GroupInstallInput, GroupInstaller, JournalRootVerifier, MerkleFrontier, Rfc9162FrontierVerifier,
 };
-use pqvcs_server_core::{
-    CasStore, DomainError, IdempotentStatusError, IdempotentStatusIndex, PublishMode, RequestIndex,
-    RequestIntent, RequestToken, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
+use pqvcs_server_admission::idempotent_status::{
+    IdempotentStatusError, IdempotentStatusIndex,
     IDEMPOTENT_STATUS_TOKEN_PAYLOAD_MISMATCH_HTTP_STATUS,
 };
+use pqvcs_server_error::error::{DomainError, StorageFailure};
+use pqvcs_server_foundation::storage::{
+    PublishMode, StorageFs, StorageObjectMetadata, StoragePath,
+};
+use pqvcs_server_governance::request_index::{RequestIndex, RequestIntent, RequestToken};
+use pqvcs_server_ops::cas::CasStore;
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::group_boundary::{Descriptor, Hwm, StorageRole, Tuple};
 use pqvcs_server_sim::{SimFs, SimStorageFs};
 
 use crate::common::delivery::{frame, intent, paths};
@@ -106,8 +111,8 @@ impl StorageFs for SharedStorage {
         if path.as_bytes() == b"idempotent-status" && self.fail_status_link_sync_once.replace(false)
         {
             return Err(StorageFailure::Backend(
-                pqvcs_server_core::BackendError::new(
-                    pqvcs_server_core::BackendErrorKind::Unavailable,
+                pqvcs_server_error::error::BackendError::new(
+                    pqvcs_server_error::error::BackendErrorKind::Unavailable,
                 ),
             ));
         }
@@ -696,7 +701,8 @@ fn at08_atc08_negative_hwm_rollback_under_existing_outcome_fails_closed() {
 fn at08_atc08_negative_response_capacity_is_refused_before_storage_mutation() {
     let storage = SharedStorage::new();
     let (mut installer, group) = installed_group();
-    let limits = pqvcs_server_core::IdempotentStatusLimits::new(8).expect("test limits");
+    let limits = pqvcs_server_admission::idempotent_status::IdempotentStatusLimits::new(8)
+        .expect("test limits");
     let mut status = IdempotentStatusIndex::with_limits(
         RequestIndex::new(CasStore::new(storage.clone(), FoldHasher)),
         limits,

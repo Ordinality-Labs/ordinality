@@ -6,13 +6,15 @@ use crate::common::client_freshness::{
     bootstrap, continuity_from, head, ivl, now, observation, open, path, paths, pin, OPERATOR,
     REBOOT_TIMEBASE, SOURCE_KEY, TIMEBASE,
 };
-use pqvcs_server_core::client_freshness::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::storage::{
+    PublishMode, StorageFs, StorageObjectMetadata, StoragePath,
+};
+use pqvcs_server_governance::client_freshness::{
     ClientFreshnessClock, ClientFreshnessError, ClockContinuity, ContinuityAttestation,
     FreshnessObservationOutcome, FreshnessUnknownReason,
 };
-use pqvcs_server_core::{
-    FreshnessStatus, PublishMode, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
-};
+use pqvcs_server_identity::verify::FreshnessStatus;
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
 fn state_bytes(fs: &SimFs, prefix: &str) -> Vec<u8> {
@@ -32,8 +34,8 @@ fn clock_state_bytes(clock: &mut ClientFreshnessClock<&mut SimFs>, prefix: &str)
 fn record_first(
     clock: &mut ClientFreshnessClock<&mut SimFs>,
     fill: u8,
-    observation_interval: pqvcs_server_core::TimeIntervalMs,
-) -> pqvcs_server_core::client_freshness::ObservedPublicationHead {
+    observation_interval: pqvcs_server_foundation::time::TimeIntervalMs,
+) -> pqvcs_server_governance::client_freshness::ObservedPublicationHead {
     let first = head(1, fill);
     let report = clock
         .observe_independent_head(&observation(
@@ -158,7 +160,7 @@ fn at19_replay_and_superseded_serial_never_refresh_earliest_observation() {
     assert!(!evaluation.write_decision.local_save_blocked());
     assert_eq!(
         evaluation.write_decision.next_step(),
-        Some(pqvcs_server_core::client_freshness::MONITOR_CHECK_NEXT_STEP)
+        Some(pqvcs_server_governance::client_freshness::MONITOR_CHECK_NEXT_STEP)
     );
 }
 
@@ -439,7 +441,7 @@ fn at19_no_observation_is_unknown_and_does_not_block_local_saves() {
     assert!(!evaluation.write_decision.local_save_blocked());
     assert_eq!(
         evaluation.write_decision.next_step(),
-        Some(pqvcs_server_core::client_freshness::MONITOR_CHECK_NEXT_STEP)
+        Some(pqvcs_server_governance::client_freshness::MONITOR_CHECK_NEXT_STEP)
     );
 }
 

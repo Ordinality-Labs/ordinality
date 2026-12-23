@@ -1,16 +1,16 @@
 //! AT-06/AT-C13 release closure: exact native source, artifact evidence,
 //! optional tag binding, and explicitly labelled legacy backfill.
 
-use pqvcs_server_core::artifact_ingest::{ArtifactEvidenceOnly, EvidenceOnlyReason};
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::release_closure::{
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_hosted::artifact_ingest::{ArtifactEvidenceOnly, EvidenceOnlyReason};
+use pqvcs_server_hosted::release_closure::{
     HistoricalArtifactEvidence, NativeRevisionFacts, NativeSourceResolution, OtherEvidence,
     PromotedArtifactEvidence, ReleaseClosure, ReleaseClosureError, ReleaseClosureInput,
     ReleaseEvidenceResolution, ReleaseProvenance, ReleaseTagFacts, ReleaseTagResolution,
 };
-use pqvcs_server_core::release_manifest::ReleaseManifest;
-use pqvcs_server_core::release_monotonicity::ReleaseEvidenceInput;
-use pqvcs_server_core::{Profile, ProfileSet};
+use pqvcs_server_hosted::release_monotonicity::ReleaseEvidenceInput;
+use pqvcs_server_ops::release_manifest::ReleaseManifest;
 
 use crate::common::fill_id as id;
 
@@ -108,7 +108,7 @@ fn admit_closure(
     source: &NativeSourceResolution,
     tag: Option<&ReleaseTagResolution>,
     resolutions: &[ReleaseEvidenceResolution],
-) -> Result<pqvcs_server_core::release_closure::ReleaseClosureAcceptance, ReleaseClosureError> {
+) -> Result<pqvcs_server_hosted::release_closure::ReleaseClosureAcceptance, ReleaseClosureError> {
     closure.admit(
         &closure_input(f, manifest, proof, source, tag, resolutions),
         &f.prestate,
@@ -129,7 +129,7 @@ fn variant_manifest(
     previous: Option<&TypedId>,
     tag_entry: Option<TypedId>,
     evidence: Vec<TypedId>,
-    artifacts: Vec<pqvcs_server_core::release_manifest::Artifact>,
+    artifacts: Vec<pqvcs_server_ops::release_manifest::Artifact>,
 ) -> Vec<u8> {
     let base = manifest_bytes(key, b"stable", seq, previous);
     let mut decoded = ReleaseManifest::decode(&base).unwrap();
@@ -151,7 +151,7 @@ fn attempt_variant(
     resolutions: &[ReleaseEvidenceResolution],
 ) -> (
     ReleaseClosure,
-    Result<pqvcs_server_core::release_closure::ReleaseClosureAcceptance, ReleaseClosureError>,
+    Result<pqvcs_server_hosted::release_closure::ReleaseClosureAcceptance, ReleaseClosureError>,
 ) {
     let mut closure = ReleaseClosure::new();
     let proof = variant_proof(f, manifest);
@@ -193,7 +193,7 @@ fn at06_positive_current_closure_binds_source_artifacts_and_optional_tag() {
         Some(&first.release.manifest_id),
         Some(id(13)),
         vec![id(11)],
-        vec![pqvcs_server_core::release_manifest::Artifact {
+        vec![pqvcs_server_ops::release_manifest::Artifact {
             name: b"a.tar".to_vec(),
             digest: id(12),
         }],
@@ -277,7 +277,7 @@ fn atc13_source_revision_repository_and_partition_mismatch_refuse_without_mutati
         None,
         None,
         vec![id(11)],
-        vec![pqvcs_server_core::release_manifest::Artifact {
+        vec![pqvcs_server_ops::release_manifest::Artifact {
             name: b"a.tar".to_vec(),
             digest: id(12),
         }],
@@ -320,7 +320,7 @@ fn atc13_tag_resolution_is_optional_but_exact_when_present() {
         None,
         Some(id(13)),
         vec![id(11)],
-        vec![pqvcs_server_core::release_manifest::Artifact {
+        vec![pqvcs_server_ops::release_manifest::Artifact {
             name: b"a.tar".to_vec(),
             digest: id(12),
         }],
@@ -549,11 +549,11 @@ fn atc13_mixed_current_and_historical_artifact_closure_labels_backfill() {
         None,
         vec![id(11), id(21)],
         vec![
-            pqvcs_server_core::release_manifest::Artifact {
+            pqvcs_server_ops::release_manifest::Artifact {
                 name: b"a.tar".to_vec(),
                 digest: id(12),
             },
-            pqvcs_server_core::release_manifest::Artifact {
+            pqvcs_server_ops::release_manifest::Artifact {
                 name: b"b.tar".to_vec(),
                 digest: id(22),
             },
@@ -611,7 +611,7 @@ fn atc13_post_write_retry_does_not_reconsume_closure_and_exact_successor_advance
         Some(&first.release.manifest_id),
         None,
         vec![id(11)],
-        vec![pqvcs_server_core::release_manifest::Artifact {
+        vec![pqvcs_server_ops::release_manifest::Artifact {
             name: b"a.tar".to_vec(),
             digest: id(12),
         }],

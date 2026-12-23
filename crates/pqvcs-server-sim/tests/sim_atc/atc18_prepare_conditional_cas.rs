@@ -1,9 +1,12 @@
 use crate::common::prepare::{direct_charge, fixture, head_path, input, sha384, Sha384};
-use pqvcs_server_core::cas::ObjectHasher;
-use pqvcs_server_core::{
-    CasError, CasNonce, Digest48, ObligationId, ObligationKind, PrepareError, PrepareScheduler,
-    PublishMode, QuotaScope, StorageFailure, StorageFs,
-};
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_foundation::storage::{PublishMode, StorageFs};
+use pqvcs_server_hosted::prepare::{PrepareError, PrepareScheduler};
+use pqvcs_server_ops::cas::ObjectHasher;
+use pqvcs_server_ops::cas::{CasError, CasNonce};
+use pqvcs_server_ops::quota::QuotaScope;
+use pqvcs_server_ops::unpublished_work::{ObligationId, ObligationKind};
 use pqvcs_server_sim::SimStorageFs;
 
 fn scheduler() -> PrepareScheduler<SimStorageFs, Sha384> {
@@ -184,13 +187,13 @@ fn prepared_mode_is_never_unconditioned_and_wrong_fence_fails_exactly() {
         .expect("head object");
     let mut request = input(&fixture, b"candidate", 210);
     request.prestate.head_metadata.generation = 0;
-    request.prestate.head_metadata.fence = pqvcs_server_core::FenceToken::new(0);
+    request.prestate.head_metadata.fence = pqvcs_server_foundation::storage::FenceToken::new(0);
     let prepared = scheduler.prepare(&request).expect("prepare");
 
     match prepared.conditional_inputs().head_publish_mode() {
         PublishMode::ReplaceExpected { generation, fence } => {
             assert_eq!(generation, 0);
-            assert_eq!(fence, pqvcs_server_core::FenceToken::new(0));
+            assert_eq!(fence, pqvcs_server_foundation::storage::FenceToken::new(0));
         }
         PublishMode::NoReplace => panic!("prepared head install must be compare-and-replace"),
     }
@@ -203,7 +206,7 @@ fn prepared_mode_is_never_unconditioned_and_wrong_fence_fails_exactly() {
             b"bad",
             PublishMode::ReplaceExpected {
                 generation: 0,
-                fence: pqvcs_server_core::FenceToken::new(123),
+                fence: pqvcs_server_foundation::storage::FenceToken::new(123),
             },
         )
         .expect_err("wrong fence refuses");
