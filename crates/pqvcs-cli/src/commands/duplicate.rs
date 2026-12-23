@@ -309,8 +309,12 @@ fn compute_duplicate(
     // Leave all existing branches untouched; point working_copy at the last
     // duplicated revision so conflicts appear in `ord resolve --list` and
     // `ord undo` restores the prior working copy and View in one step.
-    let next_view =
-        View::new_with_tags(last_created, view.branches().to_vec(), view.tags().to_vec())?;
+    let next_view = View::new_with_tags_and_stashes(
+        last_created,
+        view.branches().to_vec(),
+        view.tags().to_vec(),
+        view.stashes().to_vec(),
+    )?;
 
     Ok(DuplicatePlan {
         old_wc_tree: old_wc_change.tree,

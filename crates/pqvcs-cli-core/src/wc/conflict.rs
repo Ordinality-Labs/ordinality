@@ -71,12 +71,21 @@ pub const REBASE_MARKERS: MarkerSet = MarkerSet {
     end: b">>>>>>> theirs (rebased)\n",
 };
 
+/// Marker set for `ord stash apply` and `ord stash pop` conflicts.
+pub const STASH_MARKERS: MarkerSet = MarkerSet {
+    current: b"<<<<<<< ours (working copy)\n",
+    base: b"||||||| base\n",
+    other: OTHER_MARKER,
+    end: b">>>>>>> theirs (stash)\n",
+};
+
 /// Returns the diff3 [`MarkerSet`] appropriate for `origin`.
 pub fn markers_for_origin(origin: ConflictOrigin) -> MarkerSet {
     match origin {
         ConflictOrigin::UndoRun => UNDO_RUN_MARKERS,
         ConflictOrigin::Merge => MERGE_MARKERS,
         ConflictOrigin::Rebase => REBASE_MARKERS,
+        ConflictOrigin::Stash => STASH_MARKERS,
     }
 }
 
@@ -84,7 +93,9 @@ pub fn markers_for_origin(origin: ConflictOrigin) -> MarkerSet {
 pub fn side_labels(origin: ConflictOrigin) -> (&'static str, &'static str, &'static str) {
     match origin {
         ConflictOrigin::UndoRun => ("current", "after", "before"),
-        ConflictOrigin::Merge | ConflictOrigin::Rebase => ("ours", "base", "theirs"),
+        ConflictOrigin::Merge | ConflictOrigin::Rebase | ConflictOrigin::Stash => {
+            ("ours", "base", "theirs")
+        }
     }
 }
 
@@ -94,6 +105,7 @@ pub fn origin_label(origin: ConflictOrigin) -> Option<&'static str> {
         ConflictOrigin::UndoRun => None,
         ConflictOrigin::Merge => Some("merge"),
         ConflictOrigin::Rebase => Some("rebase"),
+        ConflictOrigin::Stash => Some("stash"),
     }
 }
 
@@ -106,7 +118,12 @@ pub fn contains_markers(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
-    const ALL_SETS: [MarkerSet; 3] = [UNDO_RUN_MARKERS, MERGE_MARKERS, REBASE_MARKERS];
+    const ALL_SETS: [MarkerSet; 4] = [
+        UNDO_RUN_MARKERS,
+        MERGE_MARKERS,
+        REBASE_MARKERS,
+        STASH_MARKERS,
+    ];
     text.lines().any(|line| {
         let line_bytes = line.as_bytes();
         let is_stacked_multi = (line_bytes.starts_with(b"<<<<<<< conflict (")

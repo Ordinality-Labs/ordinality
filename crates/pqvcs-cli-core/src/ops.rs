@@ -381,7 +381,8 @@ fn is_undoable_op(op: &IndexedOp) -> bool {
         | op_type::REBASE
         | op_type::MERGE
         | op_type::DUPLICATE
-        | op_type::TAG => true,
+        | op_type::TAG
+        | op_type::STASH => true,
         op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
         _ => false,
     }
@@ -461,6 +462,7 @@ fn shape(t: u64) -> Option<Shape> {
             s(OutputCount::AtLeast(1), false, false, None)
         }
         op_type::TAG => s(OutputCount::Exact(&[0]), false, false, None),
+        op_type::STASH => s(OutputCount::Exact(&[0, 1, 2]), false, false, None),
         _ => return None,
     })
 }
@@ -599,6 +601,7 @@ pub fn record_batch(
         let named = std::iter::once(&spec.view.working_copy)
             .chain(spec.view.branches().iter().map(|(_, id)| id))
             .chain(spec.view.tags().iter().map(|(_, id)| id))
+            .chain(spec.view.stashes().iter())
             .chain(spec.created);
         for id in named {
             if !store.contains(id)? {

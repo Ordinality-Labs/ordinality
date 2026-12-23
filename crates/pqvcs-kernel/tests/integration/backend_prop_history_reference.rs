@@ -90,6 +90,7 @@ fn spec_encoding(r: &HistoryRecord) -> Vec<u8> {
                 ConflictOrigin::UndoRun => spec::ORIGIN_UNDO_RUN,
                 ConflictOrigin::Merge => spec::ORIGIN_MERGE,
                 ConflictOrigin::Rebase => spec::ORIGIN_REBASE,
+                ConflictOrigin::Stash => spec::ORIGIN_STASH,
             };
             spec::conflict(origin, &side(&c.base), &side(&c.current), &side(&c.other))
         }

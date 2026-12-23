@@ -1217,7 +1217,12 @@ fn rewrite_and_replay_in(
             (name.clone(), updated)
         })
         .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
+    let next_view = View::new_with_tags_and_stashes(
+        next_wc.clone(),
+        next_branches,
+        view.tags().to_vec(),
+        view.stashes().to_vec(),
+    )?;
     store.put(&next_view.encode()?)?;
     let new_wc_tree = super::integrate::load_change(store, &next_wc)?.tree;
 

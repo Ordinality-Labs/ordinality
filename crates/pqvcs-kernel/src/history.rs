@@ -342,15 +342,18 @@ impl Canonical for Change {
     }
 }
 
-/// The Repository's state after an Operation (`pqvcs/view/v1` or
-/// `pqvcs/view/v2`): the Working_Copy_Change's Revision, named branches, and
-/// optional lightweight tags, each sorted by name with no repeats.
+/// The Repository's state after an Operation (`pqvcs/view/v1`,
+/// `pqvcs/view/v2`, or `pqvcs/view/v3`): the Working_Copy_Change's Revision,
+/// named branches, optional lightweight tags (each sorted by name with no
+/// repeats), and an optional ordered stash stack (index 0 is the most recent
+/// stash).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct View {
     /// The Working_Copy_Change's Revision.
     pub working_copy: ObjectId,
     branches: Vec<(Vec<u8>, ObjectId)>,
     tags: Vec<(Vec<u8>, ObjectId)>,
+    stashes: Vec<ObjectId>,
 }
 
 fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
@@ -383,12 +386,25 @@ impl View {
         Self::new_with_tags(working_copy, branches, Vec::new())
     }
 
-    /// A View with `branches` and `tags` in any order. Both lists are sorted by
-    /// name bytes; a repeated name in either list is [`DecodeError::InvalidValue`].
+    /// A View with `branches` and `tags` in any order and no stashes. Both lists
+    /// are sorted by name bytes; a repeated name in either list is
+    /// [`DecodeError::InvalidValue`].
     pub fn new_with_tags(
+        working_copy: ObjectId,
+        branches: Vec<(Vec<u8>, ObjectId)>,
+        tags: Vec<(Vec<u8>, ObjectId)>,
+    ) -> Result<Self, KernelError> {
+        Self::new_with_tags_and_stashes(working_copy, branches, tags, Vec::new())
+    }
+
+    /// A View with `branches`, `tags`, and an ordered `stashes` stack (index 0
+    /// is the most recent stash). Branches and tags are sorted by name bytes; a
+    /// repeated name in either list is [`DecodeError::InvalidValue`].
+    pub fn new_with_tags_and_stashes(
         working_copy: ObjectId,
         mut branches: Vec<(Vec<u8>, ObjectId)>,
         mut tags: Vec<(Vec<u8>, ObjectId)>,
+        stashes: Vec<ObjectId>,
     ) -> Result<Self, KernelError> {
         branches.sort_by(|a, b| a.0.cmp(&b.0));
         check_branches(&branches)?;
@@ -398,7 +414,14 @@ impl View {
             working_copy,
             branches,
             tags,
+            stashes,
         })
+    }
+
+    /// Returns this View with its ordered stash stack replaced by `stashes`.
+    pub fn with_stashes(mut self, stashes: Vec<ObjectId>) -> Self {
+        self.stashes = stashes;
+        self
     }
 
     /// The branches, sorted by name bytes.
@@ -428,16 +451,23 @@ impl View {
             .and_then(|i| self.tags.get(i))
             .map(|(_, id)| id)
     }
+
+    /// The ordered stash stack, newest first (index 0 is the top of the stack).
+    pub fn stashes(&self) -> &[ObjectId] {
+        &self.stashes
+    }
 }
 
 impl Canonical for View {
     const TAG: DomainTag = DomainTag::VIEW;
 
     fn encode(&self) -> Result<Vec<u8>, KernelError> {
-        let tag = if self.tags.is_empty() {
-            DomainTag::VIEW
-        } else {
+        let tag = if !self.stashes.is_empty() {
+            DomainTag::VIEW_V3
+        } else if !self.tags.is_empty() {
             DomainTag::VIEW_V2
+        } else {
+            DomainTag::VIEW
         };
         let mut e = Encoder::new(tag);
         self.working_copy.encode_into(&mut e);
@@ -445,22 +475,34 @@ impl Canonical for View {
             e.bytes(name);
             id.encode_into(e);
         });
-        if !self.tags.is_empty() {
+        if tag == DomainTag::VIEW_V2 || tag == DomainTag::VIEW_V3 {
             e.list(&self.tags, |e, (name, id)| {
                 e.bytes(name);
+                id.encode_into(e);
+            });
+        }
+        if tag == DomainTag::VIEW_V3 {
+            e.list(&self.stashes, |e, id| {
                 id.encode_into(e);
             });
         }
         e.finish()
     }
 
-    /// Decodes both `pqvcs/view/v1` (empty tag list) and `pqvcs/view/v2`.
+    /// Decodes `pqvcs/view/v1` (empty tag and stash lists), `pqvcs/view/v2`
+    /// (empty stash list), and `pqvcs/view/v3`.
     /// [`DecodeError::InvalidValue`] if branch or tag names aren't strictly ascending.
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let is_v2 = bytes
-            .strip_prefix(DomainTag::VIEW_V2.name().as_bytes())
+        let is_v3 = bytes
+            .strip_prefix(DomainTag::VIEW_V3.name().as_bytes())
             .is_some_and(|rest| rest.first() == Some(&0));
-        let tag = if is_v2 {
+        let is_v2 = !is_v3
+            && bytes
+                .strip_prefix(DomainTag::VIEW_V2.name().as_bytes())
+                .is_some_and(|rest| rest.first() == Some(&0));
+        let tag = if is_v3 {
+            DomainTag::VIEW_V3
+        } else if is_v2 {
             DomainTag::VIEW_V2
         } else {
             DomainTag::VIEW
@@ -471,10 +513,15 @@ impl Canonical for View {
         let branches = d.list(item_len, |d| {
             Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
         })?;
-        let tags = if is_v2 {
+        let tags = if is_v2 || is_v3 {
             d.list(item_len, |d| {
                 Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
             })?
+        } else {
+            Vec::new()
+        };
+        let stashes = if is_v3 {
+            d.list(ObjectId::MIN_ENCODED_LEN, ObjectId::decode_from)?
         } else {
             Vec::new()
         };
@@ -485,6 +532,7 @@ impl Canonical for View {
             working_copy,
             branches,
             tags,
+            stashes,
         })
     }
 }
@@ -498,6 +546,8 @@ pub enum ConflictOrigin {
     Merge,
     /// `ord rebase` or `ord duplicate` met divergent changes on a path (3).
     Rebase,
+    /// `ord stash apply` or `ord stash pop` met divergent changes on a path (4).
+    Stash,
 }
 
 impl ConflictOrigin {
@@ -507,6 +557,7 @@ impl ConflictOrigin {
             Self::UndoRun => 1,
             Self::Merge => 2,
             Self::Rebase => 3,
+            Self::Stash => 4,
         }
     }
 
@@ -516,6 +567,7 @@ impl ConflictOrigin {
             1 => Some(Self::UndoRun),
             2 => Some(Self::Merge),
             3 => Some(Self::Rebase),
+            4 => Some(Self::Stash),
             _ => None,
         }
     }
@@ -979,6 +1031,29 @@ mod tests {
             vec![(b"v1".to_vec(), id(2)), (b"v1".to_vec(), id(3))]
         )
         .is_err());
+
+        let v3 = View::new_with_tags_and_stashes(
+            id(1),
+            vec![(b"main".to_vec(), id(2))],
+            vec![],
+            vec![id(5), id(6)],
+        )
+        .unwrap();
+        assert_eq!(v3.stashes(), &[id(5), id(6)]);
+        let encoded_v3 = v3.encode().unwrap();
+        assert!(encoded_v3.starts_with(b"pqvcs/view/v3\0"));
+        assert_eq!(View::decode(&encoded_v3).unwrap(), v3);
+
+        let v3_with_tags = View::new_with_tags_and_stashes(
+            id(1),
+            vec![(b"main".to_vec(), id(2))],
+            vec![(b"v1.0".to_vec(), id(3))],
+            vec![id(5)],
+        )
+        .unwrap();
+        let encoded_v3_tags = v3_with_tags.encode().unwrap();
+        assert!(encoded_v3_tags.starts_with(b"pqvcs/view/v3\0"));
+        assert_eq!(View::decode(&encoded_v3_tags).unwrap(), v3_with_tags);
     }
 
     #[test]
@@ -1047,6 +1122,7 @@ mod tests {
             ConflictOrigin::UndoRun,
             ConflictOrigin::Merge,
             ConflictOrigin::Rebase,
+            ConflictOrigin::Stash,
         ] {
             let round = Conflict {
                 origin,
@@ -1055,7 +1131,7 @@ mod tests {
             assert_eq!(Conflict::decode(&round.encode().unwrap()).unwrap(), round);
         }
         let mut e = Encoder::new(DomainTag::CONFLICT);
-        e.u64(4);
+        e.u64(5);
         assert_eq!(
             Conflict::decode(&e.finish().unwrap()),
             Err(DecodeError::InvalidValue {

@@ -613,7 +613,12 @@ fn stage_saved_revision(
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
         branches.push((branch, saved_revision.clone()));
     }
-    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
+    let next_view = View::new_with_tags_and_stashes(
+        next.clone(),
+        branches,
+        view.tags().to_vec(),
+        view.stashes().to_vec(),
+    )?;
     store.put(&next_view.encode()?)?;
     Ok((next, next_view))
 }

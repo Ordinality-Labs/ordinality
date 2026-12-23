@@ -1593,10 +1593,11 @@ fn prepare_import(
         }
     }
 
-    let view = View::new_with_tags(
+    let view = View::new_with_tags_and_stashes(
         working_copy,
         branches.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
         tags.into_iter().collect::<Vec<(Vec<u8>, ObjectId)>>(),
+        old_view.stashes().to_vec(),
     )?;
     Ok(Prepared {
         view,

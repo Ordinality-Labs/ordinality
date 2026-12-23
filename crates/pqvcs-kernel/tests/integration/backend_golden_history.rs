@@ -40,6 +40,7 @@ const TREE: &str = include_str!("../../vectors/history/tree.txt");
 const CHANGE: &str = include_str!("../../vectors/history/change.txt");
 const VIEW: &str = include_str!("../../vectors/history/view.txt");
 const VIEW_V2: &str = include_str!("../../vectors/history/view-v2.txt");
+const VIEW_V3: &str = include_str!("../../vectors/history/view-v3.txt");
 const CONFLICT: &str = include_str!("../../vectors/history/conflict.txt");
 const CONFLICT_V2: &str = include_str!("../../vectors/history/conflict-v2.txt");
 const STORED_RECORD: &str = include_str!("../../vectors/history/stored-record.txt");
@@ -220,6 +221,32 @@ fn view_v2_vectors() {
                 .map(|n| n.to_vec())
                 .zip(present_ids(case, "tag"))
                 .collect(),
+        )
+        .unwrap();
+        check_object(case, &view);
+    }
+}
+
+#[test]
+fn view_v3_vectors() {
+    let cases = parse(VIEW_V3);
+    assert_eq!(cases.len(), 2);
+    for case in &cases {
+        let branch_names = case.all("branch_name");
+        let tag_names = case.all("tag_name");
+        let view = View::new_with_tags_and_stashes(
+            one_id(case, "working_copy").unwrap(),
+            branch_names
+                .iter()
+                .map(|n| n.to_vec())
+                .zip(present_ids(case, "branch"))
+                .collect(),
+            tag_names
+                .iter()
+                .map(|n| n.to_vec())
+                .zip(present_ids(case, "tag"))
+                .collect(),
+            present_ids(case, "stash"),
         )
         .unwrap();
         check_object(case, &view);

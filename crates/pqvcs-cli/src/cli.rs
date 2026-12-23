@@ -28,6 +28,7 @@ use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
+use crate::commands::stash::{self, StashCommand};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -150,6 +151,9 @@ enum Command {
     /// Create, list, or delete lightweight tags.
     #[command(subcommand)]
     Tag(TagCommand),
+    /// Save, inspect, reapply, or drop stashed working-copy changes.
+    #[command(subcommand)]
+    Stash(StashCommand),
     /// Export, list, label, and manage local trust for signer keys.
     #[command(subcommand)]
     Key(KeyCommand),
@@ -283,6 +287,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::File(command) => file::file(command, &ctx),
         Command::Blame(a) => file::annotate(a, &ctx),
         Command::Tag(command) => tag::tag(command, &ctx),
+        Command::Stash(command) => stash::stash(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
     }
@@ -329,6 +334,8 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         Command::Blame(args) if args.json => Some("file annotate"),
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
+        Command::Stash(StashCommand::List(args)) if args.json => Some("stash list"),
+        Command::Stash(StashCommand::Show(args)) if args.json => Some("stash show"),
         Command::Key(KeyCommand::List(args)) if args.json => Some("key list"),
         Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {
             Some("rehearse inventory")

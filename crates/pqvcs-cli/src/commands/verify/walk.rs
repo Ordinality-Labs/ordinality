@@ -351,6 +351,7 @@ fn extract_inspected(inspected: InspectedObject) -> InspectedEntry {
             let children = std::iter::once(view.working_copy.clone())
                 .chain(view.branches().iter().map(|(_, id)| id.clone()))
                 .chain(view.tags().iter().map(|(_, id)| id.clone()))
+                .chain(view.stashes().iter().cloned())
                 .map(|id| (id, Expect::Change))
                 .collect();
             InspectedEntry {

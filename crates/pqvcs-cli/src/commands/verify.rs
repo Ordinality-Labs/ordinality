@@ -1098,6 +1098,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
             (1, CreatedCount::AtLeast(1), None)
         }
         op_type::TAG => (1, CreatedCount::Exact(&[0]), None),
+        op_type::STASH => (1, CreatedCount::Exact(&[0, 1, 2]), None),
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != (t == op_type::INIT) {

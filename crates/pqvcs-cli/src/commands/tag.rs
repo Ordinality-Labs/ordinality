@@ -195,7 +195,12 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut tags = view.tags().to_vec();
     tags.retain(|(existing, _)| existing.as_slice() != name_bytes);
     tags.push((name_bytes.to_vec(), target.clone()));
-    let next_view = View::new_with_tags(view.working_copy.clone(), view.branches().to_vec(), tags)?;
+    let next_view = View::new_with_tags_and_stashes(
+        view.working_copy.clone(),
+        view.branches().to_vec(),
+        tags,
+        view.stashes().to_vec(),
+    )?;
 
     let op = record(
         &repo,
@@ -249,7 +254,12 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let mut tags = view.tags().to_vec();
     tags.retain(|(existing, _)| existing.as_slice() != name_bytes);
-    let next_view = View::new_with_tags(view.working_copy.clone(), view.branches().to_vec(), tags)?;
+    let next_view = View::new_with_tags_and_stashes(
+        view.working_copy.clone(),
+        view.branches().to_vec(),
+        tags,
+        view.stashes().to_vec(),
+    )?;
 
     let op = record(
         &repo,

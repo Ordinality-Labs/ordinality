@@ -769,10 +769,11 @@ fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
             time: SystemClock.now(),
         };
         let revision = batch.put(&revision_change.encode()?)?;
-        let view = View::new_with_tags(
+        let view = View::new_with_tags_and_stashes(
             revision.clone(),
             prepared.current_view.branches().to_vec(),
             prepared.current_view.tags().to_vec(),
+            prepared.current_view.stashes().to_vec(),
         )?;
         batch.put(&view.encode()?)?;
         Ok(Target {

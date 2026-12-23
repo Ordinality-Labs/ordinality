@@ -33,7 +33,7 @@ fn wizard_prompt(origin: ConflictOrigin) -> String {
         ConflictOrigin::UndoRun => format!(
             "Action [p=preview, c={cur}, a={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
         ),
-        ConflictOrigin::Merge | ConflictOrigin::Rebase => format!(
+        ConflictOrigin::Merge | ConflictOrigin::Rebase | ConflictOrigin::Stash => format!(
             "Action [p=preview, o={cur}, b={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
         ),
     }
@@ -388,10 +388,11 @@ fn commit_wizard_resolution(
                 time: SystemClock.now(),
             };
             let resolved_id = batch.put(&resolved_change.encode()?)?;
-            let next_view = View::new_with_tags(
+            let next_view = View::new_with_tags_and_stashes(
                 resolved_id.clone(),
                 wc.view.branches().to_vec(),
                 wc.view.tags().to_vec(),
+                wc.view.stashes().to_vec(),
             )?;
             batch.put(&next_view.encode()?)?;
             Ok((how, wc.change, next_view, resolved_id, target_tree))

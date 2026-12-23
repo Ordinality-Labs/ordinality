@@ -34,6 +34,7 @@ pub mod rehearse;
 pub mod resolve;
 pub mod restore;
 pub mod save;
+pub mod stash;
 pub mod status;
 pub mod tag;
 pub(crate) use crate::tree_path;

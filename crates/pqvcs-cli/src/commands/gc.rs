@@ -298,6 +298,12 @@ fn collect_reachable(
                 for (_, branch_target) in view.branches() {
                     stack.push(branch_target.clone());
                 }
+                for (_, tag_target) in view.tags() {
+                    stack.push(tag_target.clone());
+                }
+                for stash_target in view.stashes() {
+                    stack.push(stash_target.clone());
+                }
             }
             Some(ObjectKind::Change) => {
                 let change = Change::decode(&bytes).map_err(KernelError::from)?;

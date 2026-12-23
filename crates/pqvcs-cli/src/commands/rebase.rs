@@ -423,7 +423,12 @@ fn compute_rebase(
             (name.clone(), updated)
         })
         .collect();
-    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
+    let next_view = View::new_with_tags_and_stashes(
+        next_wc.clone(),
+        next_branches,
+        view.tags().to_vec(),
+        view.stashes().to_vec(),
+    )?;
     let new_wc_change = load_change(store, &next_wc)?;
 
     let rebased_count = created.len();

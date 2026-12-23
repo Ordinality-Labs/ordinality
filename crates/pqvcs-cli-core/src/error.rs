@@ -153,6 +153,9 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord stash` failed.
+    #[error("{0}")]
+    Stash(String),
     /// `ord key` or local trust store handling failed.
     #[error("{0}")]
     Key(String),
@@ -320,6 +323,7 @@ impl CliError {
             Self::Integrate(_) => "integration_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Stash(_) => "stash_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::Rehearse(_) => "rehearse_error",
