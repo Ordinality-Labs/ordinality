@@ -8,18 +8,13 @@ use pqvcs_server_hosted::hosted_exit::{verify_export_portable, TrustedServiceTim
 use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller};
 use pqvcs_wire::hosted_enrollment::HostedGrant;
 
-#[path = "support/exit_harness.rs"]
-mod exit_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
-#[path = "support/test_store.rs"]
-mod test_store;
+mod support;
 
-use exit_harness::{
+use support::exit_harness::{
     admitted_exit_terms, artifact_from, default_exit_client_grants, exit_fixture, retain_at,
     EXIT_CANCEL_EXPORT_LONG, EXIT_CANCEL_EXPORT_SHORT, EXIT_EXPORTER, EXIT_NOW,
 };
-use test_store::{expected, input, produced, request, worker, CLIENT};
+use support::test_store::{self, expected, input, produced, request, worker, CLIENT};
 
 fn interval(lo_ms: u64, hi_ms: u64) -> TrustedServiceTime {
     TrustedServiceTime::Known(TimeIntervalMs::new(lo_ms, hi_ms).unwrap())
@@ -579,10 +574,15 @@ mod f2_transactional_lifecycle {
         fence_seq: u64,
         state: Option<StateSnapshot>,
         time_state: Option<StateSnapshot>,
+        journal: BTreeMap<u64, Vec<u8>>,
         audit_rows: Vec<Vec<u8>>,
         pending: BTreeMap<(Vec<u8>, Vec<u8>), (OperationIntent, u64)>,
         committed: BTreeMap<(Vec<u8>, Vec<u8>), (OperationIntent, FencedCommitReceipt)>,
         fail_next_commit: bool,
+        committed_state_lens: Vec<usize>,
+        committed_journal_lens: Vec<usize>,
+        load_journal_calls: usize,
+        time_load_calls: usize,
     }
 
     #[derive(Debug, Clone, Default)]
@@ -616,6 +616,54 @@ mod f2_transactional_lifecycle {
                 .as_ref()
                 .map(|s| s.bytes.clone())
                 .unwrap_or_default()
+        }
+
+        fn journal_entries(&self) -> Vec<(u64, Vec<u8>)> {
+            self.inner
+                .lock()
+                .unwrap()
+                .journal
+                .iter()
+                .map(|(seq, payload)| (*seq, payload.clone()))
+                .collect()
+        }
+
+        fn committed_state_lens(&self) -> Vec<usize> {
+            self.inner.lock().unwrap().committed_state_lens.clone()
+        }
+
+        fn committed_journal_lens(&self) -> Vec<usize> {
+            self.inner.lock().unwrap().committed_journal_lens.clone()
+        }
+
+        fn load_journal_calls(&self) -> usize {
+            self.inner.lock().unwrap().load_journal_calls
+        }
+
+        fn time_load_calls(&self) -> usize {
+            self.inner.lock().unwrap().time_load_calls
+        }
+
+        fn bump_fence_externally(&self) {
+            let mut guard = self.inner.lock().unwrap();
+            guard.fence_seq += 1;
+            let next_fence = guard.fence_seq;
+            if let Some(state) = guard.state.as_mut() {
+                state.fence = FenceToken::new(next_fence);
+            }
+        }
+
+        fn bump_time_high_water_externally(&self, new_high_water_ms: u64) {
+            let mut guard = self.inner.lock().unwrap();
+            let (rev, fence) = guard
+                .time_state
+                .as_ref()
+                .map_or((0, 0), |s| (s.revision, s.fence.get()));
+            guard.time_state = Some(StateSnapshot {
+                revision: rev + 1,
+                fence: FenceToken::new(fence + 1),
+                bytes: new_high_water_ms.to_be_bytes().to_vec(),
+            });
         }
 
         fn set_raw_state(
@@ -808,8 +856,9 @@ mod f2_transactional_lifecycle {
 
     impl HostedStateStore for SharedTxLifecycleStore {
         fn load(&mut self, subject: &[u8]) -> Result<Option<StateSnapshot>, StorageFailure> {
-            let guard = self.inner.lock().unwrap();
+            let mut guard = self.inner.lock().unwrap();
             if subject == pqvcs_hosted_service::ARCHIVE_TIME_SUBJECT {
+                guard.time_load_calls += 1;
                 Ok(guard.time_state.clone())
             } else {
                 Ok(guard.state.clone())
@@ -863,10 +912,21 @@ mod f2_transactional_lifecycle {
             &mut self,
             subject: &[u8],
         ) -> Result<Option<JournalSnapshot>, StorageFailure> {
-            Ok(self.load(subject)?.map(|head| JournalSnapshot {
-                head,
-                entries: Vec::new(),
-            }))
+            let entries = {
+                let mut guard = self.inner.lock().unwrap();
+                guard.load_journal_calls += 1;
+                guard
+                    .journal
+                    .iter()
+                    .map(|(sequence, payload)| pqvcs_hosted_store::JournalEntry {
+                        sequence: *sequence,
+                        payload: payload.clone(),
+                    })
+                    .collect()
+            };
+            Ok(self
+                .load(subject)?
+                .map(|head| JournalSnapshot { head, entries }))
         }
 
         fn append_journal(
@@ -1046,6 +1106,14 @@ mod f2_transactional_lifecycle {
                 fence: FenceToken::new(next_fence),
                 bytes: commit.state.clone(),
             });
+            for (idx, legacy_entry) in commit.journal_backfill.iter().enumerate() {
+                guard.journal.insert((idx as u64) + 1, legacy_entry.clone());
+            }
+            if let Some(entry) = &commit.journal_entry {
+                guard.journal.insert(next_rev, entry.clone());
+                guard.committed_journal_lens.push(entry.len());
+            }
+            guard.committed_state_lens.push(commit.state.len());
             guard.audit_rows.push(commit.audit.clone());
             let receipt = FencedCommitReceipt {
                 revision: next_rev,
@@ -1698,8 +1766,29 @@ mod f2_transactional_lifecycle {
         };
         assert_eq!(purge_report.purged_proof_ids, vec![expire_receipt.proof_id]);
 
-        // Convert the v2 snapshot into a legacy v1 snapshot.
-        let v1_bytes = rewrite_v2_snapshot_as_legacy_v1(&seed_store.state_bytes(), &seed_store);
+        // Materialize a compacted checkpoint from the seeded store so we can
+        // convert its v2 snapshot payload into an authentic legacy v1 snapshot.
+        let mut replay_service = pqvcs_server_hosted::hosted_archive::HostedArchiveService::new();
+        for (_, payload) in seed_store.journal_entries() {
+            if payload.starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_CHECKPOINT_TAG) {
+                replay_service =
+                    pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_checkpoint(
+                        &payload,
+                    )
+                    .unwrap();
+            } else {
+                for delta in
+                    pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_deltas(
+                        &payload,
+                    )
+                    .unwrap()
+                {
+                    replay_service.apply_delta(&delta).unwrap();
+                }
+            }
+        }
+        let seed_v2_bytes = replay_service.encode_state_snapshot().unwrap();
+        let v1_bytes = rewrite_v2_snapshot_as_legacy_v1(&seed_v2_bytes, &seed_store);
         assert!(v1_bytes.starts_with(b"pqvcs/hosted-archive-state/v1\0"));
 
         // Seed a fresh store with ONLY the legacy v1 snapshot and the published
@@ -1758,12 +1847,21 @@ mod f2_transactional_lifecycle {
             HostOutcome::Accepted(_)
         ));
 
-        let v2_after = upgraded_store.state_bytes();
-        assert!(v2_after.starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG));
+        let head_after = upgraded_store.state_bytes();
+        assert!(head_after.starts_with(pqvcs_hosted_service::LIFECYCLE_JOURNAL_HEAD_TAG));
+        assert_eq!(
+            head_after.len(),
+            pqvcs_hosted_service::LIFECYCLE_JOURNAL_HEAD_BYTES
+        );
+        let journal_after = upgraded_store.journal_entries();
+        assert_eq!(journal_after.len(), 1);
+        assert!(journal_after[0]
+            .1
+            .starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
         assert!(
-            v2_after.len() < v1_bytes.len(),
-            "v2 snapshot ({} B) should be smaller than legacy v1 ({} B)",
-            v2_after.len(),
+            journal_after[0].1.len() < v1_bytes.len(),
+            "compacted v2 checkpoint ({} B) should be smaller than legacy v1 ({} B)",
+            journal_after[0].1.len(),
             v1_bytes.len()
         );
 
@@ -1788,8 +1886,8 @@ mod f2_transactional_lifecycle {
             HostOutcome::DenyScope
         ));
         let decoded_service =
-            pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(
-                &v2_after,
+            pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_checkpoint(
+                &journal_after[0].1,
             )
             .unwrap();
         assert!(decoded_service
@@ -1839,13 +1937,13 @@ mod f2_transactional_lifecycle {
             }
         }
 
-        // 20 MiB of archived proofs committed, yet state snapshot stays < 64 KiB.
+        // 20 MiB of archived proofs committed, yet state head stays fixed-size (101 B).
         let snapshot = store.state_bytes();
-        assert!(snapshot.starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG));
-        assert!(
-            snapshot.len() < 65_536,
-            "state snapshot should stay < 64 KiB for 20 MiB archived proofs, got {} bytes",
-            snapshot.len()
+        assert!(snapshot.starts_with(pqvcs_hosted_service::LIFECYCLE_JOURNAL_HEAD_TAG));
+        assert_eq!(
+            snapshot.len(),
+            pqvcs_hosted_service::LIFECYCLE_JOURNAL_HEAD_BYTES,
+            "state journal head must stay fixed-size for 20 MiB archived proofs"
         );
 
         // Create and idempotently retry a 5 MiB export; CommitInput.result stays compact.
@@ -2029,11 +2127,15 @@ mod f2_transactional_lifecycle {
         assert!(!store.is_published(&fixture.scope, receipt.proof_id));
         assert!(!store.is_export_published(&fixture.scope, export.receipt.export_digest));
 
-        let service =
-            pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(
-                &store.state_bytes(),
-            )
-            .unwrap();
+        let mut service = pqvcs_server_hosted::hosted_archive::HostedArchiveService::new();
+        for (_, payload) in store.journal_entries() {
+            for delta in
+                pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_deltas(&payload)
+                    .unwrap()
+            {
+                service.apply_delta(&delta).unwrap();
+            }
+        }
         assert!(service
             .deletion_marker_times(&fixture.scope, receipt.proof_id)
             .is_some());
@@ -2270,5 +2372,638 @@ mod f2_transactional_lifecycle {
             dl_total_us / 50,
             retry_total_us / 50
         );
+    }
+
+    #[test]
+    fn lifecycle_journal_50_mutations_and_50_downloads_at_most_one_decode() {
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage, EXIT_NOW);
+        let decodes_before = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+
+        let mut first_fixture = None;
+        let mut first_proof_id = None;
+        for idx in 0..49_u8 {
+            let fixture = exit_fixture(
+                140 + idx,
+                EXIT_CANCEL_EXPORT_LONG,
+                default_exit_client_grants(),
+            );
+            let proof_input = padded_input(&fixture.scope, 256, &format!("dec50-{idx}"));
+            let exp = expected(&proof_input);
+            set_ctx(
+                &mut worker,
+                "c50",
+                &fixture.scope,
+                format!("dec50-arch-{idx}").as_bytes(),
+            );
+            let HostOutcome::Accepted(receipt) = worker
+                .retain_proof_set_checked(
+                    fixture.client,
+                    &request(&format!("dec50-arch-{idx}")),
+                    &proof_input,
+                    interval(EXIT_NOW + u64::from(idx), EXIT_NOW + u64::from(idx)),
+                    &fixture.scopes,
+                    &exp,
+                )
+                .unwrap()
+            else {
+                panic!("expected archive #{idx} Accepted");
+            };
+            if idx == 0 {
+                first_fixture = Some(fixture);
+                first_proof_id = Some(receipt.proof_id);
+            }
+        }
+
+        // 50th mutation: create_export.
+        let fixture = first_fixture.unwrap();
+        let proof_id = first_proof_id.unwrap();
+        set_ctx(&mut worker, "c50", &fixture.scope, b"dec50-exp-0");
+        let _export = artifact_from(
+            worker
+                .create_export_checked(
+                    fixture.client,
+                    &request("dec50-exp-0"),
+                    &fixture.scope,
+                    &[proof_id],
+                    interval(EXIT_NOW + 60, EXIT_NOW + 60),
+                    &fixture.scopes,
+                )
+                .unwrap(),
+        );
+
+        // 50 consecutive download_export calls.
+        let load_journal_before_dl = store.load_journal_calls();
+        let decodes_before_dl = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+        for _ in 0..50 {
+            let out = worker
+                .download_export_checked(
+                    fixture.client,
+                    &fixture.scope,
+                    &request("dec50-exp-0"),
+                    interval(EXIT_NOW + 61, EXIT_NOW + 61),
+                    &fixture.scopes,
+                )
+                .unwrap();
+            assert!(matches!(out, HostOutcome::InertRetry(_)));
+        }
+        assert_eq!(
+            store.load_journal_calls() - load_journal_before_dl,
+            0,
+            "steady-state download_export must not reload state from store"
+        );
+        assert_eq!(
+            pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count() - decodes_before_dl,
+            0,
+            "steady-state download_export must perform zero snapshot decodes"
+        );
+        assert!(
+            pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count() - decodes_before
+                <= 1,
+            "50 mutations and 50 downloads must trigger at most one initial snapshot decode"
+        );
+        assert_eq!(
+            store.load_journal_calls(),
+            1,
+            "50 mutations and 50 downloads must trigger at most one initial load_journal call"
+        );
+    }
+
+    #[test]
+    fn lifecycle_journal_100_mutations_constant_state_head_and_single_delta() {
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage, EXIT_NOW);
+
+        for idx in 0..100_u16 {
+            let fixture = exit_fixture(
+                (idx % 200) as u8 + 1,
+                EXIT_CANCEL_EXPORT_LONG,
+                default_exit_client_grants(),
+            );
+            let proof_input = padded_input(&fixture.scope, 128, &format!("c100-{idx}"));
+            let exp = expected(&proof_input);
+            set_ctx(
+                &mut worker,
+                "c100",
+                &fixture.scope,
+                format!("c100-arch-{idx}").as_bytes(),
+            );
+            let out = worker
+                .retain_proof_set_checked(
+                    fixture.client,
+                    &request(&format!("c100-arch-{idx}")),
+                    &proof_input,
+                    interval(EXIT_NOW + u64::from(idx), EXIT_NOW + u64::from(idx)),
+                    &fixture.scopes,
+                    &exp,
+                )
+                .unwrap();
+            assert!(matches!(out, HostOutcome::Accepted(_)));
+        }
+
+        let state_lens = store.committed_state_lens();
+        assert_eq!(state_lens.len(), 100);
+        for (i, len) in state_lens.iter().enumerate() {
+            assert_eq!(
+                *len,
+                pqvcs_hosted_service::LIFECYCLE_JOURNAL_HEAD_BYTES,
+                "CommitInput.state at mutation #{i} must stay fixed-size ({} B)",
+                pqvcs_hosted_service::LIFECYCLE_JOURNAL_HEAD_BYTES
+            );
+        }
+        let journal_lens = store.committed_journal_lens();
+        assert_eq!(journal_lens.len(), 100);
+        // Every single-operation delta stays O(1) and compact (< 2 KiB), not O(N).
+        for (i, len) in journal_lens.iter().enumerate() {
+            assert!(
+                *len > 0 && *len < 2_048,
+                "journal delta #{i} should be compact O(1), got {len} bytes"
+            );
+        }
+        // First and 100th journal deltas have nearly identical byte length.
+        assert!(
+            journal_lens[99].abs_diff(journal_lens[0]) <= 8,
+            "delta #0 ({} B) and delta #99 ({} B) must stay constant size",
+            journal_lens[0],
+            journal_lens[99]
+        );
+    }
+
+    #[test]
+    fn lifecycle_journal_crash_recovery_fence_mismatch_inert_retry_and_v2_upgrade() {
+        let f1 = exit_fixture(190, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
+        let f2 = exit_fixture(191, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage.clone(), EXIT_NOW);
+
+        let inp1 = padded_input(&f1.scope, 256, "rec-1");
+        let exp1 = expected(&inp1);
+        set_ctx(&mut worker, "c-rec", &f1.scope, b"rec-arch-1");
+        let HostOutcome::Accepted(r1) = worker
+            .retain_proof_set_checked(
+                f1.client,
+                &request("rec-arch-1"),
+                &inp1,
+                interval(EXIT_NOW, EXIT_NOW),
+                &f1.scopes,
+                &exp1,
+            )
+            .unwrap()
+        else {
+            panic!("expected rec-arch-1 Accepted");
+        };
+
+        // 1. Fence mismatch invalidates cache and fails closed with Conflict,
+        //    then subsequent operation reloads durable state and succeeds.
+        store.bump_fence_externally();
+        set_ctx(&mut worker, "c-rec", &f1.scope, b"rec-cancel-fence");
+        let conflict = worker
+            .cancel_exports_checked(
+                f1.admin,
+                &request("rec-cancel-fence"),
+                &f1.scope,
+                interval(EXIT_NOW + 1, EXIT_NOW + 1),
+                &f1.scopes,
+            )
+            .unwrap();
+        assert!(matches!(conflict, HostOutcome::Conflict));
+
+        let inp2 = padded_input(&f2.scope, 256, "rec-2");
+        let exp2 = expected(&inp2);
+        let loads_before_recover = store.load_journal_calls();
+        set_ctx(&mut worker, "c-rec", &f2.scope, b"rec-arch-2-ok");
+        let HostOutcome::Accepted(r2) = worker
+            .retain_proof_set_checked(
+                f2.client,
+                &request("rec-arch-2-ok"),
+                &inp2,
+                interval(EXIT_NOW + 2, EXIT_NOW + 2),
+                &f2.scopes,
+                &exp2,
+            )
+            .unwrap()
+        else {
+            panic!("expected rec-arch-2-ok Accepted after fence-mismatch cache invalidation");
+        };
+        assert_eq!(
+            store.load_journal_calls() - loads_before_recover,
+            1,
+            "cache must be invalidated and reloaded once after fence mismatch"
+        );
+
+        // 2. InertRetry on an already-committed request returns InertRetry without
+        //    corrupting cached state.
+        set_ctx(&mut worker, "c-rec", &f1.scope, b"rec-arch-1");
+        let retry = worker
+            .retain_proof_set_checked(
+                f1.client,
+                &request("rec-arch-1"),
+                &inp1,
+                interval(EXIT_NOW + 3, EXIT_NOW + 3),
+                &f1.scopes,
+                &exp1,
+            )
+            .unwrap();
+        assert!(matches!(retry, HostOutcome::InertRetry(rec) if rec == r1));
+
+        // 3. Crash recovery: restart a brand-new worker on the same store and
+        //    verify export creation and download work identically.
+        let mut restarted = open_tx_worker(store.clone(), coverage.clone(), EXIT_NOW + 4);
+        set_ctx(&mut restarted, "c-rec", &f2.scope, b"rec-exp-2");
+        let exported = artifact_from(
+            restarted
+                .create_export_checked(
+                    f2.client,
+                    &request("rec-exp-2"),
+                    &f2.scope,
+                    &[r2.proof_id],
+                    interval(EXIT_NOW + 4, EXIT_NOW + 4),
+                    &f2.scopes,
+                )
+                .unwrap(),
+        );
+        let downloaded = artifact_from(
+            restarted
+                .download_export_checked(
+                    f2.client,
+                    &f2.scope,
+                    &request("rec-exp-2"),
+                    interval(EXIT_NOW + 5, EXIT_NOW + 5),
+                    &f2.scopes,
+                )
+                .unwrap(),
+        );
+        assert_eq!(downloaded, exported);
+
+        // 4. Legacy v2 monolithic snapshot upgrade: seed a store with a monolithic
+        //    v2 snapshot and empty journal, verify download works immediately and
+        //    next mutation transitions cleanly to journal-head + checkpoint.
+        let mut replay = pqvcs_server_hosted::hosted_archive::HostedArchiveService::new();
+        for (_, payload) in store.journal_entries() {
+            for delta in
+                pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_deltas(&payload)
+                    .unwrap()
+            {
+                replay.apply_delta(&delta).unwrap();
+            }
+        }
+        let legacy_v2 = replay.encode_state_snapshot().unwrap();
+        assert!(legacy_v2.starts_with(pqvcs_server_hosted::hosted_archive::STATE_SNAPSHOT_V2_TAG));
+
+        let v2_store = SharedTxLifecycleStore::default();
+        let rev = store.state_revision();
+        v2_store.set_raw_state(rev, rev, legacy_v2, store.audit_rows());
+        {
+            let mut s = v2_store.clone();
+            s.publish_export_no_replace(
+                &f2.scope,
+                &exported.receipt.export_digest,
+                &exported.bytes,
+            )
+            .unwrap();
+        }
+        let mut v2_worker = open_tx_worker(v2_store.clone(), coverage.clone(), EXIT_NOW + 10);
+        let dl_v2 = artifact_from(
+            v2_worker
+                .download_export_checked(
+                    f2.client,
+                    &f2.scope,
+                    &request("rec-exp-2"),
+                    interval(EXIT_NOW + 10, EXIT_NOW + 10),
+                    &f2.scopes,
+                )
+                .unwrap(),
+        );
+        assert_eq!(dl_v2, exported);
+        set_ctx(&mut v2_worker, "c-rec", &f2.scope, b"v2-cancel");
+        assert!(matches!(
+            v2_worker
+                .cancel_exports_checked(
+                    f2.admin,
+                    &request("v2-cancel"),
+                    &f2.scope,
+                    interval(EXIT_NOW + 11, EXIT_NOW + 11),
+                    &f2.scopes,
+                )
+                .unwrap(),
+            HostOutcome::Accepted(_)
+        ));
+        assert!(v2_store
+            .state_bytes()
+            .starts_with(pqvcs_hosted_service::LIFECYCLE_JOURNAL_HEAD_TAG));
+        assert_eq!(v2_store.journal_entries().len(), 1);
+        assert!(v2_store.journal_entries()[0]
+            .1
+            .starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
+    }
+
+    #[test]
+    fn lifecycle_journal_periodic_checkpoint_compaction_bounds_replay() {
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker =
+            open_tx_worker(store.clone(), coverage.clone(), EXIT_NOW).with_compaction_interval(10);
+
+        let mut proof_ids = Vec::new();
+        let mut fixtures = Vec::new();
+        for idx in 0..25_u8 {
+            let fixture = exit_fixture(
+                200 + idx,
+                EXIT_CANCEL_EXPORT_LONG,
+                default_exit_client_grants(),
+            );
+            let proof_input = padded_input(&fixture.scope, 128, &format!("cp-{idx}"));
+            let exp = expected(&proof_input);
+            set_ctx(
+                &mut worker,
+                "cp-client",
+                &fixture.scope,
+                format!("cp-arch-{idx}").as_bytes(),
+            );
+            let HostOutcome::Accepted(receipt) = worker
+                .retain_proof_set_checked(
+                    fixture.client,
+                    &request(&format!("cp-arch-{idx}")),
+                    &proof_input,
+                    interval(EXIT_NOW + u64::from(idx), EXIT_NOW + u64::from(idx)),
+                    &fixture.scopes,
+                    &exp,
+                )
+                .unwrap()
+            else {
+                panic!("expected cp-arch-{idx} Accepted");
+            };
+            proof_ids.push(receipt.proof_id);
+            fixtures.push(fixture);
+        }
+
+        // Checkpoints should have been written at sequences 10 and 20.
+        let entries = store.journal_entries();
+        assert_eq!(entries.len(), 25);
+        assert!(entries[9]
+            .1
+            .starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
+        assert!(entries[19]
+            .1
+            .starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_CHECKPOINT_TAG));
+        assert!(entries[24]
+            .1
+            .starts_with(pqvcs_server_hosted::hosted_archive::LIFECYCLE_DELTA_TAG));
+
+        // Restarting a fresh worker decodes the checkpoint at seq 20 (1 decode)
+        // and replays only the 5 trailing deltas (21..=25).
+        let decodes_before = pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count();
+        let mut restarted = open_tx_worker(store.clone(), coverage, EXIT_NOW + 30);
+        // Exporting proof #0 (from before checkpoint 10) and proof #24 (after checkpoint 20)
+        // proves complete state preservation across compaction.
+        set_ctx(&mut restarted, "cp-client", &fixtures[0].scope, b"cp-exp-0");
+        let _ = artifact_from(
+            restarted
+                .create_export_checked(
+                    fixtures[0].client,
+                    &request("cp-exp-0"),
+                    &fixtures[0].scope,
+                    &[proof_ids[0]],
+                    interval(EXIT_NOW + 30, EXIT_NOW + 30),
+                    &fixtures[0].scopes,
+                )
+                .unwrap(),
+        );
+        set_ctx(
+            &mut restarted,
+            "cp-client",
+            &fixtures[24].scope,
+            b"cp-exp-24",
+        );
+        let _ = artifact_from(
+            restarted
+                .create_export_checked(
+                    fixtures[24].client,
+                    &request("cp-exp-24"),
+                    &fixtures[24].scope,
+                    &[proof_ids[24]],
+                    interval(EXIT_NOW + 31, EXIT_NOW + 31),
+                    &fixtures[24].scopes,
+                )
+                .unwrap(),
+        );
+        assert_eq!(
+            pqvcs_server_hosted::hosted_archive::state_snapshot_decode_count() - decodes_before,
+            1,
+            "cold-start hydration after compaction should decode exactly 1 checkpoint"
+        );
+    }
+
+    #[test]
+    fn lifecycle_trusted_time_high_water_cache_skips_loads_and_fails_closed_on_regression() {
+        let fixture = exit_fixture(230, EXIT_CANCEL_EXPORT_LONG, default_exit_client_grants());
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker = open_tx_worker(store.clone(), coverage, EXIT_NOW);
+        let inp = padded_input(&fixture.scope, 128, "time-cache");
+        let exp = expected(&inp);
+
+        set_ctx(&mut worker, "tc", &fixture.scope, b"tc-arch");
+        let HostOutcome::Accepted(r) = worker
+            .retain_proof_set_checked(
+                fixture.client,
+                &request("tc-arch"),
+                &inp,
+                interval(EXIT_NOW, EXIT_NOW + 100),
+                &fixture.scopes,
+                &exp,
+            )
+            .unwrap()
+        else {
+            panic!("expected tc-arch Accepted");
+        };
+        set_ctx(&mut worker, "tc", &fixture.scope, b"tc-exp");
+        let _ = artifact_from(
+            worker
+                .create_export_checked(
+                    fixture.client,
+                    &request("tc-exp"),
+                    &fixture.scope,
+                    &[r.proof_id],
+                    interval(EXIT_NOW + 10, EXIT_NOW + 100),
+                    &fixture.scopes,
+                )
+                .unwrap(),
+        );
+
+        let loads_after_warmup = store.time_load_calls();
+        // 20 downloads at the same interval end must perform 0 ARCHIVE_TIME_SUBJECT loads.
+        for _ in 0..20 {
+            let out = worker
+                .download_export_checked(
+                    fixture.client,
+                    &fixture.scope,
+                    &request("tc-exp"),
+                    interval(EXIT_NOW + 10, EXIT_NOW + 100),
+                    &fixture.scopes,
+                )
+                .unwrap();
+            assert!(matches!(out, HostOutcome::InertRetry(_)));
+        }
+        assert_eq!(
+            store.time_load_calls(),
+            loads_after_warmup,
+            "cached trusted-time high-water must skip redundant ARCHIVE_TIME_SUBJECT loads"
+        );
+
+        // Regressed interval must still fail closed with TimeRegressed before artifact release.
+        let regressed = worker.download_export_checked(
+            fixture.client,
+            &fixture.scope,
+            &request("tc-exp"),
+            interval(EXIT_NOW, EXIT_NOW + 99),
+            &fixture.scopes,
+        );
+        assert!(matches!(
+            regressed,
+            Err(pqvcs_hosted_service::LifecycleError::TimeRegressed)
+        ));
+
+        // External advance on store causes revision mismatch when worker tries to advance,
+        // forcing cache refresh and failing closed if external high-water exceeds interval.end_ms().
+        store.bump_time_high_water_externally(EXIT_NOW + 500);
+        let stale_advance = worker.download_export_checked(
+            fixture.client,
+            &fixture.scope,
+            &request("tc-exp"),
+            interval(EXIT_NOW + 100, EXIT_NOW + 200),
+            &fixture.scopes,
+        );
+        assert!(matches!(
+            stale_advance,
+            Err(pqvcs_hosted_service::LifecycleError::TimeRegressed)
+        ));
+    }
+
+    #[test]
+    #[ignore = "benchmark measuring O(1) lifecycle journal latency and payload bytes at 10/500/2000 entries"]
+    fn lifecycle_journal_scaling_benchmark_10_500_2000_entries() {
+        use std::time::Instant;
+
+        let store = SharedTxLifecycleStore::default();
+        let coverage = ToggleCoverage::new(true);
+        let mut worker =
+            open_tx_worker(store.clone(), coverage, EXIT_NOW).with_compaction_interval(0);
+
+        let checkpoints = [10_usize, 500_usize, 2_000_usize];
+        let mut durations_us = Vec::with_capacity(2_000);
+        let mut baseline_archive = pqvcs_server_hosted::hosted_archive::HostedArchiveService::new();
+
+        for idx in 0..2_000_usize {
+            let mut team_id = [0u8; 16];
+            team_id[..8].copy_from_slice(&(idx as u64 + 1).to_be_bytes());
+            let scope = test_store::proof_scope(team_id);
+            let mut scopes = pqvcs_server_hosted::hosted_scope::HostedScopeService::new();
+            let client_grants = default_exit_client_grants();
+            let preview = crate::support::exit_harness::exit_enrollment(
+                &scope,
+                crate::support::exit_harness::EXIT_RETENTION,
+                EXIT_CANCEL_EXPORT_LONG,
+            );
+            assert!(matches!(
+                scopes
+                    .enroll(
+                        &request("bench-enroll"),
+                        preview,
+                        vec![(test_store::CLIENT, client_grants)],
+                    )
+                    .unwrap(),
+                HostOutcome::Accepted(_)
+            ));
+            scopes
+                .set_proof_trust_anchors(&scope, produced().trust_anchors.clone())
+                .unwrap();
+            let client = pqvcs_server_hosted::hosted_scope::HostedCaller::enrolled(
+                team_id,
+                test_store::CLIENT,
+            );
+            let proof_input = padded_input(&scope, 128, &format!("scale-{idx}"));
+            let exp = expected(&proof_input);
+            set_ctx(
+                &mut worker,
+                "bench",
+                &scope,
+                format!("scale-arch-{idx}").as_bytes(),
+            );
+            let start = Instant::now();
+            let HostOutcome::Accepted(_receipt) = worker
+                .retain_proof_set_checked(
+                    client,
+                    &request(&format!("scale-arch-{idx}")),
+                    &proof_input,
+                    interval(EXIT_NOW + idx as u64, EXIT_NOW + idx as u64),
+                    &scopes,
+                    &exp,
+                )
+                .unwrap()
+            else {
+                panic!("scale archive #{idx} failed");
+            };
+            durations_us.push(start.elapsed().as_micros());
+
+            // Replay into baseline_archive to measure what monolithic v2 snapshot
+            // encode + decode + double-hash would transfer and cost at each checkpoint.
+            let last_entry = store
+                .journal_entries()
+                .last()
+                .expect("journal entry")
+                .1
+                .clone();
+            for delta in pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_deltas(
+                &last_entry,
+            )
+            .unwrap()
+            {
+                baseline_archive.apply_delta(&delta).unwrap();
+            }
+
+            if checkpoints.contains(&(idx + 1)) {
+                let state_len = store.state_bytes().len();
+                let delta_len = *store.committed_journal_lens().last().unwrap();
+                let window_start = (idx + 1).saturating_sub(10);
+                let mut window: Vec<u128> = durations_us[window_start..=idx].to_vec();
+                window.sort_unstable();
+                let p50 = window[window.len() / 2];
+                let p95 = window[(window.len() * 95) / 100];
+
+                let mono_start = Instant::now();
+                let mono_snap = baseline_archive.encode_state_snapshot().unwrap();
+                let _ = sha384(&mono_snap);
+                let _ = sha384(&mono_snap);
+                let _ =
+                    pqvcs_server_hosted::hosted_archive::HostedArchiveService::decode_state_snapshot(
+                        &mono_snap,
+                    )
+                    .unwrap();
+                let mono_roundtrip_us = mono_start.elapsed().as_micros();
+                let mono_pg_transfer_bytes = mono_snap.len() * 2; // write + reread_committed_operation
+
+                println!(
+                    "BENCH lifecycle_journal n={} | journal: state_bytes={} delta_bytes={} pg_transfer_bytes={} p50_us={} p95_us={} | monolithic_v2_baseline: snapshot_bytes={} pg_transfer_bytes={} codec_roundtrip_us={}",
+                    idx + 1,
+                    state_len,
+                    delta_len,
+                    (state_len + delta_len) * 2,
+                    p50,
+                    p95,
+                    mono_snap.len(),
+                    mono_pg_transfer_bytes,
+                    mono_roundtrip_us
+                );
+                assert_eq!(
+                    state_len,
+                    pqvcs_hosted_service::LIFECYCLE_JOURNAL_HEAD_BYTES
+                );
+                assert!(delta_len < 2_048);
+            }
+        }
     }
 }

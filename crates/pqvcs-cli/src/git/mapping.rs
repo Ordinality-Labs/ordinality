@@ -18,7 +18,7 @@ use crate::ops::OpIndex;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::CliError;
 
-/// Magic header and draft format version for `.sor/git/mapping-cache`.
+/// Magic header and draft format version for `.ord/git/mapping-cache`.
 /// This file is a purely derived cache with no format stability guarantee.
 const CACHE_MAGIC: &[u8; 8] = b"ORDMAP\x00\x01";
 const TEMP_TRIES: u32 = 16;
@@ -96,14 +96,14 @@ impl Mapping {
 }
 
 /// Loads the mapping from recorded Git sync operations, using the incremental
-/// on-disk cache under `.sor/git/mapping-cache` when valid and updating it
+/// on-disk cache under `.ord/git/mapping-cache` when valid and updating it
 /// atomically when `repo` holds [`LockMode::Write`].
 pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
     load_inner(repo, idx, repo.lock_mode() == LockMode::Write)
 }
 
 /// Loads the mapping without ever writing or creating cache files under
-/// `.sor/git/`. Reads a valid on-disk cache if one is already present.
+/// `.ord/git/`. Reads a valid on-disk cache if one is already present.
 pub(crate) fn load_read_only(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
     load_inner(repo, idx, false)
 }
@@ -116,7 +116,7 @@ pub(crate) fn load_prefix(repo: &Repo, idx: &OpIndex, count: usize) -> Result<Ma
     let mut expected_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
     let mut claims = HashMap::new();
     replay_entries(
-        repo,
+        repo.store(),
         &mut mapping,
         &mut expected_format,
         &mut claims,
@@ -131,7 +131,8 @@ pub(crate) fn load_prefix(repo: &Repo, idx: &OpIndex, count: usize) -> Result<Ma
 /// Replays every `GitSyncRecord` and `GitCommitRecord` in `idx.git_sync_entries()` in
 /// a single pass, populating [`Mapping`] while invoking `on_commit` for each
 /// commit record and `on_sync` for each sync record (with the previous sync
-/// record, if any). Strictly read-only: never writes to `.sor/git/`.
+/// record, if any). Strictly read-only: never writes to `.ord/git/`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn load_single_pass<FSync, FCommit>(
     repo: &Repo,
     idx: &OpIndex,
@@ -142,11 +143,28 @@ where
     FSync: FnMut(usize, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
     FCommit: FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
 {
+    load_single_pass_with_store(repo, repo.store(), idx, on_sync, on_commit)
+}
+
+/// Store-generic variant of [`load_single_pass`] that reads all `GitSyncRecord`,
+/// `GitCommitRecord`, and `Change` objects from `store` in a single pass.
+pub(crate) fn load_single_pass_with_store<S, FSync, FCommit>(
+    repo: &Repo,
+    store: &S,
+    idx: &OpIndex,
+    on_sync: FSync,
+    on_commit: FCommit,
+) -> Result<Mapping, CliError>
+where
+    S: ObjectStore,
+    FSync: FnMut(usize, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
+    FCommit: FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
+{
     let mut mapping = Mapping::empty();
     let mut expected_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
     let mut claims = HashMap::new();
     replay_entries(
-        repo,
+        store,
         &mut mapping,
         &mut expected_format,
         &mut claims,
@@ -188,7 +206,7 @@ fn load_inner(repo: &Repo, idx: &OpIndex, allow_write: bool) -> Result<Mapping, 
                                 .or_else(|| mapping.sync_point().map(|sync| sync.format));
                             let mut claims = mapping.by_git.clone();
                             replay_entries(
-                                repo,
+                                repo.store(),
                                 &mut mapping,
                                 &mut expected_format,
                                 &mut claims,
@@ -212,7 +230,7 @@ fn load_inner(repo: &Repo, idx: &OpIndex, allow_write: bool) -> Result<Mapping, 
     let mut expected_format = config_format;
     let mut claims = HashMap::new();
     replay_entries(
-        repo,
+        repo.store(),
         &mut mapping,
         &mut expected_format,
         &mut claims,
@@ -228,8 +246,8 @@ fn load_inner(repo: &Repo, idx: &OpIndex, allow_write: bool) -> Result<Mapping, 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn replay_entries<FSync, FCommit>(
-    repo: &Repo,
+fn replay_entries<S, FSync, FCommit>(
+    store: &S,
     mapping: &mut Mapping,
     expected_format: &mut Option<ObjectFormat>,
     claims: &mut HashMap<GitId, ObjectId>,
@@ -239,10 +257,10 @@ fn replay_entries<FSync, FCommit>(
     mut on_commit: FCommit,
 ) -> Result<(), CliError>
 where
+    S: ObjectStore,
     FSync: FnMut(usize, Option<&GitSyncRecord>, &GitSyncRecord) -> Result<(), CliError>,
     FCommit: FnMut(&GitSyncRecord, &ObjectId, &GitCommitRecord) -> Result<(), CliError>,
 {
-    let store = repo.store();
     for (offset, (op_type, sync_id)) in entries.iter().enumerate() {
         let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
         validate::check_object_format(
@@ -265,7 +283,7 @@ where
         for (commit_id, commit) in sync.commits.iter().zip(&decoded_commits) {
             let change =
                 Change::decode(&store.get(&commit.revision)?).map_err(KernelError::from)?;
-            let validated = validate::validate_commit_record(
+            validate::validate_commit_record(
                 commit_id,
                 commit,
                 expected_format,
@@ -273,12 +291,7 @@ where
                 &change,
                 mapping,
                 claims,
-            )
-            .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
-            validate::validate_parent_order(
-                &validated.non_boundary_parents,
-                &sync_git_ids,
-                mapping,
+                Some(&sync_git_ids),
             )
             .map_err(|violation| CliError::GitData(violation.git_data_message()))?;
             claims.insert(commit.id.clone(), commit.revision.clone());
@@ -578,7 +591,7 @@ mod tests {
                  committer Test <test@example.invalid> 0 +0000\n",
             );
             if let Some(change_id) = change_id {
-                body.push_str(&format!("sor-change {}\n", change_id.render()));
+                body.push_str(&format!("ord-change {}\n", change_id.render()));
             }
             body.push_str(&format!("\n{message}\n"));
             let body = body.into_bytes();
@@ -901,6 +914,82 @@ mod tests {
                 !cache_path(&f.repo).exists(),
                 "load_single_pass must be strictly read-only"
             );
+        }
+
+        #[test]
+        fn replay_rejects_unmapped_non_boundary_parent_and_allows_boundary_parent() {
+            let mut f = fixture();
+            let wc = init(&mut f);
+
+            let rev1 = revision(&f.repo, ChangeId([51; 16]), None, b"rev1");
+            let unmapped_parent = GitId::new(FORMAT, &[0xab; 20]).unwrap();
+            let (forged_git, forged_rec) = store_commit_with_meta(
+                &f,
+                &rev1,
+                Some(&unmapped_parent),
+                None,
+                "forged unmapped parent",
+                Origin::Observed,
+            );
+            let sync = GitSyncRecord::new(
+                FORMAT,
+                HeadState::Detached(forged_git),
+                vec![],
+                vec![forged_rec],
+                vec![rev1.clone()],
+            )
+            .unwrap();
+            let view1 = view(&wc, Some(&rev1));
+            record_sync(&mut f, op_type::GIT_IMPORT, &view1, &sync);
+
+            let err = load(&f.repo, &f.idx).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    CliError::GitData(
+                        "a Git commit record has mapped parents that do not match its revision"
+                    )
+                ),
+                "unexpected error: {err:?}"
+            );
+
+            // Recording the same unmapped parent in boundary_parents succeeds.
+            let mut f2 = fixture();
+            let wc2 = init(&mut f2);
+            let rev2 = revision(&f2.repo, ChangeId([52; 16]), None, b"rev2");
+            let body = format!(
+                "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
+                 parent {}\n\
+                 author Test <test@example.invalid> 0 +0000\n\
+                 committer Test <test@example.invalid> 0 +0000\n\n\
+                 boundary parent\n",
+                hex::encode(unmapped_parent.bytes())
+            )
+            .into_bytes();
+            let git2 = git_object_id(FORMAT, GitObjectType::Commit, &body);
+            let commit2 = GitCommitRecord::with_boundary_parents(
+                git2.clone(),
+                body,
+                rev2.clone(),
+                Origin::Observed,
+                vec![],
+                vec![unmapped_parent],
+            )
+            .unwrap();
+            let rec2 = f2.repo.store().put(&commit2.encode().unwrap()).unwrap();
+            let sync2 = GitSyncRecord::new(
+                FORMAT,
+                HeadState::Detached(git2.clone()),
+                vec![],
+                vec![rec2],
+                vec![rev2.clone()],
+            )
+            .unwrap();
+            let view2 = view(&wc2, Some(&rev2));
+            record_sync(&mut f2, op_type::GIT_IMPORT, &view2, &sync2);
+
+            let mapping = load(&f2.repo, &f2.idx).unwrap();
+            assert_eq!(mapping.revision_for_git(&git2), Some(&rev2));
         }
     }
 }

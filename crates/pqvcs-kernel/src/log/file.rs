@@ -43,9 +43,9 @@
 //! keeps every byte of the cut-off region. (M2's Operation_Log uses a
 //! stricter rule for this case; see [`super::frames`].)
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::BufReader;
 #[cfg(not(unix))]
-use std::io::{Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use super::frames::{self, frame_index, AppendState, Frame, OpenReport, TailRule};
@@ -66,6 +66,7 @@ pub struct FileLogStorage {
 }
 
 /// Reads the frame whose entry bytes are `len` long from the reader's position.
+#[cfg(not(unix))]
 fn read_frame<R: Read>(reader: &mut R, index: u64, len: u32) -> Result<StoredEntry, KernelError> {
     let body = frames::read_frame(reader, index, len)?;
     StoredEntry::decode(&body).map_err(|_| KernelError::Corrupt { index })
@@ -158,16 +159,20 @@ impl LogStorage for FileLogStorage {
     fn iter(&self) -> Box<dyn Iterator<Item = Result<StoredEntry, KernelError>> + '_> {
         // Frames are contiguous from the start of the file.
         let mut reader = match regular_file::open(&self.path, false) {
-            Ok(f) => BufReader::new(f),
+            Ok(f) => BufReader::with_capacity(frames::SCAN_READ_BUF_CAPACITY, f),
             Err(e) => return Box::new(std::iter::once(Err(e.into()))),
         };
+        let mut scratch = Vec::new();
         let mut failed = false;
         Box::new(self.frames.iter().enumerate().map_while(move |(i, frame)| {
             if failed {
                 return None;
             }
             let index = u64::try_from(i).unwrap_or(u64::MAX);
-            let entry = read_frame(&mut reader, index, frame.len);
+            let entry = frames::read_frame_into(&mut reader, &mut scratch, index, frame.len)
+                .and_then(|body| {
+                    StoredEntry::decode(body).map_err(|_| KernelError::Corrupt { index })
+                });
             failed = entry.is_err();
             Some(entry)
         }))

@@ -17,7 +17,7 @@ use clap::{Args, Subcommand};
 use pqvcs_kernel::crypto::keys::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, StoredRecord};
-use pqvcs_kernel::regular_file;
+use pqvcs_kernel::{atomic_rename, regular_file};
 use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     LocalEnrollmentPin, RetentionTerms, TransferChoices, TransferKind,
@@ -86,13 +86,13 @@ pub enum HostedCommand {
     Unenroll(UnenrollArgs),
     /// Show the installed enrollment pin and sync state.
     Status(StatusArgs),
-    /// Validate and install a trusted policy publisher public key into `.sor/signers/`.
+    /// Validate and install a trusted policy publisher public key into `.ord/signers/`.
     TrustPublisher(TrustPublisherArgs),
     /// Verify and activate a signed policy release from a local file.
     PolicyImport(PolicyImportArgs),
-    /// Stop hosted transfers without changing policy or local proofs.
+    /// Disable the offline local transfer gate without contacting a host or changing policy or local proofs.
     DisableSync,
-    /// Re-enable the transfers selected in the pinned enrollment.
+    /// Re-enable the offline local transfer gate for the pinned enrollment without contacting a host.
     EnableSync,
 }
 
@@ -175,7 +175,7 @@ pub struct PolicyImportArgs {
     pub json: bool,
 }
 
-/// Complete enrollment input. Repository identity is read from `.sor/config`;
+/// Complete enrollment input. Repository identity is read from `.ord/config`;
 /// every hosted identity and opt-in remains explicit on the command line.
 #[derive(Debug, Args)]
 pub struct EnrollmentArgs {
@@ -868,7 +868,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
             .map_err(|(err_path, source)| io_error(&err_path, source))?;
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    let renamed = written.and_then(|()| fs::rename(&temp, path));
+    let renamed = written.and_then(|()| atomic_rename::rename_with_retry(&temp, path));
     if let Err(source) = renamed {
         let _ = fs::remove_file(&temp);
         return Err(io_error(path, source));

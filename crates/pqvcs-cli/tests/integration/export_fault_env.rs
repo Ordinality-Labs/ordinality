@@ -13,7 +13,7 @@ use crate::common::git::{git, git_ok, git_text, init_git, ok, ord_command};
 use crate::common::OrdHarness;
 
 const FAULT_EXIT: i32 = 86;
-const MARKER: &str = ".sor/git/export-pending";
+const MARKER: &str = ".ord/git/export-pending";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn colocated(name: &str) -> OrdHarness {
@@ -86,7 +86,7 @@ fn head_written_exits_after_undoing_a_git_head_move() {
 
 #[test]
 fn head_written_exits_after_undoing_a_git_head_move_with_autocrlf() {
-    let ord = OrdHarness::new("export-fault-env-head-written-autocrlf");
+    let ord = OrdHarness::shared("export-fault-env-head-written-autocrlf");
     init_git(&ord, "true");
     ok(ord_command(&ord, &["init"]));
     fs::write(ord.work().join("note.txt"), "first\n").unwrap();

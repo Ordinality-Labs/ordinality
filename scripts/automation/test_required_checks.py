@@ -308,7 +308,6 @@ class RequiredChecksContractTest(unittest.TestCase):
             "linux_static",
             "linux_secondary",
             "windows_build",
-            "windows_fault",
             "windows_static",
             "windows_secondary",
         }

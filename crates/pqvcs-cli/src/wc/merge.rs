@@ -23,16 +23,22 @@ const MAX_EDIT_DISTANCE: usize = 4096;
 pub enum MergeOutcome {
     /// All hunks merged without overlapping conflicts.
     Clean(Vec<u8>),
-    /// One or more hunks conflicted; bytes contain diff3 conflict markers only
-    /// around the conflicting hunks.
-    Conflict(Vec<u8>),
+    /// One or more hunks conflicted; `bytes` contain diff3 conflict markers
+    /// only around the conflicting hunks, and `hunks` is the number of
+    /// conflicting hunks emitted.
+    Conflict {
+        /// Merged bytes with diff3 conflict markers around conflicting hunks.
+        bytes: Vec<u8>,
+        /// Number of conflicting hunks emitted.
+        hunks: usize,
+    },
 }
 
 impl MergeOutcome {
     /// Returns the merged or conflict-marked bytes.
     pub fn into_bytes(self) -> Vec<u8> {
         match self {
-            Self::Clean(bytes) | Self::Conflict(bytes) => bytes,
+            Self::Clean(bytes) | Self::Conflict { bytes, .. } => bytes,
         }
     }
 
@@ -40,11 +46,38 @@ impl MergeOutcome {
     pub fn is_clean(&self) -> bool {
         matches!(self, Self::Clean(_))
     }
+
+    /// Returns the number of conflicting hunks (`0` for a clean merge).
+    pub fn conflict_hunk_count(&self) -> usize {
+        match self {
+            Self::Clean(_) => 0,
+            Self::Conflict { hunks, .. } => *hunks,
+        }
+    }
 }
+
+/// Number of leading bytes sniffed before loading full file contents for a
+/// 3-way text merge.
+pub const MERGE_BINARY_SNIFF_LEN: usize = 8_192;
 
 /// Returns `true` when `bytes` is valid UTF-8 and contains no NUL (`0x00`) byte.
 pub fn is_utf8_text(bytes: &[u8]) -> bool {
     !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
+/// Returns `true` when a leading `prefix` of a file can still be valid UTF-8
+/// text without NUL bytes. When `truncated` is `true` (the file may have more
+/// bytes beyond `prefix`), an incomplete trailing multi-byte UTF-8 sequence is
+/// allowed so valid UTF-8 files straddling the prefix boundary are not falsely
+/// classified as binary.
+pub fn is_utf8_text_prefix(prefix: &[u8], truncated: bool) -> bool {
+    if prefix.contains(&0) {
+        return false;
+    }
+    match std::str::from_utf8(prefix) {
+        Ok(_) => true,
+        Err(err) => truncated && err.error_len().is_none(),
+    }
 }
 
 /// Returns `true` when `bytes` appears to contain unresolved diff3 / conflict
@@ -154,7 +187,7 @@ pub fn merge_text_with_markers(
             .max(other.len())
             .saturating_add(128),
     );
-    let mut has_conflict = false;
+    let mut conflict_hunks = 0usize;
 
     let mut b_pos = 0usize;
     let mut c_pos = 0usize;
@@ -253,7 +286,7 @@ pub fn merge_text_with_markers(
         } else if o_slice == b_slice {
             append_lines(&mut out, c_slice);
         } else {
-            has_conflict = true;
+            conflict_hunks = conflict_hunks.saturating_add(1);
             emit_conflict_hunk(&mut out, c_slice, b_slice, o_slice, markers);
         }
 
@@ -267,8 +300,11 @@ pub fn merge_text_with_markers(
         append_lines(&mut out, slice_range(&base_lines, b_pos..base_lines.len()));
     }
 
-    if has_conflict {
-        MergeOutcome::Conflict(out)
+    if conflict_hunks > 0 {
+        MergeOutcome::Conflict {
+            bytes: out,
+            hunks: conflict_hunks,
+        }
     } else {
         MergeOutcome::Clean(out)
     }
@@ -656,7 +692,25 @@ line 5 (agent)\n\
 line 5 (before)\n\
 >>>>>>> before agent run\n\
 line 6\n";
-        assert_eq!(got, MergeOutcome::Conflict(want.to_vec()));
+        assert_eq!(
+            got,
+            MergeOutcome::Conflict {
+                bytes: want.to_vec(),
+                hunks: 1,
+            }
+        );
+        assert_eq!(got.conflict_hunk_count(), 1);
+    }
+
+    #[test]
+    fn multiple_disjoint_conflicts_report_accurate_hunk_count() {
+        let base = b"a\nb1\nc\nd\ne1\nf\n";
+        let current = b"a\nb_cur\nc\nd\ne_cur\nf\n";
+        let other = b"a\nb_oth\nc\nd\ne_oth\nf\n";
+
+        let got = merge_text(current, base, other);
+        assert_eq!(got.conflict_hunk_count(), 2);
+        assert!(matches!(got, MergeOutcome::Conflict { hunks: 2, .. }));
     }
 
     #[test]
@@ -675,7 +729,13 @@ mid_base\n\
 mid_before\n\
 >>>>>>> before agent run\n\
 c3\nc4\ntail_before\n";
-        assert_eq!(got, MergeOutcome::Conflict(want.to_vec()));
+        assert_eq!(
+            got,
+            MergeOutcome::Conflict {
+                bytes: want.to_vec(),
+                hunks: 1,
+            }
+        );
     }
 
     #[test]
@@ -705,7 +765,13 @@ from_current\n\
 from_other\n\
 >>>>>>> before agent run\n\
 b\n";
-        assert_eq!(got, MergeOutcome::Conflict(want.to_vec()));
+        assert_eq!(
+            got,
+            MergeOutcome::Conflict {
+                bytes: want.to_vec(),
+                hunks: 1,
+            }
+        );
     }
 
     #[test]
@@ -751,5 +817,18 @@ b\n";
         assert!(is_utf8_text(b""));
         assert!(!is_utf8_text(b"a\0b"));
         assert!(!is_utf8_text(b"\xff\xfe"));
+    }
+
+    #[test]
+    fn is_utf8_text_prefix_handles_boundary_multibyte_and_binary() {
+        assert!(is_utf8_text_prefix(b"hello\n", false));
+        assert!(!is_utf8_text_prefix(b"a\0b", true));
+        assert!(!is_utf8_text_prefix(b"\xff\xfe", true));
+
+        // Incomplete trailing 4-byte UTF-8 char (first 2 bytes of U+1F600):
+        // allowed when truncated, rejected at EOF.
+        let truncated_char = b"hello\xf0\x9f";
+        assert!(is_utf8_text_prefix(truncated_char, true));
+        assert!(!is_utf8_text_prefix(truncated_char, false));
     }
 }
