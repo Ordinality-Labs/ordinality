@@ -3,26 +3,33 @@
 
 use std::fs;
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use pqvcs_cli::git::sync::fault::process::{parse, Action};
 use pqvcs_cli::git::sync::fault::Point;
 
-use crate::common::git::{git, git_ok, git_text, init_git, ok, ord_command};
-use crate::common::OrdHarness;
+use crate::common::git::{git, git_ok, git_text, init_git, ok, ord_command, RepoTemplate};
+use crate::common::{shared_keys, OrdHarness};
 
 const FAULT_EXIT: i32 = 86;
 const MARKER: &str = ".ord/git/export-pending";
 const CHILD_TIMEOUT: Duration = Duration::from_secs(30);
 
+static COLOCATED: OnceLock<RepoTemplate> = OnceLock::new();
+
 fn colocated(name: &str) -> OrdHarness {
-    let ord = OrdHarness::new(name);
-    init_git(&ord, "false");
-    ok(ord_command(&ord, &["init"]));
-    fs::write(ord.work().join("note.txt"), "first\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "first"]));
-    ord
+    COLOCATED
+        .get_or_init(|| {
+            RepoTemplate::sharing_keys("export-fault-env-template", shared_keys(), |ord| {
+                init_git(ord, "false");
+                ok(ord_command(ord, &["init"]));
+                fs::write(ord.work().join("note.txt"), "first\n").unwrap();
+                ok(ord_command(ord, &["save", "-m", "first"]));
+            })
+        })
+        .instantiate(name)
 }
 
 fn faulted(ord: &OrdHarness, spec: &str, args: &[&str]) -> Command {
