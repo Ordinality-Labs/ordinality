@@ -48,7 +48,7 @@ $ ord init
 initialized ord repository
 $ ord agent --name coder -- sh -c 'printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > lib.rs && ord save -m "add helper"'
 saved urnnqrypyxvknszzvwynvmxopowrvomn: add helper
-proof /tmp/ord-demo.E8U0hU/repo/.sor/objects/sha384/04/e547fd741e629f5932f8b35548281ea637ce978bc013e0e4a30e62aaf367b156dfa46d02c4636ce687663e9c8dd181
+proof /tmp/ord-demo.E8U0hU/repo/.ord/objects/sha384/04/e547fd741e629f5932f8b35548281ea637ce978bc013e0e4a30e62aaf367b156dfa46d02c4636ce687663e9c8dd181
 $ printf 'release notes\n' > NOTES.md && ord proof create -m "add notes" --output notes.ocp
 proof /tmp/ord-demo.E8U0hU/repo/notes.ocp
 $ ord proof verify notes.ocp
@@ -85,7 +85,7 @@ replace Git, your forge, or your artifact-signing pipeline.
 
 ## Command reference
 
-The `ord` CLI ships 21 local commands covering everyday version control,
+The `ord` CLI ships 22 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, offline hosted controls,
 and Git colocation.
 
@@ -120,6 +120,7 @@ and Git colocation.
 | `ord hosted` | Manage strictly local, offline hosted-enrollment state, publisher trust, and policy/sync controls (never contacts a server). |
 | `ord verify` | Verify the entire repository history and Git bridge records offline. |
 | `ord who` | Show this computer's device key, or who changed a path. |
+| `ord key` | Export, list, label, and manage local trust for signer keys (`export`, `list`, `label`, `trust`, `untrust`). |
 
 ### Inspection and Git colocation
 
@@ -146,8 +147,9 @@ and Git colocation.
   not hardware-backed keys.
 - `pqvcs-sign` signatures do not yet have a witnessed transparency log, trusted
   timestamp, revocation mechanism, or completeness proof.
-- The default composite profile is not represented as CNSA 2.0 compliant, and
-  no FIPS-validated build or cryptographic certification is offered.
+- Neither the default composite profile nor the strict ML-DSA-87 profile is
+  represented as CNSA 2.0 compliant, and no FIPS-validated build or
+  cryptographic certification is offered.
 - macOS is not a supported platform for native local CLI builds in this
   preview. Linux and Windows-specific behavior is implemented, and macOS
   evaluators can run the Linux CLI inside the evaluation container below, but
@@ -181,8 +183,8 @@ Prerequisites:
 - A Rust toolchain managed by [rustup](https://rustup.rs/). The repository
   pins Rust 1.100.1 in `rust-toolchain.toml` and rustup uses that pin.
 - Git 2.34 or newer for Git colocation.
-- Python 3 (`python3`) for the Linux quickstart JSON parsing and validation
-  checks.
+- Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
+  local validation scripts, and tracked Git hooks.
 - On Linux, Bash for the validation scripts.
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
@@ -248,9 +250,12 @@ pwsh scripts/check.ps1
 
 Add `-Quick` to the Windows command for a shorter validation loop.
 
-Enable the repository's tracked Git hooks once per clone to run formatting,
-build-firewall, Clippy, and `cargo-deny` checks on commit and the full
-validation suite on push:
+Enable the repository's tracked Git hooks once per clone (`.githooks/pre-commit`
+and `.githooks/pre-push`). Both hooks always run `scripts/privacy-guard.py`
+and path-scope Rust, dependency, workflow, and automation checks via
+`scripts/ci-scope.sh`—running formatting, build-firewall, Clippy, `cargo-deny`,
+action-pin, and automation checks on commit, and the matching checks plus the
+full validation suite on push when Rust paths change:
 
 ```console
 scripts/install-hooks.sh        # Linux
@@ -423,9 +428,9 @@ resulting history offline against byte-exact golden vectors.
   `ord` preview or a production service, and no external tenant data is in
   scope.
 
-> The names `.sor`, `refs/sor/`, `sor-change`, and `pqvcs-*` are intentionally
-> preserved format and compatibility identifiers from before the Ordinality
-> rename. They are wire- or fixture-reserved names, not leftover branding.
+> Ordinality uses `.ord`, `refs/ord/`, and `ord-change` for its repository
+> layout, Git bridge refs, and commit headers. The internal `pqvcs-*` crate and
+> package names are intentionally preserved workspace identifiers.
 
 ## Technical documentation
 

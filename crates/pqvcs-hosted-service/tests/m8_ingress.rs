@@ -33,28 +33,25 @@ use pqvcs_hosted_store::transaction::{
     ImmutableWriteReceipt, OperationIntent, OperationRequest, TransactionCoordinator,
     TransactionCoverage, TransactionDisposition, TransactionFailure,
 };
-use pqvcs_server_core::change_proof::sha384;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
-};
-use pqvcs_server_core::hosted_scope::{
+use pqvcs_server_error::StorageFailure;
+use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedOperation, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_core::hosted_terms::{
+use pqvcs_server_ops::hosted_terms::{
     ExternalApprovalV1, ExternalTermsV1, G1Signature, G2Disposition, RolloutAuthority,
     TenantConsent,
 };
-use pqvcs_server_core::storage::{FenceToken, StoragePath};
-use pqvcs_server_core::time::TimeIntervalMs;
+use pqvcs_server_proofs::change_proof::sha384;
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
+    RetentionTerms, TransferChoices, TransferKind,
+};
 
-#[path = "support/real_proof.rs"]
-mod real_proof;
-#[path = "support/test_store.rs"]
-mod test_store;
+mod support;
 
-use test_store::TestStore;
+use support::test_store::{self, TestStore};
 
 const BUILD: [u8; 48] = [0xBB; 48];
 const TENANT: [u8; 16] = [0xAA; 16];

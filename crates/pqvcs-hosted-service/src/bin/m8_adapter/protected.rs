@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pqvcs_server_core::change_proof::{self, RecordKind};
+use pqvcs_server_proofs::change_proof::{self, RecordKind};
 use serde_json::{json, Value};
 
 use super::common::{
@@ -238,8 +238,8 @@ subprocess.run([ord_bin, "proof", "warrant", "--run", run_hex, "--output", warra
 res = subprocess.run([ord_bin, "proof", "create", "--json", "--warrant", warrant], cwd=work, capture_output=True, text=True, check=True)
 open(proof_out, "w", encoding="utf-8").write(res.stdout)
 if test_acw:
-    oplog_before = open(os.path.join(work, ".sor", "oplog"), "rb").read()
-    proofs_before = sorted(os.listdir(os.path.join(work, ".sor", "proofs")))
+    oplog_before = open(os.path.join(work, ".ord", "oplog"), "rb").read()
+    proofs_before = sorted(os.listdir(os.path.join(work, ".ord", "proofs")))
     head_before = subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=work, text=True).strip()
     oos = os.path.join(work, "demo", "out-of-scope.txt")
     open(oos, "wb").write(b"out of scope\n")
@@ -249,8 +249,8 @@ if test_acw:
     assert '"code":"ERR_ACW_SCOPE"' in neg.stdout, neg.stdout
     assert '"field":"warrant.paths"' in neg.stdout, neg.stdout
     assert '"path":"demo/out-of-scope.txt"' in neg.stdout, neg.stdout
-    assert open(os.path.join(work, ".sor", "oplog"), "rb").read() == oplog_before
-    assert sorted(os.listdir(os.path.join(work, ".sor", "proofs"))) == proofs_before
+    assert open(os.path.join(work, ".ord", "oplog"), "rb").read() == oplog_before
+    assert sorted(os.listdir(os.path.join(work, ".ord", "proofs"))) == proofs_before
     assert subprocess.check_output(["git", "rev-parse", "--verify", "HEAD"], cwd=work, text=True).strip() == head_before
     open(acw_out, "w", encoding="utf-8").write(neg.stdout)
 "#,
@@ -389,7 +389,7 @@ if test_acw:
             .arg("--git-evidence")
             .arg(&git_evidence)
             .arg("--object-source")
-            .arg(self.work.join(".sor/objects/sha384"))
+            .arg(self.work.join(".ord/objects/sha384"))
             .arg("--output-dir")
             .arg(&artifact)
             .arg("--epoch")

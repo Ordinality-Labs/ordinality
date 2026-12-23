@@ -22,20 +22,16 @@ use pqvcs_hosted_store::{
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, PublicKeyFile, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::{canonical_policy_digest, sha384};
-use pqvcs_server_core::error::{BackendError, BackendErrorKind, StorageFailure};
-use pqvcs_server_core::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
-use pqvcs_server_core::hosted_operations::{AuditAction, AuditEvent, AuditOutcome};
-use pqvcs_server_core::storage::{FenceToken, StoragePath};
+use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::storage::{FenceToken, StoragePath};
+use pqvcs_server_ops::hosted_operations::{AuditAction, AuditEvent, AuditOutcome};
+use pqvcs_server_proofs::change_proof::{canonical_policy_digest, sha384};
+use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 
-#[path = "support/control_plane_harness.rs"]
-mod control_plane_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
-#[path = "support/test_store.rs"]
-mod test_store;
+mod support;
 
-use control_plane_harness::{preview, wire};
+use support::control_plane_harness::{preview, wire};
+use support::test_store;
 
 fn unavailable() -> StorageFailure {
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable))
@@ -572,7 +568,7 @@ fn call_enroll_bootstrap(
     request: &HostedRequest,
 ) -> Result<HostedResponse, TransportError> {
     assert_eq!(request.operation, "enroll");
-    let mut reader = pqvcs_server_core::rec_codec::Reader::new(&request.payload);
+    let mut reader = pqvcs_server_foundation::rec_codec::Reader::new(&request.payload);
     let preview_bytes = reader.b().unwrap().bytes;
     let count = reader.n().unwrap() as usize;
     let mut identities = Vec::with_capacity(count);

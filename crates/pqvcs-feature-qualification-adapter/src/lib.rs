@@ -23,14 +23,24 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod test_list;
+
+pub use test_list::parse_test_list;
+
+#[cfg(test)]
+use test_list::list_command;
+use test_list::{
+    list_command_with_archive, load_precomputed_test_list,
+    validate_precomputed_list_against_archive, verify_outcomes_in_precomputed_listing,
+};
+
 use pqvcs_nextest_adapter_common::{
-    decode_utf8, os_args, parse_test_events, parse_test_list as parse_nextest_list,
-    run_cargo as run_cargo_process, TestEventKind,
+    decode_utf8, parse_test_events, run_cargo_with_env as run_cargo_process, TestEventKind,
 };
 use pqvcs_server_qualification::feature_qualification::{
-    compile_qualification, feature_qualification_plan, m4_feature_qualification, FeatureSelection,
-    ListedTest, OutcomeStatus, PackageScope, QualificationVerification, RunEvidence, RunKind,
-    RunPlan, TestOutcome, QUALIFICATION_EXECUTION_SCHEMA_VERSION, QUALIFICATION_SCHEMA_VERSION,
+    compile_qualification, feature_qualification_plan, m4_feature_qualification, ListedTest,
+    OutcomeStatus, QualificationVerification, RunEvidence, RunKind, RunPlan, TestOutcome,
+    QUALIFICATION_EXECUTION_SCHEMA_VERSION, QUALIFICATION_SCHEMA_VERSION,
 };
 use serde_json::{json, Value};
 
@@ -103,6 +113,8 @@ pub enum CliCommand {
         extract_to: Option<PathBuf>,
         /// Optional directory containing an already-extracted nextest archive.
         extracted_archive_dir: Option<PathBuf>,
+        /// Optional precomputed `cargo nextest list --message-format json` file.
+        test_list_json: Option<PathBuf>,
         /// Optional count-based partition for `DefaultWorkspace`.
         partition: Option<PartitionSpec>,
         /// Destination directory for the serialized evidence JSON file.
@@ -233,14 +245,19 @@ fn ci_profile_enabled() -> bool {
     std::env::var_os("CI").is_some_and(|value| !value.is_empty())
 }
 
-fn run_cargo(args: Vec<OsString>, libtest_json: bool) -> Result<Output, AdapterError> {
-    run_cargo_process(args, libtest_json).map_err(|source| AdapterError::Spawn {
+fn run_cargo(
+    args: Vec<OsString>,
+    libtest_json: bool,
+    extra_env: &[(&str, &str)],
+) -> Result<Output, AdapterError> {
+    run_cargo_process(args, libtest_json, extra_env).map_err(|source| AdapterError::Spawn {
         program: "cargo",
         source,
     })
 }
 
-type CargoRunner<'a> = dyn FnMut(Vec<OsString>, bool) -> Result<Output, AdapterError> + 'a;
+type CargoRunner<'a> =
+    dyn FnMut(Vec<OsString>, bool, &[(&str, &str)]) -> Result<Output, AdapterError> + 'a;
 
 const RUSTC_WRAPPER_OVERRIDE: &str = "build.rustc-wrapper=''";
 const DIAGNOSTIC_STREAM_LIMIT: usize = 2_000;
@@ -320,56 +337,6 @@ pub struct OwnedOutcome {
     pub status: OutcomeStatus,
 }
 
-/// Parse filtered `cargo nextest list --run-ignored all --message-format json`
-/// output.
-///
-/// Entries whose `filter-match.status` is `matches` are selected. Running the
-/// listing in all-ignore mode makes the status mean exact selector membership
-/// for both ordinary and compile-time ignored tests; the `ignored` flag then
-/// determines whether the match is executable evidence or skipped evidence.
-pub fn parse_test_list(input: &str) -> Result<Vec<OwnedListedTest>, AdapterError> {
-    let suites = parse_nextest_list(input).map_err(|detail| evidence_error("test-list", detail))?;
-
-    let mut tests = Vec::new();
-    for suite in suites {
-        let binary = suite.binary_name.as_deref().ok_or_else(|| {
-            evidence_error(
-                "test-list",
-                format!("suite {} lacks binary-name", suite.binary_id),
-            )
-        })?;
-        for testcase in suite.testcases {
-            let filter_status = testcase.filter_match_status.as_deref().ok_or_else(|| {
-                evidence_error(
-                    "test-list",
-                    format!(
-                        "{} test {} lacks filter-match.status",
-                        suite.binary_id, testcase.selector
-                    ),
-                )
-            })?;
-            let ignored = testcase.ignored.ok_or_else(|| {
-                evidence_error(
-                    "test-list",
-                    format!(
-                        "{} test {} lacks boolean ignored",
-                        suite.binary_id, testcase.selector
-                    ),
-                )
-            })?;
-            if filter_status != "matches" {
-                continue;
-            }
-            tests.push(OwnedListedTest {
-                test_id: format!("{}::{}${}", suite.package_name, binary, testcase.selector),
-                ignored,
-            });
-        }
-    }
-    tests.sort_by(|left, right| left.test_id.cmp(&right.test_id));
-    Ok(tests)
-}
-
 #[derive(Debug)]
 struct ExecutionEvents {
     outcomes: Vec<OwnedOutcome>,
@@ -447,37 +414,14 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<OwnedOutcome>, Adapter
     parse_execution_events(input).map(|events| events.outcomes)
 }
 
-fn package_args(scope: PackageScope) -> Vec<&'static str> {
-    match scope {
-        PackageScope::Workspace => vec!["--workspace"],
-        PackageScope::Packages(packages) => packages
-            .iter()
-            .flat_map(|package| ["-p", *package])
-            .collect(),
-    }
-}
+mod commands;
 
-fn feature_args(selection: FeatureSelection) -> Vec<String> {
-    match selection {
-        FeatureSelection::Default => Vec::new(),
-        FeatureSelection::NoDefault => vec!["--no-default-features".to_owned()],
-        FeatureSelection::Enabled(feature) => vec!["--features".to_owned(), feature.to_owned()],
-    }
-}
-
-fn target_args(kind: RunKind) -> &'static [&'static str] {
-    match kind {
-        RunKind::NoDefaultBackend => &[
-            "--lib",
-            "--test",
-            "integration",
-            "--test",
-            "backend_integration",
-        ],
-        RunKind::FaultInjection => &["--test", "fault_integration"],
-        RunKind::DefaultWorkspace | RunKind::ProductionRefusals => &[],
-    }
-}
+#[cfg(test)]
+use commands::run_command;
+use commands::{
+    feature_args, lane_run_env, package_args, push_archive_source_args, run_command_with_options,
+    target_args,
+};
 
 const PHASE_RUN_ORDER: &[RunKind] = &[
     RunKind::DefaultWorkspace,
@@ -521,6 +465,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
     let mut archive_file: Option<PathBuf> = None;
     let mut extract_to: Option<PathBuf> = None;
     let mut extracted_archive_dir: Option<PathBuf> = None;
+    let mut test_list_json: Option<PathBuf> = None;
     let mut partition: Option<PartitionSpec> = None;
     let mut write_evidence: Option<PathBuf> = None;
     let mut verify_evidence: Option<PathBuf> = None;
@@ -601,6 +546,24 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
                     "--extracted-archive-dir cannot be specified more than once".to_owned(),
                 ));
             }
+        } else if arg == "--test-list-json" {
+            let value = take_flag_value("--test-list-json", &mut iter)?;
+            if test_list_json.replace(PathBuf::from(value)).is_some() {
+                return Err(AdapterError::InvalidArgs(
+                    "--test-list-json cannot be specified more than once".to_owned(),
+                ));
+            }
+        } else if let Some(value) = arg.strip_prefix("--test-list-json=") {
+            if value.is_empty() {
+                return Err(AdapterError::InvalidArgs(
+                    "--test-list-json requires a non-empty path".to_owned(),
+                ));
+            }
+            if test_list_json.replace(PathBuf::from(value)).is_some() {
+                return Err(AdapterError::InvalidArgs(
+                    "--test-list-json cannot be specified more than once".to_owned(),
+                ));
+            }
         } else if arg == "--partition" {
             let value = take_flag_value("--partition", &mut iter)?;
             if partition.replace(PartitionSpec::parse(value)?).is_some() {
@@ -660,12 +623,13 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
             || archive_file.is_some()
             || extract_to.is_some()
             || extracted_archive_dir.is_some()
+            || test_list_json.is_some()
             || partition.is_some()
             || write_evidence.is_some()
             || !cargo_args.is_empty()
         {
             return Err(AdapterError::InvalidArgs(
-                "--verify-evidence cannot be combined with --lane, --archive-file, --extract-to, --extracted-archive-dir, --partition, --write-evidence, or Cargo overrides".to_owned(),
+                "--verify-evidence cannot be combined with --lane, --archive-file, --extract-to, --extracted-archive-dir, --test-list-json, --partition, --write-evidence, or Cargo overrides".to_owned(),
             ));
         }
         return Ok(CliCommand::VerifyEvidenceDir { evidence_dir });
@@ -678,11 +642,12 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
         || archive_file.is_some()
         || extract_to.is_some()
         || extracted_archive_dir.is_some()
+        || test_list_json.is_some()
         || partition.is_some()
     {
         let lane = lane.ok_or_else(|| {
             AdapterError::InvalidArgs(
-                "--write-evidence, --archive-file, --extract-to, --extracted-archive-dir, and --partition require --lane <id>".to_owned(),
+                "--write-evidence, --archive-file, --extract-to, --extracted-archive-dir, --test-list-json, and --partition require --lane <id>".to_owned(),
             )
         })?;
         let evidence_dir = write_evidence.ok_or_else(|| {
@@ -726,6 +691,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
             archive_file,
             extract_to,
             extracted_archive_dir,
+            test_list_json,
             partition,
             evidence_dir,
             cargo_args,
@@ -811,139 +777,6 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn push_archive_source_args(args: &mut Vec<OsString>, source: ArchiveSource<'_>) {
-    match source {
-        ArchiveSource::Extract {
-            archive_file,
-            extract_to,
-            workspace_root,
-        } => {
-            args.push(OsString::from("--archive-file"));
-            args.push(archive_file.as_os_str().to_os_string());
-            args.push(OsString::from("--extract-to"));
-            args.push(extract_to.as_os_str().to_os_string());
-            args.push(OsString::from("--workspace-remap"));
-            args.push(workspace_root.as_os_str().to_os_string());
-        }
-        ArchiveSource::Extracted {
-            extracted_dir,
-            workspace_root,
-        } => {
-            let target_dir = extracted_dir.join("target");
-            let nextest_dir = target_dir.join("nextest");
-            args.push(OsString::from("--cargo-metadata"));
-            args.push(nextest_dir.join("cargo-metadata.json").into_os_string());
-            args.push(OsString::from("--binaries-metadata"));
-            args.push(nextest_dir.join("binaries-metadata.json").into_os_string());
-            args.push(OsString::from("--target-dir-remap"));
-            args.push(target_dir.into_os_string());
-            args.push(OsString::from("--workspace-remap"));
-            args.push(workspace_root.as_os_str().to_os_string());
-        }
-    }
-}
-
-#[cfg(test)]
-fn list_command(
-    kind: RunKind,
-    scope: PackageScope,
-    features: FeatureSelection,
-    selector: &str,
-    cargo_args: &[String],
-) -> Vec<OsString> {
-    list_command_with_archive(kind, scope, features, selector, cargo_args, None)
-}
-
-fn list_command_with_archive(
-    kind: RunKind,
-    scope: PackageScope,
-    features: FeatureSelection,
-    selector: &str,
-    cargo_args: &[String],
-    archive: Option<ArchiveSource<'_>>,
-) -> Vec<OsString> {
-    let mut args = os_args(&["nextest", "list"]);
-    if let Some(source) = archive {
-        push_archive_source_args(&mut args, source);
-    } else {
-        args.push(OsString::from("--locked"));
-        args.extend(package_args(scope).into_iter().map(OsString::from));
-        args.extend(feature_args(features).into_iter().map(OsString::from));
-        args.extend(os_args(target_args(kind)));
-        args.extend(cargo_args.iter().map(OsString::from));
-    }
-    args.extend(os_args(&[
-        "--run-ignored",
-        "all",
-        "-E",
-        selector,
-        "--message-format",
-        "json",
-    ]));
-    args
-}
-
-#[cfg(test)]
-fn run_command(
-    kind: RunKind,
-    scope: PackageScope,
-    features: FeatureSelection,
-    selector: &str,
-    cargo_args: &[String],
-    ci_profile: bool,
-) -> Vec<OsString> {
-    run_command_with_options(
-        kind, scope, features, selector, cargo_args, ci_profile, None, None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_command_with_options(
-    kind: RunKind,
-    scope: PackageScope,
-    features: FeatureSelection,
-    selector: &str,
-    cargo_args: &[String],
-    ci_profile: bool,
-    archive: Option<ArchiveSource<'_>>,
-    partition: Option<PartitionSpec>,
-) -> Vec<OsString> {
-    let mut args = os_args(&["nextest", "run"]);
-    if let Some(source) = archive {
-        if ci_profile {
-            args.extend(os_args(&["--profile", "ci"]));
-        }
-        push_archive_source_args(&mut args, source);
-    } else {
-        args.push(OsString::from("--locked"));
-        if ci_profile {
-            args.extend(os_args(&["--profile", "ci"]));
-        }
-        args.extend(package_args(scope).into_iter().map(OsString::from));
-        args.extend(feature_args(features).into_iter().map(OsString::from));
-        args.extend(os_args(target_args(kind)));
-        args.extend(cargo_args.iter().map(OsString::from));
-    }
-    if let Some(spec) = partition {
-        args.push(OsString::from("--partition"));
-        args.push(OsString::from(spec.as_arg()));
-    }
-    args.extend(os_args(&[
-        "--run-ignored",
-        "default",
-        "-E",
-        selector,
-        "--retries",
-        "0",
-        "--no-fail-fast",
-        "--message-format",
-        "libtest-json-plus",
-        "--message-format-version",
-        "0.1",
-    ]));
-    args
-}
-
 fn write_debug_evidence(
     directory: Option<&Path>,
     run: RunKind,
@@ -982,11 +815,13 @@ struct RecordedLaneEvidence {
     events: ExecutionEvents,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_lane_raw(
     plan: &RunPlan,
     cargo_args: &[String],
     ci_profile: bool,
     archive: Option<ArchiveSource<'_>>,
+    test_list_json: Option<&Path>,
     partition: Option<PartitionSpec>,
     debug_evidence_dir: Option<&Path>,
     runner: &mut CargoRunner<'_>,
@@ -997,23 +832,42 @@ fn execute_lane_raw(
         Some(spec) => format!("{} ({}) selector {}", kind.id(), spec.as_arg(), selector),
         None => format!("{} selector {}", kind.id(), selector),
     };
-    let list_output = runner(
-        list_command_with_archive(
+    let (listing, precomputed_for_post_check, run_archive) = if let Some(list_path) = test_list_json
+    {
+        let precomputed = load_precomputed_test_list(list_path, plan)?;
+        if let Some(ArchiveSource::Extracted { extracted_dir, .. }) = archive {
+            validate_precomputed_list_against_archive(&precomputed, extracted_dir)?;
+        }
+        write_debug_evidence(
+            debug_evidence_dir,
             kind,
-            plan.package_scope,
-            plan.feature_selection,
-            &selector,
-            cargo_args,
-            archive,
-        ),
-        false,
-    )?;
-    require_success(&list_output, "test list", &context)?;
-    write_debug_evidence(debug_evidence_dir, kind, "list.json", &list_output.stdout)?;
-    let list_json = utf8(&list_output.stdout, "test-list")?;
-    let listing = parse_test_list(&list_json)?;
+            "list.json",
+            &precomputed.raw_bytes,
+        )?;
+        let listing = precomputed.listing.clone();
+        // When `nextest list` is skipped, `nextest run` performs the archive
+        // extraction itself when `archive` is `ArchiveSource::Extract`.
+        (listing, Some(precomputed), archive)
+    } else {
+        let list_output = runner(
+            list_command_with_archive(
+                kind,
+                plan.package_scope,
+                plan.feature_selection,
+                &selector,
+                cargo_args,
+                archive,
+            ),
+            false,
+            &[],
+        )?;
+        require_success(&list_output, "test list", &context)?;
+        write_debug_evidence(debug_evidence_dir, kind, "list.json", &list_output.stdout)?;
+        let list_json = utf8(&list_output.stdout, "test-list")?;
+        let listing = parse_test_list(&list_json)?;
+        (listing, None, archive.map(ArchiveSource::into_reused))
+    };
 
-    let run_archive = archive.map(ArchiveSource::into_reused);
     let run_output = runner(
         run_command_with_options(
             kind,
@@ -1026,7 +880,13 @@ fn execute_lane_raw(
             partition,
         ),
         true,
+        lane_run_env(kind, ci_profile),
     )?;
+    if let (Some(precomputed), Some(ArchiveSource::Extract { extract_to, .. })) =
+        (precomputed_for_post_check.as_ref(), archive)
+    {
+        validate_precomputed_list_against_archive(precomputed, extract_to)?;
+    }
     let status: ExitStatus = run_output.status;
     let diagnostic = output_diagnostic(&run_output);
     write_debug_evidence(
@@ -1037,6 +897,9 @@ fn execute_lane_raw(
     )?;
     let run_json = utf8(&run_output.stdout, "execution")?;
     let events = parse_execution_events(&run_json)?;
+    if precomputed_for_post_check.is_some() {
+        verify_outcomes_in_precomputed_listing(kind, &listing, &events)?;
+    }
     Ok(RecordedLaneEvidence {
         kind,
         selector,
@@ -1060,6 +923,7 @@ fn execute_run(
         plan,
         cargo_args,
         ci_profile,
+        None,
         None,
         None,
         debug_evidence_dir,
@@ -1423,13 +1287,16 @@ pub fn verify_execution(cargo_args: &[String]) -> Result<QualificationVerificati
 }
 
 /// Execute a single qualification lane (optionally from a prebuilt or
-/// already-extracted nextest archive and/or count-based partition) and write
-/// its machine-readable evidence JSON to `evidence_dir`.
+/// already-extracted nextest archive, precomputed test list JSON, and/or
+/// count-based partition) and write its machine-readable evidence JSON to
+/// `evidence_dir`.
+#[allow(clippy::too_many_arguments)]
 pub fn write_lane_evidence(
     lane: RunKind,
     archive_file: Option<&Path>,
     extract_to: Option<&Path>,
     extracted_archive_dir: Option<&Path>,
+    test_list_json: Option<&Path>,
     partition: Option<PartitionSpec>,
     evidence_dir: &Path,
     cargo_args: &[String],
@@ -1473,6 +1340,7 @@ pub fn write_lane_evidence(
     write_lane_evidence_with_runner(
         lane,
         archive,
+        test_list_json,
         partition,
         evidence_dir,
         cargo_args,
@@ -1481,9 +1349,11 @@ pub fn write_lane_evidence(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_lane_evidence_with_runner(
     lane: RunKind,
     archive: Option<ArchiveSource<'_>>,
+    test_list_json: Option<&Path>,
     partition: Option<PartitionSpec>,
     evidence_dir: &Path,
     cargo_args: &[String],
@@ -1529,6 +1399,7 @@ fn write_lane_evidence_with_runner(
         cargo_args,
         ci_profile,
         archive,
+        test_list_json,
         partition,
         debug_evidence_dir.as_deref(),
         runner,
@@ -1788,6 +1659,7 @@ pub fn run_cli(args: &[String]) -> Result<CliOutcome, AdapterError> {
             archive_file,
             extract_to,
             extracted_archive_dir,
+            test_list_json,
             partition,
             evidence_dir,
             cargo_args,
@@ -1796,6 +1668,7 @@ pub fn run_cli(args: &[String]) -> Result<CliOutcome, AdapterError> {
             archive_file.as_deref(),
             extract_to.as_deref(),
             extracted_archive_dir.as_deref(),
+            test_list_json.as_deref(),
             partition,
             &evidence_dir,
             &cargo_args,
@@ -1841,1154 +1714,4 @@ fn verify_execution_with_runner(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::process::Command;
-
-    use super::*;
-
-    #[test]
-    fn list_parser_keeps_only_exact_filter_matches_and_ignored_state() {
-        let input = r#"{"test-count":4,"rust-suites":{"pkg":{"package-name":"pqvcs-server-core","binary-name":"pqvcs_server_core","testcases":{"module::selected":{"ignored":false,"filter-match":{"status":"matches"}},"module::ignored":{"ignored":true,"filter-match":{"status":"matches"}},"module::unrelated_ignored":{"ignored":true,"filter-match":{"status":"mismatch","reason":"expression"}},"module::not_selected":{"ignored":false,"filter-match":{"status":"mismatch","reason":"expression"}}}}}}"#;
-        let parsed = parse_test_list(input).unwrap();
-        assert_eq!(parsed.len(), 2);
-        assert_eq!(
-            parsed[0].test_id,
-            "pqvcs-server-core::pqvcs_server_core$module::ignored"
-        );
-        assert!(parsed[0].ignored);
-        assert_eq!(
-            parsed[1].test_id,
-            "pqvcs-server-core::pqvcs_server_core$module::selected"
-        );
-        assert!(!parsed[1].ignored);
-        assert!(!parsed
-            .iter()
-            .any(|test| test.test_id.ends_with("unrelated_ignored")));
-    }
-
-    #[test]
-    fn list_parser_refuses_count_mismatch_and_missing_filter_metadata() {
-        let missing_filter = r#"{"test-count":1,"rust-suites":{"pkg":{"package-name":"pkg","binary-name":"bin","testcases":{"a::b":{"ignored":false}}}}}"#;
-        assert!(parse_test_list(missing_filter).is_err());
-        let wrong_count = r#"{"test-count":2,"rust-suites":{"pkg":{"package-name":"pkg","binary-name":"bin","testcases":{"a::b":{"ignored":false,"filter-match":{"status":"matches"}}}}}"#;
-        assert!(parse_test_list(wrong_count).is_err());
-    }
-
-    #[test]
-    fn execution_parser_accepts_canonical_ids_and_terminal_states() {
-        let input = concat!(
-            "{\"type\":\"suite\",\"event\":\"started\",\"test_count\":2}\n",
-            "{\"type\":\"test\",\"event\":\"started\",\"name\":\"pkg::bin$a::one\"}\n",
-            "{\"type\":\"test\",\"event\":\"ok\",\"name\":\"pkg::bin$a::one\"}\n",
-            "{\"type\":\"test\",\"event\":\"failed\",\"name\":\"pkg::bin$a::two\"}\n",
-            "{\"type\":\"test\",\"event\":\"ignored\",\"name\":\"pkg::bin$a::three\"}\n"
-        );
-        let parsed = parse_execution_results(input).unwrap();
-        assert_eq!(parsed.len(), 3);
-        assert_eq!(parsed[0].test_id, "pkg::bin$a::one");
-        assert_eq!(parsed[0].status, OutcomeStatus::Passed);
-        assert_eq!(parsed[1].test_id, "pkg::bin$a::three");
-        assert_eq!(parsed[1].status, OutcomeStatus::Skipped);
-        assert_eq!(parsed[2].status, OutcomeStatus::Failed);
-    }
-
-    #[test]
-    fn execution_parser_refuses_unknown_terminal_events() {
-        let input = "{\"type\":\"test\",\"event\":\"cancelled\",\"name\":\"pkg::bin$a::one\"}\n";
-        assert!(parse_execution_results(input).is_err());
-    }
-
-    #[test]
-    fn ignored_started_without_terminal_gets_exactly_one_skipped_outcome() {
-        let listing = vec![
-            OwnedListedTest {
-                test_id: "pkg::bin$a::ignored".to_owned(),
-                ignored: true,
-            },
-            OwnedListedTest {
-                test_id: "pkg::bin$a::selected".to_owned(),
-                ignored: false,
-            },
-        ];
-        let input = concat!(
-            "{\"type\":\"test\",\"event\":\"started\",\"name\":\"pkg::bin$a::ignored\"}\n",
-            "{\"type\":\"test\",\"event\":\"started\",\"name\":\"pkg::bin$a::selected\"}\n",
-            "{\"type\":\"test\",\"event\":\"ok\",\"name\":\"pkg::bin$a::selected\"}\n",
-            "{\"type\":\"test\",\"event\":\"ignored\",\"name\":\"pkg::bin$a::unrelated_ignored\"}\n"
-        );
-        let outcomes = complete_ignored_outcomes(&listing, parse_execution_events(input).unwrap());
-        assert_eq!(outcomes.len(), 2);
-        assert!(!outcomes
-            .iter()
-            .any(|outcome| outcome.test_id == "pkg::bin$a::unrelated_ignored"));
-        assert_eq!(
-            outcomes
-                .iter()
-                .filter(|outcome| outcome.test_id == "pkg::bin$a::ignored")
-                .count(),
-            1
-        );
-        assert_eq!(
-            outcomes
-                .iter()
-                .find(|outcome| outcome.test_id == "pkg::bin$a::ignored")
-                .map(|outcome| outcome.status),
-            Some(OutcomeStatus::Skipped)
-        );
-        assert_eq!(
-            outcomes
-                .iter()
-                .find(|outcome| outcome.test_id == "pkg::bin$a::selected")
-                .map(|outcome| outcome.status),
-            Some(OutcomeStatus::Passed)
-        );
-    }
-
-    #[test]
-    fn ignored_terminal_outcome_is_not_duplicated() {
-        let listing = vec![OwnedListedTest {
-            test_id: "pkg::bin$a::ignored".to_owned(),
-            ignored: true,
-        }];
-        let input = concat!(
-            "{\"type\":\"test\",\"event\":\"started\",\"name\":\"pkg::bin$a::ignored\"}\n",
-            "{\"type\":\"test\",\"event\":\"ignored\",\"name\":\"pkg::bin$a::ignored\"}\n"
-        );
-        let outcomes = complete_ignored_outcomes(&listing, parse_execution_events(input).unwrap());
-        assert_eq!(outcomes.len(), 1);
-        assert_eq!(outcomes[0].status, OutcomeStatus::Skipped);
-    }
-
-    #[test]
-    fn cargo_args_accept_only_the_rustc_wrapper_override() {
-        assert!(validate_cargo_args(&[]).is_ok());
-        assert!(
-            validate_cargo_args(&["--config".to_owned(), RUSTC_WRAPPER_OVERRIDE.to_owned(),])
-                .is_ok()
-        );
-        for args in [
-            vec!["--config=build.rustc-wrapper=''".to_owned()],
-            vec!["--target-dir".to_owned(), "other".to_owned()],
-            vec![
-                "--config".to_owned(),
-                RUSTC_WRAPPER_OVERRIDE.to_owned(),
-                "--offline".to_owned(),
-            ],
-        ] {
-            assert!(matches!(
-                validate_cargo_args(&args),
-                Err(AdapterError::UnsupportedCargoArgs)
-            ));
-        }
-    }
-
-    #[test]
-    fn command_failure_display_includes_selector_and_diagnostic() {
-        let error = AdapterError::CommandFailed {
-            phase: "test run",
-            context: "default-workspace selector default()".to_owned(),
-            status: "exit status: 1".to_owned(),
-            diagnostic: "stderr:\narchive missing".to_owned(),
-        };
-        let rendered = error.to_string();
-        assert!(rendered.contains("default-workspace selector default()"));
-        assert!(rendered.contains("archive missing"));
-    }
-
-    #[test]
-    fn direct_commands_pin_flags_ignore_modes_and_ci_profile() {
-        let cargo_args = vec!["--config".to_owned(), RUSTC_WRAPPER_OVERRIDE.to_owned()];
-        let selector = "default()";
-
-        let list = list_command(
-            RunKind::DefaultWorkspace,
-            PackageScope::Workspace,
-            FeatureSelection::Default,
-            selector,
-            &cargo_args,
-        );
-        assert_eq!(list[0], "nextest");
-        assert_eq!(list[1], "list");
-        assert!(list.iter().any(|arg| arg == "--locked"));
-        assert!(list.iter().any(|arg| arg == "--workspace"));
-        assert!(!list.iter().any(|arg| arg == "--lib"));
-        assert!(!list.iter().any(|arg| arg == "--test"));
-        assert!(!list.iter().any(|arg| arg == "--target-dir"));
-        assert!(!list.iter().any(|arg| arg == "--archive-file"));
-        assert!(!list.iter().any(|arg| arg == "--extract-to"));
-        assert!(!list.iter().any(|arg| arg == "--profile"));
-        assert!(list
-            .windows(2)
-            .any(|window| window[0] == "--config" && window[1] == RUSTC_WRAPPER_OVERRIDE));
-        assert!(list
-            .windows(2)
-            .any(|window| window[0] == "--run-ignored" && window[1] == "all"));
-
-        let run_local = run_command(
-            RunKind::DefaultWorkspace,
-            PackageScope::Workspace,
-            FeatureSelection::Default,
-            selector,
-            &cargo_args,
-            false,
-        );
-        assert_eq!(run_local[0], "nextest");
-        assert_eq!(run_local[1], "run");
-        assert!(run_local.iter().any(|arg| arg == "--locked"));
-        assert!(run_local.iter().any(|arg| arg == "--workspace"));
-        assert!(!run_local.iter().any(|arg| arg == "--lib"));
-        assert!(!run_local.iter().any(|arg| arg == "--test"));
-        assert!(!run_local.iter().any(|arg| arg == "--target-dir"));
-        assert!(!run_local.iter().any(|arg| arg == "--archive-file"));
-        assert!(!run_local.iter().any(|arg| arg == "--extract-to"));
-        assert!(!run_local.iter().any(|arg| arg == "--profile"));
-        assert!(run_local
-            .windows(2)
-            .any(|window| window[0] == "--config" && window[1] == RUSTC_WRAPPER_OVERRIDE));
-        assert!(run_local
-            .windows(2)
-            .any(|window| window[0] == "--run-ignored" && window[1] == "default"));
-        assert!(run_local
-            .windows(2)
-            .any(|window| window[0] == "--retries" && window[1] == "0"));
-        assert!(run_local.iter().any(|arg| arg == "--no-fail-fast"));
-
-        let run_ci = run_command(
-            RunKind::DefaultWorkspace,
-            PackageScope::Workspace,
-            FeatureSelection::Default,
-            selector,
-            &cargo_args,
-            true,
-        );
-        assert!(run_ci
-            .windows(2)
-            .any(|window| window[0] == "--profile" && window[1] == "ci"));
-    }
-
-    fn selector_tests(selector: &str) -> Vec<&'static str> {
-        use pqvcs_server_qualification::feature_qualification::{
-            production_refusal_selector, DEFAULT_SELECTOR, FAULT_INJECTION_SELECTOR,
-            NO_DEFAULT_BACKEND_SELECTOR, PRODUCTION_REFUSAL_TESTS,
-        };
-
-        if selector == DEFAULT_SELECTOR {
-            vec!["pqvcs-server-core::pqvcs_server_core$feature_qualification_adapter_tests::default_selected"]
-        } else if selector == NO_DEFAULT_BACKEND_SELECTOR {
-            vec!["pqvcs-kernel::pqvcs_kernel$backend_tests::selected"]
-        } else if selector == FAULT_INJECTION_SELECTOR {
-            vec!["pqvcs-cli::integration$prop_checkout_safety::selected"]
-        } else if selector == production_refusal_selector() {
-            PRODUCTION_REFUSAL_TESTS
-                .iter()
-                .map(|test| test.test_id)
-                .collect()
-        } else {
-            panic!("unexpected selector {selector}")
-        }
-    }
-
-    fn list_json(test_ids: &[&str]) -> String {
-        let mut grouped = BTreeMap::<(&str, &str), Vec<&str>>::new();
-        for test_id in test_ids {
-            let (binary_part, selector) = test_id.split_once('$').unwrap();
-            let (package, binary) = binary_part.split_once("::").unwrap();
-            grouped.entry((package, binary)).or_default().push(selector);
-        }
-
-        let mut suites = serde_json::Map::new();
-        for ((package, binary), selectors) in grouped {
-            let mut testcases = serde_json::Map::new();
-            for selector in selectors {
-                testcases.insert(
-                    selector.to_owned(),
-                    serde_json::json!({
-                        "ignored": false,
-                        "filter-match": {"status": "matches"}
-                    }),
-                );
-            }
-            suites.insert(
-                format!("{package}/{binary}"),
-                serde_json::json!({
-                    "package-name": package,
-                    "binary-name": binary,
-                    "testcases": testcases,
-                }),
-            );
-        }
-        serde_json::json!({
-            "test-count": test_ids.len(),
-            "rust-suites": suites,
-        })
-        .to_string()
-    }
-
-    fn execution_json(test_ids: &[&str]) -> String {
-        let mut output = String::new();
-        for test_id in test_ids {
-            output.push_str(&format!(
-                "{{\"type\":\"test\",\"event\":\"started\",\"name\":\"{test_id}\"}}\n{{\"type\":\"test\",\"event\":\"ok\",\"name\":\"{test_id}\"}}\n"
-            ));
-        }
-        output
-    }
-
-    fn run_mock_verification(
-        cargo_args: &[String],
-        ci_profile: bool,
-    ) -> (QualificationVerification, Vec<Vec<String>>) {
-        let status = Command::new("cargo")
-            .arg("--version")
-            .output()
-            .unwrap()
-            .status;
-        let mut calls = Vec::new();
-        let mut runner = |args: Vec<OsString>, libtest_json: bool| {
-            let strings: Vec<String> = args
-                .iter()
-                .map(|arg| arg.to_string_lossy().into_owned())
-                .collect();
-            calls.push(strings.clone());
-            let stdout = match strings.get(1).map(String::as_str) {
-                Some("list") | Some("run") => {
-                    assert_eq!(libtest_json, strings[1] == "run");
-                    let selector = strings
-                        .windows(2)
-                        .find(|window| window[0] == "-E")
-                        .map(|window| window[1].as_str())
-                        .expect("list/run selector");
-                    let tests = selector_tests(selector);
-                    if strings[1] == "list" {
-                        list_json(&tests)
-                    } else {
-                        execution_json(&tests)
-                    }
-                }
-                other => panic!("unexpected cargo-nextest command {other:?}"),
-            };
-            Ok(Output {
-                status,
-                stdout: stdout.into_bytes(),
-                stderr: Vec::new(),
-            })
-        };
-
-        let verification =
-            verify_execution_with_runner(cargo_args, ci_profile, &mut runner).unwrap();
-        drop(runner);
-        (verification, calls)
-    }
-
-    #[test]
-    fn direct_workspace_runs_execute_sequential_phases_without_archives() {
-        let cargo_args = vec!["--config".to_owned(), RUSTC_WRAPPER_OVERRIDE.to_owned()];
-        let (verification, calls) = run_mock_verification(&cargo_args, false);
-
-        assert_eq!(verification.runs, 4);
-        assert_eq!(verification.selectors, 14);
-        assert_eq!(verification.executable_tests, 14);
-        assert_eq!(verification.ignored_tests, 0);
-        assert_eq!(verification.feature_refusals, 9);
-        assert_eq!(verification.startup_refusals, 2);
-
-        let commands: Vec<&str> = calls.iter().map(|call| call[1].as_str()).collect();
-        assert_eq!(
-            commands,
-            ["list", "run", "list", "run", "list", "run", "list", "run"]
-        );
-
-        for call in &calls {
-            assert_ne!(call[1], "archive");
-            assert!(call.iter().any(|arg| arg == "--locked"));
-            assert!(!call.iter().any(|arg| arg == "--archive-file"));
-            assert!(!call.iter().any(|arg| arg == "--extract-to"));
-            assert!(!call.iter().any(|arg| arg == "--target-dir"));
-            assert!(!call.iter().any(|arg| arg == "--profile"));
-            assert!(call
-                .windows(2)
-                .any(|window| window[0] == "--config" && window[1] == RUSTC_WRAPPER_OVERRIDE));
-        }
-
-        // Phase 1: DefaultWorkspace and ProductionRefusals share default workspace features.
-        for call in &calls[0..4] {
-            assert!(call.iter().any(|arg| arg == "--workspace"));
-            assert!(!call.iter().any(|arg| arg == "--no-default-features"));
-            assert!(!call.iter().any(|arg| arg == "--features"));
-            assert!(!call.iter().any(|arg| arg == "--lib"));
-            assert!(!call.iter().any(|arg| arg == "--test"));
-        }
-        // Phase 2: NoDefaultBackend.
-        for call in &calls[4..6] {
-            assert!(!call.iter().any(|arg| arg == "--workspace"));
-            assert!(call.iter().any(|arg| arg == "--no-default-features"));
-            assert!(call
-                .windows(2)
-                .any(|window| window[0] == "-p" && window[1] == "pqvcs-kernel"));
-            assert!(call.iter().any(|arg| arg == "--lib"));
-            assert!(call
-                .windows(2)
-                .any(|window| window[0] == "--test" && window[1] == "integration"));
-            assert!(call
-                .windows(2)
-                .any(|window| window[0] == "--test" && window[1] == "backend_integration"));
-        }
-        // Phase 3: FaultInjection.
-        for call in &calls[6..8] {
-            assert!(!call.iter().any(|arg| arg == "--workspace"));
-            assert!(call
-                .windows(2)
-                .any(|window| window[0] == "-p" && window[1] == "pqvcs-cli"));
-            assert!(call
-                .windows(2)
-                .any(|window| window[0] == "--features" && window[1] == "fault-injection"));
-            assert!(!call.iter().any(|arg| arg == "--lib"));
-            assert!(call
-                .windows(2)
-                .any(|window| window[0] == "--test" && window[1] == "fault_integration"));
-            assert!(!call
-                .windows(2)
-                .any(|window| window[0] == "--test" && window[1] == "integration"));
-        }
-    }
-
-    #[test]
-    fn ci_profile_is_propagated_only_to_nextest_run_invocations() {
-        let (_verification, calls) = run_mock_verification(&[], true);
-        assert_eq!(calls.len(), 8);
-        for call in &calls {
-            let has_ci_profile = call
-                .windows(2)
-                .any(|window| window[0] == "--profile" && window[1] == "ci");
-            if call[1] == "run" {
-                assert!(has_ci_profile, "expected --profile ci in {call:?}");
-            } else {
-                assert!(!has_ci_profile, "unexpected --profile ci in {call:?}");
-            }
-        }
-    }
-
-    fn strings(items: &[&str]) -> Vec<String> {
-        items.iter().map(|item| (*item).to_owned()).collect()
-    }
-
-    fn temp_evidence_dir(name: &str) -> PathBuf {
-        let unique = format!(
-            "pqvcs-fqa-test-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let dir = std::env::temp_dir().join(unique);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn cli_parser_supports_default_single_lane_and_verify_modes() {
-        assert_eq!(
-            parse_cli_args(&[]).unwrap(),
-            CliCommand::VerifyAll {
-                cargo_args: Vec::new()
-            }
-        );
-        assert_eq!(
-            parse_cli_args(&strings(&[
-                "--lane",
-                "DefaultWorkspace",
-                "--archive-file",
-                "/tmp/archive.tar.zst",
-                "--partition",
-                "count:2/4",
-                "--write-evidence",
-                "/tmp/evidence",
-            ]))
-            .unwrap(),
-            CliCommand::WriteLaneEvidence {
-                lane: RunKind::DefaultWorkspace,
-                archive_file: Some(PathBuf::from("/tmp/archive.tar.zst")),
-                extract_to: None,
-                extracted_archive_dir: None,
-                partition: Some(PartitionSpec { index: 2, total: 4 }),
-                evidence_dir: PathBuf::from("/tmp/evidence"),
-                cargo_args: Vec::new(),
-            }
-        );
-        assert_eq!(
-            parse_cli_args(&strings(&[
-                "--lane",
-                "DefaultWorkspace",
-                "--archive-file",
-                "/tmp/archive.tar.zst",
-                "--extract-to",
-                "/tmp/extracted",
-                "--partition",
-                "count:1/4",
-                "--write-evidence",
-                "/tmp/evidence",
-            ]))
-            .unwrap(),
-            CliCommand::WriteLaneEvidence {
-                lane: RunKind::DefaultWorkspace,
-                archive_file: Some(PathBuf::from("/tmp/archive.tar.zst")),
-                extract_to: Some(PathBuf::from("/tmp/extracted")),
-                extracted_archive_dir: None,
-                partition: Some(PartitionSpec { index: 1, total: 4 }),
-                evidence_dir: PathBuf::from("/tmp/evidence"),
-                cargo_args: Vec::new(),
-            }
-        );
-        assert_eq!(
-            parse_cli_args(&strings(&[
-                "--lane=ProductionRefusals",
-                "--extracted-archive-dir=/tmp/extracted",
-                "--write-evidence=/tmp/evidence",
-            ]))
-            .unwrap(),
-            CliCommand::WriteLaneEvidence {
-                lane: RunKind::ProductionRefusals,
-                archive_file: None,
-                extract_to: None,
-                extracted_archive_dir: Some(PathBuf::from("/tmp/extracted")),
-                partition: None,
-                evidence_dir: PathBuf::from("/tmp/evidence"),
-                cargo_args: Vec::new(),
-            }
-        );
-        assert_eq!(
-            parse_cli_args(&strings(&[
-                "--lane=no-default-backend",
-                "--write-evidence=/tmp/evidence",
-                "--config",
-                RUSTC_WRAPPER_OVERRIDE,
-            ]))
-            .unwrap(),
-            CliCommand::WriteLaneEvidence {
-                lane: RunKind::NoDefaultBackend,
-                archive_file: None,
-                extract_to: None,
-                extracted_archive_dir: None,
-                partition: None,
-                evidence_dir: PathBuf::from("/tmp/evidence"),
-                cargo_args: strings(&["--config", RUSTC_WRAPPER_OVERRIDE]),
-            }
-        );
-        assert_eq!(
-            parse_cli_args(&strings(&["--verify-evidence", "/tmp/evidence"])).unwrap(),
-            CliCommand::VerifyEvidenceDir {
-                evidence_dir: PathBuf::from("/tmp/evidence"),
-            }
-        );
-    }
-
-    #[test]
-    fn cli_parser_refuses_invalid_flag_combinations_and_partitions() {
-        for bad in [
-            strings(&["--lane", "DefaultWorkspace"]),
-            strings(&["--write-evidence", "/tmp/evidence"]),
-            strings(&[
-                "--lane",
-                "NoDefaultBackend",
-                "--archive-file",
-                "/tmp/a.tar.zst",
-                "--write-evidence",
-                "/tmp/evidence",
-            ]),
-            strings(&[
-                "--lane",
-                "FaultInjection",
-                "--archive-file",
-                "/tmp/a.tar.zst",
-                "--write-evidence",
-                "/tmp/evidence",
-            ]),
-            strings(&[
-                "--lane",
-                "ProductionRefusals",
-                "--partition",
-                "count:1/4",
-                "--write-evidence",
-                "/tmp/evidence",
-            ]),
-            strings(&[
-                "--lane",
-                "DefaultWorkspace",
-                "--partition",
-                "count:0/4",
-                "--write-evidence",
-                "/tmp/evidence",
-            ]),
-            strings(&[
-                "--lane",
-                "DefaultWorkspace",
-                "--partition",
-                "count:5/4",
-                "--write-evidence",
-                "/tmp/evidence",
-            ]),
-            strings(&[
-                "--lane",
-                "DefaultWorkspace",
-                "--partition",
-                "hash:1/4",
-                "--write-evidence",
-                "/tmp/evidence",
-            ]),
-            strings(&[
-                "--verify-evidence",
-                "/tmp/evidence",
-                "--lane",
-                "DefaultWorkspace",
-            ]),
-            strings(&[
-                "--lane",
-                "DefaultWorkspace",
-                "--archive-file",
-                "/tmp/a.tar.zst",
-                "--write-evidence",
-                "/tmp/evidence",
-                "--config",
-                RUSTC_WRAPPER_OVERRIDE,
-            ]),
-            strings(&[
-                "--lane",
-                "DefaultWorkspace",
-                "--archive-file",
-                "/tmp/a.tar.zst",
-                "--extracted-archive-dir",
-                "/tmp/extracted",
-                "--write-evidence",
-                "/tmp/evidence",
-            ]),
-            strings(&[
-                "--lane",
-                "ProductionRefusals",
-                "--extracted-archive-dir",
-                "/tmp/extracted",
-                "--write-evidence",
-                "/tmp/evidence",
-                "--config",
-                RUSTC_WRAPPER_OVERRIDE,
-            ]),
-            strings(&[
-                "--lane",
-                "NoDefaultBackend",
-                "--extracted-archive-dir",
-                "/tmp/extracted",
-                "--write-evidence",
-                "/tmp/evidence",
-            ]),
-            strings(&[
-                "--lane",
-                "DefaultWorkspace",
-                "--extract-to",
-                "/tmp/extracted",
-                "--write-evidence",
-                "/tmp/evidence",
-            ]),
-            strings(&[
-                "--verify-evidence",
-                "/tmp/evidence",
-                "--extracted-archive-dir",
-                "/tmp/extracted",
-            ]),
-        ] {
-            assert!(
-                matches!(parse_cli_args(&bad), Err(AdapterError::InvalidArgs(_))),
-                "expected InvalidArgs for {bad:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn archive_and_partition_commands_remap_workspace_and_scope_partition_to_run() {
-        let archive = Path::new("/tmp/linux-nextest-archive.tar.zst");
-        let extract_dir = Path::new("/tmp/extracted-archive");
-        let workspace = Path::new("/workspace");
-        let partition = PartitionSpec { index: 3, total: 4 };
-
-        let extract_source = ArchiveSource::Extract {
-            archive_file: archive,
-            extract_to: extract_dir,
-            workspace_root: workspace,
-        };
-        let list = list_command_with_archive(
-            RunKind::DefaultWorkspace,
-            PackageScope::Workspace,
-            FeatureSelection::Default,
-            "default()",
-            &[],
-            Some(extract_source),
-        );
-        assert!(list
-            .windows(2)
-            .any(|w| w[0] == "--archive-file" && w[1] == archive));
-        assert!(list
-            .windows(2)
-            .any(|w| w[0] == "--extract-to" && w[1] == extract_dir));
-        assert!(list
-            .windows(2)
-            .any(|w| w[0] == "--workspace-remap" && w[1] == workspace));
-        assert!(!list.iter().any(|arg| arg == "--locked"));
-        assert!(!list.iter().any(|arg| arg == "--workspace"));
-        assert!(!list.iter().any(|arg| arg == "--partition"));
-
-        let reused_source = extract_source.into_reused();
-        let expected_cargo_meta = extract_dir.join("target/nextest/cargo-metadata.json");
-        let expected_bin_meta = extract_dir.join("target/nextest/binaries-metadata.json");
-        let expected_target_dir = extract_dir.join("target");
-
-        let reused_list = list_command_with_archive(
-            RunKind::ProductionRefusals,
-            PackageScope::Workspace,
-            FeatureSelection::Default,
-            "default()",
-            &[],
-            Some(reused_source),
-        );
-        assert!(!reused_list.iter().any(|arg| arg == "--archive-file"));
-        assert!(!reused_list.iter().any(|arg| arg == "--extract-to"));
-        assert!(reused_list
-            .windows(2)
-            .any(|w| w[0] == "--cargo-metadata" && w[1] == expected_cargo_meta));
-        assert!(reused_list
-            .windows(2)
-            .any(|w| w[0] == "--binaries-metadata" && w[1] == expected_bin_meta));
-        assert!(reused_list
-            .windows(2)
-            .any(|w| w[0] == "--target-dir-remap" && w[1] == expected_target_dir));
-        assert!(reused_list
-            .windows(2)
-            .any(|w| w[0] == "--workspace-remap" && w[1] == workspace));
-        assert!(!reused_list.iter().any(|arg| arg == "--locked"));
-
-        let run = run_command_with_options(
-            RunKind::DefaultWorkspace,
-            PackageScope::Workspace,
-            FeatureSelection::Default,
-            "default()",
-            &[],
-            true,
-            Some(reused_source),
-            Some(partition),
-        );
-        assert!(run.windows(2).any(|w| w[0] == "--profile" && w[1] == "ci"));
-        assert!(!run.iter().any(|arg| arg == "--archive-file"));
-        assert!(!run.iter().any(|arg| arg == "--extract-to"));
-        assert!(run
-            .windows(2)
-            .any(|w| w[0] == "--cargo-metadata" && w[1] == expected_cargo_meta));
-        assert!(run
-            .windows(2)
-            .any(|w| w[0] == "--binaries-metadata" && w[1] == expected_bin_meta));
-        assert!(run
-            .windows(2)
-            .any(|w| w[0] == "--target-dir-remap" && w[1] == expected_target_dir));
-        assert!(run
-            .windows(2)
-            .any(|w| w[0] == "--workspace-remap" && w[1] == workspace));
-        assert!(run
-            .windows(2)
-            .any(|w| w[0] == "--partition" && w[1] == "count:3/4"));
-        assert!(!run.iter().any(|arg| arg == "--locked"));
-        assert!(!run.iter().any(|arg| arg == "--workspace"));
-    }
-
-    #[test]
-    fn archive_lane_extracts_on_list_and_reuses_metadata_on_run() {
-        let dir = temp_evidence_dir("extract-once");
-        let status = Command::new("cargo")
-            .arg("--version")
-            .output()
-            .unwrap()
-            .status;
-        let entries = [("pqvcs-server-core::pqvcs_server_core$sharded::t1", false)];
-        let mut seen_cmds: Vec<Vec<String>> = Vec::new();
-        let mut runner = |args: Vec<OsString>, libtest_json: bool| {
-            let cmd: Vec<String> = args
-                .iter()
-                .map(|a| a.to_string_lossy().into_owned())
-                .collect();
-            let stdout = if cmd[1] == "list" {
-                assert!(!libtest_json);
-                list_json_with_ignored(&entries)
-            } else {
-                assert!(libtest_json);
-                execution_json(&[entries[0].0])
-            };
-            seen_cmds.push(cmd);
-            Ok(Output {
-                status,
-                stdout: stdout.into_bytes(),
-                stderr: Vec::new(),
-            })
-        };
-
-        let archive = ArchiveSource::Extract {
-            archive_file: Path::new("/tmp/a.tar.zst"),
-            extract_to: Path::new("/tmp/extracted"),
-            workspace_root: Path::new("/workspace"),
-        };
-        let summary = write_lane_evidence_with_runner(
-            RunKind::DefaultWorkspace,
-            Some(archive),
-            Some(PartitionSpec { index: 1, total: 4 }),
-            &dir,
-            &[],
-            true,
-            &mut runner,
-        )
-        .unwrap();
-        assert!(summary.output_path.exists());
-        assert_eq!(seen_cmds.len(), 2);
-
-        let list_cmd = &seen_cmds[0];
-        assert_eq!(list_cmd[1], "list");
-        assert!(list_cmd
-            .windows(2)
-            .any(|w| w[0] == "--archive-file" && w[1] == "/tmp/a.tar.zst"));
-        assert!(list_cmd
-            .windows(2)
-            .any(|w| w[0] == "--extract-to" && w[1] == "/tmp/extracted"));
-
-        let run_cmd = &seen_cmds[1];
-        assert_eq!(run_cmd[1], "run");
-        assert!(!run_cmd.iter().any(|arg| arg == "--archive-file"));
-        assert!(!run_cmd.iter().any(|arg| arg == "--extract-to"));
-        assert!(run_cmd.iter().any(|arg| arg == "--cargo-metadata"));
-        assert!(run_cmd.iter().any(|arg| arg == "--binaries-metadata"));
-        assert!(run_cmd.iter().any(|arg| arg == "--target-dir-remap"));
-        assert!(run_cmd
-            .windows(2)
-            .any(|w| w[0] == "--workspace-remap" && w[1] == "/workspace"));
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    fn list_json_with_ignored(entries: &[(&str, bool)]) -> String {
-        let mut grouped = BTreeMap::<(&str, &str), Vec<(&str, bool)>>::new();
-        for (test_id, ignored) in entries {
-            let (binary_part, selector) = test_id.split_once('$').unwrap();
-            let (package, binary) = binary_part.split_once("::").unwrap();
-            grouped
-                .entry((package, binary))
-                .or_default()
-                .push((selector, *ignored));
-        }
-        let mut suites = serde_json::Map::new();
-        for ((package, binary), selectors) in grouped {
-            let mut testcases = serde_json::Map::new();
-            for (selector, ignored) in selectors {
-                testcases.insert(
-                    selector.to_owned(),
-                    serde_json::json!({
-                        "ignored": ignored,
-                        "filter-match": {"status": "matches"}
-                    }),
-                );
-            }
-            suites.insert(
-                format!("{package}/{binary}"),
-                serde_json::json!({
-                    "package-name": package,
-                    "binary-name": binary,
-                    "testcases": testcases,
-                }),
-            );
-        }
-        serde_json::json!({
-            "test-count": entries.len(),
-            "rust-suites": suites,
-        })
-        .to_string()
-    }
-
-    fn emit_full_sharded_evidence(dir: &Path) {
-        let status = Command::new("cargo")
-            .arg("--version")
-            .output()
-            .unwrap()
-            .status;
-
-        let default_entries = [
-            ("pqvcs-server-core::pqvcs_server_core$sharded::t1", false),
-            ("pqvcs-server-core::pqvcs_server_core$sharded::t2", false),
-            ("pqvcs-server-core::pqvcs_server_core$sharded::t3", false),
-            ("pqvcs-server-core::pqvcs_server_core$sharded::t4", false),
-            (
-                "pqvcs-server-core::pqvcs_server_core$sharded::ignored_t5",
-                true,
-            ),
-        ];
-
-        for shard_index in 1..=4u32 {
-            let mut runner = |args: Vec<OsString>, libtest_json: bool| {
-                let cmd: Vec<String> = args
-                    .iter()
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .collect();
-                let stdout = if cmd[1] == "list" {
-                    assert!(!libtest_json);
-                    list_json_with_ignored(&default_entries)
-                } else {
-                    assert!(libtest_json);
-                    let mut out = execution_json(&[default_entries[(shard_index - 1) as usize].0]);
-                    if shard_index == 4 {
-                        // Compile-time ignored test started without terminal event on shard 4.
-                        out.push_str(&format!(
-                            "{{\"type\":\"test\",\"event\":\"started\",\"name\":\"{}\"}}\n",
-                            default_entries[4].0
-                        ));
-                    }
-                    out
-                };
-                Ok(Output {
-                    status,
-                    stdout: stdout.into_bytes(),
-                    stderr: Vec::new(),
-                })
-            };
-            let summary = write_lane_evidence_with_runner(
-                RunKind::DefaultWorkspace,
-                Some(ArchiveSource::Extract {
-                    archive_file: Path::new("/tmp/a.tar.zst"),
-                    extract_to: Path::new("/tmp/extracted"),
-                    workspace_root: Path::new("/workspace"),
-                }),
-                Some(PartitionSpec {
-                    index: shard_index,
-                    total: 4,
-                }),
-                dir,
-                &[],
-                true,
-                &mut runner,
-            )
-            .unwrap();
-            assert_eq!(summary.listed_tests, 5);
-            assert_eq!(summary.outcomes, 1);
-            assert!(summary.output_path.exists());
-        }
-
-        for lane in [
-            RunKind::ProductionRefusals,
-            RunKind::NoDefaultBackend,
-            RunKind::FaultInjection,
-        ] {
-            let mut runner = |args: Vec<OsString>, _libtest_json: bool| {
-                let cmd: Vec<String> = args
-                    .iter()
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .collect();
-                let selector = cmd
-                    .windows(2)
-                    .find(|w| w[0] == "-E")
-                    .map(|w| w[1].as_str())
-                    .unwrap();
-                let tests = selector_tests(selector);
-                let stdout = if cmd[1] == "list" {
-                    list_json(&tests)
-                } else {
-                    execution_json(&tests)
-                };
-                Ok(Output {
-                    status,
-                    stdout: stdout.into_bytes(),
-                    stderr: Vec::new(),
-                })
-            };
-            let archive = if lane == RunKind::ProductionRefusals {
-                Some(ArchiveSource::Extracted {
-                    extracted_dir: Path::new("/tmp/extracted"),
-                    workspace_root: Path::new("/workspace"),
-                })
-            } else {
-                None
-            };
-            let summary =
-                write_lane_evidence_with_runner(lane, archive, None, dir, &[], true, &mut runner)
-                    .unwrap();
-            assert!(summary.output_path.exists());
-        }
-    }
-
-    #[test]
-    fn sharded_default_workspace_and_secondary_lanes_verify_end_to_end() {
-        let dir = temp_evidence_dir("valid-sharded");
-        emit_full_sharded_evidence(&dir);
-
-        let verified = verify_evidence_dir(&dir).unwrap();
-        assert_eq!(verified.runs, 4);
-        assert_eq!(verified.selectors, 18);
-        assert_eq!(verified.executable_tests, 17);
-        assert_eq!(verified.ignored_tests, 1);
-        assert_eq!(verified.feature_refusals, 9);
-        assert_eq!(verified.startup_refusals, 2);
-
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn verify_evidence_refuses_missing_shard_file() {
-        let dir = temp_evidence_dir("missing-shard");
-        emit_full_sharded_evidence(&dir);
-        fs::remove_file(dir.join("default-workspace-shard-3-of-4.json")).unwrap();
-
-        let err = verify_evidence_dir(&dir).unwrap_err();
-        assert!(
-            err.to_string().contains("missing shard 3 of 4"),
-            "unexpected error: {err}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn verify_evidence_refuses_missing_outcome_duplicate_outcome_and_unlisted_test() {
-        // 1. Missing outcome from shard 2.
-        let dir = temp_evidence_dir("missing-outcome");
-        emit_full_sharded_evidence(&dir);
-        let shard2_path = dir.join("default-workspace-shard-2-of-4.json");
-        let mut shard2: Value =
-            serde_json::from_str(&fs::read_to_string(&shard2_path).unwrap()).unwrap();
-        shard2["outcomes"] = json!([]);
-        fs::write(&shard2_path, serde_json::to_vec_pretty(&shard2).unwrap()).unwrap();
-        let err = verify_evidence_dir(&dir).unwrap_err();
-        assert!(
-            matches!(err, AdapterError::Qualification(_))
-                && err.to_string().contains("missing_outcomes=1"),
-            "unexpected error: {err}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-
-        // 2. Duplicate outcome across shard 1 and shard 2.
-        let dir = temp_evidence_dir("duplicate-outcome");
-        emit_full_sharded_evidence(&dir);
-        let shard2_path = dir.join("default-workspace-shard-2-of-4.json");
-        let mut shard2: Value =
-            serde_json::from_str(&fs::read_to_string(&shard2_path).unwrap()).unwrap();
-        shard2["outcomes"].as_array_mut().unwrap().push(json!({
-            "test_id": "pqvcs-server-core::pqvcs_server_core$sharded::t1",
-            "status": "passed",
-        }));
-        fs::write(&shard2_path, serde_json::to_vec_pretty(&shard2).unwrap()).unwrap();
-        let err = verify_evidence_dir(&dir).unwrap_err();
-        assert!(
-            matches!(err, AdapterError::Qualification(_))
-                && err.to_string().contains("duplicate_outcomes=1"),
-            "unexpected error: {err}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-
-        // 3. Unlisted outcome in shard 1.
-        let dir = temp_evidence_dir("unlisted-outcome");
-        emit_full_sharded_evidence(&dir);
-        let shard1_path = dir.join("default-workspace-shard-1-of-4.json");
-        let mut shard1: Value =
-            serde_json::from_str(&fs::read_to_string(&shard1_path).unwrap()).unwrap();
-        shard1["outcomes"].as_array_mut().unwrap().push(json!({
-            "test_id": "pqvcs-server-core::pqvcs_server_core$sharded::phantom",
-            "status": "passed",
-        }));
-        fs::write(&shard1_path, serde_json::to_vec_pretty(&shard1).unwrap()).unwrap();
-        let err = verify_evidence_dir(&dir).unwrap_err();
-        assert!(
-            matches!(err, AdapterError::Qualification(_))
-                && err.to_string().contains("unlisted_outcomes=1"),
-            "unexpected error: {err}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn verify_evidence_refuses_corrupted_json_and_nonzero_exit_status() {
-        let dir = temp_evidence_dir("corrupt-json");
-        emit_full_sharded_evidence(&dir);
-        fs::write(dir.join("corrupt.json"), b"{not valid json").unwrap();
-        let err = verify_evidence_dir(&dir).unwrap_err();
-        assert!(matches!(err, AdapterError::Evidence { .. }));
-        let _ = fs::remove_dir_all(&dir);
-
-        let dir = temp_evidence_dir("nonzero-exit");
-        emit_full_sharded_evidence(&dir);
-        let shard1_path = dir.join("default-workspace-shard-1-of-4.json");
-        let mut shard1: Value =
-            serde_json::from_str(&fs::read_to_string(&shard1_path).unwrap()).unwrap();
-        shard1["exit_success"] = json!(false);
-        shard1["exit_status"] = json!("exit status: 100");
-        fs::write(&shard1_path, serde_json::to_vec_pretty(&shard1).unwrap()).unwrap();
-        let err = verify_evidence_dir(&dir).unwrap_err();
-        assert!(matches!(err, AdapterError::CommandFailed { .. }));
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn sharded_compile_time_ignored_skips_collapse_across_shards_while_preserving_faults() {
-        let ignored_id = "pqvcs-server-core::pqvcs_server_core$sharded::ignored_t5";
-
-        // 1. All 4 shards emit `skipped` for a compile-time `#[ignore]` test
-        // (matching real `cargo nextest run --partition count:<k>/4 --run-ignored default`).
-        let dir = temp_evidence_dir("ignored-all-shards");
-        emit_full_sharded_evidence(&dir);
-        for shard_index in 1..=4u32 {
-            let shard_path = dir.join(format!("default-workspace-shard-{shard_index}-of-4.json"));
-            let mut shard: Value =
-                serde_json::from_str(&fs::read_to_string(&shard_path).unwrap()).unwrap();
-            shard["outcomes"].as_array_mut().unwrap().push(json!({
-                "test_id": ignored_id,
-                "status": "skipped",
-            }));
-            shard["started_test_ids"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!(ignored_id));
-            fs::write(&shard_path, serde_json::to_vec_pretty(&shard).unwrap()).unwrap();
-        }
-        let verified = verify_evidence_dir(&dir).unwrap();
-        assert_eq!(verified.runs, 4);
-        assert_eq!(verified.ignored_tests, 1);
-        assert_eq!(verified.executable_tests, 17);
-
-        // 2. If a shard reports `passed` for the compile-time ignored test while
-        // other shards report `skipped`, promotion must still be refused.
-        let shard2_path = dir.join("default-workspace-shard-2-of-4.json");
-        let mut shard2: Value =
-            serde_json::from_str(&fs::read_to_string(&shard2_path).unwrap()).unwrap();
-        shard2["outcomes"].as_array_mut().unwrap().push(json!({
-            "test_id": ignored_id,
-            "status": "passed",
-        }));
-        fs::write(&shard2_path, serde_json::to_vec_pretty(&shard2).unwrap()).unwrap();
-        let err = verify_evidence_dir(&dir).unwrap_err();
-        assert!(
-            matches!(err, AdapterError::Qualification(_))
-                && err.to_string().contains("duplicate_outcomes=1"),
-            "unexpected error: {err}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-
-        // 3. Duplicate `skipped` for the compile-time ignored test within a single
-        // shard must still be refused.
-        let dir = temp_evidence_dir("ignored-dup-in-shard");
-        emit_full_sharded_evidence(&dir);
-        let shard1_path = dir.join("default-workspace-shard-1-of-4.json");
-        let mut shard1: Value =
-            serde_json::from_str(&fs::read_to_string(&shard1_path).unwrap()).unwrap();
-        for _ in 0..2 {
-            shard1["outcomes"].as_array_mut().unwrap().push(json!({
-                "test_id": ignored_id,
-                "status": "skipped",
-            }));
-        }
-        fs::write(&shard1_path, serde_json::to_vec_pretty(&shard1).unwrap()).unwrap();
-        let err = verify_evidence_dir(&dir).unwrap_err();
-        assert!(
-            matches!(err, AdapterError::Qualification(_))
-                && err.to_string().contains("duplicate_outcomes=1"),
-            "unexpected error: {err}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

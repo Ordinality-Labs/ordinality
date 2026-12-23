@@ -9,7 +9,7 @@ use native_tls::TlsConnector;
 use postgres::types::ToSql;
 use postgres::{Client, Config as PgConfig, Row};
 use postgres_native_tls::MakeTlsConnector;
-use pqvcs_server_core::error::StorageFailure;
+use pqvcs_server_error::StorageFailure;
 
 use crate::{map_pg_error, probe_leaf_digest_with, verify_leaf_pin, UNAVAILABLE};
 

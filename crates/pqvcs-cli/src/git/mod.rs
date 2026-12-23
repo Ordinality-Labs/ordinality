@@ -9,9 +9,11 @@ pub mod drift;
 pub mod export;
 pub mod import;
 pub mod index;
+pub mod lfs;
 pub mod mapping;
 pub mod objects;
 pub mod refs;
+pub mod submodule;
 pub mod sync;
 pub mod validate;
 
@@ -23,7 +25,9 @@ pub(crate) const MAX_SHALLOW_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub(crate) const MAX_EXCLUDE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 /// Maximum size for Git attributes files (`.git/info/attributes`, `core.attributesFile`).
 pub(crate) const MAX_ATTRIBUTES_FILE_BYTES: u64 = 4 * 1024 * 1024;
-/// Maximum size for `.sor/git/config`.
+/// Maximum size for `.ord/git/config`.
 pub(crate) const MAX_BRIDGE_CONFIG_BYTES: u64 = 1024 * 1024;
-/// Maximum size for `.sor/git/export-pending`.
+/// Maximum size for `.ord/git/export-pending`.
 pub(crate) const MAX_EXPORT_MARKER_BYTES: u64 = 4 * 1024 * 1024;
+/// Maximum size for `.ord/git/mapping-cache`.
+pub(crate) const MAX_MAPPING_CACHE_BYTES: u64 = 16 * 1024 * 1024;

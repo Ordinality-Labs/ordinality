@@ -19,15 +19,15 @@ use pqvcs_kernel::record::{op_type, LocalOperationRecord, SignedRecord, StoredRe
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{frames, write_frames, Hist, Item};
-use crate::common::{Sor, TestDir};
+use crate::common::{OrdHarness, TestDir};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
-fn history(name: &str) -> (Sor, Hist) {
-    let sor = Sor::new(name);
-    let mut h = Hist::new(&sor.work(), HashAlgorithm::Sha384, Profile::Default);
+fn history(name: &str) -> (OrdHarness, Hist) {
+    let ord = OrdHarness::new(name);
+    let mut h = Hist::new(&ord.work(), HashAlgorithm::Sha384, Profile::Default);
     h.init();
-    (sor, h)
+    (ord, h)
 }
 
 fn revision(h: &Hist, tag: u8, parents: &[ObjectId]) -> ObjectId {
@@ -103,15 +103,15 @@ fn put_raw_object(h: &Hist, bytes: &[u8]) -> ObjectId {
 
 #[test]
 fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
-    let sor = Sor::new("verify-unreadable-signer");
-    let mut h = Hist::new(&sor.work(), HashAlgorithm::Sha384, Profile::Default);
+    let ord = OrdHarness::new("verify-unreadable-signer");
+    let mut h = Hist::new(&ord.work(), HashAlgorithm::Sha384, Profile::Default);
     h.init();
     h.snapshot(&[(b"a.txt".to_vec(), Item::File(b"one".to_vec()))]);
     h.close();
 
     let name = hex::encode([0u8; 48]);
-    fs::create_dir(h.sor().join("signers").join(&name)).unwrap();
-    let out = sor.run(["verify"]);
+    fs::create_dir(h.ord().join("signers").join(&name)).unwrap();
+    let out = ord.run(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -121,7 +121,7 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
         "{stderr}"
     );
 
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     let mut stored = StoredRecord::decode(&bodies[1]).unwrap();
     let n = stored.payload.len();
@@ -129,7 +129,7 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
     bodies[1] = stored.encode().unwrap();
     write_frames(&oplog, &bodies);
 
-    let out = sor.run(["verify"]);
+    let out = ord.run(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -140,8 +140,8 @@ fn an_unreadable_signer_entry_does_not_hide_operation_signature_failures() {
 
 #[test]
 fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
-    let sor = Sor::new("verify-unreadable-delegator");
-    let mut h = Hist::new(&sor.work(), HashAlgorithm::Sha384, Profile::Default);
+    let ord = OrdHarness::new("verify-unreadable-delegator");
+    let mut h = Hist::new(&ord.work(), HashAlgorithm::Sha384, Profile::Default);
     h.init();
     h.snapshot(&[(b"a.txt".to_vec(), Item::File(b"one".to_vec()))]);
     // A second device key that signs only the run's Delegation.
@@ -153,13 +153,13 @@ fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
     h.device = device;
     h.run_start(&agent);
     h.close();
-    assert!(sor.run(["verify"]).status.success());
+    assert!(ord.run(["verify"]).status.success());
 
     let name = path.file_name().unwrap().to_str().unwrap().to_owned();
     let run = "09".repeat(16);
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
-    let out = sor.run(["verify"]);
+    let out = ord.run(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -170,7 +170,7 @@ fn an_unreadable_delegator_signer_file_is_reported_as_unreadable_not_missing() {
     );
 
     fs::remove_dir(&path).unwrap();
-    let out = sor.run(["verify"]);
+    let out = ord.run(["verify"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
@@ -425,7 +425,7 @@ fn forged_operation(
 fn append_detached(h: &mut Hist, rec: &LocalOperationRecord) {
     h.idx = None;
     let signed = SignedRecord::sign(rec, h.device.key(), h.profile).unwrap();
-    let (mut log, _) = OpLogFile::open(h.sor().join("oplog")).unwrap();
+    let (mut log, _) = OpLogFile::open(h.ord().join("oplog")).unwrap();
     log.append(&StoredRecord::from_signed(&signed)).unwrap();
     drop(log);
     h.close();
@@ -609,7 +609,7 @@ fn commit_body_with_change(
          committer Test <test@example.invalid> 0 +0000\n",
     );
     if let Some(change_id) = change_id {
-        body.push_str(&format!("sor-change {}\n", change_id.render()));
+        body.push_str(&format!("ord-change {}\n", change_id.render()));
     }
     body.push('\n');
     body.push_str(message);
@@ -631,9 +631,9 @@ fn export(h: &mut Hist, format: ObjectFormat, commits: &[ObjectId], revisions: &
 
 #[test]
 fn verify_rejects_mismatched_object_format_across_sync_commit_and_git_link() {
-    // 1. GitSyncRecord format disagrees with .sor/git/config.
+    // 1. GitSyncRecord format disagrees with .ord/git/config.
     let (_sor, mut h) = history("verify-git-format-config");
-    let git_dir = h.sor().join("git");
+    let git_dir = h.ord().join("git");
     fs::create_dir_all(&git_dir).unwrap();
     fs::write(git_dir.join("config"), "format = 1\nobject_format = sha1\n").unwrap();
     let sync_sha256 = GitSyncRecord::new(

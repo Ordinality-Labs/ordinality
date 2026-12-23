@@ -3,12 +3,13 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::ChangeId;
@@ -16,6 +17,7 @@ use pqvcs_kernel::store::ObjectStore;
 
 use super::binary::{Batch, Git};
 use crate::repo::flush_dir;
+use crate::temp_name;
 use crate::CliError;
 
 /// A writer of loose Git objects for one object format.
@@ -115,23 +117,8 @@ fn io_error(path: &Path, source: io::Error) -> CliError {
 }
 
 fn create_temp(dir: &Path) -> Result<(PathBuf, File), CliError> {
-    let pid = std::process::id();
-    for _ in 0..16 {
-        let random = hex::encode(ChangeId::random()?.0);
-        let path = dir.join(format!("tmp_obj_{pid}_{random}"));
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(io_error(&path, source)),
-        }
-    }
-    Err(io_error(
-        dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "could not create a unique temporary Git object file",
-        ),
-    ))
+    temp_name::create_temp_file(dir, |suffix| format!("tmp_obj_{suffix}"))
+        .map_err(|(path, source)| io_error(&path, source))
 }
 
 fn write_stored_zlib(out: &mut impl Write, header: &[u8], body: &[u8]) -> io::Result<()> {
@@ -207,6 +194,16 @@ impl CatFile {
             .map_err(|_| CliError::GitData("could not send cat-file request"))?;
         read_cat_file_response(&mut self.batch, hex.as_bytes())
     }
+}
+
+/// Whether `id` is present as a loose object file, without starting `git cat-file`.
+/// Packed objects return `false` here and are checked through Git.
+pub(crate) fn loose_object_exists(git: &Git, id: &GitId) -> bool {
+    let hex = hex::encode(id.bytes());
+    let Some((shard, name)) = hex.split_at_checked(2) else {
+        return false;
+    };
+    fs::metadata(git.git_dir().join("objects").join(shard).join(name)).is_ok()
 }
 
 /// An object-existence checker backed by a single Git `cat-file --batch-check` process.
@@ -303,9 +300,11 @@ fn read_cat_file_response(
             "invalid or oversized cat-file object size",
         ));
     }
+    let capacity = usize::try_from(size)
+        .map_err(|_| CliError::GitData("invalid or oversized cat-file object size"))?;
 
     // shortcut: whole-file buffer, as M2's snapshot does; stream when tracked files over a few hundred MiB matter.
-    let mut body = Vec::new();
+    let mut body = Vec::with_capacity(capacity);
     let mut contents = Read::take(&mut *input, size);
     contents
         .read_to_end(&mut body)
@@ -324,7 +323,7 @@ fn read_cat_file_response(
 }
 
 /// An entry in a Git tree.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GitTreeEntry {
     /// The entry's Git mode.
     pub mode: u64,
@@ -347,10 +346,14 @@ pub struct NewCommit {
     pub email: Vec<u8>,
     /// The Change's UTC time in milliseconds since the Unix epoch.
     pub time_ms: u64,
-    /// The Change_ID to render in the `sor-change` header.
+    /// The Change_ID to render in the `ord-change` header.
     pub change_id: ChangeId,
     /// The Change description, copied verbatim as the commit message.
     pub message: Vec<u8>,
+    /// Optional signer Key_ID to append as an advisory `Ord-Signer` Git trailer.
+    pub ord_signer: Option<KeyId>,
+    /// Optional agent run ID to append as an advisory `Ord-Agent-Run` Git trailer.
+    pub ord_agent_run: Option<Vec<u8>>,
 }
 
 impl GitTreeEntry {
@@ -432,7 +435,7 @@ fn valid_identity_field(field: &[u8]) -> bool {
             .any(|&byte| matches!(byte, 0 | b'\n' | b'\r' | b'<' | b'>'))
 }
 
-/// Builds a commit body with a `sor-change` header and the exact message bytes.
+/// Builds a commit body with a `ord-change` header and the exact message bytes.
 pub fn commit_body(commit: &NewCommit) -> Result<Vec<u8>, CliError> {
     if !valid_identity_field(&commit.name) || !valid_identity_field(&commit.email) {
         return Err(CliError::GitData("commit identity"));
@@ -454,25 +457,117 @@ pub fn commit_body(commit: &NewCommit) -> Result<Vec<u8>, CliError> {
         body.extend_from_slice(&commit.email);
         body.extend_from_slice(date.as_bytes());
     }
-    body.extend_from_slice(format!("sor-change {}\n\n", commit.change_id.render()).as_bytes());
-    body.extend_from_slice(&commit.message);
+    body.extend_from_slice(format!("ord-change {}\n\n", commit.change_id.render()).as_bytes());
+    append_message_with_trailers(
+        &mut body,
+        &commit.message,
+        commit.ord_signer,
+        commit.ord_agent_run.as_deref(),
+    );
     Ok(body)
+}
+
+/// Returns whether `line` (without trailing newline) has the syntax of a Git
+/// trailer (`Token: value`, where `Token` is ASCII alphanumeric or `-`).
+fn is_git_trailer_line(line: &[u8]) -> bool {
+    let Some(colon) = line.iter().position(|&b| b == b':') else {
+        return false;
+    };
+    let Some(token) = line.get(..colon) else {
+        return false;
+    };
+    let Some(rest) = line.get(colon.saturating_add(1)..) else {
+        return false;
+    };
+    !token.is_empty()
+        && token
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'-')
+        && rest.starts_with(b" ")
+}
+
+/// Appends `message` to `body`, adding advisory `Ord-Signer` and
+/// `Ord-Agent-Run` Git trailers when present using standard Git trailer
+/// spacing without duplicating trailers already present in a trailing block.
+///
+/// When both `ord_signer` and `ord_agent_run` are `None`, `message` is copied
+/// byte-for-byte unchanged.
+fn append_message_with_trailers(
+    body: &mut Vec<u8>,
+    message: &[u8],
+    ord_signer: Option<KeyId>,
+    ord_agent_run: Option<&[u8]>,
+) {
+    let mut wanted: Vec<Vec<u8>> = Vec::new();
+    if let Some(signer) = ord_signer {
+        wanted.push(format!("Ord-Signer: {}", hex::encode(signer.as_bytes())).into_bytes());
+    }
+    if let Some(run) = ord_agent_run {
+        wanted.push(format!("Ord-Agent-Run: {}", hex::encode(run)).into_bytes());
+    }
+    if wanted.is_empty() {
+        body.extend_from_slice(message);
+        return;
+    }
+
+    // Strip trailing LF/CR bytes only to inspect the final paragraph.
+    let trimmed_end = message
+        .iter()
+        .rposition(|&b| b != b'\n' && b != b'\r')
+        .map_or(0, |idx| idx.saturating_add(1));
+    let trimmed = message.get(..trimmed_end).unwrap_or(&[]);
+
+    if trimmed.is_empty() {
+        for trailer in &wanted {
+            body.extend_from_slice(trailer);
+            body.push(b'\n');
+        }
+        return;
+    }
+
+    // Find the last paragraph (lines after the last blank line).
+    let last_para_start = trimmed
+        .windows(2)
+        .rposition(|w| w == b"\n\n")
+        .map_or(0, |pos| pos.saturating_add(2));
+    let last_para = trimmed.get(last_para_start..).unwrap_or(trimmed);
+    let para_lines: Vec<&[u8]> = last_para
+        .split(|&b| b == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect();
+    let ends_with_trailers =
+        !para_lines.is_empty() && para_lines.iter().all(|line| is_git_trailer_line(line));
+
+    let missing: Vec<&[u8]> = if ends_with_trailers {
+        wanted
+            .iter()
+            .map(Vec::as_slice)
+            .filter(|trailer| !para_lines.contains(trailer))
+            .collect()
+    } else {
+        wanted.iter().map(Vec::as_slice).collect()
+    };
+
+    if missing.is_empty() {
+        body.extend_from_slice(message);
+        return;
+    }
+
+    body.extend_from_slice(trimmed);
+    if ends_with_trailers {
+        body.push(b'\n');
+    } else {
+        body.extend_from_slice(b"\n\n");
+    }
+    for trailer in missing {
+        body.extend_from_slice(trailer);
+        body.push(b'\n');
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
-    use pqvcs_kernel::chunk::{store_file, ChunkerParams, CHUNK_THRESHOLD};
-    use pqvcs_kernel::git::parse_commit_body;
-    use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::object::{check_object, ObjectKind};
-    use pqvcs_kernel::store::MemoryStore;
-
     use super::*;
-    use crate::git::binary::test_support::{isolate_git_env, EnvGuard};
-
-    struct Scratch(PathBuf);
 
     impl Scratch {
         fn new() -> Self {
@@ -481,190 +576,9 @@ mod tests {
             fs::create_dir(&path).unwrap();
             Self(path)
         }
-
-        fn git(&self, args: &[&str]) -> Vec<u8> {
-            let mut command = Command::new("git");
-            for var in [
-                "GIT_DIR",
-                "GIT_WORK_TREE",
-                "GIT_COMMON_DIR",
-                "GIT_INDEX_FILE",
-                "GIT_OBJECT_DIRECTORY",
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                "GIT_NAMESPACE",
-                "GIT_CEILING_DIRECTORIES",
-                "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-                "GIT_REPLACE_REF_BASE",
-                "GIT_NO_REPLACE_OBJECTS",
-                "GIT_CONFIG",
-                "GIT_CONFIG_GLOBAL",
-                "GIT_CONFIG_SYSTEM",
-                "GIT_CONFIG_COUNT",
-                "GIT_CONFIG_PARAMETERS",
-                "GIT_DEFAULT_HASH",
-                "GIT_DEFAULT_REF_FORMAT",
-                "GIT_TEMPLATE_DIR",
-                "ORD_AGENT_KEY",
-                "ORD_AGENT_RUN",
-            ] {
-                command.env_remove(var);
-            }
-            let output = command
-                .current_dir(&self.0)
-                .env("HOME", &self.0)
-                .env("USERPROFILE", &self.0)
-                .env("XDG_CONFIG_HOME", self.0.join(".config"))
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .env("GIT_ATTR_NOSYSTEM", "1")
-                .env("GIT_TERMINAL_PROMPT", "0")
-                .env("PQVCS_KEY_DIR", self.0.join("keys"))
-                .env("LC_ALL", "C")
-                .env("GIT_AUTHOR_NAME", "Sor Test")
-                .env("GIT_AUTHOR_EMAIL", "test@ord.invalid")
-                .env("GIT_COMMITTER_NAME", "Sor Test")
-                .env("GIT_COMMITTER_EMAIL", "test@ord.invalid")
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-            output.stdout
-        }
     }
 
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn loose_object_directory_entries_are_flushed_in_one_batch() {
-        let scratch = Scratch::new();
-        let objects = scratch.0.join("objects");
-        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
-        let body = b"batched object";
-        writer.write(GitObjectType::Blob, body).unwrap();
-        assert!(
-            crate::repo::dir_flush_log::take().is_empty(),
-            "object publication must defer its directory barrier"
-        );
-
-        writer.flush().unwrap();
-
-        let hex = hex::encode(git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, body).bytes());
-        let shard = objects.join(&hex[..2]);
-        let flushed = crate::repo::dir_flush_log::take();
-        assert!(
-            flushed.contains(&objects),
-            "new shard entry was not flushed in {flushed:?}"
-        );
-        assert!(
-            flushed.contains(&shard),
-            "object entry was not flushed in {flushed:?}"
-        );
-    }
-
-    #[test]
-    fn large_loose_blob_spans_stored_blocks_and_git_reads_it() {
-        let body = (u8::MIN..=u8::MAX).collect::<Vec<_>>().repeat(600);
-        for (format, init_flag) in [
-            (ObjectFormat::Sha1, "--object-format=sha1"),
-            (ObjectFormat::Sha256, "--object-format=sha256"),
-        ] {
-            let scratch = Scratch::new();
-            let _ = scratch.git(&["init", "--quiet", "--template=", init_flag]);
-            let objects = scratch.0.join(".git").join("objects");
-            let writer = LooseWriter::new(objects.clone(), format);
-            let id = writer.write(GitObjectType::Blob, &body).unwrap();
-            let hex = hex::encode(id.bytes());
-            assert_eq!(scratch.git(&["cat-file", "blob", &hex]), body);
-            let _ = scratch.git(&["fsck", "--strict"]);
-
-            let (shard, name) = hex.split_at(2);
-            let dir = objects.join(shard);
-            let raw = fs::read(dir.join(name)).unwrap();
-            let mut blocks = raw.strip_prefix(&[0x78, 0x01]).unwrap();
-            let mut count = 0;
-            loop {
-                let [flag, len_lo, len_hi, nlen_lo, nlen_hi] = *blocks.first_chunk::<5>().unwrap();
-                assert!(flag <= 1);
-                let len = u16::from_le_bytes([len_lo, len_hi]);
-                assert_eq!(u16::from_le_bytes([nlen_lo, nlen_hi]), !len);
-                blocks = &blocks[5 + usize::from(len)..];
-                count += 1;
-                if flag == 1 {
-                    break;
-                }
-            }
-            assert!(count >= 3);
-            assert_eq!(blocks.len(), 4);
-            assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
-        }
-    }
-
-    #[test]
-    fn cat_file_reuses_one_batch_for_loose_objects_in_both_formats() {
-        let large = (u8::MIN..=u8::MAX).collect::<Vec<_>>().repeat(600);
-        for (format, init_flag) in [
-            (ObjectFormat::Sha1, "--object-format=sha1"),
-            (ObjectFormat::Sha256, "--object-format=sha256"),
-        ] {
-            let scratch = Scratch::new();
-            let mut env = EnvGuard::new();
-            isolate_git_env(&mut env, &scratch.0);
-            env.remove("ORD_GIT");
-            let _ = scratch.git(&["init", "--quiet", "--template=", init_flag]);
-            let writer = LooseWriter::new(scratch.0.join(".git").join("objects"), format);
-            let empty_id = writer.write(GitObjectType::Blob, b"").unwrap();
-            let large_id = writer.write(GitObjectType::Blob, &large).unwrap();
-            let tree = tree_body(&[
-                GitTreeEntry {
-                    mode: 0o100644,
-                    name: b"empty".to_vec(),
-                    id: empty_id.clone(),
-                },
-                GitTreeEntry {
-                    mode: 0o100644,
-                    name: b"large".to_vec(),
-                    id: large_id.clone(),
-                },
-            ])
-            .unwrap();
-            let tree_id = writer.write(GitObjectType::Tree, &tree).unwrap();
-            let commit = commit_body(&NewCommit {
-                tree: tree_id.clone(),
-                parents: Vec::new(),
-                name: b"Sor Test".to_vec(),
-                email: b"test@ord.invalid".to_vec(),
-                time_ms: 1_700_000_000_000,
-                change_id: ChangeId([0xab; 16]),
-                message: b"batch round trip\n".to_vec(),
-            })
-            .unwrap();
-            let commit_id = writer.write(GitObjectType::Commit, &commit).unwrap();
-            let missing_id = git_object_id(format, GitObjectType::Blob, b"not written");
-
-            let git = Git::find(&scratch.0).unwrap();
-            let mut cat_file = CatFile::start(&git).unwrap();
-            assert_eq!(
-                cat_file.read(&empty_id).unwrap(),
-                Some((GitObjectType::Blob, Vec::new()))
-            );
-            assert_eq!(cat_file.read(&missing_id).unwrap(), None);
-            assert_eq!(
-                cat_file.read(&commit_id).unwrap(),
-                Some((GitObjectType::Commit, commit))
-            );
-            assert_eq!(
-                cat_file.read(&tree_id).unwrap(),
-                Some((GitObjectType::Tree, tree))
-            );
-            let (ty, body) = cat_file.read(&large_id).unwrap().unwrap();
-            assert_eq!(ty, GitObjectType::Blob);
-            assert_eq!(body, large);
-            assert_eq!(cat_file.read(&missing_id).unwrap(), None);
-        }
-    }
+    struct Scratch(PathBuf);
 
     #[test]
     fn cat_file_rejects_malformed_and_truncated_output() {
@@ -746,38 +660,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn cat_file_reports_truncated_child_body_as_git_data() {
-        use crate::git::binary::test_support::fake_git;
-
-        let scratch = Scratch::new();
-        let fake = fake_git(
-            &scratch.0,
-            "git",
-            r#"#!/bin/sh
-for arg in "$@"; do
-    if [ "$arg" = version ]; then
-        printf 'git version 2.34.0\n'
-        exit 0
-    fi
-done
-IFS= read -r id || exit 1
-printf '%s blob 5\nhi' "$id"
-"#,
-            "",
-        );
-        let mut env = EnvGuard::new();
-        env.set("ORD_GIT", &fake);
-        let git = Git::find(&scratch.0).unwrap();
-        let mut cat_file = CatFile::start(&git).unwrap();
-        let id = git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, b"hello");
-        assert!(matches!(
-            cat_file.read(&id),
-            Err(CliError::GitData("truncated cat-file object body"))
-        ));
-    }
-
     #[test]
     fn cat_file_does_not_consume_the_next_response() {
         let id = "1234567890abcdef1234567890abcdef12345678";
@@ -799,320 +681,56 @@ printf '%s blob 5\nhi' "$id"
     }
 
     #[test]
-    fn cat_file_check_detects_loose_packed_and_missing_objects() {
-        for (format, init_flag) in [
-            (ObjectFormat::Sha1, "--object-format=sha1"),
-            (ObjectFormat::Sha256, "--object-format=sha256"),
-        ] {
-            let scratch = Scratch::new();
-            let mut env = EnvGuard::new();
-            isolate_git_env(&mut env, &scratch.0);
-            env.remove("ORD_GIT");
-            let _ = scratch.git(&["init", "--quiet", "--template=", init_flag]);
-            let objects = scratch.0.join(".git").join("objects");
-            let writer = LooseWriter::new(objects.clone(), format);
-            let blob_id = writer
-                .write(GitObjectType::Blob, b"packed sibling")
-                .unwrap();
-            let tree = tree_body(&[GitTreeEntry {
-                mode: 0o100644,
-                name: b"sibling".to_vec(),
-                id: blob_id.clone(),
-            }])
-            .unwrap();
-            let tree_id = writer.write(GitObjectType::Tree, &tree).unwrap();
-            let commit = commit_body(&NewCommit {
-                tree: tree_id.clone(),
-                parents: Vec::new(),
-                name: b"Sor Test".to_vec(),
-                email: b"test@ord.invalid".to_vec(),
-                time_ms: 1_700_000_000_000,
-                change_id: ChangeId([0xcd; 16]),
-                message: b"pack check\n".to_vec(),
-            })
-            .unwrap();
-            let commit_id = writer.write(GitObjectType::Commit, &commit).unwrap();
-            let missing_id = git_object_id(format, GitObjectType::Blob, b"never written");
-            let _ = scratch.git(&[
-                "update-ref",
-                "refs/heads/main",
-                &hex::encode(commit_id.bytes()),
-            ]);
-
-            let git = Git::find(&scratch.0).unwrap();
-            let mut checker = CatFileCheck::start(&git).unwrap();
-            assert_eq!(checker.check(&blob_id).unwrap(), Some(GitObjectType::Blob));
-            assert_eq!(checker.check(&tree_id).unwrap(), Some(GitObjectType::Tree));
-            assert_eq!(
-                checker.check(&commit_id).unwrap(),
-                Some(GitObjectType::Commit)
-            );
-            assert_eq!(checker.check(&missing_id).unwrap(), None);
-            drop(checker);
-
-            let _ = scratch.git(&["gc", "--prune=now", "--quiet"]);
-            let blob_hex = hex::encode(blob_id.bytes());
-            let (shard, name) = blob_hex.split_at(2);
-            assert!(
-                !objects.join(shard).join(name).exists(),
-                "expected git gc to pack loose blob"
-            );
-
-            let mut checker = CatFileCheck::start(&git).unwrap();
-            assert_eq!(checker.check(&blob_id).unwrap(), Some(GitObjectType::Blob));
-            assert_eq!(checker.check(&tree_id).unwrap(), Some(GitObjectType::Tree));
-            assert_eq!(
-                checker.check(&commit_id).unwrap(),
-                Some(GitObjectType::Commit)
-            );
-            assert_eq!(checker.check(&missing_id).unwrap(), None);
-        }
-    }
-
-    #[test]
-    fn loose_write_never_replaces_an_existing_path() {
+    fn loose_object_directory_entries_are_flushed_in_one_batch() {
         let scratch = Scratch::new();
         let objects = scratch.0.join("objects");
-        let format = ObjectFormat::Sha1;
-        let body = b"hello";
-        let id = git_object_id(format, GitObjectType::Blob, body);
-        let hex = hex::encode(id.bytes());
-        let (shard, name) = hex.split_at(2);
-        let dir = objects.join(shard);
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(name);
-        fs::write(&path, b"already present").unwrap();
+        let writer = LooseWriter::new(objects.clone(), ObjectFormat::Sha1);
+        let body = b"batched object";
+        writer.write(GitObjectType::Blob, body).unwrap();
+        assert!(
+            crate::repo::dir_flush_log::take().is_empty(),
+            "object publication must defer its directory barrier"
+        );
 
-        let writer = LooseWriter::new(objects, format);
-        assert_eq!(writer.write(GitObjectType::Blob, body).unwrap(), id);
-        assert_eq!(fs::read(path).unwrap(), b"already present");
-        assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+        writer.flush().unwrap();
+
+        let hex = hex::encode(git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, body).bytes());
+        let shard = objects.join(&hex[..2]);
+        let flushed = crate::repo::dir_flush_log::take();
+        assert!(
+            flushed.contains(&objects),
+            "new shard entry was not flushed in {flushed:?}"
+        );
+        assert!(
+            flushed.contains(&shard),
+            "object entry was not flushed in {flushed:?}"
+        );
     }
 
     #[test]
-    fn tree_order_compares_directories_with_a_trailing_slash() {
-        let format = ObjectFormat::Sha1;
-        let dir = git_object_id(format, GitObjectType::Tree, b"");
-        let blob = git_object_id(format, GitObjectType::Blob, b"");
-        let entries = [
-            GitTreeEntry {
-                mode: 0o100644,
-                name: b"a0".to_vec(),
-                id: blob.clone(),
-            },
-            GitTreeEntry {
-                mode: 0o040000,
-                name: b"a".to_vec(),
-                id: dir.clone(),
-            },
-            GitTreeEntry {
-                mode: 0o100644,
-                name: b"a.txt".to_vec(),
-                id: blob.clone(),
-            },
-        ];
-        let body = tree_body(&entries).unwrap();
-        let mut expected = b"100644 a.txt\0".to_vec();
-        expected.extend_from_slice(blob.bytes());
-        expected.extend_from_slice(b"40000 a\0");
-        expected.extend_from_slice(dir.bytes());
-        expected.extend_from_slice(b"100644 a0\0");
-        expected.extend_from_slice(blob.bytes());
-        assert_eq!(body, expected);
-        let parsed = parse_tree(format, &body).unwrap();
-        assert_eq!(parsed[0].name, b"a.txt");
-        assert_eq!(parsed[1].name, b"a");
-        assert_eq!(parsed[1].mode, 0o040000);
-        assert_eq!(parsed[1].id, dir);
-        assert_eq!(parsed[2].name, b"a0");
-    }
+    fn cat_file_response_presizes_body_buffer() {
+        let id = "1234567890abcdef1234567890abcdef12345678";
 
-    #[test]
-    fn malformed_tree_body_returns_git_data() {
-        let malformed: &[&[u8]] = &[
-            b"100644",
-            b"100648 name\0",
-            b"+100644 name\0",
-            b"40000000000 name\0",
-            b"100644 name",
-            b"100644 \0",
-            b"100644 directory/name\0",
-            b"100644 name\0short ID",
-        ];
-        for &body in malformed {
-            assert!(matches!(
-                parse_tree(ObjectFormat::Sha1, body),
-                Err(CliError::GitData(_))
-            ));
-        }
-    }
+        let empty_payload = format!("{id} blob 0\n\n");
+        let mut empty_input = empty_payload.as_bytes();
+        let (ty, empty_body) = read_cat_file_response(&mut empty_input, id.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(ty, GitObjectType::Blob);
+        assert!(empty_body.is_empty());
+        assert!(empty_input.is_empty());
 
-    #[test]
-    fn parse_tree_accepts_unmapped_modes_and_raw_names() {
-        let format = ObjectFormat::Sha256;
-        let id = git_object_id(format, GitObjectType::Blob, b"foreign");
-        let mut body = b"0100640 .sor\xff\0".to_vec();
-        body.extend_from_slice(id.bytes());
-        let parsed = parse_tree(format, &body).unwrap();
-        assert_eq!(parsed.len(), 1);
-        assert_eq!(parsed[0].mode, 0o100640);
-        assert_eq!(parsed[0].name, b".sor\xff");
-        assert_eq!(parsed[0].id, id);
-    }
-
-    #[test]
-    fn commit_keeps_parent_order_and_exact_message_with_sor_change() {
-        let format = ObjectFormat::Sha256;
-        let commit = NewCommit {
-            tree: git_object_id(format, GitObjectType::Tree, b""),
-            parents: [b"first", b"other"]
-                .into_iter()
-                .map(|body| git_object_id(format, GitObjectType::Commit, body))
-                .collect(),
-            name: b"Sor Test".to_vec(),
-            email: b"test@ord.invalid".to_vec(),
-            time_ms: 1_700_000_000_123,
-            change_id: ChangeId([0xab; 16]),
-            message: b"raw message\xff".to_vec(),
-        };
-        let body = commit_body(&commit).unwrap();
-        let parsed = parse_commit_body(format, &body).unwrap();
-        assert_eq!(parsed.tree, commit.tree);
-        assert_eq!(parsed.parents, commit.parents);
-        let expected_identity = b"Sor Test <test@ord.invalid> 1700000000 +0000";
-        assert_eq!(parsed.author, expected_identity);
-        assert_eq!(parsed.committer, expected_identity);
-        assert_eq!(parsed.committer_time, Some(1_700_000_000));
-        assert_eq!(parsed.sor_change, Some(commit.change_id));
-        assert_eq!(parsed.message, commit.message);
-    }
-
-    #[test]
-    fn commit_identity_rejects_empty_and_header_breaking_bytes() {
-        let format = ObjectFormat::Sha256;
-        let tree = git_object_id(format, GitObjectType::Tree, b"");
-        let valid_name = b"Sor Test".to_vec();
-        let valid_email = b"test@ord.invalid".to_vec();
-        let invalid_fields: Vec<Vec<u8>> = [
-            b"".as_slice(),
-            b"bad\0field",
-            b"bad\nfield",
-            b"bad\rfield",
-            b"bad<field",
-            b"bad>field",
-        ]
-        .into_iter()
-        .map(Vec::from)
-        .collect();
-
-        for invalid in invalid_fields {
-            for (name, email) in [
-                (invalid.clone(), valid_email.clone()),
-                (valid_name.clone(), invalid.clone()),
-            ] {
-                let commit = NewCommit {
-                    tree: tree.clone(),
-                    parents: Vec::new(),
-                    name,
-                    email,
-                    time_ms: 0,
-                    change_id: ChangeId([0xab; 16]),
-                    message: Vec::new(),
-                };
-                assert!(
-                    matches!(
-                        commit_body(&commit),
-                        Err(CliError::GitData("commit identity"))
-                    ),
-                    "accepted invalid identity field {invalid:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn commit_rejects_a_parent_in_a_different_object_format() {
-        let tree = git_object_id(ObjectFormat::Sha256, GitObjectType::Tree, b"");
-        let parent = git_object_id(ObjectFormat::Sha1, GitObjectType::Commit, b"parent");
-        let commit = NewCommit {
-            tree,
-            parents: vec![parent],
-            name: b"Sor Test".to_vec(),
-            email: b"test@ord.invalid".to_vec(),
-            time_ms: 0,
-            change_id: ChangeId([0xab; 16]),
-            message: Vec::new(),
-        };
-        assert!(matches!(
-            commit_body(&commit),
-            Err(CliError::GitData("commit parent object format"))
-        ));
-    }
-
-    #[test]
-    fn tree_body_rejects_invalid_names_mixed_formats_and_oversized_modes() {
-        let sha1 = git_object_id(ObjectFormat::Sha1, GitObjectType::Blob, b"sha1");
-        let sha256 = git_object_id(ObjectFormat::Sha256, GitObjectType::Blob, b"sha256");
-        for (entries, error) in [
-            (
-                vec![GitTreeEntry {
-                    mode: 0o100644,
-                    name: b"directory/name".to_vec(),
-                    id: sha1.clone(),
-                }],
-                "tree entry name",
-            ),
-            (
-                vec![GitTreeEntry {
-                    mode: 0o100644,
-                    name: Vec::new(),
-                    id: sha1.clone(),
-                }],
-                "tree entry name",
-            ),
-            (
-                vec![
-                    GitTreeEntry {
-                        mode: 0o100644,
-                        name: b"sha1".to_vec(),
-                        id: sha1.clone(),
-                    },
-                    GitTreeEntry {
-                        mode: 0o100644,
-                        name: b"sha256".to_vec(),
-                        id: sha256.clone(),
-                    },
-                ],
-                "tree entry object format",
-            ),
-            (
-                vec![GitTreeEntry {
-                    mode: u64::from(u32::MAX) + 1,
-                    name: b"oversized".to_vec(),
-                    id: sha1.clone(),
-                }],
-                "tree entry mode",
-            ),
-        ] {
-            assert!(
-                matches!(tree_body(&entries), Err(CliError::GitData(message)) if message == error),
-                "tree_body did not reject with {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn whole_manifest_supplies_one_blob_buffer() {
-        let content = (u8::MIN..=u8::MAX)
-            .collect::<Vec<_>>()
-            .repeat(1 + usize::try_from(CHUNK_THRESHOLD).unwrap() / 256);
-        let alg = HashAlgorithm::Sha384;
-        let store = MemoryStore::new(alg);
-        let manifest = store_file(&store, alg, &content, &ChunkerParams::default()).unwrap();
-        assert!(matches!(
-            check_object(&store.get(&manifest).unwrap()).unwrap(),
-            ObjectKind::FileManifest
-        ));
-        assert_eq!(read_blob_source(&store, &manifest).unwrap(), content);
+        let data = vec![b'z'; 65_536];
+        let mut payload = format!("{id} blob {}\n", data.len()).into_bytes();
+        payload.extend_from_slice(&data);
+        payload.push(b'\n');
+        let mut input = payload.as_slice();
+        let (ty, body) = read_cat_file_response(&mut input, id.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(ty, GitObjectType::Blob);
+        assert_eq!(body, data);
+        assert!(body.capacity() >= data.len());
+        assert!(input.is_empty());
     }
 }

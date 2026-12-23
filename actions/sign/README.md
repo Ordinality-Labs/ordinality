@@ -18,10 +18,12 @@ on:
   release:
     types: [published]
 permissions:
-  contents: write          # attaching the .pqsig files needs it
+  contents: read
 jobs:
   sign:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write          # attaching the .pqsig files needs it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the release files
@@ -74,7 +76,7 @@ If your repository has immutable releases turned on, assets can't be added after
 4. Verifies every signature against the key's own Key_ID.
 5. Attaches the signatures, if `upload` says so, with `gh release upload --repo <repo> [--clobber] -- <tag> <files>`.
 
-The key reaches only the `pqvcs-sign sign` and `pqvcs-sign key` commands, through their environment. It is never a command-line argument or a file, and every `gh` command runs with it removed from the environment. The Action runs no `gh` subcommand other than `release view` and `release upload`, so it never creates, edits or deletes a release or a tag.
+The key reaches only `pqvcs-sign sign` through its environment, and `actions/sign/run.sh` unsets it before reading `key_id` from the JSON output. It is never a command-line argument or a file, and every `gh` command runs with it removed from the environment. The Action runs no `gh` subcommand other than `release view` and `release upload`, so it never creates, edits or deletes a release or a tag.
 
 **Tag pushes with no release yet.** With `upload: auto` on a tag push, the Action first checks for the release with `gh release view`. If there is none yet, it uploads nothing, keeps the `.pqsig` files (and any staged copies for `#`-bearing or duplicate-basename files) under workspace-relative paths, and prints a notice with a workspace-relative `gh release upload` command to run in a later step of the same job (or after preserving the files with `actions/upload-artifact` before the job ends). With `upload: release`, a failed upload fails the step with a message that names the tag and says to create the release before this step or to use `upload: none`.
 

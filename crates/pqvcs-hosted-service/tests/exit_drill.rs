@@ -2,26 +2,21 @@
 //! time; no test sleeps or reads a wall clock.
 
 use pqvcs_hosted_service::LifecycleWorker;
-use pqvcs_server_core::hosted_archive::decode_export_package;
-use pqvcs_server_core::hosted_enrollment::HostedGrant;
-use pqvcs_server_core::hosted_exit::{
+use pqvcs_server_hosted::hosted_archive::decode_export_package;
+use pqvcs_server_hosted::hosted_exit::{
     evaluate_exit_access, exit_deadlines, verify_export_portable, BackupKeyErasure,
     CustodyCopyLedger, ExitAccess, HostedCopyClass, TrustedServiceTime,
 };
-use pqvcs_server_core::hosted_scope::{HostOutcome, HostedCaller};
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller};
+use pqvcs_wire::hosted_enrollment::HostedGrant;
 
-#[path = "support/exit_harness.rs"]
-mod exit_harness;
-#[path = "support/real_proof.rs"]
-mod real_proof;
-#[path = "support/test_store.rs"]
-mod test_store;
+mod support;
 
-use exit_harness::{
+use support::exit_harness::{
     admitted_exit_terms, artifact_from, default_exit_client_grants, exit_fixture, retain_at,
     EXIT_CANCEL_EXPORT_LONG, EXIT_CANCEL_EXPORT_SHORT, EXIT_EXPORTER, EXIT_NOW, EXIT_RETENTION,
 };
-use test_store::{input, produced, request, worker, CLIENT};
+use support::test_store::{input, produced, request, worker, CLIENT};
 
 #[test]
 fn m7exit_cutoff_before_expiry_exit_drill() {
@@ -178,9 +173,9 @@ fn m7exit_cutoff_before_expiry_exit_drill() {
     assert!(matches!(
         verify_export_portable(
             &portable_bytes,
-            &pqvcs_server_core::change_proof::ProofTrustAnchors::empty(),
+            &pqvcs_server_proofs::change_proof::ProofTrustAnchors::empty(),
         ),
-        Err(pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(_))
+        Err(pqvcs_server_hosted::hosted_exit::HostedExitError::PortableReplayRefused(_))
     ));
     let mut altered = portable_bytes.clone();
     let last = altered.len() - 1;
@@ -193,8 +188,8 @@ fn m7exit_cutoff_before_expiry_exit_drill() {
     // 1. Untrusted signer key must be refused.
     let other_kp =
         pqvcs_kernel::crypto::KeyPair::generate(pqvcs_kernel::crypto::Profile::Strict).unwrap();
-    let wrong_anchors = pqvcs_server_core::change_proof::ProofTrustAnchors::new(vec![
-        pqvcs_server_core::change_proof::TrustedProofKey::new(
+    let wrong_anchors = pqvcs_server_proofs::change_proof::ProofTrustAnchors::new(vec![
+        pqvcs_server_proofs::change_proof::TrustedProofKey::new(
             other_kp.public().alg().id().to_vec(),
             other_kp.public().encode(),
         )
@@ -204,17 +199,17 @@ fn m7exit_cutoff_before_expiry_exit_drill() {
     .with_verifier(pqvcs_hosted_service::kernel_proof_verifier());
     assert!(matches!(
         verify_export_portable(&portable_bytes, &wrong_anchors),
-        Err(pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(_))
+        Err(pqvcs_server_hosted::hosted_exit::HostedExitError::PortableReplayRefused(_))
     ));
 
     // Helper to re-encode a DecodedExport with optional proof mutation or evaluation_time_ms.
-    let reencode_export = |decoded: &pqvcs_server_core::hosted_archive::DecodedExport,
+    let reencode_export = |decoded: &pqvcs_server_hosted::hosted_archive::DecodedExport,
                            eval_time_override: Option<Option<u64>>,
                            forged_proof: Option<&[u8]>|
      -> Vec<u8> {
-        use pqvcs_server_core::change_proof::{decode, projected_envelope_digest, sha384};
-        use pqvcs_server_core::hosted_archive::{ArchiveObjectKind, EXPORT_PACKAGE_TAG};
-        use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64};
+        use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64};
+        use pqvcs_server_hosted::hosted_archive::{ArchiveObjectKind, EXPORT_PACKAGE_TAG};
+        use pqvcs_server_proofs::change_proof::{decode, projected_envelope_digest, sha384};
 
         let mut out = Vec::new();
         out.extend_from_slice(EXPORT_PACKAGE_TAG);
@@ -260,14 +255,14 @@ fn m7exit_cutoff_before_expiry_exit_drill() {
     };
 
     let decoded_export =
-        pqvcs_server_core::hosted_archive::decode_export_package(&portable_bytes).unwrap();
+        pqvcs_server_hosted::hosted_archive::decode_export_package(&portable_bytes).unwrap();
 
     // 2. Missing evaluation_time_ms must be refused.
     let missing_time_export = reencode_export(&decoded_export, Some(None), None);
     assert!(matches!(
         verify_export_portable(&missing_time_export, trust_anchors),
         Err(
-            pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(
+            pqvcs_server_hosted::hosted_exit::HostedExitError::PortableReplayRefused(
                 "ERR_M7_PORTABLE_TIME_MISSING"
             )
         )
@@ -278,61 +273,62 @@ fn m7exit_cutoff_before_expiry_exit_drill() {
     let orig_proof_bytes = &decoded_export.proof_sets[0]
         .objects
         .iter()
-        .find(|o| o.kind == pqvcs_server_core::hosted_archive::ArchiveObjectKind::Proof)
+        .find(|o| o.kind == pqvcs_server_hosted::hosted_archive::ArchiveObjectKind::Proof)
         .unwrap()
         .bytes;
-    let mut forged = pqvcs_server_core::change_proof::decode(orig_proof_bytes).unwrap();
+    let mut forged = pqvcs_server_proofs::change_proof::decode(orig_proof_bytes).unwrap();
     {
         let auth = forged
             .records
             .iter_mut()
-            .find(|r| r.kind == pqvcs_server_core::change_proof::RecordKind::Authorization)
+            .find(|r| r.kind == pqvcs_server_proofs::change_proof::RecordKind::Authorization)
             .unwrap();
         let sig = auth.fields.iter_mut().find(|f| f.id == 12).unwrap();
         let len = match &sig.value {
-            pqvcs_server_core::change_proof::PccValue::Bytes(bytes) => bytes.len(),
+            pqvcs_server_proofs::change_proof::PccValue::Bytes(bytes) => bytes.len(),
             other => panic!("expected signature bytes, got {other:?}"),
         };
         assert!(len > 0);
-        sig.value = pqvcs_server_core::change_proof::PccValue::Bytes(vec![0u8; len]);
+        sig.value = pqvcs_server_proofs::change_proof::PccValue::Bytes(vec![0u8; len]);
     }
-    let digests = pqvcs_server_core::change_proof::recompute_proof_digests(&forged, None).unwrap();
+    let digests =
+        pqvcs_server_proofs::change_proof::recompute_proof_digests(&forged, None).unwrap();
     {
         let auth = forged
             .records
             .iter_mut()
-            .find(|r| r.kind == pqvcs_server_core::change_proof::RecordKind::Authorization)
+            .find(|r| r.kind == pqvcs_server_proofs::change_proof::RecordKind::Authorization)
             .unwrap();
         auth.fields.iter_mut().find(|f| f.id == 16).unwrap().value =
-            pqvcs_server_core::change_proof::PccValue::Bytes(digests.authorization.to_vec());
+            pqvcs_server_proofs::change_proof::PccValue::Bytes(digests.authorization.to_vec());
     }
     {
         let result = forged
             .records
             .iter_mut()
-            .find(|r| r.kind == pqvcs_server_core::change_proof::RecordKind::Result)
+            .find(|r| r.kind == pqvcs_server_proofs::change_proof::RecordKind::Result)
             .unwrap();
         result.fields.iter_mut().find(|f| f.id == 10).unwrap().value =
-            pqvcs_server_core::change_proof::PccValue::Bytes(digests.authorization.to_vec());
+            pqvcs_server_proofs::change_proof::PccValue::Bytes(digests.authorization.to_vec());
     }
-    let forged_bytes = pqvcs_server_core::change_proof::encode(&forged).unwrap();
-    let mut forged = pqvcs_server_core::change_proof::decode(&forged_bytes).unwrap();
-    let env_digest = pqvcs_server_core::change_proof::projected_envelope_digest(&forged).unwrap();
+    let forged_bytes = pqvcs_server_proofs::change_proof::encode(&forged).unwrap();
+    let mut forged = pqvcs_server_proofs::change_proof::decode(&forged_bytes).unwrap();
+    let env_digest = pqvcs_server_proofs::change_proof::projected_envelope_digest(&forged).unwrap();
     {
         let result = forged
             .records
             .iter_mut()
-            .find(|r| r.kind == pqvcs_server_core::change_proof::RecordKind::Result)
+            .find(|r| r.kind == pqvcs_server_proofs::change_proof::RecordKind::Result)
             .unwrap();
         result.fields.iter_mut().find(|f| f.id == 6).unwrap().value =
-            pqvcs_server_core::change_proof::PccValue::Bytes(env_digest.to_vec());
+            pqvcs_server_proofs::change_proof::PccValue::Bytes(env_digest.to_vec());
     }
-    let forged_bytes = pqvcs_server_core::change_proof::encode(&forged).unwrap();
+    let forged_bytes = pqvcs_server_proofs::change_proof::encode(&forged).unwrap();
     let forged_export = reencode_export(&decoded_export, None, Some(&forged_bytes));
     assert!(matches!(
         verify_export_portable(&forged_export, trust_anchors),
         Err(
-            pqvcs_server_core::hosted_exit::HostedExitError::PortableReplayRefused(
+            pqvcs_server_hosted::hosted_exit::HostedExitError::PortableReplayRefused(
                 "ERR_PCC_ACTION_SIGNATURE_INVALID"
             )
         )
