@@ -2,6 +2,7 @@
 //! arguments are defined next to it, so `main.rs` only dispatches.
 
 pub mod agent;
+pub mod apply;
 pub mod config;
 pub mod diff;
 pub(crate) mod diff_engine;

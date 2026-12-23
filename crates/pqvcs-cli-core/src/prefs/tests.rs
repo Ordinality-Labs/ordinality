@@ -9,8 +9,8 @@ struct TestDir(PathBuf);
 impl TestDir {
     fn new(tag: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let p =
-            std::env::temp_dir().join(format!("pqvcs-cli-prefs-{tag}-{}-{n}", std::process::id()));
+        let p = crate::test_tmp::temp_root()
+            .join(format!("pqvcs-cli-prefs-{tag}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
         fs::create_dir_all(&p).unwrap();
         Self(p)
@@ -26,6 +26,9 @@ impl Drop for TestDir {
 #[test]
 fn preferences_parse_render_and_roundtrip() {
     let mut prefs = Preferences::new();
+    prefs
+        .set(PrefKey::CoreEditor, "code --wait".to_owned())
+        .unwrap();
     prefs.set(PrefKey::MergeTool, "meld".to_owned()).unwrap();
     prefs
         .set(PrefKey::LogDefaultRevset, "@-".to_owned())

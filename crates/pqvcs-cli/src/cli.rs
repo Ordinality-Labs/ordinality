@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::{ArgAction, Parser, Subcommand};
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
+use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
@@ -95,7 +96,7 @@ enum Command {
     Init(InitArgs),
     /// Show what changed in the working copy.
     Status(StatusArgs),
-    /// Show line-level diffs or diffstats between revisions.
+    /// Show line-level changes in the working copy or between revisions.
     Diff(DiffArgs),
     /// Show metadata, signer attribution, and patch for a revision.
     Show(ShowArgs),
@@ -111,6 +112,8 @@ enum Command {
     Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
+    /// Apply unified diff patches to the working copy.
+    Apply(ApplyArgs),
     /// Take back the last step, files included.
     Undo(UndoArgs),
     /// Redo the last undone step, files included.
@@ -277,6 +280,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
+        Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
         Command::Redo(a) => redo::redo(a, &ctx),
@@ -303,7 +307,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
+        Command::Apply(args) if args.json => Some("apply"),
         Command::Status(args) if args.json => Some("status"),
+        Command::Diff(args) if args.json => Some("diff"),
         Command::Evolog(args) if args.json => Some("evolog"),
         Command::Op(command) => match command {
             OpCommand::Log(args) if args.json => Some("op log"),
@@ -313,7 +319,6 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
-        Command::Diff(args) if args.json => Some("diff"),
         Command::Show(args) if args.json => Some("show"),
         Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),
         Command::Gc(args) if args.json => Some("gc"),

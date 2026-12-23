@@ -49,6 +49,7 @@ use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
+use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
@@ -127,6 +128,12 @@ pub struct LogArgs {
     /// Show only revisions whose description contains TEXT.
     #[arg(long, value_name = "TEXT", conflicts_with = "ops")]
     pub grep: Option<String>,
+    /// Show only revisions that change the occurrence count of literal TEXT in a changed text file.
+    #[arg(short = 'S', value_name = "TEXT", conflicts_with = "ops")]
+    pub pickaxe: Option<String>,
+    /// Show only revisions with an inserted or deleted line matching REGEX in a changed text file.
+    #[arg(short = 'G', value_name = "REGEX", conflicts_with = "ops")]
+    pub diff_regex: Option<String>,
     /// Show only revisions or operations whose signer (or Git author) contains TEXT.
     #[arg(long, value_name = "TEXT")]
     pub author: Option<String>,
@@ -166,6 +173,7 @@ pub struct LogArgs {
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
     let paths: Vec<Vec<Vec<u8>>> = args
@@ -244,6 +252,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             format: args.format,
             render_options,
             grep: args.grep.as_deref(),
+            diff_filter: diff_filter.as_ref(),
             author: args.author.as_deref(),
             template: template.as_ref(),
             since_ms,
@@ -267,6 +276,7 @@ struct RevisionQuery<'a> {
     format: LogFormat,
     render_options: RenderOptions,
     grep: Option<&'a str>,
+    diff_filter: Option<&'a DiffFilter>,
     author: Option<&'a str>,
     template: Option<&'a LogTemplate>,
     since_ms: Option<u64>,
@@ -634,6 +644,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             selected = kept;
         }
 
+        if let Some(diff_filter) = query.diff_filter {
+            if !selected.is_empty() {
+                selected = diff_filter.filter_revisions(
+                    self.store,
+                    &selected,
+                    &mut changes,
+                    query.paths,
+                )?;
+            }
+        }
+
         if selected.is_empty() {
             return Ok(empty_format_output(query.format));
         }
@@ -702,6 +723,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let author_needle = query.author.map(str::to_lowercase);
         let mut changes: HashMap<ObjectId, Change> = HashMap::new();
         let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
+        let mut tree_cache = TreeCache::new(self.store);
         let mut discovered: HashSet<ObjectId> = HashSet::new();
         let mut expanded: HashSet<ObjectId> = HashSet::new();
         let mut heap: BinaryHeap<TopoKey> = BinaryHeap::new();
@@ -760,6 +782,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     &mut changes,
                     &mut path_cache,
                 )?;
+            }
+            if keep {
+                if let Some(diff_filter) = query.diff_filter {
+                    keep = diff_filter.matches_revision_id(
+                        self.store,
+                        &id,
+                        &mut changes,
+                        &mut tree_cache,
+                        query.paths,
+                    )?;
+                }
             }
             if keep {
                 matched.push(id.clone());

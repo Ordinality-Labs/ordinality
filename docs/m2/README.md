@@ -96,7 +96,7 @@ ord: the repository is locked by another ord process
 
 Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations. These are:
 
-- `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
+- `ord diff`, `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
 - `ord agent list` and `ord agent show`;
 - `ord config list`, `ord config get`, and `ord config path`;
@@ -104,7 +104,7 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 - `ord key list` and `ord key export`;
 - `ord git mapping`;
 - `ord resolve --list` and `ord resolve --extract`;
-- `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`) and `ord gc --dry-run`;
+- `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord apply --check`, `ord apply --dry-run`, and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
 `ord version`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (the latter two can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
@@ -169,6 +169,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 
 - `ord version --json`: positive product and binary identification;
 - `ord status --json`: working-copy status, changed paths, conflicts, rescues, warnings, and colocated Git state;
+- `ord diff --json`: read-only line-level unified diffs or per-file stats between revisions or for the live working copy (`from`, `to`, `files`, `summary`);
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
 - `ord provenance <revset> --format json`: offline-verified range provenance summary grouping human signers and agent runs;
 - `ord gc --json`: packfile compaction and stale-artifact cleanup counts (or planned counts under `--dry-run`);
@@ -280,6 +281,23 @@ An unmaterialized path is still in history. It could not be written on this disk
 
 Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `"command":"status"`. The `data` object contains `working_copy`, `working_copy_prefix`, `parent`, `parent_prefix`, `changes`, `conflicts`, `unmaterialized_paths`, `pending_paths`, `too_large`, `rescues`, `portability_warnings`, `git` (`null` in standalone repositories, or an object with `status` `"active"`, `"unavailable"`, or `"ownership_refused"`), and `warnings`.
 
+### `ord diff [-r <rev> | --from <rev> --to <rev>] [-U <n>] [--stat | --name-only] [--json] [<path>...]`
+
+Shows unified line-level diffs or per-file change summaries under a shared read lock (`LockMode::Read`). `ord diff` never takes a persisted working-copy snapshot and never records an operation.
+
+By default, `ord diff` compares `@-` (the working-copy change's first parent, or the empty tree if `@` has no parent) against the live working copy (`@`). Whenever default arguments are used or an endpoint references `@`, unsaved working-copy edits are scanned into an ephemeral in-memory overlay so pre-save diffs reflect disk state without modifying `.ord/` or `.git/`.
+
+Flags:
+
+- `-r <rev>` / `--revision <rev>`: show changes introduced by a single revision compared against its first parent (mutually exclusive with `--from` and `--to`).
+- `--from <rev>`: starting revision for the comparison.
+- `--to <rev>`: ending revision for the comparison (defaults to `@`).
+- `-U <n>` / `--context <n>`: number of unchanged context lines around each unified diff hunk (default `3`).
+- `--stat`: show per-file change kinds and line counts instead of unified hunks (mutually exclusive with `--name-only`).
+- `--name-only`: print one escaped changed path per line instead of unified hunks (mutually exclusive with `--stat`).
+- `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"diff"` and `data` containing `from`, `to`, `files`, and `summary` (omitting patch text when combined with `--stat` or `--name-only`).
+- `<path>...`: optional file or directory path filters relative to the current working directory.
+
 ### `ord save [-m <message>] [--message <message>] [--include <path>...] [--allow-empty]`
 
 Describes the current working-copy change and starts a new working-copy change on top of it. The new change starts with the same tree and no description; it is empty in the sense that nothing has changed since the save.
@@ -349,6 +367,22 @@ ord restore --from <Change_ID prefix> <path>
 ```
 
 Restore can also print `unmaterialized <path>` and `pending <path>` lines when checkout cannot write a path now.
+
+### `ord apply [-p <N>] [--reverse] [--check] [--dry-run | -n] [--3way] [--save [-m <message>] [--no-verify]] [--force] [--json] [<patch>...]`
+
+Applies one or more unified diff patches natively to the working copy without spawning external `patch(1)` or `git apply` processes. Pass `-` or omit `<patch>` to read from standard input.
+
+Flags:
+
+- `-p <N>` / `--strip <N>`: strip `<N>` leading path components from patch paths (default `1`).
+- `--reverse`: apply hunks in reverse (invert additions, deletions, and file creation/deletion). Note that `-R` is reserved for the global `--repository` flag.
+- `--check` / `-n` / `--dry-run`: simulate patch application under a read lock without mutating `.ord` or writing to disk.
+- `--3way`: when a hunk does not match exactly, synthesize a 3-way merge and record unresolved hunks as `EntryKind::Conflict` entries resolvable with `ord resolve` instead of writing `.rej` or `.orig` files.
+- `--save` (with optional `-m <message>` and `--no-verify` for human device signers): describe and save the applied change in a single signed save operation that `ord undo` reverses cleanly.
+- `--force`: allow apply during an active Git operation.
+- `--json`: emit a machine-readable JSON envelope (`ordinality.cli.v1`) with file statuses, hunk counts, conflict paths, and operation IDs.
+
+Every target path is validated before any mutation (rejecting absolute paths, `..` traversal, NUL bytes, `.ord`/`.git` aliases, Windows-unportable names, and out-of-scope agent delegation paths).
 
 ### `ord undo [--op <Op_ID prefix>] [--dry-run | -n] [--force]`
 
@@ -521,19 +555,6 @@ For a conflicted path:
 A binary conflict writes the current side. A text conflict uses marker lines `<<<<<<< current`, `||||||| after agent run`, `=======` and `>>>>>>> before agent run`, in that order. The current side follows the first marker, the base side follows the second, and the before-run side follows `=======`. You can inspect or resolve conflicts with `ord resolve` (see the [Revision integration and conflict resolution guide](../guides/integration-and-conflicts.md)), or edit the file to the content you want and let the next snapshot record it as a normal file again.
 
 Undo by run is a forward change. The run's operations, revisions and branch moves remain in the operation log.
-
-### `ord diff [-r <rev> | --from <rev> --to <rev>] [--stat | --name-only] [-U <lines>] [--json] [<path>...]`
-
-Shows unified diffs or summaries between revisions. `ord diff` is strictly read-only: it acquires a shared lock and does not snapshot the working copy.
-
-- Default (no `-r`, `--from`, or `--to`): diffs `@` against its first parent (or an empty tree for a root revision).
-- `-r <rev>` / `--revision <rev>`: diffs `<rev>` against its first parent (or empty tree for root). Conflicts with `--from` and `--to`.
-- `--from <rev>` / `--to <rev>`: diffs two revisions directly (defaulting the omitted side to `@`).
-- `--stat`: prints a diffstat summary instead of unified hunks (conflicts with `--name-only`).
-- `--name-only`: prints one escaped changed path per line (conflicts with `--stat`).
-- `-U <lines>` / `--context <lines>`: number of unchanged context lines around each hunk (default `3`).
-- `--json`: emits a structured `ordinality.cli.v1` JSON response.
-- `<path>...`: restricts output to matching paths or directory prefixes.
 
 ### `ord show [<revset>] [--stat] [--no-patch] [-U <lines>] [--json]`
 

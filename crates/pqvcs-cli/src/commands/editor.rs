@@ -1,21 +1,31 @@
 //! Interactive editor prompt helper for `ord save` and `ord merge`.
 //!
 //! Creates a private temporary directory (`0o700` on Unix) and message file
-//! (`0o600` on Unix), resolves `$VISUAL` then `$EDITOR` through
-//! [`crate::env::var`], spawns the editor with [`crate::env::apply_to_command`],
-//! strips `#` comment lines and trims whitespace, and removes the temporary
-//! directory on drop.
+//! (`0o600` on Unix), resolves the editor from `$VISUAL`, `$EDITOR`, layered
+//! `core.editor` preferences, colocated Git `core.editor`, and OS `PATH`
+//! fallbacks (`notepad.exe`/`notepad` on Windows; `nano`/`vi` on Unix),
+//! spawns the editor without a shell, strips `#` comment lines and trims
+//! whitespace, and removes the temporary directory on drop.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use pqvcs_kernel::history::ChangeId;
 
 use crate::display::escape;
 use crate::error::CliError;
+use crate::prefs::{LayeredPreferences, PrefKey};
+use crate::repo::{bad, Repo};
+
+const NO_EDITOR_ERROR: &str = "no editor configured and no default editor found on PATH: \
+    run `ord config set --global core.editor <EDITOR>`, set $VISUAL or $EDITOR, or pass -m <MESSAGE>";
+
+#[cfg(windows)]
+const FALLBACK_EDITORS: &[&str] = &["notepad.exe", "notepad"];
+#[cfg(not(windows))]
+const FALLBACK_EDITORS: &[&str] = &["nano", "vi"];
 
 /// Private temporary directory that cleans itself up on drop.
 #[derive(Debug)]
@@ -109,40 +119,134 @@ pub(crate) struct EditorCommand {
     pub(crate) args: Vec<OsString>,
 }
 
-/// Resolves `$VISUAL` first, then `$EDITOR`, into a program and argument list.
+/// Resolves the interactive editor for `repo` using the precedence chain:
+/// 1. `$VISUAL`
+/// 2. `$EDITOR`
+/// 3. Repository-local `core.editor` in `<repo_dir>/preferences`
+/// 4. User-global `core.editor` in user preferences
+/// 5. Colocated Git `core.editor` (read-only, without writing `config-cache`)
+/// 6. OS `PATH` fallbacks (`notepad.exe`/`notepad` on Windows; `nano`/`vi` on Unix)
+pub(crate) fn resolve_editor_for_repo(repo: &Repo) -> Result<EditorCommand, CliError> {
+    let visual = crate::env::var("VISUAL").ok();
+    if let Some(raw) = non_empty_trimmed(visual.as_deref()) {
+        return parse_editor_command(raw, "$VISUAL");
+    }
+    let editor = crate::env::var("EDITOR").ok();
+    if let Some(raw) = non_empty_trimmed(editor.as_deref()) {
+        return parse_editor_command(raw, "$EDITOR");
+    }
+
+    let prefs = LayeredPreferences::load(Some(repo.dir()))?;
+    let local_pref = prefs.local().get(&PrefKey::CoreEditor);
+    let global_pref = prefs.global().get(&PrefKey::CoreEditor);
+    if let Some(raw) = non_empty_trimmed(local_pref).or_else(|| non_empty_trimmed(global_pref)) {
+        return parse_editor_command(raw, "core.editor");
+    }
+
+    let git_editor = read_colocated_git_editor(repo);
+    resolve_editor_from_layers(
+        None,
+        None,
+        None,
+        None,
+        git_editor.as_deref(),
+        find_fallback_editor,
+    )
+}
+
+/// Resolves the interactive editor without a repository context (`$VISUAL`,
+/// `$EDITOR`, global `core.editor`, then OS `PATH` fallbacks).
+#[cfg(test)]
 pub(crate) fn resolve_editor_command() -> Result<EditorCommand, CliError> {
     let visual = crate::env::var("VISUAL").ok();
     let editor = crate::env::var("EDITOR").ok();
-    resolve_editor_from(visual.as_deref(), editor.as_deref())
+    let prefs = LayeredPreferences::load(None)?;
+    let global_pref = prefs.global().get(&PrefKey::CoreEditor);
+    resolve_editor_from_layers(
+        visual.as_deref(),
+        editor.as_deref(),
+        None,
+        global_pref,
+        None,
+        find_fallback_editor,
+    )
 }
 
-fn resolve_editor_from(
+/// Validates a `core.editor` preference value using the non-shell tokenizer.
+pub(crate) fn validate_editor_value(value: &str) -> Result<(), CliError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(bad("core.editor", "editor command cannot be empty"));
+    }
+    let tokens = tokenize_command(trimmed, "core.editor")
+        .map_err(|err| bad("core.editor", &err.to_string()))?;
+    let Some((program, _)) = tokens.split_first() else {
+        return Err(bad("core.editor", "editor command cannot be empty"));
+    };
+    if program.is_empty() {
+        return Err(bad("core.editor", "editor program cannot be empty"));
+    }
+    Ok(())
+}
+
+fn non_empty_trimmed(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn read_colocated_git_editor(repo: &Repo) -> Option<String> {
+    if !crate::git::colocate::is_colocated(repo) {
+        return None;
+    }
+    let Ok(crate::git::config::FoundGitConfig::Ready(_, git_config)) =
+        crate::git::config::find_and_read_read_only(repo)
+    else {
+        return None;
+    };
+    let bytes = git_config.editor?;
+    String::from_utf8(bytes).ok()
+}
+
+fn find_fallback_editor() -> Option<PathBuf> {
+    FALLBACK_EDITORS
+        .iter()
+        .find_map(|name| crate::executable::find_on_path(OsStr::new(name)))
+}
+
+fn resolve_editor_from_layers(
     visual: Option<&str>,
     editor: Option<&str>,
+    local_pref: Option<&str>,
+    global_pref: Option<&str>,
+    git_editor: Option<&str>,
+    probe_fallback: impl FnOnce() -> Option<PathBuf>,
 ) -> Result<EditorCommand, CliError> {
-    let chosen = visual
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|value| ("VISUAL", value))
-        .or_else(|| {
-            editor
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|value| ("EDITOR", value))
+    let chosen = non_empty_trimmed(visual)
+        .map(|value| ("$VISUAL", value))
+        .or_else(|| non_empty_trimmed(editor).map(|value| ("$EDITOR", value)))
+        .or_else(|| non_empty_trimmed(local_pref).map(|value| ("core.editor", value)))
+        .or_else(|| non_empty_trimmed(global_pref).map(|value| ("core.editor", value)))
+        .or_else(|| non_empty_trimmed(git_editor).map(|value| ("git core.editor", value)));
+
+    if let Some((source_label, raw)) = chosen {
+        return parse_editor_command(raw, source_label);
+    }
+
+    if let Some(path) = probe_fallback() {
+        return Ok(EditorCommand {
+            program: path.into_os_string(),
+            args: Vec::new(),
         });
+    }
 
-    let Some((var_name, raw)) = chosen else {
-        return Err(CliError::Editor(
-            "no editor configured: set $VISUAL or $EDITOR, or pass -m <MESSAGE>".to_owned(),
-        ));
-    };
+    Err(CliError::Editor(NO_EDITOR_ERROR.to_owned()))
+}
 
-    let tokens = tokenize_command(raw, var_name)?;
-    let (program, rest) = tokens.split_first().ok_or_else(|| {
-        CliError::Editor(
-            "no editor configured: set $VISUAL or $EDITOR, or pass -m <MESSAGE>".to_owned(),
-        )
-    })?;
+fn parse_editor_command(raw: &str, source_label: &str) -> Result<EditorCommand, CliError> {
+    let tokens = tokenize_command(raw, source_label)?;
+    let (program, rest) = tokens
+        .split_first()
+        .filter(|(program, _)| !program.is_empty())
+        .ok_or_else(|| CliError::Editor(NO_EDITOR_ERROR.to_owned()))?;
 
     Ok(EditorCommand {
         program: OsString::from(program),
@@ -220,7 +324,7 @@ fn tokenize_command(input: &str, var_name: &str) -> Result<Vec<String>, CliError
 
     if in_single || in_double {
         return Err(CliError::Editor(format!(
-            "unterminated quote in ${var_name}"
+            "unterminated quote in {var_name}"
         )));
     }
     if in_token {
@@ -249,19 +353,19 @@ pub(crate) fn parse_edited_message(raw: &str) -> Result<String, CliError> {
     Ok(trimmed.to_owned())
 }
 
-/// Writes `initial_template` to a private temporary file, launches `$VISUAL`
-/// or `$EDITOR`, and returns the cleaned description.
+/// Writes `initial_template` to a private temporary file, launches `spec`,
+/// and returns the cleaned description.
 ///
-/// The caller must release any repository write lock before calling this
-/// function.
-pub(crate) fn prompt_message(initial_template: &str) -> Result<String, CliError> {
-    let spec = resolve_editor_command()?;
+/// The caller must release any repository lock before calling this function.
+pub(crate) fn prompt_message_with(
+    spec: &EditorCommand,
+    initial_template: &str,
+) -> Result<String, CliError> {
     let tmp = TempEditorDir::create()?;
     let msg_path = tmp.path().join("ORD_EDITMSG");
     write_private_file(&msg_path, initial_template.as_bytes())?;
 
-    let mut cmd = Command::new(&spec.program);
-    crate::env::apply_to_command(&mut cmd);
+    let mut cmd = crate::executable::command_for(&spec.program, None);
     cmd.args(&spec.args).arg(&msg_path);
 
     let status = cmd.status().map_err(|source| {
@@ -317,36 +421,117 @@ mod tests {
     }
 
     #[test]
-    fn resolve_editor_prefers_visual_then_editor_and_errors_when_unset() {
-        let spec = resolve_editor_from(Some("code --wait"), Some("vi")).unwrap();
+    fn resolve_editor_prefers_layered_precedence_and_errors_when_unset() {
+        let resolve = |visual, editor, local, global, git, fallback: Option<&str>| {
+            resolve_editor_from_layers(visual, editor, local, global, git, || {
+                fallback.map(PathBuf::from)
+            })
+        };
+
+        // $VISUAL beats everything.
+        let spec = resolve(
+            Some("code --wait"),
+            Some("vi"),
+            Some("local-ed"),
+            Some("global-ed"),
+            Some("git-ed"),
+            Some("/usr/bin/nano"),
+        )
+        .unwrap();
         assert_eq!(spec.program, OsString::from("code"));
         assert_eq!(spec.args, vec![OsString::from("--wait")]);
 
-        let spec = resolve_editor_from(Some("   "), Some("nano -w")).unwrap();
+        // Blank $VISUAL falls through to $EDITOR.
+        let spec = resolve(
+            Some("   "),
+            Some("nano -w"),
+            Some("local-ed"),
+            Some("global-ed"),
+            Some("git-ed"),
+            Some("/usr/bin/vi"),
+        )
+        .unwrap();
         assert_eq!(spec.program, OsString::from("nano"));
         assert_eq!(spec.args, vec![OsString::from("-w")]);
 
-        let spec = resolve_editor_from(None, Some("\"my editor\" --flag 'a b'")).unwrap();
-        assert_eq!(spec.program, OsString::from("my editor"));
+        // Local core.editor beats global core.editor, git core.editor, and OS fallback.
+        let spec = resolve(
+            None,
+            None,
+            Some("\"local editor\" --flag 'a b'"),
+            Some("global-ed"),
+            Some("git-ed"),
+            Some("/usr/bin/nano"),
+        )
+        .unwrap();
+        assert_eq!(spec.program, OsString::from("local editor"));
         assert_eq!(
             spec.args,
             vec![OsString::from("--flag"), OsString::from("a b")]
         );
 
-        let err = resolve_editor_from(None, None).unwrap_err();
-        assert!(err.to_string().contains("$EDITOR"), "{err}");
-        assert!(err.to_string().contains("-m"), "{err}");
+        // Global core.editor beats git core.editor and OS fallback.
+        let spec = resolve(
+            None,
+            None,
+            None,
+            Some("hx --grammar"),
+            Some("git-ed"),
+            Some("/usr/bin/nano"),
+        )
+        .unwrap();
+        assert_eq!(spec.program, OsString::from("hx"));
+        assert_eq!(spec.args, vec![OsString::from("--grammar")]);
 
-        let err = resolve_editor_from(Some("   "), Some("")).unwrap_err();
+        // Colocated git core.editor beats OS fallback.
+        let spec = resolve(
+            None,
+            None,
+            None,
+            None,
+            Some("vim -f"),
+            Some("/usr/bin/nano"),
+        )
+        .unwrap();
+        assert_eq!(spec.program, OsString::from("vim"));
+        assert_eq!(spec.args, vec![OsString::from("-f")]);
+
+        // OS fallback is used when no explicit editor is configured.
+        let spec = resolve(None, None, None, None, None, Some("/usr/bin/nano")).unwrap();
+        assert_eq!(spec.program, OsString::from("/usr/bin/nano"));
+        assert!(spec.args.is_empty());
+
+        // Actionable error when nothing is configured and no OS fallback exists.
+        let err = resolve(None, None, None, None, None, None).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("ord config set --global core.editor"), "{msg}");
+        assert!(msg.contains("$VISUAL"), "{msg}");
+        assert!(msg.contains("$EDITOR"), "{msg}");
+        assert!(msg.contains("-m <MESSAGE>"), "{msg}");
+
+        let err = resolve(Some("   "), Some(""), None, None, None, None).unwrap_err();
         assert!(err.to_string().contains("$VISUAL"), "{err}");
 
-        let err = resolve_editor_from(Some("vim 'unterminated"), None).unwrap_err();
-        assert!(err.to_string().contains("unterminated quote"), "{err}");
+        let err = resolve(Some("vim 'unterminated"), None, None, None, None, None).unwrap_err();
+        assert!(
+            err.to_string().contains("unterminated quote in $VISUAL"),
+            "{err}"
+        );
+
+        let err = resolve(None, None, Some("vim 'unterminated"), None, None, None).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("unterminated quote in core.editor"),
+            "{err}"
+        );
     }
 
     #[test]
     fn resolve_editor_command_reads_thread_local_env_overrides() {
+        let tmp = TempEditorDir::create().unwrap();
         let mut guard = EnvGuard::new();
+        guard.set("ORD_CONFIG_HOME", tmp.path().as_os_str());
+        guard.set("PATH", "");
         guard.remove("VISUAL");
         guard.set("EDITOR", "ed -s");
         let spec = resolve_editor_command().unwrap();
@@ -361,6 +546,37 @@ mod tests {
         guard.remove("VISUAL");
         guard.remove("EDITOR");
         assert!(resolve_editor_command().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_fallback_editor_prefers_nano_then_vi_on_unix_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempEditorDir::create().unwrap();
+        let bin_vi = tmp.path().join("bin-vi");
+        let bin_nano = tmp.path().join("bin-nano");
+        fs::create_dir_all(&bin_vi).unwrap();
+        fs::create_dir_all(&bin_nano).unwrap();
+
+        let vi = bin_vi.join("vi");
+        fs::write(&vi, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&vi, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut guard = EnvGuard::new();
+        guard.set("PATH", bin_vi.as_os_str());
+        assert_eq!(find_fallback_editor(), Some(vi.clone()));
+
+        let nano = bin_nano.join("nano");
+        fs::write(&nano, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&nano, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let joined = std::env::join_paths([&bin_vi, &bin_nano]).unwrap();
+        guard.set("PATH", &joined);
+        assert_eq!(find_fallback_editor(), Some(nano));
+
+        guard.set("PATH", "");
+        assert_eq!(find_fallback_editor(), None);
     }
 
     #[test]

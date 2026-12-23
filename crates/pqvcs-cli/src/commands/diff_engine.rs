@@ -3,7 +3,6 @@
 //! `file_diff::match_lines`, `file_search::is_binary_content`, and `TreeCache`.
 
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
@@ -15,7 +14,6 @@ use pqvcs_kernel::KernelError;
 use super::file_diff::match_lines;
 use super::file_search::is_binary_content;
 use super::log::{hex_prefix, HEX_PREFIX};
-use super::tree_path;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::Json;
@@ -139,26 +137,6 @@ pub(crate) struct DiffReport {
     pub(crate) files: Vec<FileDiff>,
     pub(crate) total_insertions: usize,
     pub(crate) total_deletions: usize,
-}
-
-/// Normalizes CLI path filters into `/`-joined repository-relative byte prefixes.
-pub(crate) fn normalize_path_filters(
-    root: &Path,
-    cwd: &Path,
-    paths: &[PathBuf],
-    case_insensitive: bool,
-) -> Result<Vec<Vec<u8>>, CliError> {
-    paths
-        .iter()
-        .map(|p| {
-            Ok(join_names(&tree_path::repo_names(
-                root,
-                cwd,
-                p,
-                case_insensitive,
-            )?))
-        })
-        .collect()
 }
 
 /// Joins tree path components with `/`.
@@ -868,15 +846,6 @@ fn scale_stat_bar(insertions: usize, deletions: usize, max_changes: usize) -> (u
         scaled.max(1)
     };
     (scale(insertions), scale(deletions))
-}
-
-/// Renders one escaped changed path per line (`--name-only`).
-pub(crate) fn render_name_only(report: &DiffReport) -> String {
-    let mut out = String::new();
-    for file in &report.files {
-        let _ = writeln!(out, "{}", escape(&file.path));
-    }
-    out
 }
 
 /// Renders one `<code: A/M/D/C> <escaped path>` line per changed path (`--name-status`).

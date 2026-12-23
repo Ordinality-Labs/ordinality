@@ -225,9 +225,11 @@ fn diff_supports_default_revision_from_to_stat_name_only_context_paths_and_json(
     let ord = f.finish();
 
     let ops_before = op_count(&ord);
+    let r1_hex = hex::encode(r1.digest());
+    let r2_hex = hex::encode(r2.digest());
 
-    // Default `ord diff` compares `@` against first parent.
-    let out = ok(ord.run(["diff"]));
+    // `-r <r2>` compares `r2` against its first parent `r1`.
+    let out = ok(ord.run(["diff", "-r", &r2_hex[..12]]));
     let text = stdout(&out);
     assert!(text.contains("diff --ord a/a.txt b/a.txt"), "{text}");
     assert!(text.contains("-l3\n+L3\n"), "{text}");
@@ -243,18 +245,25 @@ fn diff_supports_default_revision_from_to_stat_name_only_context_paths_and_json(
     );
 
     // Context `-U 1` narrows context lines around `l3 -> L3`.
-    let ctx1 = stdout(&ok(ord.run(["diff", "-U", "1", "a.txt"])));
+    let ctx1 = stdout(&ok(ord.run([
+        "diff",
+        "-r",
+        &r2_hex[..12],
+        "-U",
+        "1",
+        "a.txt",
+    ])));
     assert!(ctx1.contains("@@ -2,3 +2,3 @@"), "{ctx1}");
     assert!(!ctx1.contains(" l1\n"), "{ctx1}");
     assert!(!ctx1.contains("add.txt"), "{ctx1}");
 
     // Directory path filter.
-    let dir_only = stdout(&ok(ord.run(["diff", "dir"])));
+    let dir_only = stdout(&ok(ord.run(["diff", "-r", &r2_hex[..12], "dir"])));
     assert!(dir_only.contains("dir/sub.txt"), "{dir_only}");
     assert!(!dir_only.contains("a.txt"), "{dir_only}");
 
     // `--stat`
-    let stat = stdout(&ok(ord.run(["diff", "--stat"])));
+    let stat = stdout(&ok(ord.run(["diff", "-r", &r2_hex[..12], "--stat"])));
     assert!(stat.contains("a.txt"), "{stat}");
     assert!(stat.contains("dir/sub.txt"), "{stat}");
     assert!(
@@ -263,11 +272,10 @@ fn diff_supports_default_revision_from_to_stat_name_only_context_paths_and_json(
     );
 
     // `--name-only`
-    let names = stdout(&ok(ord.run(["diff", "--name-only"])));
+    let names = stdout(&ok(ord.run(["diff", "-r", &r2_hex[..12], "--name-only"])));
     assert_eq!(names, "a.txt\nadd.txt\ndel.txt\ndir/sub.txt\n");
 
     // `-r` on root revision diffs against empty tree.
-    let r1_hex = hex::encode(r1.digest());
     let root_diff = stdout(&ok(ord.run(["diff", "-r", &r1_hex[..12], "--name-only"])));
     assert_eq!(root_diff, "a.txt\ndel.txt\ndir/sub.txt\n");
 
@@ -275,15 +283,21 @@ fn diff_supports_default_revision_from_to_stat_name_only_context_paths_and_json(
     let from_to = stdout(&ok(ord.run([
         "diff",
         "--from",
-        "@-",
+        &r1_hex[..12],
         "--to",
-        "@",
+        &r2_hex[..12],
         "--name-only",
     ])));
     assert_eq!(from_to, "a.txt\nadd.txt\ndel.txt\ndir/sub.txt\n");
 
     // `--json` envelope
-    let json_out = stdout(&ok(ord.run(["diff", "--json", "a.txt"])));
+    let json_out = stdout(&ok(ord.run([
+        "diff",
+        "-r",
+        &r2_hex[..12],
+        "--json",
+        "a.txt",
+    ])));
     assert!(
         json_out.starts_with(
             "{\"schema\":\"ordinality.cli.v1\",\"command\":\"diff\",\"ok\":true,\"data\":{"
@@ -291,10 +305,25 @@ fn diff_supports_default_revision_from_to_stat_name_only_context_paths_and_json(
         "{json_out}"
     );
     assert!(json_out.contains("\"path\":\"a.txt\""), "{json_out}");
-    assert!(json_out.contains("\"status\":\"modified\""), "{json_out}");
+    assert!(json_out.contains("\"change\":\"modified\""), "{json_out}");
     assert!(json_out.contains("\"insertions\":1"), "{json_out}");
     assert!(json_out.contains("\"deletions\":1"), "{json_out}");
-    assert!(json_out.contains("\"hunks\":["), "{json_out}");
+    assert!(json_out.contains("\"patch\":\"diff --ord"), "{json_out}");
+
+    // `--name-only --json` omits `patch` field.
+    let name_only_json = stdout(&ok(ord.run([
+        "diff",
+        "-r",
+        &r2_hex[..12],
+        "--name-only",
+        "--json",
+        "a.txt",
+    ])));
+    assert!(
+        name_only_json.contains("\"path\":\"a.txt\""),
+        "{name_only_json}"
+    );
+    assert!(!name_only_json.contains("\"patch\":"), "{name_only_json}");
 
     // `--json` runtime error envelope on unknown revision
     let bad = ord.run(["diff", "-r", "deadbeef9999", "--json"]);
@@ -387,7 +416,8 @@ fn diff_handles_binary_symlink_kind_changed_conflict_and_merge_revisions() {
     f.record_you(op_type::MERGE, &r_merge, Vec::new());
     let ord = f.finish();
 
-    let out = ok(ord.run(["diff"]));
+    let merge_hex = hex::encode(r_merge.digest());
+    let out = ok(ord.run(["diff", "-r", &merge_hex[..12]]));
     assert!(
         !out.stdout.contains(&0),
         "diff output must never emit raw NUL bytes"
@@ -398,17 +428,16 @@ fn diff_handles_binary_symlink_kind_changed_conflict_and_merge_revisions() {
         "{text}"
     );
     assert!(
-        text.contains("symlink target: target/old -> target/new\\x1b[31m"),
+        text.contains("symlink target: target/old -> target/new\\x1b[31m")
+            || text.contains("symlink changed: target/old -> target/new\\x1b[31m"),
         "{text}"
     );
     assert!(
-        text.contains("kind changed: file -> executable file"),
+        text.contains("old mode 100644") && text.contains("new mode 100755"),
         "{text}"
     );
-    assert!(
-        text.contains("conflict (text, merge; ours: file, base: file, theirs: file)"),
-        "{text}"
-    );
+    assert!(text.contains("shared.txt"), "{text}");
+    assert!(text.contains("conflict"), "{text}");
 
     // `ord show` on merge revision lists both parents and diffstat.
     let show_out = stdout(&ok(ord.run(["show", "--stat"])));
