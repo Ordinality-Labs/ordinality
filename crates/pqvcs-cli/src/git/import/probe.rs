@@ -6,6 +6,7 @@ use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree, TreeEntry};
+use pqvcs_kernel::store::ObjectStore;
 
 use super::super::objects::{CatFile, GitTreeEntry};
 use super::{join, load, object, store, ParsedGitTreeCache};
@@ -79,6 +80,7 @@ fn is_gitattributes_entry(entry: &GitTreeEntry) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn enter_probe_frame(
     repo: &Repo,
+    object_store: &dyn ObjectStore,
     reader: &mut CatFile,
     format: ObjectFormat,
     budget: &mut TreeBudget,
@@ -118,7 +120,7 @@ fn enter_probe_frame(
     if let Some(entry) = entries.iter().find(|entry| is_gitattributes_entry(entry)) {
         let blob = object(reader, &entry.id, GitObjectType::Blob)?;
         let target = store_file(
-            repo.store(),
+            object_store,
             repo.config().hash,
             &blob,
             &ChunkerParams::default(),
@@ -164,7 +166,7 @@ fn enter_probe_frame(
             if allow_missing_parent {
                 record_checkout_move_ord_tree_load();
             }
-            let parent_sor_tree: Tree = load(repo, parent_sor_id)?;
+            let parent_sor_tree: Tree = load(object_store, parent_sor_id)?;
             Some((parent_git_entries, parent_sor_tree))
         }
         Some((parent_git_id, parent_sor_id)) if track_attr_changes && parent_git_id != &tree_id => {
@@ -172,7 +174,7 @@ fn enter_probe_frame(
             if allow_missing_parent {
                 record_checkout_move_ord_tree_load();
             }
-            let parent_sor_tree: Tree = load(repo, parent_sor_id)?;
+            let parent_sor_tree: Tree = load(object_store, parent_sor_id)?;
             let parent_sor_attr = parent_sor_tree
                 .get(b".gitattributes")
                 .filter(|entry| matches!(entry.kind, EntryKind::File | EntryKind::Executable));
@@ -301,6 +303,7 @@ fn enter_probe_frame(
 #[allow(clippy::too_many_arguments)]
 fn probe_attributes_inner(
     repo: &Repo,
+    object_store: &dyn ObjectStore,
     reader: &mut CatFile,
     format: ObjectFormat,
     tree_id: &GitId,
@@ -340,6 +343,7 @@ fn probe_attributes_inner(
     let mut changed_attr_dirs = HashSet::new();
     let root = match enter_probe_frame(
         repo,
+        object_store,
         reader,
         format,
         &mut budget,
@@ -407,6 +411,7 @@ fn probe_attributes_inner(
         if let Some((child, child_depth)) = next_child {
             let child_frame = match enter_probe_frame(
                 repo,
+                object_store,
                 reader,
                 format,
                 &mut budget,
@@ -438,7 +443,7 @@ fn probe_attributes_inner(
         } else {
             frame.converted.sort_by(|a, b| a.name.cmp(&b.name));
             let tree = Tree::new(frame.converted)?;
-            Some(store(repo, &tree)?)
+            Some(store(object_store, &tree)?)
         };
         if !frame.pruned {
             cache.insert(frame.tree_id, (result.clone(), frame.stats));
@@ -478,6 +483,7 @@ fn probe_attributes_inner(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn probe_attributes(
     repo: &Repo,
+    object_store: &dyn ObjectStore,
     reader: &mut CatFile,
     format: ObjectFormat,
     tree_id: &GitId,
@@ -489,6 +495,7 @@ pub(super) fn probe_attributes(
 ) -> Result<AttributeProbe, CliError> {
     match probe_attributes_inner(
         repo,
+        object_store,
         reader,
         format,
         tree_id,
@@ -509,6 +516,7 @@ pub(super) fn probe_attributes(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn attribute_probe_tree_inner(
     repo: &Repo,
+    object_store: &dyn ObjectStore,
     reader: &mut CatFile,
     format: ObjectFormat,
     tree_id: &GitId,
@@ -520,6 +528,7 @@ pub(super) fn attribute_probe_tree_inner(
 ) -> Result<ProbeOutcome, CliError> {
     match probe_attributes_inner(
         repo,
+        object_store,
         reader,
         format,
         tree_id,
@@ -539,6 +548,7 @@ pub(super) fn attribute_probe_tree_inner(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn attribute_probe_tree(
     repo: &Repo,
+    object_store: &dyn ObjectStore,
     reader: &mut CatFile,
     format: ObjectFormat,
     tree_id: &GitId,
@@ -548,7 +558,16 @@ pub(super) fn attribute_probe_tree(
     tree_cache: &mut ParsedGitTreeCache,
 ) -> Result<Option<ObjectId>, CliError> {
     Ok(probe_attributes(
-        repo, reader, format, tree_id, parent_git, parent_sor, cache, tree_cache, false,
+        repo,
+        object_store,
+        reader,
+        format,
+        tree_id,
+        parent_git,
+        parent_sor,
+        cache,
+        tree_cache,
+        false,
     )?
     .tree)
 }
