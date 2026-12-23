@@ -26,16 +26,16 @@ pub mod operators;
 
 /// Durable backup-custody daemon.
 pub mod daemon_backup;
-
-/// Local redacted telemetry and checkpointed audit daemon.
-pub mod daemon_telemetry;
-
 /// Shared local-production daemon configuration and mTLS wiring.
 pub mod daemon_config;
-
+/// Local redacted telemetry and checkpointed audit daemon.
+pub mod daemon_telemetry;
 /// Independently configured witness-operator daemon.
 pub mod daemon_witness;
-
+/// M8 production-adapter implementation and unit tests.
+pub mod m8_production_adapter;
+/// M8 production TLS hosted-service implementation and unit tests.
+pub mod m8_production_service;
 /// M8 quarantined recovery coordination and canary rollout controls.
 pub mod recovery;
 

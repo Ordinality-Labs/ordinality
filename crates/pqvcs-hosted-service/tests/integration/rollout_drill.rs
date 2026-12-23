@@ -42,13 +42,11 @@ use pqvcs_wire::roster_transition::{
 };
 use serde_json::json;
 
-mod support;
-
-use support::exit_harness::{
+use crate::support::exit_harness::{
     exit_enrollment, exit_fixture, EXIT_CANCEL_EXPORT_LONG, EXIT_EXPORTER, EXIT_NOW, EXIT_RETENTION,
 };
-use support::recovery_harness;
-use support::test_store::{
+use crate::support::recovery_harness;
+use crate::support::test_store::{
     expected, input, produced, request, worker, Fixture, TestStore, ADMIN, CLIENT,
 };
 
