@@ -8,9 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_archive::HostedArchiveStore;
-use pqvcs_server_core::hosted_enrollment::HostedScope;
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_hosted::hosted_archive::HostedArchiveStore;
+use pqvcs_wire::hosted_enrollment::HostedScope;
 
 /// Archive storage operation selected for deterministic fault injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

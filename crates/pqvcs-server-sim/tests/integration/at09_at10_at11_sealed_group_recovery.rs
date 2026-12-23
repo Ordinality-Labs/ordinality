@@ -1,11 +1,11 @@
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::group_boundary::{Descriptor, Hwm, StorageRole, Tuple};
-use pqvcs_server_core::group_install::{GroupInstallInput, GroupInstaller};
-use pqvcs_server_core::sealed_recovery::{
+use pqvcs_server_admission::group_install::{GroupInstallInput, GroupInstaller};
+use pqvcs_server_admission::sealed_recovery::{
     DenyRecoveryFacts, KnownReceiptFloor, SealedGroupRecovery, SealedRecoveryError,
     SealedRecoveryInput, SealedRecoveryOutcome,
 };
-use pqvcs_server_core::{PublishMode, StorageFs, StoragePath};
+use pqvcs_server_foundation::storage::{PublishMode, StorageFs, StoragePath};
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::group_boundary::{Descriptor, Hwm, StorageRole, Tuple};
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
 pub(crate) use crate::common::delivery::paths;
@@ -363,7 +363,7 @@ fn at11_storage_eio_during_reopen_is_failstop_before_mutation() {
     let (candidate, _) = candidate_input(first.descriptor().new.clone(), true);
     fs.inject_failure(
         SimStorageOperation::ReadAt,
-        pqvcs_server_core::StorageFailure::Corrupted,
+        pqvcs_server_error::error::StorageFailure::Corrupted,
     );
     let before = fs.volatile_snapshot();
     let mut recovery = recovery(fs);

@@ -1,12 +1,13 @@
-use pqvcs_server_core::root_operation_recovery::{
+use pqvcs_server_error::error::{BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::id::{Digest48, SignRequestId};
+use pqvcs_server_hosted::root_operation_recovery::{
     BeginRootOperation, LeafBurnEvidence, RootBurnEvidenceVerifier, RootOperationError,
     RootOperationOutcome, RootOperationPolicy, RootOperationRecovery,
 };
-use pqvcs_server_core::sign::{
+use pqvcs_server_identity::sign::{
     Remaining, RootKeyType, SignPurpose, VerifiedPackage, VerifiedPackageParts,
 };
-use pqvcs_server_core::strict_hss_l1::HSS_L1_LEAVES;
-use pqvcs_server_core::{BackendErrorKind, Digest48, SignRequestId, StorageFailure};
+use pqvcs_server_identity::strict_hss_l1::HSS_L1_LEAVES;
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
 fn root() -> [u8; 48] {

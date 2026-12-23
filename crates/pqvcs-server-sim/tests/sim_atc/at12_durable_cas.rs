@@ -1,7 +1,7 @@
-use pqvcs_server_core::{
-    BackendError, BackendErrorKind, CasError, CasLimits, CasNonce, CasStore, Digest48,
-    ObjectHasher, StorageFailure, StorageFs, StoragePath,
-};
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_ops::cas::{CasError, CasLimits, CasNonce, CasStore, ObjectHasher};
 use pqvcs_server_sim::{SimStorageFs, SimStorageOperation};
 
 use crate::common::FoldHasher;

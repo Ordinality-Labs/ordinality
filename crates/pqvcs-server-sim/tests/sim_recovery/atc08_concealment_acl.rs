@@ -1,25 +1,28 @@
 // Feature: m4-server-core, Property AT-C08: concealed target probes authorize scope before existence or cache access and restart with no cross-tenant existence oracle.
 // Feature: m4-server-core, Property AT-C18: concealment ACL intended-predicate/input mutants fail exactly with unchanged storage state.
 
-use pqvcs_server_core::hard_authorization::AcceptanceWindow;
-use pqvcs_server_core::http_request::{
-    BodyId, Ctx, HashAlgorithm, Method, SignatureAlgorithm, SignedHeader,
-};
-use pqvcs_server_core::identity_replay::{ReplayedKey, PURPOSE_LAND};
-use pqvcs_server_core::policy::{Policy, Rule};
-use pqvcs_server_core::request_auth::RequestAuthError;
-use pqvcs_server_core::status_mapping::{
+use pqvcs_server_admission::status_mapping::{
     map_concealment_acl_error, map_request_auth_error, PUBLIC_ACTION_FORBIDDEN_CODE,
     PUBLIC_AUTHENTICATE_HEADER, PUBLIC_AUTHENTICATE_VALUE, PUBLIC_AUTH_ERROR_CODE,
 };
-use pqvcs_server_core::{
+use pqvcs_server_concealment::concealment_acl::{
     evaluate_concealment_acl, ConcealedScope, ConcealmentAclError, ConcealmentAclErrorKind,
-    ConcealmentAclInput, Profile, ScopePermit, ScopedExistenceCache, StoragePath,
-    CONCEALMENT_ACL_CONCEALED_STATUS, CONCEALMENT_ACL_INVALID_POLICY_STATUS,
-    CONCEALMENT_ACL_MALFORMED_STATUS, CONCEALMENT_ACL_STORAGE_STATUS,
+    ConcealmentAclInput, ScopePermit, ScopedExistenceCache, CONCEALMENT_ACL_CONCEALED_STATUS,
+    CONCEALMENT_ACL_INVALID_POLICY_STATUS, CONCEALMENT_ACL_MALFORMED_STATUS,
+    CONCEALMENT_ACL_STORAGE_STATUS,
 };
-use pqvcs_server_core::{StorageFailure, StorageFs};
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::storage::StorageFs;
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_governance::request_auth::RequestAuthError;
+use pqvcs_server_identity::hard_authorization::AcceptanceWindow;
+use pqvcs_server_identity::http_request::{
+    BodyId, Ctx, HashAlgorithm, Method, SignatureAlgorithm, SignedHeader,
+};
+use pqvcs_server_identity::identity_replay::{ReplayedKey, PURPOSE_LAND};
 use pqvcs_server_sim::{SimStorageCounts, SimStorageFs, SimStorageOperation};
+use pqvcs_wire::policy::{Policy, Rule};
 
 const DOMAIN: [u8; 16] = [1; 16];
 const JOURNAL: [u8; 16] = [2; 16];
@@ -51,8 +54,8 @@ fn base_policy() -> Policy {
 fn make_request(
     key: [u8; 48],
     scope: ConcealedScope,
-) -> pqvcs_server_core::http_request::HttpRequest {
-    pqvcs_server_core::http_request::HttpRequest {
+) -> pqvcs_server_identity::http_request::HttpRequest {
+    pqvcs_server_identity::http_request::HttpRequest {
         signed_header: SignedHeader {
             profile: Profile::Strict,
             algorithm: SignatureAlgorithm::MlDsa87,
@@ -81,8 +84,8 @@ fn make_roster(entries: Vec<ReplayedKey>) -> impl Fn(&[u8; 48]) -> Option<Replay
     move |key| entries.iter().find(|facts| facts.key == *key).copied()
 }
 
-fn input<'a, R: pqvcs_server_core::ConcealmentKeyRoster + ?Sized>(
-    request: &'a pqvcs_server_core::http_request::HttpRequest,
+fn input<'a, R: pqvcs_server_concealment::concealment_acl::ConcealmentKeyRoster + ?Sized>(
+    request: &'a pqvcs_server_identity::http_request::HttpRequest,
     roster: &'a R,
     policy: &'a Policy,
     target: &'a [u8],

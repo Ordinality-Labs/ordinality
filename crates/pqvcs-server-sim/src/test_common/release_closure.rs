@@ -4,24 +4,25 @@ use aws_lc_rs::digest::{digest, SHA384};
 use aws_lc_rs::signature::{
     KeyPair as _, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_87, ML_DSA_87_SIGNING,
 };
-use pqvcs_server_core::artifact_ingest::PURPOSE_ARTIFACT;
-use pqvcs_server_core::certificate_lifecycle::RootPin;
-use pqvcs_server_core::endorsement::{Package, Role};
-use pqvcs_server_core::lineage_stop::LineageStatus;
-use pqvcs_server_core::rec_codec::{
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::id::{Digest48, SignRequestId};
+use pqvcs_server_foundation::rec_codec::{
     put_b, put_id, put_id_list, put_n, put_u64, Ctx, HashAlg, TypedId,
 };
-use pqvcs_server_core::release_manifest::{ReleaseManifest, TAG};
-use pqvcs_server_core::release_monotonicity::{
+use pqvcs_server_foundation::wire::ALG_COMPOSITE_RFC;
+use pqvcs_server_hosted::artifact_ingest::PURPOSE_ARTIFACT;
+use pqvcs_server_hosted::release_monotonicity::{
     promotion_signing_input, ReleaseKeyFacts, ReleasePrestate, ReleaseSignatureVerifier,
 };
-use pqvcs_server_core::root_operation_recovery::RootOperationOutcome;
-use pqvcs_server_core::rootdigest_v2::{self, RootPurpose};
-use pqvcs_server_core::wire::ALG_COMPOSITE_RFC;
-use pqvcs_server_core::{
-    Digest48, Profile, Remaining, RootKeyType, SignPurpose, SignRequestId, VerifiedPackage,
-    VerifiedPackageParts,
+use pqvcs_server_hosted::root_operation_recovery::RootOperationOutcome;
+use pqvcs_server_identity::certificate_lifecycle::RootPin;
+use pqvcs_server_identity::endorsement::{Package, Role};
+use pqvcs_server_identity::lineage_stop::LineageStatus;
+use pqvcs_server_identity::rootdigest_v2::{self, RootPurpose};
+use pqvcs_server_identity::sign::{
+    Remaining, RootKeyType, SignPurpose, VerifiedPackage, VerifiedPackageParts,
 };
+use pqvcs_server_ops::release_manifest::{ReleaseManifest, TAG};
 
 use super::fill_id;
 
@@ -39,7 +40,8 @@ impl ReleaseKey {
     pub fn new() -> Self {
         let pair = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).unwrap();
         let public = pair.public_key().as_ref().to_vec();
-        let (typed_id, components) = pqvcs_server_core::typed_key_ids(ALG, &public).unwrap();
+        let (typed_id, components) =
+            pqvcs_server_identity::certificate_lifecycle::typed_key_ids(ALG, &public).unwrap();
         Self {
             pair,
             public,

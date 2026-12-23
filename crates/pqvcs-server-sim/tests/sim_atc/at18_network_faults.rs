@@ -1,6 +1,6 @@
 //! Task 3.11 network faults. Feature: m4-server-core, AT-18 / AT-19, requirements 7.3 / 7.6.
 
-use pqvcs_server_core::{OutboundMessage, Ticket, Transport};
+use pqvcs_server_foundation::seams::{OutboundMessage, Ticket, Transport};
 use pqvcs_server_sim::netfault::{
     CloseReason, HistoryFull, ResponseLedger, ResponseVerdict, SimNetwork,
 };

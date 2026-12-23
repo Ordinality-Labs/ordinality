@@ -1,11 +1,11 @@
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::group_boundary::{Hwm, StorageRole, Tuple};
-use pqvcs_server_core::log_bootstrap::{
+use pqvcs_server_foundation::storage::StorageFs;
+use pqvcs_server_foundation::wire::WireErrorKind;
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::group_boundary::{Hwm, StorageRole, Tuple};
+use pqvcs_server_ops::log_bootstrap::{
     empty_hwm_bytes, header_bytes, LogActivation, LogBootstrap, LogBootstrapError,
     LogBootstrapNonce, LogBootstrapPaths, OpenedLog,
 };
-use pqvcs_server_core::wire::WireErrorKind;
-use pqvcs_server_core::StorageFs;
 use pqvcs_server_sim::SimFs;
 
 fn domain(byte: u8) -> [u8; 16] {

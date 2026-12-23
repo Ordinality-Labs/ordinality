@@ -2,11 +2,12 @@
 //! requirements 4.3 / 7.1 / 7.8.
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::StorageFailure;
-use pqvcs_server_core::MAX_STORAGE_SEGMENTS;
-use pqvcs_server_core::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_foundation::storage::MAX_STORAGE_SEGMENTS;
+use pqvcs_server_proofs::publication_pair::{
     PublicationCadence, PublicationCause, PublicationOutcome, PublicationPairError,
-    PublicationPairPublisher, PublicationPaths, PublicationPins, StoragePath,
+    PublicationPairPublisher, PublicationPaths, PublicationPins,
 };
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
@@ -312,7 +313,7 @@ fn atc17_conflicting_occupied_leaf_is_fork_halt() {
     let cut = cut();
     let (anchor, dependent) = pair(1, 0, 1_000, 0x31);
     let leaf0 = paths().leaf_path(0).expect("path");
-    use pqvcs_server_core::StorageFs;
+    use pqvcs_server_foundation::storage::StorageFs;
     fs.create_exclusive(&leaf0, &vec![0xA5; 20_000])
         .expect("preoccupy slot");
     let mut publisher = publisher(&mut fs);
@@ -535,10 +536,11 @@ fn at18_same_size_conflicting_advertised_head_halts_publication() {
     let head_path = paths().head().clone();
     let original = fs.volatile_bytes(&head_path).expect("head").to_vec();
     let mut conflicting =
-        pqvcs_server_core::PublicationHead::decode(&original, &pins()).expect("original head");
+        pqvcs_server_proofs::publication_pair::PublicationHead::decode(&original, &pins())
+            .expect("original head");
     conflicting.checkpoint_ms += 1;
     let conflicting = conflicting.encode(&pins()).expect("encode metadata mutant");
-    use pqvcs_server_core::{PublishMode, StorageFs};
+    use pqvcs_server_foundation::storage::{PublishMode, StorageFs};
     let metadata = fs.stat(&head_path).expect("head metadata");
     fs.publish(
         &head_path,
@@ -587,10 +589,16 @@ fn at18_head_decode_rejects_frontier_count_and_root_mismatches() {
     let mut wrong_count = report.head.clone();
     wrong_count.frontier.clear();
     let wrong_count = wrong_count.encode(&pins()).expect("encode count mutant");
-    assert!(pqvcs_server_core::PublicationHead::decode(&wrong_count, &pins()).is_err());
+    assert!(
+        pqvcs_server_proofs::publication_pair::PublicationHead::decode(&wrong_count, &pins())
+            .is_err()
+    );
 
     let mut wrong_root = report.head;
     wrong_root.tree_root[0] ^= 1;
     let wrong_root = wrong_root.encode(&pins()).expect("encode root mutant");
-    assert!(pqvcs_server_core::PublicationHead::decode(&wrong_root, &pins()).is_err());
+    assert!(
+        pqvcs_server_proofs::publication_pair::PublicationHead::decode(&wrong_root, &pins())
+            .is_err()
+    );
 }

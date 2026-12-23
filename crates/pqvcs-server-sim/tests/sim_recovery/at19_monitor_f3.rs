@@ -5,11 +5,12 @@
 use crate::common::monitor_f3::{
     bootstrap, hex, key, native_digest, observation, path, paths, typed_id, F3Fixture,
 };
-use pqvcs_server_core::fork_evidence::{ForkEvidence, NestedHead, NestedLookup, MAX_ORIGIN_BYTES};
-use pqvcs_server_core::{
-    F3AlertStatus, FenceToken, IndependentMonitorF3, MonitorF3Error, PublishMode, PublishReceipt,
-    StorageFailure, StorageFs, StorageObjectMetadata, StoragePath,
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::storage::{
+    FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
 };
+use pqvcs_server_hosted::monitor_f3::{F3AlertStatus, IndependentMonitorF3, MonitorF3Error};
+use pqvcs_server_ops::fork_evidence::{ForkEvidence, NestedHead, NestedLookup, MAX_ORIGIN_BYTES};
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
 fn evidence(fill: u8) -> Vec<u8> {
@@ -18,7 +19,14 @@ fn evidence(fill: u8) -> Vec<u8> {
     out
 }
 
-fn setup(prefix: &str, fill: u8) -> (F3Fixture, SimFs, pqvcs_server_core::rec_codec::TypedId) {
+fn setup(
+    prefix: &str,
+    fill: u8,
+) -> (
+    F3Fixture,
+    SimFs,
+    pqvcs_server_foundation::rec_codec::TypedId,
+) {
     let fixture = F3Fixture::new();
     let mut fs = SimFs::new();
     let alert = {
@@ -55,7 +63,7 @@ fn fork_evidence(fixture: &F3Fixture) -> Vec<u8> {
         header: fixture.pin.monitor_header.clone(),
         domain: fixture.pin.domain,
         origin: b"witness-notes".to_vec(),
-        kind: pqvcs_server_core::fork_evidence::ForkKind::WitnessedNotes,
+        kind: pqvcs_server_ops::fork_evidence::ForkKind::WitnessedNotes,
         left: b"left-note".to_vec(),
         right: b"right-note".to_vec(),
     }
@@ -96,7 +104,7 @@ fn max_fork_evidence(fixture: &F3Fixture) -> Vec<u8> {
         header: fixture.pin.monitor_header.clone(),
         domain: fixture.pin.domain,
         origin: vec![0x6f; MAX_ORIGIN_BYTES],
-        kind: pqvcs_server_core::fork_evidence::ForkKind::WitnessedNotes,
+        kind: pqvcs_server_ops::fork_evidence::ForkKind::WitnessedNotes,
         left: b"left-note".to_vec(),
         right: b"right-note".to_vec(),
     }

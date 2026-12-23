@@ -7,14 +7,14 @@
 
 use std::collections::BTreeSet;
 
-use pqvcs_server_core::change_proof::canonical_policy_digest;
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, LocalEnrollmentPin, RetentionTerms,
-    TransferChoices, TransferKind,
-};
-use pqvcs_server_core::hosted_scope::{
+use pqvcs_server_hosted::hosted_scope::{
     ExportSelection, HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
     MutationReceipt, ScopedEvidence, ScopedPolicyRelease, ScopedReviewSubject,
+};
+use pqvcs_server_proofs::change_proof::canonical_policy_digest;
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedScope, LocalEnrollmentPin, RetentionTerms,
+    TransferChoices, TransferKind,
 };
 
 const ADMIN_A: [u8; 16] = [10; 16];
@@ -671,19 +671,19 @@ fn m6_scope_sync_disable_preserves_policy_pin_and_stops_client_transfers() {
     let preview = preview(&fx.alpha);
     let pin_digest = preview.digest().unwrap();
     let mut local = LocalEnrollmentPin::approve(preview, pin_digest).unwrap();
-    let active_policy = pqvcs_server_core::hosted_enrollment::HostedPolicyPin {
+    let active_policy = pqvcs_wire::hosted_enrollment::HostedPolicyPin {
         policy_id: digest(40),
         epoch: 3,
         digest: digest(131),
     };
     local.activate_policy(active_policy).unwrap();
-    local.record_sync_health(pqvcs_server_core::hosted_enrollment::SyncHealth::Synced);
+    local.record_sync_health(pqvcs_wire::hosted_enrollment::SyncHealth::Synced);
     local.disable_sync();
 
     assert_eq!(local.active_policy, Some(active_policy));
     assert_eq!(
         local.last_sync,
-        pqvcs_server_core::hosted_enrollment::SyncHealth::Synced
+        pqvcs_wire::hosted_enrollment::SyncHealth::Synced
     );
     assert!(!local.transfer_permitted(TransferKind::EvidenceRetention));
     let transfers = fx.service.transfer_events();

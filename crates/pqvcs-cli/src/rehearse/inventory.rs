@@ -13,12 +13,10 @@ use pqvcs_kernel::KernelError;
 use super::git_probe::{GitAccess, GitCtx, Resolved};
 use super::github::{self, PullRequest};
 use super::types::{Candidate, Inventory, Probe, Source, State};
-use crate::commands::integrate::load_change;
-use crate::commands::open_index_read_only;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::load_view;
-use crate::ops::OpIndex;
+use crate::helpers::{load_change_from_store as load_change, load_view};
+use crate::ops::{open_index_read_only, OpIndex};
 use crate::repo::Repo;
 use crate::revset;
 

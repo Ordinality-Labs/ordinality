@@ -4,8 +4,8 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use pqvcs_server_core::real_os_fault_runner::RealOsWriteStage;
-use pqvcs_server_core::real_process_recorder::{
+use pqvcs_server_admission::real_os_fault_runner::RealOsWriteStage;
+use pqvcs_server_admission::real_process_recorder::{
     RealProcessCompletion, RealProcessRecorder, RealProcessRecorderLimits,
 };
 use pqvcs_server_sim::real_os_scenario::{

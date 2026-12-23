@@ -25,7 +25,6 @@ use pqvcs_server_qualification::e5_test_inventory::{
 const PACKAGES: &[&str] = &[
     "pqvcs-server-admission",
     "pqvcs-server-concealment",
-    "pqvcs-server-core",
     "pqvcs-server-foundation",
     "pqvcs-server-governance",
     "pqvcs-server-hosted",
@@ -750,7 +749,7 @@ mod tests {
             total += 2;
         }
         for (idx, package) in PACKAGES.iter().enumerate() {
-            let testcases = if *package == "pqvcs-server-core" {
+            let testcases = if *package == "pqvcs-server-identity" {
                 total += 2;
                 r#""agentrun::tests::kinds_roundtrip":{"ignored":false},"agentrun_boundary::tests::order_preimage_keeps_execution_order":{"ignored":false}"#.to_owned()
             } else if *package == "pqvcs-server-qualification" {
@@ -799,7 +798,7 @@ mod tests {
     fn test_list_parser_rejects_missing_server_core_suite_and_count_mismatch() {
         let missing_package = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"other","testcases":{"x::tests::y":{}}}}}"#;
         assert!(parse_test_list(missing_package).is_err());
-        let missing_qualification = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"pqvcs-server-core","testcases":{"x::tests::y":{}}}}}"#;
+        let missing_qualification = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"pqvcs-server-identity","testcases":{"x::tests::y":{}}}}}"#;
         assert!(parse_test_list(missing_qualification).is_err());
         let missing_core = r#"{"test-count":1,"rust-suites":{"x":{"package-name":"pqvcs-server-qualification","testcases":{"x::tests::y":{}}}}}"#;
         assert!(parse_test_list(missing_core).is_err());
@@ -818,15 +817,15 @@ mod tests {
         let input = concat!(
             r#"{"type":"suite","event":"started","test_count":5}"#,
             "\n",
-            r#"{"type":"test","event":"started","name":"pqvcs-server-core::pqvcs_server_core$agentrun::tests::a"}"#,
+            r#"{"type":"test","event":"started","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::a"}"#,
             "\n",
-            r#"{"type":"test","event":"ok","name":"pqvcs-server-core::pqvcs_server_core$agentrun::tests::a"}"#,
+            r#"{"type":"test","event":"ok","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::a"}"#,
             "\n",
-            r#"{"type":"test","event":"failed","name":"pqvcs-server-core::pqvcs_server_core$agentrun::tests::b"}"#,
+            r#"{"type":"test","event":"failed","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::b"}"#,
             "\n",
-            r#"{"type":"test","event":"ignored","name":"pqvcs-server-core::pqvcs_server_core$agentrun::tests::c"}"#,
+            r#"{"type":"test","event":"ignored","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::c"}"#,
             "\n",
-            r#"{"type":"test","event":"timeout","name":"pqvcs-server-core::pqvcs_server_core$agentrun::tests::d"}"#,
+            r#"{"type":"test","event":"timeout","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::d"}"#,
             "\n",
             r#"{"type":"test","event":"ok","name":"pqvcs-server-qualification::pqvcs_server_qualification$decoder_corpus::tests::e"}"#,
             "\n"
@@ -861,7 +860,7 @@ mod tests {
 
     #[test]
     fn execution_parser_rejects_unknown_terminal_events_and_foreign_binaries() {
-        let unknown = r#"{"type":"test","event":"mystery","name":"pqvcs-server-core::pqvcs_server_core$agentrun::tests::a"}"#;
+        let unknown = r#"{"type":"test","event":"mystery","name":"pqvcs-server-identity::pqvcs_server_identity$agentrun::tests::a"}"#;
         assert!(parse_execution_results(unknown).is_err());
         let foreign = r#"{"type":"test","event":"ok","name":"other::bin$agentrun::tests::a"}"#;
         assert!(parse_execution_results(foreign).is_err());

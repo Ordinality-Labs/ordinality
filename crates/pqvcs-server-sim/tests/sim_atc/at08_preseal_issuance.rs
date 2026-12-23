@@ -1,17 +1,23 @@
 use std::collections::BTreeMap;
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::cas::ObjectHasher;
-use pqvcs_server_core::group_boundary::Tuple as GroupTuple;
-use pqvcs_server_core::land_receipt::ReceiptPin;
-use pqvcs_server_core::wire::{SignedHeader, ALG_COMPOSITE_RFC, ALG_STRICT};
-use pqvcs_server_core::{
-    verify_stored_record, Digest48, FenceToken, PresealBinding, PresealError, PresealInput,
-    PresealIssuer, PresealOutcome, PresealPayload, PresealRecheck, PresealSigner, Profile,
-    ProfileSet, PublishMode, PublishReceipt, Remaining, RootKeyType, SignFailure, SignPurpose,
-    SignRequestId, StorageFailure, StorageFs, StorageObjectMetadata, StoragePath, VerifiedPackage,
-    VerifiedPackageParts,
+use pqvcs_server_error::error::{SignFailure, StorageFailure};
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::id::{Digest48, SignRequestId};
+use pqvcs_server_foundation::storage::{
+    FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
 };
+use pqvcs_server_foundation::wire::{SignedHeader, ALG_COMPOSITE_RFC, ALG_STRICT};
+use pqvcs_server_governance::preseal::{
+    verify_stored_record, PresealBinding, PresealError, PresealInput, PresealIssuer,
+    PresealOutcome, PresealPayload, PresealRecheck, PresealSigner,
+};
+use pqvcs_server_identity::sign::{
+    Remaining, RootKeyType, SignPurpose, VerifiedPackage, VerifiedPackageParts,
+};
+use pqvcs_server_ops::cas::ObjectHasher;
+use pqvcs_server_ops::group_boundary::Tuple as GroupTuple;
+use pqvcs_server_ops::land_receipt::ReceiptPin;
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
 use crate::common::prepare::Sha384;
@@ -27,8 +33,11 @@ fn id(fill: u8) -> (Vec<u8>, Vec<u8>) {
 fn input() -> PresealInput {
     let mut signer_public_key = vec![0x51; 2_689];
     signer_public_key[2_592] = 4;
-    let (_, key_ids) = pqvcs_server_core::typed_key_ids(ALG_COMPOSITE_RFC, &signer_public_key)
-        .expect("valid composite Repo key");
+    let (_, key_ids) = pqvcs_server_identity::certificate_lifecycle::typed_key_ids(
+        ALG_COMPOSITE_RFC,
+        &signer_public_key,
+    )
+    .expect("valid composite Repo key");
     PresealInput {
         pin: ReceiptPin {
             domain: [0xd0; 16],
@@ -153,14 +162,16 @@ fn issuer() -> PresealIssuer<SimFs, Sha384> {
     PresealIssuer::new(SimFs::new(), Sha384, ProfileSet::all())
 }
 
-fn prepared(issuer: &PresealIssuer<SimFs, Sha384>) -> pqvcs_server_core::PreparedPreseal {
+fn prepared(
+    issuer: &PresealIssuer<SimFs, Sha384>,
+) -> pqvcs_server_governance::preseal::PreparedPreseal {
     issuer.prepare(input(), binding()).expect("prepare preseal")
 }
 
 fn issue_one() -> (
     PresealIssuer<SimFs, Sha384>,
     RuntimeKeySigner,
-    pqvcs_server_core::PreparedPreseal,
+    pqvcs_server_governance::preseal::PreparedPreseal,
     PresealOutcome,
 ) {
     let mut issuer = issuer();
@@ -225,7 +236,7 @@ fn replay_syncs_a_visible_record_after_the_first_directory_sync_failed() {
     let mut signer = RuntimeKeySigner::new();
     issuer.storage_mut().inject_failure(
         SimStorageOperation::SyncDir,
-        pqvcs_server_core::StorageFailure::Busy,
+        pqvcs_server_error::error::StorageFailure::Busy,
     );
     assert_eq!(
         issuer.issue(
@@ -235,7 +246,7 @@ fn replay_syncs_a_visible_record_after_the_first_directory_sync_failed() {
             recheck_pair()
         ),
         Err(PresealError::Storage(
-            pqvcs_server_core::StorageFailure::Busy
+            pqvcs_server_error::error::StorageFailure::Busy
         ))
     );
     issuer
@@ -340,9 +351,12 @@ fn strict_profile_and_wrong_component_ids_are_rejected_before_signer_dispatch() 
     strict.header.profile = Profile::Strict;
     strict.header.algorithm = ALG_STRICT.to_vec();
     strict.signer_public_key.truncate(2_592);
-    strict.header.key_ids = pqvcs_server_core::typed_key_ids(ALG_STRICT, &strict.signer_public_key)
-        .expect("valid Strict Repo key")
-        .1;
+    strict.header.key_ids = pqvcs_server_identity::certificate_lifecycle::typed_key_ids(
+        ALG_STRICT,
+        &strict.signer_public_key,
+    )
+    .expect("valid Strict Repo key")
+    .1;
     assert_eq!(
         issuer.prepare(strict, binding()).unwrap_err(),
         PresealError::SignaturePackageMismatch

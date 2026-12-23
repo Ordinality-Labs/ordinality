@@ -8,31 +8,31 @@
 
 use std::collections::BTreeMap;
 
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::group_boundary::{StorageRole, Tuple};
-use pqvcs_server_core::pause_recovery::{
+use pqvcs_server_admission::delivery_predicate::VerifiedFinalityCursor;
+use pqvcs_server_admission::pause_recovery::{
     DenyObservation, DenyPreemption, FloorReconciliationProof, PauseRecoveryController,
     PauseRecoveryError, PauseRecoveryPins, PausedAction, RecoveryInstallInput, RecoveryReadyInput,
     ReopenInput, VerifiedInstalledRecovery,
 };
-use pqvcs_server_core::personal_recovery::build_personal_recovery;
-use pqvcs_server_core::publication_roles::PUBLICATION_DIGEST_BYTES;
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::recovery_authorization::{
+use pqvcs_server_admission::trace_oracle::AdmissionGate;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_governance::personal_recovery::build_personal_recovery;
+use pqvcs_server_hosted::stop_priority::OrdinaryInstallFence;
+use pqvcs_server_identity::recovery_authorization::{
     authorize_recovery, RecoveryAuthorization, RecoveryCredential,
 };
-use pqvcs_server_core::stop_priority::OrdinaryInstallFence;
-use pqvcs_server_core::time::TimeIntervalMs;
-use pqvcs_server_core::trace_oracle::AdmissionGate;
-use pqvcs_server_core::unpublished_work::{
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::group_boundary::{StorageRole, Tuple};
+use pqvcs_server_ops::unpublished_work::{
     HeadroomCharge, ObligationId, ObligationInput, ObligationKind, UnpublishedWorkError,
     UnpublishedWorkLedger, UnpublishedWorkLimits, WorkCharge, WorkLane,
 };
-use pqvcs_server_core::witness_intake_reconciliation::{
+use pqvcs_server_proofs::publication_roles::PUBLICATION_DIGEST_BYTES;
+use pqvcs_server_proofs::witness_intake_reconciliation::{
     ProtectedWriteDecision, ProtectedWriteEvaluation, ProtectedWriteRefusal,
     ReconciliationClockStatus,
 };
-use pqvcs_server_core::VerifiedFinalityCursor;
 use pqvcs_server_sim::SimFs;
 
 use crate::at15_personal_recovery::{
@@ -162,7 +162,7 @@ fn installed_hwm(root_fill: u8) -> Tuple {
 
 fn real_authorization() -> (
     crate::at15_personal_recovery::Fixture,
-    pqvcs_server_core::personal_recovery::PersonalRecoveryChallenge,
+    pqvcs_server_governance::personal_recovery::PersonalRecoveryChallenge,
     RecoveryAuthorization,
 ) {
     let fixture = fixture();

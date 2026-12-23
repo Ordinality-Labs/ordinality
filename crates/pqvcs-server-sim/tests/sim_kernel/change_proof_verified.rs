@@ -8,28 +8,30 @@
 use std::collections::BTreeSet;
 
 use pqvcs_kernel::crypto::{KeyPair, Profile};
-use pqvcs_server_core::change_proof::{
-    self, authorization_digest, decode, encode, evaluate_verified, object_closure_roots,
-    publication_digest, warrant_digest, PccValue, ProofRecord, ProofTrustAnchors, ProofVerdict,
-    RecordKind, RefusalCode, TrustedProofKey,
+use pqvcs_server_hosted::hosted_archive::{
+    HostedArchiveError, HostedArchiveService, ProofSetInput,
 };
-use pqvcs_server_core::hosted_archive::{HostedArchiveError, HostedArchiveService, ProofSetInput};
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
-};
-use pqvcs_server_core::hosted_review::{
+use pqvcs_server_hosted::hosted_review::{
     FailureProjection, HostedReviewError, IngestOutcome, ProofIngest, QueueFilter,
     QueueIndexCounts, RefusalReportSubmission, ReviewPolicyPin, ReviewState, ServiceProjection,
     SharedExceptionQueue, MAX_REVIEW_EVENTS_PER_SUBJECT,
 };
-use pqvcs_server_core::hosted_scope::{
+use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_core::offline_bundle::{
+use pqvcs_server_proofs::change_proof::{
+    self, authorization_digest, decode, encode, evaluate_verified, object_closure_roots,
+    publication_digest, warrant_digest, PccValue, ProofRecord, ProofTrustAnchors, ProofVerdict,
+    RecordKind, RefusalCode, TrustedProofKey,
+};
+use pqvcs_server_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, SliceBundleBytes,
 };
 use pqvcs_server_sim::SimArchiveStore;
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
+    RetentionTerms, TransferChoices, TransferKind,
+};
 
 use crate::common::m6_signed_proof::{
     scope_from_proof, signed_agent_proof_for_scope, SignedM6Proof, POSITIVE_PROOF,

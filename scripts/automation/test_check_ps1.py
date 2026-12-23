@@ -345,13 +345,13 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
             any(c[:5] == ["clippy", "--locked", "-p", "pqvcs-server-ops", "--all-targets"] for c in calls),
             calls,
         )
-        self.assertFalse(any("fault-injection,hosted-client" in c for c in calls), calls)
+        self.assertFalse(any("fault-injection" in c for c in calls), calls)
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
         # 2. Edit in pqvcs-kernel triggers both secondary Clippy passes.
         proc, calls = run_worker("crates/pqvcs-kernel/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertTrue(any("fault-injection,hosted-client" in c for c in calls), calls)
+        self.assertTrue(any("fault-injection" in c for c in calls), calls)
         self.assertTrue(any("--no-default-features" in c for c in calls), calls)
 
         # 3. Deleted file succeeds without file-not-found errors.
@@ -364,7 +364,7 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
         self.assertTrue(any("--workspace" in c and c[0] == "clippy" for c in calls), calls)
-        self.assertTrue(any("fault-injection,hosted-client" in c for c in calls), calls)
+        self.assertTrue(any("fault-injection" in c for c in calls), calls)
         self.assertTrue(any("--no-default-features" in c for c in calls), calls)
 
 

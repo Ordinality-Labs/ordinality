@@ -14,10 +14,13 @@
     clippy::unimplemented
 )]
 
-use pqvcs_server_core::{
-    AuthorityDomainId, AuthorityEra, CheckpointStatement, CompositeRootSecret, Digest48,
-    ExternalLogPin, GenesisPin, HssL1RootSecret, LandReceipt, LogConfig, LogId, LogKind,
-    ProfileSet, RepoLogId, TimeIntervalMs, TypedRootKey, ValidatedLogConfig,
+use pqvcs_server_foundation::config::{
+    AuthorityEra, ExternalLogPin, LogConfig, LogKind, ProfileSet, ValidatedLogConfig,
+};
+use pqvcs_server_foundation::id::{AuthorityDomainId, Digest48, GenesisPin, LogId, RepoLogId};
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_identity::sign::{
+    CheckpointStatement, CompositeRootSecret, HssL1RootSecret, LandReceipt, TypedRootKey,
 };
 
 pub fn domain(byte: u8) -> AuthorityDomainId {

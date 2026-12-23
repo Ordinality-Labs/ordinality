@@ -1,18 +1,18 @@
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::real_process_recorder::{
+use pqvcs_server_admission::real_process_recorder::{
     InvocationCapture, InvocationOperation, PostRecoveryReadCapture, PostRecoveryReadKind,
     RealProcessCompletion, RealProcessIdentity, RealProcessRecorder, RealProcessRecorderErrorKind,
     RealProcessRecorderLimits, RealProcessRecorderPaths, RealProcessRequestId, RealProcessRole,
     ResponseCapture, ResponseObservation, RestartCapture, RestartCause, WitnessBoundDimension,
 };
-use pqvcs_server_core::request_index::RequestToken;
-use pqvcs_server_core::storage::StoragePath;
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_governance::request_index::RequestToken;
+use pqvcs_server_ops::envelope_v2::NativeHash;
 use pqvcs_server_sim::SimFs;
 
 use crate::common::fill_id as typed_id;
-fn metadata() -> pqvcs_server_core::real_process_recorder::RealProcessRunMetadata {
-    pqvcs_server_core::real_process_recorder::RealProcessRunMetadata {
+fn metadata() -> pqvcs_server_admission::real_process_recorder::RealProcessRunMetadata {
+    pqvcs_server_admission::real_process_recorder::RealProcessRunMetadata {
         run_id: [0x61; 16],
         profile: b"AT-C12/AT-09-real-process".to_vec(),
         run_seed: b"real-process-seed-0001".to_vec(),

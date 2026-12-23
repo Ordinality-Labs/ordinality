@@ -10,7 +10,7 @@ from pathlib import Path
 from installed_tool import installed_tool
 
 
-REGISTRY = "crates/pqvcs-server-core/src/lib.rs"
+REGISTRY = "crates/pqvcs-server-proofs/src/lib.rs"
 HEADER_END = "#![warn(missing_docs, missing_debug_implementations)]\n\n"
 MODULE = re.compile(
     r"(?:#\[(?:cfg\(test\)|rustfmt::skip)\]\n)?(?:(?:pub )?mod |pub use [a-z][a-z0-9_]*::)([a-z][a-z0-9_]*);\n"

@@ -1409,11 +1409,11 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
         None,
     );
 
-    let sor = b.finish();
-    let before = listing(&sor.work().join(".ord"));
+    let ord = b.finish();
+    let before = listing(&ord.work().join(".ord"));
 
     // 1. Default non-TTY and NO_COLOR=1 produce deterministic plain ASCII with zero ANSI bytes.
-    let plain = text(&ok(sor.run(["log", "--all"])));
+    let plain = text(&ok(ord.run(["log", "--all"])));
     assert!(!plain.contains('\x1b'), "{plain}");
     assert!(
         plain.contains("@ ") && plain.contains("[conflict] [main]"),
@@ -1431,7 +1431,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(plain.contains("|\\"), "{plain}");
     assert!(plain.contains("|/"), "{plain}");
 
-    let no_color = text(&ok(sor
+    let no_color = text(&ok(ord
         .command(["log", "--all"])
         .env("NO_COLOR", "1")
         .output()
@@ -1440,7 +1440,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(!no_color.contains('\x1b'), "{no_color}");
 
     // 2. Explicit Unicode + no color renders Unicode box-drawing connectors and glyphs with zero ANSI.
-    let unicode = text(&ok(sor.run([
+    let unicode = text(&ok(ord.run([
         "log",
         "--all",
         "--graph-style=unicode",
@@ -1454,7 +1454,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(unicode.contains("○ "), "{unicode}");
 
     // 3. Explicit `--color=always` emits ANSI escape sequences.
-    let colored = text(&ok(sor.run([
+    let colored = text(&ok(ord.run([
         "log",
         "--all",
         "--graph-style=unicode",
@@ -1464,7 +1464,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(colored.contains("\x1b[0m"), "{colored}");
 
     // 4. `--format=dot` emits a valid DOT digraph with child->parent edges and escaped labels.
-    let dot = text(&ok(sor.run(["log", "--all", "--format=dot"])));
+    let dot = text(&ok(ord.run(["log", "--all", "--format=dot"])));
     assert!(
         dot.starts_with("digraph ord_log {\n  rankdir=TB;\n"),
         "{dot}"
@@ -1494,7 +1494,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(!dot.contains('\x1b'), "{dot}");
 
     // 5. `--format=mermaid` emits a valid Mermaid flowchart with child->parent edges and escaped labels.
-    let mermaid = text(&ok(sor.run(["log", "--all", "--format=mermaid"])));
+    let mermaid = text(&ok(ord.run(["log", "--all", "--format=mermaid"])));
     assert!(mermaid.starts_with("flowchart TD\n"), "{mermaid}");
     assert!(
         mermaid.contains(&format!("r_{} --> r_{}", hex12(&wc), hex12(&c1))),
@@ -1523,7 +1523,7 @@ fn log_rich_graph_styles_colors_conflicts_and_exports() {
     assert!(!mermaid.contains('\x1b'), "{mermaid}");
 
     // Read-only guarantee.
-    assert_eq!(listing(&sor.work().join(".ord")), before);
+    assert_eq!(listing(&ord.work().join(".ord")), before);
 }
 
 #[test]
@@ -1594,8 +1594,8 @@ fn log_ops_enriches_save_merge_and_rebase_operations() {
         None,
     );
 
-    let sor = b.finish();
-    let out = text(&ok(sor.run(["log", "--ops"])));
+    let ord = b.finish();
+    let out = text(&ok(ord.run(["log", "--ops"])));
     assert!(!out.contains('\x1b'), "{out}");
 
     let save_row = out

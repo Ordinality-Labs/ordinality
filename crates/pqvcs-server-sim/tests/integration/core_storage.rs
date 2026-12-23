@@ -1,10 +1,18 @@
 use crate::common::{self, digest, validated_config};
-use pqvcs_server_core::{
-    AuthorityEra, BoundedEffects, BoundedStorageFs, Core, CoreEvent, CoreLimits, DomainError,
-    Effect, EffectOutcome, FenceToken, HeadroomCharge, LandBegin, LogSigner, ObligationId,
-    ObligationInput, ObligationKind, OperationId, PublishMode, PublishReceipt, RefusalReason,
-    Remaining, SignRequestId, StorageBounds, StorageFailure, StorageFs, StoragePath, WorkCharge,
-    WorkLane, WorkReservation,
+use pqvcs_server_error::error::{DomainError, RefusalReason, StorageFailure};
+use pqvcs_server_foundation::config::AuthorityEra;
+use pqvcs_server_foundation::id::{OperationId, SignRequestId};
+use pqvcs_server_foundation::storage::{
+    BoundedStorageFs, FenceToken, PublishMode, PublishReceipt, StorageBounds, StorageFs,
+    StoragePath,
+};
+use pqvcs_server_governance::machine::{
+    BoundedEffects, Core, CoreEvent, CoreLimits, Effect, EffectOutcome, LandBegin,
+};
+use pqvcs_server_identity::sign::{LogSigner, Remaining};
+use pqvcs_server_ops::unpublished_work::{
+    HeadroomCharge, ObligationId, ObligationInput, ObligationKind, WorkCharge, WorkLane,
+    WorkReservation,
 };
 use pqvcs_server_sim::{SimLogSigner, SimStorageFs};
 
@@ -282,7 +290,7 @@ fn core_positive_store_sign_publish_sync_land_workflow_completes() {
 
 #[test]
 fn core_negative_reservation_or_signing_gate_failure_never_dispatches_work() {
-    use pqvcs_server_core::UnpublishedWorkError;
+    use pqvcs_server_ops::unpublished_work::UnpublishedWorkError;
 
     let (mut core, operation, request_id) = configured_core();
     let effects = begin(&mut core, operation, request_id);
