@@ -977,19 +977,10 @@ impl<'a> Ctx<'a> {
             }
             return Err(err.into());
         }
-        let exec_res = {
-            #[cfg(unix)]
-            {
-                if exec {
-                    set_exec(&file, true)
-                } else {
-                    Ok(())
-                }
-            }
-            #[cfg(not(unix))]
-            {
-                set_exec(&file, exec)
-            }
+        let exec_res = if cfg!(unix) && !exec {
+            Ok(())
+        } else {
+            set_exec(&file, exec)
         };
         if let Err(e) = exec_res {
             drop(file);
