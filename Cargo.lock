@@ -940,27 +940,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pqvcs-server-core"
-version = "0.1.0"
-dependencies = [
- "aws-lc-rs",
- "pqvcs-server-admission",
- "pqvcs-server-concealment",
- "pqvcs-server-error",
- "pqvcs-server-foundation",
- "pqvcs-server-governance",
- "pqvcs-server-hosted",
- "pqvcs-server-identity",
- "pqvcs-server-ops",
- "pqvcs-server-proofs",
- "pqvcs-server-qualification",
- "pqvcs-wire",
- "pqvcs-wire-test-support",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
 name = "pqvcs-server-error"
 version = "0.1.0"
 
@@ -1060,8 +1039,18 @@ dependencies = [
  "getrandom 0.4.3",
  "pqvcs-evidence-gate-adapter",
  "pqvcs-kernel",
- "pqvcs-server-core",
+ "pqvcs-server-admission",
+ "pqvcs-server-concealment",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-governance",
+ "pqvcs-server-hosted",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-proofs",
+ "pqvcs-server-qualification",
  "pqvcs-server-sim",
+ "pqvcs-wire",
  "pqvcs-wire-test-support",
  "serde_json",
 ]

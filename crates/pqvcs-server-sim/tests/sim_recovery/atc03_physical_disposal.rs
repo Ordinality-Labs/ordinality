@@ -8,14 +8,17 @@ use crate::common::tombstones::{
     authorization, digest, object, pins, redaction_payload, row, successor, successor_with_rows,
     tombstone_path, TOMBSTONE_GENERATION,
 };
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::storage::StorageObjectMetadata;
-use pqvcs_server_core::{
-    BackendError, BackendErrorKind, BoundedStorageFs, CopyAcknowledgementSigner,
-    CopyDisposalReport, CopyDisposalRequest, FenceToken, ObjectFenceHold, PhysicalDisposalError,
-    PhysicalDisposalFs, PhysicalDisposalStore, PublishMode, StorageBounds, StorageFailure,
-    StorageFs, StoragePath, SyncedTombstone, TombstoneStore,
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::storage::StorageObjectMetadata;
+use pqvcs_server_foundation::storage::{
+    BoundedStorageFs, FenceToken, PublishMode, StorageBounds, StorageFs, StoragePath,
 };
+use pqvcs_server_hosted::physical_disposal::{
+    CopyAcknowledgementSigner, CopyDisposalReport, CopyDisposalRequest, ObjectFenceHold,
+    PhysicalDisposalError, PhysicalDisposalFs, PhysicalDisposalStore,
+};
+use pqvcs_server_hosted::tombstones::{SyncedTombstone, TombstoneStore};
 use pqvcs_server_sim::{CrashPlan, SimFs, SimStorageFs, SimStorageOperation};
 
 const COPY0: [u8; 16] = [0x10; 16];
@@ -512,7 +515,7 @@ fn atc03_crash_after_unlink_and_sync_before_outcome_records_partial_not_success(
 
 #[test]
 fn atc03_unlink_errors_are_durable_outcomes_and_retry_is_bounded() {
-    use pqvcs_server_core::{BackendError, BackendErrorKind};
+    use pqvcs_server_error::error::{BackendError, BackendErrorKind};
     use pqvcs_server_sim::SimStorageOperation;
 
     let witness = phase2_witness();

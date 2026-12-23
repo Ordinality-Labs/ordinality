@@ -7,19 +7,19 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-use pqvcs_server_core::history_checker::{
+use pqvcs_server_admission::history_checker::{
     HistoryCheckOutcome, HistoryContradictionKind, HistoryInconclusiveDimension,
 };
-use pqvcs_server_core::real_os_fault_runner::RealOsWriteStage;
-use pqvcs_server_core::real_process_recorder::{
+use pqvcs_server_admission::real_os_fault_runner::RealOsWriteStage;
+use pqvcs_server_admission::real_process_recorder::{
     RealProcessCompletion, RealProcessRecorder, RealProcessWitness, WitnessBoundDimension,
 };
-use pqvcs_server_core::windows_history_matrix::{
+use pqvcs_server_admission::windows_history_matrix::{
     verify_windows_history_matrix, windows_matrix_fixture_digest, MatrixHostPlatform,
     WindowsHistoryCaseEvidence, WindowsHistoryMatrixCase, WindowsHistoryMatrixErrorKind,
     WindowsHistoryMatrixInput, WindowsMatrixAdapterFacts,
 };
-use pqvcs_server_core::StorageFailure;
+use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_sim::real_process_matrix::{
     capture_matrix_case_complete, capture_restart_fault_recovery, capture_restart_fault_writer,
     matrix_limits, matrix_metadata, matrix_paths,

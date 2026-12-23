@@ -1,23 +1,23 @@
 use crate::common::{b, list};
 // Feature: m4-server-core, Property AT-C18: a free HTTP proof export is authorized and scoped before existence probing, while the free offline export remains host-independent.
 
-use pqvcs_server_core::capsule::SubjectKind;
-use pqvcs_server_core::config::Profile;
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::http_export::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::storage::PublishReceipt;
+use pqvcs_server_hosted::http_export::{
     authorize_http_export, stream_http_export, HttpExportAuthorizationInput, HttpExportEntitlement,
     HttpExportError, HttpExportEvidence, HttpExportPermit, HttpExportSelector, HttpExportSource,
     HTTP_EXPORT_ROUTE,
 };
-use pqvcs_server_core::http_request::{
+use pqvcs_server_identity::http_request::{
     BodyId, Ctx, HashAlgorithm, HttpRequest, Method, SignatureAlgorithm, SignedHeader,
 };
-use pqvcs_server_core::offline_bundle::{
+use pqvcs_server_proofs::offline_bundle::{
     export_offline_bundle, stream_encode_capsule, OfflineBundleBudget, OfflineBundleChunkSink,
     OfflineBundleExportSpool, OfflineBundleInput, OfflineBundleSectionInput,
 };
-use pqvcs_server_core::proof_composition::ProofCompletion;
-use pqvcs_server_core::storage::PublishReceipt;
+use pqvcs_server_proofs::proof_composition::ProofCompletion;
+use pqvcs_wire::capsule::SubjectKind;
 
 fn u64be(value: u64) -> Vec<u8> {
     value.to_be_bytes().to_vec()
@@ -502,7 +502,7 @@ fn authorized_absence_and_response_sink_failure_are_exact_and_not_retried() {
     assert_eq!(
         error,
         HttpExportError::Bundle(
-            pqvcs_server_core::offline_bundle::OfflineBundleError::Storage(StorageFailure::Busy)
+            pqvcs_server_proofs::offline_bundle::OfflineBundleError::Storage(StorageFailure::Busy)
         )
     );
     assert_eq!(source.probes, 1);

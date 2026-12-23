@@ -1,6 +1,6 @@
 //! AT-C21/AT-C11 signed capability-DAG profile-promotion evidence (task 6.11).
 
-use pqvcs_server_core::profile_promotion::{
+use pqvcs_server_ops::profile_promotion::{
     evaluate_before_startup, evaluate_profile_promotion, CapabilityDagNode, CapabilityDagSignature,
     CapabilityOutcome, CapabilityProducer, EvidenceClaim, EvidenceKind, EvidenceReference,
     EvidenceResolution, ProfileExit, ProfilePromotionError, ProfilePromotionIncomplete,

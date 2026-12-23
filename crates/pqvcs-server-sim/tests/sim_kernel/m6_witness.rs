@@ -10,48 +10,52 @@ use pqvcs_evidence_gate_adapter::portable::{
     PortableRosterPin, PortableScope, PortableWitnessExpectation, PortableWitnessState,
     WITNESS_CONTRACT_SCHEMA,
 };
-use pqvcs_server_core::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
-use pqvcs_server_core::identity_replay::KeyIdDerivation;
-use pqvcs_server_core::note_time::{parse_publication_note, NoteSignatureVerifier};
-use pqvcs_server_core::publication_pair::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::ProfileSet;
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_foundation::storage::{
+    PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata,
+};
+use pqvcs_server_identity::checkpoint_v2::{self, CheckpointKind, CheckpointPin};
+use pqvcs_server_identity::identity_replay::KeyIdDerivation;
+use pqvcs_server_ops::strict_witness::{self, StrictWitnessV1};
+use pqvcs_server_proofs::note_time::{parse_publication_note, NoteSignatureVerifier};
+use pqvcs_server_proofs::publication_pair::{
     PublicationCadence, PublicationCause, PublicationClockPins, PublicationOutcome,
     PublicationPairInput, PublicationPairPublisher, PublicationPaths, PublicationPins,
 };
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::signer_roster::Roster;
-use pqvcs_server_core::storage::{PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata};
-use pqvcs_server_core::strict_heads::StrictWitnessSignatureVerifier;
-use pqvcs_server_core::strict_witness::{self, StrictWitnessV1};
-use pqvcs_server_core::witness_quorum::{
+use pqvcs_server_proofs::strict_heads::StrictWitnessSignatureVerifier;
+use pqvcs_server_proofs::witness_quorum::{
     WitnessQuorumError, WitnessQuorumOutcome, WitnessQuorumPins, WitnessQuorumPublisher,
     WitnessQuorumVerifiers,
 };
-use pqvcs_server_core::{ProfileSet, StorageFailure, StoragePath};
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
+use pqvcs_wire::signer_roster::Roster;
 use serde_json::json;
 use std::collections::BTreeSet;
 
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    RetentionTerms, TransferChoices, TransferKind,
-};
-use pqvcs_server_core::hosted_scope::{
+use pqvcs_server_foundation::rec_codec::TypedId;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
 };
-use pqvcs_server_core::hosted_witness::{
+use pqvcs_server_proofs::hosted_witness::{
     HostedWitnessCompletion, HostedWitnessCoordinator, HostedWitnessError, HostedWitnessOutcome,
     HostedWitnessPaths, HostedWitnessReconciliation, HostedWitnessRequest, WitnessChainLink,
     WitnessPolicyPin, WitnessPublicationPin, WitnessRosterPin, WitnessWorkBudget,
     MAX_WITNESS_POLL_ATTEMPTS, MAX_WITNESS_SUBMISSION_ATTEMPTS,
 };
-use pqvcs_server_core::rec_codec::TypedId;
-use pqvcs_server_core::time::TimeIntervalMs;
-use pqvcs_server_core::witness_intake_reconciliation::{
+use pqvcs_server_proofs::witness_intake_reconciliation::{
     MonitorCheckQuorum, PairClockObservation, ProtectedWriteDecision, ProtectedWriteRefusal,
     ReconciliationMutationOutcome, ReconciliationPaths, WitnessGossip, WitnessGossipOutcome,
     WitnessIntakeReconciliation, WitnessIntakeReconciliationPin, WitnessedPairHead,
 };
-use pqvcs_server_core::witness_quorum::WitnessQuorumReport;
+use pqvcs_server_proofs::witness_quorum::WitnessQuorumReport;
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
+    RetentionTerms, TransferChoices, TransferKind,
+};
 
 use crate::common::encoding::{base64_encode, sha384_array};
 use crate::common::publication::{
@@ -211,7 +215,7 @@ fn strict_test_operator(statement: &StrictWitnessV1) -> Option<u8> {
 
 fn strict_statement_preimage(statement: &StrictWitnessV1) -> Vec<u8> {
     let mut out = b"m6-test-strict-statement/v1\0".to_vec();
-    out.extend(b(pqvcs_server_core::wire::profile_id(
+    out.extend(b(pqvcs_server_foundation::wire::profile_id(
         statement.header.profile,
     )));
     out.extend(b(&statement.header.algorithm));
@@ -326,7 +330,7 @@ fn typed_id_parts(id: &(Vec<u8>, Vec<u8>)) -> Vec<u8> {
     [b(&id.0), b(&id.1)].concat()
 }
 fn witness_payload(
-    checkpoint: &pqvcs_server_core::checkpoint_v2::CheckpointV2,
+    checkpoint: &pqvcs_server_identity::checkpoint_v2::CheckpointV2,
     payload_id: &[u8],
     operator: u8,
     note_digest: &[u8],
@@ -636,7 +640,7 @@ fn open_and_complete(
 ) -> (
     HostedWitnessRequest,
     WitnessQuorumReport,
-    pqvcs_server_core::hosted_witness::HostedWitnessReceipt,
+    pqvcs_server_proofs::hosted_witness::HostedWitnessReceipt,
 ) {
     let report = publish_report(fixture);
     let request = witness_request(b"wit-req-1", &report);
@@ -667,7 +671,7 @@ fn open_and_complete(
 pub(crate) fn positive_receipt_for_journey() -> (
     HostedWitnessRequest,
     WitnessQuorumReport,
-    pqvcs_server_core::hosted_witness::HostedWitnessReceipt,
+    pqvcs_server_proofs::hosted_witness::HostedWitnessReceipt,
     Vec<u8>,
 ) {
     let mut fixture = fixture();
@@ -1361,7 +1365,7 @@ fn m6_witness_caller_asserted_prior_operator_set_blocks_new_receipt() {
 
 fn replay_receipt_offline(
     fixture: &Fixture,
-    receipt: &pqvcs_server_core::hosted_witness::HostedWitnessReceipt,
+    receipt: &pqvcs_server_proofs::hosted_witness::HostedWitnessReceipt,
 ) {
     let mut replay_fs = SimFs::new();
     let strict_refs: Vec<&[u8]> = receipt.strict_items.iter().map(Vec::as_slice).collect();

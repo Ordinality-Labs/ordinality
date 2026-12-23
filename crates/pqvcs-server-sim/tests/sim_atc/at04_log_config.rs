@@ -1,9 +1,17 @@
 use crate::common::{config, digest, domain, genesis_pin, log_id, repo_log_id};
-use pqvcs_server_core::{
-    AuthorityDomainId, AuthorityEra, BoundedEffects, ConfigInsertion, Core, CoreEvent, CoreLimits,
-    DomainError, Effect, ExternalLogPin, GenesisPin, HeadroomCharge, LandBegin, LogConfig,
-    LogConfigBook, LogId, LogKind, ObligationId, ObligationInput, ObligationKind, OperationId,
-    Profile, ProfileSet, RefusalReason, RepoLogId, SignRequestId, ValidatedLogConfig, WorkCharge,
+use pqvcs_server_error::error::{DomainError, RefusalReason};
+use pqvcs_server_foundation::config::{
+    AuthorityEra, ConfigInsertion, ExternalLogPin, LogConfig, LogConfigBook, LogKind, Profile,
+    ProfileSet, ValidatedLogConfig,
+};
+use pqvcs_server_foundation::id::{
+    AuthorityDomainId, GenesisPin, LogId, OperationId, RepoLogId, SignRequestId,
+};
+use pqvcs_server_governance::machine::{
+    BoundedEffects, Core, CoreEvent, CoreLimits, Effect, LandBegin,
+};
+use pqvcs_server_ops::unpublished_work::{
+    HeadroomCharge, ObligationId, ObligationInput, ObligationKind, WorkCharge,
 };
 
 fn variant_config(
