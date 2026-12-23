@@ -11,29 +11,29 @@ use std::process::Command;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::{HostedPolicyRelease, Signable, SignedRecord, StoredRecord};
-use pqvcs_server_core::change_proof::{
-    canonical_policy_digest, decode, sha384, ProofEnvelope, RecordKind,
-};
-use pqvcs_server_core::hosted_archive::{
+use pqvcs_server_hosted::hosted_archive::{
     decode_export_package, preview_proof_set, ArchiveObjectInput, ArchiveObjectKind,
     HostedArchiveService, ProofSetInput,
 };
-use pqvcs_server_core::hosted_enrollment::{
-    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
-    LocalEnrollmentPin, RetentionTerms, SyncHealth, TransferChoices, TransferKind,
-};
-use pqvcs_server_core::hosted_policy::{
-    evaluate_policy_activation, AuthenticatedPolicyRelease, HostedPolicyReleaseFacts,
-    PolicyActivationDecision, PolicyActivationPins,
-};
-use pqvcs_server_core::hosted_review::{
+use pqvcs_server_hosted::hosted_review::{
     FailureProjection, HostedReviewError, IngestOutcome, ProofIngest, QueueItemKind, QueueOutcome,
     RefusalReportSubmission, ReviewPolicyPin, ReviewState, ServiceProjection, SharedExceptionQueue,
 };
-use pqvcs_server_core::hosted_scope::{
+use pqvcs_server_hosted::hosted_scope::{
     HostOutcome, HostedCaller, HostedRequestId, HostedScopeService, ScopedPolicyRelease,
 };
+use pqvcs_server_proofs::change_proof::{
+    canonical_policy_digest, decode, sha384, ProofEnvelope, RecordKind,
+};
 use pqvcs_server_sim::SimArchiveStore;
+use pqvcs_wire::hosted_enrollment::{
+    EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
+    LocalEnrollmentPin, RetentionTerms, SyncHealth, TransferChoices, TransferKind,
+};
+use pqvcs_wire::hosted_policy::{
+    evaluate_policy_activation, AuthenticatedPolicyRelease, HostedPolicyReleaseFacts,
+    PolicyActivationDecision, PolicyActivationPins,
+};
 use serde_json::{json, Map, Value};
 
 use super::m6_export::{

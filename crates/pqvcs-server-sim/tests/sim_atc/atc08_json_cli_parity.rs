@@ -1,15 +1,15 @@
 //! AT-C08 evidence for M4 task 4.16 JSON and CLI parity.
 
-use pqvcs_server_core::cli_parity::{
+use pqvcs_server_admission::cli_parity::{
     CliOutputPayload, CliParityError, CliPayloadShape, CliStream, CliStreamEvent, CliVerbInventory,
     CliVerbSpec,
 };
-use pqvcs_server_core::client_land_sync::{
-    classify_land_outcome, LandNextAction, LandRetryPolicy, LandTransportOutcome,
-};
-use pqvcs_server_core::status_mapping::{
+use pqvcs_server_admission::status_mapping::{
     cli_result_for_land_next_action, cli_result_for_offline_verification, BoundedRetryAfter,
     OfflineUnverifiedCause, OfflineVerificationOutcome, CLI_EXIT_TRANSIENT, CLI_EXIT_UNVERIFIED,
+};
+use pqvcs_server_hosted::client_land_sync::{
+    classify_land_outcome, LandNextAction, LandRetryPolicy, LandTransportOutcome,
 };
 
 fn inventory() -> CliVerbInventory {

@@ -1207,7 +1207,6 @@ if command -v cargo-nextest >/dev/null 2>&1; then
             e5_exclude=(
                 --exclude pqvcs-server-admission
                 --exclude pqvcs-server-concealment
-                --exclude pqvcs-server-core
                 --exclude pqvcs-server-foundation
                 --exclude pqvcs-server-governance
                 --exclude pqvcs-server-hosted

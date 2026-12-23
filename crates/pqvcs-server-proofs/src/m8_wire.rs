@@ -11,11 +11,11 @@ use crate::change_proof::{
     evaluate_at_with_objects, DigestDomain, PccValue, ProofEnvelope, ProofRecord, ProofVerdict,
     RecordKind, RefusalCode, PCC_V2_MAX_BYTES,
 };
-use crate::protected_proof::{
+use pqvcs_server_ops::protected_proof::{
     WitnessEvidenceDescriptor, MAX_EVIDENCE_DESCRIPTOR_BYTES, MAX_EVIDENCE_ENTRIES,
     MAX_EVIDENCE_OBJECT_BYTES,
 };
-use crate::roster_transition::{
+use pqvcs_wire::roster_transition::{
     RosterTransition, SignedTransitionPackage, MAX_TRANSITION_BYTES, MAX_TRANSITION_EVIDENCE_BYTES,
     MAX_TRANSITION_PACKAGE_BYTES, MAX_TRANSITION_TARGET_BYTES,
 };
@@ -307,7 +307,7 @@ fn m8_wire_field15_nonempty_canonical_reconciliation_is_replayed() {
     ));
 
     let state = affirmative_state_bytes();
-    let now = crate::time::TimeIntervalMs::new(1_010, 1_010).unwrap();
+    let now = pqvcs_server_foundation::time::TimeIntervalMs::new(1_010, 1_010).unwrap();
     let replay = crate::witness_intake_reconciliation::evaluate_canonical_state_bytes(
         &state, now, [0x44; 48], 7,
     )
@@ -318,13 +318,13 @@ fn m8_wire_field15_nonempty_canonical_reconciliation_is_replayed() {
 fn affirmative_state_bytes() -> Vec<u8> {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use crate::rec_codec::{HashAlg, TypedId};
-    use crate::time::TimeIntervalMs;
     use crate::witness_intake_reconciliation::{
         CheckClock, DurableState, HeadEvidence, IntakeObligation, MonitorCheckQuorum,
         ObligationClock, ObligationCoverage, ObligationKey, ObligationRecord, PairClock,
         WitnessIntakeReconciliationPin, WitnessedPairHead,
     };
+    use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+    use pqvcs_server_foundation::time::TimeIntervalMs;
 
     let id = |fill: u8| TypedId {
         alg: HashAlg::Sha384,
@@ -509,7 +509,7 @@ fn m8_wire_transition_nested_field_bounds_are_inclusive() {
 
     for (limit, select) in [
         (MAX_TRANSITION_TARGET_BYTES, 0usize),
-        (crate::signer_roster::MAX_ORIGIN_BYTES, 1usize),
+        (pqvcs_wire::signer_roster::MAX_ORIGIN_BYTES, 1usize),
     ] {
         let mut exact = transition.clone();
         let bytes = vec![b'x'; limit];
@@ -558,15 +558,15 @@ fn m8_wire_transition_nested_field_bounds_are_inclusive() {
 
 #[test]
 fn m8_wire_reconciliation_state_and_pin_bounds_are_inclusive() {
-    use crate::rec_codec::HashAlg;
     use crate::witness_intake_reconciliation::{
         WitnessIntakeReconciliationPin, MAX_ROSTER_OPERATORS,
     };
+    use pqvcs_server_foundation::rec_codec::HashAlg;
 
     let mut pin = WitnessIntakeReconciliationPin {
         domain: [1; 16],
         account: [2; 16],
-        origin: vec![b'o'; crate::signer_roster::MAX_ORIGIN_BYTES],
+        origin: vec![b'o'; pqvcs_wire::signer_roster::MAX_ORIGIN_BYTES],
         roster_hash: [3; 48],
         roster_epoch: 0,
         roster_operators: (0..MAX_ROSTER_OPERATORS)

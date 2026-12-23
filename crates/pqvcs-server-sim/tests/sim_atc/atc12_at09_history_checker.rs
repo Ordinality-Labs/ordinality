@@ -1,18 +1,18 @@
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::history_checker::{
+use pqvcs_server_admission::history_checker::{
     check_real_process_record, HistoryCheckOutcome, HistoryCheckerLimits, HistoryContradictionKind,
     HistoryInconclusiveDimension,
 };
-use pqvcs_server_core::prepare::{HeadPosition, IfMatch};
-use pqvcs_server_core::real_process_recorder::{
+use pqvcs_server_admission::real_process_recorder::{
     decode_real_process_history, InvocationCapture, InvocationOperation, PostRecoveryReadCapture,
     PostRecoveryReadKind, RealProcessCompletion, RealProcessIdentity, RealProcessRecorder,
     RealProcessRecorderLimits, RealProcessRecorderPaths, RealProcessRequestId, RealProcessRole,
     ResponseCapture, ResponseObservation, RestartCapture, RestartCause, WitnessBoundDimension,
 };
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::request_index::RequestToken;
-use pqvcs_server_core::storage::StoragePath;
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_governance::request_index::RequestToken;
+use pqvcs_server_hosted::prepare::{HeadPosition, IfMatch};
+use pqvcs_server_ops::envelope_v2::NativeHash;
 use pqvcs_server_sim::SimFs;
 
 use crate::common::fill_id as typed_id;
@@ -23,8 +23,8 @@ fn head(index: u64, fill: u8) -> HeadPosition {
     }
 }
 
-fn metadata() -> pqvcs_server_core::real_process_recorder::RealProcessRunMetadata {
-    pqvcs_server_core::real_process_recorder::RealProcessRunMetadata {
+fn metadata() -> pqvcs_server_admission::real_process_recorder::RealProcessRunMetadata {
+    pqvcs_server_admission::real_process_recorder::RealProcessRunMetadata {
         run_id: [0x71; 16],
         profile: b"AT-C12/AT-09-history-checker".to_vec(),
         run_seed: b"history-checker-seed-0001".to_vec(),

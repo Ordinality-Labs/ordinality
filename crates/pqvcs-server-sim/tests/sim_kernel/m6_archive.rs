@@ -8,24 +8,24 @@ use std::collections::BTreeSet;
 use crate::common::m6_signed_proof::{
     forge_zeroed_expired_proof, signed_agent_proof_for_scope, SignedM6Proof, POSITIVE_PROOF,
 };
-use pqvcs_server_core::change_proof::{
-    decode, encode, evaluate, publication_digest, sha384, PccValue, ProofVerdict, RecordKind,
-};
-use pqvcs_server_core::error::StorageFailure;
-use pqvcs_server_core::hosted_archive::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_hosted::hosted_archive::{
     decode_export_package, preview_proof_set, ArchiveObjectInput, ArchiveObjectKind,
     ArchiveReceipt, HostedArchiveError, HostedArchiveService, HostedArchiveStore, ProofSetInput,
     EXPORT_PACKAGE_TAG, MAX_ARCHIVE_OBJECTS_PER_PROOF, MAX_ARCHIVE_REQUEST_BYTES,
     MAX_OUTSTANDING_ARCHIVE_JOBS,
 };
-use pqvcs_server_core::hosted_enrollment::{
+use pqvcs_server_hosted::hosted_scope::{
+    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
+};
+use pqvcs_server_proofs::change_proof::{
+    decode, encode, evaluate, publication_digest, sha384, PccValue, ProofVerdict, RecordKind,
+};
+use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
+use pqvcs_wire::hosted_enrollment::{
     EnrollmentPreview, EvidenceClass, HostedGrant, HostedRepositoryIdentity, HostedScope,
     RetentionTerms, TransferChoices, TransferKind,
 };
-use pqvcs_server_core::hosted_scope::{
-    HostOutcome, HostedCaller, HostedRequestId, HostedScopeService,
-};
-use pqvcs_server_sim::{SimArchiveOperation, SimArchiveStore};
 
 const ADMIN_A: [u8; 16] = [10; 16];
 const CLIENT_A1: [u8; 16] = [11; 16];
@@ -277,7 +277,7 @@ fn pending_parent_sync_archive(
     (archive, store, input)
 }
 
-fn exported_proof_bytes(artifact: &pqvcs_server_core::hosted_archive::ExportArtifact) -> Vec<u8> {
+fn exported_proof_bytes(artifact: &pqvcs_server_hosted::hosted_archive::ExportArtifact) -> Vec<u8> {
     let decoded = decode_export_package(&artifact.bytes).unwrap();
     decoded
         .proof_sets
@@ -1404,7 +1404,7 @@ fn enroll_peer_proof_scope(
     request_id: &str,
     admin_id: [u8; 16],
     client_id: [u8; 16],
-    trust_anchors: pqvcs_server_core::change_proof::ProofTrustAnchors,
+    trust_anchors: pqvcs_server_proofs::change_proof::ProofTrustAnchors,
 ) -> (HostedScope, HostedCaller) {
     let scope = proof_scope(team_id);
     let initial = vec![(admin_id, admin_grants()), (client_id, client_grants())];

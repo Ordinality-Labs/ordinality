@@ -1,14 +1,14 @@
 //! Integration evidence tests for the M4 task-7.5 independent acceptance checker.
 
-use pqvcs_server_core::conformance_index::{
+use pqvcs_server_qualification::conformance_index::{
     FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256, FD15_GENERATOR_VERSION, FD15_INPUTS_SHA256,
 };
-use pqvcs_server_core::contract_vector_checkpoint::{
+use pqvcs_server_qualification::contract_vector_checkpoint::{
     IndependentProducer, VectorFamilyCoverage, REQUIRED_GENERATOR_SCRIPT, REQUIRED_VECTOR_FAMILIES,
     SELECTED_HEADER,
 };
-use pqvcs_server_core::evidence_gate::{FreezeTree, HostPlatform};
-use pqvcs_server_core::independent_acceptance::{
+use pqvcs_server_qualification::evidence_gate::{FreezeTree, HostPlatform};
+use pqvcs_server_qualification::independent_acceptance::{
     evaluate_independent_acceptance, CorpusAcceptance, DesignChangeEvidence, GuidePublication,
     HeaderCoverage, IndependentAcceptanceError, IndependentAcceptancePacket, ModelReviewImpact,
     NativeHeaderRole, PlatformAcceptanceRun, PrerequisiteEvidence, PublisherFacts,
@@ -106,11 +106,11 @@ fn corpus() -> CorpusAcceptance<'static> {
         positive_cases: 24,
         negative_cases: 36,
         mutation_manifest_rows: 36,
-        registry_rows: pqvcs_server_core::conformance_index::m4_conformance_manifest()
+        registry_rows: pqvcs_server_qualification::conformance_index::m4_conformance_manifest()
             .expect("registry compiles")
             .rows()
             .count(),
-        supported_tags: pqvcs_server_core::decoder_corpus::m4_decoder_corpus()
+        supported_tags: pqvcs_server_qualification::decoder_corpus::m4_decoder_corpus()
             .expect("decoder corpus compiles")
             .targets()
             .count(),
@@ -284,7 +284,7 @@ fn valid_packet(changed: bool) -> IndependentAcceptancePacket<'static> {
 
 fn incomplete(
     packet: &IndependentAcceptancePacket<'_>,
-) -> pqvcs_server_core::independent_acceptance::IndependentAcceptanceIncomplete {
+) -> pqvcs_server_qualification::independent_acceptance::IndependentAcceptanceIncomplete {
     match evaluate_independent_acceptance(freeze(), packet) {
         Err(IndependentAcceptanceError::Incomplete(report)) => *report,
         Ok(_) => panic!("independent acceptance mutant unexpectedly verified"),

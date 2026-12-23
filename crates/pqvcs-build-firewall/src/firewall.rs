@@ -1121,7 +1121,6 @@ fn is_production_scan_target(name: &str) -> bool {
             | "pqvcs-cli"
             | "pqvcs-server-admission"
             | "pqvcs-server-concealment"
-            | "pqvcs-server-core"
             | "pqvcs-server-error"
             | "pqvcs-server-foundation"
             | "pqvcs-server-governance"
@@ -1283,7 +1282,6 @@ fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violati
     for crate_name in [
         "pqvcs-server-admission",
         "pqvcs-server-concealment",
-        "pqvcs-server-core",
         "pqvcs-server-error",
         "pqvcs-server-foundation",
         "pqvcs-server-governance",
@@ -1512,7 +1510,7 @@ mod tests {
 
     fn core_source(text: &str) -> SourceFile {
         SourceFile {
-            path: PathBuf::from("/workspace/crates/pqvcs-server-core/src/lib.rs"),
+            path: PathBuf::from("/workspace/crates/pqvcs-server-foundation/src/lib.rs"),
             text: text.to_owned(),
         }
     }
@@ -1945,7 +1943,7 @@ mod tests {
                 "tokio",
                 forbidden(
                     BoundaryRule::ServerCore,
-                    "pqvcs-server-core",
+                    "pqvcs-server-foundation",
                     "tokio",
                     "Tokio/async runtime",
                 ),
@@ -1954,21 +1952,21 @@ mod tests {
                 "rusqlite",
                 forbidden(
                     BoundaryRule::AuthoritativePath,
-                    "pqvcs-server-core",
+                    "pqvcs-server-foundation",
                     "rusqlite",
                     "database/HTTP3/gRPC",
                 ),
             ),
         ] {
             let mut metadata = fixture();
-            add_workspace(&mut metadata, "pqvcs-server-core");
+            add_workspace(&mut metadata, "pqvcs-server-foundation");
             let id = add_registry(&mut metadata, dependency, "1.0.0");
-            add_edge(&mut metadata, "pqvcs-server-core", &id, KIND_NORMAL);
+            add_edge(&mut metadata, "pqvcs-server-foundation", &id, KIND_NORMAL);
             assert_has(&analyze(&metadata, std::slice::from_ref(&safe)), expected);
         }
 
         let mut metadata = fixture();
-        add_workspace(&mut metadata, "pqvcs-server-core");
+        add_workspace(&mut metadata, "pqvcs-server-foundation");
         let unsafe_root = core_source("pub fn core() {}\n");
         assert_has(
             &analyze(&metadata, std::slice::from_ref(&unsafe_root)),
@@ -2113,7 +2111,7 @@ mod tests {
         ));
         let kernel_dir = temp_root.join("crates/pqvcs-kernel");
         let sim_dir = temp_root.join("crates/pqvcs-server-sim");
-        let core_dir = temp_root.join("crates/pqvcs-server-core");
+        let core_dir = temp_root.join("crates/pqvcs-server-foundation");
         let bench_dir = temp_root.join("crates/pqvcs-bench");
 
         fs::create_dir_all(kernel_dir.join("src")).unwrap();
@@ -2137,13 +2135,13 @@ mod tests {
 
         let mut metadata = fixture();
         add_workspace(&mut metadata, "pqvcs-server-sim");
-        add_workspace(&mut metadata, "pqvcs-server-core");
+        add_workspace(&mut metadata, "pqvcs-server-foundation");
         add_workspace(&mut metadata, "pqvcs-bench");
 
         for (name, dir) in [
             ("pqvcs-kernel", &kernel_dir),
             ("pqvcs-server-sim", &sim_dir),
-            ("pqvcs-server-core", &core_dir),
+            ("pqvcs-server-foundation", &core_dir),
             ("pqvcs-bench", &bench_dir),
         ] {
             let id = workspace_id(name);

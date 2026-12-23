@@ -4,31 +4,32 @@
 use std::collections::VecDeque;
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::config::Profile;
-use pqvcs_server_core::delivery_predicate::VerifiedFinalityCursor;
-use pqvcs_server_core::group_boundary::StorageRole;
-use pqvcs_server_core::group_install::GroupInstaller;
-use pqvcs_server_core::http_request::{
-    BodyId, Ctx, HashAlgorithm, HttpRequest, Method, SignatureAlgorithm, SignedHeader,
-};
-use pqvcs_server_core::landing_status_routing::{
+use pqvcs_server_admission::delivery_predicate::VerifiedFinalityCursor;
+use pqvcs_server_admission::group_install::GroupInstaller;
+use pqvcs_server_admission::idempotent_status::{IdempotentStatusError, IdempotentStatusIndex};
+use pqvcs_server_admission::landing_status_routing::{
     encode_status_body, encode_submit_body, map_status_lane_error, route_authenticated_lookup,
     route_authenticated_submit, AdmissionProbe, BoundedWait, DurableHold, HoldReason,
     InstalledLanding, LandingAttemptRef, LandingRouteInput, LandingRouteOutcome,
     LandingRoutingError, LandingStatusBody, LandingStatusKind, LandingStatusLane,
     LandingSubmitBody, LANDING_STATUS_MEDIA_TYPE, LANDING_STATUS_ROUTE, LANDING_SUBMIT_ROUTE,
 };
-use pqvcs_server_core::status_mapping::{
+use pqvcs_server_admission::status_mapping::{
     cli_result_for_landing_response, cli_result_for_offline_verification, cli_result_for_transient,
     public_http_error_for_transient, BoundedRetryAfter, CliNextAction, OfflineUnverifiedCause,
     OfflineVerificationOutcome, TransientFailure, TransientKind, CLI_EXIT_HELD_QUARANTINE,
     CLI_EXIT_SECRET, CLI_EXIT_SUCCESS, CLI_EXIT_TRANSIENT, CLI_EXIT_UNVERIFIED,
     PUBLIC_UNVERIFIED_CODE,
 };
-use pqvcs_server_core::{
-    CasStore, IdempotentStatusError, IdempotentStatusIndex, RequestIndex, RequestIntent,
-    RequestScope, RequestToken,
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_governance::request_index::{
+    RequestIndex, RequestIntent, RequestScope, RequestToken,
 };
+use pqvcs_server_identity::http_request::{
+    BodyId, Ctx, HashAlgorithm, HttpRequest, Method, SignatureAlgorithm, SignedHeader,
+};
+use pqvcs_server_ops::cas::CasStore;
+use pqvcs_server_ops::group_boundary::StorageRole;
 use pqvcs_server_sim::{SimFs, SimStorageFs};
 
 use crate::common::delivery::{covering_cursor, installed_group, Rfc9162Roots};
@@ -116,7 +117,10 @@ impl LandingStatusLane for RealStatusLane<'_> {
         scope: RequestScope,
         token: RequestToken,
         canonical_payload: &[u8],
-    ) -> Result<Option<pqvcs_server_core::StoredStatusOutcome>, LandingRoutingError> {
+    ) -> Result<
+        Option<pqvcs_server_admission::idempotent_status::StoredStatusOutcome>,
+        LandingRoutingError,
+    > {
         self.index
             .lookup_outcome(self.installer, scope, token, canonical_payload)
             .map_err(status_lane_error)
@@ -126,7 +130,8 @@ impl LandingStatusLane for RealStatusLane<'_> {
         &mut self,
         intent: &RequestIntent,
         completion: &InstalledLanding,
-    ) -> Result<pqvcs_server_core::StoredStatusOutcome, LandingRoutingError> {
+    ) -> Result<pqvcs_server_admission::idempotent_status::StoredStatusOutcome, LandingRoutingError>
+    {
         self.index
             .finish_outcome(
                 self.installer,
@@ -161,7 +166,7 @@ impl ScriptedAdmission {
     }
 }
 
-impl pqvcs_server_core::landing_status_routing::LandingAdmissionLane for ScriptedAdmission {
+impl pqvcs_server_admission::landing_status_routing::LandingAdmissionLane for ScriptedAdmission {
     fn begin_or_repeat(
         &mut self,
         _intent: &RequestIntent,
@@ -461,7 +466,7 @@ fn at08_atc08_negative_token_payload_mutant_is_422_with_unchanged_durable_state(
 
 fn submit_response_once(
     probe: AdmissionProbe,
-) -> Box<pqvcs_server_core::landing_status_routing::LandingHttpResponse> {
+) -> Box<pqvcs_server_admission::landing_status_routing::LandingHttpResponse> {
     let role = StorageRole::A;
     let (mut installer, _group) = installed_group(role);
     let mut status = status_index(SimStorageFs::new());

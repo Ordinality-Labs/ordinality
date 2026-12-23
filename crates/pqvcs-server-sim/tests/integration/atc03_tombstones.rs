@@ -2,11 +2,14 @@
 
 use crate::common::closure_backup::{fixture, paths, verification_input, HASHER};
 use crate::common::tombstones::*;
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::{
-    CasNonce, CasStore, ClosureBackupError, ClosureBackupStore, Digest48, ObjectHasher,
-    RetentionEvidence, StorageFailure, TombstoneAccessOperation, TombstoneError, TombstoneStore,
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_hosted::closure_backup::{ClosureBackupError, ClosureBackupStore};
+use pqvcs_server_hosted::tombstones::{
+    RetentionEvidence, TombstoneAccessOperation, TombstoneError, TombstoneStore,
 };
+use pqvcs_server_ops::cas::{CasNonce, CasStore, ObjectHasher};
 use pqvcs_server_sim::{SimStorageFs, SimStorageOperation};
 
 use crate::common::{AcceptMarkers, FoldHasher};
@@ -29,7 +32,7 @@ fn tombstone_store() -> TombstoneStore<SimStorageFs> {
 
 fn initialized_store() -> (
     TombstoneStore<SimStorageFs>,
-    pqvcs_server_core::TombstonePin,
+    pqvcs_server_hosted::tombstones::TombstonePin,
 ) {
     let mut store = tombstone_store();
     let pin = store.initialize(&HASHER).expect("initialize tombstone log");
@@ -38,9 +41,12 @@ fn initialized_store() -> (
 
 fn append_first(
     store: &mut TombstoneStore<SimStorageFs>,
-    empty: &pqvcs_server_core::TombstonePin,
-    object_id: &pqvcs_server_core::rec_codec::TypedId,
-) -> (Vec<u8>, pqvcs_server_core::TombstoneAppendReport) {
+    empty: &pqvcs_server_hosted::tombstones::TombstonePin,
+    object_id: &pqvcs_server_foundation::rec_codec::TypedId,
+) -> (
+    Vec<u8>,
+    pqvcs_server_hosted::tombstones::TombstoneAppendReport,
+) {
     let first = authorization(object_id);
     let report = store
         .append(&pins(empty.clone()), &first, &HASHER)
@@ -328,7 +334,7 @@ fn atc03_hold_before_unlink_blocks_purge_and_partial_remains_uncertified() {
     let state = replayed.state(&object_id).expect("partial state");
     assert_eq!(
         state.status,
-        pqvcs_server_core::TombstoneStatus::PartialOrUnknown
+        pqvcs_server_hosted::tombstones::TombstoneStatus::PartialOrUnknown
     );
     assert!(!state.status.is_complete_at_cut());
     assert!(replayed
