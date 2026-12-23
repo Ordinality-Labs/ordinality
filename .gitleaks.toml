@@ -41,3 +41,10 @@ condition = "AND"
 commits = ["bc8839ef569ec13b4f801c886cca3a0821876943"]
 paths = ['''^crates/pqvcs-evidence-gate-adapter/tests/cli_smoke\.rs$''']
 regexes = ['''abcdef0123456789''', '''fedcba9876543210''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic test key literals in commit 49fe5df"
+condition = "AND"
+commits = ["49fe5dff4f8e20dcba81b7e76de7d9107808a465"]
+paths = ['''^crates/pqvcs-evidence-gate-adapter/tests/common/mod\.rs$''']
+regexes = ['''abcdef0123456789''', '''fedcba9876543210''']

@@ -17,3 +17,9 @@ name = "fake_git"
 path = "src/fake_git.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "probe_git"
+path = "src/probe_git.rs"
+test = false
+bench = false

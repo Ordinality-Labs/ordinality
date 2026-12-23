@@ -373,7 +373,7 @@ one by payload hash. Fields after the header:
 
 | # | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
-| 1 | operation type | `u64` | none. M1 fixes the field; M2 and M3 define the operation codes in [docs/m2/format.md](../m2/format.md) and `crates/pqvcs-kernel/src/record/localop.rs`. |
+| 1 | operation type | `u64` | none. M1 fixes the field; [docs/m2/format.md](../m2/format.md) and [docs/m3/format.md](../m3/format.md) document operation codes 1 through 16, matching `crates/pqvcs-kernel/src/record/localop.rs`. |
 | 2 | repository ID | `bytes` | none |
 | 3 | signer Key_ID | `bytes` | exactly 48. A device key, or an agent key for an agent run. |
 | 4 | delegation Entry_ID | `bytes`, empty = absent | Absent for people. |
