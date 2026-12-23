@@ -16,7 +16,7 @@
 /// then the three M3 tags (`.kiro/specs/m3-colocated-git/design.md`, "Data Models"),
 /// then the M5 Agent_Change_Warrant tag (`docs/m5/design.md`, "Agent Change Warrant"),
 /// then the two M5 hosted-policy adapter tags.
-pub const TAGS: [&str; 31] = [
+pub const TAGS: [&str; 32] = [
     "pqvcs/blob/v1",
     "pqvcs/chunk/v1",
     "pqvcs/manifest/v1",
@@ -37,6 +37,7 @@ pub const TAGS: [&str; 31] = [
     "pqvcs/change/v1",
     "pqvcs/view/v1",
     "pqvcs/view/v2",
+    "pqvcs/view/v3",
     "pqvcs/conflict/v1",
     "pqvcs/conflict/v2",
     "pqvcs/storedrecord/v1",
