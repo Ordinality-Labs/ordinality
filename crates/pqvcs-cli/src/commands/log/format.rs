@@ -337,3 +337,11 @@ pub(super) fn imported_agent_fields(
     }
     Some(fields)
 }
+
+pub(super) fn is_mine_revision(idx: &OpIndex, id: &ObjectId, you: Option<&KeyId>) -> bool {
+    if let Some(op) = idx.creator(id) {
+        return op.run.is_none() && you == Some(&op.signer);
+    }
+    idx.imported_creator(id)
+        .is_some_and(|imp| imp.run.is_none() && you == Some(&imp.signer))
+}

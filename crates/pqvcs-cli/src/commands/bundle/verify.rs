@@ -17,7 +17,9 @@
 //!    delegator.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use pqvcs_kernel::crypto::{KeyId, Profile as KernelProfile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
@@ -44,6 +46,7 @@ use crate::commands::verify::{SignerKind, VerifiedSigner};
 use crate::commands::verify_output::ObjectKindCounts;
 use crate::display::escape;
 use crate::error::CliError;
+use crate::repo::Repo;
 use crate::trust::TrustStore;
 use crate::wc::tree::TreeCache;
 
@@ -829,4 +832,135 @@ fn verify_bundle_agent_scopes(
         }
     }
     Ok(())
+}
+
+/// Verifies `.ord/bundles/*.ordb` provenance archives whenever the log
+/// contains `BUNDLE_IMPORT` operations or bundle archives exist on disk.
+///
+/// Records the first verification failure into `first_err` (keeping the
+/// earliest operation position) and returns all verified imported signers.
+pub(crate) fn verify_repo_bundles<'a>(
+    repo: &Repo,
+    ops: impl Iterator<Item = (usize, &'a LocalOperationRecord)>,
+    first_err: &mut Option<(usize, String)>,
+) -> Result<Vec<VerifiedSigner>, CliError> {
+    let ops: Vec<(usize, &LocalOperationRecord)> = ops.collect();
+    let record_err = |first: &mut Option<(usize, String)>, pos: usize, reason: String| {
+        if first.as_ref().is_none_or(|(p, _)| pos < *p) {
+            *first = Some((pos, reason));
+        }
+    };
+    let bundle_ops: Vec<(usize, &LocalOperationRecord)> = ops
+        .iter()
+        .copied()
+        .filter(|(_, rec)| rec.operation_type == op_type::BUNDLE_IMPORT)
+        .collect();
+    let dir = repo.dir().join("bundles");
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if let Some((pos, _)) = bundle_ops.first() {
+                record_err(
+                    first_err,
+                    *pos,
+                    "bundle import operation has no provenance archive in .ord/bundles".to_owned(),
+                );
+            }
+            return Ok(Vec::new());
+        }
+        Err(err) => return Err(io_err(&dir, err)),
+    };
+
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("ordb"))
+        .collect();
+    paths.sort();
+
+    if paths.is_empty() {
+        if let Some((pos, _)) = bundle_ops.first() {
+            record_err(
+                first_err,
+                *pos,
+                "bundle import operation has no provenance archive in .ord/bundles".to_owned(),
+            );
+        }
+        return Ok(Vec::new());
+    }
+
+    let empty_trust = TrustStore::default();
+    let mut covered_revs: HashSet<ObjectId> = HashSet::new();
+    let mut imported_signers: Vec<VerifiedSigner> = Vec::new();
+    let first_bundle_pos = bundle_ops.first().map_or(ops.len(), |(p, _)| *p);
+
+    for path in &paths {
+        match verify_bundle_file(path, &empty_trust) {
+            Ok((_, verified)) => {
+                for rev in &verified.revisions {
+                    covered_revs.insert(rev.revision_id.clone());
+                }
+                imported_signers.extend(verified.signers);
+            }
+            Err(err) => {
+                record_err(
+                    first_err,
+                    first_bundle_pos,
+                    format!("imported bundle provenance failed verification: {err}"),
+                );
+                return Ok(Vec::new());
+            }
+        }
+    }
+
+    // Track locally-created revisions before each BUNDLE_IMPORT op.
+    let mut local_revs: HashSet<ObjectId> = HashSet::new();
+    for &(pos, rec) in &ops {
+        if rec.operation_type == op_type::BUNDLE_IMPORT {
+            for rev in rec.outputs.iter().skip(1) {
+                if !local_revs.contains(rev) && !covered_revs.contains(rev) {
+                    record_err(
+                        first_err,
+                        pos,
+                        format!(
+                            "imported revision {} is not covered by a verified bundle archive",
+                            rev.render()
+                        ),
+                    );
+                    return Ok(Vec::new());
+                }
+            }
+        } else if !matches!(
+            rec.operation_type,
+            op_type::GIT_IMPORT | op_type::GIT_EXPORT
+        ) {
+            for rev in rec.outputs.iter().skip(1) {
+                local_revs.insert(rev.clone());
+            }
+        }
+    }
+
+    Ok(imported_signers)
+}
+
+/// Appends unique imported bundle signers into the repository's verified signer list.
+pub(crate) fn merge_imported_signers(
+    signers: &mut Vec<VerifiedSigner>,
+    imported: Vec<VerifiedSigner>,
+) {
+    for signer in imported {
+        if !signers
+            .iter()
+            .any(|s| s.key_id == signer.key_id && s.kind == signer.kind)
+        {
+            signers.push(signer);
+        }
+    }
+}
+
+pub(crate) fn io_err(path: &Path, source: io::Error) -> CliError {
+    CliError::Io {
+        path: PathBuf::from(path),
+        source,
+    }
 }

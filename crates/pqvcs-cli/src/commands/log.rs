@@ -70,8 +70,9 @@ mod topo;
 pub(super) use format::render_git_operation;
 use format::{
     changed_git_refs, classify_node, collect_conflicts, empty_format_output, format_device_signer,
-    format_imported_signer, imported_agent_fields, is_agent_revision, normalize_op_type,
-    render_export_format, render_local_operation, resolve_render_options, ExportInput,
+    format_imported_signer, imported_agent_fields, is_agent_revision, is_mine_revision,
+    normalize_op_type, render_export_format, render_local_operation, resolve_render_options,
+    ExportInput,
 };
 pub use format::{GraphStyleArg, LogFormat};
 
@@ -1519,10 +1520,7 @@ impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
         if let Some(op) = self.idx.creator(id) {
             return Ok(op.run.is_none() && self.you.as_ref() == Some(&op.signer));
         }
-        Ok(self
-            .idx
-            .imported_creator(id)
-            .is_some_and(|imp| imp.run.is_none() && self.you.as_ref() == Some(&imp.signer)))
+        Ok(is_mine_revision(self.idx, id, self.you.as_ref()))
     }
 
     fn agent_fields(&mut self, id: &ObjectId) -> Result<Option<Vec<String>>, CliError> {
