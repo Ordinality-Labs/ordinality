@@ -160,12 +160,7 @@ fn apply_merge_locked(
 ) -> Result<(), CliError> {
     let plan = (|| -> Result<MergeOutcomePlan, CliError> {
         let view = load_current_view(repo.store(), idx)?;
-        let batch = repo.store().batch();
-        let plan = compute_merge(repo, &batch, idx, &view, args, message, false)?;
-        if matches!(plan, MergeOutcomePlan::Apply { .. }) {
-            batch.finish()?;
-        }
-        Ok(plan)
+        repo.with_store_batch(|batch| compute_merge(repo, batch, idx, &view, args, message, false))
     })()
     .map_err(|e| after_snapshot(snapshot_op, e))?;
 
