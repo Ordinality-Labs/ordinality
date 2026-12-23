@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <title>Ordinality — Try It Locally</title>
+  <link rel="stylesheet" href="./tokens.css">
   <link href="https://fonts.googleapis.com" rel="preconnect">
   <link crossorigin href="https://fonts.gstatic.com" rel="preconnect">
   <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&amp;family=Geist:wght@400;500;600&amp;family=Metrophobic&amp;display=swap" rel="stylesheet">
@@ -22,6 +23,8 @@ globalThis.tailwind.config = {
         'canvas': '#F8FAFC',
         'panel': '#FFFFFF',
         'hairline': '#E2E8F0',
+        'control-border': 'var(--control-border, #64748B)',
+        'control-border-hover': 'var(--control-border-hover, #475569)',
         'ink': '#0F172A',
         'ink-secondary': '#475569',
         'ink-muted': '#64748B',
@@ -96,7 +99,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
         <span class="hidden lg:inline-flex items-center px-3 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] font-label text-label-sm text-[#0F172A]">
           EARLY PREVIEW · APACHE 2.0
         </span>
-        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" class="md:hidden inline-flex items-center justify-center p-2 rounded border border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A]">
+        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" class="md:hidden inline-flex items-center justify-center p-2 rounded border border-control-border hover:border-control-border-hover bg-[#FFFFFF] text-[#0F172A]">
           <span class="material-symbols-outlined text-headline-sm">menu</span>
         </button>
       </div>
@@ -130,10 +133,10 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
           <div class="px-4 py-3 border-b border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap gap-2">
               <button type="button" data-qs="cli" class="qs-tab px-3 py-1.5 rounded bg-[#2151DA] text-[#FFFFFF] font-label text-label-sm transition-colors duration-fast">Local CLI</button>
-              <button type="button" data-qs="git" class="qs-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-[#E2E8F0] text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast">Sync .git Repo</button>
-              <button type="button" data-qs="proof" class="qs-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-[#E2E8F0] text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast">Verify Offline</button>
+              <button type="button" data-qs="git" class="qs-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-control-border hover:border-control-border-hover text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast">Sync .git Repo</button>
+              <button type="button" data-qs="proof" class="qs-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-control-border hover:border-control-border-hover text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast">Verify Offline</button>
             </div>
-            <button id="qs-copy-btn" type="button" aria-label="Copy commands" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#FFFFFF] border border-[#E2E8F0] font-label text-label-sm text-ink-secondary hover:text-[#0F172A] transition-colors duration-fast">
+            <button id="qs-copy-btn" type="button" aria-label="Copy commands" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#FFFFFF] border border-control-border hover:border-control-border-hover font-label text-label-sm text-ink-secondary hover:text-[#0F172A] transition-colors duration-fast">
               <span class="material-symbols-outlined text-body-sm">content_copy</span>
               <span>Copy</span>
             </button>
@@ -275,7 +278,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
       t.addEventListener('click', function () {
         activeQs = t.getAttribute('data-qs');
         document.querySelectorAll('.qs-tab').forEach(function (b) {
-          b.className = 'qs-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-[#E2E8F0] text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast';
+          b.className = 'qs-tab px-3 py-1.5 rounded bg-[#FFFFFF] border border-control-border hover:border-control-border-hover text-ink-secondary hover:text-[#0F172A] font-label text-label-sm transition-colors duration-fast';
         });
         t.className = 'qs-tab px-3 py-1.5 rounded bg-[#2151DA] text-[#FFFFFF] font-label text-label-sm transition-colors duration-fast';
         document.getElementById('qs-box').innerHTML = qsData[activeQs];
