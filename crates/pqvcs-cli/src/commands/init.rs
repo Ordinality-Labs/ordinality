@@ -1,5 +1,6 @@
 //! `ord init [--git | --no-git] [--strict] [--sha512] [<directory>]` (Requirement 6).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -12,10 +13,12 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::save::id_prefix;
 use super::RunContext;
+use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::write_warning;
 use crate::keys::{device_signer, ensure_key_store_outside_repo};
@@ -23,6 +26,9 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{flush_dir, validate_repo_owner, LockMode, Repo};
 use crate::temp_name;
 use crate::wc::scan;
+use crate::wc::tree::{flatten, EmptyDirs};
+
+const KEY_PREFIX_CHARS: usize = 12;
 
 /// Arguments of `ord init`.
 #[derive(Debug, Args)]
@@ -62,7 +68,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
         None => ctx.repo_dir().to_path_buf(),
     };
     prepare_target_dir(&root)?;
-    let target = root.join(".sor");
+    let target = root.join(".ord");
     if exists(&target)? {
         return Err(CliError::RepositoryExists(target));
     }
@@ -81,7 +87,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
             return Err(error);
         }
     };
-    let staged_repo = staging.join(".sor");
+    let staged_repo = staging.join(".ord");
     if let Err(error) = validate_repo_owner(&staged_repo) {
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
@@ -128,8 +134,8 @@ fn prepare_target_dir(root: &Path) -> Result<(), CliError> {
     }
 }
 
-/// Builds the complete `.sor` inside a temporary root. `Repo::init` owns the
-/// empty-layout dance; closing it here lets the finished `.sor` be renamed to
+/// Builds the complete `.ord` inside a temporary root. `Repo::init` owns the
+/// empty-layout dance; closing it here lets the finished `.ord` be renamed to
 /// the real root as one atomic directory entry.
 fn build_repository(
     staging_root: &Path,
@@ -138,7 +144,7 @@ fn build_repository(
     profile: Profile,
 ) -> Result<ObjectId, CliError> {
     let repo = Repo::init(staging_root, hash, profile)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
 
@@ -176,7 +182,7 @@ fn finish_snapshot(
     preflight: Option<crate::git::colocate::PreflightGit>,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let mut stderr = io::stderr();
     let signer = device_signer(&repo, key_store, &mut stderr)?;
     let mut bridge = super::BridgeContext::default();
@@ -203,10 +209,39 @@ fn finish_snapshot(
     } else {
         "off (git unavailable)"
     };
-    write_stdout(&format!(
-        "initialized ord repository\ngit colocation: {git_status}\nnext: ord status, ord save -m \"<message>\", ord verify\n"
-    ))?;
+    let profile = match repo.config().profile {
+        Profile::Default => "default",
+        Profile::Strict => "strict",
+    };
+    let key_prefix: String = hex::encode(signer.key().key_id().as_bytes())
+        .chars()
+        .take(KEY_PREFIX_CHARS)
+        .collect();
+    let tracked_files = count_tracked_files(&repo, &idx)?;
+    let root_shown = escape(repo.root().as_os_str().as_encoded_bytes());
+    let text = format!(
+        "initialized ord repository at {root_shown}\n\
+         \x20 git colocation: {git_status}\n\
+         \x20 signing profile: {profile}\n\
+         \x20 device key: {key_prefix}\n\
+         \x20 tracked files: {tracked_files}\n\
+         next: ord status, ord save -m \"<message>\", ord verify\n"
+    );
+    write_stdout(&text)?;
     super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+}
+
+fn count_tracked_files(repo: &Repo, idx: &OpIndex) -> Result<usize, CliError> {
+    let Some(view_id) = idx.current_view() else {
+        return Ok(0);
+    };
+    let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
+    let change =
+        Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
+    let tree = Tree::decode(&repo.store().get(&change.tree)?).map_err(KernelError::from)?;
+    let mut entries = BTreeMap::new();
+    flatten(repo.store(), &tree, &mut entries, None, EmptyDirs::Omit)?;
+    Ok(entries.len())
 }
 
 /// Preflights Git discovery for `ord init` so an unusable Git binary leaves
@@ -229,7 +264,7 @@ fn colocate_after_init(
 }
 
 fn make_staging_dir(root: &Path) -> Result<PathBuf, CliError> {
-    temp_name::create_temp_dir(root, |suffix| format!(".sor-init-{suffix}"))
+    temp_name::create_temp_dir(root, |suffix| format!(".ord-init-{suffix}"))
         .map_err(|(path, source)| io_error(&path, source))
 }
 

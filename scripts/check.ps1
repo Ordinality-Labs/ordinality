@@ -118,6 +118,9 @@ $hadM7OfflineProbeNonce = Test-Path Env:ORD_M7_OFFLINE_PROBE_NONCE
 $originalM7OfflineProbeNonce = $env:ORD_M7_OFFLINE_PROBE_NONCE
 $offlineProbeReceiptPath = $null
 $startedSccache = $false
+$staticJobs = @()
+$staticTmpDir = $null
+$script:lastStepExitCode = 0
 
 function Read-CargoConfigRustcWrapper([string]$ConfigPath) {
     try {
@@ -445,15 +448,22 @@ try {
     # - windows_shard (-CiShard <1-N> -CiShardCount <N> -ArchiveFile <path>) runs archive partitions (and EvidenceGate on shard 1).
     $ciStepOwner = @{
         Format = "static"
+        LegacyNames = "static"
+        NoPathAttrs = "static"
+        WildcardReexports = "static"
         FileSizeRatchet = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"
-        StandaloneFormat = "static"
+        WireTables = "static"
+        ConformanceStatic = "static"
+        ConformanceBinary = "lane:E5"
         CliDocsCoverage = "static"
-        M5Corpus = "static"
         M8Lab = "static"
+        M9Corpus = "static"
+        SnapshotTests = "static"
+        SnapshotDrift = "static"
         ArtifactSchemas = "static"
         CheckFmtTests = "static"
         DocHonesty = "static"
@@ -468,10 +478,10 @@ try {
     $isCiMode = $CiBuild -or $CiStatic -or $CiLane -ne "" -or $CiShard -ne 0
     function Test-StepEnabled([string]$name) {
         if ($Worker) {
-            return ($name -in @("Format", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
+            return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
+            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
                 return $false
             }
             return $true
@@ -500,7 +510,9 @@ try {
     $offlinePython = $null
     $offlineRunnerPath = $null
     $offlineRunnerPrefix = $null
-    if ($env:CI) {
+    # CI always sets the runner. Locally on Windows, set it too (when Python exists) so
+    # the M6 offline tests run against the same isolation backend instead of failing closed.
+    if ($env:CI -or ($IsWindows -and (Get-Command python -ErrorAction SilentlyContinue))) {
         $offlinePython = Resolve-PythonCommand "the M7 offline isolation runner"
         $offlineRunnerPath = Join-Path (Get-Location).Path "scripts\m7-offline.py"
         $offlineRunnerPrefix = $offlinePython + ' "' + $offlineRunnerPath + '" run'
@@ -508,20 +520,68 @@ try {
         if (-not $hadM5OfflineRunner) { $env:ORD_M5_OFFLINE_RUNNER = $offlineRunnerPrefix }
     }
 
-    function Step([string]$name, [scriptblock]$cmd) {
-        Write-Host "==> $name" -ForegroundColor Cyan
-        & $cmd
-        if ($LASTEXITCODE -ne 0) {
-            Write-Host "FAILED: $name" -ForegroundColor Red
-            exit $LASTEXITCODE
+    function Restore-SparseRegistryConfig {
+        # Swatinem/rust-cache removes config.json from sparse registry indices.
+        # Restore it before the first Cargo command so warm caches skip fetching.
+        $cargoHome = if ($env:CARGO_HOME) {
+            $env:CARGO_HOME
+        } elseif ($env:USERPROFILE) {
+            Join-Path $env:USERPROFILE ".cargo"
+        } else {
+            Join-Path $HOME ".cargo"
+        }
+        $registryIndexRoot = Join-Path (Join-Path $cargoHome "registry") "index"
+        if (Test-Path -LiteralPath $registryIndexRoot -PathType Container) {
+            foreach ($indexDir in (Get-ChildItem -LiteralPath $registryIndexRoot -Directory -Filter "index.crates.io-*" -ErrorAction SilentlyContinue)) {
+                $cacheDir = Join-Path $indexDir.FullName ".cache"
+                $configPath = Join-Path $indexDir.FullName "config.json"
+                if ((Test-Path -LiteralPath $cacheDir -PathType Container) -and -not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
+                    [IO.File]::WriteAllText($configPath, '{"dl":"https://static.crates.io/crates","api":"https://crates.io"}', [Text.UTF8Encoding]::new($false))
+                }
+            }
         }
     }
 
-    function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd) {
+    function Write-BgStepResult([string]$name, [string]$prefix) {
+        Write-Host "==> $name" -ForegroundColor Cyan
+        $logPath = "$prefix.log"
+        $rcPath = "$prefix.rc"
+        if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+            Get-Content -LiteralPath $logPath | ForEach-Object { Write-Host $_ }
+        }
+        $rc = 1
+        if (Test-Path -LiteralPath $rcPath -PathType Leaf) {
+            $rawRc = ([IO.File]::ReadAllText($rcPath)).Trim()
+            if (-not [int]::TryParse($rawRc, [ref]$rc)) {
+                $rc = 1
+            }
+        }
+        if ($rc -ne 0) {
+            Write-Host "FAILED: $name" -ForegroundColor Red
+            return $rc
+        }
+        return 0
+    }
+
+    function Step([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
+        $script:lastStepExitCode = 0
+        Write-Host "==> $name" -ForegroundColor Cyan
+        & $cmd
+        if ($LASTEXITCODE -ne 0) {
+            $script:lastStepExitCode = $LASTEXITCODE
+            Write-Host "FAILED: $name" -ForegroundColor Red
+            if (-not $NoExit) {
+                exit $LASTEXITCODE
+            }
+        }
+    }
+
+    function Record-CargoJsonUnits([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
         if ([string]::IsNullOrEmpty($ActiveUnitsFile)) {
-            Step $name $cmd
+            Step $name $cmd -NoExit:$NoExit
             return
         }
+        $script:lastStepExitCode = 0
         $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
         if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
             New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
@@ -536,8 +596,11 @@ try {
             $writer.Dispose()
         }
         if ($LASTEXITCODE -ne 0) {
+            $script:lastStepExitCode = $LASTEXITCODE
             Write-Host "FAILED: $name" -ForegroundColor Red
-            exit $LASTEXITCODE
+            if (-not $NoExit) {
+                exit $LASTEXITCODE
+            }
         }
     }
 
@@ -561,19 +624,7 @@ try {
     }
 
     function Ensure-OfflineCargoMetadata {
-        # Swatinem/rust-cache removes config.json from sparse registry indices.
-        # Restore it before probing offline metadata so warm shard caches skip fetching.
-        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-        $registryIndexRoot = Join-Path $cargoHome "registry\index"
-        if (Test-Path -LiteralPath $registryIndexRoot -PathType Container) {
-            foreach ($indexDir in (Get-ChildItem -LiteralPath $registryIndexRoot -Directory -Filter "index.crates.io-*" -ErrorAction SilentlyContinue)) {
-                $cacheDir = Join-Path $indexDir.FullName ".cache"
-                $configPath = Join-Path $indexDir.FullName "config.json"
-                if ((Test-Path -LiteralPath $cacheDir -PathType Container) -and -not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
-                    [IO.File]::WriteAllText($configPath, '{"dl":"https://static.crates.io/crates","api":"https://crates.io"}', [Text.UTF8Encoding]::new($false))
-                }
-            }
-        }
+        Restore-SparseRegistryConfig
         # The offline AT-C20 test reads the full lock graph, including non-Windows
         # crates. Probe offline metadata first so warm shard caches skip fetching.
         $offlineMetadataReady = $false
@@ -661,7 +712,8 @@ try {
     # exits zero for a mistyped filter that matches nothing, and older nextest
     # configurations could be told to pass empty selections; neither may become
     # silent check-script success. Output still streams live through Tee-Object.
-    function Step-TestRun([string]$name, [scriptblock]$cmd) {
+    function Step-TestRun([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
+        $script:lastStepExitCode = 0
         Write-Host "==> $name" -ForegroundColor Cyan
         $log = Join-Path ([IO.Path]::GetTempPath()) ("ord-check-tests-{0}.log" -f [guid]::NewGuid())
         $commandFailed = $false
@@ -687,12 +739,20 @@ try {
         Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
 
         if ($exitCode -ne 0) {
+            $script:lastStepExitCode = $exitCode
             Write-Host "FAILED: $name" -ForegroundColor Red
-            exit $exitCode
+            if (-not $NoExit) {
+                exit $exitCode
+            }
+            return
         }
         if ($passed -eq 0) {
+            $script:lastStepExitCode = 1
             Write-Host "FAILED: $name (no tests passed; empty filter or skipped run)" -ForegroundColor Red
-            exit 1
+            if (-not $NoExit) {
+                exit 1
+            }
+            return
         }
     }
 
@@ -726,9 +786,218 @@ try {
         }
     }
 
+    # Check all four interim-backend packages in one invocation to unify dependencies.
+    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
+    $clippyMessageFormatArgs = @()
+    if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+        $clippyMessageFormatArgs = @("--message-format=json-render-diagnostics")
+    }
+
+    if ($CiStatic) {
+        Restore-SparseRegistryConfig
+
+        $workspaceRoot = (Get-Location).Path
+        $staticTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+        $staticTmpDir = Join-Path $staticTmpBase ("ord-ci-static-{0}" -f [Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Force -Path $staticTmpDir | Out-Null
+
+        if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+            Record-CargoJsonUnits "cargo build (pqvcs-build-firewall)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-build-firewall --no-default-features }
+        } else {
+            Step "cargo build (pqvcs-build-firewall)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-build-firewall --no-default-features }
+        }
+
+        $targetDir = if ($env:CARGO_TARGET_DIR) {
+            if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path $workspaceRoot $env:CARGO_TARGET_DIR)) }
+        } else {
+            Join-Path $workspaceRoot "target"
+        }
+        $firewallExeName = if ($IsLinux -or $IsMacOS) { "pqvcs-build-firewall" } else { "pqvcs-build-firewall.exe" }
+        $firewallBin = Join-Path (Join-Path $targetDir "debug") $firewallExeName
+        $pythonCommand = Resolve-PythonCommand "the static Python conformance, corpus, and M8 lab tests"
+
+        # Worker A: formatting and cargo-deny policy checks (do not lock target/).
+        $workerA = Start-Job -ScriptBlock {
+            param([string]$root, [string]$tmpDir, [string[]]$wrapperArgs, [string]$pyCmd)
+            $ErrorActionPreference = "Continue"
+            $PSNativeCommandUseErrorActionPreference = $false
+            Set-Location -LiteralPath $root
+            if ($null -eq $wrapperArgs) { $wrapperArgs = @() }
+
+            function Invoke-BgStep([string]$prefix, [scriptblock]$cmd) {
+                $logPath = "$prefix.log"
+                $rcPath = "$prefix.rc"
+                $rc = 0
+                try {
+                    $global:LASTEXITCODE = 0
+                    & $cmd *> $logPath
+                    if ($null -ne $LASTEXITCODE) {
+                        $rc = [int]$LASTEXITCODE
+                    }
+                } catch {
+                    $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                    $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
+                }
+                [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+            }
+
+            Invoke-BgStep (Join-Path $tmpDir "fmt") { & $pyCmd scripts/check_fmt.py }
+
+            Invoke-BgStep (Join-Path $tmpDir "deny") {
+                $denyArgs = @()
+                if ($wrapperArgs.Count -gt 0) {
+                    $denyMetaPath = Join-Path $tmpDir "deny-metadata.json"
+                    $metadata = cargo metadata @wrapperArgs --locked --format-version 1 --all-features
+                    if ($LASTEXITCODE -ne 0) {
+                        return
+                    }
+                    [IO.File]::WriteAllText($denyMetaPath, ($metadata -join "`n"), [Text.UTF8Encoding]::new($false))
+                    $denyArgs += @("--metadata-path", $denyMetaPath)
+                }
+                $denyArgs += @("--locked", "--all-features", "check")
+                for ($attempt = 1; $attempt -le 3; $attempt++) {
+                    cargo deny @denyArgs
+                    $denyExit = $LASTEXITCODE
+                    if ($denyExit -eq 0) { return }
+                    if ($attempt -lt 3) {
+                        $delay = 5 * $attempt
+                        Write-Output "cargo deny check failed (attempt $attempt/3, exit $denyExit); retrying in $delay seconds..."
+                        Start-Sleep -Seconds $delay
+                    }
+                }
+            }
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $cargoWrapperArgs, $pythonCommand)
+
+        # Worker B: prebuilt firewall binary and Python conformance/corpus/M8 lab suites.
+        $workerB = Start-Job -ScriptBlock {
+            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$pyCmd)
+            $ErrorActionPreference = "Continue"
+            $PSNativeCommandUseErrorActionPreference = $false
+            Set-Location -LiteralPath $root
+
+            function Invoke-BgStep([string]$prefix, [scriptblock]$cmd) {
+                $logPath = "$prefix.log"
+                $rcPath = "$prefix.rc"
+                $rc = 0
+                try {
+                    $global:LASTEXITCODE = 0
+                    & $cmd *> $logPath
+                    if ($null -ne $LASTEXITCODE) {
+                        $rc = [int]$LASTEXITCODE
+                    }
+                } catch {
+                    $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                    $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
+                }
+                [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+            }
+
+            Invoke-BgStep (Join-Path $tmpDir "legacy_names") { & $pyCmd scripts/check-legacy-names.py }
+            Invoke-BgStep (Join-Path $tmpDir "no_path_attrs") { & $pyCmd scripts/check-no-path-attrs.py }
+            Invoke-BgStep (Join-Path $tmpDir "wildcard_reexports") { & $pyCmd scripts/check-wildcard-reexports.py }
+            Invoke-BgStep (Join-Path $tmpDir "file_size_ratchet") { & $pyCmd scripts/check-file-size-ratchet.py }
+            Invoke-BgStep (Join-Path $tmpDir "firewall") { & $fwBin . }
+            Invoke-BgStep (Join-Path $tmpDir "m4") { & $pyCmd -m unittest discover -s docs/m4 -p test_standalone_format.py }
+            Invoke-BgStep (Join-Path $tmpDir "cli_docs") { & $pyCmd scripts/check-cli-docs-coverage.py }
+            Invoke-BgStep (Join-Path $tmpDir "m5_m7") { & $pyCmd -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
+            Invoke-BgStep (Join-Path $tmpDir "m8_lab") { & $pyCmd -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+            Invoke-BgStep (Join-Path $tmpDir "m9_corpus") { & $pyCmd -m unittest discover -s docs/m9 -p 'test_*.py' }
+            Invoke-BgStep (Join-Path $tmpDir "snapshot_tests") { & $pyCmd -m unittest discover -s scripts/automation -p 'test_stitch_snapshot.py' }
+            Invoke-BgStep (Join-Path $tmpDir "snapshot_drift") { & $pyCmd scripts/automation/stitch_snapshot.py check }
+            Invoke-BgStep (Join-Path $tmpDir "artifact_schemas") { & $pyCmd -m unittest scripts/test_artifact_schemas.py }
+            Invoke-BgStep (Join-Path $tmpDir "check_fmt_tests") { & $pyCmd -m unittest scripts/test_check_fmt.py }
+            Invoke-BgStep (Join-Path $tmpDir "doc_honesty") { & $pyCmd -m unittest discover -s scripts -p 'test_doc_honesty.py' }
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $pythonCommand)
+
+        $staticJobs = @($workerA, $workerB)
+
+        $fgExit = 0
+        Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
+        if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
+        if ($fgExit -eq 0) {
+            Record-CargoJsonUnits "cargo clippy (fault-injection, hosted-client)" { cargo clippy @cargoWrapperArgs --locked -p pqvcs-cli --lib --test fault_integration --features fault-injection,hosted-client @clippyMessageFormatArgs -- -D warnings } -NoExit
+            if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
+        }
+        if ($fgExit -eq 0) {
+            Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings } -NoExit
+            if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
+        }
+        if ($fgExit -eq 0) {
+            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --lib --features hosted-client hosted_transport } -NoExit
+            if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
+        }
+        if ($fgExit -eq 0 -and -not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+            Record-CargoJsonUnits "record active Cargo units (hosted-client)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --lib --features hosted-client } -NoExit
+            if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
+        }
+
+        Wait-Job -Job $staticJobs | Out-Null
+        $jobFailed = $false
+        foreach ($job in $staticJobs) {
+            if ($job.State -eq "Failed") {
+                $jobFailed = $true
+                Receive-Job -Job $job -ErrorAction Continue | Out-Host
+            }
+            Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+        }
+        $staticJobs = @()
+
+        $bgExit = 0
+        $bgSteps = @(
+            @{ Name = "cargo fmt --check"; Prefix = (Join-Path $staticTmpDir "fmt") },
+            @{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names") },
+            @{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs") },
+            @{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports") },
+            @{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet") },
+            @{ Name = "locked dependency qualification and build firewall"; Prefix = (Join-Path $staticTmpDir "firewall") },
+            @{ Name = "standalone format publication conformance"; Prefix = (Join-Path $staticTmpDir "m4") },
+            @{ Name = "CLI user-guide documentation coverage"; Prefix = (Join-Path $staticTmpDir "cli_docs") },
+            @{ Name = "M5/M6 mutation, refusal, demo, and baseline corpus"; Prefix = (Join-Path $staticTmpDir "m5_m7") },
+            @{ Name = "M8 lab harness unit tests"; Prefix = (Join-Path $staticTmpDir "m8_lab") },
+            @{ Name = "M9 corpus, schema and byte-identical tests"; Prefix = (Join-Path $staticTmpDir "m9_corpus") },
+            @{ Name = "snapshot contract unit tests"; Prefix = (Join-Path $staticTmpDir "snapshot_tests") },
+            @{ Name = "context doc and snapshot drift check"; Prefix = (Join-Path $staticTmpDir "snapshot_drift") },
+            @{ Name = "artifact JSON Schema validation"; Prefix = (Join-Path $staticTmpDir "artifact_schemas") },
+            @{ Name = "parallel rustfmt helper unit tests"; Prefix = (Join-Path $staticTmpDir "check_fmt_tests") },
+            @{ Name = "documentation honesty check"; Prefix = (Join-Path $staticTmpDir "doc_honesty") },
+            @{ Name = "cargo deny check"; Prefix = (Join-Path $staticTmpDir "deny") }
+        )
+        foreach ($bgStep in $bgSteps) {
+            $stepExit = Write-BgStepResult $bgStep.Name $bgStep.Prefix
+            if ($stepExit -ne 0) {
+                $bgExit = $stepExit
+            }
+        }
+
+        if ($fgExit -ne 0) {
+            exit $fgExit
+        }
+        if ($bgExit -ne 0) {
+            exit $bgExit
+        }
+        if ($jobFailed) {
+            exit 1
+        }
+
+        Write-Host "Windows CI static checks passed." -ForegroundColor Green
+        exit 0
+    }
+
     if (Test-StepEnabled "Format") {
         $pythonCommand = Resolve-PythonCommand "the parallel rustfmt check"
         Step "cargo fmt --check" { & $pythonCommand scripts/check_fmt.py }
+    }
+    if (Test-StepEnabled "LegacyNames") {
+        $pythonCommand = Resolve-PythonCommand "the legacy naming guard"
+        Step "legacy naming guard" { & $pythonCommand scripts/check-legacy-names.py }
+    }
+    if (Test-StepEnabled "NoPathAttrs") {
+        $pythonCommand = Resolve-PythonCommand "the #[path] attribute check"
+        Step "no #[path] attributes" { & $pythonCommand scripts/check-no-path-attrs.py }
+    }
+    if (Test-StepEnabled "WildcardReexports") {
+        $pythonCommand = Resolve-PythonCommand "the wildcard re-export check"
+        Step "wildcard re-export check" { & $pythonCommand scripts/check-wildcard-reexports.py }
     }
     if (Test-StepEnabled "FileSizeRatchet") {
         $pythonCommand = Resolve-PythonCommand "the file-size ratchet check"
@@ -772,12 +1041,6 @@ try {
     } elseif ($CiShard -ne 0 -and $CiLane -eq "" -and -not $isDeferred8WayArchiveShard) {
         Ensure-OfflineCargoMetadata
     }
-    # Check all four interim-backend packages in one invocation to unify dependencies.
-    $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
-    $clippyMessageFormatArgs = @()
-    if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-        $clippyMessageFormatArgs = @("--message-format=json-render-diagnostics")
-    }
     if (Test-StepEnabled "ClippyDefault") {
         Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings }
     }
@@ -806,21 +1069,68 @@ try {
         Write-Host "Worker checks passed (targeted tests only; full CI still required)." -ForegroundColor Green
         exit 0
     }
-    if (Test-StepEnabled "StandaloneFormat") {
-        $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
-        Step "standalone format publication conformance" { & $pythonCommand -m unittest discover -s docs/m4 -p test_standalone_format.py }
+
+    function Invoke-BinaryConformanceSuites {
+        $pythonCommand = Resolve-PythonCommand "the binary-dependent M8 conformance tests"
+        $hadReplayBin = Test-Path Env:ORD_M8_REPLAY_BIN
+        $originalReplayBin = $env:ORD_M8_REPLAY_BIN
+        try {
+            if (-not $hadReplayBin -or [string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) {
+                $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Get-Location).Path "target" }
+                $ordCandidate = Join-Path (Join-Path $targetDir "debug") "ord.exe"
+                if (Test-Path -LiteralPath $ordCandidate -PathType Leaf) {
+                    $env:ORD_M8_REPLAY_BIN = $ordCandidate
+                }
+            }
+            Step "conformance suites (docs/m8 binary)" { & $pythonCommand -m unittest docs/m8/test_qualification_cases.py }
+        } finally {
+            if ($hadReplayBin) {
+                $env:ORD_M8_REPLAY_BIN = $originalReplayBin
+            } else {
+                Remove-Item Env:ORD_M8_REPLAY_BIN -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    if (Test-StepEnabled "WireTables") {
+        $pythonCommand = Resolve-PythonCommand "the M4 and M7 wire table checks"
+        Step "M4 wire table check" { & $pythonCommand docs/m4/gen_wire_table.py --check }
+        Step "M7 wire table check" { & $pythonCommand docs/m7/gen_wire_table.py --check }
+    }
+    if (Test-StepEnabled "ConformanceStatic") {
+        $pythonCommand = Resolve-PythonCommand "the docs/m4..m8 static conformance suites"
+        foreach ($suiteDir in @("docs/m4", "docs/m5", "docs/m6", "docs/m7")) {
+            Step "conformance suites ($suiteDir)" { & $pythonCommand -m unittest discover -s $suiteDir -p 'test_*.py' }
+        }
+        $m8StaticSuites = @(
+            Get-ChildItem -LiteralPath "docs/m8" -File -Filter "test_*.py" |
+                Where-Object { $_.Name -ne "test_qualification_cases.py" } |
+                Sort-Object -Property Name |
+                ForEach-Object { "docs/m8/$($_.Name)" }
+        )
+        if ($m8StaticSuites.Count -eq 0) {
+            throw "No static conformance suites found in docs/m8."
+        }
+        Step "conformance suites (docs/m8 static)" { & $pythonCommand -m unittest @m8StaticSuites }
     }
     if (Test-StepEnabled "CliDocsCoverage") {
         $pythonCommand = Resolve-PythonCommand "the CLI user-guide documentation coverage check"
         Step "CLI user-guide documentation coverage" { & $pythonCommand scripts/check-cli-docs-coverage.py }
     }
-    if (Test-StepEnabled "M5Corpus") {
-        $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"
-        Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
-    }
     if (Test-StepEnabled "M8Lab") {
         $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
         Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+    }
+    if (Test-StepEnabled "M9Corpus") {
+        $pythonCommand = Resolve-PythonCommand "the M9 corpus, schema and byte-identical tests"
+        Step "M9 corpus, schema and byte-identical tests" { & $pythonCommand -m unittest discover -s docs/m9 -p 'test_*.py' }
+    }
+    if (Test-StepEnabled "SnapshotTests") {
+        $pythonCommand = Resolve-PythonCommand "the snapshot contract unit tests"
+        Step "snapshot contract unit tests" { & $pythonCommand -m unittest discover -s scripts/automation -p 'test_stitch_snapshot.py' }
+    }
+    if (Test-StepEnabled "SnapshotDrift") {
+        $pythonCommand = Resolve-PythonCommand "the context doc and snapshot drift check"
+        Step "context doc and snapshot drift check" { & $pythonCommand scripts/automation/stitch_snapshot.py check }
     }
     if (Test-StepEnabled "ArtifactSchemas") {
         $pythonCommand = Resolve-PythonCommand "the artifact JSON Schema validation tests"
@@ -891,6 +1201,9 @@ try {
         }
         if (Test-StepEnabled "DocTests") {
             Step "cargo test --doc" { Invoke-DocTests }
+        }
+        if (Test-StepEnabled "ConformanceBinary") {
+            Invoke-BinaryConformanceSuites
         }
         if (Test-StepEnabled "NoDefaultTests") {
             Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim --lib --test integration --test backend_integration -E 'test(backend_)' }
@@ -1092,13 +1405,14 @@ try {
             Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
         } else {
             Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim --lib --test integration --test backend_integration backend_ }
-            Step-TestRun "cargo test (checkout crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration prop_checkout_safety }
-            Step-TestRun "cargo test (bridge crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration backend_prop_git_crash }
-            Step-TestRun "cargo test (export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env }
+            Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
         }
         if (Test-StepEnabled "HostedClientTests") {
             Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --lib --features hosted-client hosted_transport }
         }
+    }
+    if (-not $isCiMode -and (Test-StepEnabled "ConformanceBinary")) {
+        Invoke-BinaryConformanceSuites
     }
     if (Test-StepEnabled "CargoDeny") {
         if ($cargoWrapperArgs.Count -gt 0) {
@@ -1140,6 +1454,13 @@ try {
             Write-Warning "Could not stop the sccache server started by this check."
         }
     }
+    foreach ($job in $staticJobs) {
+        if ($null -ne $job) {
+            Stop-Job -Job $job -ErrorAction SilentlyContinue
+            Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($staticTmpDir) { Remove-Item -LiteralPath $staticTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
     if ($denyMetadata) { Remove-Item -LiteralPath $denyMetadata -ErrorAction SilentlyContinue }
     if ($offlineProbeReceiptPath) { Remove-Item -LiteralPath $offlineProbeReceiptPath -Force -ErrorAction SilentlyContinue }
     $env:PATH = $originalPath

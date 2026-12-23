@@ -1,6 +1,6 @@
 //! Operations, the operation index and undo targets (Requirements 5, 12).
 //!
-//! - [`OpIndex`] opens `.sor/oplog` and replays it: every Operation's
+//! - [`OpIndex`] opens `.ord/oplog` and replays it: every Operation's
 //!   position, Op_ID, signer, type, Views, created Revisions and undone
 //!   flag; each signer's Op_Log_Head_Hash; and which Operation created each
 //!   Revision. Writers open it with [`OpIndex::open`] under the exclusive
@@ -30,7 +30,7 @@ use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
-use crate::repo::Repo;
+use crate::repo::{LockMode, Repo};
 
 /// One Operation as the index keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,16 +183,22 @@ impl IndexData {
 }
 
 impl OpIndex {
-    /// Opens `.sor/oplog` (the Requirement 4 recovery rules apply) and
+    /// Opens `.ord/oplog` (the Requirement 4 recovery rules apply) and
     /// replays it. A record whose payload doesn't decode, or that has no
     /// output View, is [`KernelError::Corrupt`] at its position. Git sync
     /// Operations must also name a decodable Git_Sync_Record.
     pub fn open(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
+        if repo.lock_mode() != LockMode::Write {
+            return Err(KernelError::InvalidParams(
+                "opening the operation log for writing requires LockMode::Write",
+            )
+            .into());
+        }
         let (log, report, operations) = OpLogFile::open_with_operations(repo.dir().join("oplog"))?;
         Ok((Self::replay(repo, log, operations)?, report))
     }
 
-    /// Replays `.sor/oplog` without changing it, for readers holding the
+    /// Replays `.ord/oplog` without changing it, for readers holding the
     /// shared lock: the same Operations [`open`](Self::open) would give, but a
     /// torn tail is left in place and reported, a missing log is
     /// [`CliError::Io`], and [`record`] on the result fails without writing.
@@ -333,23 +339,51 @@ impl OpIndex {
     /// save, restore, undo-by-agent-run or View-changing git import Operation
     /// that isn't undone (Requirements 12.1, 12.2). Git export is never a target.
     pub fn undo_target(&self) -> Option<&IndexedOp> {
-        self.index.ops.iter().rev().find(|op| {
-            if op.undone {
-                return false;
+        self.index
+            .ops
+            .iter()
+            .rev()
+            .find(|op| !op.undone && is_undoable_op(op))
+    }
+
+    /// The active `op_type::UNDO` Operation that `ord redo` reverses: the
+    /// latest `UNDO` that still has active marks in `IndexData` and has not
+    /// been superseded by a newer view-changing non-undo Operation.
+    pub fn redo_target(&self) -> Option<&IndexedOp> {
+        for op in self.index.ops.iter().rev() {
+            if op.op_type == op_type::UNDO {
+                let has_active_marks = self
+                    .index
+                    .marked_by
+                    .iter()
+                    .any(|marks| marks.contains(&op.position));
+                if has_active_marks && op.input_view.is_some() {
+                    return Some(op);
+                }
+                continue;
             }
-            match op.op_type {
-                op_type::SNAPSHOT
-                | op_type::SAVE
-                | op_type::RESTORE
-                | op_type::UNDO_RUN
-                | op_type::REBASE
-                | op_type::MERGE
-                | op_type::DUPLICATE
-                | op_type::TAG => true,
-                op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
-                _ => false,
+            if is_undoable_op(op) {
+                return None;
             }
-        })
+        }
+        None
+    }
+}
+
+/// Whether `op` is a view-changing non-undo Operation that `ord undo` can
+/// target and that supersedes earlier undos for `ord redo`.
+fn is_undoable_op(op: &IndexedOp) -> bool {
+    match op.op_type {
+        op_type::SNAPSHOT
+        | op_type::SAVE
+        | op_type::RESTORE
+        | op_type::UNDO_RUN
+        | op_type::REBASE
+        | op_type::MERGE
+        | op_type::DUPLICATE
+        | op_type::TAG => true,
+        op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
+        _ => false,
     }
 }
 

@@ -335,7 +335,7 @@ fn write_working_copy(root: &Path, case: &RoundtripCase) -> LogicalTree {
 fn clear_working_copy(root: &Path) {
     for entry in fs::read_dir(root).unwrap() {
         let entry = entry.unwrap();
-        if entry.file_name() == OsStr::new(".sor") {
+        if entry.file_name() == OsStr::new(".ord") {
             continue;
         }
         let path = entry.path();
@@ -412,7 +412,7 @@ fn current_tree(f: &Fixture<'_>) -> ObjectId {
 }
 
 /// Records a restore-like fixture Operation whose Working_Copy_Change has the
-/// Tree `to`. The caller writes `.sor/checkout-pending` first when a Checkout
+/// Tree `to`. The caller writes `.ord/checkout-pending` first when a Checkout
 /// will run, exactly as the restore command does.
 fn record_tree_operation(f: &mut Fixture<'_>, to: &ObjectId) {
     let predecessor = current_view(f).working_copy;

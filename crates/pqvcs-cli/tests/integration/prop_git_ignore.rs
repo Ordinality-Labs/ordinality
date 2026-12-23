@@ -3,13 +3,13 @@
 //! For any set of `.gitignore` files, `.git/info/exclude` and
 //! `core.excludesFile` contents, and any untracked path, the CLI ignores the
 //! path exactly when `git check-ignore --no-index` does, and never records
-//! anything under `.sor` (Requirements 5.1, 5.2).
+//! anything under `.ord` (Requirements 5.1, 5.2).
 //!
 //! Task 4.1's colocation is not merged yet, so each case makes the
 //! Colocated_Git itself: a real `git init` beside a hand-written
-//! `.sor/git/config`, the Mark_Config of Requirement 4.4. The Snapshot is then
+//! `.ord/git/config`, the Mark_Config of Requirement 4.4. The Snapshot is then
 //! observed through `ord status`, whose `changes:` list is the Tree's paths, so
-//! one run covers the read of Git's exclude files and the hiding of `.sor` at
+//! one run covers the read of Git's exclude files and the hiding of `.ord` at
 //! once.
 
 use std::collections::BTreeSet;
@@ -22,7 +22,7 @@ use proptest::prelude::*;
 
 use crate::common::git::git_stdin;
 use crate::common::{self, assert_checked_action, OrdHarness};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{append_git_config, git, init_git, isolate_git, RepoTemplate};
 
 const CASES: u32 = 100;
 
@@ -35,15 +35,15 @@ const MAX_FILES: usize = 15;
 /// this test writes it by hand.
 const MARK_CONFIG: &str = "format = 1\nobject_format = sha1\n";
 
-/// Paths no ignore rule may let in: `.sor` holds the Repository's own files,
+/// Paths no ignore rule may let in: `.ord` holds the Repository's own files,
 /// which never belong in a Tree (Requirement 5.2).
-const SOR_PATHS: &[&str] = &[".sor/prop-probe/one", ".sor/prop-probe/two"];
+const SOR_PATHS: &[&str] = &[".ord/prop-probe/one", ".ord/prop-probe/two"];
 
 /// Git's private directory, which the Snapshot must skip as well.
 const GIT_DIR: &str = ".git";
 
 /// The Repository's own directory.
-const SOR_DIR: &str = ".sor";
+const SOR_DIR: &str = ".ord";
 
 /// Names a generated path can end in, chosen to overlap the pattern segments.
 const NAMES: &[&str] = &[
@@ -451,29 +451,17 @@ fn write_file(ord: &OrdHarness, path: &str) {
 
 fn run_case(
     case: &Case,
-    keys: &OrdHarness,
+    template: &RepoTemplate,
     ignored_count: &AtomicUsize,
     recorded_count: &AtomicUsize,
 ) -> Result<(), TestCaseError> {
-    let ord = OrdHarness::sharing_keys("git-ignore-prop", keys);
-    init_git(&ord, "false");
-    // Pin case folding off, so that neither side's answer can depend on the
-    // disk; every generated name is lower case, so this changes no name.
-    let folding = git(&ord, ["config", "--local", "core.ignorecase", "false"]);
-    assert_checked_action(&folding, "set core.ignorecase");
-
-    let init = run_ord(&ord, &["init"]);
-    assert_checked_action(&init, "ord init");
-
-    let mark = ord.work().join(".sor").join("git");
-    fs::create_dir_all(&mark).expect("create .sor/git");
-    fs::write(mark.join("config"), MARK_CONFIG).expect("write .sor/git/config");
+    let ord = template.instantiate("git-ignore-prop");
 
     write_ignore_files(&ord, case);
     for path in &case.paths {
         write_file(&ord, path);
     }
-    // `.sor` holding files of its own is the one place the CLI must differ from
+    // `.ord` holding files of its own is the one place the CLI must differ from
     // Git, whose "no pattern matches" answer would record them; that half of
     // the property is Requirement 5.2, checked after the comparison.
     for path in SOR_PATHS {
@@ -545,11 +533,23 @@ fn ignore_rules_match_git_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = OrdHarness::key_holder("git-ignore-keys");
+    let template = RepoTemplate::new("git-ignore-template", |ord| {
+        init_git(ord, "false");
+        // Pin case folding off, so that neither side's answer can depend on the
+        // disk; every generated name is lower case, so this changes no name.
+        append_git_config(ord, "\n[core]\n\tignorecase = false\n");
+
+        let init = run_ord(ord, &["init"]);
+        assert_checked_action(&init, "ord init");
+
+        let mark = ord.work().join(".ord").join("git");
+        fs::create_dir_all(&mark).expect("create .ord/git");
+        fs::write(mark.join("config"), MARK_CONFIG).expect("write .ord/git/config");
+    });
     let ignored = AtomicUsize::new(0);
     let recorded = AtomicUsize::new(0);
     common::run_property_shard(count, IGNORE_SHARD_SEEDS[shard], case, |case| {
-        run_case(case, &keys, &ignored, &recorded)
+        run_case(case, &template, &ignored, &recorded)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
     // The generator must reach both answers often, so that neither half of the

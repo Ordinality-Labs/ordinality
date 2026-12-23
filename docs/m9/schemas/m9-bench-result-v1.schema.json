@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/docs/m9/schemas/m9-bench-result-v1.schema.json",
+  "title": "pqvcs-bench-compare result.json (pqvcs/m9-bench-result/v1)",
+  "description": "Everyday-speed measurements of ord, git and jj on one seeded fixture. Measurements, not targets met. Times are microseconds.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "note", "host", "fixture", "cache_state", "signing_profile", "iterations", "tools", "results", "first_five_minutes"],
+  "properties": {
+    "schema": {"const": "pqvcs/m9-bench-result/v1"},
+    "note": {"type": "string"},
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["os", "cpu_model", "cpu_cores"],
+      "properties": {
+        "os": {"type": "string"},
+        "cpu_model": {"type": "string"},
+        "cpu_cores": {"type": "integer", "minimum": 0}
+      }
+    },
+    "fixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seed", "files", "commits", "dirty_files", "git_head"],
+      "properties": {
+        "seed": {"type": "integer", "minimum": 0},
+        "files": {"type": "integer", "minimum": 0},
+        "commits": {"type": "integer", "minimum": 1},
+        "dirty_files": {"type": "integer", "minimum": 0},
+        "git_head": {"type": "string", "pattern": "^[0-9a-f]{40,64}$"}
+      }
+    },
+    "cache_state": {"enum": ["warm"]},
+    "signing_profile": {"type": "string"},
+    "iterations": {"type": "integer", "minimum": 1},
+    "tools": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "available"],
+        "properties": {
+          "name": {"enum": ["ord", "git", "jj"]},
+          "available": {"type": "boolean"},
+          "version": {"type": "string"},
+          "skipped_reason": {"type": "string"}
+        },
+        "oneOf": [
+          {"properties": {"available": {"const": true}}, "required": ["version"]},
+          {"properties": {"available": {"const": false}}, "required": ["skipped_reason"]}
+        ]
+      }
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["workload", "tool", "status"],
+        "properties": {
+          "workload": {"enum": ["status", "log", "diff", "save"]},
+          "tool": {"enum": ["ord", "git", "jj"]},
+          "status": {"enum": ["measured", "skipped"]},
+          "samples": {"type": "integer", "minimum": 1},
+          "median_us": {"type": "integer", "minimum": 0},
+          "p95_us": {"type": "integer", "minimum": 0},
+          "reason": {"type": "string"}
+        },
+        "oneOf": [
+          {"properties": {"status": {"const": "measured"}}, "required": ["samples", "median_us", "p95_us"]},
+          {"properties": {"status": {"const": "skipped"}}, "required": ["reason"]}
+        ]
+      }
+    },
+    "first_five_minutes": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["steps", "total_us"],
+          "properties": {
+            "total_us": {"type": "integer", "minimum": 0},
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["step", "command", "micros"],
+                "properties": {
+                  "step": {"type": "string"},
+                  "command": {"type": "string"},
+                  "micros": {"type": "integer", "minimum": 0}
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

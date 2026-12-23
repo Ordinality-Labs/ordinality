@@ -226,7 +226,7 @@ fn collect_disk_files(root: &Path) -> BTreeMap<Vec<u8>, Vec<u8>> {
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if at_root && (name == ".sor" || name == ".git") {
+            if at_root && (name == ".ord" || name == ".git") {
                 continue;
             }
             let path = join(prefix, name.as_bytes());
@@ -249,12 +249,12 @@ fn assert_no_temp_files(root: &Path) {
             let entry = entry.unwrap();
             let name = entry.file_name().to_string_lossy().into_owned();
             assert!(
-                !name.contains(".sor-tmp-"),
+                !name.contains(".ord-tmp-"),
                 "temporary file left: {}",
                 entry.path().display()
             );
             let ft = entry.file_type().unwrap();
-            if ft.is_dir() && !ft.is_symlink() && !(at_root && name == ".sor") {
+            if ft.is_dir() && !ft.is_symlink() && !(at_root && name == ".ord") {
                 walk(&entry.path(), false);
             }
         }

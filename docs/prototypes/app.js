@@ -178,7 +178,9 @@
       escapeHtml(badge) +
       '</span>' +
       '</div>' +
-      '<div class="diff-code">' +
+      '<div class="diff-code" tabindex="0" role="region" aria-label="' +
+      escapeHtml(title + ' diff code') +
+      '">' +
       linesHtml +
       '</div>' +
       '</div>'

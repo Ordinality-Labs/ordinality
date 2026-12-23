@@ -17,7 +17,7 @@ use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
 use crate::common::{self, checked, inspect_read_only_clean, OrdHarness};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, init_git, isolate_git, RepoTemplate};
 
 const EDIT: &str = "edit.txt";
 const REMOVE: &str = "remove.txt";
@@ -81,14 +81,14 @@ fn colocated(ord: &OrdHarness) {
     ord_ok(ord, &["init", "--no-git"]);
     git_ok(
         ord,
-        &["init", "--bare", "--quiet", "--template=", ".sor/.git"],
+        &["init", "--bare", "--quiet", "--template=", ".ord/.git"],
     );
     let work = ord.work();
-    fs::create_dir_all(work.join(".sor/git/no-hooks")).unwrap();
+    fs::create_dir_all(work.join(".ord/git/no-hooks")).unwrap();
     fs::create_dir_all(work.join(".git/info")).unwrap();
-    fs::write(work.join(".git/info/exclude"), b"/.sor/\n").unwrap();
+    fs::write(work.join(".git/info/exclude"), b"/.ord/\n").unwrap();
     fs::write(
-        work.join(".sor/git/config"),
+        work.join(".ord/git/config"),
         b"format = 1\nobject_format = sha1\n",
     )
     .unwrap();
@@ -295,9 +295,8 @@ fn check_index(
     Ok(head)
 }
 
-fn run_case(case: &Case, keys: &OrdHarness) -> Result<(), TestCaseError> {
-    let ord = OrdHarness::sharing_keys("git-index-prop", keys);
-    colocated(&ord);
+fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
+    let ord = template.instantiate("git-index-prop");
     let base: Files = [
         EDIT,
         REMOVE,
@@ -461,7 +460,7 @@ fn rescue_order_child() {
     fault::set(move |point| {
         if matches!(point, Point::RescueRecorded) {
             assert!(!observed.replace(true));
-            let (log, report) = OpLogFile::open_read_only(".sor/oplog").unwrap();
+            let (log, report) = OpLogFile::open_read_only(".ord/oplog").unwrap();
             assert_eq!(report.unrecovered_tail_bytes, 0);
             let op = log
                 .records()
@@ -524,9 +523,9 @@ fn index_follows_head_and_staged_work_is_rescued_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = OrdHarness::key_holder("git-index-keys");
+    let template = RepoTemplate::new("git-index-template", colocated);
     common::run_property_shard(count, INDEX_SHARD_SEEDS[shard], case_input, |case| {
-        run_case(case, &keys)
+        run_case(case, &template)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }

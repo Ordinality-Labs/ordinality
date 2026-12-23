@@ -29,7 +29,7 @@ mod tests {
 
     #[test]
     fn status_labels_a_crlf_only_change_git_sees_as_unchanged() {
-        let ord = OrdHarness::new("git-status-crlf-only");
+        let ord = OrdHarness::shared("git-status-crlf-only");
         init_git(&ord, "true");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "a.txt", b"one\ntwo\n", "LF bytes");
@@ -50,7 +50,7 @@ mod tests {
 
     #[test]
     fn status_shows_branch_detached_head_and_a_bridge_off_reason() {
-        let ord = OrdHarness::new("git-status-head-state");
+        let ord = OrdHarness::shared("git-status-head-state");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "base.txt", b"base\n", "base");
         let prefix = git_prefix(&ord, "HEAD");
@@ -83,7 +83,7 @@ mod tests {
 
     #[test]
     fn status_escapes_git_ref_names() {
-        let ord = OrdHarness::new("git-status-escaped-ref");
+        let ord = OrdHarness::shared("git-status-escaped-ref");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "base.txt", b"base\n", "base");
         let checkout = git(&ord, ["checkout", "-q", "-b", "feature-é"]);
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn status_shows_a_pending_index_update() {
-        let ord = OrdHarness::new("git-status-pending-index");
+        let ord = OrdHarness::shared("git-status-pending-index");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "note.txt", b"first\n", "first");
         let lock = ord.work().join(".git/index.lock");
@@ -127,7 +127,7 @@ mod tests {
 
     #[test]
     fn status_lists_git_sparse_checkout_paths_without_deleting_them() {
-        let ord = OrdHarness::new("git-status-sparse-paths");
+        let ord = OrdHarness::shared("git-status-sparse-paths");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "keep.txt", b"keep\n", "keep");
         save(&ord, "outside.txt", b"outside\n", "outside");
@@ -164,15 +164,15 @@ mod tests {
 
     #[test]
     fn status_and_log_ops_show_parked_branches_and_sync_ref_changes() {
-        let ord = OrdHarness::new("git-status-parked-log-ops");
+        let ord = OrdHarness::shared("git-status-parked-log-ops");
         make_drift(&ord);
-        let prefix = git_prefix(&ord, "refs/sor/parked/main/1");
+        let prefix = git_prefix(&ord, "refs/ord/parked/main/1");
 
         let status = ok(ord_command(&ord, &["status"]));
         let text = stdout(&status);
         assert!(
             text.contains(&format!(
-                "  parked branch parked:main:1: refs/sor/parked/main/1 {prefix}\n"
+                "  parked branch parked:main:1: refs/ord/parked/main/1 {prefix}\n"
             )),
             "{text}"
         );
@@ -183,12 +183,12 @@ mod tests {
         assert!(text.contains("imported 1 commit"), "{text}");
         assert!(text.contains("git export"), "{text}");
         assert!(text.contains("refs/heads/main"), "{text}");
-        assert!(text.contains("refs/sor/parked/main/1"), "{text}");
+        assert!(text.contains("refs/ord/parked/main/1"), "{text}");
     }
 
     #[test]
     fn log_and_who_show_git_ids_and_unverified_git_identities_escaped() {
-        let ord = OrdHarness::new("git-log-unverified");
+        let ord = OrdHarness::shared("git-log-unverified");
         ok(ord_command(&ord, &["init"]));
         save(&ord, "base.txt", b"base\n", "base");
         fs::write(ord.work().join("seen.txt"), b"seen in git\n").unwrap();
@@ -259,7 +259,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn init_git_does_not_spawn_duplicate_rev_parse_or_config_list() {
-        let ord = OrdHarness::new("git-init-spawn-budget");
+        let ord = OrdHarness::shared("git-init-spawn-budget");
         init_git(&ord, "false");
         fs::write(ord.work().join("a.txt"), b"hello\n").unwrap();
         assert!(git(&ord, ["add", "a.txt"]).status.success());
@@ -309,7 +309,7 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn clean_reftable_status_spawns_at_most_two_git_processes() {
-        let ord = OrdHarness::new("git-reftable-status-spawn-budget");
+        let ord = OrdHarness::shared("git-reftable-status-spawn-budget");
         let init_reftable = git(&ord, ["init", "-q", "--ref-format=reftable"]);
         if !init_reftable.status.success() {
             // Git older than 2.45 does not support reftable; skip cleanly.

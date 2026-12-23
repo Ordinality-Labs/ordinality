@@ -199,9 +199,9 @@ fn assert_no_temp_files(dir: &Path) {
     for e in fs::read_dir(dir).unwrap() {
         let e = e.unwrap();
         let name = e.file_name().to_string_lossy().into_owned();
-        assert!(!name.contains(".sor-tmp-"), "temporary file left: {name}");
+        assert!(!name.contains(".ord-tmp-"), "temporary file left: {name}");
         let ft = e.file_type().unwrap();
-        if ft.is_dir() && !ft.is_symlink() && name != ".sor" {
+        if ft.is_dir() && !ft.is_symlink() && name != ".ord" {
             assert_no_temp_files(&e.path());
         }
     }
@@ -267,7 +267,7 @@ fn with_folding(f: Fixture, folding: NameFolding) -> Fixture {
     } = f;
     let root_path = repo.root().to_path_buf();
     drop(repo);
-    let config_path = root_path.join(".sor/config");
+    let config_path = root_path.join(".ord/config");
     let text = fs::read_to_string(&config_path).unwrap();
     let text: String = text
         .lines()
@@ -306,7 +306,7 @@ fn dir_entries(dir: impl AsRef<Path>) -> Vec<String> {
         .unwrap()
         .filter_map(|e| {
             let name = e.unwrap().file_name().to_string_lossy().into_owned();
-            (name != ".sor").then_some(name)
+            (name != ".ord").then_some(name)
         })
         .collect();
     out.sort();

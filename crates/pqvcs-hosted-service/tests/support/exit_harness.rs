@@ -13,7 +13,7 @@ use pqvcs_wire::hosted_enrollment::{
     TransferKind,
 };
 
-use crate::test_store::{
+use super::test_store::{
     expected, produced, proof_scope, request, Fixture, TestStore, ADMIN, CLIENT,
 };
 
