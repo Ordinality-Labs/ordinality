@@ -28,7 +28,9 @@ use crate::repo::Repo;
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
 use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
-use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
+use crate::wc::state::{
+    fingerprint_of_metadata, mtime_ns, reason, Entry, PathState, WcFingerprint, WcRecord, WcState,
+};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 
 mod helpers;
@@ -622,7 +624,7 @@ impl Scan<'_> {
                 Ok(BoundedFile::NotRegular) => {
                     self.kept.push(Vec::new());
                     self.warn(Warning::Unreadable {
-                        path: shown_path(root, path),
+                        path: shown_path(root, path, self.folding.case),
                         error: "expected a regular file".to_string(),
                     });
                     return false;
@@ -630,7 +632,7 @@ impl Scan<'_> {
                 Ok(BoundedFile::TooLarge) => {
                     self.kept.push(Vec::new());
                     self.warn(Warning::Unreadable {
-                        path: shown_path(root, path),
+                        path: shown_path(root, path, self.folding.case),
                         error: format!("exceeds maximum size of {MAX_EXCLUDE_FILE_BYTES} bytes"),
                     });
                     return false;
@@ -638,7 +640,7 @@ impl Scan<'_> {
                 Err(e) => {
                     self.kept.push(Vec::new());
                     self.warn(Warning::Unreadable {
-                        path: shown_path(root, path),
+                        path: shown_path(root, path, self.folding.case),
                         error: e.to_string(),
                     });
                     return false;
@@ -883,6 +885,7 @@ impl Scan<'_> {
                         entry,
                         meta.len(),
                         mtime,
+                        None,
                     );
                     return Ok(());
                 }
@@ -914,6 +917,7 @@ impl Scan<'_> {
             entry,
             meta.len(),
             mtime,
+            None,
         );
         Ok(())
     }
@@ -1005,13 +1009,22 @@ impl Scan<'_> {
         }
     }
 
-    fn record(&mut self, path: Vec<u8>, state: PathState, entry: Entry, size: u64, mtime_ns: u64) {
+    fn record(
+        &mut self,
+        path: Vec<u8>,
+        state: PathState,
+        entry: Entry,
+        size: u64,
+        mtime_ns: u64,
+        fingerprint: Option<WcFingerprint>,
+    ) {
         self.new_state.records.insert(
             path.clone(),
             WcRecord {
                 state,
                 size,
                 mtime_ns,
+                fingerprint,
             },
         );
         self.new.insert(path, entry);
@@ -1063,6 +1076,9 @@ impl Scan<'_> {
             Read::Stored(id, size) => (id, size),
             Read::Gone | Read::Failed => return Ok(()),
         };
+        let fp = (size == meta.len())
+            .then(|| fingerprint_of_metadata(meta))
+            .flatten();
         // On Windows, or when Git checks symlinks out as plain files, a file
         // holding exactly the symlink target is still that symlink
         // (Requirement 11.1).
@@ -1075,7 +1091,14 @@ impl Scan<'_> {
             // is only Git's placeholder while the platform rule applies. A
             // normal record makes a later ordinary file read as a file again
             // when `core.symlinks` is enabled.
-            self.record(path, PathState::Normal(entry.clone()), entry, size, mtime);
+            self.record(
+                path,
+                PathState::Normal(entry.clone()),
+                entry,
+                size,
+                mtime,
+                None,
+            );
             return Ok(());
         }
         match state {
@@ -1097,6 +1120,7 @@ impl Scan<'_> {
                         state: carried,
                         size,
                         mtime_ns: mtime,
+                        fingerprint: fp,
                     },
                 );
                 if let Some(w) = wanted {
@@ -1115,7 +1139,7 @@ impl Scan<'_> {
                     conflict: conflict.clone(),
                     written: written.clone(),
                 };
-                self.record(path, carried, entry, size, mtime);
+                self.record(path, carried, entry, size, mtime, fp);
             }
             // A link written as a plain file reads back as the link (Requirement 10.5).
             Some(PathState::SymlinkAsFile { .. }) => {
@@ -1129,11 +1153,19 @@ impl Scan<'_> {
                     entry,
                     size,
                     mtime,
+                    fp,
                 );
             }
             _ => {
                 let entry = Entry { kind, target: id };
-                self.record(path, PathState::Normal(entry.clone()), entry, size, mtime);
+                self.record(
+                    path,
+                    PathState::Normal(entry.clone()),
+                    entry,
+                    size,
+                    mtime,
+                    fp,
+                );
             }
         }
         Ok(())
@@ -1161,6 +1193,7 @@ impl Scan<'_> {
                     // Not looked at now, so never trusted without reading.
                     let rec = WcRecord {
                         mtime_ns: 0,
+                        fingerprint: None,
                         ..r.clone()
                     };
                     self.new_state.records.insert(k, rec);
@@ -1203,6 +1236,7 @@ impl Scan<'_> {
                             },
                             size: 0,
                             mtime_ns: 0,
+                            fingerprint: None,
                         },
                     );
                 }
@@ -1223,6 +1257,7 @@ impl Scan<'_> {
                     },
                     size: 0,
                     mtime_ns: 0,
+                    fingerprint: None,
                 },
             );
         }
@@ -1264,6 +1299,7 @@ impl Scan<'_> {
             if keep {
                 let rec = WcRecord {
                     mtime_ns: 0,
+                    fingerprint: None,
                     ..rec.clone()
                 };
                 self.new_state.records.insert(path.clone(), rec);
