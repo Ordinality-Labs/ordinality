@@ -18,7 +18,7 @@ use crate::ops::OpIndex;
 use crate::repo::{flush_dir, LockMode, Repo};
 use crate::CliError;
 
-/// Magic header and draft format version for `.sor/git/mapping-cache`.
+/// Magic header and draft format version for `.ord/git/mapping-cache`.
 /// This file is a purely derived cache with no format stability guarantee.
 const CACHE_MAGIC: &[u8; 8] = b"ORDMAP\x00\x01";
 const TEMP_TRIES: u32 = 16;
@@ -96,14 +96,14 @@ impl Mapping {
 }
 
 /// Loads the mapping from recorded Git sync operations, using the incremental
-/// on-disk cache under `.sor/git/mapping-cache` when valid and updating it
+/// on-disk cache under `.ord/git/mapping-cache` when valid and updating it
 /// atomically when `repo` holds [`LockMode::Write`].
 pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
     load_inner(repo, idx, repo.lock_mode() == LockMode::Write)
 }
 
 /// Loads the mapping without ever writing or creating cache files under
-/// `.sor/git/`. Reads a valid on-disk cache if one is already present.
+/// `.ord/git/`. Reads a valid on-disk cache if one is already present.
 pub(crate) fn load_read_only(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
     load_inner(repo, idx, false)
 }
@@ -131,7 +131,7 @@ pub(crate) fn load_prefix(repo: &Repo, idx: &OpIndex, count: usize) -> Result<Ma
 /// Replays every `GitSyncRecord` and `GitCommitRecord` in `idx.git_sync_entries()` in
 /// a single pass, populating [`Mapping`] while invoking `on_commit` for each
 /// commit record and `on_sync` for each sync record (with the previous sync
-/// record, if any). Strictly read-only: never writes to `.sor/git/`.
+/// record, if any). Strictly read-only: never writes to `.ord/git/`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn load_single_pass<FSync, FCommit>(
     repo: &Repo,
@@ -596,7 +596,7 @@ mod tests {
                  committer Test <test@example.invalid> 0 +0000\n",
             );
             if let Some(change_id) = change_id {
-                body.push_str(&format!("sor-change {}\n", change_id.render()));
+                body.push_str(&format!("ord-change {}\n", change_id.render()));
             }
             body.push_str(&format!("\n{message}\n"));
             let body = body.into_bytes();

@@ -34,7 +34,7 @@ impl Drop for TestDir {
     }
 }
 
-use crate::real_proof::{target_debug, workspace_root};
+use super::real_proof::{target_debug, workspace_root};
 
 /// Resolves the `ord` binary from nextest/cargo environment variables or
 /// `target/debug/ord`, building `pqvcs-cli` on demand if missing.

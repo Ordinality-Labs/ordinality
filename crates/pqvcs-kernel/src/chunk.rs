@@ -863,5 +863,4 @@ pub fn verify_chunk(
 }
 
 #[cfg(test)]
-#[path = "chunk_tests.rs"]
 mod tests;

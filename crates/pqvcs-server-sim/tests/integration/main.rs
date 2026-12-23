@@ -24,8 +24,8 @@ mod atc10_git_closure_privacy;
 mod atc12_at09_real_process_recorder;
 mod atc13_git_closure_privacy;
 mod atc18_offline_bundle_io;
-#[path = "../common/mod.rs"]
-mod common;
 mod core_storage;
 mod df02_storage_performance;
 mod m6_contracts;
+
+use pqvcs_server_sim::test_common as common;

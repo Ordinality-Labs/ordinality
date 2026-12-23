@@ -1,9 +1,9 @@
 //! The repository layout, config, lock and discovery (Requirement 6).
 //!
-//! [`Repo::init`] builds the whole layout in `<root>/.sor-init-<random>` and
-//! renames it to `<root>/.sor`, so a crash never leaves a half-made `.sor`.
-//! [`Repo::open`] walks up to the nearest `.sor`, parses `.sor/config`
-//! strictly and takes the lock on `.sor/lock`.
+//! [`Repo::init`] builds the whole layout in `<root>/.ord-init-<random>` and
+//! renames it to `<root>/.ord`, so a crash never leaves a half-made `.ord`.
+//! [`Repo::open`] walks up to the nearest `.ord`, parses `.ord/config`
+//! strictly and takes the lock on `.ord/lock`.
 //!
 //! The init Operation, the signer file and the device key belong to later
 //! tasks (6.2, 6.3, 9.1): this module builds the empty layout only.
@@ -26,9 +26,9 @@ use crate::temp_name;
 use crate::wc::portable::{NameFolding, Normalization};
 
 /// The repository directory's name (`Repo_Dir`).
-const REPO_DIR: &str = ".sor";
+const REPO_DIR: &str = ".ord";
 /// Prefix of the temporary directory `init` builds in.
-const INIT_PREFIX: &str = ".sor-init-";
+const INIT_PREFIX: &str = ".ord-init-";
 /// The only `format` value this build knows.
 const FORMAT: u64 = 1;
 /// `max_new_file_size` when `ord init` writes the config (Requirement 6.2).
@@ -56,7 +56,7 @@ pub enum LockMode {
     Read,
 }
 
-/// The parsed `.sor/config` (Requirement 6.2).
+/// The parsed `.ord/config` (Requirement 6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// The repository format; only 1 exists.
@@ -288,8 +288,8 @@ impl Repo {
     /// Object_Store, `signers/`, `runs/` and the lock file, and returns it
     /// opened for writing (Requirements 6.1, 6.4, 6.5, 5.9).
     ///
-    /// Everything is built in `<root>/.sor-init-<random>`, flushed, and then
-    /// renamed to `.sor`. If `.sor` exists, or appears before the rename, the
+    /// Everything is built in `<root>/.ord-init-<random>`, flushed, and then
+    /// renamed to `.ord`. If `.ord` exists, or appears before the rename, the
     /// temporary directory is removed and the error is
     /// [`CliError::RepositoryExists`]. Any other failure also removes it.
     pub fn init(root: &Path, hash: HashAlgorithm, profile: Profile) -> Result<Self, CliError> {
@@ -297,7 +297,7 @@ impl Repo {
     }
 
     /// [`init`](Self::init), calling `before_rename` after the layout is built.
-    /// Tests use it to make `.sor` appear in that window.
+    /// Tests use it to make `.ord` appear in that window.
     fn init_with(
         root: &Path,
         hash: HashAlgorithm,
@@ -334,8 +334,8 @@ impl Repo {
         Self::open_dir(root, &target, LockMode::Write, lock_wait(None))
     }
 
-    /// Discovers the nearest `.sor` repository directory above `cwd` without
-    /// opening `.sor/config` or acquiring a lock. Returns `Ok(None)` when not
+    /// Discovers the nearest `.ord` repository directory above `cwd` without
+    /// opening `.ord/config` or acquiring a lock. Returns `Ok(None)` when not
     /// inside a repository.
     pub fn discover_dir(cwd: &Path) -> Result<Option<PathBuf>, CliError> {
         #[cfg(unix)]
@@ -426,8 +426,8 @@ impl Repo {
         for root in cwd.ancestors() {
             let dir = root.join(REPO_DIR);
             // Only a real directory with something in it counts: a file or a link
-            // named `.sor` is not a repository, an empty `.sor` is not either,
-            // and `.sor-init-*` never matches this name.
+            // named `.ord` is not a repository, an empty `.ord` is not either,
+            // and `.ord-init-*` never matches this name.
             let Some(dir_subject) = probe_repo_dir(&dir) else {
                 continue;
             };
@@ -519,12 +519,12 @@ impl Repo {
         })
     }
 
-    /// The directory that holds `.sor`: the Working_Copy root.
+    /// The directory that holds `.ord`: the Working_Copy root.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The `.sor` directory.
+    /// The `.ord` directory.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -534,26 +534,26 @@ impl Repo {
         &self.config
     }
 
-    /// The Object_Store, `.sor/objects`.
+    /// The Object_Store, `.ord/objects`.
     pub fn store(&self) -> &FsStore {
         &self.store
     }
 
-    /// How this repository handle holds `.sor/lock`.
+    /// How this repository handle holds `.ord/lock`.
     pub fn lock_mode(&self) -> LockMode {
         self.mode
     }
 
-    /// Atomically replaces `.sor/config` under the repository's write lock.
+    /// Atomically replaces `.ord/config` under the repository's write lock.
     ///
     /// Renders `config` via [`Config::render`], verifies it round-trips through
-    /// [`Config::parse`], writes to a sibling temporary file in `.sor`, flushes
-    /// with `sync_all`, renames atomically over `.sor/config`, and calls
-    /// [`flush_dir`] on `.sor`.
+    /// [`Config::parse`], writes to a sibling temporary file in `.ord`, flushes
+    /// with `sync_all`, renames atomically over `.ord/config`, and calls
+    /// [`flush_dir`] on `.ord`.
     pub fn write_config(&mut self, config: Config) -> Result<(), CliError> {
         if self.mode != LockMode::Write {
             return Err(pqvcs_kernel::KernelError::InvalidParams(
-                "writing .sor/config requires LockMode::Write",
+                "writing .ord/config requires LockMode::Write",
             )
             .into());
         }
@@ -583,7 +583,7 @@ impl Repo {
     }
 }
 
-/// Creates a unique sibling temporary file in `.sor` for atomic config writes.
+/// Creates a unique sibling temporary file in `.ord` for atomic config writes.
 fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
     temp_name::create_temp_file(repo_dir, |suffix| format!("config.tmp-{suffix}"))
         .map_err(|(path, source)| io_err(&path, source))
@@ -1105,7 +1105,6 @@ pub fn flush_dir(dir: &Path) -> Result<(), CliError> {
 /// Test-only record of directory barriers, thread-local because unit tests
 /// run in parallel. Production builds do not carry the counter.
 #[cfg(test)]
-#[path = "repo_test_support.rs"]
 pub(crate) mod dir_flush_log;
 
 /// Finds out whether names under `dir` are case-insensitive: creates
@@ -1166,18 +1165,18 @@ pub fn normalization_probe(dir: &Path) -> Result<Normalization, CliError> {
     })
 }
 
-/// Takes the name `.sor` just before the rename (Requirement 6.5, issue #31).
+/// Takes the name `.ord` just before the rename (Requirement 6.5, issue #31).
 ///
 /// `rename` replaces an empty directory on Unix, and on Windows too (std's
 /// rename uses POSIX semantics there; the Windows run showed it), so a
-/// rival's empty `.sor` would be silently replaced. Creating `.sor` with
+/// rival's empty `.ord` would be silently replaced. Creating `.ord` with
 /// `create_dir` fails if anything is there; the rename then replaces only
 /// this empty claim.
 // shortcut: on NTFS (checked on Windows 11) std's rename uses POSIX semantics
 // and replaces the empty claim. On a Windows volume without POSIX rename (FAT,
 // exFAT), std falls back to a rename that can't replace a directory, so init
 // there reports an I/O error and removes its claim; a retry without the claim
-// could replace a rival's `.sor` on NTFS, so there is none. Upgrade if std
+// could replace a rival's `.ord` on NTFS, so there is none. Upgrade if std
 // gains a no-replace rename.
 fn claim(target: &Path) -> Result<(), CliError> {
     match fs::create_dir(target) {
@@ -1195,7 +1194,7 @@ fn unclaim(target: &Path) {
     let _ = fs::remove_dir(target);
 }
 
-/// Creates a new `.sor-init-<suffix>` directory in `root`, never reusing one.
+/// Creates a new `.ord-init-<suffix>` directory in `root`, never reusing one.
 fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
     temp_name::create_temp_dir(root, |suffix| format!("{INIT_PREFIX}{suffix}"))
         .map_err(|(path, source)| io_err(&path, source))
@@ -1311,5 +1310,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "repo_tests.rs"]
 mod tests;

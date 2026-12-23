@@ -3,13 +3,17 @@
 use std::borrow::Cow;
 use std::collections::{hash_map::Entry, HashMap};
 use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use pqvcs_kernel::chunk::read_file;
+use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitObjectType};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{check_entry_name, EntryKind};
+use pqvcs_kernel::history::{check_entry_name, EntryKind, Tree};
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
+use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::KernelError;
 
 use super::config::{Eol, GitConfig};
 use super::objects::{parse_tree, CatFile};
@@ -17,7 +21,7 @@ use super::MAX_ATTRIBUTES_FILE_BYTES;
 use crate::repo::Repo;
 use crate::wc::ignore::IgnoreRules;
 use crate::wc::portable::is_hfs_repository_alias;
-use crate::wc::tree::{join, validate_ord_tree_budget_cached, TreeBudget, TreeCache};
+use crate::wc::tree::{join, validate_ord_tree_budget_cached, TreeBudget, TreeCache, TreeStats};
 use crate::CliError;
 
 /// Parsed attribute rules for one tree.
@@ -93,11 +97,261 @@ enum Value {
 
 type Values<'a> = HashMap<&'a [u8], &'a Value>;
 
+#[derive(Clone, Debug)]
+struct OrdTreeAttrScan {
+    stats: TreeStats,
+    /// Relative directory paths (empty for this subtree's root) and blob IDs
+    /// of `.gitattributes` files inside this subtree, in deterministic order.
+    attr_files: Vec<(Vec<u8>, ObjectId)>,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static DISK_ATTRIBUTE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ORD_ATTR_TREE_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_disk_attribute_read() {
+    DISK_ATTRIBUTE_READS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(super) fn take_disk_attribute_reads() -> usize {
+    DISK_ATTRIBUTE_READS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+fn record_ord_attr_tree_decode() {
+    ORD_ATTR_TREE_DECODES.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(super) fn take_ord_attr_tree_decodes() -> usize {
+    ORD_ATTR_TREE_DECODES.with(|count| count.replace(0))
+}
+
+fn append_child_attrs(
+    out: &mut Vec<(Vec<u8>, ObjectId)>,
+    child_name: &[u8],
+    child_attrs: &[(Vec<u8>, ObjectId)],
+) {
+    for (rel_dir, blob_id) in child_attrs {
+        let dir = if rel_dir.is_empty() {
+            child_name.to_vec()
+        } else {
+            join(child_name, rel_dir)
+        };
+        out.push((dir, blob_id.clone()));
+    }
+}
+
+/// Validates that the expanded Ordinality tree rooted at `root_id` fits within
+/// [`TreeBudget`] while collecting `.gitattributes` entries in a single
+/// post-order DAG traversal, memoizing per-subtree [`TreeStats`] and
+/// `.gitattributes` findings in `cache`.
+fn scan_ord_tree(
+    store: &dyn ObjectStore,
+    root_id: &ObjectId,
+    prefix: &[u8],
+    cache: &mut HashMap<ObjectId, OrdTreeAttrScan>,
+) -> Result<(), CliError> {
+    struct Frame {
+        id: ObjectId,
+        parent_name: Option<Vec<u8>>,
+        depth: usize,
+        stats: TreeStats,
+        attr_files: Vec<(Vec<u8>, ObjectId)>,
+        pending_dirs: Vec<(Vec<u8>, ObjectId)>,
+    }
+
+    let initial_depth = if prefix.is_empty() {
+        0
+    } else {
+        prefix.split(|&b| b == b'/').count()
+    };
+    if let Some(cached) = cache.get(root_id) {
+        cached.stats.check_at(initial_depth, prefix.len())?;
+        return Ok(());
+    }
+    let budget = TreeBudget::default();
+    let enter =
+        |id: ObjectId, parent_name: Option<Vec<u8>>, depth: usize| -> Result<Frame, CliError> {
+            budget.check_depth(depth)?;
+            #[cfg(test)]
+            record_ord_attr_tree_decode();
+            let tree = Tree::decode(&store.get(&id)?).map_err(KernelError::from)?;
+            let mut stats = TreeStats::default();
+            let mut attr_files = Vec::new();
+            let mut pending_dirs = Vec::new();
+            for entry in tree.entries() {
+                match entry.kind {
+                    EntryKind::Directory => {
+                        pending_dirs.push((entry.name.clone(), entry.target.clone()));
+                    }
+                    EntryKind::File | EntryKind::Executable if entry.name == b".gitattributes" => {
+                        stats.add_entry(entry.name.len(), None)?;
+                        attr_files.push((Vec::new(), entry.target.clone()));
+                    }
+                    _ => {
+                        stats.add_entry(entry.name.len(), None)?;
+                    }
+                }
+            }
+            pending_dirs.reverse();
+            Ok(Frame {
+                id,
+                parent_name,
+                depth,
+                stats,
+                attr_files,
+                pending_dirs,
+            })
+        };
+
+    let mut stack = vec![enter(root_id.clone(), None, initial_depth)?];
+    loop {
+        let mut next_child = None;
+        {
+            let Some(frame) = stack.last_mut() else {
+                return Ok(());
+            };
+            while let Some((name, child_id)) = frame.pending_dirs.pop() {
+                let child_depth = frame.depth.saturating_add(1);
+                budget.check_depth(child_depth)?;
+                if let Some(child_scan) = cache.get(&child_id) {
+                    child_scan.stats.check_at(child_depth, 0)?;
+                    frame.stats.add_entry(name.len(), Some(child_scan.stats))?;
+                    append_child_attrs(&mut frame.attr_files, &name, &child_scan.attr_files);
+                    continue;
+                }
+                next_child = Some((name, child_id, child_depth));
+                break;
+            }
+        }
+        if let Some((name, child_id, child_depth)) = next_child {
+            stack.push(enter(child_id, Some(name), child_depth)?);
+            continue;
+        }
+        let Some(frame) = stack.pop() else {
+            return Ok(());
+        };
+        let scan = OrdTreeAttrScan {
+            stats: frame.stats,
+            attr_files: frame.attr_files,
+        };
+        if let Some(parent) = stack.last_mut() {
+            if let Some(name) = frame.parent_name {
+                parent.stats.add_entry(name.len(), Some(scan.stats))?;
+                append_child_attrs(&mut parent.attr_files, &name, &scan.attr_files);
+            }
+            cache.insert(frame.id, scan);
+        } else {
+            scan.stats.check_at(initial_depth, prefix.len())?;
+            cache.insert(frame.id, scan);
+            return Ok(());
+        }
+    }
+}
+
+/// Session-scoped attribute loader that reads disk attribute files once,
+/// unifies Ordinality tree budget validation with `.gitattributes` collection,
+/// and caches resolved [`Attributes`] by root tree [`ObjectId`].
+pub(crate) struct AttributesLoader {
+    repo_root: PathBuf,
+    attributes_file: Option<PathBuf>,
+    ignore_case: bool,
+    disk_attrs: Option<(Vec<u8>, Vec<u8>)>,
+    subtree_cache: HashMap<ObjectId, OrdTreeAttrScan>,
+    blob_cache: HashMap<ObjectId, Vec<u8>>,
+    resolved: HashMap<ObjectId, Rc<Attributes>>,
+}
+
+impl AttributesLoader {
+    /// Creates a new session-scoped loader for `repo` and `cfg`.
+    pub(crate) fn new(repo: &Repo, cfg: &GitConfig) -> Self {
+        Self {
+            repo_root: repo.root().to_path_buf(),
+            attributes_file: cfg.attributes_file.clone(),
+            ignore_case: cfg.ignorecase,
+            disk_attrs: None,
+            subtree_cache: HashMap::new(),
+            blob_cache: HashMap::new(),
+            resolved: HashMap::new(),
+        }
+    }
+
+    fn ensure_disk_attrs(&mut self) -> Result<(), CliError> {
+        if self.disk_attrs.is_some() {
+            return Ok(());
+        }
+        let global = match &self.attributes_file {
+            Some(file) => read_optional(&self.repo_root.join(file), true)?,
+            None => Vec::new(),
+        };
+        let info = read_optional(&self.repo_root.join(".git/info/attributes"), false)?;
+        self.disk_attrs = Some((global, info));
+        Ok(())
+    }
+
+    /// Validates an Ordinality tree against [`TreeBudget`] using the shared
+    /// post-order scan cache.
+    pub(crate) fn validate_tree_budget(
+        &mut self,
+        store: &dyn ObjectStore,
+        tree: &ObjectId,
+        prefix: &[u8],
+    ) -> Result<(), CliError> {
+        scan_ord_tree(store, tree, prefix, &mut self.subtree_cache)
+    }
+
+    fn build_for_tree(&mut self, repo: &Repo, tree: &ObjectId) -> Result<Attributes, CliError> {
+        scan_ord_tree(repo.store(), tree, b"", &mut self.subtree_cache)?;
+        self.ensure_disk_attrs()?;
+        let (global, info) = self
+            .disk_attrs
+            .as_ref()
+            .map_or((&[][..], &[][..]), |(g, i)| (g.as_slice(), i.as_slice()));
+        let mut attrs = Attributes::new(self.ignore_case);
+        if !global.is_empty() {
+            attrs.add_file(b"", global);
+        }
+        let attr_files = self
+            .subtree_cache
+            .get(tree)
+            .map(|scan| scan.attr_files.clone())
+            .unwrap_or_default();
+        for (dir, blob_id) in attr_files {
+            let contents = match self.blob_cache.entry(blob_id.clone()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(slot) => slot.insert(read_file(repo.store(), &blob_id)?),
+            };
+            attrs.add_file(&dir, contents);
+            attrs.tree_files.push((dir, contents.clone()));
+        }
+        attrs.info = attrs.parse(info, true);
+        Ok(attrs)
+    }
+
+    /// Loads and caches [`Attributes`] for `tree`.
+    pub(crate) fn load(
+        &mut self,
+        repo: &Repo,
+        tree: &ObjectId,
+    ) -> Result<Rc<Attributes>, CliError> {
+        if let Some(cached) = self.resolved.get(tree) {
+            return Ok(Rc::clone(cached));
+        }
+        let attrs = Rc::new(self.build_for_tree(repo, tree)?);
+        self.resolved.insert(tree.clone(), Rc::clone(&attrs));
+        Ok(attrs)
+    }
+}
+
 impl Attributes {
     /// Loads rules from the tree and Git's attribute files.
     pub fn from_tree(repo: &Repo, tree: &ObjectId, cfg: &GitConfig) -> Result<Self, CliError> {
-        let mut cache = TreeCache::new(repo.store());
-        Self::from_tree_cached(repo, &mut cache, tree, cfg)
+        AttributesLoader::new(repo, cfg).build_for_tree(repo, tree)
     }
 
     /// Loads rules from the tree and Git's attribute files, reusing `cache` so
@@ -333,6 +587,8 @@ impl Attributes {
 }
 
 fn read_optional(path: &Path, follow_symlinks: bool) -> Result<Vec<u8>, CliError> {
+    #[cfg(test)]
+    record_disk_attribute_read();
     let read = if follow_symlinks {
         read_bounded_following_symlinks(path, MAX_ATTRIBUTES_FILE_BYTES)
     } else {
@@ -527,334 +783,4 @@ fn path_attrs(values: &Values<'_>) -> PathAttrs {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
-    use std::fs;
-
-    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-    use pqvcs_kernel::crypto::Profile;
-    use pqvcs_kernel::encoding::Canonical;
-    use pqvcs_kernel::git::ObjectFormat;
-    use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::history::{Tree, TreeEntry};
-    use pqvcs_kernel::store::ObjectStore;
-
-    use super::*;
-    use crate::git::config::{AutoCrlf, RefStorage};
-    use crate::ops::test_support::TestDir;
-
-    pub(in crate::git) fn config(autocrlf: AutoCrlf, eol: Eol) -> GitConfig {
-        GitConfig {
-            autocrlf,
-            eol,
-            symlinks: true,
-            ignorecase: false,
-            name: None,
-            email: None,
-            excludes_file: None,
-            attributes_file: None,
-            object_format: ObjectFormat::Sha1,
-            ref_storage: RefStorage::Files,
-            sparse_checkout: false,
-            worktree: None,
-            bare: false,
-            filters: std::collections::BTreeMap::new(),
-        }
-    }
-
-    fn attr_entry(repo: &Repo, kind: EntryKind, bytes: &[u8]) -> TreeEntry {
-        TreeEntry {
-            name: b".gitattributes".to_vec(),
-            kind,
-            target: store_file(
-                repo.store(),
-                repo.config().hash,
-                bytes,
-                &ChunkerParams::default(),
-            )
-            .unwrap(),
-        }
-    }
-
-    fn tree(repo: &Repo, entries: Vec<TreeEntry>) -> ObjectId {
-        let tree = Tree::new(entries).unwrap();
-        repo.store().put(&tree.encode().unwrap()).unwrap()
-    }
-
-    #[test]
-    fn loads_tree_not_worktree_and_overrides_per_attribute() {
-        let dir = TestDir::new();
-        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-        let nested = tree(
-            &repo,
-            vec![attr_entry(
-                &repo,
-                EntryKind::Executable,
-                b"* binary !filter",
-            )],
-        );
-        let root = tree(
-            &repo,
-            vec![
-                attr_entry(&repo, EntryKind::File, b"* text=auto filter=lfs"),
-                TreeEntry {
-                    name: b"sub".to_vec(),
-                    kind: EntryKind::Directory,
-                    target: nested,
-                },
-            ],
-        );
-        fs::write(dir.0.join(".gitattributes"), b"* -text").unwrap();
-        fs::write(dir.0.join("global"), b"* -text crlf=input eol=lf").unwrap();
-        fs::create_dir_all(dir.0.join(".git/info")).unwrap();
-        fs::write(
-            dir.0.join(".git/info/attributes"),
-            b"sub/keep !text eol=crlf",
-        )
-        .unwrap();
-        let mut cfg = config(AutoCrlf::False, Eol::Native);
-        cfg.attributes_file = Some("global".into());
-        let attrs = Attributes::from_tree(&repo, &root, &cfg).unwrap();
-        let other = attrs.for_path(b"other/sub/file").unwrap();
-        assert!(matches!(other.text, Text::Auto) && other.filter.as_deref() == Some(b"lfs"));
-        assert!(matches!(other.crlf, Some(CrlfAttr::Input)));
-        let child = attrs.for_path(b"sub/file").unwrap();
-        assert!(matches!(child.text, Text::Unset) && child.filter.is_none());
-        assert!(matches!(child.eol, Some(Eol::Lf)));
-        let keep = attrs.for_path(b"sub/keep").unwrap();
-        assert!(matches!(keep.text, Text::Unspecified) && keep.filter.is_none());
-        assert!(matches!(keep.eol, Some(Eol::Crlf)));
-    }
-
-    #[test]
-    fn patterns_match_entries_not_ancestors() {
-        let mut attrs = Attributes::new(true);
-        attrs.add_file(
-            b"",
-            b"\xef\xbb\xbf*.TXT text\r\ndir/ filter=lfs\n/dir ident\n!other text",
-        );
-        attrs.add_file(
-            b"dir",
-            b"/a?/[ab] working-tree-encoding=UTF-16\n**/q crlf=input",
-        );
-        assert!(attrs.for_path(b"DIR").unwrap().ident);
-        let child = attrs.for_path(b"dir/sub/file.txt").unwrap();
-        assert!(matches!(child.text, Text::Set) && !child.ident && child.filter.is_none());
-        assert_eq!(
-            attrs.for_path(b"dir/a1/b").unwrap().encoding.as_deref(),
-            Some(b"UTF-16".as_slice())
-        );
-        assert!(attrs.for_path(b"dir/x/a1/b").unwrap().encoding.is_none());
-        assert!(matches!(
-            attrs.for_path(b"dir/x/q").unwrap().crlf,
-            Some(CrlfAttr::Input)
-        ));
-        assert!(matches!(
-            attrs.for_path(b"other").unwrap().text,
-            Text::Unspecified
-        ));
-    }
-
-    #[test]
-    fn quoted_byte_patterns_and_invalid_attribute_names() {
-        let mut attrs = Attributes::new(false);
-        attrs.add_file(
-            b"",
-            br##"
-            # comment
-            "#space \377\n " text
-            \!literal ident
-            bad text invalid/name
-        "##,
-        );
-        assert!(matches!(
-            attrs.for_path(b"#space \xff\n ").unwrap().text,
-            Text::Set
-        ));
-        assert!(attrs.for_path(b"!literal").unwrap().ident);
-        assert!(matches!(
-            attrs.for_path(b"bad").unwrap().text,
-            Text::Unspecified
-        ));
-    }
-
-    #[test]
-    fn macros_expand_only_winning_sets_in_attribute_order() {
-        let mut attrs = Attributes::new(false);
-        attrs.add_file(
-            b"",
-            b"* pack\n[attr]pack nested text\n[attr]nested pack ident\n\
-            override pack -text\ndisabled -pack\nreset !pack\nvalued pack=1",
-        );
-        attrs.add_file(b"dir", b"[attr]pack -text\nfile pack");
-        for path in [b"dir/file".as_slice(), b"file"] {
-            let result = attrs.for_path(path).unwrap();
-            assert!(matches!(result.text, Text::Set) && result.ident);
-        }
-        assert!(matches!(
-            attrs.for_path(b"override").unwrap().text,
-            Text::Unset
-        ));
-        for path in [b"disabled".as_slice(), b"reset", b"valued"] {
-            let result = attrs.for_path(path).unwrap();
-            assert!(matches!(result.text, Text::Unspecified) && !result.ident);
-        }
-    }
-
-    #[test]
-    fn read_optional_rejects_oversized_and_non_regular_files() {
-        let dir = TestDir::new();
-        let path = dir.0.join("attributes");
-
-        // Missing file returns empty.
-        assert!(read_optional(&path, false).unwrap().is_empty());
-        assert!(read_optional(&path, true).unwrap().is_empty());
-
-        // Oversized file returns CliError::Io.
-        fs::File::create(&path)
-            .unwrap()
-            .set_len(MAX_ATTRIBUTES_FILE_BYTES + 1)
-            .unwrap();
-        assert!(matches!(
-            read_optional(&path, false),
-            Err(CliError::Io { .. })
-        ));
-        assert!(matches!(
-            read_optional(&path, true),
-            Err(CliError::Io { .. })
-        ));
-        fs::remove_file(&path).unwrap();
-
-        #[cfg(unix)]
-        {
-            use rustix::fs::{mkfifoat, Mode, CWD};
-            use std::os::unix::fs::symlink;
-
-            // FIFO returns CliError::Io without blocking.
-            mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
-            assert!(matches!(
-                read_optional(&path, false),
-                Err(CliError::Io { .. })
-            ));
-            assert!(matches!(
-                read_optional(&path, true),
-                Err(CliError::Io { .. })
-            ));
-            fs::remove_file(&path).unwrap();
-
-            // Symlink to /dev/null returns CliError::Io without blocking.
-            symlink("/dev/null", &path).unwrap();
-            assert!(matches!(
-                read_optional(&path, false),
-                Err(CliError::Io { .. })
-            ));
-            assert!(matches!(
-                read_optional(&path, true),
-                Err(CliError::Io { .. })
-            ));
-            fs::remove_file(&path).unwrap();
-
-            // Symlink to regular file: refused when follow_symlinks=false, allowed when true.
-            let target = dir.0.join("target-attrs");
-            fs::write(&target, b"*.txt text\n").unwrap();
-            symlink(&target, &path).unwrap();
-            assert!(matches!(
-                read_optional(&path, false),
-                Err(CliError::Io { .. })
-            ));
-            assert_eq!(read_optional(&path, true).unwrap(), b"*.txt text\n");
-        }
-    }
-
-    #[test]
-    fn from_tree_cached_reads_each_unique_tree_once() {
-        struct CountingStore<'a> {
-            inner: &'a dyn ObjectStore,
-            gets: std::cell::RefCell<Vec<ObjectId>>,
-        }
-        impl ObjectStore for CountingStore<'_> {
-            fn put(&self, encoded: &[u8]) -> Result<ObjectId, pqvcs_kernel::KernelError> {
-                self.inner.put(encoded)
-            }
-            fn get(&self, id: &ObjectId) -> Result<Vec<u8>, pqvcs_kernel::KernelError> {
-                self.gets.borrow_mut().push(id.clone());
-                self.inner.get(id)
-            }
-            fn contains(&self, id: &ObjectId) -> Result<bool, pqvcs_kernel::KernelError> {
-                self.inner.contains(id)
-            }
-        }
-
-        let dir = TestDir::new();
-        let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-        let shared_sub = tree(
-            &repo,
-            vec![attr_entry(&repo, EntryKind::File, b"*.txt text\n")],
-        );
-        let root = tree(
-            &repo,
-            vec![
-                TreeEntry {
-                    name: b"a".to_vec(),
-                    kind: EntryKind::Directory,
-                    target: shared_sub.clone(),
-                },
-                TreeEntry {
-                    name: b"b".to_vec(),
-                    kind: EntryKind::Directory,
-                    target: shared_sub.clone(),
-                },
-            ],
-        );
-
-        let counting = CountingStore {
-            inner: repo.store(),
-            gets: std::cell::RefCell::new(Vec::new()),
-        };
-        let mut cache = TreeCache::new(&counting);
-        let cfg = config(AutoCrlf::False, Eol::Lf);
-        let attrs = Attributes::from_tree_cached(&repo, &mut cache, &root, &cfg).unwrap();
-        assert_eq!(attrs.for_path(b"a/note.txt").unwrap().text, Text::Set);
-        assert_eq!(attrs.for_path(b"b/note.txt").unwrap().text, Text::Set);
-        assert_eq!(
-            counting.gets.borrow().as_slice(),
-            &[root, shared_sub],
-            "each unique Tree must be read from the object store at most once"
-        );
-    }
-
-    #[test]
-    fn has_delegated_rules_detects_direct_macro_and_info_rules() {
-        let mut plain = Attributes::new(false);
-        plain.add_file(b"", b"*.txt text eol=crlf\n*.bin binary\n");
-        assert!(!plain.has_delegated_rules());
-
-        let mut unset_only = Attributes::new(false);
-        unset_only.add_file(
-            b"",
-            b"*.a -filter !ident -working-tree-encoding\n*.b !filter -ident !working-tree-encoding\n",
-        );
-        assert!(!unset_only.has_delegated_rules());
-
-        for rule in [
-            b"*.f filter=custom\n".as_slice(),
-            b"*.f filter\n".as_slice(),
-            b"*.i ident\n".as_slice(),
-            b"*.e working-tree-encoding=UTF-16LE\n".as_slice(),
-            b"[attr]custom filter=demo\n".as_slice(),
-            b"[attr]with_ident ident\n".as_slice(),
-            b"[attr]with_enc working-tree-encoding=UTF-16LE\n".as_slice(),
-        ] {
-            let mut attrs = Attributes::new(false);
-            attrs.add_file(b"", rule);
-            assert!(
-                attrs.has_delegated_rules(),
-                "expected delegated rules for {:?}",
-                String::from_utf8_lossy(rule)
-            );
-        }
-
-        let mut info_only = Attributes::new(false);
-        info_only.info = info_only.parse(b"*.i ident\n", true);
-        assert!(info_only.has_delegated_rules());
-    }
-}
+pub(super) mod tests;

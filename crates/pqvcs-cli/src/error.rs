@@ -11,17 +11,17 @@ use pqvcs_keystore::KeyStoreError;
 /// Everything an `ord` command can fail with.
 #[derive(thiserror::Error, Debug)]
 pub enum CliError {
-    /// No `.sor` directory here or in any parent directory.
-    #[error("not in an ord repository (no .sor directory here or above)")]
+    /// No `.ord` directory here or in any parent directory.
+    #[error("not in an ord repository (no .ord directory here or above)")]
     NoRepository,
     /// `ord init` found an existing repository.
     ///
-    /// The recovery hint names the literal `rmdir .sor` and the directory to
+    /// The recovery hint names the literal `rmdir .ord` and the directory to
     /// run it in, never a shell command with the path interpolated: a path
     /// with spaces would split into several operands.
-    #[error("a repository already exists at {}; if it is an empty directory left by an interrupted init, remove it by running 'rmdir .sor' in {}", .0.display(), containing_dir(.0).display())]
+    #[error("a repository already exists at {}; if it is an empty directory left by an interrupted init, remove it by running 'rmdir .ord' in {}", .0.display(), containing_dir(.0).display())]
     RepositoryExists(PathBuf),
-    /// `.sor/config` has an unknown, repeated or invalid entry.
+    /// `.ord/config` has an unknown, repeated or invalid entry.
     #[error("invalid config entry {key} = {value}")]
     Config {
         /// The key, as read.
@@ -29,7 +29,7 @@ pub enum CliError {
         /// The value, as read.
         value: String,
     },
-    /// `ord config` was given a key that `.sor/config` does not define.
+    /// `ord config` was given a key that `.ord/config` does not define.
     #[error("unknown config key '{}'", crate::display::escape(.0.as_bytes()))]
     ConfigUnknownKey(String),
     /// `ord config set` or `unset` targeted a key fixed at repository initialization.
@@ -352,10 +352,10 @@ mod tests {
 
     #[test]
     fn repository_exists_hint_does_not_interpolate_path_into_rmdir() {
-        let err = CliError::RepositoryExists(PathBuf::from("/home/alex/My Project/.sor"));
+        let err = CliError::RepositoryExists(PathBuf::from("/home/alex/My Project/.ord"));
         let shown = err.to_string();
         assert!(
-            shown.contains("'rmdir .sor' in /home/alex/My Project"),
+            shown.contains("'rmdir .ord' in /home/alex/My Project"),
             "{shown}"
         );
         assert!(!shown.contains("rmdir /"), "{shown}");

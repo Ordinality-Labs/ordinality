@@ -20,10 +20,15 @@ name = "real_process_matrix_helper"
 path = "src/bin/real_process_matrix_helper.rs"
 test = false
 
+[features]
+test-utils = ["dep:aws-lc-rs"]
+
 [dependencies]
 pqvcs-server-core.workspace = true
+aws-lc-rs = { workspace = true, optional = true }
 
 [dev-dependencies]
+pqvcs-server-sim = { path = ".", features = ["test-utils"] }
 pqvcs-evidence-gate-adapter = { path = "../pqvcs-evidence-gate-adapter" }
 pqvcs-wire-test-support.workspace = true
 serde_json.workspace = true

@@ -662,5 +662,4 @@ impl ServiceHandler for TelemetryService {
 }
 
 #[cfg(test)]
-#[path = "daemon_telemetry_tests.rs"]
 mod tests;

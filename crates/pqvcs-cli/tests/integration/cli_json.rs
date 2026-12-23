@@ -79,7 +79,7 @@ fn json_runtime_errors_are_enveloped_on_stderr_with_exit_one() {
     assert_eq!(out.stdout, b"");
     assert_eq!(
         stderr(&out),
-        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .sor directory here or above)\"}}\n"
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\"}}\n"
     );
 }
 

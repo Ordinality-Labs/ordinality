@@ -239,7 +239,7 @@ fn a_git_move_before_planning_is_reimported_not_overwritten() {
     scratch.export().unwrap();
 
     assert_eq!(
-        String::from_utf8(scratch.git(&["rev-parse", "refs/sor/parked/main/1"]))
+        String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/main/1"]))
             .unwrap()
             .trim(),
         raced
