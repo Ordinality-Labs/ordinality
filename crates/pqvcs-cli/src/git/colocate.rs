@@ -14,10 +14,10 @@ use super::MAX_BRIDGE_CONFIG_BYTES;
 use crate::repo::{flush_dir, Repo};
 use crate::CliError;
 
-/// The bridge format version in `.sor/git/config`.
+/// The bridge format version in `.ord/git/config`.
 const FORMAT: &str = "1";
 /// The line that hides the Repo_Dir from Git.
-const EXCLUDE_LINE: &[u8] = b"/.sor/";
+const EXCLUDE_LINE: &[u8] = b"/.ord/";
 /// Maximum bytes read from `.git/info/exclude` before refusing as oversized.
 const MAX_EXCLUDE_BYTES: usize = 1 << 20;
 /// Returns whether `meta` (from `fs::symlink_metadata`) represents a Windows
@@ -107,35 +107,35 @@ fn with_no_git_hint(error: CliError) -> CliError {
     }
 }
 
-/// Whether `root` has a regular `.sor/git/config` bridge metadata file.
+/// Whether `root` has a regular `.ord/git/config` bridge metadata file.
 pub(crate) fn is_colocated_at(root: &Path) -> bool {
-    is_real_file(&root.join(".sor").join("git").join("config"))
+    is_real_file(&root.join(".ord").join("git").join("config"))
 }
 
-/// The contents of `.sor/git/config`.
+/// The contents of `.ord/git/config`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BridgeConfig {
     /// The Colocated_Git's object format.
     pub object_format: ObjectFormat,
 }
 
-/// Whether the Repository was colocated: `.sor/git/config` is present
+/// Whether the Repository was colocated: `.ord/git/config` is present
 /// (Requirement 4.8). It is written last, so a setup that stopped early
 /// leaves the Bridge off.
 pub fn is_colocated(repo: &Repo) -> bool {
     is_real_file(&config_path(repo))
 }
 
-/// Reads `.sor/git/config`, or `None` when the Repository isn't colocated.
+/// Reads `.ord/git/config`, or `None` when the Repository isn't colocated.
 pub fn read_config(repo: &Repo) -> Result<Option<BridgeConfig>, CliError> {
     let path = config_path(repo);
     match read_bounded(&path, MAX_BRIDGE_CONFIG_BYTES) {
         Ok(BoundedFile::Bytes(bytes)) => parse_config(&bytes).map(Some),
         Ok(BoundedFile::NotFound) => Ok(None),
         Ok(BoundedFile::NotRegular) => {
-            Err(CliError::GitData(".sor/git/config is not a regular file"))
+            Err(CliError::GitData(".ord/git/config is not a regular file"))
         }
-        Ok(BoundedFile::TooLarge) => Err(CliError::GitData(".sor/git/config exceeds size limit")),
+        Ok(BoundedFile::TooLarge) => Err(CliError::GitData(".ord/git/config exceeds size limit")),
         Err(source) => Err(io_err(&path, source)),
     }
 }
@@ -151,7 +151,7 @@ pub struct PreflightGit {
 
 /// Runs the deterministic Git layout and history refusals of [`colocate`]
 /// that need no Repository, so `ord init` can refuse before it publishes
-/// `.sor` and `ord init --no-git` works right after a refusal. An unusable
+/// `.ord` and `ord init --no-git` works right after a refusal. An unusable
 /// Git binary or a missing `.git` passes: init handles those later.
 pub fn preflight_init(root: &Path) -> Result<Option<PreflightGit>, CliError> {
     let Ok(git) = Git::find(root) else {
@@ -221,7 +221,7 @@ impl UnsupportedLayout {
 }
 
 /// Sets up colocation at the Repository's root (Requirements 4.2 to 4.5) and
-/// returns the written `.sor/git/config`; a Repository that is already
+/// returns the written `.ord/git/config`; a Repository that is already
 /// colocated is left as it is. Every check runs before anything is written to
 /// `.git`. Needs no signer: the first sync is recorded later by
 /// `commands::finish`.
@@ -305,7 +305,7 @@ fn config_path(repo: &Repo) -> PathBuf {
     repo.dir().join("git").join("config")
 }
 
-/// Appends `/.sor/` to `.git/info/exclude` unless a line already equals it.
+/// Appends `/.ord/` to `.git/info/exclude` unless a line already equals it.
 fn add_exclude(dot_git: &Path) -> Result<(), CliError> {
     let path = dot_git.join("info").join("exclude");
     let mut file = open_exclude_file(dot_git, &path)?;
@@ -468,7 +468,7 @@ fn open_exclude_file(dot_git: &Path, exclude_path: &Path) -> Result<File, CliErr
     Ok(file)
 }
 
-/// Writes `.sor/git/config` through a flushed temporary file and a rename.
+/// Writes `.ord/git/config` through a flushed temporary file and a rename.
 fn write_config(bridge_dir: &Path, bridge: &BridgeConfig) -> Result<(), CliError> {
     let temporary = bridge_dir.join("config.tmp");
     let path = bridge_dir.join("config");
@@ -499,7 +499,7 @@ fn render_config(bridge: &BridgeConfig) -> String {
 /// Parses `key = value` lines in the fixed order, LF endings, refusing
 /// unknown, repeated or missing keys.
 fn parse_config(bytes: &[u8]) -> Result<BridgeConfig, CliError> {
-    const MALFORMED: CliError = CliError::GitData("malformed .sor/git/config");
+    const MALFORMED: CliError = CliError::GitData("malformed .ord/git/config");
     let text = std::str::from_utf8(bytes).map_err(|_| MALFORMED)?;
     let mut lines = text.strip_suffix('\n').ok_or(MALFORMED)?.split('\n');
     let format = lines
@@ -514,7 +514,7 @@ fn parse_config(bytes: &[u8]) -> Result<BridgeConfig, CliError> {
         return Err(MALFORMED);
     }
     if format != FORMAT {
-        return Err(CliError::GitData("unsupported .sor/git/config format"));
+        return Err(CliError::GitData("unsupported .ord/git/config format"));
     }
     let object_format = match object_format {
         "sha1" => ObjectFormat::Sha1,
@@ -539,5 +539,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "colocate_tests.rs"]
 mod tests;

@@ -39,8 +39,8 @@ const INJECT_UNMANAGED: Commit = 7;
 const INJECT_HEAD: Commit = 8;
 const MAIN_REF: &str = "refs/heads/main";
 const TOPIC_REF: &str = "refs/heads/topic";
-const PARKED_REF: &str = "refs/sor/parked/main/1";
-const UNMANAGED_REF: &str = "refs/sor/other";
+const PARKED_REF: &str = "refs/ord/parked/main/1";
+const UNMANAGED_REF: &str = "refs/ord/other";
 const MAIN_BRANCH: &[u8] = b"main";
 const TOPIC_BRANCH: &[u8] = b"topic";
 const PARKED_BRANCH: &[u8] = b"parked:main:1";
@@ -184,7 +184,7 @@ fn commit_tree(ord: &OrdHarness, parent: Option<&str>, message: &str) -> String 
 }
 
 /// Builds one synchronized repository with a head branch, a second branch,
-/// a historical parked branch, and an unmanaged `refs/sor/` ref. Cases copy
+/// a historical parked branch, and an unmanaged `refs/ord/` ref. Cases copy
 /// this template so a hundred signed setups do not cost a hundred key and
 /// object-store initializations.
 struct Template {

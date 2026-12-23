@@ -59,7 +59,7 @@
         "one disposable PQVCS_KEY_DIR below the temporary root supplies every local key",
         "Git configuration is isolated and identities are synthetic",
         "no account, enrollment, subscription, tenant, hosted-service configuration, daemon or upload is present or used",
-        "the repository ID read from .sor/config equals the repository_id in the resulting proof evidence"
+        "the repository ID read from .ord/config equals the repository_id in the resulting proof evidence"
       ]
     },
     {

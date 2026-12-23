@@ -563,7 +563,7 @@ mod tests {
     fn format_sync_summary_reports_imports_exports_refs_head_and_warnings() {
         let import = ImportSummary {
             commits: 2,
-            parked_refs: vec![b"refs/sor/parked/main/1".to_vec()],
+            parked_refs: vec![b"refs/ord/parked/main/1".to_vec()],
         };
         let export = ExportSummary {
             commits: 1,
@@ -590,7 +590,7 @@ mod tests {
             concat!(
                 "Imported 3 commits from Git.\n",
                 "Parked refs:\n",
-                "  refs/sor/parked/main/1\n",
+                "  refs/ord/parked/main/1\n",
                 "Exported 1 commit to Git.\n",
                 "Updated refs:\n",
                 "  updated refs/heads/main\n",

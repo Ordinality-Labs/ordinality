@@ -98,7 +98,7 @@ pub(crate) fn find_and_read(repo: &Repo) -> Result<FoundGitConfig, CliError> {
 }
 
 /// Like [`find_and_read`], but strictly read-only: reuses a valid `config-cache`
-/// without writing to `.sor/` on cache miss.
+/// without writing to `.ord/` on cache miss.
 pub(crate) fn find_and_read_read_only(repo: &Repo) -> Result<FoundGitConfig, CliError> {
     find_and_read_inner(repo, false)
 }
@@ -166,7 +166,7 @@ fn read_fresh(
 }
 
 /// A validated Git configuration reading and its cache metadata, captured
-/// before `.sor` exists so [`write_probed_cache`] can persist `config-cache`
+/// before `.ord` exists so [`write_probed_cache`] can persist `config-cache`
 /// without invoking Git a second time.
 #[derive(Debug)]
 pub(crate) struct ProbedConfig {
@@ -186,7 +186,7 @@ impl ProbedConfig {
 }
 
 /// Probes Git discovery and effective configuration without reading or writing
-/// `.sor/git/config-cache`, returning the full cache payload for later reuse.
+/// `.ord/git/config-cache`, returning the full cache payload for later reuse.
 pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, CliError> {
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
     probe_uncached_with_binary(git, root, binary)
@@ -233,7 +233,7 @@ fn probe_uncached_with_binary(
     })
 }
 
-/// Persists a previously probed configuration to `.sor/git/config-cache`.
+/// Persists a previously probed configuration to `.ord/git/config-cache`.
 pub(crate) fn write_probed_cache(repo: &Repo, probed: &ProbedConfig) -> Result<(), CliError> {
     let cache_path = repo.dir().join("git").join("config-cache");
     write_cache(&cache_path, &probed.cache)
@@ -245,7 +245,7 @@ pub(crate) fn write_probed_cache(repo: &Repo, probed: &ProbedConfig) -> Result<(
 /// path, size and modification time, and the environment that selects those
 /// files must be unchanged.
 pub(crate) fn cached_version(root: &Path, exe: &Path) -> Option<(u32, u32, u32)> {
-    let cache_path = root.join(".sor").join("git").join("config-cache");
+    let cache_path = root.join(".ord").join("git").join("config-cache");
     let cache = read_cache(&cache_path)?;
     let binary = stat_key(exe).ok()?;
     cache_key_matches(&cache, &binary).then_some(cache.version)
@@ -297,7 +297,7 @@ fn cache_key_matches(cache: &Cache, binary: &FileKey) -> bool {
 }
 
 /// Reads the effective Git configuration without a Repository or its cache,
-/// for checks that run before `.sor` exists. Like a fresh [`read`], it first
+/// for checks that run before `.ord` exists. Like a fresh [`read`], it first
 /// lets Git discover the repository itself, so its ownership check can
 /// refuse a repository owned by someone else before any repository-controlled
 /// configuration is processed.
@@ -1188,5 +1188,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "config_tests.rs"]
 mod tests;

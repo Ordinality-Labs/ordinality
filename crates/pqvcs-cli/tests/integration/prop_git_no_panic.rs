@@ -306,7 +306,7 @@ fn write_loose_ref(ord: &OrdHarness, hex: &str) {
 
 fn sync_objects(root: &Path) -> Vec<(ObjectId, Vec<u8>, Vec<ObjectId>)> {
     let repo = Repo::open(root, LockMode::Read).unwrap();
-    let prefix = OpLogFile::scan_read_only_prefix(root.join(".sor/oplog")).unwrap();
+    let prefix = OpLogFile::scan_read_only_prefix(root.join(".ord/oplog")).unwrap();
     let mut out = Vec::new();
     for stored in prefix.records() {
         let op = stored
@@ -514,9 +514,9 @@ fn target_attributes(seed: u64, template: &Template) {
 fn target_export_pending(seed: u64, template: &Template) {
     let ord = instantiate(template, seed);
     let input = input_for(seed, &valid_export_marker());
-    write_file(&ord.work().join(".sor/git/export-pending"), &input);
+    write_file(&ord.work().join(".ord/git/export-pending"), &input);
     let output = ord_output(&ord, &["status"]);
-    check_process(seed, ".sor/git/export-pending", &input, &output);
+    check_process(seed, ".ord/git/export-pending", &input, &output);
 }
 
 fn git_write_object(ord: &OrdHarness, kind: &str, body: &[u8]) -> String {

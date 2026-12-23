@@ -12,7 +12,6 @@ mod cli_resolve;
 mod cli_submodule;
 mod cli_tag;
 #[allow(dead_code)]
-#[path = "../common/mod.rs"]
 mod common;
 mod git_commands;
 #[allow(dead_code)]

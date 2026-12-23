@@ -187,7 +187,7 @@ fn valid_head_ref_name(name: &[u8]) -> bool {
 }
 
 fn is_parked_ref_name(name: &[u8]) -> bool {
-    let Some(parked) = name.strip_prefix(b"refs/sor/parked/") else {
+    let Some(parked) = name.strip_prefix(b"refs/ord/parked/") else {
         return false;
     };
     match parked.iter().rposition(|&b| b == b'/') {
@@ -875,8 +875,8 @@ fn scan_loose_refs(
     if scan_loose_dir(&heads, b"refs/heads", format, refs, budget)? {
         return Ok(true);
     }
-    let parked = git_dir.join("refs").join("sor").join("parked");
-    if scan_loose_dir(&parked, b"refs/sor/parked", format, refs, budget)? {
+    let parked = git_dir.join("refs").join("ord").join("parked");
+    if scan_loose_dir(&parked, b"refs/ord/parked", format, refs, budget)? {
         return Ok(true);
     }
     let remotes = git_dir.join("refs").join("remotes");
@@ -1320,7 +1320,7 @@ pub(crate) fn read_state_fallback(
         OsStr::new("--format=%(refname) %(objectname) %(objecttype) %(*objectname) %(*objecttype)");
     let end_of_options = OsStr::new("--");
     let heads = OsStr::new("refs/heads");
-    let parked = OsStr::new("refs/sor/parked");
+    let parked = OsStr::new("refs/ord/parked");
     let remotes = OsStr::new("refs/remotes");
     let tags = OsStr::new("refs/tags");
     let out = git.run(

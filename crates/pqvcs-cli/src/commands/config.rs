@@ -1,7 +1,7 @@
-//! `ord config`: inspect and safely update `.sor/config` and layered user /
+//! `ord config`: inspect and safely update `.ord/config` and layered user /
 //! repository preferences.
 //!
-//! Repository storage configuration in `.sor/config` remains strict: only the
+//! Repository storage configuration in `.ord/config` remains strict: only the
 //! initialization and hook keys are accepted and only `max_new_file_size`,
 //! `git_provenance_trailers`, `mergetool`, `pre_save_hook`, and
 //! `git_pre_commit_hook` are mutable. User preferences

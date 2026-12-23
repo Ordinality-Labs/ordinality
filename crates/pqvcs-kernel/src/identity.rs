@@ -719,5 +719,4 @@ pub fn verify_delegation(
 }
 
 #[cfg(test)]
-#[path = "identity_backend_tests.rs"]
 mod backend_tests;

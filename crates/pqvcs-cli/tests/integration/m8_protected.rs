@@ -220,9 +220,9 @@ fn prepare_v1_case(dir: &TestDir, name: &str, evidence: &[u8]) -> PreparedV1Case
     let git_evidence = case.join("git-evidence.bin");
     fs::write(&git_evidence, receipt).unwrap();
     let store_objects = case.join("store-objects");
-    copy_dir(&ord.work().join(".sor/objects/sha384"), &store_objects);
+    copy_dir(&ord.work().join(".ord/objects/sha384"), &store_objects);
     let trust_anchors = case.join("trust-anchors");
-    copy_dir(&ord.work().join(".sor/signers"), &trust_anchors);
+    copy_dir(&ord.work().join(".ord/signers"), &trust_anchors);
     PreparedV1Case {
         v1,
         git_evidence,
@@ -238,7 +238,7 @@ fn prepare_signer_anchors(dir: &TestDir, name: &str) -> PathBuf {
     let ord = OrdHarness::new(name);
     assert!(ord.command(["init"]).output().unwrap().status.success());
     let trust_anchors = case.join("trust-anchors");
-    copy_dir(&ord.work().join(".sor/signers"), &trust_anchors);
+    copy_dir(&ord.work().join(".ord/signers"), &trust_anchors);
     trust_anchors
 }
 

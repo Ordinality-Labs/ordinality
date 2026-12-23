@@ -4,7 +4,7 @@
 //!
 //! 1. Open the Operation_Log with the Requirement 4 tail rules; a recovered
 //!    tail is a warning, not a failure.
-//! 2. Load every `.sor/signers/*` file; its Key_ID must equal its name.
+//! 2. Load every `.ord/signers/*` file; its Key_ID must equal its name.
 //! 3. Device signers: M1's `verify_local_ops` over each signer's Operations.
 //! 4. Agent signers: the run's Delegation verifies under a device key from
 //!    step 2 and lasts at most 7 days, and each Operation names it, its run
@@ -73,7 +73,7 @@ const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 /// What kind of key a listed signer is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignerKind {
-    /// A Device_Key, from `.sor/signers/`.
+    /// A Device_Key, from `.ord/signers/`.
     Device,
     /// An Agent_Key, from the Delegation of this Run_ID.
     Agent {
@@ -1139,7 +1139,6 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     Ok(())
 }
 
-#[path = "verify_walk.rs"]
 mod walk;
 use walk::{Expect, Walk};
 
@@ -1162,5 +1161,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "verify_tests.rs"]
 mod tests;

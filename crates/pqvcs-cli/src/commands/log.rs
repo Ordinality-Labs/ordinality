@@ -1760,7 +1760,7 @@ fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
     )
 }
 
-/// The decoded [`DelegationRecord`] in `.sor/runs/<run>/delegation`, only if
+/// The decoded [`DelegationRecord`] in `.ord/runs/<run>/delegation`, only if
 /// its Entry_ID is `named`, the Delegation the Operation says it ran under.
 pub(crate) fn read_delegation_record(
     repo: &Repo,
@@ -1787,7 +1787,7 @@ pub(crate) fn read_delegation_record(
     signed.decode_record().ok()
 }
 
-/// The workload ID in `.sor/runs/<run>/delegation`, only if its Entry_ID is
+/// The workload ID in `.ord/runs/<run>/delegation`, only if its Entry_ID is
 /// `named`, the Delegation the Operation says it ran under.
 pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec<u8>> {
     Some(read_delegation_record(repo, run, named)?.workload)
@@ -1800,9 +1800,7 @@ pub(crate) fn format_time(ms: u64) -> String {
 }
 
 #[cfg(test)]
-#[path = "log_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "log_git_tests.rs"]
 mod git_tests;

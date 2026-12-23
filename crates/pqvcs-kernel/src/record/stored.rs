@@ -4,10 +4,10 @@
 //!   (bytes), signature algorithm ID (bytes), signature (bytes). The
 //!   algorithm ID must equal the payload header's H3; [`StoredRecord::to_signed`]
 //!   checks that. It is how M2 stores a signed record on disk: each
-//!   Operation_Log frame and each `.sor/runs/<id>/delegation` file is one.
+//!   Operation_Log frame and each `.ord/runs/<id>/delegation` file is one.
 //! - **PublicKeyFile** (`pqvcs/publickey/v1`, container): one
 //!   Typed_Public_Key (algorithm ID bytes, key bytes), the content of
-//!   `.sor/signers/<Key_ID hex>`.
+//!   `.ord/signers/<Key_ID hex>`.
 //!
 //! Neither is hashed or signed. An Op_ID is the hash of the payload alone
 //! (E1), so a Stored_Record's signature bytes never reach any ID.
