@@ -42,10 +42,14 @@ use close::agent_close;
 pub use close::{close_dead_runs, AgentCloseArgs};
 use metadata::{
     append_metadata_json, exit_code_for_metadata, format_list_summary, format_run_status_label,
-    read_run_metadata, write_metadata_lines, write_run_metadata, RunMetadata,
+    write_metadata_lines,
 };
+#[doc(hidden)]
+pub use metadata::{read_run_metadata, write_run_metadata, RunMetadata};
+#[doc(hidden)]
+pub use policy::check_args;
 pub use policy::AgentPolicyArgs;
-use policy::{agent_policy, check_args, resolve_agent_policy};
+use policy::{agent_policy, resolve_agent_policy};
 #[doc(hidden)]
 pub use scope::build_delegation_patterns;
 use scope::{
@@ -630,7 +634,7 @@ pub const MAX_DIFFSTAT_BYTES: u64 = 1 << 20;
 pub struct RunSummary {
     run_id: String,
     workload: Option<Vec<u8>>,
-    status: RunStatus,
+    pub status: RunStatus,
     started_at: u64,
     ended_at: Option<u64>,
     duration_secs: Option<u64>,
@@ -638,9 +642,9 @@ pub struct RunSummary {
     end_op: Option<ObjectId>,
     operations: u64,
     undone: bool,
-    description: Option<String>,
-    command: Option<Vec<String>>,
-    exit_code: Option<i32>,
+    pub description: Option<String>,
+    pub command: Option<Vec<String>>,
+    pub exit_code: Option<i32>,
 }
 
 /// Net file-level action for a path touched during an agent run.

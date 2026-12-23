@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 
 use pqvcs_cli::error::CliError;
-use pqvcs_cli::keys::{device_signer, Signer};
+use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::{self, state::WcState, tree::TreeCache};

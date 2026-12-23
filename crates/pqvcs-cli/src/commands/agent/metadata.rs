@@ -39,13 +39,13 @@ const LIST_SUMMARY_MAX_CHARS: usize = 72;
 
 /// Local, unsigned metadata for one agent run.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(super) struct RunMetadata {
+pub struct RunMetadata {
     /// Optional task label supplied via `-m` / `--message`.
-    pub(super) description: Option<String>,
+    pub description: Option<String>,
     /// Invoked command arguments passed after `--`.
-    pub(super) command: Option<Vec<String>>,
+    pub command: Option<Vec<String>>,
     /// Child process exit status (`128 + signal` on Unix signal termination).
-    pub(super) exit_code: Option<i32>,
+    pub exit_code: Option<i32>,
 }
 
 /// Path to `.ord/runs/<run_id>/metadata`.
@@ -58,11 +58,7 @@ pub(super) fn metadata_path(repo: &Repo, run: &[u8; 16]) -> PathBuf {
 
 /// Persists `meta` atomically to `.ord/runs/<run_id>/metadata` via a sibling
 /// temporary file, `sync_all`, `fs::rename`, and parent directory flush.
-pub(super) fn write_run_metadata(
-    repo: &Repo,
-    run: &[u8; 16],
-    meta: &RunMetadata,
-) -> Result<(), CliError> {
+pub fn write_run_metadata(repo: &Repo, run: &[u8; 16], meta: &RunMetadata) -> Result<(), CliError> {
     let path = metadata_path(repo, run);
     let run_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let bytes = encode_run_metadata(meta);
@@ -95,7 +91,7 @@ pub(super) fn write_run_metadata(
 /// Missing, unreadable, oversized, or malformed metadata files return
 /// [`RunMetadata::default`] so historical runs and damaged local metadata
 /// never break `ord agent list` or `ord agent show`.
-pub(super) fn read_run_metadata(repo: &Repo, run: &[u8]) -> RunMetadata {
+pub fn read_run_metadata(repo: &Repo, run: &[u8]) -> RunMetadata {
     let Ok(run16) = <[u8; 16]>::try_from(run) else {
         return RunMetadata::default();
     };
