@@ -12,6 +12,7 @@ import threading
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent
+PROTOTYPES_ROOT = ROOT.parent
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -20,7 +21,7 @@ class QuietHandler(SimpleHTTPRequestHandler):
 
 
 def run_verification(screenshots_dir: Path | None) -> None:
-    handler = partial(QuietHandler, directory=str(ROOT))
+    handler = partial(QuietHandler, directory=str(PROTOTYPES_ROOT))
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -36,7 +37,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-            page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
+            page.goto(f"http://127.0.0.1:{port}/action-log-workbench/index.html", wait_until="load")
 
             # Verify zero horizontal overflow at 1280x800
             overflow = page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")

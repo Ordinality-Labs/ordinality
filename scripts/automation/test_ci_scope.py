@@ -1349,7 +1349,14 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/automation/repair_worker.py"], ["test_repair_worker"]),
             (["scripts/automation/installed_tool.py"], ["test_repair_worker"]),
             (["scripts/automation/resolve_registry.py"], ["test_resolve_registry"]),
+            (["scripts/automation/stitch_snapshot.py"], ["test_stitch_snapshot"]),
             (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
+            (["scripts/sccache-probe.sh"], ["test_ci_runner"]),
+            (["actions/setup-rust-toolchain/action.yml"], ["test_ci_scope"]),
+            (["AGENTS.md"], ["test_stitch_snapshot"]),
+            (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
+            (["Cargo.toml"], ["test_ci_scope", "test_stitch_snapshot"]),
+            (["README.md", "AGENTS.md"], ["test_stitch_snapshot"]),
             (
                 ["README.md", ".github/workflows/privacy-guard.yml"],
                 ["test_required_checks", "test_workflow_concurrency"],
@@ -1375,6 +1382,111 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(
                     run_tests.select_modules_for_paths(paths, discovered),
                     discovered,
+                )
+
+    def test_automation_runner_maps_all_ci_scope_automation_patterns_and_scripts(self) -> None:
+        automation_dir = ROOT / "scripts" / "automation"
+        if str(automation_dir) not in sys.path:
+            sys.path.insert(0, str(automation_dir))
+        import run_tests  # noqa: E402
+
+        discovered = run_tests.discover_test_modules(automation_dir)
+        discovered_set = set(discovered)
+        prefix_map = dict(run_tests.PREFIX_PATH_MODULES)
+
+        ci_scope_text = SCRIPT.read_text(encoding="utf-8")
+        case_blocks = re.findall(
+            r'case "\$path" in\s*\n(.*?)^\s*esac',
+            ci_scope_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        automation_patterns: list[str] = []
+        for block in case_blocks:
+            if not re.search(r"(?m)^\s*automation=true\s*$", block):
+                continue
+            for match in re.finditer(
+                r"^\s*([^\n#]+?)\)\s*\n(.*?)(?=^\s*;;)",
+                block,
+                flags=re.MULTILINE | re.DOTALL,
+            ):
+                pattern_group, body = match.group(1), match.group(2)
+                if not re.search(r"(?m)^\s*automation=true\s*$", body):
+                    continue
+                for raw_pattern in pattern_group.split("|"):
+                    pattern = raw_pattern.strip()
+                    if pattern:
+                        automation_patterns.append(pattern)
+
+        self.assertTrue(
+            automation_patterns,
+            "expected to extract automation=true case patterns from scripts/ci-scope.sh",
+        )
+
+        for pattern in automation_patterns:
+            if pattern == "scripts/automation/*":
+                continue
+            with self.subTest(ci_scope_pattern=pattern):
+                if pattern.endswith("/*") and not any(
+                    ch in pattern[:-2] for ch in "*?["
+                ):
+                    prefix = pattern[:-1]
+                    self.assertIn(
+                        prefix,
+                        prefix_map,
+                        f"{pattern} sets automation=true in scripts/ci-scope.sh but {prefix!r} "
+                        "is missing from PREFIX_PATH_MODULES in scripts/automation/run_tests.py",
+                    )
+                    mapped = sorted(prefix_map[prefix])
+                    self.assertTrue(mapped)
+                    self.assertTrue(set(mapped).issubset(discovered_set))
+                    self.assertEqual(
+                        run_tests.select_modules_for_paths([f"{prefix}sample.txt"], discovered),
+                        mapped,
+                    )
+                elif not any(ch in pattern for ch in "*?["):
+                    self.assertIn(
+                        pattern,
+                        run_tests.EXACT_PATH_MODULES,
+                        f"{pattern} sets automation=true in scripts/ci-scope.sh but is missing "
+                        "from EXACT_PATH_MODULES in scripts/automation/run_tests.py",
+                    )
+                    mapped = sorted(run_tests.EXACT_PATH_MODULES[pattern])
+                    self.assertTrue(mapped)
+                    self.assertTrue(set(mapped).issubset(discovered_set))
+                    self.assertEqual(
+                        run_tests.select_modules_for_paths([pattern], discovered),
+                        mapped,
+                    )
+                else:
+                    self.fail(
+                        f"Unsupported wildcard automation pattern {pattern!r} in scripts/ci-scope.sh; "
+                        "update scripts/automation/run_tests.py and this parity test."
+                    )
+
+        non_test_scripts = sorted(
+            path.relative_to(ROOT).as_posix()
+            for path in automation_dir.rglob("*.py")
+            if "__pycache__" not in path.parts
+            and not path.name.startswith("test_")
+            and path.name != "run_tests.py"
+        )
+        self.assertTrue(
+            non_test_scripts,
+            "expected at least one non-test Python script under scripts/automation/",
+        )
+        for rel_path in non_test_scripts:
+            with self.subTest(automation_script=rel_path):
+                self.assertIn(
+                    rel_path,
+                    run_tests.EXACT_PATH_MODULES,
+                    f"{rel_path} is missing from EXACT_PATH_MODULES in scripts/automation/run_tests.py",
+                )
+                mapped = sorted(run_tests.EXACT_PATH_MODULES[rel_path])
+                self.assertTrue(mapped)
+                self.assertTrue(set(mapped).issubset(discovered_set))
+                self.assertEqual(
+                    run_tests.select_modules_for_paths([rel_path], discovered),
+                    mapped,
                 )
 
     def test_automation_runner_parallel_execution_and_failure_exit(self) -> None:
@@ -3663,6 +3775,26 @@ elif "files" in payload:
             linux_secondary,
         )
 
+        windows_build = job_body("windows_build")
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
+            windows_build,
+        )
+        upload_archive_match = re.search(
+            r"^      - name: Upload Windows nextest archive\n(.*?)(?=^      - |\Z)",
+            windows_build,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(
+            upload_archive_match,
+            "missing Upload Windows nextest archive step in windows_build",
+        )
+        assert upload_archive_match is not None
+        self.assertIn(
+            "if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci')",
+            upload_archive_match.group(1),
+        )
+
         windows_secondary = job_body("windows_secondary")
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
@@ -3905,9 +4037,14 @@ elif "files" in payload:
                         self.assertEqual(output_text, expected_verify)
 
         # Exercise check (windows) gate script with per-lane combinations.
+        windows_gate_body = job_body("windows")
+        self.assertIn(
+            "SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}",
+            windows_gate_body,
+        )
         windows_gate_match = re.search(
             r"^      - name: Require Windows checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
-            job_body("windows"),
+            windows_gate_body,
             flags=re.MULTILINE | re.DOTALL,
         )
         self.assertIsNotNone(windows_gate_match)
@@ -4032,6 +4169,127 @@ elif "files" in payload:
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "EVENT_NAME": "pull_request",
                     "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "success",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                0,
+            ),
+            (
+                "pr_without_full_ci_or_cache_pruning_allows_skipped_windows_build",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                0,
+            ),
+            (
+                "pr_without_full_ci_with_failed_windows_build_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "failure",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                1,
+            ),
+            (
+                "push_with_skipped_windows_build_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "push",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "success",
+                },
+                1,
+            ),
+            (
+                "full_ci_pr_with_skipped_windows_build_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "true",
+                    "SCOPE_CACHE_PRUNING": "false",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "success",
+                },
+                1,
+            ),
+            (
+                "cache_pruning_pr_with_skipped_windows_build_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "true",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                1,
+            ),
+            (
+                "cache_pruning_pr_with_succeeded_windows_build_and_skipped_shard_passes",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "EVENT_NAME": "pull_request",
+                    "FULL_CI": "false",
+                    "SCOPE_CACHE_PRUNING": "true",
                     "WINDOWS_BUILD_RESULT": "success",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
@@ -4488,6 +4746,78 @@ elif "files" in payload:
         self.assertIsNotNone(sign_action_match, "missing linux_sign_action in check.yml")
         assert sign_action_match is not None
         self.assertNotIn("AWS_LC_SYS_NO_JITTER_ENTROPY", sign_action_match.group(1))
+
+    def test_setup_rust_toolchain_action_windows_pwsh_contract(self) -> None:
+        action_text = (
+            ROOT / "actions" / "setup-rust-toolchain" / "action.yml"
+        ).read_text(encoding="utf-8")
+
+        steps = re.split(r"(?=^    - name: )", action_text, flags=re.MULTILINE)
+        steps_by_name: dict[str, str] = {}
+        for block in steps[1:]:
+            first_line = block.splitlines()[0]
+            name = first_line.split("- name: ", 1)[1].strip()
+            steps_by_name[name] = block
+
+        self.assertIn("Resolve pinned Rust toolchain cache path", steps_by_name)
+        self.assertIn("Resolve pinned Rust toolchain cache path (Windows)", steps_by_name)
+        self.assertIn("Restore pinned Rust toolchain cache", steps_by_name)
+        self.assertIn("Install pinned Rust toolchain", steps_by_name)
+        self.assertIn("Install pinned Rust toolchain (Windows)", steps_by_name)
+        self.assertIn("Save pinned Rust toolchain cache", steps_by_name)
+
+        unix_resolve = steps_by_name["Resolve pinned Rust toolchain cache path"]
+        self.assertIn("id: rust_toolchain_unix", unix_resolve)
+        self.assertIn(
+            "if: runner.environment == 'github-hosted' && runner.os != 'Windows'",
+            unix_resolve,
+        )
+        self.assertIn("shell: bash", unix_resolve)
+
+        win_resolve = steps_by_name["Resolve pinned Rust toolchain cache path (Windows)"]
+        self.assertIn("id: rust_toolchain_windows", win_resolve)
+        self.assertIn(
+            "if: runner.environment == 'github-hosted' && runner.os == 'Windows'",
+            win_resolve,
+        )
+        self.assertIn("shell: pwsh", win_resolve)
+        self.assertIn("$env:RUSTUP_HOME", win_resolve)
+        self.assertIn("$env:USERPROFILE", win_resolve)
+        self.assertIn("RUNNER_TEMP", win_resolve)
+        self.assertIn("rustc -vV", win_resolve)
+        self.assertIn("x86_64-pc-windows-msvc", win_resolve)
+        self.assertIn("GITHUB_OUTPUT", win_resolve)
+        self.assertNotRegex(win_resolve, r"(?i)\$host\s*=")
+
+        cache_expr = (
+            "steps.rust_toolchain_windows.outputs.toolchain_dir || "
+            "steps.rust_toolchain_unix.outputs.toolchain_dir"
+        )
+        restore_step = steps_by_name["Restore pinned Rust toolchain cache"]
+        self.assertIn(f"({cache_expr}) != ''", restore_step)
+        self.assertIn(f"path: ${{{{ {cache_expr} }}}}", restore_step)
+        self.assertIn(
+            "key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}",
+            restore_step,
+        )
+
+        save_step = steps_by_name["Save pinned Rust toolchain cache"]
+        self.assertIn(f"({cache_expr}) != ''", save_step)
+        self.assertIn(f"path: ${{{{ {cache_expr} }}}}", save_step)
+
+        unix_install = steps_by_name["Install pinned Rust toolchain"]
+        self.assertIn("if: runner.os != 'Windows'", unix_install)
+        self.assertIn("shell: bash", unix_install)
+        self.assertNotIn("runner.environment", unix_install)
+
+        win_install = steps_by_name["Install pinned Rust toolchain (Windows)"]
+        self.assertIn("if: runner.os == 'Windows'", win_install)
+        self.assertIn("shell: pwsh", win_install)
+        self.assertNotIn("runner.environment", win_install)
+        self.assertIn("rustup toolchain install", win_install)
+        self.assertIn("rustc --version", win_install)
+        self.assertIn("cargo --version", win_install)
+        self.assertIn("$LASTEXITCODE", win_install)
 
 
 if __name__ == "__main__":
