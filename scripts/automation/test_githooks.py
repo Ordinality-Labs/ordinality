@@ -1033,7 +1033,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("FAILED [pre-commit]: automation unit tests", fail_open.stderr)
 
     def test_pre_push_targets_owning_automation_module_and_fails_open(self):
-        self.init_hook_repo(cargo_env_fails=True)
+        self.init_hook_repo(cargo_env_fails=True, real_automation_runner=True)
         bin_dir = self.make_cargo_stubs()
         write_executable(
             bin_dir / "pwsh",
