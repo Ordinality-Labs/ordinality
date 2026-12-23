@@ -138,7 +138,7 @@ fn object_path(ord: &OrdHarness, id: &ObjectId) -> PathBuf {
     let hex = hex::encode(id.digest());
     let (shard, rest) = hex.split_at(2);
     ord.work()
-        .join(".sor")
+        .join(".ord")
         .join("objects")
         .join(id.alg().name())
         .join(shard)
@@ -360,7 +360,7 @@ fn undo_op_refuses_a_prefix_matching_two_operations() {
     write_work(&ord, "a.txt", b"one");
     let first = snapshot(&ord);
 
-    let log_path = ord.work().join(".sor/oplog");
+    let log_path = ord.work().join(".ord/oplog");
     let (mut log, _) = OpLogFile::open(&log_path).unwrap();
     let duplicate = log.records().last().unwrap().clone();
     log.append(&duplicate).unwrap();
@@ -544,7 +544,7 @@ fn undo_dry_run_previews_latest_and_op_without_mutating_oplog_or_working_copy() 
     init_repo(&ord);
 
     // Fresh repo: dry-run reports nothing to undo without touching oplog.
-    let oplog_path = ord.work().join(".sor/oplog");
+    let oplog_path = ord.work().join(".ord/oplog");
     let fresh_oplog = fs::read(&oplog_path).unwrap();
     let empty = ord.run(["undo", "--dry-run"]);
     assert_eq!(empty.status.code(), Some(1));
@@ -756,7 +756,7 @@ fn undo_dry_run_refuses_active_git_operation_unless_forced() {
         assert_eq!(ord_store_snapshot(&ord), state_before);
     }
 
-    // Passing --force bypasses the refusal and previews without mutating .sor/.
+    // Passing --force bypasses the refusal and previews without mutating .ord/.
     let forced = run_isolated(&["undo", "--dry-run", "--force"]);
     assert_eq!(
         forced.status.code(),
@@ -792,8 +792,8 @@ fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
     assert!(commit.status.success(), "{commit:?}");
 
     // Also plant pending checkout and export markers to verify read-only warnings.
-    fs::write(ord.work().join(".sor/checkout-pending"), b"pending\n").unwrap();
-    fs::write(ord.work().join(".sor/git/export-pending"), b"pending\n").unwrap();
+    fs::write(ord.work().join(".ord/checkout-pending"), b"pending\n").unwrap();
+    fs::write(ord.work().join(".ord/git/export-pending"), b"pending\n").unwrap();
 
     let state_before = ord_store_snapshot(&ord);
     let dry = run_isolated(&["undo", "--dry-run"]);
@@ -817,4 +817,166 @@ fn undo_dry_run_warns_on_pending_markers_and_colocated_git_drift() {
         "stderr: {stderr}"
     );
     assert_eq!(ord_store_snapshot(&ord), state_before);
+}
+
+#[test]
+fn redo_restores_undone_state_and_clears_undone_flags() {
+    let sor = OrdHarness::new("redo-single");
+    init_repo(&sor);
+    write_work(&sor, "a.txt", b"one\n");
+    let first = snapshot(&sor);
+    write_work(&sor, "a.txt", b"two\n");
+    let second = snapshot(&sor);
+
+    run_undo(&sor);
+    assert_eq!(read_work(&sor, "a.txt"), b"one\n");
+    inspect(&sor, |_, idx| {
+        assert!(idx.by_id(&second.op).unwrap().undone);
+        assert_eq!(idx.current_view(), Some(&first.view));
+    });
+
+    // Dry-run redo previews the change without mutating repository or files.
+    let state_before = ord_store_snapshot(&sor);
+    for flag in ["--dry-run", "-n"] {
+        let dry = sor.run(["redo", flag]);
+        assert_eq!(
+            dry.status.code(),
+            Some(0),
+            "flag={flag}: {}",
+            String::from_utf8_lossy(&dry.stderr)
+        );
+        let stdout = String::from_utf8(dry.stdout).unwrap();
+        assert!(stdout.contains("would redo "), "flag={flag}: {stdout}");
+        assert!(stdout.contains("revert a.txt\n"), "flag={flag}: {stdout}");
+        assert!(
+            stdout.contains("1 path to change: 1 revert, 0 remove, 0 restore\n"),
+            "flag={flag}: {stdout}"
+        );
+        assert_eq!(ord_store_snapshot(&sor), state_before);
+        assert_eq!(read_work(&sor, "a.txt"), b"one\n");
+    }
+
+    // Real `ord redo` restores the pre-undo view and clears `undone`.
+    let redo = sor.run(["redo"]);
+    assert_eq!(
+        redo.status.code(),
+        Some(0),
+        "ord redo failed: {}",
+        String::from_utf8_lossy(&redo.stderr)
+    );
+    assert_eq!(read_work(&sor, "a.txt"), b"two\n");
+    inspect(&sor, |_, idx| {
+        assert!(!idx.by_id(&second.op).unwrap().undone);
+        assert_eq!(idx.current_view(), Some(&second.view));
+        assert!(idx.redo_target().is_none());
+    });
+
+    // Running `ord redo` again fails with exit 1 and "nothing to redo".
+    let again = sor.run(["redo"]);
+    assert_eq!(again.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert!(stderr.contains("nothing to redo"), "stderr: {stderr}");
+}
+
+#[test]
+fn redo_reverses_repeated_undo_chain_and_stops_when_superseded() {
+    let sor = OrdHarness::new("redo-chain");
+    init_repo(&sor);
+
+    // Nothing to redo right after init.
+    let empty = sor.run(["redo"]);
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&empty.stderr).contains("nothing to redo"),
+        "stderr: {}",
+        String::from_utf8_lossy(&empty.stderr)
+    );
+
+    write_work(&sor, "a.txt", b"v1\n");
+    snapshot(&sor);
+    write_work(&sor, "a.txt", b"v2\n");
+    snapshot(&sor);
+    write_work(&sor, "a.txt", b"v3\n");
+    snapshot(&sor);
+
+    // Undo twice: v3 -> v2 -> v1.
+    run_undo(&sor);
+    assert_eq!(read_work(&sor, "a.txt"), b"v2\n");
+    run_undo(&sor);
+    assert_eq!(read_work(&sor, "a.txt"), b"v1\n");
+
+    // Redo twice: v1 -> v2 -> v3.
+    let r1 = sor.run(["redo"]);
+    assert_eq!(r1.status.code(), Some(0));
+    assert_eq!(read_work(&sor, "a.txt"), b"v2\n");
+    let r2 = sor.run(["redo"]);
+    assert_eq!(r2.status.code(), Some(0));
+    assert_eq!(read_work(&sor, "a.txt"), b"v3\n");
+
+    // Third redo has nothing left.
+    let r3 = sor.run(["redo"]);
+    assert_eq!(r3.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&r3.stderr).contains("nothing to redo"));
+
+    // Undo once, then make a new edit: redo (both dry-run and real) must fail.
+    run_undo(&sor);
+    assert_eq!(read_work(&sor, "a.txt"), b"v2\n");
+    write_work(&sor, "a.txt", b"diverged\n");
+
+    let state_before = ord_store_snapshot(&sor);
+    let dry_superseded = sor.run(["redo", "--dry-run"]);
+    assert_eq!(dry_superseded.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&dry_superseded.stderr).contains("nothing to redo"));
+    assert_eq!(ord_store_snapshot(&sor), state_before);
+
+    let real_superseded = sor.run(["redo"]);
+    assert_eq!(real_superseded.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&real_superseded.stderr).contains("nothing to redo"));
+    assert_eq!(read_work(&sor, "a.txt"), b"diverged\n");
+}
+
+#[test]
+fn redo_dry_run_warns_with_command_name_and_respects_git_in_progress() {
+    let sor = OrdHarness::new("redo-dry-run-preflight");
+    crate::common::git::init_git(&sor, "false");
+    let run_isolated = |args: &[&str]| {
+        let mut cmd = sor.command(args);
+        crate::common::git::isolate_git(&mut cmd, &sor);
+        cmd.output().unwrap()
+    };
+
+    assert!(run_isolated(&["init", "--git"]).status.success());
+    write_work(&sor, "a.txt", b"v1\n");
+    assert!(run_isolated(&["save", "-m", "first"]).status.success());
+    assert!(run_isolated(&["undo"]).status.success());
+
+    // Plant a pending checkout marker and check preflight warning names `ord redo`.
+    fs::write(sor.work().join(".ord/checkout-pending"), b"pending\n").unwrap();
+    let state_before = ord_store_snapshot(&sor);
+    let dry = run_isolated(&["redo", "--dry-run"]);
+    assert_eq!(
+        dry.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&dry.stderr);
+    assert!(
+        stderr.contains("real 'ord redo' will recover it"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(ord_store_snapshot(&sor), state_before);
+
+    // Active Git merge blocks `ord redo --dry-run` unless `--force` is passed.
+    fs::write(
+        sor.work().join(".git/MERGE_HEAD"),
+        b"0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    let blocked = run_isolated(&["redo", "--dry-run"]);
+    assert_eq!(blocked.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("Git merge is in progress"));
+    let forced = run_isolated(&["redo", "--dry-run", "--force"]);
+    assert_eq!(forced.status.code(), Some(0));
+    assert_eq!(ord_store_snapshot(&sor), state_before);
 }

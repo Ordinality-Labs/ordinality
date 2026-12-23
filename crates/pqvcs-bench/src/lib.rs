@@ -10,6 +10,7 @@
 )]
 #![forbid(unsafe_code)]
 pub mod chunking;
+pub mod compare;
 pub mod output;
 pub mod runner;
 pub mod stats;

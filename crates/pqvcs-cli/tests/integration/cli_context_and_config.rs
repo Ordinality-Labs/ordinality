@@ -23,7 +23,7 @@ fn run_in(ord: &OrdHarness, cwd: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn assert_no_config_temps(repo_root: &Path) {
-    let temps: Vec<_> = fs::read_dir(repo_root.join(".sor"))
+    let temps: Vec<_> = fs::read_dir(repo_root.join(".ord"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with("config.tmp-"))
@@ -87,18 +87,24 @@ fn init_with_directory_creates_parents_and_rejects_non_directory() {
 
     let out = ord.run(["init", "--no-git", "nested/new-repo"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert_eq!(
-        stdout(&out),
-        concat!(
-            "initialized ord repository\n",
-            "git colocation: off (skipped with --no-git)\n",
-            "next: ord status, ord save -m \"<message>\", ord verify\n",
-        )
-    );
-    assert!(nested.join(".sor").is_dir());
-    assert!(nested.join(".sor/config").is_file());
+    let init_out = stdout(&out);
     assert!(
-        !ord.work().join(".sor").exists(),
+        init_out.starts_with("initialized ord repository at "),
+        "{init_out}"
+    );
+    assert!(
+        init_out.contains("git colocation: off (skipped with --no-git)\n"),
+        "{init_out}"
+    );
+    assert!(init_out.contains("tracked files: 0\n"), "{init_out}");
+    assert!(
+        init_out.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
+        "{init_out}"
+    );
+    assert!(nested.join(".ord").is_dir());
+    assert!(nested.join(".ord/config").is_file());
+    assert!(
+        !ord.work().join(".ord").exists(),
         "caller directory must not be initialized"
     );
 
@@ -110,7 +116,7 @@ fn init_with_directory_creates_parents_and_rejects_non_directory() {
     fs::create_dir_all(&parent).unwrap();
     let out = ord.run(["-C", "parent", "init", "--no-git", "child"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(parent.join("child").join(".sor").is_dir());
+    assert!(parent.join("child").join(".ord").is_dir());
 
     // Reject a regular file target.
     let file = ord.work().join("blocking-file");
@@ -446,6 +452,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
         "case_insensitive",
         "normalization",
         "max_new_file_size",
+        "git_provenance_trailers",
     ] {
         let out = ord.run(["config", "get", key]);
         assert_eq!(out.status.code(), Some(0), "get {key}: {}", stderr(&out));
@@ -454,12 +461,12 @@ fn config_list_get_set_unset_path_and_json_contract() {
     let size = ord.run(["config", "get", "max_new_file_size"]);
     assert_eq!(stdout(&size), "1048576\n");
 
-    // path prints .sor/config.
+    // path prints .ord/config.
     let path_out = ord.run(["config", "path"]);
     assert_eq!(path_out.status.code(), Some(0), "{}", stderr(&path_out));
     assert!(
-        stdout(&path_out).trim().ends_with(".sor/config")
-            || stdout(&path_out).trim().ends_with(".sor\\config"),
+        stdout(&path_out).trim().ends_with(".ord/config")
+            || stdout(&path_out).trim().ends_with(".ord\\config"),
         "{}",
         stdout(&path_out)
     );
@@ -469,7 +476,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
     assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
     assert_eq!(stdout(&set), "max_new_file_size = 0\n");
     assert_no_config_temps(&ord.work());
-    let disk = fs::read(ord.work().join(".sor/config")).unwrap();
+    let disk = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed_after_set = Config::parse(&disk).unwrap();
     assert_eq!(parsed_after_set.max_new_file_size, 0);
 
@@ -478,7 +485,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
     assert_eq!(stdout(&unset), "max_new_file_size = 1048576\n");
     assert_no_config_temps(&ord.work());
-    let disk = fs::read(ord.work().join(".sor/config")).unwrap();
+    let disk = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed_after_unset = Config::parse(&disk).unwrap();
     assert_eq!(
         parsed_after_unset.max_new_file_size,
@@ -503,6 +510,7 @@ fn config_list_get_set_unset_path_and_json_contract() {
         "\"case_insensitive\":",
         "\"normalization\":\"",
         "\"max_new_file_size\":1048576",
+        "\"git_provenance_trailers\":false",
     ] {
         assert!(list_text.contains(field), "missing {field}: {list_text}");
     }
@@ -522,7 +530,7 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    let before = fs::read(ord.work().join(".sor/config")).unwrap();
+    let before = fs::read(ord.work().join(".ord/config")).unwrap();
 
     for (key, value) in [
         ("format", "2"),
@@ -554,6 +562,16 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
         );
     }
 
+    for bad_value in ["1", "0", "yes", "no", "TRUE", ""] {
+        let out = ord.run(["config", "set", "git_provenance_trailers", bad_value]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "set git_provenance_trailers={bad_value}: stderr={}",
+            stderr(&out)
+        );
+    }
+
     // Unknown key in JSON mode returns ordinality.cli.v1 error envelope.
     let unknown = ord.run(["config", "get", "does_not_exist", "--json"]);
     assert_eq!(unknown.status.code(), Some(1));
@@ -566,9 +584,82 @@ fn config_rejects_immutable_keys_and_invalid_values_without_modifying_disk() {
         stderr(&unknown)
     );
 
-    let after = fs::read(ord.work().join(".sor/config")).unwrap();
-    assert_eq!(before, after, ".sor/config must remain unchanged on errors");
+    let after = fs::read(ord.work().join(".ord/config")).unwrap();
+    assert_eq!(before, after, ".ord/config must remain unchanged on errors");
     assert_no_config_temps(&ord.work());
+}
+
+#[test]
+fn config_mergetool_set_get_unset_list_and_validation() {
+    let sor = OrdHarness::new("config-mergetool");
+    let init = sor.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    // Unset by default.
+    let get_default = sor.run(["config", "get", "mergetool"]);
+    assert_eq!(
+        get_default.status.code(),
+        Some(0),
+        "{}",
+        stderr(&get_default)
+    );
+    assert_eq!(stdout(&get_default), "\n");
+
+    let get_default_json = sor.run(["config", "get", "mergetool", "--json"]);
+    assert_eq!(get_default_json.status.code(), Some(0));
+    assert_eq!(
+        stdout(&get_default_json),
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"config get\",\"ok\":true,\"data\":{\"key\":\"mergetool\",\"value\":null,\"mutable\":true}}\n"
+    );
+
+    // Setting a valid preset persists to .ord/config and shows in list/get.
+    let set = sor.run(["config", "set", "mergetool", "meld"]);
+    assert_eq!(set.status.code(), Some(0), "{}", stderr(&set));
+    assert_eq!(stdout(&set), "mergetool = meld\n");
+    assert_no_config_temps(&sor.work());
+
+    let disk = fs::read(sor.work().join(".ord/config")).unwrap();
+    let parsed = Config::parse(&disk).unwrap();
+    assert_eq!(parsed.mergetool.as_deref(), Some("meld"));
+
+    let list = sor.run(["config", "list"]);
+    assert_eq!(list.status.code(), Some(0));
+    assert!(
+        stdout(&list).contains("mergetool = meld\n"),
+        "{}",
+        stdout(&list)
+    );
+
+    let list_json = sor.run(["config", "list", "--json"]);
+    assert_eq!(list_json.status.code(), Some(0));
+    assert!(
+        stdout(&list_json).contains("\"mergetool\":\"meld\""),
+        "{}",
+        stdout(&list_json)
+    );
+
+    // Invalid mergetool value is rejected without modifying .ord/config.
+    let before_bad = fs::read(sor.work().join(".ord/config")).unwrap();
+    for bad_val in ["", "not_a_tool", "meld --flag"] {
+        let bad = sor.run(["config", "set", "mergetool", bad_val]);
+        assert_eq!(bad.status.code(), Some(1), "bad mergetool={bad_val}");
+    }
+    assert_eq!(
+        fs::read(sor.work().join(".ord/config")).unwrap(),
+        before_bad
+    );
+
+    // Unset clears mergetool from .ord/config.
+    let unset = sor.run(["config", "unset", "mergetool"]);
+    assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
+    let disk_after = fs::read(sor.work().join(".ord/config")).unwrap();
+    let parsed_after = Config::parse(&disk_after).unwrap();
+    assert_eq!(parsed_after.mergetool, None);
+    assert!(
+        !String::from_utf8_lossy(&disk_after).contains("mergetool"),
+        "{}",
+        String::from_utf8_lossy(&disk_after)
+    );
 }
 
 #[test]
@@ -628,9 +719,89 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     assert_eq!(unset_git.status.code(), Some(0), "{}", stderr(&unset_git));
     assert_eq!(stdout(&unset_git), "git_pre_commit_hook = false\n");
 
-    let disk = fs::read(ord.work().join(".sor/config")).unwrap();
+    let disk = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed = Config::parse(&disk).unwrap();
     assert_eq!(parsed.pre_save_hook, None);
     assert!(!parsed.git_pre_commit_hook);
     assert_no_config_temps(&ord.work());
+}
+
+#[test]
+fn proof_warrant_honors_c_and_r_from_external_directory() {
+    let ord = OrdHarness::new("ctx-proof-warrant");
+    let caller = TestDir::new("ctx-warrant-caller");
+    let repo_dir = ord.work().join("warrant-repo");
+    let repo_str = repo_dir.to_str().unwrap();
+
+    let init = run_in(&ord, caller.path(), &["init", "--no-git", repo_str]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    let agent_script = if cfg!(windows) {
+        vec!["cmd", "/C", "exit", "0"]
+    } else {
+        vec!["true"]
+    };
+    let mut agent_args = vec!["-R", repo_str, "agent", "--name", "bot", "--"];
+    agent_args.extend(agent_script);
+    let agent = run_in(&ord, caller.path(), &agent_args);
+    assert_eq!(agent.status.code(), Some(0), "{}", stderr(&agent));
+
+    let run_hex = fs::read_dir(repo_dir.join(".ord/runs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .find(|name| name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit()))
+        .expect("agent run delegation directory");
+
+    fs::write(repo_dir.join("note.txt"), b"warrant target\n").unwrap();
+
+    for (flag_name, flag) in [("C", "-C"), ("R", "-R")] {
+        let warrant_name = format!("warrant-{flag_name}.acw");
+        let out = run_in(
+            &ord,
+            caller.path(),
+            &[
+                flag,
+                repo_str,
+                "proof",
+                "warrant",
+                "--run",
+                &run_hex,
+                "--output",
+                &warrant_name,
+                "--json",
+            ],
+        );
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{flag_name} proof warrant: stdout={} stderr={}",
+            stdout(&out),
+            stderr(&out)
+        );
+        let text = stdout(&out);
+        assert!(text.contains("\"warrant_id\":\""), "{flag_name}: {text}");
+        assert!(
+            text.contains(&format!("\"warrant_path\":\"{warrant_name}\"")),
+            "{flag_name}: {text}"
+        );
+        if flag == "-R" {
+            assert!(
+                caller.path().join(&warrant_name).is_file(),
+                "-R must resolve --output relative to caller cwd"
+            );
+            assert!(
+                !repo_dir.join(&warrant_name).exists(),
+                "-R must not write --output inside target repo"
+            );
+        } else {
+            assert!(
+                repo_dir.join(&warrant_name).is_file(),
+                "-C must resolve --output relative to -C directory"
+            );
+            assert!(
+                !caller.path().join(&warrant_name).exists(),
+                "-C must not write --output inside caller cwd"
+            );
+        }
+    }
 }

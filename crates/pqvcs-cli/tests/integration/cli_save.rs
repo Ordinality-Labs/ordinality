@@ -3,9 +3,12 @@
 use std::fs;
 use std::process::Output;
 
+use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
+use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
+use pqvcs_cli::test_env::EnvGuard;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -134,7 +137,7 @@ fn put_main_elsewhere(ord: &OrdHarness, main: ObjectId) {
 }
 
 fn set_size_limit_zero(ord: &OrdHarness) {
-    let path = ord.work().join(".sor/config");
+    let path = ord.work().join(".ord/config");
     let text = fs::read_to_string(&path).unwrap();
     fs::write(
         path,
@@ -158,14 +161,17 @@ fn save_records_two_revisions_description_main_and_escaped_output() {
     let out = ok(ord.run(["save", "-m", "first\nmessage"]));
     let text = stdout(&out);
     assert!(text.starts_with("saved "), "{text}");
-    assert!(text.ends_with(": first\\x0amessage\n"), "{text}");
+    assert!(
+        text.contains(" (1 added, 0 modified, 0 deleted): first\\x0amessage\n"),
+        "{text}"
+    );
     let id = text
         .strip_prefix("saved ")
         .unwrap()
-        .split(':')
+        .split_whitespace()
         .next()
         .unwrap();
-    assert_eq!(id.len(), 32);
+    assert_eq!(id.len(), 8);
     assert!(id.bytes().all(|b| (b'k'..=b'z').contains(&b)));
 
     let types = op_types(&ord);
@@ -336,4 +342,191 @@ fn include_case_alias_works_on_ntfs_by_default() {
         .to_lowercase();
     ok(ord.run(["save", "--include", &abs_other, "-m", "abs-big"]));
     assert!(config_path_exists(&ord, "Sub/Other.bin"));
+}
+
+#[test]
+fn save_recovers_torn_tail_with_stderr_warning_and_sidecar() {
+    let ord = OrdHarness::new("save-torn-tail-warning");
+    init_repo(&ord);
+    write(&ord, "note.txt", b"hello\n");
+
+    let repo_dir = ord.work().join(".ord");
+    let oplog_path = repo_dir.join("oplog");
+    let mut torn = fs::read(&oplog_path).unwrap();
+    let tail: Vec<u8> = torn.iter().take(40).copied().collect();
+    torn.extend_from_slice(&tail);
+    fs::write(&oplog_path, &torn).unwrap();
+
+    let out = ok(ord.run(["save", "-m", "recover tail"]));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stdout.contains("saved "), "unexpected stdout: {stdout}");
+    assert!(
+        !stdout.contains("warning:"),
+        "tail warning must go to stderr, not stdout: {stdout}"
+    );
+    assert!(
+        stderr.contains(
+            "ord: warning: discarded 40 bytes of an unacknowledged operation log tail into a sidecar file"
+        ),
+        "expected torn-tail recovery warning on stderr, got: {stderr}"
+    );
+
+    let has_sidecar = fs::read_dir(&repo_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with("oplog.") && name != "oplog"
+        });
+    assert!(has_sidecar, "expected sidecar file in .ord/");
+
+    ok(ord.run(["verify"]));
+}
+
+#[test]
+fn save_prints_added_modified_and_deleted_counts() {
+    let ord = OrdHarness::new("save-counts");
+    init_repo(&ord);
+    write(&ord, "keep.txt", b"v1");
+    write(&ord, "remove.txt", b"gone");
+    let first = stdout(&ok(ord.run(["save", "-m", "initial"])));
+    assert!(
+        first.contains("(2 added, 0 modified, 0 deleted): initial\n"),
+        "{first}"
+    );
+
+    write(&ord, "keep.txt", b"v2");
+    write(&ord, "new.txt", b"added");
+    fs::remove_file(ord.work().join("remove.txt")).unwrap();
+    let second = stdout(&ok(ord.run(["save", "-m", "mixed"])));
+    assert!(
+        second.contains("(1 added, 1 modified, 1 deleted): mixed\n"),
+        "{second}"
+    );
+}
+
+#[test]
+fn save_non_tty_without_message_records_empty_description_without_editor() {
+    let ord = OrdHarness::new("save-non-tty-empty");
+    init_repo(&ord);
+    write(&ord, "a.txt", b"hello");
+
+    let out = ord
+        .command(["save"])
+        .env("VISUAL", "nonexistent-editor-binary")
+        .env("EDITOR", "nonexistent-editor-binary")
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out_text = stdout(&out);
+    assert!(
+        out_text.contains("(1 added, 0 modified, 0 deleted)\n"),
+        "{out_text}"
+    );
+    let (described, _, _) = saved_description_and_child(&ord);
+    assert!(described.description.is_empty());
+}
+
+#[test]
+fn save_tty_checks_nothing_to_save_and_errors_when_no_editor_configured() {
+    let ord = OrdHarness::new("save-tty-no-editor");
+    init_repo(&ord);
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+    let args = SaveArgs {
+        message: None,
+        include: Vec::new(),
+        allow_empty: false,
+        no_verify: false,
+    };
+
+    let mut env = EnvGuard::new();
+    env.remove("VISUAL");
+    env.remove("EDITOR");
+
+    // NothingToSave must trigger before checking for an editor.
+    let err = save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap_err();
+    assert!(
+        matches!(err, pqvcs_cli::CliError::NothingToSave),
+        "expected NothingToSave, got {err:?}"
+    );
+
+    // With a change present and no $VISUAL/$EDITOR, return an actionable error.
+    write(&ord, "a.txt", b"hello");
+    let err = save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("$EDITOR"), "{msg}");
+    assert!(msg.contains("-m"), "{msg}");
+}
+
+#[cfg(unix)]
+#[test]
+fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let ord = OrdHarness::new("save-tty-editor");
+    init_repo(&ord);
+    write(&ord, "a.txt", b"first");
+
+    let helper_dir = crate::common::TestDir::new("save-editor-script");
+    let template_dump = helper_dir.path().join("template.txt");
+    let tmp_dir_record = helper_dir.path().join("tmpdir.txt");
+    let script = helper_dir.path().join("fake-editor.sh");
+    let ord_bin = crate::common::binary();
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\nset -e\n\
+             cp \"$1\" '{}'\n\
+             dirname \"$1\" > '{}'\n\
+             PQVCS_KEY_DIR='{}' '{}' -C '{}' status >/dev/null\n\
+             printf 'second' > '{}'\n\
+             printf 'Edited via VISUAL\\n\\n# stripped comment\\n' > \"$1\"\n",
+            template_dump.display(),
+            tmp_dir_record.display(),
+            ord.key_dir().display(),
+            ord_bin.display(),
+            ord.work().display(),
+            ord.work().join("b.txt").display(),
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut env = EnvGuard::new();
+    env.set("VISUAL", script.as_os_str());
+    env.set("EDITOR", "nonexistent-editor-binary");
+
+    let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+    let key_store = KeyStore::file(ord.key_dir());
+    let args = SaveArgs {
+        message: None,
+        include: Vec::new(),
+        allow_empty: false,
+        no_verify: false,
+    };
+    save_with_terminal_for_test(&args, &ctx, &key_store, true).unwrap();
+
+    // Template pre-filled changed paths as '#' comments.
+    let template = fs::read_to_string(&template_dump).unwrap();
+    assert!(template.contains("#   A a.txt\n"), "{template}");
+
+    // Temporary editor directory was cleaned up on drop.
+    let recorded_dir = fs::read_to_string(&tmp_dir_record).unwrap();
+    assert!(
+        !std::path::Path::new(recorded_dir.trim()).exists(),
+        "editor temp dir still exists: {recorded_dir}"
+    );
+
+    // Description was stripped of '#' lines and concurrent edit b.txt was saved.
+    let (described, _, _) = saved_description_and_child(&ord);
+    assert_eq!(described.description, b"Edited via VISUAL");
+    assert!(config_path_exists(&ord, "a.txt"));
+    assert!(config_path_exists(&ord, "b.txt"));
 }

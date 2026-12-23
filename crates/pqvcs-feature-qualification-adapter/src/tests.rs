@@ -563,6 +563,7 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
             archive_file: Some(PathBuf::from("/tmp/archive.tar.zst")),
             extract_to: None,
             extracted_archive_dir: None,
+            test_list_json: None,
             partition: Some(PartitionSpec { index: 2, total: 4 }),
             evidence_dir: PathBuf::from("/tmp/evidence"),
             cargo_args: Vec::new(),
@@ -576,6 +577,8 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
             "/tmp/archive.tar.zst",
             "--extract-to",
             "/tmp/extracted",
+            "--test-list-json",
+            "/tmp/list.json",
             "--partition",
             "count:1/4",
             "--write-evidence",
@@ -587,6 +590,7 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
             archive_file: Some(PathBuf::from("/tmp/archive.tar.zst")),
             extract_to: Some(PathBuf::from("/tmp/extracted")),
             extracted_archive_dir: None,
+            test_list_json: Some(PathBuf::from("/tmp/list.json")),
             partition: Some(PartitionSpec { index: 1, total: 4 }),
             evidence_dir: PathBuf::from("/tmp/evidence"),
             cargo_args: Vec::new(),
@@ -596,6 +600,7 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
         parse_cli_args(&strings(&[
             "--lane=ProductionRefusals",
             "--extracted-archive-dir=/tmp/extracted",
+            "--test-list-json=/tmp/list.json",
             "--write-evidence=/tmp/evidence",
         ]))
         .unwrap(),
@@ -604,6 +609,7 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
             archive_file: None,
             extract_to: None,
             extracted_archive_dir: Some(PathBuf::from("/tmp/extracted")),
+            test_list_json: Some(PathBuf::from("/tmp/list.json")),
             partition: None,
             evidence_dir: PathBuf::from("/tmp/evidence"),
             cargo_args: Vec::new(),
@@ -622,6 +628,7 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
             archive_file: None,
             extract_to: None,
             extracted_archive_dir: None,
+            test_list_json: None,
             partition: None,
             evidence_dir: PathBuf::from("/tmp/evidence"),
             cargo_args: strings(&["--config", RUSTC_WRAPPER_OVERRIDE]),
@@ -745,6 +752,30 @@ fn cli_parser_refuses_invalid_flag_combinations_and_partitions() {
             "/tmp/evidence",
             "--extracted-archive-dir",
             "/tmp/extracted",
+        ]),
+        strings(&[
+            "--verify-evidence",
+            "/tmp/evidence",
+            "--test-list-json",
+            "/tmp/list.json",
+        ]),
+        strings(&["--test-list-json", "/tmp/list.json"]),
+        strings(&[
+            "--lane",
+            "DefaultWorkspace",
+            "--test-list-json=",
+            "--write-evidence",
+            "/tmp/evidence",
+        ]),
+        strings(&[
+            "--lane",
+            "DefaultWorkspace",
+            "--test-list-json",
+            "/tmp/a.json",
+            "--test-list-json",
+            "/tmp/b.json",
+            "--write-evidence",
+            "/tmp/evidence",
         ]),
     ] {
         assert!(
@@ -887,6 +918,7 @@ fn archive_lane_extracts_on_list_and_reuses_metadata_on_run() {
     let summary = write_lane_evidence_with_runner(
         RunKind::DefaultWorkspace,
         Some(archive),
+        None,
         Some(PartitionSpec { index: 1, total: 4 }),
         &dir,
         &[],
@@ -1011,6 +1043,7 @@ fn emit_full_sharded_evidence(dir: &Path) {
                 extract_to: Path::new("/tmp/extracted"),
                 workspace_root: Path::new("/workspace"),
             }),
+            None,
             Some(PartitionSpec {
                 index: shard_index,
                 total: 4,
@@ -1067,7 +1100,7 @@ fn emit_full_sharded_evidence(dir: &Path) {
             None
         };
         let summary =
-            write_lane_evidence_with_runner(lane, archive, None, dir, &[], true, &mut runner)
+            write_lane_evidence_with_runner(lane, archive, None, None, dir, &[], true, &mut runner)
                 .unwrap();
         assert!(summary.output_path.exists());
     }
@@ -1247,5 +1280,298 @@ fn sharded_compile_time_ignored_skips_collapse_across_shards_while_preserving_fa
             && err.to_string().contains("duplicate_outcomes=1"),
         "unexpected error: {err}"
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+fn write_archive_binaries_metadata(extracted_dir: &Path, test_ids: &[&str]) {
+    let mut rust_binaries = serde_json::Map::new();
+    for test_id in test_ids {
+        let (binary_part, _) = test_id.split_once('$').unwrap();
+        let (package, binary) = binary_part.split_once("::").unwrap();
+        let binary_id = format!("{package}/{binary}");
+        rust_binaries.insert(
+            binary_id.clone(),
+            json!({
+                "binary-id": binary_id,
+                "binary-name": binary,
+                "package-id": format!("{package} 0.1.0"),
+            }),
+        );
+    }
+    let nextest_dir = extracted_dir.join("target").join("nextest");
+    fs::create_dir_all(&nextest_dir).unwrap();
+    fs::write(
+        nextest_dir.join("binaries-metadata.json"),
+        serde_json::to_vec_pretty(&json!({
+            "rust-binaries": rust_binaries,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn precomputed_test_list_skips_nextest_list_and_extracts_archive_on_run() {
+    let dir = temp_evidence_dir("precomputed-reuse");
+    let extract_dir = dir.join("extracted");
+    let list_path = dir.join("default-list.json");
+    let entries = [("pqvcs-server-core::pqvcs_server_core$sharded::t1", false)];
+    fs::write(&list_path, list_json_with_ignored(&entries)).unwrap();
+
+    let status = Command::new("cargo")
+        .arg("--version")
+        .output()
+        .unwrap()
+        .status;
+    let mut seen_cmds: Vec<Vec<String>> = Vec::new();
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+        let cmd: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            cmd[1], "run",
+            "cargo nextest list must not be spawned when --test-list-json is provided"
+        );
+        assert!(libtest_json);
+        assert!(extra_env.is_empty());
+        // Simulate archive extraction performed by `nextest run --archive-file --extract-to`.
+        write_archive_binaries_metadata(&extract_dir, &[entries[0].0]);
+        seen_cmds.push(cmd);
+        Ok(Output {
+            status,
+            stdout: execution_json(&[entries[0].0]).into_bytes(),
+            stderr: Vec::new(),
+        })
+    };
+
+    let archive = ArchiveSource::Extract {
+        archive_file: Path::new("/tmp/a.tar.zst"),
+        extract_to: &extract_dir,
+        workspace_root: Path::new("/workspace"),
+    };
+    let summary = write_lane_evidence_with_runner(
+        RunKind::DefaultWorkspace,
+        Some(archive),
+        Some(&list_path),
+        Some(PartitionSpec { index: 1, total: 4 }),
+        &dir,
+        &[],
+        true,
+        &mut runner,
+    )
+    .unwrap();
+    assert_eq!(summary.listed_tests, 1);
+    assert_eq!(summary.outcomes, 1);
+    assert_eq!(seen_cmds.len(), 1);
+    let run_cmd = &seen_cmds[0];
+    assert!(run_cmd
+        .windows(2)
+        .any(|w| w[0] == "--archive-file" && w[1] == "/tmp/a.tar.zst"));
+    assert!(run_cmd
+        .windows(2)
+        .any(|w| w[0] == "--extract-to" && w[1] == extract_dir.to_string_lossy()));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn precomputed_default_list_projects_exact_production_refusals_without_listing() {
+    use pqvcs_server_qualification::feature_qualification::PRODUCTION_REFUSAL_TESTS;
+
+    let dir = temp_evidence_dir("precomputed-refusals");
+    let extract_dir = dir.join("extracted");
+    let list_path = dir.join("workspace-list.json");
+    let mut all_tests: Vec<&str> = PRODUCTION_REFUSAL_TESTS
+        .iter()
+        .map(|test| test.test_id)
+        .collect();
+    all_tests.push("pqvcs-server-core::pqvcs_server_core$extra::other_default_test");
+    fs::write(&list_path, list_json(&all_tests)).unwrap();
+    write_archive_binaries_metadata(&extract_dir, &all_tests);
+
+    let status = Command::new("cargo")
+        .arg("--version")
+        .output()
+        .unwrap()
+        .status;
+    let pinned_ids: Vec<&str> = PRODUCTION_REFUSAL_TESTS
+        .iter()
+        .map(|test| test.test_id)
+        .collect();
+    let mut seen_cmds: Vec<Vec<String>> = Vec::new();
+    let mut runner = |args: Vec<OsString>, libtest_json: bool, extra_env: &[(&str, &str)]| {
+        let cmd: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(cmd[1], "run");
+        assert!(libtest_json);
+        assert!(extra_env.is_empty());
+        seen_cmds.push(cmd);
+        Ok(Output {
+            status,
+            stdout: execution_json(&pinned_ids).into_bytes(),
+            stderr: Vec::new(),
+        })
+    };
+
+    let summary = write_lane_evidence_with_runner(
+        RunKind::ProductionRefusals,
+        Some(ArchiveSource::Extracted {
+            extracted_dir: &extract_dir,
+            workspace_root: Path::new("/workspace"),
+        }),
+        Some(&list_path),
+        None,
+        &dir,
+        &[],
+        true,
+        &mut runner,
+    )
+    .unwrap();
+    assert_eq!(seen_cmds.len(), 1);
+    assert_eq!(summary.listed_tests, PRODUCTION_REFUSAL_TESTS.len());
+    assert_eq!(summary.outcomes, PRODUCTION_REFUSAL_TESTS.len());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn precomputed_test_list_fails_closed_on_missing_malformed_or_mismatched_inputs() {
+    let dir = temp_evidence_dir("precomputed-errors");
+    let extract_dir = dir.join("extracted");
+    let mut runner = |_args: Vec<OsString>,
+                      _libtest_json: bool,
+                      _extra_env: &[(&str, &str)]|
+     -> Result<Output, AdapterError> {
+        panic!("runner must not be called when precomputed list validation fails before run");
+    };
+
+    // 1. Missing file.
+    let missing = dir.join("does-not-exist.json");
+    let err = write_lane_evidence_with_runner(
+        RunKind::DefaultWorkspace,
+        None,
+        Some(&missing),
+        None,
+        &dir,
+        &[],
+        false,
+        &mut runner,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        AdapterError::Evidence {
+            stream: "test-list",
+            ..
+        }
+    ));
+
+    // 2. Malformed JSON.
+    let malformed = dir.join("malformed.json");
+    fs::write(&malformed, b"{bad json").unwrap();
+    let err = write_lane_evidence_with_runner(
+        RunKind::DefaultWorkspace,
+        None,
+        Some(&malformed),
+        None,
+        &dir,
+        &[],
+        false,
+        &mut runner,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        AdapterError::Evidence {
+            stream: "test-list",
+            ..
+        }
+    ));
+
+    // 3. Pre-filtered subset list (has filter-match mismatch) rejected for DefaultWorkspace.
+    let subset = dir.join("subset.json");
+    fs::write(
+        &subset,
+        r#"{"test-count":2,"rust-suites":{"pqvcs-server-core/pqvcs_server_core":{"package-name":"pqvcs-server-core","binary-name":"pqvcs_server_core","testcases":{"a::one":{"ignored":false,"filter-match":{"status":"matches"}},"a::two":{"ignored":false,"filter-match":{"status":"mismatch","reason":"expression"}}}}}}"#,
+    )
+    .unwrap();
+    let err = write_lane_evidence_with_runner(
+        RunKind::DefaultWorkspace,
+        None,
+        Some(&subset),
+        None,
+        &dir,
+        &[],
+        false,
+        &mut runner,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        AdapterError::Evidence {
+            stream: "test-list",
+            ..
+        }
+    ));
+
+    // 4. Default list missing pinned production-refusal tests rejected for ProductionRefusals.
+    let missing_refusals = dir.join("missing-refusals.json");
+    fs::write(
+        &missing_refusals,
+        list_json(&["pqvcs-server-core::pqvcs_server_core$a::one"]),
+    )
+    .unwrap();
+    let err = write_lane_evidence_with_runner(
+        RunKind::ProductionRefusals,
+        None,
+        Some(&missing_refusals),
+        None,
+        &dir,
+        &[],
+        false,
+        &mut runner,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        AdapterError::Evidence {
+            stream: "test-list",
+            ..
+        }
+    ));
+
+    // 5. Archive binaries-metadata mismatch rejected before running tests.
+    let valid_default = dir.join("valid-default.json");
+    fs::write(
+        &valid_default,
+        list_json(&["pqvcs-server-core::pqvcs_server_core$a::one"]),
+    )
+    .unwrap();
+    write_archive_binaries_metadata(&extract_dir, &["pqvcs-kernel::pqvcs_kernel$other::test"]);
+    let err = write_lane_evidence_with_runner(
+        RunKind::DefaultWorkspace,
+        Some(ArchiveSource::Extracted {
+            extracted_dir: &extract_dir,
+            workspace_root: Path::new("/workspace"),
+        }),
+        Some(&valid_default),
+        None,
+        &dir,
+        &[],
+        false,
+        &mut runner,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        AdapterError::Evidence {
+            stream: "test-list",
+            ..
+        }
+    ));
+
     let _ = fs::remove_dir_all(&dir);
 }

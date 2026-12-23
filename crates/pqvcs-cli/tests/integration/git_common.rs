@@ -2,7 +2,8 @@
 
 #[allow(unused_imports)]
 pub(super) use crate::common::git::{
-    git, git_executable, init_git, isolate_git, verify_git_version,
+    append_git_config, git, git_executable, init_git, init_git_on_branch, isolate_git,
+    test_git_shim, verify_git_version, RepoTemplate,
 };
 
 #[cfg(test)]
@@ -24,7 +25,7 @@ mod tests {
 
     fn op_types(ord: &OrdHarness) -> Vec<u64> {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-        let (idx, _) = OpIndex::open(&repo).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
         idx.ops().iter().map(|op| op.op_type).collect()
     }
 
@@ -61,7 +62,7 @@ mod tests {
             let out = run_ord(&ord, args);
             assert!(out.status.success(), "ord {args:?}: {out:?}");
         }
-        assert!(ord.work().join(".sor/git/config").is_file());
+        assert!(ord.work().join(".ord/git/config").is_file());
 
         for action in ["colocate", "sync"] {
             let out = run_ord(&ord, &["git", action]);
@@ -75,28 +76,28 @@ mod tests {
         let init = run_ord(&ord, &["init", "--no-git"]);
         assert!(init.status.success(), "{init:?}");
         assert!(!ord.work().join(".git").exists());
-        assert!(!ord.work().join(".sor/git/config").exists());
+        assert!(!ord.work().join(".ord/git/config").exists());
 
         let first = run_ord(&ord, &["git", "colocate"]);
         assert!(first.status.success(), "{first:?}");
         let stdout = String::from_utf8_lossy(&first.stdout);
         assert!(stdout.contains("colocated with Git"), "{stdout}");
         assert!(ord.work().join(".git").is_dir());
-        assert!(ord.work().join(".sor/.git").is_dir());
-        assert!(ord.work().join(".sor/git/config").is_file());
+        assert!(ord.work().join(".ord/.git").is_dir());
+        assert!(ord.work().join(".ord/git/config").is_file());
         assert!(
             op_types(&ord).contains(&op_type::GIT_EXPORT),
             "colocate did not record the first export: {:?}",
             op_types(&ord)
         );
 
-        let oplog_before = fs::read(ord.work().join(".sor/oplog")).unwrap();
+        let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
         let second = run_ord(&ord, &["git", "colocate"]);
         assert!(second.status.success(), "{second:?}");
         let stdout = String::from_utf8_lossy(&second.stdout);
         assert!(stdout.contains("already colocated"), "{stdout}");
         assert_eq!(
-            fs::read(ord.work().join(".sor/oplog")).unwrap(),
+            fs::read(ord.work().join(".ord/oplog")).unwrap(),
             oplog_before,
             "a second colocate changed the operation log"
         );
@@ -107,7 +108,7 @@ mod tests {
         let ord = OrdHarness::new("git-sync-live");
         let init = run_ord(&ord, &["init"]);
         assert!(init.status.success(), "{init:?}");
-        assert!(ord.work().join(".sor/git/config").is_file());
+        assert!(ord.work().join(".ord/git/config").is_file());
         fs::write(ord.work().join("new.txt"), b"new\n").unwrap();
         let before = op_types(&ord);
 
@@ -145,7 +146,7 @@ mod tests {
         let init = run_ord(&opted_out, &["init", "--no-git"]);
         assert!(init.status.success(), "{init:?}");
         assert!(!opted_out.work().join(".git").exists());
-        assert!(!opted_out.work().join(".sor/git/config").exists());
+        assert!(!opted_out.work().join(".ord/git/config").exists());
         assert!(fs::read_dir(opted_out.key_dir()).unwrap().next().is_some());
         let status = run_ord(&opted_out, &["status"]);
         assert!(status.status.success(), "{status:?}");
@@ -165,7 +166,7 @@ mod tests {
         );
         assert!(stderr.contains("ord git colocate"), "{stderr}");
         assert!(!no_git.work().join(".git").exists());
-        assert!(!no_git.work().join(".sor/git/config").exists());
+        assert!(!no_git.work().join(".ord/git/config").exists());
         assert!(fs::read_dir(no_git.key_dir()).unwrap().next().is_some());
         let status = no_git.run(["status"]);
         assert!(status.status.success(), "{status:?}");
@@ -176,12 +177,12 @@ mod tests {
         let ord = OrdHarness::new("git-readonly-commands");
         let init = run_ord(&ord, &["init"]);
         assert!(init.status.success(), "{init:?}");
-        assert!(ord.work().join(".sor/git/config").is_file());
+        assert!(ord.work().join(".ord/git/config").is_file());
 
         // A malformed pending export would make `prepare` fail before the
         // command's own work. The read-only commands must not call it.
         fs::write(
-            ord.work().join(".sor/git/export-pending"),
+            ord.work().join(".ord/git/export-pending"),
             b"not a valid marker\n",
         )
         .unwrap();
@@ -212,7 +213,7 @@ mod tests {
         let init = run_ord(&["init"]);
         assert!(init.status.success(), "{init:?}");
         assert!(ord.work().join(".git").is_dir());
-        assert!(ord.work().join(".sor/git/config").is_file());
+        assert!(ord.work().join(".ord/git/config").is_file());
 
         std::fs::write(ord.work().join("git-only.txt"), "from git\n").unwrap();
         let add = git(&ord, ["add", "git-only.txt"]);
@@ -275,7 +276,7 @@ mod tests {
         fs::write(ord.work().join("docs/readme"), "readme\n").unwrap();
         ok(git(&ord, ["add", "docs/readme"]));
         let data = ok(git(&ord, ["hash-object", "-w", "--stdin"]));
-        let alias = format!("100644,{data},docs/sor~1/data");
+        let alias = format!("100644,{data},docs/ord~1/data");
         ok(git(&ord, ["update-index", "--add", "--cacheinfo", &alias]));
         ok(git(
             &ord,
@@ -294,7 +295,7 @@ mod tests {
             ["ls-tree", "-r", "--name-only", "refs/heads/main"],
         ));
         assert!(
-            paths.lines().any(|path| path == "docs/sor~1/data"),
+            paths.lines().any(|path| path == "docs/ord~1/data"),
             "{paths}"
         );
         let readme = ok(git(&ord, ["show", "refs/heads/main:docs/readme"]));

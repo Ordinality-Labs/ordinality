@@ -1,25 +1,25 @@
 //! Snapshot: reading the working copy into a Tree (Requirements 8, 10.4 to
 //! 10.6, 10.9; design.md, "CLI: snapshot").
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fmt;
-use std::fs::{self, Metadata};
-use std::io;
+use std::fs::{self, File, Metadata};
+use std::io::{self, BufReader};
 use std::ops::Bound;
 use std::path::Path;
 
-use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+use pqvcs_kernel::chunk::{store_file_reader, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, Tree, View};
+use pqvcs_kernel::history::{check_entry_name, Change, EntryKind, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, read_bounded_following_symlinks, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::display::escape;
 use crate::error::CliError;
 use crate::git::{binary::Git, colocate, config, index, MAX_EXCLUDE_FILE_BYTES};
 use crate::keys::Signer;
@@ -27,98 +27,13 @@ use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
-use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings, Problem};
+use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings};
 use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
-use crate::wc::tree::{build_tree, flatten, join, validate, EmptyDirs};
+use crate::wc::tree::{join, EmptyDirs, TreeCache};
 
-/// Something a Snapshot skipped or kept, named for the user.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Warning {
-    /// A file or directory couldn't be read; its previous entries were kept
-    /// (Requirement 8.8).
-    Unreadable {
-        /// The path, `/`-separated.
-        path: Vec<u8>,
-        /// The error, as text.
-        error: String,
-    },
-    /// A directory below the root holds `.sor` or `.git`; its previous
-    /// entries were kept (Requirement 8.5).
-    NestedRepository {
-        /// The directory.
-        path: Vec<u8>,
-    },
-    /// A socket, device or FIFO; its previous entries were kept.
-    OtherKind {
-        /// The path.
-        path: Vec<u8>,
-    },
-    /// A name a Tree can't hold, a repository alias, or on Windows one
-    /// that isn't valid Unicode (Requirement 10.6); skipped.
-    BadName {
-        /// The path, escaped where it isn't UTF-8.
-        path: Vec<u8>,
-    },
-    /// An Unmaterialized_Path's entry was kept over what the disk has there
-    /// (Requirement 8.9).
-    UnmaterializedKept {
-        /// The path.
-        path: Vec<u8>,
-    },
-    /// A new path that another supported platform can't hold as it is
-    /// (Requirement 10.9). It is still recorded.
-    Portability {
-        /// The path.
-        path: Vec<u8>,
-        /// Why.
-        problem: Problem,
-    },
-}
-
-impl fmt::Display for Warning {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unreadable { path, error } => {
-                write!(f, "can't read {}, keeping it as it was: {error}", escape(path))
-            }
-            Self::NestedRepository { path } => write!(
-                f,
-                "{} holds another repository, keeping it as it was",
-                escape(path)
-            ),
-            Self::OtherKind { path } => write!(
-                f,
-                "{} is not a file, directory or symlink, keeping it as it was",
-                escape(path)
-            ),
-            Self::BadName { path } => write!(f, "skipping {}: name not allowed", escape(path)),
-            Self::UnmaterializedKept { path } => write!(
-                f,
-                "{} couldn't be written on this disk; keeping the recorded version, not what is there now",
-                escape(path)
-            ),
-            Self::Portability { path, problem } => write!(
-                f,
-                "{} may not work on other systems: {}",
-                escape(path),
-                problem.reason()
-            ),
-        }
-    }
-}
-
-/// What a Snapshot did.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SnapshotReport {
-    /// The snapshot Operation's Op_ID, or `None` when nothing changed
-    /// (Requirements 8.2, 8.3).
-    pub op: Option<ObjectId>,
-    /// Untracked files over `max_new_file_size` that weren't added, with
-    /// their sizes (Requirement 8.11).
-    pub too_large: Vec<(Vec<u8>, u64)>,
-    /// Warnings, in the order found.
-    pub warnings: Vec<Warning>,
-}
+mod helpers;
+use helpers::{list_dir, nested_repository};
+pub use helpers::{SnapshotReport, Warning};
 
 /// Reads the working copy and records a snapshot Operation if it changed
 /// (design.md, "CLI: snapshot"). Returns the Op_ID, or `None` when nothing
@@ -141,7 +56,7 @@ pub fn snapshot(
 /// Paths are relative to the root, `/`-separated.
 ///
 /// 1. Walks the root with `read_dir`, entries in name-byte order.
-/// 2. Skips `.sor` and `.git` everywhere, `.sor-init-*` at the root, nested
+/// 2. Skips `.ord` and `.git` everywhere, `.ord-init-*` at the root, nested
 ///    repositories (keeping their tracked entries) and ignored untracked paths.
 /// 3. Records each file (reusing the WC_State Object_ID on the fast path),
 ///    symlink and directory; keeps the previous entries of anything it can't read.
@@ -252,7 +167,7 @@ pub struct RevisionScan {
     pub report: SnapshotReport,
 }
 
-#[cfg(any(test, feature = "test-utils"))]
+#[cfg(any(test, debug_assertions))]
 impl RevisionScan {
     /// Constructs a synthetic [`RevisionScan`] for tests without widening
     /// `save_state` visibility in production builds.
@@ -295,16 +210,23 @@ fn git_wc_rules(
     if !colocate::is_colocated(repo) {
         return Ok(rules);
     }
-    let cached = ctx
+    let dot_git = colocate::validate_dot_git(repo.root())?;
+    let cached = match ctx
         .as_deref()
         .and_then(crate::commands::BridgeContext::config)
         .cloned()
-        .or_else(|| config::read_cache_valid(repo));
+    {
+        Some(cfg) => {
+            colocate::validate_supported_layout(&cfg)?;
+            Some(cfg)
+        }
+        None => config::read_cache_valid(repo)?,
+    };
     let (git, cfg) = if let Some(cfg) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
-        let sparse_file = repo
-            .root()
-            .join(".git/info/sparse-checkout")
+        let sparse_file = dot_git
+            .join("info")
+            .join("sparse-checkout")
             .try_exists()
             .unwrap_or(false);
         if !cfg.sparse_checkout && !sparse_file {
@@ -327,20 +249,21 @@ fn git_wc_rules(
         };
         (git, cfg)
     } else {
-        let git = match ctx
+        let (git, cfg) = match ctx
             .as_deref_mut()
             .and_then(crate::commands::BridgeContext::take_git)
         {
-            Some(git) => git,
-            None => match Git::find(repo.root()) {
-                Ok(git) => git,
-                Err(_) => return Ok(rules),
+            Some(git) => match config::read(&git, repo) {
+                Ok(cfg) => (git, cfg),
+                Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
+                Err(error) => return Err(error),
             },
-        };
-        let cfg = match config::read(&git, repo) {
-            Ok(cfg) => cfg,
-            Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
-            Err(error) => return Err(error),
+            None => match config::find_and_read(repo) {
+                Ok(config::FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+                Ok(config::FoundGitConfig::Unavailable(_))
+                | Err(CliError::GitOwnershipRefused(_)) => return Ok(rules),
+                Err(error) => return Err(error),
+            },
         };
         rules.symlinks_as_files |= !cfg.symlinks;
         (git, cfg)
@@ -434,7 +357,7 @@ fn scan_revision_with_store_and_preserved(
     preserve_conflicts: &[Vec<u8>],
     scan_store: &dyn ObjectStore,
     change_time: Option<u64>,
-    ctx: Option<&mut crate::commands::BridgeContext>,
+    mut ctx: Option<&mut crate::commands::BridgeContext>,
 ) -> Result<RevisionScan, CliError> {
     let started = SystemClock.now();
     let store = repo.store();
@@ -446,19 +369,19 @@ fn scan_revision_with_store_and_preserved(
         ))?;
     let view = View::decode(&store.get(&view_id)?).map_err(KernelError::from)?;
     let old_rev = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
-    let old_root = Tree::decode(&store.get(&old_rev.tree)?).map_err(KernelError::from)?;
+    let mut tree_cache = TreeCache::new(store);
     let mut old = BTreeMap::new();
     let mut opaque = Vec::new();
     // Empty-directory markers can carry Git foreign-only structure that the
     // filesystem scan cannot observe; keep them as opaque entries.
-    flatten(
-        store,
-        &old_root,
-        &mut old,
-        Some(&mut opaque),
-        EmptyDirs::Keep,
-    )?;
-    let old_state_on_disk = WcState::load_optional(repo)?;
+    tree_cache.flatten(&old_rev.tree, &mut old, Some(&mut opaque), EmptyDirs::Keep)?;
+    let old_state_on_disk = match ctx
+        .as_deref_mut()
+        .and_then(crate::commands::BridgeContext::take_wc_state)
+    {
+        Some(state) => Some(state),
+        None => WcState::load_optional(repo)?,
+    };
     let state_existed = old_state_on_disk.is_some();
     let old_state = old_state_on_disk.unwrap_or_default();
 
@@ -512,38 +435,44 @@ fn scan_revision_with_store_and_preserved(
     // Step 4.
     scan.add_back(&opaque);
     // Step 5.
-    let root = build_tree(scan_store, &scan.new)?;
     let Scan {
         new,
         new_state,
         mut report,
         ..
     } = scan;
-    let changed = if root != old_rev.tree {
-        let tree = Tree::decode(&scan_store.get(&root)?).map_err(KernelError::from)?;
-        validate(scan_store, &tree)?;
-        let change = Change {
-            id: old_rev.id,
-            parents: old_rev.parents.clone(),
-            predecessors: vec![view.working_copy.clone()],
-            tree: root,
-            description: old_rev.description.clone(),
-            time: change_time.unwrap_or_else(|| SystemClock.now()),
-        };
-        let rev = scan_store.put(&change.encode()?)?;
-        let new_view =
-            View::new_with_tags(rev.clone(), view.branches().to_vec(), view.tags().to_vec())?;
-        scan_store.put(&new_view.encode()?)?;
-        Some((new_view, rev))
-    } else {
+    let changed = if new == old {
         None
+    } else {
+        let delta = diff_flat_entries(&old, &new);
+        let root = tree_cache.patch_tree(scan_store, &old_rev.tree, &delta)?;
+        if root != old_rev.tree {
+            let change = Change {
+                id: old_rev.id,
+                parents: old_rev.parents.clone(),
+                predecessors: vec![view.working_copy.clone()],
+                tree: root,
+                description: old_rev.description.clone(),
+                time: change_time.unwrap_or_else(|| SystemClock.now()),
+            };
+            let rev = scan_store.put(&change.encode()?)?;
+            let new_view =
+                View::new_with_tags(rev.clone(), view.branches().to_vec(), view.tags().to_vec())?;
+            scan_store.put(&new_view.encode()?)?;
+            Some((new_view, rev))
+        } else {
+            None
+        }
     };
     // Step 6.
     if new.keys().any(|p| !old.contains_key(p)) {
-        let paths: Vec<Vec<u8>> = new.keys().cloned().collect();
+        let paths: Vec<&[u8]> = new.keys().map(Vec::as_slice).collect();
         for (path, problem) in portability_warnings(repo.root(), &paths) {
-            if !old.contains_key(&path) {
-                report.warnings.push(Warning::Portability { path, problem });
+            if !old.contains_key(path) {
+                report.warnings.push(Warning::Portability {
+                    path: path.to_vec(),
+                    problem,
+                });
             }
         }
     }
@@ -554,18 +483,17 @@ fn scan_revision_with_store_and_preserved(
                 && new_state.is_fresh(rec, rec.size, rec.mtime_ns)
         });
     let save_state = changed.is_some() || !state_existed || records_changed || gains_freshness;
+    let state = if save_state { new_state } else { old_state };
     Ok(RevisionScan {
         changed,
-        state: new_state,
+        state,
         save_state,
         report,
     })
 }
 
-#[path = "scan_paths.rs"]
 mod paths;
 use paths::*;
-
 /// What reading a file gave.
 enum Read {
     /// Stored, with the number of bytes read.
@@ -631,15 +559,6 @@ impl Scan<'_> {
                 .get(k)
                 .is_some_and(|r| !matches!(r.state, PathState::Normal(_)))
         })
-    }
-
-    /// Whether the old Tree has a non-directory entry exactly at `path`.
-    /// Empty-directory markers are Git round-trip metadata, not tracked file
-    /// content, so they do not make a replacement file tracked.
-    fn has_nondirectory_entry(&self, path: &[u8]) -> bool {
-        self.old
-            .get(path)
-            .is_some_and(|entry| entry.kind != EntryKind::Directory)
     }
 
     /// Puts `entry` at `path`, removing new entries and records at, below and
@@ -719,16 +638,69 @@ impl Scan<'_> {
         let names = match list_dir(abs) {
             Ok(n) => n,
             Err(e) => {
+                // An execute-only (`0111`) nested repository fails `list_dir`
+                // with `PermissionDenied` but still allows `symlink_metadata`
+                // on `.ord`/`.git`. Fall back to `nested_repository` on
+                // non-root `list_dir` failures so `Warning::NestedRepository`
+                // and tracked-entry retention still fire.
+                if !rel.is_empty() && matches!(nested_repository(abs), Ok(true)) {
+                    if self.tracked_under(rel) {
+                        self.kept.push(rel.to_vec());
+                        self.warn(Warning::NestedRepository { path: rel.to_vec() });
+                    }
+                    return Ok(());
+                }
                 self.unreadable(rel, &e);
                 return Ok(());
             }
         };
+        if !rel.is_empty() {
+            let mut exact_marker = false;
+            let mut case_variant_marker = false;
+            for (name, _) in &names {
+                let Some(n) = name.as_deref() else {
+                    continue;
+                };
+                if n == b".ord" || n == b".git" {
+                    exact_marker = true;
+                    break;
+                }
+                if n.eq_ignore_ascii_case(b".ord") || n.eq_ignore_ascii_case(b".git") {
+                    case_variant_marker = true;
+                }
+            }
+            let is_nested = if exact_marker {
+                true
+            } else if case_variant_marker {
+                match nested_repository(abs) {
+                    Ok(nested) => nested,
+                    Err(e) => {
+                        self.unreadable(rel, &e);
+                        return Ok(());
+                    }
+                }
+            } else {
+                false
+            };
+            if is_nested {
+                if self.tracked_under(rel) {
+                    self.kept.push(rel.to_vec());
+                    self.warn(Warning::NestedRepository { path: rel.to_vec() });
+                }
+                return Ok(());
+            }
+        }
         // A `.gitignore` this directory can't read would let ignored files in,
         // so the whole directory is kept as it was instead.
-        // It is opened by name rather than matched in the listing, so the
-        // disk's own name rules apply: a case-insensitive disk finds
-        // `.GitIgnore` too, as Git does there.
-        if !ignored {
+        // Gate the probe on a case-insensitive listing check, then open by
+        // name so the disk's own name rules apply: a case-insensitive disk
+        // finds `.GitIgnore` too, as Git does there.
+        if !ignored
+            && names.iter().any(|(name, _)| {
+                name.as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(b".gitignore"))
+            })
+        {
             let file = abs.join(".gitignore");
             match fs::symlink_metadata(&file).and_then(|m| {
                 if m.is_file() {
@@ -754,9 +726,9 @@ impl Scan<'_> {
                 });
                 continue;
             };
-            if name == b".sor"
+            if name == b".ord"
                 || name == b".git"
-                || (rel.is_empty() && name.starts_with(b".sor-init-"))
+                || (rel.is_empty() && name.starts_with(b".ord-init-"))
             {
                 continue;
             }
@@ -794,27 +766,26 @@ impl Scan<'_> {
         self.seen.insert(path.clone());
         let ft = meta.file_type();
         if ft.is_dir() {
-            match nested_repository(abs) {
-                Ok(false) => {}
-                Ok(true) => {
-                    if self.tracked_under(&path) {
-                        self.kept.push(path.clone());
-                        self.warn(Warning::NestedRepository { path });
-                    }
-                    return Ok(());
-                }
-                Err(e) => {
-                    self.unreadable(&path, &e);
-                    return Ok(());
-                }
-            }
             // A Submodule_Entry is kept whole and its path is not entered,
-            // whatever the submodule checkout holds (Requirement 11.2).
+            // whatever the submodule checkout holds (Requirement 11.2). Check
+            // for nested-repository markers directly here so checked-out
+            // submodules still emit `Warning::NestedRepository` without
+            // listing their contents.
             if self
                 .old
                 .get(&path)
                 .is_some_and(|entry| entry.kind == EntryKind::Submodule)
             {
+                match nested_repository(abs) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        if self.tracked_under(&path) {
+                            self.kept.push(path.clone());
+                            self.warn(Warning::NestedRepository { path });
+                        }
+                    }
+                    Err(e) => self.unreadable(&path, &e),
+                }
                 return Ok(());
             }
             let ignored = ignored || self.rules.is_ignored_entry(&path, true);
@@ -825,26 +796,33 @@ impl Scan<'_> {
         }
         // A file or link has nothing below it, so only an entry or a
         // Checkout record at exactly this path makes it tracked.
-        let ignored = ignored || self.rules.is_ignored_entry(&path, false);
-        let checkout_record = self
-            .old_state
-            .records
-            .get(&path)
-            .is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-        if ignored && !self.has_nondirectory_entry(&path) && !checkout_record {
+        let old = self.old;
+        let old_state = self.old_state;
+        let old_entry = old.get(&path);
+        let old_rec = old_state.records.get(&path);
+        // Empty-directory markers are Git round-trip metadata, not tracked
+        // file content, so they do not make a replacement file tracked.
+        let has_nondirectory_entry =
+            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+        let checkout_record = old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+        if !has_nondirectory_entry
+            && !checkout_record
+            && (ignored || self.rules.is_ignored_entry(&path, false))
+        {
             return Ok(());
         }
         // Step 4 keeps an Unmaterialized_Path's entry over whatever is here,
         // file, link or anything else, and warns.
-        if let Some(PathState::Unmaterialized { .. }) =
-            self.old_state.records.get(&path).map(|r| &r.state)
-        {
+        if matches!(
+            old_rec.map(|r| &r.state),
+            Some(PathState::Unmaterialized { .. })
+        ) {
             return Ok(());
         }
         if ft.is_symlink() {
-            self.symlink(abs, path, &meta)
+            self.symlink(abs, path, &meta, old_rec)
         } else if ft.is_file() {
-            self.file(abs, path, &meta)
+            self.file(abs, path, &meta, old_entry, old_rec)
         } else {
             // A socket, device or FIFO: nothing to read, so the previous
             // entry stays rather than reading as deleted.
@@ -854,7 +832,31 @@ impl Scan<'_> {
         }
     }
 
-    fn symlink(&mut self, abs: &Path, path: Vec<u8>, meta: &Metadata) -> Result<(), CliError> {
+    fn symlink(
+        &mut self,
+        abs: &Path,
+        path: Vec<u8>,
+        meta: &Metadata,
+        old_rec: Option<&WcRecord>,
+    ) -> Result<(), CliError> {
+        let mtime = mtime_ns(meta);
+        if let Some(rec) = old_rec {
+            if let PathState::Normal(entry) = &rec.state {
+                if entry.kind == EntryKind::Symlink
+                    && self.old_state.is_fresh(rec, meta.len(), mtime)
+                {
+                    let entry = entry.clone();
+                    self.record(
+                        path,
+                        PathState::Normal(entry.clone()),
+                        entry,
+                        meta.len(),
+                        mtime,
+                    );
+                    return Ok(());
+                }
+            }
+        }
         let target = match fs::read_link(abs) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -880,7 +882,7 @@ impl Scan<'_> {
             PathState::Normal(entry.clone()),
             entry,
             meta.len(),
-            mtime_ns(meta),
+            mtime,
         );
         Ok(())
     }
@@ -900,27 +902,74 @@ impl Scan<'_> {
                 return Ok(Read::Stored(id.clone(), meta.len()));
             }
         }
-        // shortcut: store_file takes a slice, so a file is read whole into
-        // memory; add streaming when tracked files over a few hundred MiB matter.
-        match fs::read(abs) {
-            Ok(data) => {
-                let id = if link {
-                    store_blob(self.batch, &data)?
-                } else {
-                    store_file(self.batch, self.alg, &data, &self.params)?
-                };
-                Ok(Read::Stored(
-                    id,
-                    u64::try_from(data.len()).unwrap_or(u64::MAX),
-                ))
+        if link {
+            return match fs::read(abs) {
+                Ok(data) => {
+                    let id = store_blob(self.batch, &data)?;
+                    Ok(Read::Stored(
+                        id,
+                        u64::try_from(data.len()).unwrap_or(u64::MAX),
+                    ))
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    self.seen.remove(path);
+                    Ok(Read::Gone)
+                }
+                Err(e) => {
+                    self.unreadable(path, &e);
+                    Ok(Read::Failed)
+                }
+            };
+        }
+
+        struct SourceReader<R> {
+            inner: R,
+            read_err: Option<io::Error>,
+        }
+
+        impl<R: io::Read> io::Read for SourceReader<R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.inner.read(buf) {
+                    Ok(n) => Ok(n),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
+                    Err(e) => {
+                        let kind = e.kind();
+                        let msg = e.to_string();
+                        self.read_err = Some(e);
+                        Err(io::Error::new(kind, msg))
+                    }
+                }
             }
+        }
+
+        let file = match File::open(abs) {
+            Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 self.seen.remove(path);
-                Ok(Read::Gone)
+                return Ok(Read::Gone);
             }
             Err(e) => {
                 self.unreadable(path, &e);
-                Ok(Read::Failed)
+                return Ok(Read::Failed);
+            }
+        };
+
+        let mut reader = SourceReader {
+            inner: BufReader::new(file),
+            read_err: None,
+        };
+        match store_file_reader(self.batch, self.alg, &mut reader, &self.params) {
+            Ok((id, len)) => Ok(Read::Stored(id, len)),
+            Err(err) => {
+                if let Some(read_err) = reader.read_err {
+                    if read_err.kind() == io::ErrorKind::NotFound {
+                        self.seen.remove(path);
+                        return Ok(Read::Gone);
+                    }
+                    self.unreadable(path, &read_err);
+                    return Ok(Read::Failed);
+                }
+                Err(err.into())
             }
         }
     }
@@ -937,12 +986,17 @@ impl Scan<'_> {
         self.new.insert(path, entry);
     }
 
-    fn file(&mut self, abs: &Path, path: Vec<u8>, meta: &Metadata) -> Result<(), CliError> {
+    fn file(
+        &mut self,
+        abs: &Path,
+        path: Vec<u8>,
+        meta: &Metadata,
+        old_entry: Option<&Entry>,
+        old_rec: Option<&WcRecord>,
+    ) -> Result<(), CliError> {
         let mtime = mtime_ns(meta);
-        let old_state = self.old_state;
-        let rec = old_state.records.get(&path);
+        let rec = old_rec;
         let state = rec.map(|r| &r.state);
-        let old_entry = self.old.get(&path);
         let kind = file_kind::classify_regular_file(meta, old_entry.map(|e| e.kind));
         let git_link_target =
             if self.symlinks_as_files && !matches!(state, Some(PathState::SymlinkAsFile { .. })) {
@@ -961,8 +1015,10 @@ impl Scan<'_> {
         };
         // Pending_Paths, conflicts and links written as files are Checkout's
         // own, so the size cap is only for plain untracked files.
+        let has_nondirectory_entry =
+            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
         if matches!(state, None | Some(PathState::Normal(_)))
-            && !self.has_nondirectory_entry(&path)
+            && !has_nondirectory_entry
             && self.max_new != 0
             && meta.len() > self.max_new
             && !self.include.iter().any(|p| under(&path, p))
@@ -1183,30 +1239,6 @@ impl Scan<'_> {
             }
         }
     }
-}
-
-/// The entries of `dir`, sorted by name bytes; a name is `None` where it
-/// isn't valid Unicode on Windows. Any error listing it is returned.
-fn list_dir(dir: &Path) -> io::Result<Vec<(Option<Vec<u8>>, OsString)>> {
-    let mut names = Vec::new();
-    for e in fs::read_dir(dir)? {
-        let os = e?.file_name();
-        names.push((os_bytes(&os), os));
-    }
-    names.sort();
-    Ok(names)
-}
-
-/// Whether the directory `dir` holds a `.sor` or `.git` entry of any kind.
-fn nested_repository(dir: &Path) -> io::Result<bool> {
-    for name in [".sor", ".git"] {
-        match fs::symlink_metadata(dir.join(name)) {
-            Ok(_) => return Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(false)
 }
 
 #[cfg(test)]

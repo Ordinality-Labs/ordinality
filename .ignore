@@ -1,0 +1,9 @@
+# Exclude large tracked vector and manifest fixture payloads from default rg/fd searches.
+# These files remain tracked in Git; pass --no-ignore to rg/fd or read them directly when needed.
+docs/m7/wire-vectors/manifest.json
+docs/m4/df09-vectors/manifest.json
+docs/m7/roster-transition-vectors/manifest.json
+docs/m8/compatibility-vectors/manifest.json
+docs/m8/compatibility-manifest.json
+docs/m7/qualification-case-manifest.json
+crates/pqvcs-kernel/vectors/**

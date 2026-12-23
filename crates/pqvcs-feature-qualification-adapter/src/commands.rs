@@ -5,7 +5,7 @@ use pqvcs_server_qualification::feature_qualification::{FeatureSelection, Packag
 
 use crate::{ArchiveSource, PartitionSpec};
 
-fn package_args(scope: PackageScope) -> Vec<&'static str> {
+pub(crate) fn package_args(scope: PackageScope) -> Vec<&'static str> {
     match scope {
         PackageScope::Workspace => vec!["--workspace"],
         PackageScope::Packages(packages) => packages
@@ -15,7 +15,7 @@ fn package_args(scope: PackageScope) -> Vec<&'static str> {
     }
 }
 
-fn feature_args(selection: FeatureSelection) -> Vec<String> {
+pub(crate) fn feature_args(selection: FeatureSelection) -> Vec<String> {
     match selection {
         FeatureSelection::Default => Vec::new(),
         FeatureSelection::NoDefault => vec!["--no-default-features".to_owned()],
@@ -23,7 +23,7 @@ fn feature_args(selection: FeatureSelection) -> Vec<String> {
     }
 }
 
-fn target_args(kind: RunKind) -> &'static [&'static str] {
+pub(crate) fn target_args(kind: RunKind) -> &'static [&'static str] {
     match kind {
         RunKind::NoDefaultBackend => &[
             "--lib",
@@ -37,7 +37,7 @@ fn target_args(kind: RunKind) -> &'static [&'static str] {
     }
 }
 
-fn push_archive_source_args(args: &mut Vec<OsString>, source: ArchiveSource<'_>) {
+pub(crate) fn push_archive_source_args(args: &mut Vec<OsString>, source: ArchiveSource<'_>) {
     match source {
         ArchiveSource::Extract {
             archive_file,
@@ -67,46 +67,6 @@ fn push_archive_source_args(args: &mut Vec<OsString>, source: ArchiveSource<'_>)
             args.push(workspace_root.as_os_str().to_os_string());
         }
     }
-}
-
-#[cfg(test)]
-pub(crate) fn list_command(
-    kind: RunKind,
-    scope: PackageScope,
-    features: FeatureSelection,
-    selector: &str,
-    cargo_args: &[String],
-) -> Vec<OsString> {
-    list_command_with_archive(kind, scope, features, selector, cargo_args, None)
-}
-
-pub(crate) fn list_command_with_archive(
-    kind: RunKind,
-    scope: PackageScope,
-    features: FeatureSelection,
-    selector: &str,
-    cargo_args: &[String],
-    archive: Option<ArchiveSource<'_>>,
-) -> Vec<OsString> {
-    let mut args = os_args(&["nextest", "list"]);
-    if let Some(source) = archive {
-        push_archive_source_args(&mut args, source);
-    } else {
-        args.push(OsString::from("--locked"));
-        args.extend(package_args(scope).into_iter().map(OsString::from));
-        args.extend(feature_args(features).into_iter().map(OsString::from));
-        args.extend(os_args(target_args(kind)));
-        args.extend(cargo_args.iter().map(OsString::from));
-    }
-    args.extend(os_args(&[
-        "--run-ignored",
-        "all",
-        "-E",
-        selector,
-        "--message-format",
-        "json",
-    ]));
-    args
 }
 
 #[cfg(test)]

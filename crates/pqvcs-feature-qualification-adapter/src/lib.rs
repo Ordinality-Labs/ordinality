@@ -23,9 +23,19 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod test_list;
+
+pub use test_list::parse_test_list;
+
+#[cfg(test)]
+use test_list::list_command;
+use test_list::{
+    list_command_with_archive, load_precomputed_test_list,
+    validate_precomputed_list_against_archive, verify_outcomes_in_precomputed_listing,
+};
+
 use pqvcs_nextest_adapter_common::{
-    decode_utf8, parse_test_events, parse_test_list as parse_nextest_list,
-    run_cargo_with_env as run_cargo_process, TestEventKind,
+    decode_utf8, parse_test_events, run_cargo_with_env as run_cargo_process, TestEventKind,
 };
 use pqvcs_server_qualification::feature_qualification::{
     compile_qualification, feature_qualification_plan, m4_feature_qualification, ListedTest,
@@ -103,6 +113,8 @@ pub enum CliCommand {
         extract_to: Option<PathBuf>,
         /// Optional directory containing an already-extracted nextest archive.
         extracted_archive_dir: Option<PathBuf>,
+        /// Optional precomputed `cargo nextest list --message-format json` file.
+        test_list_json: Option<PathBuf>,
         /// Optional count-based partition for `DefaultWorkspace`.
         partition: Option<PartitionSpec>,
         /// Destination directory for the serialized evidence JSON file.
@@ -325,56 +337,6 @@ pub struct OwnedOutcome {
     pub status: OutcomeStatus,
 }
 
-/// Parse filtered `cargo nextest list --run-ignored all --message-format json`
-/// output.
-///
-/// Entries whose `filter-match.status` is `matches` are selected. Running the
-/// listing in all-ignore mode makes the status mean exact selector membership
-/// for both ordinary and compile-time ignored tests; the `ignored` flag then
-/// determines whether the match is executable evidence or skipped evidence.
-pub fn parse_test_list(input: &str) -> Result<Vec<OwnedListedTest>, AdapterError> {
-    let suites = parse_nextest_list(input).map_err(|detail| evidence_error("test-list", detail))?;
-
-    let mut tests = Vec::new();
-    for suite in suites {
-        let binary = suite.binary_name.as_deref().ok_or_else(|| {
-            evidence_error(
-                "test-list",
-                format!("suite {} lacks binary-name", suite.binary_id),
-            )
-        })?;
-        for testcase in suite.testcases {
-            let filter_status = testcase.filter_match_status.as_deref().ok_or_else(|| {
-                evidence_error(
-                    "test-list",
-                    format!(
-                        "{} test {} lacks filter-match.status",
-                        suite.binary_id, testcase.selector
-                    ),
-                )
-            })?;
-            let ignored = testcase.ignored.ok_or_else(|| {
-                evidence_error(
-                    "test-list",
-                    format!(
-                        "{} test {} lacks boolean ignored",
-                        suite.binary_id, testcase.selector
-                    ),
-                )
-            })?;
-            if filter_status != "matches" {
-                continue;
-            }
-            tests.push(OwnedListedTest {
-                test_id: format!("{}::{}${}", suite.package_name, binary, testcase.selector),
-                ignored,
-            });
-        }
-    }
-    tests.sort_by(|left, right| left.test_id.cmp(&right.test_id));
-    Ok(tests)
-}
-
 #[derive(Debug)]
 struct ExecutionEvents {
     outcomes: Vec<OwnedOutcome>,
@@ -454,9 +416,12 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<OwnedOutcome>, Adapter
 
 mod commands;
 
-use commands::{lane_run_env, list_command_with_archive, run_command_with_options};
 #[cfg(test)]
-use commands::{list_command, run_command};
+use commands::run_command;
+use commands::{
+    feature_args, lane_run_env, package_args, push_archive_source_args, run_command_with_options,
+    target_args,
+};
 
 const PHASE_RUN_ORDER: &[RunKind] = &[
     RunKind::DefaultWorkspace,
@@ -500,6 +465,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
     let mut archive_file: Option<PathBuf> = None;
     let mut extract_to: Option<PathBuf> = None;
     let mut extracted_archive_dir: Option<PathBuf> = None;
+    let mut test_list_json: Option<PathBuf> = None;
     let mut partition: Option<PartitionSpec> = None;
     let mut write_evidence: Option<PathBuf> = None;
     let mut verify_evidence: Option<PathBuf> = None;
@@ -580,6 +546,24 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
                     "--extracted-archive-dir cannot be specified more than once".to_owned(),
                 ));
             }
+        } else if arg == "--test-list-json" {
+            let value = take_flag_value("--test-list-json", &mut iter)?;
+            if test_list_json.replace(PathBuf::from(value)).is_some() {
+                return Err(AdapterError::InvalidArgs(
+                    "--test-list-json cannot be specified more than once".to_owned(),
+                ));
+            }
+        } else if let Some(value) = arg.strip_prefix("--test-list-json=") {
+            if value.is_empty() {
+                return Err(AdapterError::InvalidArgs(
+                    "--test-list-json requires a non-empty path".to_owned(),
+                ));
+            }
+            if test_list_json.replace(PathBuf::from(value)).is_some() {
+                return Err(AdapterError::InvalidArgs(
+                    "--test-list-json cannot be specified more than once".to_owned(),
+                ));
+            }
         } else if arg == "--partition" {
             let value = take_flag_value("--partition", &mut iter)?;
             if partition.replace(PartitionSpec::parse(value)?).is_some() {
@@ -639,12 +623,13 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
             || archive_file.is_some()
             || extract_to.is_some()
             || extracted_archive_dir.is_some()
+            || test_list_json.is_some()
             || partition.is_some()
             || write_evidence.is_some()
             || !cargo_args.is_empty()
         {
             return Err(AdapterError::InvalidArgs(
-                "--verify-evidence cannot be combined with --lane, --archive-file, --extract-to, --extracted-archive-dir, --partition, --write-evidence, or Cargo overrides".to_owned(),
+                "--verify-evidence cannot be combined with --lane, --archive-file, --extract-to, --extracted-archive-dir, --test-list-json, --partition, --write-evidence, or Cargo overrides".to_owned(),
             ));
         }
         return Ok(CliCommand::VerifyEvidenceDir { evidence_dir });
@@ -657,11 +642,12 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
         || archive_file.is_some()
         || extract_to.is_some()
         || extracted_archive_dir.is_some()
+        || test_list_json.is_some()
         || partition.is_some()
     {
         let lane = lane.ok_or_else(|| {
             AdapterError::InvalidArgs(
-                "--write-evidence, --archive-file, --extract-to, --extracted-archive-dir, and --partition require --lane <id>".to_owned(),
+                "--write-evidence, --archive-file, --extract-to, --extracted-archive-dir, --test-list-json, and --partition require --lane <id>".to_owned(),
             )
         })?;
         let evidence_dir = write_evidence.ok_or_else(|| {
@@ -705,6 +691,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
             archive_file,
             extract_to,
             extracted_archive_dir,
+            test_list_json,
             partition,
             evidence_dir,
             cargo_args,
@@ -828,11 +815,13 @@ struct RecordedLaneEvidence {
     events: ExecutionEvents,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn execute_lane_raw(
     plan: &RunPlan,
     cargo_args: &[String],
     ci_profile: bool,
     archive: Option<ArchiveSource<'_>>,
+    test_list_json: Option<&Path>,
     partition: Option<PartitionSpec>,
     debug_evidence_dir: Option<&Path>,
     runner: &mut CargoRunner<'_>,
@@ -843,24 +832,42 @@ fn execute_lane_raw(
         Some(spec) => format!("{} ({}) selector {}", kind.id(), spec.as_arg(), selector),
         None => format!("{} selector {}", kind.id(), selector),
     };
-    let list_output = runner(
-        list_command_with_archive(
+    let (listing, precomputed_for_post_check, run_archive) = if let Some(list_path) = test_list_json
+    {
+        let precomputed = load_precomputed_test_list(list_path, plan)?;
+        if let Some(ArchiveSource::Extracted { extracted_dir, .. }) = archive {
+            validate_precomputed_list_against_archive(&precomputed, extracted_dir)?;
+        }
+        write_debug_evidence(
+            debug_evidence_dir,
             kind,
-            plan.package_scope,
-            plan.feature_selection,
-            &selector,
-            cargo_args,
-            archive,
-        ),
-        false,
-        &[],
-    )?;
-    require_success(&list_output, "test list", &context)?;
-    write_debug_evidence(debug_evidence_dir, kind, "list.json", &list_output.stdout)?;
-    let list_json = utf8(&list_output.stdout, "test-list")?;
-    let listing = parse_test_list(&list_json)?;
+            "list.json",
+            &precomputed.raw_bytes,
+        )?;
+        let listing = precomputed.listing.clone();
+        // When `nextest list` is skipped, `nextest run` performs the archive
+        // extraction itself when `archive` is `ArchiveSource::Extract`.
+        (listing, Some(precomputed), archive)
+    } else {
+        let list_output = runner(
+            list_command_with_archive(
+                kind,
+                plan.package_scope,
+                plan.feature_selection,
+                &selector,
+                cargo_args,
+                archive,
+            ),
+            false,
+            &[],
+        )?;
+        require_success(&list_output, "test list", &context)?;
+        write_debug_evidence(debug_evidence_dir, kind, "list.json", &list_output.stdout)?;
+        let list_json = utf8(&list_output.stdout, "test-list")?;
+        let listing = parse_test_list(&list_json)?;
+        (listing, None, archive.map(ArchiveSource::into_reused))
+    };
 
-    let run_archive = archive.map(ArchiveSource::into_reused);
     let run_output = runner(
         run_command_with_options(
             kind,
@@ -875,6 +882,11 @@ fn execute_lane_raw(
         true,
         lane_run_env(kind, ci_profile),
     )?;
+    if let (Some(precomputed), Some(ArchiveSource::Extract { extract_to, .. })) =
+        (precomputed_for_post_check.as_ref(), archive)
+    {
+        validate_precomputed_list_against_archive(precomputed, extract_to)?;
+    }
     let status: ExitStatus = run_output.status;
     let diagnostic = output_diagnostic(&run_output);
     write_debug_evidence(
@@ -885,6 +897,9 @@ fn execute_lane_raw(
     )?;
     let run_json = utf8(&run_output.stdout, "execution")?;
     let events = parse_execution_events(&run_json)?;
+    if precomputed_for_post_check.is_some() {
+        verify_outcomes_in_precomputed_listing(kind, &listing, &events)?;
+    }
     Ok(RecordedLaneEvidence {
         kind,
         selector,
@@ -908,6 +923,7 @@ fn execute_run(
         plan,
         cargo_args,
         ci_profile,
+        None,
         None,
         None,
         debug_evidence_dir,
@@ -1271,13 +1287,16 @@ pub fn verify_execution(cargo_args: &[String]) -> Result<QualificationVerificati
 }
 
 /// Execute a single qualification lane (optionally from a prebuilt or
-/// already-extracted nextest archive and/or count-based partition) and write
-/// its machine-readable evidence JSON to `evidence_dir`.
+/// already-extracted nextest archive, precomputed test list JSON, and/or
+/// count-based partition) and write its machine-readable evidence JSON to
+/// `evidence_dir`.
+#[allow(clippy::too_many_arguments)]
 pub fn write_lane_evidence(
     lane: RunKind,
     archive_file: Option<&Path>,
     extract_to: Option<&Path>,
     extracted_archive_dir: Option<&Path>,
+    test_list_json: Option<&Path>,
     partition: Option<PartitionSpec>,
     evidence_dir: &Path,
     cargo_args: &[String],
@@ -1321,6 +1340,7 @@ pub fn write_lane_evidence(
     write_lane_evidence_with_runner(
         lane,
         archive,
+        test_list_json,
         partition,
         evidence_dir,
         cargo_args,
@@ -1329,9 +1349,11 @@ pub fn write_lane_evidence(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_lane_evidence_with_runner(
     lane: RunKind,
     archive: Option<ArchiveSource<'_>>,
+    test_list_json: Option<&Path>,
     partition: Option<PartitionSpec>,
     evidence_dir: &Path,
     cargo_args: &[String],
@@ -1377,6 +1399,7 @@ fn write_lane_evidence_with_runner(
         cargo_args,
         ci_profile,
         archive,
+        test_list_json,
         partition,
         debug_evidence_dir.as_deref(),
         runner,
@@ -1636,6 +1659,7 @@ pub fn run_cli(args: &[String]) -> Result<CliOutcome, AdapterError> {
             archive_file,
             extract_to,
             extracted_archive_dir,
+            test_list_json,
             partition,
             evidence_dir,
             cargo_args,
@@ -1644,6 +1668,7 @@ pub fn run_cli(args: &[String]) -> Result<CliOutcome, AdapterError> {
             archive_file.as_deref(),
             extract_to.as_deref(),
             extracted_archive_dir.as_deref(),
+            test_list_json.as_deref(),
             partition,
             &evidence_dir,
             &cargo_args,

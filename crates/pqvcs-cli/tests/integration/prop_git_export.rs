@@ -30,7 +30,7 @@ use proptest::prelude::*;
 
 use crate::common::git::{ord_ok, sync_records};
 use crate::common::{self, checked_args, OrdHarness};
-use crate::git_common::git;
+use crate::git_common::{git, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const MAIN: &str = "refs/heads/main";
@@ -38,7 +38,7 @@ const TOPIC: &str = "refs/heads/topic";
 const IDENTITY: &str = "Export Test <export@ord.invalid>";
 const STORY: &str = "story.txt";
 const ATTRIBUTES: &[u8] = b"/story.txt text eol=lf\n";
-const FOREIGN_PATH: &str = "SOR~17";
+const FOREIGN_PATH: &str = "ORD~17";
 
 type Refs = BTreeMap<String, GitId>;
 type GitEntries = BTreeMap<String, (u32, GitId)>;
@@ -128,6 +128,7 @@ fn mode_fixture(repo: &Repo) -> ObjectId {
     put(repo, &fixture_revision(3, tree))
 }
 
+#[derive(Clone)]
 struct Observed {
     revision: ObjectId,
     foreign: ForeignEntry,
@@ -162,7 +163,7 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter) -> Observed {
     let tree_id = writer.write(GitObjectType::Tree, &tree).unwrap();
     let body = format!(
         "tree {}\nauthor {IDENTITY} 1700000000 +0000\ncommitter {IDENTITY} 1700000000 +0000\n\
-         sor-change {}\n\n{}",
+         ord-change {}\n\n{}",
         git_hex(&tree_id),
         first.id.render(),
         std::str::from_utf8(&first.description).unwrap(),
@@ -252,7 +253,7 @@ fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
     let sentinel = writer
         .write(GitObjectType::Blob, b"keep this ref\n")
         .unwrap();
-    let protected: Refs = ["refs/tags/fixture", "refs/sor/parked/topic/not-a-number"]
+    let protected: Refs = ["refs/tags/fixture", "refs/ord/parked/topic/not-a-number"]
         .into_iter()
         .map(|name| {
             fixture_ref(ord, name, &sentinel);
@@ -261,10 +262,10 @@ fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
         .collect();
     let observed = seeded.then(|| seed_history(ord, &writer));
 
-    git_ok(ord, &["init", "--bare", "-q", "--template=", ".sor/.git"]);
+    git_ok(ord, &["init", "--bare", "-q", "--template=", ".ord/.git"]);
     fs::create_dir_all(dot_git.join("info")).unwrap();
-    fs::write(dot_git.join("info/exclude"), b"/.sor/\n*.local\n").unwrap();
-    let bridge = ord.work().join(".sor/git");
+    fs::write(dot_git.join("info/exclude"), b"/.ord/\n*.local\n").unwrap();
+    let bridge = ord.work().join(".ord/git");
     fs::create_dir_all(bridge.join("no-hooks")).unwrap();
     fs::write(bridge.join("config"), b"format = 1\nobject_format = sha1\n").unwrap();
     (protected, observed)
@@ -395,7 +396,7 @@ fn verify_commit(
         let expected = format!("{role} {IDENTITY} {seconds} +0000");
         assert_eq!(lines.next(), Some(expected.as_str()));
     }
-    let header = format!("sor-change {}", revision.id.render());
+    let header = format!("ord-change {}", revision.id.render());
     assert_eq!(lines.next(), Some(header.as_str()));
     assert_eq!(lines.next(), None);
     assert_eq!(message.as_bytes(), revision.description.as_slice());
@@ -458,7 +459,7 @@ fn ref_name(name: &[u8]) -> String {
     let name = std::str::from_utf8(name).unwrap();
     if let Some(parked) = name.strip_prefix("parked:") {
         let (branch, number) = parked.rsplit_once(':').unwrap();
-        format!("refs/sor/parked/{branch}/{number}")
+        format!("refs/ord/parked/{branch}/{number}")
     } else {
         format!("refs/heads/{name}")
     }
@@ -519,7 +520,7 @@ fn working_files(root: &Path, prefix: &str, files: &mut BTreeMap<String, GitId>)
         let entry = entry.unwrap();
         let name = entry.file_name();
         let name = name.to_str().unwrap();
-        if prefix.is_empty() && matches!(name, ".git" | ".sor") {
+        if prefix.is_empty() && matches!(name, ".git" | ".ord") {
             continue;
         }
         let path = format!("{prefix}{name}");
@@ -803,8 +804,58 @@ fn edit(ord: &OrdHarness, position: usize, input: u64) {
     .unwrap();
 }
 
-/// Runs one seeded case in `ord`, a fresh environment.
-fn run_case(seed: u64, ord: OrdHarness) {
+struct ExportTemplates {
+    unseeded: (RepoTemplate, Refs),
+    seeded: (RepoTemplate, Refs, Observed),
+}
+
+impl ExportTemplates {
+    fn new() -> Self {
+        let mut unseeded_protected = None;
+        let unseeded_repo = RepoTemplate::new("git-export-template-unseeded", |ord| {
+            let (protected, observed) = setup(ord, false);
+            assert!(observed.is_none());
+            unseeded_protected = Some(protected);
+        });
+        let mut seeded_state = None;
+        let seeded_repo =
+            RepoTemplate::sharing_keys("git-export-template-seeded", unseeded_repo.ord(), |ord| {
+                let (protected, observed) = setup(ord, true);
+                seeded_state = Some((protected, observed.expect("seeded template state")));
+            });
+        let (seeded_protected, seeded_observed) = seeded_state.expect("seeded template state");
+        Self {
+            unseeded: (
+                unseeded_repo,
+                unseeded_protected.expect("unseeded template state"),
+            ),
+            seeded: (seeded_repo, seeded_protected, seeded_observed),
+        }
+    }
+
+    fn instantiate(&self, seeded: bool) -> (OrdHarness, Refs, Option<Observed>) {
+        if seeded {
+            let (template, protected, observed) = &self.seeded;
+            (
+                template.instantiate("git-export"),
+                protected.clone(),
+                Some(observed.clone()),
+            )
+        } else {
+            let (template, protected) = &self.unseeded;
+            (template.instantiate("git-export"), protected.clone(), None)
+        }
+    }
+}
+
+/// Runs one seeded case in `ord` using pre-initialized setup state.
+fn run_case_with_setup(
+    seed: u64,
+    ord: OrdHarness,
+    seeded: bool,
+    protected: Refs,
+    observed: Option<Observed>,
+) {
     use Step::{Move, Restore, Save};
     const ORDERS: [[Step; 3]; 6] = [
         [Save, Restore, Move],
@@ -814,8 +865,6 @@ fn run_case(seed: u64, ord: OrdHarness) {
         [Move, Save, Restore],
         [Move, Restore, Save],
     ];
-    let seeded = seed.rotate_right(8).is_multiple_of(4);
-    let (protected, observed) = setup(&ord, seeded);
     let head = if seeded {
         HeadState::Attached(TOPIC.as_bytes().to_vec())
     } else {
@@ -875,7 +924,11 @@ fn run_case(seed: u64, ord: OrdHarness) {
 
 #[test]
 fn crlf_only_edit_after_save_and_restore_is_clean() {
-    run_case(8_475_185_118_070_501_896, OrdHarness::new("git-export"));
+    let seed: u64 = 8_475_185_118_070_501_896;
+    let seeded = seed.rotate_right(8).is_multiple_of(4);
+    let ord = OrdHarness::new("git-export");
+    let (protected, observed) = setup(&ord, seeded);
+    run_case_with_setup(seed, ord, seeded, protected, observed);
 }
 
 const EXPORT_SHARD_SEEDS: [u64; 8] = [
@@ -905,13 +958,15 @@ fn exported_history_is_what_git_expects_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = OrdHarness::key_holder("git-export-keys");
+    let templates = ExportTemplates::new();
     common::run_property_shard(
         count,
         EXPORT_SHARD_SEEDS[shard],
         || any::<u64>().no_shrink(),
         |&seed| {
-            run_case(seed, OrdHarness::sharing_keys("git-export", &keys));
+            let seeded = seed.rotate_right(8).is_multiple_of(4);
+            let (ord, protected, observed) = templates.instantiate(seeded);
+            run_case_with_setup(seed, ord, seeded, protected, observed);
             Ok(())
         },
     )
