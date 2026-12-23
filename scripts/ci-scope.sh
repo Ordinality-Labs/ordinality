@@ -151,7 +151,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/automation/*|scripts/ci-runner/*|.githooks/*|scripts/check.ps1|.config/windows-shard-weights.json|scripts/update-windows-shard-weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml|actions/setup-rust-toolchain/action.yml|Cargo.toml|AGENTS.md|docs/agent-context/*)
+            scripts/automation/*|scripts/ci-runner/*|.githooks/*|scripts/check.ps1|.config/windows-shard-weights.json|scripts/update-windows-shard-weights.py|scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/naming-guard.py|scripts/naming-guard-baseline.json|scripts/prune-gha-target-caches.py|scripts/prune-target-cache.py|scripts/diff-pe-summary.py|scripts/cargo-env.sh|scripts/check-action-pins.py|scripts/check-cli-docs-coverage.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|.mergify.yml|.github/workflows/check.yml|.github/workflows/gitleaks.yml|.github/workflows/privacy-guard.yml|.github/workflows/codeql.yml|.github/workflows/repro.yml|.github/workflows/bencher.yml|.github/workflows/ruleset-drift.yml|.github/codeql/codeql-config.yml|actions/setup-rust-toolchain/action.yml|Cargo.toml|AGENTS.md|docs/agent-context/*)
                 automation=true
                 path_automation=true
                 ;;
@@ -220,7 +220,7 @@ classify_paths() {
                     path_rust=true
                     ;;
                 .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.githooks/*|.gitleaks.toml|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|sidecars/sentry-telemetry/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|LICENSE*|NOTICE|.gitignore|.mergify.yml|\
-                scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/check-action-pins.py|scripts/diff-pe-summary.py|scripts/install-hooks.*|scripts/install-ord.sh|scripts/prune-gha-target-caches.py|scripts/update-windows-shard-weights.py|\
+                scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/naming-guard.py|scripts/naming-guard-baseline.json|scripts/check-action-pins.py|scripts/diff-pe-summary.py|scripts/install-hooks.*|scripts/install-ord.sh|scripts/prune-gha-target-caches.py|scripts/update-windows-shard-weights.py|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
                 scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/onramp-action-test.sh|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/update-third-party-notice.py|scripts/verifier-admission-checkpoint.*|\
                 actions/sign/*|deny.toml|supply-chain/*) ;;

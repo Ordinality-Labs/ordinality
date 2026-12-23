@@ -269,6 +269,7 @@ if [ "$has_non_delete_push" = "true" ]; then
         exit 1
     fi
     run_privacy_guard
+    step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py
 fi
 
 if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ]; then
