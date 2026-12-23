@@ -318,14 +318,14 @@ parallel_assembly_deterministic() {
     mkdir -p "$pdir/scripts/experiment-2"
     cat > "$pdir/scripts/experiment-2/commands.tsv" <<'TSV'
 command	category	setup	scenario	expected	guide
-alpha	inspect	-	sleep 0.25	0	-
-beta	inspect	-	sleep 0.10	0	-
+alpha	inspect	-	sleep 0.08	0	-
+beta	inspect	-	sleep 0.04	0	-
 gamma	inspect	-	sleep 0.01	0	-
 delta	inspect	-	fail-row	0	-
 TSV
     cat > "$pdir/scripts/experiment-2/drift.tsv" <<'TSV'
 case	expected	steps
-drift-slow	rule slow	sleep 0.20
+drift-slow	rule slow	sleep 0.06
 drift-fast	rule fast	sleep 0.01
 drift-fail	rule fail	fail-row
 TSV
@@ -391,6 +391,131 @@ TSV
         && grep -q '^CMD_OK=3 CMD_FAIL=1 DRIFT_FAIL=1$' "$pdir/out-j4"
 }
 check 'parallel matrix execution assembles results in deterministic TSV order' parallel_assembly_deterministic
+
+validate_tables_checks() {
+    local vdir="$tmp/validate-tables"
+    mkdir -p "$vdir/scripts/experiment-2" "$vdir/bin"
+    cat > "$vdir/bin/git" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--list-cmds=main" ]; then
+    printf 'add,status\n'
+    exit 0
+fi
+exit 1
+SH
+    chmod +x "$vdir/bin/git"
+    cat > "$vdir/bin/git-fail" <<'SH'
+#!/bin/sh
+exit 1
+SH
+    chmod +x "$vdir/bin/git-fail"
+
+    write_valid_tables() {
+        cat > "$vdir/scripts/experiment-2/commands.tsv" <<'TSV'
+command	category	setup	scenario	expected	guide
+add	change	-	git add a	0	-
+status	inspect	-	git status	0	-
+zebra	inspect	-	git zebra	0	-
+alpha	inspect	-	git alpha	0	-
+TSV
+        cat > "$vdir/scripts/experiment-2/drift.tsv" <<'TSV'
+case	expected	steps
+case-one	rule one	true
+TSV
+    }
+
+    # Valid tables populate E2E_GIT_INVENTORY (reused without re-invoking git)
+    # and sort E2E_SKIPPED_COMMANDS with space delimiters.
+    write_valid_tables
+    (
+        E2E_ROOT="$vdir"
+        E2E_GIT_BIN="$vdir/bin/git"
+        unset E2E_GIT_INVENTORY E2E_SKIPPED_COMMANDS
+        e2e_validate_tables >/dev/null 2>&1 || exit 1
+        [ -n "${E2E_GIT_INVENTORY:-}" ] || exit 1
+        [ "${E2E_SKIPPED_COMMANDS:-}" = "alpha zebra " ] || exit 1
+        E2E_GIT_BIN="$vdir/bin/git-fail"
+        e2e_command_available add || exit 1
+        ! e2e_command_available zebra || exit 1
+    ) || return 1
+
+    # Malformed commands.tsv header
+    write_valid_tables
+    sed '1s/^command/cmd/' "$vdir/scripts/experiment-2/commands.tsv" > "$vdir/scripts/experiment-2/commands.tsv.tmp"
+    mv "$vdir/scripts/experiment-2/commands.tsv.tmp" "$vdir/scripts/experiment-2/commands.tsv"
+    (
+        E2E_ROOT="$vdir"
+        E2E_GIT_BIN="$vdir/bin/git"
+        err="$(e2e_validate_tables 2>&1 >/dev/null)" && exit 1
+        printf '%s\n' "$err" | grep -q 'commands.tsv must have a header'
+    ) || return 1
+
+    # Malformed drift.tsv header
+    write_valid_tables
+    sed '1s/^case/name/' "$vdir/scripts/experiment-2/drift.tsv" > "$vdir/scripts/experiment-2/drift.tsv.tmp"
+    mv "$vdir/scripts/experiment-2/drift.tsv.tmp" "$vdir/scripts/experiment-2/drift.tsv"
+    (
+        E2E_ROOT="$vdir"
+        E2E_GIT_BIN="$vdir/bin/git"
+        err="$(e2e_validate_tables 2>&1 >/dev/null)" && exit 1
+        printf '%s\n' "$err" | grep -q 'drift.tsv must have a header'
+    ) || return 1
+
+    # Duplicate command and drift case rows
+    write_valid_tables
+    printf 'add\tchange\t-\tgit add b\t0\t-\n' >> "$vdir/scripts/experiment-2/commands.tsv"
+    printf 'case-one\trule dup\ttrue\n' >> "$vdir/scripts/experiment-2/drift.tsv"
+    (
+        E2E_ROOT="$vdir"
+        E2E_GIT_BIN="$vdir/bin/git"
+        err="$(e2e_validate_tables 2>&1 >/dev/null)" && exit 1
+        printf '%s\n' "$err" | grep -q 'commands.tsv has duplicate command rows: add ' || exit 1
+        printf '%s\n' "$err" | grep -q 'drift.tsv has duplicate case rows: case-one ' || exit 1
+    ) || return 1
+
+    # Unknown category
+    write_valid_tables
+    printf 'bogus\tunknown\t-\tgit bogus\t0\t-\n' >> "$vdir/scripts/experiment-2/commands.tsv"
+    (
+        E2E_ROOT="$vdir"
+        E2E_GIT_BIN="$vdir/bin/git"
+        err="$(e2e_validate_tables 2>&1 >/dev/null)" && exit 1
+        printf '%s\n' "$err" | grep -q 'unknown category: bogus '
+    ) || return 1
+
+    # Empty fields in commands.tsv and drift.tsv
+    write_valid_tables
+    printf 'empty-scen\tinspect\t-\t\t0\t-\n' >> "$vdir/scripts/experiment-2/commands.tsv"
+    printf 'empty-steps\trule empty\t\n' >> "$vdir/scripts/experiment-2/drift.tsv"
+    (
+        E2E_ROOT="$vdir"
+        E2E_GIT_BIN="$vdir/bin/git"
+        err="$(e2e_validate_tables 2>&1 >/dev/null)" && exit 1
+        printf '%s\n' "$err" | grep -q 'empty command, scenario or guide field' || exit 1
+        printf '%s\n' "$err" | grep -q 'empty case, expected rule or steps field' || exit 1
+    ) || return 1
+
+    # Invalid exit code (> 255)
+    write_valid_tables
+    printf 'bad-exit\tinspect\t-\tgit status\t256\t-\n' >> "$vdir/scripts/experiment-2/commands.tsv"
+    (
+        E2E_ROOT="$vdir"
+        E2E_GIT_BIN="$vdir/bin/git"
+        err="$(e2e_validate_tables 2>&1 >/dev/null)" && exit 1
+        printf '%s\n' "$err" | grep -q 'not an integer from 0 to 255'
+    ) || return 1
+
+    # Failing e2e_git_commands leaves E2E_GIT_INVENTORY unset and returns non-zero
+    write_valid_tables
+    (
+        E2E_ROOT="$vdir"
+        E2E_GIT_BIN="$vdir/bin/git-fail"
+        E2E_GIT_INVENTORY="stale"
+        e2e_validate_tables >/dev/null 2>&1 && exit 1
+        [ -z "${E2E_GIT_INVENTORY:-}" ]
+    ) || return 1
+}
+check 'e2e_validate_tables caches Git inventory and rejects malformed tables' validate_tables_checks
 
 if [ -n "$slow_pid" ]; then
     slow_scenario_times_out() {

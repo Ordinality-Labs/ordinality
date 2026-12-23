@@ -81,11 +81,79 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.locator(".action-card[data-id='4092']").click()
             assert page.locator("#inspector-action-id").text_content() == "#4092"
             assert page.locator("#diff-filename").text_content() == "src/auth/cookie.rs"
+            assert page.locator("#diff-lines").get_attribute("aria-label") == "File diff code for src/auth/cookie.rs"
 
             page.locator(".action-card[data-id='4091']").click()
             assert page.locator("#inspector-action-id").text_content() == "#4091"
             assert page.locator("#diff-filename").text_content() == "src/auth/token.rs"
             assert page.locator("#tab-btn-diffs").text_content() == "File Diffs (2)"
+
+            # 2b. Verify #diff-lines is keyboard-focusable with region landmark, unclipped focus ring, and Arrow scrolling
+            diff_lines = page.locator("#diff-lines")
+            assert diff_lines.get_attribute("tabindex") == "0"
+            assert diff_lines.get_attribute("role") == "region"
+            assert diff_lines.get_attribute("aria-label") == "File diff code for src/auth/token.rs"
+
+            # Tab from the last file-switcher button directly into #diff-lines
+            page.locator("#diff-file-switcher button").last.focus()
+            page.keyboard.press("Tab")
+            diff_focus = page.evaluate(
+                """() => {
+                    const el = document.activeElement;
+                    if (!el) return null;
+                    const style = window.getComputedStyle(el);
+                    return {
+                        id: el.id,
+                        outlineStyle: style.outlineStyle,
+                        outlineWidth: style.outlineWidth,
+                        outlineColor: style.outlineColor,
+                        outlineOffset: style.outlineOffset,
+                        scrollWidth: el.scrollWidth,
+                        clientWidth: el.clientWidth,
+                    };
+                }"""
+            )
+            assert diff_focus is not None and diff_focus["id"] == "diff-lines", (
+                f"Expected Tab from file switcher to focus #diff-lines, got {diff_focus}"
+            )
+            assert diff_focus["outlineStyle"] == "solid", f"Expected solid focus ring on #diff-lines, got {diff_focus}"
+            assert diff_focus["outlineWidth"] == "2px", f"Expected 2px focus ring on #diff-lines, got {diff_focus}"
+            assert diff_focus["outlineColor"] == "rgb(33, 81, 218)", (
+                f"Expected #2151DA focus ring on #diff-lines, got {diff_focus}"
+            )
+            assert diff_focus["outlineOffset"] == "-2px", (
+                f"Expected inset -2px outline-offset on #diff-lines inside overflow:hidden card, got {diff_focus}"
+            )
+            assert diff_focus["scrollWidth"] > diff_focus["clientWidth"], (
+                f"Expected #diff-lines to overflow horizontally for scroll test, got {diff_focus}"
+            )
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "workbench-diff-focus.png"), full_page=False)
+
+            scroll_before = page.evaluate("document.getElementById('diff-lines').scrollLeft")
+            page.keyboard.press("ArrowRight")
+            page.keyboard.press("ArrowRight")
+            page.wait_for_function(
+                "(prev) => document.getElementById('diff-lines').scrollLeft > prev",
+                arg=scroll_before,
+                timeout=3000,
+            )
+            scroll_after = page.evaluate("document.getElementById('diff-lines').scrollLeft")
+            assert scroll_after > scroll_before, (
+                f"Expected ArrowRight to scroll #diff-lines horizontally: before={scroll_before}, after={scroll_after}"
+            )
+            page.keyboard.press("ArrowLeft")
+            page.keyboard.press("ArrowLeft")
+            page.wait_for_function(
+                "(prev) => document.getElementById('diff-lines').scrollLeft < prev",
+                arg=scroll_after,
+                timeout=3000,
+            )
+            scroll_back = page.evaluate("document.getElementById('diff-lines').scrollLeft")
+            assert scroll_back < scroll_after, (
+                f"Expected ArrowLeft to scroll #diff-lines back: after={scroll_after}, back={scroll_back}"
+            )
 
             # 3. Clicking Preview Undo Run #8f2a displays the dry-run file impact panel
             preview_btn = page.locator("#preview-undo-btn")
