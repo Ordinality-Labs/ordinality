@@ -268,6 +268,7 @@ fn folded_skip_paths_match_case_and_normalization_variants_without_duplicates() 
     run_git(&["init", "-q"]);
     run_git(&["config", "user.name", "Test"]);
     run_git(&["config", "user.email", "test@example.invalid"]);
+    run_git(&["config", "sparse.expectFilesOutsideOfPatterns", "true"]);
     write(&f, ".ord/git/config", b"format = 1\nobject_format = sha1\n");
     write(&f, "Sparse/Hidden.txt", b"original");
     write(&f, "visible.txt", b"shown");
