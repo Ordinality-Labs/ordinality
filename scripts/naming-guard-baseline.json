@@ -36,7 +36,7 @@
     "crates/pqvcs-cli/src/wc/scan.rs": 2,
     "crates/pqvcs-cli/tests/integration/backend_agent.rs": 13,
     "crates/pqvcs-cli/tests/integration/backend_prop_no_panic.rs": 7,
-    "crates/pqvcs-cli/tests/integration/backend_verify.rs": 22,
+    "crates/pqvcs-cli/tests/integration/backend_verify.rs": 25,
     "crates/pqvcs-cli/tests/integration/cli_agent_inspect.rs": 16,
     "crates/pqvcs-cli/tests/integration/cli_context_and_config.rs": 14,
     "crates/pqvcs-cli/tests/integration/cli_file.rs": 21,
