@@ -7,7 +7,7 @@ The model is simple:
 - Your working copy is a change.
 - Every writing command snapshots your files first.
 - `ord save` describes that change and starts a new one.
-- Every state change is a signed operation in `.sor/oplog`.
+- Every state change is a signed operation in `.ord/oplog`.
 - Undo and restore add operations. They never delete history.
 
 ## Day one
@@ -73,7 +73,7 @@ Writing commands open the repository with an exclusive write lock (`LockMode::Wr
 3. closes any dead agent run;
 4. snapshots the working copy.
 
-Note that `ord config set`/`unset` and mutating `ord hosted` subcommands (`enroll`, `unenroll`, `trust-publisher`, `policy-import` without `--dry-run`, `disable-sync`, `enable-sync`) also take an exclusive write lock, but update only `.sor/config` or local hosted pin/policy state without snapshotting the working copy.
+Note that `ord config set`/`unset`, `ord gc` (without `--dry-run`), and mutating `ord hosted` subcommands (`enroll`, `unenroll`, `trust-publisher`, `policy-import` without `--dry-run`, `disable-sync`, `enable-sync`) also take an exclusive write lock, but update only `.ord/config`, `.ord/objects/`, or local hosted pin/policy state without snapshotting the working copy.
 
 A snapshot records changed files as a new revision of the working-copy change. If nothing changed, it records nothing. This is why an edit is not lost just because you did not save it.
 
@@ -101,20 +101,21 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 - `ord agent list` and `ord agent show`;
 - `ord config list`, `ord config get`, and `ord config path`;
 - `ord tag list`;
+- `ord key list` and `ord key export`;
 - `ord git mapping`;
 - `ord resolve --list` and `ord resolve --extract`;
-- `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`);
+- `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`) and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
 `ord version`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (the latter two can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
 
-Commands can run in a subdirectory. `ord` walks upward until it finds the nearest `.sor` directory.
+Commands can run in a subdirectory. `ord` walks upward until it finds the nearest `.ord` directory.
 
 ## What is recorded
 
 A snapshot records files, executable files, symlinks, directories and conflicts in the working copy. It does not record empty directories below the root.
 
-`.gitignore` rules apply to paths that are not already tracked. To stop tracking a previously snapshotted path that now matches an ignore rule without deleting it from disk, run `ord file untrack <path>`. To inspect which ignore file, line number, and pattern match a path, run `ord file check-ignore -v <path>`. `.sor` and `.git` are always skipped. A directory below the root that contains `.sor` or `.git` is also skipped as a nested repository boundary. If such a directory was already tracked, its previous entries stay in the tree and a warning is shown.
+`.gitignore` rules apply to paths that are not already tracked. To stop tracking a previously snapshotted path that now matches an ignore rule without deleting it from disk, run `ord file untrack <path>`. To inspect which ignore file, line number, and pattern match a path, run `ord file check-ignore -v <path>`. `.ord` and `.git` are always skipped. A directory below the root that contains `.ord` or `.git` is also skipped as a nested repository boundary. If such a directory was already tracked, its previous entries stay in the tree and a warning is shown.
 
 If a file or directory cannot be read, the previous tree entries for that path and below are kept and a warning names the path. They are not recorded as deleted.
 
@@ -167,9 +168,13 @@ Human-readable output is for people and may change between releases. Machine con
 The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 
 - `ord version --json`: positive product and binary identification;
+- `ord status --json`: working-copy status, changed paths, conflicts, rescues, warnings, and colocated Git state;
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
+- `ord provenance <revset> --format json`: offline-verified range provenance summary grouping human signers and agent runs;
+- `ord gc --json`: packfile compaction and stale-artifact cleanup counts (or planned counts under `--dry-run`);
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
+- `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
 - `ord file <annotate|list|search|check-ignore|untrack> --json` and `ord blame --json` (which emits `"command":"file annotate"`): read-only line attribution, tree listing, text search, ignore provenance, and untracking results;
 - `ord agent <list|show> --json`: recorded agent runs and per-run metadata/changed files;
@@ -240,9 +245,9 @@ Flags:
 - `--sha512`: use SHA-512 for object IDs.
 - `--strict`: use the strict profile, ML-DSA-87 only.
 
-The command builds `.sor` inside a temporary `.sor-init-<random>` directory, then renames it to `.sor`. It records the init operation and takes the first snapshot.
+The command builds `.ord` inside a temporary `.ord-init-<random>` directory, then renames it to `.ord`. It records the init operation and takes the first snapshot.
 
-If `.sor` already exists, nothing outside the temporary directory is changed, the temporary directory is removed, and the command reports that the repository exists.
+If `.ord` already exists, nothing outside the temporary directory is changed, the temporary directory is removed, and the command reports that the repository exists.
 
 The first time `ord` needs your device key, it creates the key without prompting and prints this notice once:
 
@@ -252,11 +257,11 @@ Created device key <Key_ID> (stored in <key-store directory>)
 
 The private key is not stored in the repository. See [Device keys and backups](#device-keys-and-backups).
 
-### `ord status`
+### `ord status [--json]`
 
 Snapshots the working copy, then shows the working-copy change and its parent.
 
-Changed paths are listed as `added`, `modified`, `deleted` or `kind changed`. A modified file whose bytes differ only in CRLF against LF line endings is labeled `(line endings only)`. The output also lists every conflict, every unmaterialized path with its reason, every pending path with its reason, files too large to add automatically, rescues and portability warnings.
+Changed paths are listed as `added`, `modified`, `deleted` or `kind changed`. A modified file whose bytes differ only in CRLF against LF line endings is labeled `(line endings only)`. The output also lists every conflict, every unmaterialized path with its reason, every pending path with its reason, files too large to add automatically, rescues and portability warnings. In a colocated repository it also lists submodules that are not at their recorded commit (`submodules (read-only; ord never writes them):`, with the `git submodule update` command to run) and Git LFS pointer files whose object is absent from `.git/lfs/objects` (`lfs objects missing (pointer kept as is):`, with `git lfs pull`). Ord never writes a submodule path and never fetches an LFS object.
 
 A file too large to add automatically is shown with the command that adds it:
 
@@ -271,6 +276,8 @@ rescued <n> files into <Change_ID prefix>
 ```
 
 An unmaterialized path is still in history. It could not be written on this disk. A pending path is still at its old content. The next command retries it.
+
+Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `"command":"status"`. The `data` object contains `working_copy`, `working_copy_prefix`, `parent`, `parent_prefix`, `changes`, `conflicts`, `unmaterialized_paths`, `pending_paths`, `too_large`, `rescues`, `portability_warnings`, `git` (`null` in standalone repositories, or an object with `status` `"active"`, `"unavailable"`, or `"ownership_refused"`), and `warnings`.
 
 ### `ord save [-m <message>] [--message <message>] [--include <path>...] [--allow-empty]`
 
@@ -381,6 +388,23 @@ Undo never removes an operation, revision or object. It records a new operation.
 ord: nothing to undo
 ```
 
+### `ord redo [--dry-run | -n] [--force]`
+
+Reverses the most recent `ord undo` operation, restoring the view and working-copy tree it replaced.
+
+Flags:
+
+- `-n` / `--dry-run`: preview what `ord redo` would change under a read lock without modifying the repository or working copy.
+- `--force`: allow redo while a colocated Git operation is in progress.
+
+Running `ord redo` repeatedly steps forward through consecutive `ord undo` operations. Recording a new view-changing operation (such as saving or snapshotting new edits) supersedes earlier undos, so `ord redo` then fails with:
+
+```text
+ord: nothing to redo
+```
+
+Like `ord undo`, `ord redo` never deletes operations, revisions, or objects; it records a new signed undo operation targeting the undone step and clears its undo marks.
+
 ### `ord agent [--name <name>] [--hours <h>] -- <command>...`
 
 Runs one command, normally a coding agent, under a key made for that one run.
@@ -404,13 +428,13 @@ The command after `--` runs with its normal input, output and error. `ord agent`
 The agent key is generated in memory. It is never written to disk. Your device key signs a delegation for it before the run starts. The delegation is stored at:
 
 ```text
-.sor/runs/<Run_ID hex>/delegation
+.ord/runs/<Run_ID hex>/delegation
 ```
 
 The run's active lock is:
 
 ```text
-.sor/runs/<Run_ID hex>/active
+.ord/runs/<Run_ID hex>/active
 ```
 
 The delegation covers this repository, path pattern `**`, the land action, and the time window from the run start through the chosen number of hours.
@@ -537,6 +561,22 @@ With `--ops`, operations are listed newest first:
 
 `ord log` is a listing, not a proof. A tampered operation log can make a false claim about a signer. Use `ord verify` to check it.
 
+### `ord provenance <revset> [--format <text|markdown|json>]`
+
+Summarizes signed human and agent provenance for every revision matched by `<revset>` (for example, `main..@`) under a shared read lock (`LockMode::Read`, no working-copy snapshot).
+
+Before printing any provenance claims, `ord provenance` runs full offline verification of the repository's operation log and signatures. If verification fails (such as a tampered operation log), the command exits with status `1` (and emits an `ordinality.cli.v1` error envelope under `--format json`) instead of reporting unverified provenance.
+
+Arguments and flags:
+
+- `<revset>`: revset expression selecting the revisions to summarize (for example, `main..@` or `@`).
+- `--format <text|markdown|json>`: output format (default `text`):
+  - `text`: human-readable summary grouped by human signers (`Key_ID` prefixes) and agent runs (`Run_ID` prefixes, signer keys, and workloads) with changed file paths and offline verification status.
+  - `markdown`: PR-ready Markdown report with escaped descriptions, file paths, revset text, and workload names.
+  - `json`: standard `ordinality.cli.v1` JSON envelope (`"command":"provenance"`).
+
+Note: Git author/committer fields and optional `Ord-Signer` / `Ord-Agent-Run` Git trailers (controlled via `ord config set git_provenance_trailers true`) are advisory claims until verified offline with `ord verify` or `ord proof verify`.
+
 ### `ord who [[-r <revision>] [-n <count>] <path>]`
 
 Without a path, shows this computer's device key information. It never creates a key:
@@ -568,23 +608,39 @@ no revision changed <path>
 
 The path is read relative to the current directory. It does not need to exist.
 
-### `ord config <list | get <key> | set <key> <value> | unset <key> | path> [--json]`
+### `ord config <list | get <key> | set <key> <value> | unset <key> | path> [--global | --local] [--json]`
 
-Inspects or safely updates repository configuration in `.sor/config`.
+Inspects or safely updates strict repository storage configuration in `.ord/config` and layered user-global or repository-local preferences.
+
+`.ord/config` defines 11 repository storage keys:
+
+- Immutable keys fixed at repository initialization (`format`, `repository`, `hash`, `profile`, `case_insensitive`, and `normalization`). Attempting to modify them with `set` or `unset` exits with status `1` without changing `.ord/config`.
+- Mutable keys and their `unset` reset defaults:
+  - `max_new_file_size`: resets to `1048576` (1 MiB);
+  - `git_provenance_trailers`: resets to `false`;
+  - `mergetool`: clears to unset (empty string in text output, `null` in JSON);
+  - `pre_save_hook`: clears to unset (empty string in text output, `null` in JSON);
+  - `git_pre_commit_hook`: resets to `false`.
+
+Layered user preferences (`merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 Subcommands:
 
-- `ord config list [--json]`: prints all 7 `.sor/config` keys and values under a shared read lock.
-- `ord config get <key> [--json]`: reads one key (`format`, `repository`, `hash`, `profile`, `case_insensitive`, `normalization`, or `max_new_file_size`) under a shared read lock.
-- `ord config set <key> <value> [--json]`: updates a mutable key (`max_new_file_size`) under an exclusive write lock, writing `.sor/config` atomically.
-- `ord config unset <key> [--json]`: resets a mutable key (`max_new_file_size` back to `1048576`) under an exclusive write lock.
-- `ord config path [--json]`: prints the path to `.sor/config` under a shared read lock.
+- `ord config list [--global | --local] [--json]`: prints all 11 `.ord/config` keys plus effective preferences under a shared read lock (or only user-global preferences with `--global`, or `.ord/config` plus repository-local preferences with `--local`).
+- `ord config get <key> [--global | --local] [--json]`: reads one `.ord/config` key or preference key under a shared read lock.
+- `ord config set <key> <value> [--global | --local] [--json]`: updates one of the 5 mutable `.ord/config` keys under an exclusive write lock, or writes a preference key atomically to the selected scope (defaults to repository-local when neither `--global` nor `--local` is passed).
+- `ord config unset <key> [--global | --local] [--json]`: resets one of the 5 mutable `.ord/config` keys to its default above, or removes a preference key from the selected scope.
+- `ord config path [--global | --local] [--json]`: prints the path to `.ord/config` (default), the user-global preferences file (`--global`), or `.ord/preferences` (`--local`).
 
-Keys fixed at repository initialization (`format`, `repository`, `hash`, `profile`, `case_insensitive`, and `normalization`) cannot be changed with `set` or `unset`; attempting to modify them exits with status `1` without changing `.sor/config`.
+Scope flags `--global` and `--local` are mutually exclusive:
+
+- `--global`: operates on user-global preferences and works outside a repository. Repository storage keys from `.ord/config` cannot be read, set, or unset with `--global`.
+- `--local`: operates on repository-local `.ord/config` and `.ord/preferences`.
+- Neither flag: merges repository-local preferences over user-global preferences for `list` and `get`, writes preference updates (`set`/`unset`) to `.ord/preferences`, and returns `.ord/config` for `path`.
 
 ### `ord file check-ignore [-v | --verbose] [-n | --non-matching] [--json] <path>...`
 
-Inspects active ignore rules (nested `.gitignore`, root `.gitignore`, `.git/info/exclude`, and `core.excludesFile` in colocated Git repositories) for one or more repository paths. It takes a shared read lock, never snapshots the working copy, never mutates `.sor/`, and never spawns external Git processes.
+Inspects active ignore rules (nested `.gitignore`, root `.gitignore`, `.git/info/exclude`, and `core.excludesFile` in colocated Git repositories) for one or more repository paths. It takes a shared read lock, never snapshots the working copy, never mutates `.ord/`, and never spawns external Git processes.
 
 Flags:
 
@@ -600,7 +656,7 @@ Stops tracking one or more tracked files or directories in the working-copy chan
 
 Every targeted path (or every tracked file under a targeted directory) must already match an active ignore rule across nested `.gitignore`, root `.gitignore`, `.git/info/exclude`, or `core.excludesFile`. If any targeted path is not ignored, `ord file untrack` fails with exit status `1`, makes no tree or operation-log changes, and instructs you to add an ignore rule first.
 
-`ord file untrack` records a signed `untrack` operation in `.sor/oplog` and syncs colocated Git. Run `ord undo` to restore the tracked entries in the working-copy tree.
+`ord file untrack` records a signed `untrack` operation in `.ord/oplog` and syncs colocated Git. Run `ord undo` to restore the tracked entries in the working-copy tree.
 
 Flags:
 
@@ -637,6 +693,18 @@ ord: verification failed at operation <position>: <reason>
 ```
 
 See [What `verify` proves](#what-verify-proves).
+
+### `ord gc [--dry-run] [--keep-discarded-days <days>] [--json]`
+
+Compacts reachable loose objects into compressed draft packfiles under `.ord/objects/packs/` and removes unreachable loose objects and stale crash artifacts.
+
+Without `--dry-run`, `ord gc` opens the repository with an exclusive write lock (`LockMode::Write`), does not snapshot the working copy, and records no operations. It walks the full operation-log reachability graph (plus `.ord/wc-state` references), atomically publishes a compressed `.pack` and sorted `.idx` file pair before unlinking superseded loose copies, and cleans up unreachable loose objects, orphaned `.tmp-*` staging files, unpublished `.pack` files, and aged `.discarded-<unix-ms>-<offset>` recovery sidecars.
+
+Flags:
+
+- `--dry-run`: opens the repository with a shared read lock (`LockMode::Read`), reports what would be packed and reclaimed, and modifies no files.
+- `--keep-discarded-days <days>`: retains `.discarded-<unix-ms>-<offset>` log recovery sidecars newer than `<days>` days (default `7`; pass `0` to remove all discarded sidecars).
+- `--json`: emits the `ordinality.cli.v1` JSON envelope (`"command":"gc"`) with compaction and cleanup counts.
 
 ### `ord version [--json]`
 
@@ -678,13 +746,38 @@ Subcommands:
 
 Tags can be referenced in revsets by exact name (when a branch and tag share a name, the branch takes precedence) or unambiguously as `tag:<name>`. `ord log` displays tag badges alongside branch badges.
 
+### `ord key <export | list | label | trust | untrust>`
+
+Manages signer public key export, human-readable labels, and local trust decisions backed by a two-tier local-first trust store (user-global `<device_key_dir>/key-trust` honoring `PQVCS_KEY_DIR`, with optional repo-local overrides in `<repo_dir>/key-trust`).
+
+Subcommands:
+
+- `ord key export [<KEY_ID>] [--output <PATH>]`: exports the active device public key (or a specified repository signer `Key_ID`) in `pqvcs/publickey/v1` format without exposing secret key bytes.
+- `ord key list [--json]`: lists the active device key, repository signers, and local trust store entries with `Key_ID`, label, trust status, and scope. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"key list"`).
+- `ord key label <KEY_ID> <LABEL> [--local]`: assigns a human-readable label in user-global or repo-local (`--local`) scope. Labels are displayed in `ord log`, `ord who`, `ord file annotate`, `ord blame`, and `ord verify`.
+- `ord key trust <KEY_FILE_OR_KEY_ID> [--label <NAME>] [--local]`: marks a signer key as locally trusted from either a `pqvcs/publickey/v1` file path (installing it into the repository `signers/` directory when run inside a repository) or a 96-character hex `Key_ID`, optionally assigning a label at the same time.
+- `ord key untrust <KEY_ID> [--local]`: clears local trust (or records a repo-local untrust override with `--local`) without deleting signer files in `signers/`.
+
+Use `ord verify --trusted-only` to fail verification (exit status `1`) when any verified device signer or agent delegator is not locally trusted.
+
+### `ord rehearse inventory`
+
+Lists integration candidates and says why each is or is not available. Name pending decision D5. Opens the repository with a shared read lock (`LockMode::Read`) and writes nothing to the working copy, the ord repository directory, `.git`, any ref or any remote.
+
+`ord rehearse inventory [--candidate <rev>]... [--github <owner/repo>] [--limit <n>] [--json]`
+
+- Sources, in order: `--candidate` arguments, ord branches, Git branch refs of a colocated repository, and open pull requests when `--github` is given. `--github` runs `gh pr list` only (no fetch) and is the only option that can use the network; `ORD_GH` names another `gh` executable. If `gh` is missing or fails, one `unknown` row says so.
+- States: `available`, `missing-objects`, `shallow`, `format-mismatch`, `unsupported`, `unreadable`, `unknown`. Each unavailable row carries a reason and the next step.
+- Rows sort by source, then name (byte order). At most `--limit` rows are listed (default 256, maximum 1024); the rest are reported as truncated.
+- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse inventory"`) whose `data.schema` is `pqvcs/rehearsal-inventory/v1` (`docs/m9/schemas/rehearsal-inventory-v1.schema.json`).
+
 ## What `verify` proves
 
 `ord verify` checks that:
 
 - each signer's operations form that signer's signed local-operation chain;
-- every public key file in `.sor/signers/<Key_ID hex>` holds the key named by its file name;
-- every agent run's delegation signature verifies under a device key in `.sor/signers/`;
+- every public key file in `.ord/signers/<Key_ID hex>` holds the key named by its file name;
+- every agent run's delegation signature verifies under a device key in `.ord/signers/`;
 - every agent-signed operation names its delegation's Entry_ID and Run_ID;
 - every agent-signed operation is signed by the delegation's agent key;
 - every agent operation's client time is inside the delegation window;
@@ -692,7 +785,7 @@ Tags can be referenced in revsets by exact name (when a branch and tag share a n
 - each operation's first input is the previous operation's first output;
 - every undo operation's second input names an earlier operation;
 - every run closed operation is Device-signed and names the start operation of a run with no end operation;
-- every object reachable from any operation's outputs exists in `.sor/objects/`, hashes to its Object_ID, and decodes as its kind when this build knows that kind.
+- every object reachable from any operation's outputs exists in `.ord/objects/`, hashes to its Object_ID, and decodes as its kind when this build knows that kind.
 
 Together, those checks prove that the repository is internally consistent and that the operations are signed by the listed keys.
 
@@ -706,7 +799,7 @@ Windows cannot represent every tree. `ord` never renames or converts a path to m
 
 ### Names and case
 
-- `ord init` probes whether the disk is case-insensitive and records the answer in `.sor/config`.
+- `ord init` probes whether the disk is case-insensitive and records the answer in `.ord/config`.
 - On a case-insensitive disk, if `README` and `readme` occur in one tree, the first name in byte order is written. The others are unmaterialized with reason `case clash`.
 - Reserved device names are unmaterialized: `CON`, `PRN`, `AUX`, `NUL`, `COM0` to `COM9`, `COM¹` to `COM³`, `LPT0` to `LPT9` and `LPT¹` to `LPT³`. ASCII case does not matter, and anything from the first `.` is ignored for this check.
 - Names containing `<`, `>`, `:`, `"`, `\`, `|`, `?`, `*` or a byte below 32 are unmaterialized.
@@ -714,7 +807,7 @@ Windows cannot represent every tree. `ord` never renames or converts a path to m
 - A component longer than 255 UTF-16 code units is unmaterialized.
 - A name that is not valid UTF-8 is unmaterialized on checkout. A disk name that is not valid Unicode is skipped on snapshot with a warning.
 - A `~` followed by a digit can be an 8.3 short-name alias of an existing file. Such an alias is left unmaterialized rather than replacing the long-named file.
-- `.sor` and `.git` are never recorded. Tree names that fold to `.sor` or `.git`, or to `SOR~<digits>` or `GIT~<digits>` in any case, are rejected on every platform. This includes trailing-space and trailing-period forms and Unicode simple-uppercase lookalikes.
+- `.ord` and `.git` are never recorded. Tree names that fold to `.ord` or `.git`, or to `ORD~<digits>` or `GIT~<digits>` in any case, are rejected on every platform. This includes trailing-space and trailing-period forms and Unicode simple-uppercase lookalikes.
 
 A new path that is valid on this disk but invalid on another platform is still recorded. The snapshot or save that records it shows a portability warning naming the path and reason.
 
@@ -770,7 +863,7 @@ device-key-default-interim
 device-key-strict
 ```
 
-The private key is plaintext inside that file. Public keys are stored in the repository as `.sor/signers/<Key_ID hex>`; private keys are never stored there. On Unix, the key directory is mode `0700`, the key file is mode `0600`, and group- or world-accessible files and directories are refused. On Windows, the file inherits the access rules of `%LOCALAPPDATA%`, normally the user, SYSTEM and Administrators. Protection is file permissions plus disk encryption.
+The private key is plaintext inside that file. Public keys are stored in the repository as `.ord/signers/<Key_ID hex>`; private keys are never stored there. On Unix, the key directory is mode `0700`, the key file is mode `0600`, and group- or world-accessible files and directories are refused. On Windows, the file inherits the access rules of `%LOCALAPPDATA%`, normally the user, SYSTEM and Administrators. Protection is file permissions plus disk encryption.
 
 Back up the device key directory the way you would back up SSH private keys. For example, on Windows PowerShell:
 
@@ -786,7 +879,7 @@ cp -a "$HOME/.local/share/pqvcs" /mnt/backups/pqvcs
 
 If `PQVCS_KEY_DIR` is set, back up that directory instead. Keep the backup private. Do not print or commit the key file.
 
-The key store never overwrites, renames or deletes an existing key entry. If the key is lost, the next command creates a new device key and later operations form a new signer chain. The public keys already in `.sor/signers/` remain part of the repository history.
+The key store never overwrites, renames or deletes an existing key entry. If the key is lost, the next command creates a new device key and later operations form a new signer chain. The public keys already in `.ord/signers/` remain part of the repository history.
 
 Device keys are separate from the signing on-ramp's keys. `ord` never reads or signs with an on-ramp key, and nothing moves or deletes the on-ramp's key files. `PQVCS_SIGN_KEY_DIR` is the on-ramp's separate directory variable.
 

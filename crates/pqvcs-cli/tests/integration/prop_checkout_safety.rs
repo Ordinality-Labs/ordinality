@@ -226,7 +226,7 @@ fn collect_disk_files(root: &Path) -> BTreeMap<Vec<u8>, Vec<u8>> {
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if at_root && (name == ".sor" || name == ".git") {
+            if at_root && (name == ".ord" || name == ".git") {
                 continue;
             }
             let path = join(prefix, name.as_bytes());
@@ -249,12 +249,12 @@ fn assert_no_temp_files(root: &Path) {
             let entry = entry.unwrap();
             let name = entry.file_name().to_string_lossy().into_owned();
             assert!(
-                !name.contains(".sor-tmp-"),
+                !name.contains(".ord-tmp-"),
                 "temporary file left: {}",
                 entry.path().display()
             );
             let ft = entry.file_type().unwrap();
-            if ft.is_dir() && !ft.is_symlink() && !(at_root && name == ".sor") {
+            if ft.is_dir() && !ft.is_symlink() && !(at_root && name == ".ord") {
                 walk(&entry.path(), false);
             }
         }
@@ -749,14 +749,13 @@ fn run_case(case: u64, device: &Signer) {
 }
 
 const CHECKOUT_SAFETY_SHARDS: usize = 8;
-const CHECKOUT_SAFETY_SHARD_OFFSET: usize = 4;
 
 fn checkout_never_loses_bytes_that_arent_stored_shard(shard: usize) {
     let cases = common::shard_indices_with_offset(
         common::cases(100),
         shard,
         CHECKOUT_SAFETY_SHARDS,
-        CHECKOUT_SAFETY_SHARD_OFFSET,
+        common::shard_offset("prop_checkout_safety"),
     );
     if cases.is_empty() {
         return;

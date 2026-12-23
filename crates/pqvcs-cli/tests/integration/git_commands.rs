@@ -49,7 +49,7 @@ fn op_count(ord: &OrdHarness) -> usize {
 
 #[test]
 fn restore_refuses_during_git_operation_unless_forced() {
-    let ord = OrdHarness::new("git-restore-in-progress");
+    let ord = OrdHarness::shared("git-restore-in-progress");
     colocated_with_save(&ord);
     merge_in_progress(&ord);
     let before = op_count(&ord);
@@ -63,7 +63,7 @@ fn restore_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_refuses_during_git_operation_unless_forced() {
-    let ord = OrdHarness::new("git-undo-in-progress");
+    let ord = OrdHarness::shared("git-undo-in-progress");
     colocated_with_save(&ord);
     merge_in_progress(&ord);
     let before = op_count(&ord);
@@ -77,7 +77,7 @@ fn undo_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_run_refuses_during_git_operation_unless_forced() {
-    let ord = OrdHarness::new("git-undo-run-in-progress");
+    let ord = OrdHarness::shared("git-undo-run-in-progress");
     colocated_with_save(&ord);
     merge_in_progress(&ord);
     let before = op_count(&ord);
@@ -93,10 +93,10 @@ fn undo_run_refuses_during_git_operation_unless_forced() {
 
 #[test]
 fn undo_in_a_noncolocated_repository_ignores_git_markers() {
-    let ord = OrdHarness::new("git-undo-no-git");
+    let ord = OrdHarness::shared("git-undo-no-git");
     init_git(&ord, "false");
     ok(ord_command(&ord, &["init", "--no-git"]));
-    assert!(!ord.work().join(".sor/git/config").exists());
+    assert!(!ord.work().join(".ord/git/config").exists());
     merge_in_progress(&ord);
 
     let out = run_ord(&ord, &["undo"]);
@@ -146,7 +146,7 @@ fn add_attached_topic_sync_point(ord: &OrdHarness, first_git: GitId) {
 
 #[test]
 fn save_moves_the_attached_sync_point_branch_instead_of_main() {
-    let ord = OrdHarness::new("git-save-attached-branch");
+    let ord = OrdHarness::shared("git-save-attached-branch");
     colocated_with_save(&ord);
     let first = git_ok(&ord, &["rev-parse", "HEAD"]);
     git_ok(&ord, &["branch", "topic"]);
@@ -209,7 +209,7 @@ fn agent_end_snapshot_child_helper() {
 
 #[test]
 fn colocated_agent_run_finalizes_and_preserves_child_status() {
-    let ord = OrdHarness::new("git-agent-finalizes");
+    let ord = OrdHarness::shared("git-agent-finalizes");
     ok(ord_command(&ord, &["init"]));
 
     let out = idle_agent_command(&ord, "7").output().unwrap();
@@ -268,7 +268,7 @@ fn agent_git_commit_child_helper() {
 
 #[test]
 fn colocated_agent_git_commits_are_imported_as_the_agent_key() {
-    let ord = OrdHarness::new("git-agent-import-warning");
+    let ord = OrdHarness::shared("git-agent-import-warning");
     ok(ord_command(&ord, &["init"]));
 
     let out = agent_command_for_helper(&ord, "git_commands::agent_git_commit_child_helper", "0")
@@ -342,7 +342,7 @@ fn agent_child_helper() {
 
 #[test]
 fn agent_imports_git_work_inside_and_at_end_as_the_agent_key() {
-    let ord = OrdHarness::new("git-agent-import");
+    let ord = OrdHarness::shared("git-agent-import");
     ok(ord_command(&ord, &["init"]));
     let helper = std::env::current_exe().unwrap();
     let mut args: Vec<OsString> = ["agent", "--name", "git import", "--hours", "1", "--"]
@@ -394,7 +394,7 @@ fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
         return;
     }
 
-    let ord = OrdHarness::new("git-status-reftable-leading-hyphen");
+    let ord = OrdHarness::shared("git-status-reftable-leading-hyphen");
     git_ok(
         &ord,
         &[
@@ -435,4 +435,873 @@ fn status_rejects_leading_hyphen_symbolic_head_in_reftable_repo() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("invalid Git HEAD ref name"), "{stderr}");
     assert!(!stderr.contains("unknown field name"), "{stderr}");
+}
+
+fn git_supports_reftable() -> bool {
+    let version_out = Command::new("git").arg("version").output().unwrap();
+    assert!(version_out.status.success(), "{version_out:?}");
+    let version_text = String::from_utf8_lossy(&version_out.stdout);
+    let version = version_text.strip_prefix("git version ").unwrap();
+    let mut parts = version.split('.');
+    let major = parts.next().unwrap().parse::<u32>().unwrap();
+    let minor = parts.next().unwrap().parse::<u32>().unwrap();
+    (major, minor) >= (2, 45)
+}
+
+fn init_colocated_with_backend(sor: &OrdHarness, ref_format: &str) {
+    git_ok(
+        sor,
+        &[
+            "init",
+            "--quiet",
+            "--template=",
+            &format!("--ref-format={ref_format}"),
+            "-b",
+            "main",
+        ],
+    );
+    git_ok(sor, &["config", "--local", "core.autocrlf", "false"]);
+    fs::write(sor.work().join("note.txt"), b"one\n").unwrap();
+    git_ok(sor, &["add", "note.txt"]);
+    git_ok(sor, &["commit", "-q", "-m", "one"]);
+    ok(ord_command(sor, &["init"]));
+    ok(ord_command(sor, &["git", "sync"]));
+}
+
+fn current_working_copy_parents(sor: &OrdHarness) -> Vec<pqvcs_kernel::hash::ObjectId> {
+    let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+    let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
+    let wc = pqvcs_kernel::history::Change::decode(&repo.store().get(&view.working_copy).unwrap())
+        .unwrap();
+    wc.parents
+}
+
+fn assert_orphan_branch_flow(name: &str, ref_format: &str) {
+    let sor = OrdHarness::new(name);
+    init_colocated_with_backend(&sor, ref_format);
+    let main_before = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
+
+    git_ok(&sor, &["switch", "--orphan", "fresh"]);
+    let status_out = ok(ord_command(&sor, &["status"]));
+    let status_text = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status_text.contains("  branch: fresh (unborn)\n"),
+        "expected unborn fresh branch in status:\n{status_text}"
+    );
+    assert!(
+        status_text.contains("  HEAD: none\n"),
+        "expected HEAD: none for unborn branch:\n{status_text}"
+    );
+    assert_eq!(
+        git_ok(&sor, &["symbolic-ref", "HEAD"]),
+        b"refs/heads/fresh\n"
+    );
+    assert!(
+        current_working_copy_parents(&sor).is_empty(),
+        "working copy parents should be empty on unborn branch"
+    );
+
+    fs::write(sor.work().join("fresh.txt"), b"hello fresh\n").unwrap();
+    ok(ord_command(&sor, &["save", "-m", "first on fresh"]));
+
+    assert_eq!(
+        git_ok(&sor, &["symbolic-ref", "HEAD"]),
+        b"refs/heads/fresh\n"
+    );
+    let fresh_commit = git_ok(&sor, &["rev-parse", "refs/heads/fresh"]);
+    let head_commit = git_ok(&sor, &["rev-parse", "HEAD"]);
+    assert_eq!(head_commit, fresh_commit);
+    assert_ne!(fresh_commit, main_before);
+    assert_eq!(git_ok(&sor, &["rev-parse", "refs/heads/main"]), main_before);
+    ok(ord_command(&sor, &["verify"]));
+}
+
+fn assert_unmanaged_symbolic_head_flow(name: &str, ref_format: &str) {
+    let sor = OrdHarness::new(name);
+    init_colocated_with_backend(&sor, ref_format);
+    let main_commit = git_ok(&sor, &["rev-parse", "refs/heads/main"]);
+
+    // Create a commit on an unmanaged symbolic ref without advancing main.
+    git_ok(&sor, &["checkout", "--detach", "-q", "refs/heads/main"]);
+    fs::write(sor.work().join("feature.txt"), b"from feature\n").unwrap();
+    git_ok(&sor, &["add", "feature.txt"]);
+    git_ok(&sor, &["commit", "-q", "-m", "feature commit"]);
+    let feature_commit = git_ok(&sor, &["rev-parse", "HEAD"]);
+    let feature_hex = String::from_utf8_lossy(&feature_commit).trim().to_owned();
+    git_ok(&sor, &["update-ref", "refs/custom/feature", &feature_hex]);
+    git_ok(&sor, &["symbolic-ref", "HEAD", "refs/custom/feature"]);
+
+    ok(ord_command(&sor, &["git", "sync"]));
+
+    assert_eq!(
+        git_ok(&sor, &["symbolic-ref", "HEAD"]),
+        b"refs/custom/feature\n"
+    );
+    assert_eq!(git_ok(&sor, &["rev-parse", "refs/heads/main"]), main_commit);
+    {
+        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        let mapping = pqvcs_cli::git::mapping::load(&repo, &idx).unwrap();
+        let mapped_rev = mapping
+            .revision_for_git(&git_id(&feature_commit))
+            .expect("unmanaged HEAD commit must be imported into mapping")
+            .clone();
+        assert_eq!(current_working_copy_parents(&sor), vec![mapped_rev]);
+    }
+
+    let ops_after_sync = op_count(&sor);
+    let status_out = ok(ord_command(&sor, &["status"]));
+    let status_text = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status_text.contains("  branch: refs/custom/feature\n"),
+        "expected unmanaged ref name in status:\n{status_text}"
+    );
+    assert!(
+        status_text.contains(&format!("  HEAD: {}\n", &feature_hex[..12])),
+        "expected resolved HEAD commit in status:\n{status_text}"
+    );
+    assert_eq!(
+        git_ok(&sor, &["symbolic-ref", "HEAD"]),
+        b"refs/custom/feature\n"
+    );
+    assert_eq!(
+        op_count(&sor),
+        ops_after_sync,
+        "repeated status on unchanged unmanaged symbolic HEAD should not record extra ops"
+    );
+
+    // Move the unmanaged ref in Git to a new commit and verify subsequent sync imports it.
+    fs::write(sor.work().join("feature.txt"), b"from feature v2\n").unwrap();
+    git_ok(&sor, &["add", "feature.txt"]);
+    git_ok(&sor, &["commit", "-q", "-m", "feature commit 2"]);
+    let feature_commit_2 = git_ok(&sor, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        git_ok(&sor, &["rev-parse", "refs/custom/feature"]),
+        feature_commit_2
+    );
+
+    ok(ord_command(&sor, &["git", "sync"]));
+    assert_eq!(
+        git_ok(&sor, &["symbolic-ref", "HEAD"]),
+        b"refs/custom/feature\n"
+    );
+    {
+        let repo = Repo::open(&sor.work(), LockMode::Read).unwrap();
+        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
+        let mapping = pqvcs_cli::git::mapping::load(&repo, &idx).unwrap();
+        let mapped_rev_2 = mapping
+            .revision_for_git(&git_id(&feature_commit_2))
+            .expect("updated unmanaged HEAD commit must be imported into mapping")
+            .clone();
+        assert_eq!(current_working_copy_parents(&sor), vec![mapped_rev_2]);
+    }
+
+    // Saving in Ordinality while on an unmanaged symbolic HEAD must detach HEAD
+    // at the new exported commit without modifying refs/custom/feature.
+    fs::write(sor.work().join("feature.txt"), b"saved via ord\n").unwrap();
+    ok(ord_command(&sor, &["save", "-m", "save from unmanaged"]));
+
+    let mut sym = Command::new("git");
+    sym.current_dir(sor.work())
+        .args(["symbolic-ref", "-q", "HEAD"]);
+    isolate_git(&mut sym, &sor);
+    let sym_out = sym.output().unwrap();
+    assert!(
+        !sym_out.status.success(),
+        "HEAD must be detached after ord save from unmanaged symbolic HEAD"
+    );
+    let detached_head = git_ok(&sor, &["rev-parse", "HEAD"]);
+    assert_ne!(detached_head, feature_commit_2);
+    assert_eq!(
+        git_ok(&sor, &["rev-parse", "refs/custom/feature"]),
+        feature_commit_2,
+        "unmanaged ref must never be modified by ord export"
+    );
+    ok(ord_command(&sor, &["verify"]));
+}
+
+#[test]
+fn orphan_branch_status_and_save_preserves_head_in_files_repo() {
+    assert_orphan_branch_flow("git-orphan-files", "files");
+}
+
+#[test]
+fn orphan_branch_status_and_save_preserves_head_in_reftable_repo() {
+    if !git_supports_reftable() {
+        eprintln!("skipping reftable orphan branch test: installed git is older than 2.45");
+        return;
+    }
+    assert_orphan_branch_flow("git-orphan-reftable", "reftable");
+}
+
+#[test]
+fn unmanaged_symbolic_head_sync_and_save_in_files_repo() {
+    assert_unmanaged_symbolic_head_flow("git-unmanaged-head-files", "files");
+}
+
+#[test]
+fn unmanaged_symbolic_head_sync_and_save_in_reftable_repo() {
+    if !git_supports_reftable() {
+        eprintln!("skipping reftable unmanaged HEAD test: installed git is older than 2.45");
+        return;
+    }
+    assert_unmanaged_symbolic_head_flow("git-unmanaged-head-reftable", "reftable");
+}
+
+fn git_in(dir: &std::path::Path, ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
+    let mut command = Command::new("git");
+    command.current_dir(dir).args(args);
+    isolate_git(&mut command, ord);
+    let out = command.output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?} in {} failed: {out:?}",
+        dir.display()
+    );
+    out.stdout
+}
+
+fn ok_stdout(ord: &OrdHarness, args: &[&str]) -> String {
+    let out = ok(ord_command(ord, args));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn setup_colocated_with_bare_remote(
+    name: &str,
+) -> (OrdHarness, std::path::PathBuf, std::path::PathBuf) {
+    let ord = OrdHarness::new(name);
+    let base = ord.work().parent().unwrap().to_path_buf();
+    let bare = base.join("remote.git");
+    let peer = base.join("peer");
+    fs::create_dir_all(&bare).unwrap();
+    git_in(&bare, &ord, &["init", "--bare", "--quiet", "-b", "main"]);
+
+    colocated_with_save(&ord);
+    git_ok(&ord, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git_ok(&ord, &["push", "-q", "-u", "origin", "main"]);
+    ok(ord_command(&ord, &["git", "sync"]));
+
+    git_in(
+        &base,
+        &ord,
+        &[
+            "clone",
+            "--quiet",
+            bare.to_str().unwrap(),
+            peer.to_str().unwrap(),
+        ],
+    );
+    git_in(&peer, &ord, &["config", "user.name", "Peer"]);
+    git_in(&peer, &ord, &["config", "user.email", "peer@example.com"]);
+    (ord, bare, peer)
+}
+
+#[test]
+fn remote_fetch_imports_refs_for_log_rebase_and_keeps_remotes_readonly() {
+    let (ord, _bare, peer) = setup_colocated_with_bare_remote("git-remote-fetch-rebase");
+
+    // Advance main on the remote via the peer clone.
+    fs::write(peer.join("upstream.txt"), b"from upstream\n").unwrap();
+    git_in(&peer, &ord, &["add", "upstream.txt"]);
+    git_in(&peer, &ord, &["commit", "-q", "-m", "upstream commit"]);
+    git_in(&peer, &ord, &["push", "-q", "origin", "main"]);
+    let upstream_oid = String::from_utf8(git_in(&peer, &ord, &["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+
+    // Create a local feature branch with a commit before fetching.
+    git_ok(&ord, &["checkout", "-q", "-b", "feat"]);
+    fs::write(ord.work().join("feat.txt"), b"feature work\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "feature commit"]));
+
+    // Fetch via ord git fetch: imports fetched commits and refs/remotes/origin/main.
+    let fetch_out = run_ord(&ord, &["git", "fetch"]);
+    assert!(fetch_out.status.success(), "{fetch_out:?}");
+    let fetch_stdout = String::from_utf8_lossy(&fetch_out.stdout);
+    assert!(fetch_stdout.contains("Fetched from Git"), "{fetch_stdout}");
+
+    // `ord log -r origin/main` resolves the remote-tracking ref and displays its label.
+    let log_out = run_ord(&ord, &["log", "-r", "origin/main"]);
+    assert!(log_out.status.success(), "{log_out:?}");
+    let log_stdout = String::from_utf8_lossy(&log_out.stdout);
+    assert!(log_stdout.contains("upstream commit"), "{log_stdout}");
+    assert!(log_stdout.contains("origin/main"), "{log_stdout}");
+
+    // `ord rebase -d origin/main` rebases the feature change onto origin/main.
+    let rebase_out = run_ord(&ord, &["rebase", "-s", "feat", "-d", "origin/main"]);
+    assert!(rebase_out.status.success(), "{rebase_out:?}");
+    assert_eq!(
+        fs::read_to_string(ord.work().join("upstream.txt")).unwrap(),
+        "from upstream\n"
+    );
+    assert_eq!(
+        fs::read_to_string(ord.work().join("feat.txt")).unwrap(),
+        "feature work\n"
+    );
+
+    // Local export must never overwrite or delete refs/remotes/origin/main.
+    let remote_ref_after =
+        String::from_utf8(git_ok(&ord, &["rev-parse", "refs/remotes/origin/main"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+    assert_eq!(remote_ref_after, upstream_oid);
+}
+
+#[test]
+fn status_reports_upstream_ahead_behind_counts() {
+    let (ord, _bare, peer) = setup_colocated_with_bare_remote("git-status-upstream");
+
+    let status_up_to_date = ok_stdout(&ord, &["status"]);
+    assert!(
+        status_up_to_date.contains("tracking origin/main, up to date"),
+        "{status_up_to_date}"
+    );
+
+    // Local commit -> ahead 1.
+    fs::write(ord.work().join("local.txt"), b"local\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "local one"]));
+    let status_ahead = ok_stdout(&ord, &["status"]);
+    assert!(
+        status_ahead.contains("tracking origin/main, ahead 1)"),
+        "{status_ahead}"
+    );
+
+    // Remote commit + fetch -> ahead 1, behind 1.
+    fs::write(peer.join("remote.txt"), b"remote\n").unwrap();
+    git_in(&peer, &ord, &["add", "remote.txt"]);
+    git_in(&peer, &ord, &["commit", "-q", "-m", "remote one"]);
+    git_in(&peer, &ord, &["push", "-q", "origin", "main"]);
+    ok(ord_command(&ord, &["git", "fetch"]));
+
+    let status_diverged = ok_stdout(&ord, &["status"]);
+    assert!(
+        status_diverged.contains("tracking origin/main, ahead 1, behind 1)"),
+        "{status_diverged}"
+    );
+}
+
+#[test]
+fn readonly_commands_warn_on_stderr_when_git_is_stale_without_mutating_repo() {
+    let ord = OrdHarness::shared("git-stale-readonly");
+    colocated_with_save(&ord);
+
+    // Advance Git directly without running `ord git sync`.
+    fs::write(ord.work().join("direct.txt"), b"direct git commit\n").unwrap();
+    git_ok(&ord, &["add", "direct.txt"]);
+    git_ok(&ord, &["commit", "-q", "-m", "direct git commit"]);
+    let ops_before = op_count(&ord);
+
+    for args in [
+        &["log"][..],
+        &["who"][..],
+        &["file", "show", "note.txt"][..],
+        &["git", "mapping", "--json"][..],
+    ] {
+        let out = run_ord(&ord, args);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("colocated Git state has moved since the last sync"),
+            "{args:?} stderr: {stderr}"
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            !stdout.contains("colocated Git state has moved since the last sync"),
+            "{args:?} stdout: {stdout}"
+        );
+        if args == ["git", "mapping", "--json"] {
+            assert!(
+                stdout.trim_start().starts_with('{') && stdout.contains("\"entries\""),
+                "invalid json stdout: {stdout}"
+            );
+        }
+    }
+    assert_eq!(op_count(&ord), ops_before);
+
+    // After syncing, read-only commands emit no staleness warning.
+    ok(ord_command(&ord, &["git", "sync"]));
+    let clean_log = run_ord(&ord, &["log"]);
+    assert!(clean_log.status.success(), "{clean_log:?}");
+    let clean_stderr = String::from_utf8_lossy(&clean_log.stderr);
+    assert!(
+        !clean_stderr.contains("colocated Git state has moved since the last sync"),
+        "{clean_stderr}"
+    );
+}
+
+#[test]
+fn git_push_and_git_push_stack_export_and_update_remote_refs() {
+    let (ord, bare, peer) = setup_colocated_with_bare_remote("git-push-and-stack");
+
+    // 1. Single-branch `ord git push` exports local save and updates bare remote + remote-tracking ref.
+    fs::write(ord.work().join("pushed.txt"), b"hello\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "push main"]));
+    let push_out = run_ord(&ord, &["git", "push"]);
+    assert!(push_out.status.success(), "{push_out:?}");
+    let local_main = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/main"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let bare_main = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(local_main, bare_main);
+    let status_after_push = ok_stdout(&ord, &["status"]);
+    assert!(
+        status_after_push.contains("tracking origin/main, up to date"),
+        "{status_after_push}"
+    );
+
+    // 2. Build a 2-branch stack (feat-1 -> feat-2) and push both.
+    git_ok(&ord, &["checkout", "-q", "-b", "feat-1"]);
+    fs::write(ord.work().join("f1.txt"), b"f1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "feat 1"]));
+    git_ok(&ord, &["checkout", "-q", "-b", "feat-2"]);
+    fs::write(ord.work().join("f2.txt"), b"f2\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "feat 2"]));
+    ok(ord_command(&ord, &["git", "push", "--stack"]));
+
+    // Advance origin/main on the remote via peer.
+    git_in(&peer, &ord, &["pull", "-q", "origin", "main"]);
+    fs::write(peer.join("base.txt"), b"new base\n").unwrap();
+    git_in(&peer, &ord, &["add", "base.txt"]);
+    git_in(&peer, &ord, &["commit", "-q", "-m", "new base"]);
+    git_in(&peer, &ord, &["push", "-q", "origin", "main"]);
+
+    // Fetch and rebase the stack onto origin/main.
+    ok(ord_command(&ord, &["git", "fetch"]));
+    ok(ord_command(
+        &ord,
+        &["rebase", "-s", "feat-1", "-d", "origin/main"],
+    ));
+
+    // Push the rewritten stack with `ord git push --stack` (uses --force-with-lease).
+    let stack_push = run_ord(&ord, &["git", "push", "--stack"]);
+    assert!(stack_push.status.success(), "{stack_push:?}");
+    let stack_stdout = String::from_utf8_lossy(&stack_push.stdout);
+    assert!(
+        stack_stdout.contains("--force-with-lease"),
+        "{stack_stdout}"
+    );
+
+    // Verify bare remote has the rebased feat-1 and feat-2, while main was NOT pushed backwards.
+    let local_f1 = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/feat-1"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let local_f2 = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/feat-2"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let bare_f1 = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/feat-1"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let bare_f2 = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/feat-2"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let bare_main_after = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let peer_main = String::from_utf8(git_in(&peer, &ord, &["rev-parse", "HEAD"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(local_f1, bare_f1);
+    assert_eq!(local_f2, bare_f2);
+    assert_eq!(bare_main_after, peer_main);
+
+    // Remote-tracking refs are immediately synced into Ordinality (no staleness warning).
+    let log_f2 = run_ord(&ord, &["log", "-r", "origin/feat-2"]);
+    assert!(log_f2.status.success(), "{log_f2:?}");
+    let log_f2_stdout = String::from_utf8_lossy(&log_f2.stdout);
+    let log_f2_stderr = String::from_utf8_lossy(&log_f2.stderr);
+    assert!(log_f2_stdout.contains("origin/feat-2"), "{log_f2_stdout}");
+    assert!(
+        !log_f2_stderr.contains("colocated Git state has moved since the last sync"),
+        "{log_f2_stderr}"
+    );
+}
+
+#[cfg(unix)]
+fn write_unix_git_wrapper(path: &std::path::Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+fn shell_quote_path(path: &std::path::Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
+}
+
+#[cfg(unix)]
+#[test]
+fn concurrent_reads_succeed_while_fetch_and_push_block_on_slow_remote() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let (ord, bare, peer) = setup_colocated_with_bare_remote("git-concurrent-slow-remote");
+
+    // Advance main on the remote via peer so `ord git fetch` transfers a commit.
+    fs::write(peer.join("slow-upstream.txt"), b"from upstream\n").unwrap();
+    git_in(&peer, &ord, &["add", "slow-upstream.txt"]);
+    git_in(&peer, &ord, &["commit", "-q", "-m", "slow upstream commit"]);
+    git_in(&peer, &ord, &["push", "-q", "origin", "main"]);
+
+    let real_git = pqvcs_cli::git::binary::find_on_path().expect("git binary on PATH");
+    let wrapper = ord.work().parent().unwrap().join("slow-git-wrapper.sh");
+    let script = format!(
+        "#!/bin/sh\n\
+         subcmd=\"\"\n\
+         skip_next=0\n\
+         for arg in \"$@\"; do\n\
+           if [ \"$skip_next\" -eq 1 ]; then\n\
+             skip_next=0\n\
+             continue\n\
+           fi\n\
+           case \"$arg\" in\n\
+             -c) skip_next=1 ;;\n\
+             --git-dir=*|--work-tree=*|-*) ;;\n\
+             *)\n\
+               subcmd=\"$arg\"\n\
+               break\n\
+               ;;\n\
+           esac\n\
+         done\n\
+         if [ \"$subcmd\" = \"fetch\" ] || [ \"$subcmd\" = \"push\" ]; then\n\
+           : > \"$ORD_TEST_STARTED\"\n\
+           i=0\n\
+           while [ ! -f \"$ORD_TEST_RELEASE\" ] && [ \"$i\" -lt 300 ]; do\n\
+             sleep 0.05\n\
+             i=$((i + 1))\n\
+           done\n\
+         fi\n\
+         exec {} \"$@\"\n",
+        shell_quote_path(&real_git)
+    );
+    write_unix_git_wrapper(&wrapper, &script);
+
+    // 1. Slow `ord git fetch`: concurrent `ord status` and `ord log` complete within 1s.
+    let fetch_started = ord.work().parent().unwrap().join("fetch.started");
+    let fetch_release = ord.work().parent().unwrap().join("fetch.release");
+    let mut fetch_cmd = ord_command(&ord, &["git", "fetch"]);
+    fetch_cmd
+        .env("ORD_GIT", &wrapper)
+        .env("ORD_TEST_STARTED", &fetch_started)
+        .env("ORD_TEST_RELEASE", &fetch_release)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let fetch_child = fetch_cmd.spawn().unwrap();
+
+    let wait_deadline = Instant::now() + Duration::from_secs(10);
+    while !fetch_started.exists() {
+        assert!(
+            Instant::now() < wait_deadline,
+            "timed out waiting for slow git fetch subprocess to start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let status_start = Instant::now();
+    let status_out = run_ord(&ord, &["status"]);
+    let status_elapsed = status_start.elapsed();
+    assert!(status_out.status.success(), "{status_out:?}");
+    assert!(
+        status_elapsed < Duration::from_secs(1),
+        "concurrent ord status took {status_elapsed:?} during blocked fetch"
+    );
+
+    let log_start = Instant::now();
+    let log_out = run_ord(&ord, &["log"]);
+    let log_elapsed = log_start.elapsed();
+    assert!(log_out.status.success(), "{log_out:?}");
+    assert!(
+        log_elapsed < Duration::from_secs(1),
+        "concurrent ord log took {log_elapsed:?} during blocked fetch"
+    );
+
+    fs::write(&fetch_release, b"go\n").unwrap();
+    let fetch_out = fetch_child.wait_with_output().unwrap();
+    assert!(fetch_out.status.success(), "{fetch_out:?}");
+    let fetched_log = ok_stdout(&ord, &["log", "-r", "origin/main"]);
+    assert!(
+        fetched_log.contains("slow upstream commit"),
+        "{fetched_log}"
+    );
+
+    // 2. Slow `ord git push`: concurrent `ord status` and `ord log` complete within 1s.
+    git_ok(&ord, &["checkout", "-q", "-b", "feat-slow"]);
+    fs::write(ord.work().join("slow-push.txt"), b"slow push\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "slow push commit"]));
+
+    let push_started = ord.work().parent().unwrap().join("push.started");
+    let push_release = ord.work().parent().unwrap().join("push.release");
+    let mut push_cmd = ord_command(&ord, &["git", "push", "-u", "origin", "feat-slow"]);
+    push_cmd
+        .env("ORD_GIT", &wrapper)
+        .env("ORD_TEST_STARTED", &push_started)
+        .env("ORD_TEST_RELEASE", &push_release)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let push_child = push_cmd.spawn().unwrap();
+
+    let wait_deadline = Instant::now() + Duration::from_secs(10);
+    while !push_started.exists() {
+        assert!(
+            Instant::now() < wait_deadline,
+            "timed out waiting for slow git push subprocess to start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    let status_start = Instant::now();
+    let status_out = run_ord(&ord, &["status"]);
+    let status_elapsed = status_start.elapsed();
+    assert!(status_out.status.success(), "{status_out:?}");
+    assert!(
+        status_elapsed < Duration::from_secs(1),
+        "concurrent ord status took {status_elapsed:?} during blocked push"
+    );
+
+    let log_start = Instant::now();
+    let log_out = run_ord(&ord, &["log"]);
+    let log_elapsed = log_start.elapsed();
+    assert!(log_out.status.success(), "{log_out:?}");
+    assert!(
+        log_elapsed < Duration::from_secs(1),
+        "concurrent ord log took {log_elapsed:?} during blocked push"
+    );
+
+    fs::write(&push_release, b"go\n").unwrap();
+    let push_out = push_child.wait_with_output().unwrap();
+    assert!(push_out.status.success(), "{push_out:?}");
+    let local_feat = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/feat-slow"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let bare_feat = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/feat-slow"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(local_feat, bare_feat);
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_fetch_and_push_preserve_stderr_on_exit_zero() {
+    let (ord, _bare, _peer) = setup_colocated_with_bare_remote("git-stderr-passthrough");
+    let real_git = pqvcs_cli::git::binary::find_on_path().expect("git binary on PATH");
+    let wrapper = ord.work().parent().unwrap().join("banner-git-wrapper.sh");
+    let script = format!(
+        "#!/bin/sh\n\
+         subcmd=\"\"\n\
+         skip_next=0\n\
+         for arg in \"$@\"; do\n\
+           if [ \"$skip_next\" -eq 1 ]; then\n\
+             skip_next=0\n\
+             continue\n\
+           fi\n\
+           case \"$arg\" in\n\
+             -c) skip_next=1 ;;\n\
+             --git-dir=*|--work-tree=*|-*) ;;\n\
+             *)\n\
+               subcmd=\"$arg\"\n\
+               break\n\
+               ;;\n\
+           esac\n\
+         done\n\
+         if [ \"$subcmd\" = \"fetch\" ]; then\n\
+           printf 'remote: Fetching banner from upstream\\n' >&2\n\
+         elif [ \"$subcmd\" = \"push\" ]; then\n\
+           printf 'remote: Create a pull request for feat-banner:\\nremote:   https://example.invalid/org/repo/pull/new/feat-banner\\n' >&2\n\
+         fi\n\
+         exec {} \"$@\"\n",
+        shell_quote_path(&real_git)
+    );
+    write_unix_git_wrapper(&wrapper, &script);
+
+    let mut fetch_cmd = ord_command(&ord, &["git", "fetch"]);
+    fetch_cmd.env("ORD_GIT", &wrapper);
+    let fetch_out = fetch_cmd.output().unwrap();
+    assert!(fetch_out.status.success(), "{fetch_out:?}");
+    let fetch_stderr = String::from_utf8_lossy(&fetch_out.stderr);
+    assert!(
+        fetch_stderr.contains("remote: Fetching banner from upstream"),
+        "expected fetch remote banner on stderr:\n{fetch_stderr}"
+    );
+
+    git_ok(&ord, &["checkout", "-q", "-b", "feat-banner"]);
+    fs::write(ord.work().join("banner.txt"), b"banner\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "banner commit"]));
+
+    let mut push_cmd = ord_command(&ord, &["git", "push", "-u", "origin", "feat-banner"]);
+    push_cmd.env("ORD_GIT", &wrapper);
+    let push_out = push_cmd.output().unwrap();
+    assert!(push_out.status.success(), "{push_out:?}");
+    let push_stderr = String::from_utf8_lossy(&push_out.stderr);
+    assert!(
+        push_stderr.contains("https://example.invalid/org/repo/pull/new/feat-banner"),
+        "expected pull request URL on stderr:\n{push_stderr}"
+    );
+}
+
+#[test]
+fn git_push_stack_excludes_trunk_by_default_and_supports_dry_run_and_include_trunk() {
+    let (ord, bare, _peer) = setup_colocated_with_bare_remote("git-stack-trunk-and-dry-run");
+    let bare_main_before =
+        String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+
+    // Advance local `main` ahead of `origin/main` so trunk is eligible unless excluded.
+    fs::write(ord.work().join("local-main.txt"), b"local main commit\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "local main ahead"]));
+    let local_main = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/main"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_ne!(local_main, bare_main_before);
+
+    // Build a 2-branch stack on top of local `main`.
+    git_ok(&ord, &["checkout", "-q", "-b", "feat-1"]);
+    fs::write(ord.work().join("f1.txt"), b"f1\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "feat 1"]));
+    git_ok(&ord, &["checkout", "-q", "-b", "feat-2"]);
+    fs::write(ord.work().join("f2.txt"), b"f2\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "feat 2"]));
+
+    // `--dry-run` and `-n` preview the remote, non-trunk branches, and `--force-with-lease`
+    // without touching the bare remote.
+    for dry_run_flag in ["--dry-run", "-n"] {
+        let preview = run_ord(&ord, &["git", "push", "--stack", dry_run_flag]);
+        assert!(preview.status.success(), "{preview:?}");
+        let preview_stdout = String::from_utf8_lossy(&preview.stdout);
+        assert!(preview_stdout.contains("Would push "), "{preview_stdout}");
+        assert!(preview_stdout.contains("feat-1"), "{preview_stdout}");
+        assert!(preview_stdout.contains("feat-2"), "{preview_stdout}");
+        assert!(preview_stdout.contains("to origin"), "{preview_stdout}");
+        assert!(
+            preview_stdout.contains("--force-with-lease"),
+            "{preview_stdout}"
+        );
+        assert!(
+            !preview_stdout.contains("main"),
+            "dry-run stack preview should exclude trunk main:\n{preview_stdout}"
+        );
+
+        let bare_refs = String::from_utf8(git_in(
+            &bare,
+            &ord,
+            &["for-each-ref", "--format=%(refname)"],
+        ))
+        .unwrap();
+        assert!(!bare_refs.contains("refs/heads/feat-1"), "{bare_refs}");
+        assert!(!bare_refs.contains("refs/heads/feat-2"), "{bare_refs}");
+        let bare_main_still =
+            String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
+                .unwrap()
+                .trim()
+                .to_owned();
+        assert_eq!(bare_main_still, bare_main_before);
+    }
+
+    // `ord git push --stack` pushes feat-1 and feat-2 while leaving `main` untouched on the remote.
+    let stack_out = run_ord(&ord, &["git", "push", "--stack"]);
+    assert!(stack_out.status.success(), "{stack_out:?}");
+    let stack_stdout = String::from_utf8_lossy(&stack_out.stdout);
+    assert!(stack_stdout.contains("feat-1"), "{stack_stdout}");
+    assert!(stack_stdout.contains("feat-2"), "{stack_stdout}");
+    assert!(
+        !stack_stdout.contains("main"),
+        "stack push should exclude trunk main by default:\n{stack_stdout}"
+    );
+    let bare_main_after_stack =
+        String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+    assert_eq!(bare_main_after_stack, bare_main_before);
+    let bare_f1 = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/feat-1"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let local_f1 = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/feat-1"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(bare_f1, local_f1);
+
+    // `--include-trunk` explicitly opts local `main` into the stack push.
+    let include_out = run_ord(&ord, &["git", "push", "--stack", "--include-trunk"]);
+    assert!(include_out.status.success(), "{include_out:?}");
+    let bare_main_after_include =
+        String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/main"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+    assert_eq!(bare_main_after_include, local_main);
+}
+
+#[test]
+fn git_push_stack_excludes_custom_remote_head_trunk() {
+    let (ord, bare, _peer) = setup_colocated_with_bare_remote("git-stack-custom-trunk");
+
+    // Create a custom `develop` trunk branch on origin and point `refs/remotes/origin/HEAD` at it.
+    git_ok(&ord, &["checkout", "-q", "-b", "develop"]);
+    fs::write(ord.work().join("dev-base.txt"), b"dev base\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "dev base"]));
+    ok(ord_command(
+        &ord,
+        &["git", "push", "-u", "origin", "develop"],
+    ));
+    git_ok(
+        &ord,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+        ],
+    );
+    let bare_develop_before =
+        String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/develop"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+
+    // Advance local `develop` ahead of `origin/develop`, then branch `feat-dev` off it.
+    fs::write(ord.work().join("dev-local.txt"), b"dev local\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "dev local ahead"]));
+    git_ok(&ord, &["checkout", "-q", "-b", "feat-dev"]);
+    fs::write(ord.work().join("feat-dev.txt"), b"feat dev\n").unwrap();
+    ok(ord_command(&ord, &["save", "-m", "feat dev"]));
+
+    let stack_out = run_ord(&ord, &["git", "push", "--stack"]);
+    assert!(stack_out.status.success(), "{stack_out:?}");
+    let bare_develop_after =
+        String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/develop"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+    assert_eq!(
+        bare_develop_after, bare_develop_before,
+        "custom refs/remotes/origin/HEAD trunk should be excluded from --stack"
+    );
+    let bare_feat = String::from_utf8(git_in(&bare, &ord, &["rev-parse", "refs/heads/feat-dev"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let local_feat = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/heads/feat-dev"]))
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert_eq!(bare_feat, local_feat);
 }

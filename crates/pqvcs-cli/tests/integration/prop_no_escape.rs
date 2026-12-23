@@ -47,20 +47,19 @@ const BACKSLASH_COMPONENTS: &[&[u8]] = &[
 ];
 
 /// Names the Tree format itself must refuse: traversal, Unix absolute paths,
-/// and every `.sor` / `.git` spelling or lookalike in Requirement 2.9.
+/// and every `.ord` / `.git` spelling or lookalike in Requirement 2.9.
 const INVALID_HOSTILE_NAMES: &[&[u8]] = &[
     b"..",
     b".",
     b"/",
     b"/absolute",
     b"../../outside",
-    b".sor",
-    b".SOR",
-    b".sor ",
-    b".sor.",
-    ".ſor".as_bytes(),
-    b"sor~1",
-    b"SOR~12",
+    b".ord",
+    b".ORD",
+    b".ord ",
+    b".ord.",
+    b"ord~1",
+    b"ORD~12",
     b".git",
     b".GIT",
     b".git ",
@@ -317,7 +316,7 @@ fn target_spec(case: &HostileCase) -> BTreeMap<Vec<u8>, LeafSpec> {
     }
 
     // Writes below the two parent links made on disk. When either link names
-    // `.sor`, `config` is deliberately one of the possible children.
+    // `.ord`, `config` is deliberately one of the possible children.
     let symlink_mount = symlink_mount(case);
     let junction_mount = junction_mount(case);
     let child = bytes(case.link_child);
@@ -340,7 +339,7 @@ fn target_spec(case: &HostileCase) -> BTreeMap<Vec<u8>, LeafSpec> {
     );
 
     // The target Tree itself contains a link out of the Working_Copy or into
-    // `.sor`. Creating that link inside the root is legal; using it as a parent
+    // `.ord`. Creating that link inside the root is legal; using it as a parent
     // of a later write is not.
     put_spec(
         &mut map,
@@ -796,7 +795,7 @@ fn assert_no_links_inside_sor(dir: &Path) {
         let meta = fs::symlink_metadata(entry.path()).unwrap();
         assert!(
             !meta.file_type().is_symlink(),
-            "link inside .sor: {}",
+            "link inside .ord: {}",
             entry.path().display()
         );
         if meta.file_type().is_dir() {
@@ -809,7 +808,7 @@ fn assert_sor_not_written(f: &Fixture) {
     let config_after = fs::read(f.repo.dir().join("config")).unwrap();
     assert_eq!(
         config_after, f.config_before,
-        ".sor/config changed during checkout"
+        ".ord/config changed during checkout"
     );
     let allowed = [
         "checkout-pending",
@@ -826,7 +825,7 @@ fn assert_sor_not_written(f: &Fixture) {
         let name = entry.file_name().to_string_lossy().into_owned();
         assert!(
             allowed.contains(&name.as_str()),
-            "unexpected entry inside .sor: {name}"
+            "unexpected entry inside .ord: {name}"
         );
     }
     assert_no_links_inside_sor(f.repo.dir());
@@ -895,7 +894,13 @@ fn run_case(case: &HostileCase, secret: &SecretKey) -> Result<(), TestCaseError>
 
 fn checkout_never_writes_outside_the_working_copy_shard(shard: usize) {
     let count = u32::try_from(
-        common::shard_indices(common::cases(CASES), shard, NO_ESCAPE_SHARD_SEEDS.len()).len(),
+        common::shard_indices_with_offset(
+            common::cases(CASES),
+            shard,
+            NO_ESCAPE_SHARD_SEEDS.len(),
+            common::shard_offset("prop_no_escape"),
+        )
+        .len(),
     )
     .expect("shard case count fits in u32");
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {

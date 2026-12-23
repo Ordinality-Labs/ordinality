@@ -14,12 +14,13 @@
 //! rescue) by different keys is not detectable by the seven checks, and
 //! neither is removing the last Operation; agent Operations are Property 16.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use pqvcs_cli::commands::verify::Summary;
-use pqvcs_cli::keys::signer_path;
+use pqvcs_cli::keys::{signer_path, Signer};
 use pqvcs_cli::CliError;
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::{KeyPair, Profile, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, Conflict, Tree, View};
@@ -29,7 +30,7 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 
-use crate::cli_verify::fixture::{copy_dir, frames, verify_at, write_frames, Hist, Item};
+use crate::common::fixture::{copy_dir, frames, verify_at, write_frames, Hist, Item};
 use crate::common::TestDir;
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -47,19 +48,13 @@ const VERIFY_SHARD_SEEDS: [u64; 8] = [
     0x61b4_892e_3f0a_c75d,
 ];
 
-const VERIFY_SHARD_OFFSET: usize = 4;
-
 fn shard_case_count(shard: usize) -> u32 {
-    u32::try_from(
-        crate::common::shard_indices_with_offset(
-            crate::common::cases(CASES),
-            shard,
-            VERIFY_SHARD_SEEDS.len(),
-            VERIFY_SHARD_OFFSET,
-        )
-        .len(),
+    crate::common::shard_case_count(
+        CASES,
+        shard,
+        VERIFY_SHARD_SEEDS.len(),
+        crate::common::shard_offset("prop_verify"),
     )
-    .expect("shard case count fits in u32")
 }
 
 fn verify_config(shard: usize, test_name: &'static str) -> ProptestConfig {
@@ -283,12 +278,61 @@ fn decode(body: &[u8]) -> (SignedRecord<LocalOperationRecord>, LocalOperationRec
     (signed, rec)
 }
 
-fn run_case(case: &Case) {
+struct ShardKeys {
+    default_signer: Option<Signer>,
+    strict_signer: Option<Signer>,
+    default_tamper: PublicKey,
+    strict_tamper: PublicKey,
+}
+
+impl ShardKeys {
+    fn new() -> Self {
+        let default_signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+        let strict_signer = Signer::Device(KeyPair::generate(Profile::Strict).unwrap());
+        let default_tamper = KeyPair::generate(Profile::Default)
+            .unwrap()
+            .public()
+            .clone();
+        let strict_tamper = KeyPair::generate(Profile::Strict).unwrap().public().clone();
+        Self {
+            default_signer: Some(default_signer),
+            strict_signer: Some(strict_signer),
+            default_tamper,
+            strict_tamper,
+        }
+    }
+
+    fn take_signer(&mut self, profile: Profile) -> Signer {
+        let slot = match profile {
+            Profile::Default => &mut self.default_signer,
+            Profile::Strict => &mut self.strict_signer,
+        };
+        slot.take()
+            .unwrap_or_else(|| Signer::Device(KeyPair::generate(profile).unwrap()))
+    }
+
+    fn put_signer(&mut self, profile: Profile, signer: Signer) {
+        let slot = match profile {
+            Profile::Default => &mut self.default_signer,
+            Profile::Strict => &mut self.strict_signer,
+        };
+        *slot = Some(signer);
+    }
+
+    fn tamper_key(&self, profile: Profile) -> &PublicKey {
+        match profile {
+            Profile::Default => &self.default_tamper,
+            Profile::Strict => &self.strict_tamper,
+        }
+    }
+}
+
+fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
     let (hash, profile, p) = (case.hash, case.profile, &case.picks);
     let dir = TestDir::new("prop-verify");
     let root = dir.path().join("repo");
     std::fs::create_dir(&root).unwrap();
-    let mut h = Hist::new(&root, hash, profile);
+    let mut h = Hist::new_with_signer(&root, hash, profile, signer);
 
     // Generate, checking after each Operation that everything it references
     // is stored.
@@ -324,7 +368,7 @@ fn run_case(case: &Case) {
     // The links, read independently from the log: first output to next
     // first input, and each record's previous hash is its predecessor's
     // payload hash (the zero hash first), never covering the signature.
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let bodies = frames(&oplog);
     assert_eq!(bodies.len(), n);
     let decoded: Vec<_> = bodies.iter().map(|b| decode(b)).collect();
@@ -346,7 +390,7 @@ fn run_case(case: &Case) {
     // the entire log for each variant and restoring each other file after use.
     let to = dir.path().join("tampered");
     copy_dir(&root, &to);
-    let log = to.join(".sor/oplog");
+    let log = to.join(".ord/oplog");
 
     // 1. One changed byte in one Operation's payload.
     {
@@ -402,9 +446,8 @@ fn run_case(case: &Case) {
         let how = p.signer_how;
         match how {
             0 => {
-                let other = KeyPair::generate(profile).unwrap();
                 let file = PublicKeyFile {
-                    key: other.public().clone(),
+                    key: tamper_key.clone(),
                 };
                 std::fs::write(&path, file.encode().unwrap()).unwrap();
             }
@@ -432,7 +475,7 @@ fn run_case(case: &Case) {
         ids.sort_by_key(|id| id.render());
         let id = (*p.object.get(&ids)).clone();
         let expected = first_reach[&id] as u64;
-        let store = FsStore::new(to.join(".sor"), hash);
+        let store = FsStore::new(to.join(".ord"), hash);
         let path = store.object_path(&id);
         if p.object_remove {
             std::fs::remove_file(&path).unwrap();
@@ -448,7 +491,7 @@ fn run_case(case: &Case) {
             "object {}",
             id.render()
         );
-        let original = FsStore::new(root.join(".sor"), hash);
+        let original = FsStore::new(root.join(".ord"), hash);
         std::fs::copy(original.object_path(&id), &path).unwrap();
     }
 
@@ -467,6 +510,7 @@ fn run_case(case: &Case) {
 
     // The untouched original still verifies.
     verify_at(&root).unwrap();
+    h.into_signer()
 }
 
 fn prop_operation_histories_verify_and_pinpoint_tampering_shard(
@@ -476,10 +520,14 @@ fn prop_operation_histories_verify_and_pinpoint_tampering_shard(
     if shard_case_count(shard) == 0 {
         return;
     }
+    let keys = RefCell::new(ShardKeys::new());
     let mut runner = prop::test_runner::TestRunner::new(verify_config(shard, test_name));
     runner
         .run(&case(), |c| {
-            run_case(&c);
+            let signer = keys.borrow_mut().take_signer(c.profile);
+            let tamper_key = keys.borrow().tamper_key(c.profile).clone();
+            let signer = run_case(&c, signer, &tamper_key);
+            keys.borrow_mut().put_signer(c.profile, signer);
             Ok(())
         })
         .unwrap();

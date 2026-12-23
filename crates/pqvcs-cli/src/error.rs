@@ -11,17 +11,17 @@ use pqvcs_keystore::KeyStoreError;
 /// Everything an `ord` command can fail with.
 #[derive(thiserror::Error, Debug)]
 pub enum CliError {
-    /// No `.sor` directory here or in any parent directory.
-    #[error("not in an ord repository (no .sor directory here or above)")]
+    /// No `.ord` directory here or in any parent directory.
+    #[error("not in an ord repository (no .ord directory here or above)")]
     NoRepository,
     /// `ord init` found an existing repository.
     ///
-    /// The recovery hint names the literal `rmdir .sor` and the directory to
+    /// The recovery hint names the literal `rmdir .ord` and the directory to
     /// run it in, never a shell command with the path interpolated: a path
     /// with spaces would split into several operands.
-    #[error("a repository already exists at {}; if it is an empty directory left by an interrupted init, remove it by running 'rmdir .sor' in {}", .0.display(), containing_dir(.0).display())]
+    #[error("a repository already exists at {}; if it is an empty directory left by an interrupted init, remove it by running 'rmdir .ord' in {}", .0.display(), containing_dir(.0).display())]
     RepositoryExists(PathBuf),
-    /// `.sor/config` has an unknown, repeated or invalid entry.
+    /// `.ord/config` has an unknown, repeated or invalid entry.
     #[error("invalid config entry {key} = {value}")]
     Config {
         /// The key, as read.
@@ -29,7 +29,7 @@ pub enum CliError {
         /// The value, as read.
         value: String,
     },
-    /// `ord config` was given a key that `.sor/config` does not define.
+    /// `ord config` was given a key that `.ord/config` does not define.
     #[error("unknown config key '{}'", crate::display::escape(.0.as_bytes()))]
     ConfigUnknownKey(String),
     /// `ord config set` or `unset` targeted a key fixed at repository initialization.
@@ -83,6 +83,9 @@ pub enum CliError {
     /// `ord undo` found no Operation that can be undone.
     #[error("nothing to undo")]
     NothingToUndo,
+    /// `ord redo` found no undone Operation that can be redone.
+    #[error("nothing to redo")]
+    NothingToRedo,
     /// A path given to `ord restore` does not exist in the working copy or
     /// source revision.
     #[error("path not found: {}", crate::display::escape(.0))]
@@ -97,6 +100,15 @@ pub enum CliError {
     /// error message (such as `ord file check-ignore` when no path is ignored).
     #[error("")]
     SilentExit(u8),
+    /// A file inspection command targeted a conflicted path.
+    #[error(
+        "path is conflicted: {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
+        crate::display::escape(.0)
+    )]
+    PathConflicted(Vec<u8>),
+    /// `ord file annotate` / `ord blame` was given a binary file.
+    #[error("cannot annotate binary file: {}", crate::display::escape(.0))]
+    BinaryFile(Vec<u8>),
     /// A revision expression names nothing.
     #[error("unknown revision {0}")]
     UnknownRevision(String),
@@ -117,6 +129,14 @@ pub enum CliError {
     /// No Agent_Run has this Run_ID prefix.
     #[error("unknown agent run {0}")]
     UnknownRun(String),
+    /// A path requested for `ord agent diff` or `ord undo --run` was not changed by that run.
+    #[error("path {} was not changed by agent run {run}", crate::display::escape(.path))]
+    PathNotChangedByRun {
+        /// The repository-relative path that was requested.
+        path: Vec<u8>,
+        /// The run prefix or ID being inspected or undone.
+        run: String,
+    },
     /// `ord undo --run` met an existing conflict entry it cannot nest.
     #[error("undo --run refused at {path}; resolve the conflict, then run 'ord save'")]
     UndoRunExistingConflict {
@@ -137,21 +157,52 @@ pub enum CliError {
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
+    /// Launching or reading the interactive description editor failed.
+    #[error("{0}")]
+    Editor(String),
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord key` or local trust store handling failed.
+    #[error("{0}")]
+    Key(String),
+    /// `ord verify --trusted-only` found one or more untrusted signers or delegators.
+    #[error("untrusted signer key(s): {}", .key_ids.join(", "))]
+    UntrustedSigner {
+        /// Hex-encoded `Key_ID` values of the untrusted device signers or delegators.
+        key_ids: Vec<String>,
+    },
+    /// `ord rehearse` was given an argument it cannot use.
+    #[error("{0}")]
+    Rehearse(String),
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
     /// A dead run cannot be attributed safely from this agent process.
-    #[error("a dead agent run needs recovery by a device-mode writing command, or by an agent whose own delegating device key is available; otherwise run a writing ord command outside the agent first")]
+    #[error("a dead agent run needs recovery by a device-mode writing command, or by an agent whose own delegating device key is available; otherwise run 'ord agent close' outside the agent first")]
     DeadRunRecovery,
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
     AgentWindow,
+    /// An agent operation attempted to modify paths outside its signed delegation scope.
+    #[error(
+        "{}",
+        format_agent_scope_violation(.paths, .allow_patterns, .deny_patterns)
+    )]
+    AgentScopeViolation {
+        /// Escaped repository-relative paths rejected by the delegation scope.
+        paths: Vec<String>,
+        /// Escaped active allow patterns from the delegation scope.
+        allow_patterns: Vec<String>,
+        /// Escaped active deny patterns from the delegation scope.
+        deny_patterns: Vec<String>,
+    },
     /// `ord agent` was given arguments it refuses.
     #[error("invalid agent arguments: {0}")]
     BadAgentArgs(&'static str),
+    /// `ord agent --profile` or `ord agent policy --profile` named an undefined profile.
+    #[error("unknown agent profile '{}'", crate::display::escape(.0.as_bytes()))]
+    UnknownAgentProfile(String),
     /// Standard input is not a terminal and `--yes` was not given.
     #[error("refusing to apply without confirmation: pass --yes")]
     NeedsYes,
@@ -263,23 +314,33 @@ impl CliError {
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
+            Self::NothingToRedo => "nothing_to_redo",
             Self::PathNotFound(_) => "path_not_found",
             Self::NotIgnored(_) => "not_ignored",
             Self::SilentExit(_) => "silent_exit",
+            Self::PathConflicted(_) => "path_conflicted",
+            Self::BinaryFile(_) => "binary_file",
             Self::UnknownRevision(_) => "unknown_revision",
             Self::InvalidPattern(_) => "invalid_pattern",
             Self::InvalidRevset(_) => "invalid_revset",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
+            Self::PathNotChangedByRun { .. } => "path_not_changed_by_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
+            Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Key(_) => "key_error",
+            Self::UntrustedSigner { .. } => "untrusted_signer",
+            Self::Rehearse(_) => "rehearse_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",
+            Self::AgentScopeViolation { .. } => "agent_scope_violation",
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
+            Self::UnknownAgentProfile(_) => "unknown_agent_profile",
             Self::NeedsYes => "confirmation_required",
             Self::Verify { .. } => "verification_failed",
             Self::ProofShowInvalid(_) => "invalid_proof_bundle",
@@ -315,16 +376,44 @@ fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
     }
 }
 
+fn format_agent_scope_violation(
+    paths: &[String],
+    allow_patterns: &[String],
+    deny_patterns: &[String],
+) -> String {
+    let rejected = if paths.is_empty() {
+        "(unknown path)".to_owned()
+    } else {
+        paths.join(", ")
+    };
+    let allow = if allow_patterns.is_empty() {
+        "(none)".to_owned()
+    } else {
+        allow_patterns.join(", ")
+    };
+    let mut details = format!("allowed: {allow}");
+    if !deny_patterns.is_empty() {
+        details.push_str("; denied: ");
+        details.push_str(&deny_patterns.join(", "));
+    }
+    let hint = match paths.first() {
+        Some(first) if paths.len() == 1 => format!("run 'ord restore {first}'"),
+        Some(first) => format!("run 'ord restore {first}' (or restore each out-of-scope path)"),
+        None => "run 'ord restore <path>'".to_owned(),
+    };
+    format!("path(s) out of delegation scope: {rejected} ({details}; hint: {hint})")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn repository_exists_hint_does_not_interpolate_path_into_rmdir() {
-        let err = CliError::RepositoryExists(PathBuf::from("/home/alex/My Project/.sor"));
+        let err = CliError::RepositoryExists(PathBuf::from("/home/alex/My Project/.ord"));
         let shown = err.to_string();
         assert!(
-            shown.contains("'rmdir .sor' in /home/alex/My Project"),
+            shown.contains("'rmdir .ord' in /home/alex/My Project"),
             "{shown}"
         );
         assert!(!shown.contains("rmdir /"), "{shown}");
@@ -370,5 +459,40 @@ mod tests {
         let shown = err.to_string();
         assert!(shown.contains("ord git colocate"), "{shown}");
         assert_eq!(err.stable_kind(), "not_colocated");
+    }
+
+    #[test]
+    fn agent_scope_violation_lists_paths_patterns_and_restore_hint() {
+        let err = CliError::AgentScopeViolation {
+            paths: vec!["Cargo.toml".to_owned()],
+            allow_patterns: vec!["docs/**".to_owned()],
+            deny_patterns: vec!["docs/secret/**".to_owned()],
+        };
+        let shown = err.to_string();
+        assert!(shown.contains("Cargo.toml"), "{shown}");
+        assert!(shown.contains("allowed: docs/**"), "{shown}");
+        assert!(shown.contains("denied: docs/secret/**"), "{shown}");
+        assert!(shown.contains("ord restore Cargo.toml"), "{shown}");
+        assert_eq!(err.stable_kind(), "agent_scope_violation");
+    }
+
+    #[test]
+    fn path_conflicted_escapes_control_bytes_and_has_stable_kind() {
+        let err = CliError::PathConflicted(b"src/app\x1b[31m\n.rs".to_vec());
+        let shown = err.to_string();
+        assert!(shown.contains("src/app\\x1b[31m\\x0a.rs"), "{shown}");
+        assert!(shown.contains("ord resolve --list"), "{shown}");
+        assert!(shown.contains("ord resolve --extract"), "{shown}");
+        assert!(!shown.contains(['\n', '\x1b']));
+        assert_eq!(err.stable_kind(), "path_conflicted");
+    }
+
+    #[test]
+    fn binary_file_escapes_control_bytes_and_has_stable_kind() {
+        let err = CliError::BinaryFile(b"assets/logo\x1b[31m\n.png".to_vec());
+        let shown = err.to_string();
+        assert!(shown.contains("assets/logo\\x1b[31m\\x0a.png"), "{shown}");
+        assert!(!shown.contains(['\n', '\x1b']));
+        assert_eq!(err.stable_kind(), "binary_file");
     }
 }

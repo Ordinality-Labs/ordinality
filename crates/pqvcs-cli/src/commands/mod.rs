@@ -3,14 +3,18 @@
 
 pub mod agent;
 pub mod config;
+pub(crate) mod dry_run;
 pub mod duplicate;
+pub(crate) mod editor;
 pub mod file;
 pub(crate) mod file_diff;
 pub(crate) mod file_search;
+pub mod gc;
 pub mod git;
 pub mod hosted;
 pub mod init;
 pub(crate) mod integrate;
+pub mod key;
 pub mod log;
 pub(crate) mod log_graph;
 pub mod merge;
@@ -20,7 +24,10 @@ pub(crate) mod proof_output;
 pub mod proof_protect;
 pub mod proof_show;
 pub mod proof_verify;
+pub mod provenance;
 pub mod rebase;
+pub mod redo;
+pub mod rehearse;
 pub mod resolve;
 pub mod restore;
 pub mod save;
@@ -30,6 +37,7 @@ pub(crate) mod tree_path;
 pub mod undo;
 pub mod undo_run;
 pub mod verify;
+pub(crate) mod verify_output;
 pub mod version;
 pub mod who;
 
@@ -56,6 +64,7 @@ use crate::git::sync::ExportSummary;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
+use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
 use crate::wc::state::WcState;
@@ -79,6 +88,7 @@ pub struct RunContext {
     repo_dir: PathBuf,
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
+    presentation: Presentation,
 }
 
 impl RunContext {
@@ -132,6 +142,7 @@ impl RunContext {
                 repo_dir: effective.clone(),
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
+                presentation: Presentation::plain(),
             });
         }
         if let Some(repo_path) = repository {
@@ -149,12 +160,14 @@ impl RunContext {
                 repo_dir,
                 external_dir: caller_abs,
                 child_dir: None,
+                presentation: Presentation::plain(),
             });
         }
         Ok(Self {
             repo_dir: caller_abs.clone(),
             external_dir: caller_abs,
             child_dir: None,
+            presentation: Presentation::plain(),
         })
     }
 
@@ -188,6 +201,17 @@ impl RunContext {
             self.external_dir.join(path)
         }
     }
+
+    /// Attaches resolved terminal presentation settings to this run context.
+    pub const fn with_presentation(mut self, presentation: Presentation) -> Self {
+        self.presentation = presentation;
+        self
+    }
+
+    /// Resolved terminal presentation settings (color, pager, and timestamp format).
+    pub const fn presentation(&self) -> Presentation {
+        self.presentation
+    }
 }
 
 fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
@@ -205,6 +229,36 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
         });
     }
     Ok(())
+}
+
+/// Replays the operation log without modifying it, for commands holding
+/// `LockMode::Read`. A missing or unreadable log is an error, and a torn tail
+/// is left in place for the next writing command to recover, with a warning on
+/// stderr.
+pub(crate) fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open_read_only(repo)?;
+    if report.unrecovered_tail_bytes > 0 {
+        eprintln!(
+            "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
+             the next command that writes moves them to a sidecar",
+            report.unrecovered_tail_bytes
+        );
+    }
+    Ok(idx)
+}
+
+/// Opens the operation log under `LockMode::Write`, recovering any torn tail
+/// into a sidecar file and printing a warning on stderr when recovery
+/// occurred.
+pub(crate) fn open_index_write(repo: &Repo) -> Result<OpIndex, CliError> {
+    let (idx, report) = OpIndex::open(repo)?;
+    if report.discarded_tail_bytes > 0 {
+        eprintln!(
+            "ord: warning: discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
+            report.discarded_tail_bytes
+        );
+    }
+    Ok(idx)
 }
 
 /// Cached per-invocation Git bridge and working-copy state shared across
@@ -283,6 +337,11 @@ impl BridgeContext {
         self.git_state.as_ref()
     }
 
+    /// Takes the cached [`GitState`], if any.
+    pub fn take_git_state(&mut self) -> Option<GitState> {
+        self.git_state.take()
+    }
+
     /// Stores a [`GitState`] for reuse in this command.
     pub fn set_git_state(&mut self, state: GitState) {
         self.git_state = Some(state);
@@ -291,6 +350,11 @@ impl BridgeContext {
     /// Returns the cached [`WcState`], if any.
     pub fn wc_state(&self) -> Option<&WcState> {
         self.wc_state.as_ref()
+    }
+
+    /// Takes the cached [`WcState`], if any.
+    pub fn take_wc_state(&mut self) -> Option<WcState> {
+        self.wc_state.take()
     }
 
     /// Stores a [`WcState`] for reuse in this command.
@@ -332,6 +396,12 @@ impl BridgeContext {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExportResumePolicy {
+    Strict,
+    AllowRecoverySupersede,
+}
+
 /// Pre-snapshot recovery and colocated Git import run before scanning the
 /// working copy (M3 design.md, "Architecture"): verify the key store is
 /// outside the repository, retry Pending_Paths, resume a pending Checkout,
@@ -343,26 +413,52 @@ pub fn prepare_before_snapshot(
     signer: &Signer,
     key_store: &KeyStore,
 ) -> Result<BridgeContext, CliError> {
-    prepare_before_snapshot_with_summary(repo, idx, signer, key_store).map(|(_, ctx)| ctx)
+    prepare_before_snapshot_with_policy(repo, idx, signer, key_store, ExportResumePolicy::Strict)
+        .map(|(_, ctx)| ctx)
 }
 
-fn prepare_before_snapshot_with_summary(
+fn prepare_before_snapshot_with_policy(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &Signer,
     key_store: &KeyStore,
+    resume_policy: ExportResumePolicy,
 ) -> Result<(ImportSummary, BridgeContext), CliError> {
     crate::keys::ensure_key_store_outside_repo(repo.root(), key_store)?;
-    wc::checkout::retry_pending(repo, idx, signer)?;
-    wc::checkout::resume(repo, idx, signer)?;
+    let (_, mut cached_state) = wc::checkout::retry_pending_with_state(repo, idx, signer)?;
+    if wc::checkout::resume_report(repo, idx, signer)?.is_some() {
+        cached_state = None;
+    }
     let colocated = has_colocated_git(repo);
     if colocated {
-        crate::git::sync::resume_export(repo, idx, signer)?;
+        let ops_before = idx.ops().len();
+        match resume_policy {
+            ExportResumePolicy::Strict => crate::git::sync::resume_export(repo, idx, signer)?,
+            ExportResumePolicy::AllowRecoverySupersede => {
+                crate::git::sync::resume_export_for_recovery(repo, idx, signer)?;
+            }
+        }
+        if idx.ops().len() != ops_before {
+            cached_state = None;
+        }
     }
+    let ops_before = idx.ops().len();
     agent::close_dead_runs(repo, idx, key_store, signer)?;
+    if idx.ops().len() != ops_before {
+        cached_state = None;
+    }
     let mut ctx = BridgeContext::default();
+    if let Some(state) = cached_state {
+        ctx.set_wc_state(state);
+    }
     let summary = if colocated {
-        crate::git::sync::import_before_snapshot_with_context(repo, idx, signer, &mut ctx)?
+        let ops_before = idx.ops().len();
+        let summary =
+            crate::git::sync::import_before_snapshot_with_context(repo, idx, signer, &mut ctx)?;
+        if idx.ops().len() != ops_before || !summary.is_empty() {
+            ctx.invalidate_wc_state();
+        }
+        summary
     } else {
         ImportSummary::default()
     };
@@ -387,6 +483,28 @@ pub fn prepare(
     Ok((report, ctx))
 }
 
+/// Same pre-command preparation as [`prepare`], but allows recovery commands
+/// (`ord undo`, `ord tag delete`) to proceed when a pending Git export is
+/// blocked by an unexportable reference conflict so their replacement export
+/// can supersede it.
+pub(crate) fn prepare_for_recovery(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &Signer,
+    key_store: &KeyStore,
+    include: &[Vec<u8>],
+) -> Result<(SnapshotReport, BridgeContext), CliError> {
+    let (_, mut ctx) = prepare_before_snapshot_with_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        ExportResumePolicy::AllowRecoverySupersede,
+    )?;
+    let report = wc::scan::snapshot_with_context(repo, idx, signer, include, &mut ctx)?;
+    Ok((report, ctx))
+}
+
 /// Same pre-command preparation as [`prepare`], returning the Git import
 /// summary for `ord git sync`.
 pub(crate) fn prepare_sync(
@@ -395,8 +513,13 @@ pub(crate) fn prepare_sync(
     signer: &Signer,
     key_store: &KeyStore,
 ) -> Result<(SnapshotReport, ImportSummary, BridgeContext), CliError> {
-    let (import_summary, mut ctx) =
-        prepare_before_snapshot_with_summary(repo, idx, signer, key_store)?;
+    let (import_summary, mut ctx) = prepare_before_snapshot_with_policy(
+        repo,
+        idx,
+        signer,
+        key_store,
+        ExportResumePolicy::Strict,
+    )?;
     let snapshot = wc::scan::snapshot_with_context(repo, idx, signer, &[], &mut ctx)?;
     Ok((snapshot, import_summary, ctx))
 }
@@ -451,7 +574,7 @@ fn export_needed(
     mapping: &Mapping,
     ctx: Option<&BridgeContext>,
 ) -> Result<bool, CliError> {
-    if mapping.sync_point().is_none() {
+    if mapping.sync_point().is_none() || crate::git::sync::has_pending_export(repo) {
         return Ok(true);
     }
     let current_id = idx.current_view().ok_or(KernelError::InvalidParams(
@@ -499,7 +622,8 @@ pub(crate) fn finish_with_context(
         None => mapping::load(repo, idx)?,
     };
     if export_needed(repo, idx, &mapping, ctx.as_deref())? {
-        crate::git::sync::export(repo, idx, signer, &mapping)?;
+        let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
+        crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
         if let Some(ctx) = ctx {
             ctx.invalidate_after_export();
         }
@@ -535,7 +659,8 @@ pub(crate) fn finish_sync_with_context(
         Some(mapping) => mapping,
         None => mapping::load(repo, idx)?,
     };
-    let summary = crate::git::sync::export(repo, idx, signer, &mapping)?;
+    let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
+    let summary = crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
     if let Some(ctx) = ctx {
         ctx.invalidate_after_export();
     }
@@ -543,112 +668,4 @@ pub(crate) fn finish_sync_with_context(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn run_context_chains_c_flags_and_preserves_r_external_dir() {
-        let root = std::env::temp_dir().join(format!(
-            "ord-run-context-test-{}",
-            hex::encode(pqvcs_kernel::history::ChangeId::random().unwrap().0)
-        ));
-        let a = root.join("a");
-        let b = a.join("b");
-        let file = root.join("file.txt");
-        fs::create_dir_all(&b).unwrap();
-        fs::write(&file, b"hi").unwrap();
-
-        let default_ctx = RunContext::resolve_from(&root, &[], None).unwrap();
-        assert_eq!(default_ctx.repo_dir(), root);
-        assert_eq!(default_ctx.work_dir(), root);
-        assert_eq!(default_ctx.external_dir(), root);
-        assert_eq!(default_ctx.child_dir(), None);
-
-        let chained_c =
-            RunContext::resolve_from(&root, &[PathBuf::from("a"), PathBuf::from("b")], None)
-                .unwrap();
-        assert_eq!(chained_c.repo_dir(), b);
-        assert_eq!(chained_c.work_dir(), b);
-        assert_eq!(chained_c.external_dir(), b);
-        assert_eq!(chained_c.child_dir(), Some(b.as_path()));
-        assert_eq!(
-            chained_c.resolve_external(Path::new("out.ocp")),
-            b.join("out.ocp")
-        );
-
-        let repo_flag = RunContext::resolve_from(&root, &[], Some(Path::new("a/b"))).unwrap();
-        assert_eq!(repo_flag.repo_dir(), b);
-        assert_eq!(repo_flag.work_dir(), b);
-        assert_eq!(repo_flag.external_dir(), root);
-        assert_eq!(repo_flag.child_dir(), None);
-        assert_eq!(
-            repo_flag.resolve_external(Path::new("out.ocp")),
-            root.join("out.ocp")
-        );
-
-        assert!(RunContext::resolve_from(&root, &[PathBuf::from("missing")], None).is_err());
-        assert!(RunContext::resolve_from(&root, &[PathBuf::from("file.txt")], None).is_err());
-        assert!(RunContext::resolve_from(&root, &[], Some(Path::new("missing"))).is_err());
-        assert!(RunContext::resolve_from(&root, &[], Some(Path::new("file.txt"))).is_err());
-        assert!(
-            RunContext::resolve_from(&root, &[PathBuf::from("a")], Some(Path::new("a"))).is_err()
-        );
-
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn bridge_context_invalidates_stale_mapping_and_after_export() {
-        use pqvcs_kernel::git::{GitSyncRecord, HeadState, ObjectFormat};
-        use pqvcs_kernel::history::ChangeId;
-
-        use crate::ops::record;
-        use crate::ops::test_support::{fixture, init, revision, view};
-
-        let mut f = fixture();
-        let wc = init(&mut f);
-        let mut ctx = BridgeContext::default();
-        ctx.set_mapping(&f.idx, Mapping::empty());
-        assert!(ctx.mapping(&f.idx).is_some());
-
-        // Appending a new GitSyncRecord invalidates the cached mapping automatically.
-        let rev = revision(&f.repo, ChangeId([7; 16]), None, b"sync");
-        let sync = GitSyncRecord::new(
-            ObjectFormat::Sha1,
-            HeadState::Unborn(b"refs/heads/main".to_vec()),
-            vec![],
-            vec![],
-            vec![rev.clone()],
-        )
-        .unwrap();
-        let sync_id = f.repo.store().put(&sync.encode().unwrap()).unwrap();
-        record(
-            &f.repo,
-            &mut f.idx,
-            &f.device,
-            op_type::GIT_EXPORT,
-            &view(&wc, None),
-            &[sync_id],
-            None,
-        )
-        .unwrap();
-        assert!(
-            ctx.mapping(&f.idx).is_none(),
-            "stale mapping must not be returned after git_syncs grows"
-        );
-        assert!(ctx.take_mapping(&f.idx).is_none());
-
-        // invalidate_after_export clears mapping, git_state, and bridge_marked.
-        ctx.set_mapping(&f.idx, Mapping::empty());
-        ctx.set_git_state(GitState {
-            head: HeadState::Unborn(b"refs/heads/main".to_vec()),
-            refs: std::collections::BTreeMap::new(),
-            raw_tag_oids: std::collections::BTreeMap::new(),
-        });
-        ctx.set_bridge_marked(BTreeSet::from([b"a.txt".to_vec()]));
-        ctx.invalidate_after_export();
-        assert!(ctx.mapping(&f.idx).is_none());
-        assert!(ctx.git_state().is_none());
-        assert!(ctx.bridge_marked().is_none());
-    }
-}
+mod tests;

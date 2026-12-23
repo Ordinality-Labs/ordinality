@@ -3,207 +3,13 @@
 use std::env;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 use pqvcs_cli::ops::OpIndex;
-use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+use pqvcs_kernel::record::op_type;
 
-use crate::common::{OrdHarness, TestDir};
-
-pub(super) use crate::common::git::{git_ok, ok, ord_command};
-
-pub(super) fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
-    index
-        .ops()
-        .iter()
-        .zip(index.records())
-        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        .map(|(_, stored)| {
-            stored
-                .to_signed::<LocalOperationRecord>()
-                .unwrap()
-                .decode_record()
-                .unwrap()
-                .outputs
-                .into_iter()
-                .nth(1)
-                .unwrap()
-        })
-        .collect()
-}
-
-pub(super) struct GitProbe {
-    exe: PathBuf,
-    real_git: PathBuf,
-    trace: PathBuf,
-    _exe_dir: TestDir,
-}
-
-impl GitProbe {
-    pub(super) fn new(ord: &OrdHarness) -> Self {
-        #[cfg(windows)]
-        let git_name = "git.exe";
-        #[cfg(not(windows))]
-        let git_name = "git";
-        let real_git = env::split_paths(&env::var_os("PATH").unwrap())
-            .map(|dir| dir.join(git_name))
-            .find(|path| path.is_file())
-            .expect("Git on PATH");
-        let real_git = std::path::absolute(real_git).unwrap();
-        let exe_dir = TestDir::new_executable("git-probe");
-        let bin = exe_dir.path().join("probe bin");
-        fs::create_dir(&bin).unwrap();
-        #[cfg(windows)]
-        let exe = bin.join("git.bat");
-        #[cfg(not(windows))]
-        let exe = bin.join("git");
-        #[cfg(windows)]
-        fs::write(&exe, PROBE.replace('\n', "\r\n")).unwrap();
-        #[cfg(not(windows))]
-        fs::write(&exe, PROBE).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let trace = ord.dir().join("git-starts");
-        fs::write(&trace, "").unwrap();
-        Self {
-            exe,
-            real_git,
-            trace,
-            _exe_dir: exe_dir,
-        }
-    }
-
-    pub(super) fn command(&self, ord: &OrdHarness, args: &[&str]) -> Command {
-        let mut command = ord_command(ord, args);
-        let path = env::var_os("PATH").unwrap();
-        let path = env::join_paths(
-            [self.exe.parent().unwrap().to_path_buf()]
-                .into_iter()
-                .chain(env::split_paths(&path)),
-        )
-        .unwrap();
-        command
-            .env("PATH", path)
-            .env("ORD_GIT", &self.exe)
-            .env("TEST_REAL_GIT", &self.real_git)
-            .env("TEST_GIT_STARTS", &self.trace)
-            .env_remove("TEST_GIT_MODE")
-            .env_remove("TEST_GIT_READY")
-            .env_remove("TEST_GIT_RELEASE");
-        command
-    }
-
-    pub(super) fn starts(&self) -> String {
-        fs::read_to_string(&self.trace).unwrap()
-    }
-
-    pub(super) fn clear(&self) {
-        fs::write(&self.trace, "").unwrap();
-    }
-}
-
-#[cfg(not(windows))]
-const PROBE: &str = r#"#!/bin/sh
-verb=other
-for arg in "$@"; do
-    case "$arg" in
-        version|config|rev-parse|rev-list|update-ref|write-tree|cat-file|read-tree|update-index|ls-files) verb=$arg; break ;;
-    esac
-done
-printf '%s\n' "$verb" >> "$TEST_GIT_STARTS"
-case "$TEST_GIT_MODE" in
-    old) printf 'git version 2.33.0\n'; exit 0 ;;
-    env)
-        if [ "${GIT_DIR+x}${GIT_INDEX_FILE+x}${ORD_AGENT_KEY+x}" != '' ]; then
-            echo 'caller environment leaked to Git' >> "$TEST_GIT_STARTS"
-            exit 43
-        fi ;;
-    unsafe)
-        if [ "$verb" = rev-parse ] && [ "$1" = rev-parse ]; then
-            echo 'fatal: detected dubious ownership' >&2
-            exit 128
-        fi ;;
-    fail)
-        if [ "$verb" = update-ref ]; then
-            printf 'test ref transaction failed\n' >&2
-            exit 42
-        fi ;;
-    pause)
-        if [ "$verb" = update-ref ]; then
-            : > "$TEST_GIT_READY"
-            attempts=0
-            while [ ! -f "$TEST_GIT_RELEASE" ]; do
-                [ "$attempts" -lt 400 ] || exit 44
-                attempts=$((attempts + 1))
-                sleep 0.05
-            done
-            "$TEST_REAL_GIT" "$@"
-            code=$?
-            : > "$TEST_GIT_RELEASE.done"
-            exit "$code"
-        fi ;;
-esac
-exec "$TEST_REAL_GIT" "$@"
-"#;
-
-#[cfg(windows)]
-const PROBE: &str = r#"@echo off
-setlocal
-set "verb=other"
-set "first=%~1"
-:scan
-if "%~1"=="" goto dispatch
-for %%v in (version config rev-parse rev-list update-ref write-tree cat-file read-tree update-index ls-files) do if "%~1"=="%%v" (
-    set "verb=%%v"
-    goto dispatch
-)
-shift
-goto scan
-:dispatch
->>"%TEST_GIT_STARTS%" echo %verb%
-if "%TEST_GIT_MODE%"=="old" (
-    echo git version 2.33.0
-    exit /b 0
-)
-if "%TEST_GIT_MODE%"=="env" (
-    if defined GIT_DIR goto leak
-    if defined GIT_INDEX_FILE goto leak
-    if defined ORD_AGENT_KEY goto leak
-)
-if "%TEST_GIT_MODE%"=="unsafe" if "%first%"=="rev-parse" (
-    >&2 echo fatal: detected dubious ownership
-    exit /b 128
-)
-if "%verb%"=="update-ref" (
-    if "%TEST_GIT_MODE%"=="fail" (
-        >&2 echo test ref transaction failed
-        exit /b 42
-    )
-    if "%TEST_GIT_MODE%"=="pause" goto pause
-)
-:run
-"%TEST_REAL_GIT%" %*
-exit /b %errorlevel%
-:leak
->>"%TEST_GIT_STARTS%" echo caller environment leaked to Git
-exit /b 43
-:pause
-type nul >"%TEST_GIT_READY%"
-for /l %%n in (1,1,20) do (
-    if exist "%TEST_GIT_RELEASE%" goto paused_run
-    ping -n 2 127.0.0.1 >nul
-)
-exit /b 44
-:paused_run
-"%TEST_REAL_GIT%" %*
-set code=%errorlevel%
-type nul >"%TEST_GIT_RELEASE%.done"
-exit /b %code%
-"#;
+use crate::common::fixture::Hist;
+pub(super) use crate::common::git::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
+use crate::common::OrdHarness;
 
 mod tests {
     use std::collections::BTreeMap;
@@ -241,18 +47,18 @@ mod tests {
         let root = ord.work();
         assert!(root.join(".git/HEAD").is_file());
         assert_eq!(
-            fs::read(root.join(".sor/git/config")).unwrap(),
+            fs::read(root.join(".ord/git/config")).unwrap(),
             b"format = 1\nobject_format = sha1\n"
         );
         assert_eq!(
             git_ok(
                 ord,
-                &["--git-dir=.sor/.git", "rev-parse", "--is-bare-repository"],
+                &["--git-dir=.ord/.git", "rev-parse", "--is-bare-repository"],
             ),
             b"true\n"
         );
-        assert!(git_ok(ord, &["--git-dir=.sor/.git", "for-each-ref"]).is_empty());
-        assert!(fs::read_dir(root.join(".sor/git/no-hooks"))
+        assert!(git_ok(ord, &["--git-dir=.ord/.git", "for-each-ref"]).is_empty());
+        assert!(fs::read_dir(root.join(".ord/git/no-hooks"))
             .unwrap()
             .next()
             .is_none());
@@ -260,7 +66,7 @@ mod tests {
             fs::read_to_string(root.join(".git/info/exclude"))
                 .unwrap()
                 .lines()
-                .filter(|line| *line == "/.sor/")
+                .filter(|line| *line == "/.ord/")
                 .count(),
             1
         );
@@ -272,7 +78,7 @@ mod tests {
 
     #[test]
     fn git_probe_executable_uses_disk_temp_storage() {
-        let ord = OrdHarness::new("colocate-probe-storage");
+        let ord = OrdHarness::shared("colocate-probe-storage");
         let probe = GitProbe::new(&ord);
         assert!(
             probe.exe.starts_with(std::env::temp_dir()),
@@ -283,7 +89,7 @@ mod tests {
 
     #[test]
     fn init_colocates_with_an_existing_empty_git() {
-        let ord = OrdHarness::new("colocate-existing");
+        let ord = OrdHarness::shared("colocate-existing");
         init_git(&ord, "false");
         let exclude = ord.work().join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
@@ -292,12 +98,12 @@ mod tests {
         ok(ord_command(&ord, &["init"]));
         ok(ord_command(&ord, &["git", "colocate"]));
         assert_colocated(&ord);
-        assert_eq!(fs::read(&exclude).unwrap(), b"/local-only\n/.sor/\n");
+        assert_eq!(fs::read(&exclude).unwrap(), b"/local-only\n/.ord/\n");
     }
 
     #[test]
     fn init_creates_git_by_default() {
-        let ord = OrdHarness::new("colocate-default");
+        let ord = OrdHarness::shared("colocate-default");
         assert!(!ord.work().join(".git").exists());
         ok(ord_command(&ord, &["init"]));
         assert_colocated(&ord);
@@ -305,11 +111,11 @@ mod tests {
 
     #[test]
     fn no_git_opts_out_and_explicit_colocate_can_create_git() {
-        let ord = OrdHarness::new("colocate-opt-out");
+        let ord = OrdHarness::shared("colocate-opt-out");
         let probe = GitProbe::new(&ord);
         ok(probe.command(&ord, &["init", "--no-git"]));
         assert!(probe.starts().is_empty());
-        for path in [".git", ".sor/.git", ".sor/git/config"] {
+        for path in [".git", ".ord/.git", ".ord/git/config"] {
             assert!(!ord.work().join(path).exists(), "unexpected {path}");
         }
         ok(ord_command(&ord, &["git", "colocate"]));
@@ -318,15 +124,15 @@ mod tests {
 
     #[test]
     fn explicit_colocate_keeps_an_existing_exclude_line() {
-        let ord = OrdHarness::new("colocate-exclude");
+        let ord = OrdHarness::shared("colocate-exclude");
         init_git(&ord, "false");
         let exclude = ord.work().join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
-        let original = b"/.sor/\r\n/local-only\r\n";
+        let original = b"/.ord/\r\n/local-only\r\n";
         fs::write(&exclude, original).unwrap();
 
         ok(ord_command(&ord, &["init", "--no-git"]));
-        assert!(!ord.work().join(".sor/git/config").exists());
+        assert!(!ord.work().join(".ord/git/config").exists());
         assert_eq!(fs::read(&exclude).unwrap(), original);
         ok(ord_command(&ord, &["git", "colocate"]));
         assert_colocated(&ord);
@@ -341,7 +147,7 @@ mod tests {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(reason), "{stderr}");
         assert!(stderr.contains("ord init --no-git"), "{stderr}");
-        assert!(!ord.work().join(".sor").exists());
+        assert!(!ord.work().join(".ord").exists());
         assert_eq!(tree(&dot_git), before);
 
         ok(ord_command(ord, &["init", "--no-git"]));
@@ -353,13 +159,13 @@ mod tests {
             "{out:?}"
         );
         assert_eq!(tree(&dot_git), before);
-        assert!(!ord.work().join(".sor/git/config").exists());
-        assert!(!ord.work().join(".sor/.git").exists());
+        assert!(!ord.work().join(".ord/git/config").exists());
+        assert!(!ord.work().join(".ord/.git").exists());
     }
 
     #[test]
     fn gitfile_is_refused_without_writing_git() {
-        let ord = OrdHarness::new("colocate-gitfile");
+        let ord = OrdHarness::shared("colocate-gitfile");
         git_ok(
             &ord,
             &["init", "-q", "--template=", "--separate-git-dir=../git-dir"],
@@ -372,14 +178,14 @@ mod tests {
 
     #[test]
     fn bare_repository_is_refused_without_writing_git() {
-        let ord = OrdHarness::new("colocate-bare");
+        let ord = OrdHarness::shared("colocate-bare");
         git_ok(&ord, &["init", "-q", "--bare", "--template=", ".git"]);
         assert_refused(&ord, "the Git repository is bare");
     }
 
     #[test]
     fn core_worktree_is_refused_without_writing_git() {
-        let ord = OrdHarness::new("colocate-worktree");
+        let ord = OrdHarness::shared("colocate-worktree");
         init_git(&ord, "false");
         git_ok(&ord, &["config", "--local", "core.worktree", ".."]);
         assert_refused(&ord, "core.worktree");
@@ -387,27 +193,17 @@ mod tests {
 
     #[test]
     fn existing_commits_are_colocated_instead_of_refused() {
-        let ord = OrdHarness::new("colocate-history-import");
+        let ord = OrdHarness::shared("colocate-history-import");
         init_git(&ord, "false");
-        git_ok(
-            &ord,
-            &[
-                "-c",
-                "maintenance.auto=false",
-                "commit",
-                "--allow-empty",
-                "-qm",
-                "Git history",
-            ],
-        );
+        git_ok(&ord, &["commit", "--allow-empty", "-qm", "Git history"]);
         ok(ord_command(&ord, &["init"]));
-        assert!(ord.work().join(".sor/git/config").exists());
+        assert!(ord.work().join(".ord/git/config").exists());
     }
 
     // Task 6.1 replaces the one-way bridge's deliberate history refusal with import.
     #[test]
     fn init_imports_tips_without_boundary_parents_or_a_redundant_snapshot() {
-        let ord = OrdHarness::new("colocate-import-tips");
+        let ord = OrdHarness::shared("colocate-import-tips");
         init_git(&ord, "false");
         git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
         fs::write(ord.work().join("note.txt"), b"matches HEAD\n").unwrap();
@@ -469,20 +265,24 @@ mod tests {
 
     #[test]
     fn old_git_override_disables_colocation_with_one_warning() {
-        let ord = OrdHarness::new("colocate-old-git");
+        let ord = OrdHarness::shared("colocate-old-git");
         let probe = GitProbe::new(&ord);
         let mut init = probe.command(&ord, &["init"]);
         init.env("TEST_GIT_MODE", "old")
             .env("PATH", env::var_os("PATH").unwrap());
         let out = ok(init);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(
-            stdout,
-            concat!(
-                "initialized ord repository\n",
-                "git colocation: off (git unavailable)\n",
-                "next: ord status, ord save -m \"<message>\", ord verify\n",
-            )
+        assert!(
+            stdout.starts_with("initialized ord repository at "),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("git colocation: off (git unavailable)\n"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
+            "{stdout}"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(stderr.matches("git older than 2.34").count(), 1, "{stderr}");
@@ -490,37 +290,41 @@ mod tests {
         let starts = probe.starts();
         assert!(!starts.is_empty());
         assert!(starts.lines().all(|verb| verb == "version"), "{starts}");
-        assert!(ord.work().join(".sor/oplog").is_file());
+        assert!(ord.work().join(".ord/oplog").is_file());
         assert!(!ord.work().join(".git").exists());
-        assert!(!ord.work().join(".sor/git/config").exists());
+        assert!(!ord.work().join(".ord/git/config").exists());
     }
 
     #[test]
     fn missing_git_does_not_prevent_init_and_is_reported_once() {
-        let ord = OrdHarness::new("colocate-missing-git");
+        let ord = OrdHarness::shared("colocate-missing-git");
         let mut init = ord_command(&ord, &["init"]);
         init.env("ORD_GIT", ord.dir().join("missing-git"));
         let out = ok(init);
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(
-            stdout,
-            concat!(
-                "initialized ord repository\n",
-                "git colocation: off (git unavailable)\n",
-                "next: ord status, ord save -m \"<message>\", ord verify\n",
-            )
+        assert!(
+            stdout.starts_with("initialized ord repository at "),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("git colocation: off (git unavailable)\n"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
+            "{stdout}"
         );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(stderr.matches("git not found").count(), 1, "{stderr}");
         assert!(stderr.contains("ord git colocate"), "{stderr}");
-        assert!(ord.work().join(".sor/oplog").is_file());
+        assert!(ord.work().join(".ord/oplog").is_file());
         assert!(!ord.work().join(".git").exists());
-        assert!(!ord.work().join(".sor/git/config").exists());
+        assert!(!ord.work().join(".ord/git/config").exists());
     }
 
     #[test]
     fn git_children_do_not_inherit_repository_redirects_or_agent_key() {
-        let ord = OrdHarness::new("colocate-git-env");
+        let ord = OrdHarness::shared("colocate-git-env");
         init_git(&ord, "false");
         let probe = GitProbe::new(&ord);
         let wrong_git = ord.dir().join("wrong-git");
@@ -541,7 +345,7 @@ mod tests {
 
     #[test]
     fn ownership_refusal_turns_the_bridge_off_before_config_or_ref_writes() {
-        let ord = OrdHarness::new("colocate-unsafe-git");
+        let ord = OrdHarness::shared("colocate-unsafe-git");
         ok(ord_command(&ord, &["init"]));
         let probe = GitProbe::new(&ord);
         let dot_git = ord.work().join(".git");
@@ -572,7 +376,7 @@ mod tests {
 
     #[test]
     fn config_cache_is_reused_and_refreshed_when_git_config_changes() {
-        let ord = OrdHarness::new("colocate-cache");
+        let ord = OrdHarness::shared("colocate-cache");
         let probe = GitProbe::new(&ord);
         ok(probe.command(&ord, &["init"]));
         assert!(probe.starts().lines().any(|verb| verb == "config"));
@@ -598,7 +402,7 @@ mod tests {
 
     #[test]
     fn version_cache_is_reused_during_a_later_export() {
-        let ord = OrdHarness::new("colocate-version-cache");
+        let ord = OrdHarness::shared("colocate-version-cache");
         let probe = GitProbe::new(&ord);
         ok(probe.command(&ord, &["init"]));
         assert!(probe.starts().lines().any(|verb| verb == "version"));
@@ -611,16 +415,16 @@ mod tests {
 
     #[test]
     fn read_only_commands_do_not_run_the_bridge_or_snapshot() {
-        let ord = OrdHarness::new("colocate-read-only");
+        let ord = OrdHarness::shared("colocate-read-only");
         ok(ord_command(&ord, &["init"]));
         fs::write(
             ord.work().join("unsnapshotted.txt"),
             "working-copy change\n",
         )
         .unwrap();
-        let pending = ord.work().join(".sor/git/export-pending");
+        let pending = ord.work().join(".ord/git/export-pending");
         fs::write(&pending, "unreadable to export recovery\n").unwrap();
-        let oplog = ord.work().join(".sor/oplog");
+        let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
         let probe = GitProbe::new(&ord);
         for verb in ["log", "who"] {
@@ -642,11 +446,11 @@ mod tests {
 
     #[test]
     fn verify_works_offline_on_a_colocated_repo_without_running_the_bridge() {
-        let ord = OrdHarness::new("colocate-offline-verify");
+        let ord = OrdHarness::shared("colocate-offline-verify");
         ok(ord_command(&ord, &["init"]));
         fs::rename(ord.work().join(".git"), ord.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&ord);
-        let oplog = ord.work().join(".sor/oplog");
+        let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
         let out = probe.command(&ord, &["verify"]).output().unwrap();
         assert!(probe.starts().is_empty(), "verify started Git");
@@ -706,17 +510,21 @@ mod tests {
         let root = ord.work();
         init_git(&ord, "false");
         git_ok(&ord, &["symbolic-ref", "HEAD", "refs/heads/main"]);
-        ok(ord_command(&ord, &["init", "--no-git"]));
-        fs::write(root.join("note.txt"), b"first export\n").unwrap();
-        ok(ord_command(&ord, &["save", "-m", "First export"]));
+        {
+            let mut hist = Hist::for_ord(&ord);
+            hist.init_wc();
+            fs::write(root.join("note.txt"), b"first export\n").unwrap();
+            hist.save_worktree("First export");
+            hist.close();
+        }
 
-        git_ok(&ord, &["init", "--bare", "-q", "--template=", ".sor/.git"]);
+        git_ok(&ord, &["init", "--bare", "-q", "--template=", ".ord/.git"]);
         fs::create_dir_all(root.join(".git/info")).unwrap();
-        fs::write(root.join(".git/info/exclude"), b"/.sor/\n").unwrap();
-        let hooks = root.join(".sor/git/no-hooks");
+        fs::write(root.join(".git/info/exclude"), b"/.ord/\n").unwrap();
+        let hooks = root.join(".ord/git/no-hooks");
         fs::create_dir_all(&hooks).unwrap();
         fs::write(
-            root.join(".sor/git/config"),
+            root.join(".ord/git/config"),
             b"format = 1\nobject_format = sha1\n",
         )
         .unwrap();
@@ -754,13 +562,13 @@ mod tests {
 
     #[test]
     fn git_clean_keeps_the_marker_and_operation_log() {
-        let ord = OrdHarness::new("colocate-clean");
+        let ord = OrdHarness::shared("colocate-clean");
         init_git(&ord, "false");
         let exclude = ord.work().join(".git/info/exclude");
         fs::create_dir_all(exclude.parent().unwrap()).unwrap();
         fs::write(exclude, b"/ignored/\n").unwrap();
         ok(ord_command(&ord, &["init"]));
-        let oplog = ord.work().join(".sor/oplog");
+        let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
 
         for flag in ["-fdx", "-fdX"] {
@@ -773,13 +581,13 @@ mod tests {
                 "git clean {flag} did not remove the control"
             );
             assert_eq!(fs::read(&oplog).unwrap(), before, "git clean {flag}");
-            assert!(ord.work().join(".sor/.git/HEAD").is_file(), "{flag}");
+            assert!(ord.work().join(".ord/.git/HEAD").is_file(), "{flag}");
         }
     }
 
     #[test]
     fn explicit_git_sync_retries_branch_deferred_by_merge() {
-        let ord = OrdHarness::new("colocate-deferred-merge-sync");
+        let ord = OrdHarness::shared("colocate-deferred-merge-sync");
         ok(ord_command(&ord, &["init"]));
         ok(ord_command(&ord, &["save", "--allow-empty", "-m", "base"]));
         let base_tip = git_ok(&ord, &["rev-parse", "refs/heads/main"]);
@@ -813,7 +621,7 @@ mod tests {
 
     #[test]
     fn verify_accepts_colocated_repo_with_exported_commits() {
-        let ord = OrdHarness::new("colocate-verify-with-commits");
+        let ord = OrdHarness::shared("colocate-verify-with-commits");
         ok(ord_command(&ord, &["init"]));
         fs::write(ord.work().join("hello.txt"), b"hello\n").unwrap();
         ok(ord_command(&ord, &["save", "-m", "first commit"]));
@@ -822,7 +630,7 @@ mod tests {
 
     #[test]
     fn explicit_git_sync_does_not_resurrect_git_deleted_branch() {
-        let ord = OrdHarness::new("colocate-sync-deleted-branch");
+        let ord = OrdHarness::shared("colocate-sync-deleted-branch");
         ok(ord_command(&ord, &["init"]));
         ok(ord_command(&ord, &["save", "--allow-empty", "-m", "base"]));
         git_ok(&ord, &["checkout", "-q", "-b", "other"]);
@@ -842,10 +650,14 @@ mod tests {
 
     #[test]
     fn git_sync_fails_without_colocation_and_leaves_repo_unchanged() {
-        let ord = OrdHarness::new("colocate-sync-without-git");
-        ok(ord_command(&ord, &["init", "--no-git"]));
+        let ord = OrdHarness::shared("colocate-sync-without-git");
+        {
+            let mut hist = Hist::for_ord(&ord);
+            hist.init_wc();
+            hist.close();
+        }
         fs::write(ord.work().join("dirty.txt"), b"unsnapshotted\n").unwrap();
-        let oplog_path = ord.work().join(".sor/oplog");
+        let oplog_path = ord.work().join(".ord/oplog");
         let oplog_before = fs::read(&oplog_path).unwrap();
 
         let out = ord_command(&ord, &["git", "sync"]).output().unwrap();
@@ -864,7 +676,7 @@ mod tests {
 
     #[test]
     fn git_sync_reports_import_export_refs_and_noop() {
-        let ord = OrdHarness::new("colocate-sync-stats");
+        let ord = OrdHarness::shared("colocate-sync-stats");
         ok(ord_command(&ord, &["init"]));
 
         // 1. Report imported commits from Git.
@@ -914,5 +726,188 @@ mod tests {
             String::from_utf8_lossy(&noop_after.stdout),
             "Git sync: nothing changed.\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_commands_refuse_symlinked_dot_git_and_leave_foreign_repo_untouched() {
+        use std::os::unix::fs::symlink;
+
+        let sor = OrdHarness::shared("runtime-symlink-dot-git");
+        ok(ord_command(&sor, &["init"]));
+        fs::write(sor.work().join("local.txt"), b"local\n").unwrap();
+        ok(ord_command(&sor, &["save", "-m", "initial"]));
+
+        // Set up a separate foreign Git repository with its own commit.
+        let foreign = OrdHarness::shared("foreign-git-repo");
+        init_git(&foreign, "false");
+        fs::write(foreign.work().join("foreign.txt"), b"foreign\n").unwrap();
+        git_ok(&foreign, &["add", "foreign.txt"]);
+        git_ok(&foreign, &["commit", "-q", "-m", "foreign commit"]);
+        let foreign_head_before = git_ok(&foreign, &["rev-parse", "HEAD"]);
+        let foreign_refs_before = git_ok(&foreign, &["show-ref"]);
+
+        // Replace local .git with a symlink pointing to the foreign .git directory.
+        fs::remove_dir_all(sor.work().join(".git")).unwrap();
+        symlink(foreign.work().join(".git"), sor.work().join(".git")).unwrap();
+
+        fs::write(sor.work().join("local.txt"), b"mutated\n").unwrap();
+        for args in [
+            &["status"][..],
+            &["save", "-m", "should fail"][..],
+            &["git", "sync"][..],
+        ] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "expected ord {args:?} to fail on symlinked .git; stdout={} stderr={}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                stderr.contains(".git is a symlink"),
+                "ord {args:?}: unexpected stderr: {stderr}"
+            );
+        }
+
+        // Foreign repository HEAD and refs must remain completely untouched.
+        let foreign_head_after = git_ok(&foreign, &["rev-parse", "HEAD"]);
+        let foreign_refs_after = git_ok(&foreign, &["show-ref"]);
+        assert_eq!(foreign_head_after, foreign_head_before);
+        assert_eq!(foreign_refs_after, foreign_refs_before);
+    }
+
+    #[test]
+    fn runtime_commands_refuse_gitfile_missing_dot_git_and_missing_git_config() {
+        let sor = OrdHarness::shared("runtime-invalid-dot-git");
+        ok(ord_command(&sor, &["init"]));
+        fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
+        ok(ord_command(&sor, &["save", "-m", "one"]));
+
+        // 1. Missing .git/config in a colocated repository fails closed.
+        let saved_config = fs::read(sor.work().join(".git/config")).unwrap();
+        fs::remove_file(sor.work().join(".git/config")).unwrap();
+        let status_missing_cfg = ord_command(&sor, &["status"]).output().unwrap();
+        assert!(
+            !status_missing_cfg.status.success(),
+            "{status_missing_cfg:?}"
+        );
+        let sync_missing_cfg = ord_command(&sor, &["git", "sync"]).output().unwrap();
+        assert!(!sync_missing_cfg.status.success(), "{sync_missing_cfg:?}");
+        fs::write(sor.work().join(".git/config"), &saved_config).unwrap();
+
+        // 2. Replacing .git with a gitfile fails closed.
+        let backup = sor.dir().join("git-backup");
+        fs::rename(sor.work().join(".git"), &backup).unwrap();
+        fs::write(
+            sor.work().join(".git"),
+            format!("gitdir: {}\n", backup.display()),
+        )
+        .unwrap();
+        fs::write(sor.work().join("a.txt"), b"two\n").unwrap();
+        for args in [
+            &["status"][..],
+            &["save", "-m", "fail"][..],
+            &["git", "sync"][..],
+        ] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(!out.status.success(), "ord {args:?} should fail on gitfile");
+        }
+
+        // 3. Removing .git altogether fails closed.
+        fs::remove_file(sor.work().join(".git")).unwrap();
+        for args in [
+            &["status"][..],
+            &["save", "-m", "fail"][..],
+            &["git", "sync"][..],
+        ] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "ord {args:?} should fail on missing .git"
+            );
+        }
+    }
+
+    #[test]
+    fn runtime_commands_refuse_post_colocation_bare_and_worktree_on_fresh_and_cached_reads() {
+        let sor = OrdHarness::shared("runtime-bare-worktree");
+        ok(ord_command(&sor, &["init"]));
+        fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
+        ok(ord_command(&sor, &["save", "-m", "one"]));
+
+        // Cache hit path: tamper config-cache to bare = true without touching .git/config.
+        let cache_path = sor.work().join(".ord/git/config-cache");
+        let valid_cache = fs::read_to_string(&cache_path).unwrap();
+        fs::write(
+            &cache_path,
+            valid_cache.replacen("bare = false\n", "bare = true\n", 1),
+        )
+        .unwrap();
+        fs::write(sor.work().join("a.txt"), b"two\n").unwrap();
+        for args in [&["save", "-m", "cached bare"][..], &["git", "sync"][..]] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "ord {args:?} should fail on cached bare = true"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("bare"), "ord {args:?}: {stderr}");
+        }
+
+        // Fresh read path: restore cache, then set core.bare = true in .git/config.
+        fs::write(&cache_path, &valid_cache).unwrap();
+        git_ok(&sor, &["config", "core.bare", "true"]);
+        for args in [&["save", "-m", "fresh bare"][..], &["git", "sync"][..]] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "ord {args:?} should fail on fresh core.bare = true"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("bare"), "ord {args:?}: {stderr}");
+        }
+
+        // Fresh read path: unset core.bare and set core.worktree.
+        git_ok(&sor, &["config", "core.bare", "false"]);
+        let elsewhere = sor.dir().join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        git_ok(
+            &sor,
+            &["config", "core.worktree", elsewhere.to_str().unwrap()],
+        );
+        for args in [&["save", "-m", "fresh worktree"][..], &["git", "sync"][..]] {
+            let out = ord_command(&sor, args).output().unwrap();
+            assert!(
+                !out.status.success(),
+                "ord {args:?} should fail on fresh core.worktree"
+            );
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains("core.worktree"), "ord {args:?}: {stderr}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_commands_succeed_under_symlinked_parent_directory() {
+        use std::os::unix::fs::symlink;
+
+        let sor = OrdHarness::shared("runtime-symlink-parent");
+        ok(ord_command(&sor, &["init"]));
+        fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
+        ok(ord_command(&sor, &["save", "-m", "one"]));
+
+        let link_work = sor.dir().join("work-link");
+        symlink(sor.work(), &link_work).unwrap();
+
+        fs::write(link_work.join("a.txt"), b"two\n").unwrap();
+        let mut status_cmd = ord_command(&sor, &["status"]);
+        status_cmd.current_dir(&link_work);
+        ok(status_cmd);
+
+        let mut save_cmd = ord_command(&sor, &["save", "-m", "via symlink parent"]);
+        save_cmd.current_dir(&link_work);
+        ok(save_cmd);
     }
 }

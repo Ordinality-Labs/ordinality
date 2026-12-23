@@ -4,15 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::common::{OrdHarness as Sor, TestDir};
-
-fn stdout(output: &std::process::Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &std::process::Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use crate::common::{stderr, stdout, OrdHarness, TestDir};
 
 fn assert_no_pref_temps(dir: &Path) {
     if !dir.is_dir() {
@@ -29,7 +21,7 @@ fn assert_no_pref_temps(dir: &Path) {
 
 #[test]
 fn global_config_works_outside_repository_atomically_with_json_scopes() {
-    let sor = Sor::new("prefs-global-outside");
+    let sor = OrdHarness::new("prefs-global-outside");
     let outside = TestDir::new("prefs-outside-cwd");
 
     // `ord config set --global merge.tool meld` works outside any repository.
@@ -104,7 +96,7 @@ fn global_config_works_outside_repository_atomically_with_json_scopes() {
 
 #[test]
 fn layered_precedence_and_validation_preserve_strict_repo_config() {
-    let sor = Sor::new("prefs-layered");
+    let sor = OrdHarness::new("prefs-layered");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Set global and local preferences; local overrides global.
@@ -132,7 +124,7 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
             .code(),
         Some(0)
     );
-    assert_no_pref_temps(&sor.work().join(".sor"));
+    assert_no_pref_temps(&sor.work().join(".ord"));
 
     // Effective `merge.tool` comes from local scope; `log.template` from global scope.
     let get_tool = sor.run(["config", "get", "merge.tool", "--json"]);
@@ -182,15 +174,15 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
     let bad_scope = sor.run(["config", "set", "--global", "max_new_file_size", "0"]);
     assert_eq!(bad_scope.status.code(), Some(1));
 
-    // `.sor/config` remains strict and untouched by preferences writes.
-    let disk_cfg = fs::read(sor.work().join(".sor/config")).unwrap();
+    // `.ord/config` remains strict and untouched by preferences writes.
+    let disk_cfg = fs::read(sor.work().join(".ord/config")).unwrap();
     let parsed = pqvcs_cli::repo::Config::parse(&disk_cfg).unwrap();
     assert_eq!(parsed.format, 1);
 }
 
 #[test]
 fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
-    let sor = Sor::new("prefs-cmd-aliases");
+    let sor = OrdHarness::new("prefs-cmd-aliases");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Define `alias.st = status` and run `ord st`.
@@ -261,7 +253,7 @@ fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
 
 #[test]
 fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
-    let sor = Sor::new("prefs-revset-aliases");
+    let sor = OrdHarness::new("prefs-revset-aliases");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(sor.work().join("a.txt"), b"one\n").unwrap();
@@ -312,7 +304,7 @@ fn revset_aliases_expand_respect_branch_priority_and_detect_cycles() {
 
 #[test]
 fn log_default_revset_and_template_layering_and_escaping() {
-    let sor = Sor::new("prefs-log-templates");
+    let sor = OrdHarness::new("prefs-log-templates");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     fs::write(sor.work().join("f.txt"), b"v1\n").unwrap();
@@ -378,7 +370,7 @@ fn log_default_revset_and_template_layering_and_escaping() {
 fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
     use std::os::unix::fs::PermissionsExt;
 
-    let sor = Sor::new("prefs-resolve-tool");
+    let sor = OrdHarness::new("prefs-resolve-tool");
     assert_eq!(sor.run(["init", "--no-git"]).status.code(), Some(0));
 
     // Create a 3-way text conflict via `ord merge`.
@@ -480,5 +472,509 @@ fn resolve_uses_configured_merge_tool_and_tool_flag_overrides() {
     assert_eq!(
         fs::read(sor.work().join("doc.txt")).unwrap(),
         b"from-env-tool\n"
+    );
+}
+
+#[test]
+fn agent_guardrail_config_crud_validation_and_policy_command() {
+    let ord = OrdHarness::new("prefs-agent-config-policy");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+
+    // Built-in defaults via `ord agent policy` (text & JSON) without mutating oplog.
+    let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
+    let default_policy = ord.run(["agent", "policy"]);
+    assert_eq!(
+        default_policy.status.code(),
+        Some(0),
+        "{}",
+        stderr(&default_policy)
+    );
+    let default_text = stdout(&default_policy);
+    assert!(
+        default_text.contains("profile:") && default_text.contains("(none)"),
+        "{default_text}"
+    );
+    assert!(
+        default_text.contains("agent") && default_text.contains("(default)"),
+        "{default_text}"
+    );
+    assert!(
+        default_text.contains("8") && default_text.contains("**"),
+        "{default_text}"
+    );
+
+    let default_json = ord.run(["agent", "policy", "--json"]);
+    assert_eq!(
+        default_json.status.code(),
+        Some(0),
+        "{}",
+        stderr(&default_json)
+    );
+    let dj = stdout(&default_json);
+    assert!(
+        dj.contains("\"command\":\"agent policy\"")
+            && dj.contains("\"profile\":null")
+            && dj.contains("\"name\":\"agent\"")
+            && dj.contains("\"name_source\":\"default\"")
+            && dj.contains("\"hours\":8")
+            && dj.contains("\"hours_source\":\"default\"")
+            && dj.contains("\"scope\":[\"**\"]")
+            && dj.contains("\"scope_source\":\"default\"")
+            && dj.contains("\"deny_paths\":[]"),
+        "{dj}"
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+
+    // Configure global and local baseline agent guardrails + named profiles.
+    for cmd in [
+        vec![
+            "config",
+            "set",
+            "--global",
+            "agent.default_name",
+            "global-bot",
+        ],
+        vec!["config", "set", "--global", "agent.default_hours", "4"],
+        vec![
+            "config",
+            "set",
+            "--global",
+            "agent.default_scope",
+            "crates/**,docs/**",
+        ],
+        vec![
+            "config",
+            "set",
+            "--global",
+            "agent.deny_paths",
+            ".env*,secrets/**",
+        ],
+        vec![
+            "config",
+            "set",
+            "--global",
+            "agent.profile.docs.name",
+            "docs-bot",
+        ],
+        vec!["config", "set", "--global", "agent.profile.docs.hours", "2"],
+        vec![
+            "config",
+            "set",
+            "--global",
+            "agent.profile.docs.scope",
+            "docs/**",
+        ],
+        vec![
+            "config",
+            "set",
+            "--global",
+            "agent.profile.docs.deny_paths",
+            "docs/internal/**",
+        ],
+        vec!["config", "set", "--local", "agent.default_name", "repo-bot"],
+        vec!["config", "set", "--local", "agent.deny_paths", "Cargo.lock"],
+        vec![
+            "config",
+            "set",
+            "--local",
+            "agent.profile.coder.name",
+            "coder-bot",
+        ],
+        vec!["config", "set", "--local", "agent.profile.coder.hours", "3"],
+        vec![
+            "config",
+            "set",
+            "--local",
+            "agent.profile.coder.scope",
+            "crates/**",
+        ],
+        vec![
+            "config",
+            "set",
+            "--local",
+            "agent.profile.coder.deny_paths",
+            "crates/secret/**",
+        ],
+    ] {
+        let out = ord.run(cmd.clone());
+        assert_eq!(out.status.code(), Some(0), "cmd={cmd:?}: {}", stderr(&out));
+    }
+
+    // `ord config get` and `ord config list` surface effective merged agent guardrails.
+    let get_deny = ord.run(["config", "get", "agent.deny_paths", "--json"]);
+    assert_eq!(get_deny.status.code(), Some(0), "{}", stderr(&get_deny));
+    assert!(
+        stdout(&get_deny).contains(
+            "\"value\":\".env*,secrets/**,Cargo.lock\",\"mutable\":true,\"scope\":\"merged\""
+        ),
+        "{}",
+        stdout(&get_deny)
+    );
+
+    let list_json = ord.run(["config", "list", "--json"]);
+    assert_eq!(list_json.status.code(), Some(0), "{}", stderr(&list_json));
+    let lj = stdout(&list_json);
+    assert!(
+        lj.contains("\"key\":\"agent.default_name\",\"value\":\"repo-bot\",\"mutable\":true,\"scope\":\"local\"")
+            && lj.contains("\"key\":\"agent.default_hours\",\"value\":\"4\",\"mutable\":true,\"scope\":\"global\"")
+            && lj.contains("\"key\":\"agent.deny_paths\",\"value\":\".env*,secrets/**,Cargo.lock\",\"mutable\":true,\"scope\":\"merged\"")
+            && lj.contains("\"key\":\"agent.profile.docs.scope\",\"value\":\"docs/**\",\"mutable\":true,\"scope\":\"global\""),
+        "{lj}"
+    );
+
+    // `ord agent policy --profile docs --json` merges baseline + profile deny_paths with source layers.
+    let docs_policy = ord.run(["agent", "policy", "--profile", "docs", "--json"]);
+    assert_eq!(
+        docs_policy.status.code(),
+        Some(0),
+        "{}",
+        stderr(&docs_policy)
+    );
+    let dp = stdout(&docs_policy);
+    assert!(
+        dp.contains("\"profile\":\"docs\"")
+            && dp.contains("\"name\":\"docs-bot\"")
+            && dp.contains("\"name_source\":\"profile:docs (global)\"")
+            && dp.contains("\"hours\":2")
+            && dp.contains("\"hours_source\":\"profile:docs (global)\"")
+            && dp.contains("\"scope\":[\"docs/**\"]")
+            && dp.contains("\"scope_source\":\"profile:docs (global)\"")
+            && dp.contains(
+                "\"deny_paths\":[\".env*\",\"secrets/**\",\"Cargo.lock\",\"docs/internal/**\"]"
+            )
+            && dp.contains("{\"pattern\":\".env*\",\"source\":\"global\"}")
+            && dp.contains("{\"pattern\":\"Cargo.lock\",\"source\":\"local\"}")
+            && dp.contains(
+                "{\"pattern\":\"docs/internal/**\",\"source\":\"profile:docs (global)\"}"
+            )
+            && dp.contains("\"profiles\":[\"coder\",\"docs\"]"),
+        "{dp}"
+    );
+
+    // Unknown profile fails closed with JSON error envelope when --json is set.
+    let unknown_policy = ord.run(["agent", "policy", "--profile", "nonexistent", "--json"]);
+    assert_eq!(unknown_policy.status.code(), Some(1));
+    assert!(
+        stderr(&unknown_policy).contains("\"kind\":\"unknown_agent_profile\""),
+        "{}",
+        stderr(&unknown_policy)
+    );
+
+    // Invalid values are rejected by `ord config set`.
+    for bad_cmd in [
+        vec!["config", "set", "--local", "agent.default_hours", "0"],
+        vec!["config", "set", "--local", "agent.default_hours", "169"],
+        vec!["config", "set", "--local", "agent.default_hours", "two"],
+        vec![
+            "config",
+            "set",
+            "--local",
+            "agent.default_scope",
+            "../escape",
+        ],
+        vec![
+            "config",
+            "set",
+            "--local",
+            "agent.deny_paths",
+            "/etc/passwd",
+        ],
+        vec![
+            "config",
+            "set",
+            "--local",
+            "agent.deny_paths",
+            "!Cargo.lock",
+        ],
+        vec![
+            "config",
+            "set",
+            "--local",
+            "agent.profile.bad!name.hours",
+            "2",
+        ],
+        vec![
+            "config",
+            "set",
+            "--local",
+            "agent.profile.docs.unknown",
+            "1",
+        ],
+    ] {
+        let out = ord.run(bad_cmd.clone());
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "expected failure for {bad_cmd:?}"
+        );
+    }
+
+    // `ord config unset` removes a key cleanly.
+    let unset = ord.run(["config", "unset", "--local", "agent.default_name", "--json"]);
+    assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
+    let after_unset = ord.run(["config", "get", "agent.default_name", "--json"]);
+    assert!(
+        stdout(&after_unset)
+            .contains("\"value\":\"global-bot\",\"mutable\":true,\"scope\":\"global\""),
+        "{}",
+        stdout(&after_unset)
+    );
+
+    // `.ord/config` remains strict and untouched.
+    let disk_cfg = fs::read(ord.work().join(".ord/config")).unwrap();
+    let parsed = pqvcs_cli::repo::Config::parse(&disk_cfg).unwrap();
+    assert_eq!(parsed.format, 1);
+}
+
+#[test]
+fn agent_runs_apply_layered_defaults_profiles_and_no_default_deny() {
+    let ord = OrdHarness::new("prefs-agent-runs");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+
+    let bin = crate::common::binary();
+    let bin_str = bin.to_string_lossy().into_owned();
+
+    // Configure global baseline + local baseline + named profile.
+    assert_eq!(
+        ord.run([
+            "config",
+            "set",
+            "--global",
+            "agent.default_name",
+            "daily-bot"
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run(["config", "set", "--global", "agent.default_hours", "3"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run([
+            "config",
+            "set",
+            "--global",
+            "agent.default_scope",
+            "crates/**"
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run(["config", "set", "--global", "agent.deny_paths", ".env*"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run(["config", "set", "--local", "agent.deny_paths", "secrets/**"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run([
+            "config",
+            "set",
+            "--local",
+            "agent.profile.docs.name",
+            "docs-bot"
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run(["config", "set", "--local", "agent.profile.docs.hours", "2"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run([
+            "config",
+            "set",
+            "--local",
+            "agent.profile.docs.scope",
+            "docs/**"
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    assert_eq!(
+        ord.run([
+            "config",
+            "set",
+            "--local",
+            "agent.profile.docs.deny_paths",
+            "docs/private/**",
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+
+    // 1. Bare `ord agent -- <cmd>` applies configured defaults into DelegationRecord.
+    let run1 = ord.run(["agent", "--", &bin_str, "version"]);
+    assert_eq!(run1.status.code(), Some(0), "{}", stderr(&run1));
+
+    let list1 = ord.run(["agent", "list"]);
+    let id1 = stdout(&list1)
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().next())
+        .expect("run1 id")
+        .to_owned();
+    let show1 = ord.run(["agent", "show", &id1, "--json"]);
+    assert_eq!(show1.status.code(), Some(0), "{}", stderr(&show1));
+    let s1 = stdout(&show1);
+    assert!(
+        s1.contains("\"workload\":\"local:daily-bot\"")
+            && s1.contains("\"scope\":[\"crates/**\"]")
+            && s1.contains("\"deny_paths\":[\".env*\",\"secrets/**\"]"),
+        "{s1}"
+    );
+
+    // 2. `ord agent --profile docs -- <cmd>` applies profile and merges deny_paths additively.
+    let run2 = ord.run(["agent", "--profile", "docs", "--", &bin_str, "version"]);
+    assert_eq!(run2.status.code(), Some(0), "{}", stderr(&run2));
+
+    let list2 = ord.run(["agent", "list"]);
+    let id2 = stdout(&list2)
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().next())
+        .expect("run2 id")
+        .to_owned();
+    let show2 = ord.run(["agent", "show", &id2, "--json"]);
+    assert_eq!(show2.status.code(), Some(0), "{}", stderr(&show2));
+    let s2 = stdout(&show2);
+    assert!(
+        s2.contains("\"workload\":\"local:docs-bot\"")
+            && s2.contains("\"scope\":[\"docs/**\"]")
+            && s2.contains("\"deny_paths\":[\".env*\",\"secrets/**\",\"docs/private/**\"]"),
+        "{s2}"
+    );
+
+    // 3. Temporary `--scope` narrowing keeps inherited deny_paths active.
+    let run3 = ord.run([
+        "agent",
+        "--scope",
+        "crates/pqvcs-cli/**",
+        "--deny-path",
+        "tmp/**",
+        "--",
+        &bin_str,
+        "version",
+    ]);
+    assert_eq!(run3.status.code(), Some(0), "{}", stderr(&run3));
+
+    let list3 = ord.run(["agent", "list"]);
+    let id3 = stdout(&list3)
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().next())
+        .expect("run3 id")
+        .to_owned();
+    let show3 = ord.run(["agent", "show", &id3, "--json"]);
+    let s3 = stdout(&show3);
+    assert!(
+        s3.contains("\"scope\":[\"crates/pqvcs-cli/**\"]")
+            && s3.contains("\"deny_paths\":[\".env*\",\"secrets/**\",\"tmp/**\"]"),
+        "{s3}"
+    );
+
+    // 4. `--no-default-deny` clears inherited deny_paths for one run while keeping explicit `--deny-path`.
+    let run4 = ord.run([
+        "agent",
+        "--profile",
+        "docs",
+        "--no-default-deny",
+        "--deny-path",
+        "only-this/**",
+        "--",
+        &bin_str,
+        "version",
+    ]);
+    assert_eq!(run4.status.code(), Some(0), "{}", stderr(&run4));
+
+    let list4 = ord.run(["agent", "list"]);
+    let id4 = stdout(&list4)
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().next())
+        .expect("run4 id")
+        .to_owned();
+    let show4 = ord.run(["agent", "show", &id4, "--json"]);
+    let s4 = stdout(&show4);
+    assert!(
+        s4.contains("\"scope\":[\"docs/**\"]") && s4.contains("\"deny_paths\":[\"only-this/**\"]"),
+        "{s4}"
+    );
+
+    // 5. Unknown `--profile` fails closed before spawning child or writing to oplog.
+    let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
+    let bad_prof = ord.run([
+        "agent",
+        "--profile",
+        "does-not-exist",
+        "--",
+        &bin_str,
+        "version",
+    ]);
+    assert_eq!(bad_prof.status.code(), Some(1));
+    assert!(
+        stderr(&bad_prof).contains("unknown agent profile 'does-not-exist'"),
+        "{}",
+        stderr(&bad_prof)
+    );
+    assert_eq!(
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
+        oplog_before
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_configured_deny_paths_enforce_scope_violation_at_runtime() {
+    let ord = OrdHarness::new("prefs-agent-enforce");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+
+    assert_eq!(
+        ord.run([
+            "config",
+            "set",
+            "--local",
+            "agent.deny_paths",
+            ".env*,secrets/**"
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+
+    // Attempting to write `.env.local` under bare `ord agent -- <cmd>` fails closed with scope violation.
+    let denied = ord.run([
+        "agent",
+        "--",
+        "/bin/sh",
+        "-c",
+        "printf 'TOP_SECRET=1\\n' > .env.local",
+    ]);
+    assert_eq!(denied.status.code(), Some(1));
+    assert!(
+        stderr(&denied).contains("out of delegation scope")
+            && stderr(&denied).contains(".env.local"),
+        "{}",
+        stderr(&denied)
     );
 }

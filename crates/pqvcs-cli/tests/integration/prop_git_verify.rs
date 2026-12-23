@@ -44,8 +44,8 @@ use pqvcs_kernel::store::FsStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
-use crate::cli_verify::fixture::{copy_dir, frames, verify_at, write_frames};
-use crate::common::{OrdHarness, TestDir};
+use crate::common::fixture::{copy_dir, frames, verify_at, write_frames};
+use crate::common::{checked_action as git_ok, OrdHarness, TestDir};
 use crate::git_common::{git, git_executable, isolate_git};
 
 const CASES: u32 = 100;
@@ -162,11 +162,6 @@ fn git_stdin(ord: &OrdHarness, args: &[&str], input: &[u8]) -> Output {
         .expect("run Git in the scratch repository")
 }
 
-fn git_ok(output: Output, what: &str) -> Vec<u8> {
-    assert!(output.status.success(), "{what}: {output:?}");
-    output.stdout
-}
-
 /// A commit body with fixed identity and timestamps, well-formed per
 /// `parse_commit_body`: tree, parents, author, committer, optional change header,
 /// empty line, message.
@@ -185,7 +180,7 @@ fn commit_body(
           committer Ord Test Committer <committer@ord.invalid> 1700000000 +0000\n",
     );
     if let Some(change_id) = change_id {
-        body.extend_from_slice(format!("sor-change {}\n", change_id.render()).as_bytes());
+        body.extend_from_slice(format!("ord-change {}\n", change_id.render()).as_bytes());
     }
     body.push(b'\n');
     body.extend_from_slice(message);
@@ -193,7 +188,7 @@ fn commit_body(
     body
 }
 
-/// Writes encoded object bytes into the store under `.sor` with a plain file
+/// Writes encoded object bytes into the store under `.ord` with a plain file
 /// write. The bytes are exactly what the durable production path persists;
 /// only the crash-durability syscalls are skipped.
 fn put_object(sor_dir: &Path, encoded: &[u8]) -> ObjectId {
@@ -378,7 +373,7 @@ struct Built {
 
 impl Built {
     fn sor_dir(&self) -> PathBuf {
-        self.root.join(".sor")
+        self.root.join(".ord")
     }
 }
 
@@ -458,8 +453,8 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
     }
 
     // The repository skeleton, copied from the template made once per run.
-    copy_dir(template, &root.join(".sor"));
-    let sor_dir = root.join(".sor");
+    copy_dir(template, &root.join(".ord"));
+    let sor_dir = root.join(".ord");
 
     // Objects: the Git_Link, the shared submodule Tree, the revisions, the
     // view and the bridge records.
@@ -760,7 +755,7 @@ fn run_case(
 
     // Tamper a copy; the original still verifies afterwards.
     let copy_root = built.ord.dir().join("copy");
-    let copy_sor = copy_root.join(".sor");
+    let copy_sor = copy_root.join(".ord");
     copy_dir(&built.sor_dir(), &copy_sor);
     let (expected, needle) = tamper(case, &built, &copy_sor, key, repository);
 
@@ -793,14 +788,14 @@ fn run_case(
     Ok(())
 }
 
-/// A keypair and `.sor` skeleton made once per test binary: copies of it are
+/// A keypair and `.ord` skeleton made once per test binary: copies of it are
 /// byte-identical to what `Repo::init` and the first recorded Operation would
 /// persist, without repeating key generation or durable-write cost per shard.
 fn shared_fixture() -> &'static (KeyPair, TestDir, PathBuf, Vec<u8>) {
     static FIXTURE: LazyLock<(KeyPair, TestDir, PathBuf, Vec<u8>)> = LazyLock::new(|| {
         let key = KeyPair::generate(PROFILE).unwrap();
         let dir = TestDir::new("prop-git-verify-template");
-        let sor_dir = dir.path().join(".sor");
+        let sor_dir = dir.path().join(".ord");
         let repository = {
             let repo = Repo::init(dir.path(), ALG, PROFILE).unwrap();
             repo.config().repository.to_vec()
@@ -835,15 +830,13 @@ fn verify_config(shard: usize, cases: u32) -> ProptestConfig {
     config
 }
 
-const VERIFY_SHARD_OFFSET: usize = 6;
-
 fn verify_catches_tampered_bridge_records_shard(shard: usize) {
     let cases = u32::try_from(
         crate::common::shard_indices_with_offset(
             crate::common::cases(CASES),
             shard,
             VERIFY_SHARD_SEEDS.len(),
-            VERIFY_SHARD_OFFSET,
+            crate::common::shard_offset("prop_git_verify"),
         )
         .len(),
     )

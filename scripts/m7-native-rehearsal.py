@@ -150,11 +150,15 @@ def cargo_step(
     test_target: str,
     filter_text: str | None,
     timeout_seconds: int = 900,
+    skip_filters: tuple[str, ...] = (),
 ) -> Step:
     argv = ["cargo", "test", "--locked", "-p", package, "--test", test_target]
     if filter_text:
         argv.append(filter_text)
-    argv.extend(["--", "--test-threads=1"])
+    argv.append("--")
+    for skip_filter in skip_filters:
+        argv.extend(["--skip", skip_filter])
+    argv.append("--test-threads=1")
     return Step(step_id, tuple(argv), timeout_seconds, "cargo-test")
 
 
@@ -225,19 +229,19 @@ def rehearsal_cases(lane: str, runner: str, archive_root: Path, ord_path: Path |
                     cargo_step(
                         "hosted-disabled-unenrolled-cli",
                         "pqvcs-cli",
-                        "cli_integration",
+                        "cli_core_integration",
                         "hosted_disable_sync_preserves_local_cli_and_offline_proof_verification",
                     ),
                     cargo_step(
                         "m6-complete-exit-journey",
                         "pqvcs-server-sim",
-                        "integration",
+                        "sim_kernel",
                         "m6_journey_complete_exit_path_rehearsal",
                     ),
                     cargo_step(
                         "m6-pilot-walkthrough",
                         "pqvcs-server-sim",
-                        "integration",
+                        "sim_kernel",
                         "m6_pilot_internal_synthetic_walkthrough_records_g2_evidence",
                         900,
                     ),
@@ -251,14 +255,14 @@ def rehearsal_cases(lane: str, runner: str, archive_root: Path, ord_path: Path |
                     cargo_step(
                         "m7-protected-service-journey",
                         "pqvcs-hosted-service",
-                        "m7_protected_journey",
-                        "protected_agent_journey_across_two_roster_rotation_cuts",
+                        "integration",
+                        "m7_protected_journey::protected_agent_journey_across_two_roster_rotation_cuts",
                     ),
                     cargo_step(
                         "m7-exit-cutoff-restart-drill",
                         "pqvcs-hosted-service",
-                        "exit_drill",
-                        "m7exit_cutoff_before_expiry_exit_drill",
+                        "integration",
+                        "exit_drill::m7exit_cutoff_before_expiry_exit_drill",
                     ),
                 ),
             ),
@@ -266,7 +270,7 @@ def rehearsal_cases(lane: str, runner: str, archive_root: Path, ord_path: Path |
                 "M7Q-NATIVE-LINUX-004",
                 "self-contained and object-root frozen export replay is write-free, identical, and tamper-refusing",
                 ("write-free-identical-replay", "object-root-and-self-contained-parity", "tamper-and-missing-object-rejection"),
-                (cargo_step("m6-export-replay-matrix", "pqvcs-server-sim", "integration", "m6_export_"),),
+                (cargo_step("m6-export-replay-matrix", "pqvcs-server-sim", "sim_kernel", "m6_export_"),),
             ),
         ]
 
@@ -289,25 +293,25 @@ def rehearsal_cases(lane: str, runner: str, archive_root: Path, ord_path: Path |
                 "native journey compares unenrolled disabled outage and cancelled local paths",
                 ("unenrolled-local-path", "disabled-preserves-pin", "outage-trace-identical", "cancelled-cutoff-exact"),
                 (
-                    cargo_step("m6-journey", "pqvcs-server-sim", "integration", "m6_journey_complete_exit_path_rehearsal", 600),
+                    cargo_step("m6-journey", "pqvcs-server-sim", "sim_kernel", "m6_journey_complete_exit_path_rehearsal", 600),
                     cargo_step(
                         "m6-pilot",
                         "pqvcs-server-sim",
-                        "integration",
+                        "sim_kernel",
                         "m6_pilot_internal_synthetic_walkthrough_records_g2_evidence",
                         600,
                     ),
                     cargo_step(
                         "m6-disabled-comparison",
                         "pqvcs-server-sim",
-                        "integration",
+                        "sim_atc",
                         "m6_scope_sync_disable_preserves_policy_pin_and_stops_client_transfers",
                         300,
                     ),
                     cargo_step(
                         "hosted-disabled-unenrolled-cli",
                         "pqvcs-cli",
-                        "cli_integration",
+                        "cli_core_integration",
                         "hosted_disable_sync_preserves_local_cli_and_offline_proof_verification",
                         300,
                     ),
@@ -321,19 +325,26 @@ def rehearsal_cases(lane: str, runner: str, archive_root: Path, ord_path: Path |
                     cargo_step(
                         "m7-protected-journey",
                         "pqvcs-hosted-service",
-                        "m7_protected_journey",
-                        "protected_agent_journey_across_two_roster_rotation_cuts",
+                        "integration",
+                        "m7_protected_journey::protected_agent_journey_across_two_roster_rotation_cuts",
                         900,
                     ),
-                    cargo_step("hosted-lifecycle", "pqvcs-hosted-service", "lifecycle", None, 900),
-                    cargo_step("hosted-exit", "pqvcs-hosted-service", "exit_drill", None, 900),
+                    cargo_step(
+                        "hosted-lifecycle",
+                        "pqvcs-hosted-service",
+                        "integration",
+                        "lifecycle::",
+                        900,
+                        skip_filters=("m8_lifecycle::",),
+                    ),
+                    cargo_step("hosted-exit", "pqvcs-hosted-service", "integration", "exit_drill::", 900),
                 ),
             ),
             Case(
                 "M7Q-NATIVE-WINDOWS-005",
                 "clean isolated export replay is zero-write byte-identical and tamper-evident with the host stopped",
                 ("self-contained-replay", "object-root-replay", "zero-writes-unchanged-prompts", "missing-and-altered-rejected"),
-                (cargo_step("m6-export-replay-matrix", "pqvcs-server-sim", "integration", "m6_export_", 900),),
+                (cargo_step("m6-export-replay-matrix", "pqvcs-server-sim", "sim_kernel", "m6_export_", 900),),
             ),
         ]
 

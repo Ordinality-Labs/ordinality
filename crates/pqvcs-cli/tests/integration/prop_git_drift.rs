@@ -7,7 +7,6 @@
 //! Operation_Log supplies the Mapping checks.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -15,15 +14,14 @@ use std::process::{Command, Output};
 use pqvcs_cli::git::mapping;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitId;
 use pqvcs_kernel::history::View;
-use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::cli_verify::fixture::copy_dir;
-use crate::common::{checked, OrdHarness};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::common::fixture::copy_dir_linking_objects;
+use crate::common::git::{git_ok, ord_command, ord_ok};
+use crate::common::{current_view as load_view, trimmed_text as text, OrdHarness};
+use crate::git_common::{init_git, isolate_git, test_git_shim};
 use crate::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
 };
@@ -39,8 +37,8 @@ const INJECT_UNMANAGED: Commit = 7;
 const INJECT_HEAD: Commit = 8;
 const MAIN_REF: &str = "refs/heads/main";
 const TOPIC_REF: &str = "refs/heads/topic";
-const PARKED_REF: &str = "refs/sor/parked/main/1";
-const UNMANAGED_REF: &str = "refs/sor/other";
+const PARKED_REF: &str = "refs/ord/parked/main/1";
+const UNMANAGED_REF: &str = "refs/ord/other";
 const MAIN_BRANCH: &[u8] = b"main";
 const TOPIC_BRANCH: &[u8] = b"topic";
 const PARKED_BRANCH: &[u8] = b"parked:main:1";
@@ -147,25 +145,6 @@ fn case_input() -> impl Strategy<Value = CaseInput> {
         )
 }
 
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked(git(ord, args), "git", args)
-}
-
-fn text(bytes: &[u8]) -> String {
-    std::str::from_utf8(bytes).unwrap().trim().to_owned()
-}
-
-fn ord_command(ord: &OrdHarness, args: &[&str]) -> Command {
-    let mut command = ord.command(args);
-    isolate_git(&mut command, ord);
-    command.env_remove("ORD_GIT");
-    command
-}
-
-fn ord_ok(ord: &OrdHarness, args: &[&str]) {
-    checked(ord_command(ord, args).output().unwrap(), "ord", args);
-}
-
 fn write(ord: &OrdHarness, path: &str, bytes: &[u8]) {
     let absolute = ord.work().join(path);
     fs::create_dir_all(absolute.parent().unwrap()).unwrap();
@@ -184,7 +163,7 @@ fn commit_tree(ord: &OrdHarness, parent: Option<&str>, message: &str) -> String 
 }
 
 /// Builds one synchronized repository with a head branch, a second branch,
-/// a historical parked branch, and an unmanaged `refs/sor/` ref. Cases copy
+/// a historical parked branch, and an unmanaged `refs/ord/` ref. Cases copy
 /// this template so a hundred signed setups do not cost a hundred key and
 /// object-store initializations.
 struct Template {
@@ -217,30 +196,17 @@ fn template() -> Template {
 }
 
 fn copy_template(template: &Template, seed: u64) -> OrdHarness {
-    let ord = OrdHarness::new(&format!("git-drift-case-{seed:016x}"));
-    copy_dir(&template.ord.work(), &ord.work());
-    copy_dir(&template.ord.key_dir(), &ord.key_dir());
-    copy_dir(&template.ord.sign_key_dir(), &ord.sign_key_dir());
+    let ord = OrdHarness::sharing_keys(&format!("git-drift-case-{seed:016x}"), &template.ord);
+    copy_dir_linking_objects(&template.ord.work(), &ord.work());
     ord
 }
 
 fn race_git() -> PathBuf {
-    env::var_os("NEXTEST_BIN_EXE_race_git")
-        .or_else(|| env::var_os("CARGO_BIN_EXE_race_git"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_race_git")))
+    test_git_shim("race_git")
 }
 
 fn real_git() -> PathBuf {
-    #[cfg(windows)]
-    let name = "git.exe";
-    #[cfg(not(windows))]
-    let name = "git";
-    let path = env::split_paths(&env::var_os("PATH").unwrap())
-        .map(|dir| dir.join(name))
-        .find(|path| path.is_file())
-        .expect("Git on PATH");
-    std::path::absolute(path).unwrap()
+    crate::common::git::git_executable().to_path_buf()
 }
 
 struct RaceGit {
@@ -366,10 +332,6 @@ fn git_id(hex: &str) -> GitId {
         len => panic!("unexpected Git id length {len}"),
     };
     GitId::new(format, &bytes).unwrap()
-}
-
-fn load_view(repo: &Repo, idx: &OpIndex) -> View {
-    View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap()
 }
 
 fn head_disk(ord: &OrdHarness) -> String {
@@ -888,15 +850,13 @@ const DRIFT_SHARD_SEEDS: [u64; 8] = [
     0xe730_4a9c_15b2_8d63,
 ];
 
-const DRIFT_SHARD_OFFSET: usize = 2;
-
 fn drift_never_loses_a_commit_shard(shard: usize) {
     let count = u32::try_from(
         crate::common::shard_indices_with_offset(
             crate::common::cases(CASES),
             shard,
             DRIFT_SHARD_SEEDS.len(),
-            DRIFT_SHARD_OFFSET,
+            crate::common::shard_offset("prop_git_drift"),
         )
         .len(),
     )

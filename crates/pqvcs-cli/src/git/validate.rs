@@ -260,9 +260,10 @@ pub fn validate_sync_revisions(
 /// 3. Git commit body hash matches `commit.id`
 /// 4. Commit body parses cleanly
 /// 5. Every `boundary_parents` entry has matching `ObjectFormat` and appears in `parsed.parents`
-/// 6. Non-boundary mapped parents equal `change.parents` in exact order
+/// 6. Every non-boundary parent is mapped in `mapping` and mapped parents equal `change.parents` in exact order (unmapped non-boundary parents present in `sync_git_ids` yield `ChildBeforeParent`, others yield `ParentMismatch`)
 /// 7. `ord-change` header equals `change.id` whenever present, and is required for newly exported commits
 /// 8. `commit.id` is not already claimed by a different revision in `claims`
+#[allow(clippy::too_many_arguments)]
 pub fn validate_commit_record(
     commit_id: &ObjectId,
     commit: &GitCommitRecord,
@@ -271,6 +272,7 @@ pub fn validate_commit_record(
     change: &Change,
     mapping: &Mapping,
     claims: &HashMap<GitId, ObjectId>,
+    sync_git_ids: Option<&HashSet<GitId>>,
 ) -> Result<ValidatedCommit, BridgeViolation> {
     check_object_format(
         expected_format,
@@ -316,11 +318,29 @@ pub fn validate_commit_record(
         .filter(|parent| !boundary_set.contains(*parent))
         .cloned()
         .collect();
-    let mapped_parents: Vec<ObjectId> = non_boundary_parents
-        .iter()
-        .filter_map(|parent| mapping.revision_for_git(parent).cloned())
-        .collect();
+    let mut mapped_parents = Vec::with_capacity(non_boundary_parents.len());
+    let mut unmapped_parents = Vec::new();
+    for parent in &non_boundary_parents {
+        if let Some(revision) = mapping.revision_for_git(parent) {
+            mapped_parents.push(revision.clone());
+        } else {
+            unmapped_parents.push(parent);
+        }
+    }
     if mapped_parents != change.parents {
+        return Err(BridgeViolation::ParentMismatch {
+            commit_id: commit_id.clone(),
+        });
+    }
+    if !unmapped_parents.is_empty() {
+        if let Some(sync_git_ids) = sync_git_ids {
+            if unmapped_parents
+                .iter()
+                .any(|parent| sync_git_ids.contains(*parent))
+            {
+                return Err(BridgeViolation::ChildBeforeParent);
+            }
+        }
         return Err(BridgeViolation::ParentMismatch {
             commit_id: commit_id.clone(),
         });
@@ -333,7 +353,7 @@ pub fn validate_commit_record(
             commit_id: commit_id.clone(),
         });
     }
-    if let Some(header_id) = parsed.sor_change {
+    if let Some(header_id) = parsed.ord_change {
         if header_id != change.id {
             return Err(BridgeViolation::ChangeHeaderMismatch {
                 commit_id: commit_id.clone(),
@@ -350,7 +370,7 @@ pub fn validate_commit_record(
         tree: parsed.tree,
         parents: parsed.parents,
         non_boundary_parents,
-        change_header: parsed.sor_change,
+        change_header: parsed.ord_change,
     })
 }
 
@@ -422,7 +442,7 @@ mod tests {
              committer Test <test@example.invalid> 0 +0000\n",
         );
         if let Some(id) = change_header {
-            body.push_str(&format!("sor-change {}\n", id.render()));
+            body.push_str(&format!("ord-change {}\n", id.render()));
         }
         body.push_str(&format!("\n{message}\n"));
         body.into_bytes()
@@ -485,6 +505,7 @@ mod tests {
             &child_change,
             &mapping,
             &claims,
+            None,
         )
         .unwrap();
         assert_eq!(validated.non_boundary_parents, vec![p1_git]);
@@ -517,6 +538,7 @@ mod tests {
             &change,
             &mapping,
             &claims,
+            None,
         )
         .unwrap_err();
         assert!(matches!(err, BridgeViolation::InvalidBoundaryParent { .. }));
@@ -548,6 +570,7 @@ mod tests {
             &change,
             &mapping,
             &claims,
+            None,
         )
         .unwrap_err();
         assert!(matches!(err, BridgeViolation::MissingChangeHeader { .. }));
@@ -570,6 +593,7 @@ mod tests {
             &change,
             &mapping,
             &claims,
+            None,
         )
         .unwrap();
 
@@ -592,6 +616,7 @@ mod tests {
             &change,
             &mapping,
             &claims,
+            None,
         )
         .unwrap_err();
         assert!(matches!(err, BridgeViolation::ChangeHeaderMismatch { .. }));
@@ -640,5 +665,179 @@ mod tests {
             validate_sync_revisions(op_type::GIT_EXPORT, &export_sync_bad, &[]),
             Err(BridgeViolation::InvalidSyncRevisions { .. })
         ));
+    }
+
+    #[test]
+    fn rejects_unmapped_non_boundary_parents_and_preserves_order_diagnostics() {
+        let mut mapping = Mapping::empty();
+        let mut claims = HashMap::new();
+        let mut format = Some(FORMAT);
+
+        let mapped_rev = oid(1);
+        let mapped_body = make_body(FORMAT, &[], None, "mapped parent");
+        let mapped_git = git_object_id(FORMAT, GitObjectType::Commit, &mapped_body);
+        let mapped_rec = GitCommitRecord::new(
+            mapped_git.clone(),
+            mapped_body,
+            mapped_rev.clone(),
+            Origin::Observed,
+            vec![],
+        )
+        .unwrap();
+        mapping.add_commit(&oid(11), &mapped_rec);
+        claims.insert(mapped_git.clone(), mapped_rev.clone());
+
+        let unmapped_parent = GitId::new(FORMAT, &[0x42; 20]).unwrap();
+        let in_sync_parent = GitId::new(FORMAT, &[0x43; 20]).unwrap();
+
+        // 1. Sole unmapped non-boundary parent with sync_git_ids = None -> ParentMismatch.
+        let root_change = make_change(2, vec![]);
+        let forged_body = make_body(
+            FORMAT,
+            std::slice::from_ref(&unmapped_parent),
+            None,
+            "forged",
+        );
+        let forged_git = git_object_id(FORMAT, GitObjectType::Commit, &forged_body);
+        let forged_rec = GitCommitRecord::new(
+            forged_git.clone(),
+            forged_body.clone(),
+            oid(2),
+            Origin::Observed,
+            vec![],
+        )
+        .unwrap();
+        let err = validate_commit_record(
+            &oid(12),
+            &forged_rec,
+            &mut format,
+            Some(Origin::Observed),
+            &root_change,
+            &mapping,
+            &claims,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(err, BridgeViolation::ParentMismatch { .. }));
+
+        // 2. Sole unmapped non-boundary parent absent from sync_git_ids -> ParentMismatch.
+        let sync_git_ids: HashSet<GitId> =
+            [forged_git, in_sync_parent.clone()].into_iter().collect();
+        let err = validate_commit_record(
+            &oid(12),
+            &forged_rec,
+            &mut format,
+            Some(Origin::Observed),
+            &root_change,
+            &mapping,
+            &claims,
+            Some(&sync_git_ids),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BridgeViolation::ParentMismatch { .. }));
+
+        // 3. Same unmapped parent recorded in boundary_parents -> Ok.
+        let boundary_rec = GitCommitRecord::with_boundary_parents(
+            git_object_id(FORMAT, GitObjectType::Commit, &forged_body),
+            forged_body,
+            oid(2),
+            Origin::Observed,
+            vec![],
+            vec![unmapped_parent.clone()],
+        )
+        .unwrap();
+        let validated = validate_commit_record(
+            &oid(13),
+            &boundary_rec,
+            &mut format,
+            Some(Origin::Observed),
+            &root_change,
+            &mapping,
+            &claims,
+            Some(&sync_git_ids),
+        )
+        .unwrap();
+        assert!(validated.non_boundary_parents.is_empty());
+
+        // 4. Unmapped parent present in sync_git_ids with empty change.parents -> ChildBeforeParent.
+        let ooo_body = make_body(FORMAT, std::slice::from_ref(&in_sync_parent), None, "ooo");
+        let ooo_git = git_object_id(FORMAT, GitObjectType::Commit, &ooo_body);
+        let ooo_rec =
+            GitCommitRecord::new(ooo_git, ooo_body, oid(3), Origin::Observed, vec![]).unwrap();
+        let err = validate_commit_record(
+            &oid(14),
+            &ooo_rec,
+            &mut format,
+            Some(Origin::Observed),
+            &root_change,
+            &mapping,
+            &claims,
+            Some(&sync_git_ids),
+        )
+        .unwrap_err();
+        assert_eq!(err, BridgeViolation::ChildBeforeParent);
+
+        // 5. Out-of-order sync record with non-empty change.parents -> ParentMismatch first.
+        let child_with_parent = make_change(3, vec![oid(99)]);
+        let err = validate_commit_record(
+            &oid(14),
+            &ooo_rec,
+            &mut format,
+            Some(Origin::Observed),
+            &child_with_parent,
+            &mapping,
+            &claims,
+            Some(&sync_git_ids),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BridgeViolation::ParentMismatch { .. }));
+
+        // 6. Valid mapped parent combined with an extra unmapped non-boundary parent -> ParentMismatch.
+        let mixed_change = make_change(4, vec![mapped_rev]);
+        let mixed_body = make_body(
+            FORMAT,
+            &[mapped_git.clone(), unmapped_parent],
+            None,
+            "mixed forged",
+        );
+        let mixed_git = git_object_id(FORMAT, GitObjectType::Commit, &mixed_body);
+        let mixed_rec =
+            GitCommitRecord::new(mixed_git, mixed_body, oid(4), Origin::Observed, vec![]).unwrap();
+        let err = validate_commit_record(
+            &oid(15),
+            &mixed_rec,
+            &mut format,
+            Some(Origin::Observed),
+            &mixed_change,
+            &mapping,
+            &claims,
+            Some(&sync_git_ids),
+        )
+        .unwrap_err();
+        assert!(matches!(err, BridgeViolation::ParentMismatch { .. }));
+
+        // 7. Valid mapped parent combined with an extra unmapped parent in sync_git_ids -> ChildBeforeParent.
+        let mixed_ooo_body = make_body(FORMAT, &[mapped_git, in_sync_parent], None, "mixed ooo");
+        let mixed_ooo_git = git_object_id(FORMAT, GitObjectType::Commit, &mixed_ooo_body);
+        let mixed_ooo_rec = GitCommitRecord::new(
+            mixed_ooo_git,
+            mixed_ooo_body,
+            oid(5),
+            Origin::Observed,
+            vec![],
+        )
+        .unwrap();
+        let err = validate_commit_record(
+            &oid(16),
+            &mixed_ooo_rec,
+            &mut format,
+            Some(Origin::Observed),
+            &mixed_change,
+            &mapping,
+            &claims,
+            Some(&sync_git_ids),
+        )
+        .unwrap_err();
+        assert_eq!(err, BridgeViolation::ChildBeforeParent);
     }
 }

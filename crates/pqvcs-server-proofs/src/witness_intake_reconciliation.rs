@@ -32,7 +32,18 @@ use pqvcs_server_foundation::storage::{
 use pqvcs_server_foundation::time::TimeIntervalMs;
 use pqvcs_wire::roster_transition::VerifiedRosterEpoch;
 
-pub use pqvcs_wire::witness_intake_reconciliation::*;
+pub use pqvcs_wire::witness_intake_reconciliation::{
+    checked_age_interval, classify_age, classify_point_age, evaluate_canonical_state_bytes,
+    inc_u64, link_status_and_intersection, quorum_head_indices, quorum_intersection_size,
+    uncovered_obligation_count, validate_check, validate_clock_matches_head, validate_native_id,
+    validate_obligation, validate_persistent_relationships, CheckClock, DurableState, HeadEvidence,
+    IntakeObligation, MonitorCheckQuorum, ObligationClock, ObligationCoverage, ObligationKey,
+    ObligationRecord, PairClock, ProtectedWriteDecision, ProtectedWriteEvaluation,
+    ProtectedWriteRefusal, QuorumLinkStatus, ReconciliationClockStatus, ReconciliationError,
+    WitnessIntakeReconciliationPin, WitnessedPairHead, MAX_GOSSIP_EVIDENCE_PER_HEAD,
+    MAX_ORIGIN_BYTES, MAX_ROSTER_OPERATORS, MAX_STATE_BYTES, MAX_TRACKED_HEADS,
+    MAX_TRACKED_OBLIGATIONS, SHA256_ROOT_BYTES, TAG,
+};
 
 /// Storage object layout for one reconciliation client.
 #[derive(Debug, Clone, PartialEq, Eq)]

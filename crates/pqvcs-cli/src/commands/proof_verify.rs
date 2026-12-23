@@ -102,7 +102,7 @@ fn validate_read_only(path: &Path) -> Result<(), CliError> {
 }
 
 fn read_repo_config(repo: &Path) -> Result<Option<Config>, CliError> {
-    let config_path = repo.join(".sor").join("config");
+    let config_path = repo.join(".ord").join("config");
     let bytes = match regular_file::read_bounded(&config_path, MAX_REPO_CONFIG_BYTES) {
         Ok(BoundedFile::Bytes(bytes)) => bytes,
         Ok(BoundedFile::NotFound) => return Ok(None),
@@ -545,7 +545,7 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 }
             }
         }
-        let objects_dir = repo.join(".sor").join("objects");
+        let objects_dir = repo.join(".ord").join("objects");
         match fs::metadata(&objects_dir) {
             Ok(_) => {
                 validate_read_only(&objects_dir)?;
@@ -678,7 +678,7 @@ mod tests {
         assert_eq!(candidate_object_id(&flat), Some(digest));
 
         let (shard, rest) = hex_digest.split_at(2);
-        let sharded = PathBuf::from("/tmp/repo/.sor/objects/sha384")
+        let sharded = PathBuf::from("/tmp/repo/.ord/objects/sha384")
             .join(shard)
             .join(rest);
         assert_eq!(candidate_object_id(&sharded), Some(digest));
@@ -774,10 +774,10 @@ mod tests {
         let dir = TempDir::new("repo-config");
         assert!(read_repo_config(&dir.0).unwrap().is_none());
 
-        let sor_dir = dir.0.join(".sor");
-        fs::create_dir_all(&sor_dir).unwrap();
+        let ord_dir = dir.0.join(".ord");
+        fs::create_dir_all(&ord_dir).unwrap();
         fs::write(
-            sor_dir.join("config"),
+            ord_dir.join("config"),
             vec![b'a'; (MAX_REPO_CONFIG_BYTES + 1) as usize],
         )
         .unwrap();
@@ -790,7 +790,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn auxiliary_loaders_reject_fifos_and_symlinks_without_blocking() {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
         let dir = TempDir::new("unix-nonregular");
@@ -798,7 +797,7 @@ mod tests {
         fs::write(&regular, b"data").unwrap();
 
         let fifo = dir.0.join("input.fifo");
-        mkfifoat(CWD, &fifo, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&fifo, "0600");
         let link = dir.0.join("input.link");
         symlink(&regular, &link).unwrap();
 
@@ -822,12 +821,12 @@ mod tests {
             Err(CliError::Io { .. })
         ));
 
-        // `.sor/config` rejects FIFO and symlink without blocking.
+        // `.ord/config` rejects FIFO and symlink without blocking.
         let repo = dir.0.join("repo");
-        let sor_dir = repo.join(".sor");
-        fs::create_dir_all(&sor_dir).unwrap();
-        let cfg = sor_dir.join("config");
-        mkfifoat(CWD, &cfg, Mode::RUSR | Mode::WUSR).unwrap();
+        let ord_dir = repo.join(".ord");
+        fs::create_dir_all(&ord_dir).unwrap();
+        let cfg = ord_dir.join("config");
+        crate::mkfifo_for_test(&cfg, "0600");
         assert!(matches!(
             read_repo_config(&repo),
             Err(CliError::Io { source, .. }) if source.kind() == std::io::ErrorKind::InvalidData
