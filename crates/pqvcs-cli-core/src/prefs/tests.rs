@@ -26,6 +26,9 @@ impl Drop for TestDir {
 #[test]
 fn preferences_parse_render_and_roundtrip() {
     let mut prefs = Preferences::new();
+    prefs
+        .set(PrefKey::CoreEditor, "code --wait".to_owned())
+        .unwrap();
     prefs.set(PrefKey::MergeTool, "meld".to_owned()).unwrap();
     prefs
         .set(PrefKey::LogDefaultRevset, "@-".to_owned())
