@@ -32,6 +32,8 @@ use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::wc::checkout;
+use crate::wc::overlay::ScanOverlayStore;
+use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
@@ -101,33 +103,33 @@ fn merge_with_terminal(
     }
     let message = if args.message.is_none() && is_terminal {
         let prompt = {
-            let repo = ctx.open_repo(LockMode::Write)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             refuse_git_in_progress(&repo, args.force)?;
-            let mut idx = super::open_index_write(&repo)?;
-            let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
+            let idx = super::open_index_read_only(&repo)?;
+            let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
+            let simulated_view = if idx.current_view().is_some() {
+                let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
+                scan.changed.map(|(view, _)| view)
+            } else {
+                None
+            };
+            let view = match simulated_view {
+                Some(view) => view,
+                None => load_current_view(&overlay, &idx)?,
+            };
 
-            let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
-            print_snapshot_warnings(&report);
-            let snapshot_op = report.op.clone();
-
-            match prepare_merge_prompt(&repo, &idx, args)
-                .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
-            {
-                Some(template) => template,
-                None => {
-                    return apply_merge_locked(
-                        &repo,
-                        &mut idx,
-                        &signer,
-                        args,
-                        None,
-                        snapshot_op.as_ref(),
-                    );
-                }
+            match prepare_merge_prompt(&repo, &overlay, &idx, &view, args)? {
+                Some(template) => Some((editor::resolve_editor_for_repo(&repo)?, template)),
+                None => None,
             }
         };
-        // `repo` and its write lock are dropped before spawning the editor.
-        Some(editor::prompt_message(&prompt)?)
+        // `repo` and its read lock are dropped before spawning the editor.
+        match prompt {
+            Some((editor_spec, template)) => {
+                Some(editor::prompt_message_with(&editor_spec, &template)?)
+            }
+            None => None,
+        }
     } else {
         args.message.clone()
     };
@@ -257,20 +259,19 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
 /// Checks whether a merge will create a real multi-parent merge commit and, if
 /// so, builds the pre-filled editor comment template listing parents and any
 /// conflicted paths. Returns `Ok(None)` for `UpToDate` or fast-forward cases.
+///
+/// Runs purely against `store` (typically an in-memory [`ScanOverlayStore`]) so
+/// no objects are persisted to `.ord/objects`.
 fn prepare_merge_prompt(
     repo: &Repo,
+    store: &dyn ObjectStore,
     idx: &OpIndex,
+    view: &View,
     args: &MergeArgs,
 ) -> Result<Option<String>, CliError> {
-    let view = load_current_view(repo.store(), idx)?;
-    let wc_change = load_change(repo.store(), &view.working_copy)?;
-    let resolved = dedup_preserving_order(resolve_revisions(
-        repo,
-        repo.store(),
-        idx,
-        &view,
-        &args.revisions,
-    )?);
+    let wc_change = load_change(store, &view.working_copy)?;
+    let resolved =
+        dedup_preserving_order(resolve_revisions(repo, store, idx, view, &args.revisions)?);
     if resolved.is_empty() {
         return Err(CliError::Integrate(
             "merge requires at least one revision".to_owned(),
@@ -278,77 +279,68 @@ fn prepare_merge_prompt(
     }
 
     let hash_alg = repo.config().hash;
-    let batch = repo.store().batch();
+    let mut cache = TreeCache::new(store);
+    let mut clean_trees: HashSet<ObjectId> = HashSet::new();
 
-    let out = {
-        let mut cache = TreeCache::new(&batch);
-        let mut clean_trees: HashSet<ObjectId> = HashSet::new();
+    let (parents, single_arg_mode) = resolve_merge_parents(store, view, &wc_change, resolved)?;
 
-        let (parents, single_arg_mode) =
-            resolve_merge_parents(&batch, &view, &wc_change, resolved)?;
-
-        if single_arg_mode {
-            if let (Some(ours), Some(theirs)) = (parents.first(), parents.get(1)) {
-                if ours == theirs {
+    if single_arg_mode {
+        if let (Some(ours), Some(theirs)) = (parents.first(), parents.get(1)) {
+            if ours == theirs {
+                return Ok(None);
+            }
+            if !args.no_ff {
+                let ours_ancestors = revset::ancestors_of_with(store, [ours.clone()])?;
+                if ours_ancestors.contains(theirs) {
                     return Ok(None);
                 }
-                if !args.no_ff {
-                    let ours_ancestors = revset::ancestors_of_with(&batch, [ours.clone()])?;
-                    if ours_ancestors.contains(theirs) {
-                        return Ok(None);
-                    }
-                    let theirs_ancestors = revset::ancestors_of_with(&batch, [theirs.clone()])?;
-                    if theirs_ancestors.contains(ours) {
-                        return Ok(None);
-                    }
+                let theirs_ancestors = revset::ancestors_of_with(store, [theirs.clone()])?;
+                if theirs_ancestors.contains(ours) {
+                    return Ok(None);
                 }
             }
         }
+    }
 
-        let parents = dedup_preserving_order(parents);
-        if parents.len() < 2 {
-            return Err(CliError::Integrate(
-                "merge requires at least two distinct revisions".to_owned(),
-            ));
-        }
+    let parents = dedup_preserving_order(parents);
+    if parents.len() < 2 {
+        return Err(CliError::Integrate(
+            "merge requires at least two distinct revisions".to_owned(),
+        ));
+    }
 
-        for parent_id in &parents {
-            let change = load_change(&batch, parent_id)?;
-            ensure_no_existing_conflicts(
-                &mut cache,
-                &mut clean_trees,
-                parent_id,
-                &change,
-                &view.working_copy,
-                "merge",
-            )?;
-        }
+    for parent_id in &parents {
+        let change = load_change(store, parent_id)?;
+        ensure_no_existing_conflicts(
+            &mut cache,
+            &mut clean_trees,
+            parent_id,
+            &change,
+            &view.working_copy,
+            "merge",
+        )?;
+    }
 
-        let (_, conflicted_paths) = merge_parent_trees(&mut cache, hash_alg, &parents)?;
-        let mut out = String::from(
-            "\n# Please enter the description for this merge. Lines starting\n\
-             # with '#' will be ignored, and an empty message aborts the merge.\n#\n\
-             # Merging parents:\n",
-        );
-        for parent_id in &parents {
-            let change = load_change(&batch, parent_id)?;
-            let change_prefix: String = change.id.render().chars().take(8).collect();
-            out.push_str(&format!(
-                "#   {} ({change_prefix})\n",
-                rev_prefix(parent_id)
-            ));
+    let (_, conflicted_paths) = merge_parent_trees(&mut cache, hash_alg, &parents)?;
+    let mut out = String::from(
+        "\n# Please enter the description for this merge. Lines starting\n\
+         # with '#' will be ignored, and an empty message aborts the merge.\n#\n\
+         # Merging parents:\n",
+    );
+    for parent_id in &parents {
+        let change = load_change(store, parent_id)?;
+        let change_prefix: String = change.id.render().chars().take(8).collect();
+        out.push_str(&format!(
+            "#   {} ({change_prefix})\n",
+            rev_prefix(parent_id)
+        ));
+    }
+    if !conflicted_paths.is_empty() {
+        out.push_str("#\n# Conflicts:\n");
+        for path in &conflicted_paths {
+            out.push_str(&format!("#   {}\n", escape(path)));
         }
-        if !conflicted_paths.is_empty() {
-            out.push_str("#\n# Conflicts:\n");
-            for path in &conflicted_paths {
-                out.push_str(&format!("#   {}\n", escape(path)));
-            }
-        }
-        out
-    };
-    // Discard any staged preview trees; `compute_merge` writes and flushes its
-    // own batch after the editor returns.
-    drop(batch);
+    }
     Ok(Some(out))
 }
 

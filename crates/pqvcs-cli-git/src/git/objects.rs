@@ -162,6 +162,34 @@ pub fn read_blob_source(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8
 const CAT_FILE_HEADER_LIMIT: usize = 128;
 const CAT_FILE_OBJECT_LIMIT: u64 = 256 * 1024 * 1024;
 
+#[cfg(test)]
+std::thread_local! {
+    static CAT_FILE_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CAT_FILE_BLOB_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_cat_file_read(kind: GitObjectType) {
+    match kind {
+        GitObjectType::Tree => {
+            CAT_FILE_TREE_READS.with(|count| count.set(count.get().saturating_add(1)));
+        }
+        GitObjectType::Blob => {
+            CAT_FILE_BLOB_READS.with(|count| count.set(count.get().saturating_add(1)));
+        }
+        _ => {}
+    }
+}
+
+/// Resets and returns `(tree_reads, blob_reads)` recorded by [`CatFile::read`]
+/// on the current thread.
+#[cfg(test)]
+pub(in crate::git) fn take_cat_file_read_counts() -> (usize, usize) {
+    let trees = CAT_FILE_TREE_READS.with(|count| count.replace(0));
+    let blobs = CAT_FILE_BLOB_READS.with(|count| count.replace(0));
+    (trees, blobs)
+}
+
 /// A reader backed by a single Git cat-file batch process.
 #[derive(Debug)]
 pub struct CatFile {
@@ -192,7 +220,12 @@ impl CatFile {
         writeln!(self.batch, "{hex}")
             .and_then(|()| self.batch.flush())
             .map_err(|_| CliError::GitData("could not send cat-file request"))?;
-        read_cat_file_response(&mut self.batch, hex.as_bytes())
+        let response = read_cat_file_response(&mut self.batch, hex.as_bytes())?;
+        #[cfg(test)]
+        if let Some((kind, _)) = &response {
+            record_cat_file_read(*kind);
+        }
+        Ok(response)
     }
 }
 
@@ -572,7 +605,8 @@ mod tests {
     impl Scratch {
         fn new() -> Self {
             let random = hex::encode(ChangeId::random().unwrap().0);
-            let path = std::env::temp_dir().join(format!("sor-git-objects-{random}"));
+            let path =
+                pqvcs_cli_core::test_tmp::temp_root().join(format!("sor-git-objects-{random}"));
             fs::create_dir(&path).unwrap();
             Self(path)
         }

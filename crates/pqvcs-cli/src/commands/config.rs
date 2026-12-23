@@ -5,9 +5,9 @@
 //! initialization and hook keys are accepted and only `max_new_file_size`,
 //! `git_provenance_trailers`, `mergetool`, `pre_save_hook`,
 //! `allow_tracked_pre_save_hook`, and `git_pre_commit_hook` are mutable. User
-//! preferences (`merge.tool`, `merge.tool_cmd`, `log.default_revset`,
-//! `log.template`, `agent.default_name`, `agent.default_hours`,
-//! `agent.default_scope`, `agent.deny_paths`,
+//! preferences (`core.editor`, `merge.tool`, `merge.tool_cmd`,
+//! `log.default_revset`, `log.template`, `agent.default_name`,
+//! `agent.default_hours`, `agent.default_scope`, `agent.deny_paths`,
 //! `agent.profile.<name>.<name|hours|scope|deny_paths>`,
 //! `alias.<name>`, `revset-alias.<name>`) live in separate user-global and
 //! repository-local preference files written atomically.
@@ -15,7 +15,7 @@
 use clap::{Args, Subcommand};
 use pqvcs_kernel::crypto::keys::Profile;
 
-use crate::commands::{mergetool, RunContext};
+use crate::commands::{editor, mergetool, RunContext};
 use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::prefs::{
@@ -551,6 +551,7 @@ fn validate_pref_value(
     let key_str = key.as_key_string();
     crate::prefs::validate_raw_value(&key_str, value)?;
     match key {
+        PrefKey::CoreEditor => editor::validate_editor_value(value),
         PrefKey::MergeTool => mergetool::validate_tool(value, existing_tool_cmd),
         PrefKey::MergeToolCmd => mergetool::validate_tool_cmd(value),
         PrefKey::LogDefaultRevset => {

@@ -178,6 +178,9 @@ pub enum CliError {
     /// `ord rebase`, `ord merge`, or `ord duplicate` failed.
     #[error("{0}")]
     Integrate(String),
+    /// `ord apply` failed to parse, validate, or apply a patch.
+    #[error("{0}")]
+    Apply(String),
     /// Launching or reading the interactive description editor failed.
     #[error("{0}")]
     Editor(String),
@@ -351,6 +354,7 @@ impl CliError {
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
+            Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
             Self::Key(_) => "key_error",

@@ -108,7 +108,7 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 - `ord key list` and `ord key export`;
 - `ord git mapping`;
 - `ord resolve --list` and `ord resolve --extract`;
-- `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`) and `ord gc --dry-run`;
+- `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord apply --check`, `ord apply --dry-run`, and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
 `ord version`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (the latter two can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
@@ -353,6 +353,22 @@ ord restore --from <Change_ID prefix> <path>
 ```
 
 Restore can also print `unmaterialized <path>` and `pending <path>` lines when checkout cannot write a path now.
+
+### `ord apply [-p <N>] [--reverse] [--check] [--dry-run | -n] [--3way] [--save [-m <message>] [--no-verify]] [--force] [--json] [<patch>...]`
+
+Applies one or more unified diff patches natively to the working copy without spawning external `patch(1)` or `git apply` processes. Pass `-` or omit `<patch>` to read from standard input.
+
+Flags:
+
+- `-p <N>` / `--strip <N>`: strip `<N>` leading path components from patch paths (default `1`).
+- `--reverse`: apply hunks in reverse (invert additions, deletions, and file creation/deletion). Note that `-R` is reserved for the global `--repository` flag.
+- `--check` / `-n` / `--dry-run`: simulate patch application under a read lock without mutating `.ord` or writing to disk.
+- `--3way`: when a hunk does not match exactly, synthesize a 3-way merge and record unresolved hunks as `EntryKind::Conflict` entries resolvable with `ord resolve` instead of writing `.rej` or `.orig` files.
+- `--save` (with optional `-m <message>` and `--no-verify` for human device signers): describe and save the applied change in a single signed save operation that `ord undo` reverses cleanly.
+- `--force`: allow apply during an active Git operation.
+- `--json`: emit a machine-readable JSON envelope (`ordinality.cli.v1`) with file statuses, hunk counts, conflict paths, and operation IDs.
+
+Every target path is validated before any mutation (rejecting absolute paths, `..` traversal, NUL bytes, `.ord`/`.git` aliases, Windows-unportable names, and out-of-scope agent delegation paths).
 
 ### `ord undo [--op <Op_ID prefix>] [--dry-run | -n] [--force]`
 
