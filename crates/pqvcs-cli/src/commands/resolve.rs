@@ -363,7 +363,7 @@ fn render_conflict_list(
     raw_paths: &[PathBuf],
 ) -> Result<String, CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let target = load_target_revision(&repo, &idx, rev_expr)?;
     let conflicts = conflict_entries(&target.flat);
     if conflicts.is_empty() {
@@ -487,7 +487,7 @@ fn extract_side(
         ));
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), raw_paths)?;
     let Some(req_path) = paths.first() else {
         return Err(CliError::Resolve(
@@ -574,7 +574,7 @@ fn apply_resolution(
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     let paths = if all {
@@ -835,7 +835,7 @@ fn apply_tool_workflow(
     let (mut current_target_rev, is_wc, resolved_paths, snapshot_op) = {
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
-        let (mut idx, _) = OpIndex::open(&repo)?;
+        let mut idx = super::open_index_write(&repo)?;
         let signer = current_signer(&repo, &key_store, SystemClock.now())?;
         let paths = if all {
             Vec::new()
@@ -964,7 +964,7 @@ fn prepare_tool_file(
     path: &[u8],
 ) -> Result<PreparedToolFile, CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     let target = load_revision_by_id(&repo, &idx, target_rev)?;
     let entry = target
         .flat
@@ -1048,7 +1048,7 @@ fn commit_tool_resolution(
 ) -> Result<(ObjectId, Option<CheckoutReport>), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    let mut idx = super::open_index_write(&repo)?;
     let signer = current_signer(&repo, key_store, SystemClock.now())?;
     super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 

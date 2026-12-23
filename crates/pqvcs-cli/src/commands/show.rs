@@ -14,10 +14,9 @@ use super::diff_engine::{
     self, bytes_to_json_string, diff_trees_for_paths, render_patch, render_stat, DEFAULT_CONTEXT,
 };
 use super::log::{
-    format_time, hex_prefix, open_index, prefix, print, warn_unreadable_key, Listing,
-    CHANGE_PREFIX, HEX_PREFIX,
+    format_time, hex_prefix, prefix, print, warn_unreadable_key, Listing, CHANGE_PREFIX, HEX_PREFIX,
 };
-use super::RunContext;
+use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, Json};
@@ -47,7 +46,7 @@ pub struct ShowArgs {
 /// Runs `ord show` strictly read-only.
 pub fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = open_index(&repo)?;
+    let idx = open_index_read_only(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
 
     let rev_id = resolve_single_revision(&repo, &idx, &mut listing, args.revision.as_deref())?;

@@ -9,6 +9,7 @@ mod cli_integrate;
 mod cli_provenance;
 mod cli_rehearse;
 mod cli_resolve;
+mod cli_submodule;
 mod cli_tag;
 #[allow(dead_code)]
 #[path = "../common/mod.rs"]

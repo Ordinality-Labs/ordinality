@@ -16,8 +16,8 @@ use super::diff_engine::{
     self, diff_trees_for_paths, normalize_path_filters, render_name_only, render_patch,
     render_stat, DEFAULT_CONTEXT,
 };
-use super::log::{open_index, print};
-use super::RunContext;
+use super::log::print;
+use super::{open_index_read_only, RunContext};
 use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::repo::{LockMode, Repo};
@@ -61,7 +61,7 @@ pub struct DiffArgs {
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
-    let idx = open_index(&repo)?;
+    let idx = open_index_read_only(&repo)?;
 
     let (from_rev, to_rev) = resolve_endpoints(&repo, &idx, args)?;
     let from_tree = match &from_rev {

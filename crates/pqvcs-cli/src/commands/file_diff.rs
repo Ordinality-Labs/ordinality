@@ -1,11 +1,196 @@
-//! Zero-panic line-level diff for `ord file annotate`.
+//! Zero-panic line-level diff for `ord file annotate`, `ord agent diff`, and
+//! `ord agent show`.
 //!
 //! Uses Myers' O(ND) shortest-edit-script algorithm after stripping common
 //! prefix and suffix lines, returning sorted matching `(parent_idx, child_idx)`
-//! pairs for lines unchanged between `parent` and `child`.
+//! pairs for lines unchanged between `parent` and `child`, and building
+//! unified diff hunks and insertion/deletion counts on top of those matches.
+
+use std::fmt::Write as _;
+
+use crate::wc::merge::split_lines;
+
+/// Default number of unchanged context lines around each unified diff hunk.
+pub(crate) const DEFAULT_CONTEXT_LINES: usize = 3;
 
 /// Maximum Myers edit distance before falling back to prefix/suffix matching.
 pub(crate) const MAX_EDIT_DISTANCE: usize = 4_096;
+
+/// Line-level unified diff and statistics for two UTF-8 text byte slices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TextDiff {
+    /// Number of inserted lines in `after`.
+    pub(crate) insertions: usize,
+    /// Number of deleted lines from `before`.
+    pub(crate) deletions: usize,
+    /// Formatted unified diff hunks (`@@ -a,b +c,d @@` and body lines).
+    pub(crate) hunks: String,
+}
+
+/// Computes line-level insertion/deletion counts and unified diff hunks between
+/// `before` and `after` using [`match_lines`].
+pub(crate) fn diff_text_lines(before: &[u8], after: &[u8], context: usize) -> TextDiff {
+    let old_lines = split_lines(before);
+    let new_lines = split_lines(after);
+    let matches = match_lines(&old_lines, &new_lines);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum EditOp {
+        Equal(usize, usize),
+        Delete(usize),
+        Insert(usize),
+    }
+
+    let mut ops = Vec::with_capacity(old_lines.len().saturating_add(new_lines.len()));
+    let mut old_pos = 0usize;
+    let mut new_pos = 0usize;
+    let mut insertions = 0usize;
+    let mut deletions = 0usize;
+
+    for (m_old, m_new) in matches {
+        while old_pos < m_old {
+            ops.push(EditOp::Delete(old_pos));
+            old_pos = old_pos.saturating_add(1);
+            deletions = deletions.saturating_add(1);
+        }
+        while new_pos < m_new {
+            ops.push(EditOp::Insert(new_pos));
+            new_pos = new_pos.saturating_add(1);
+            insertions = insertions.saturating_add(1);
+        }
+        ops.push(EditOp::Equal(m_old, m_new));
+        old_pos = m_old.saturating_add(1);
+        new_pos = m_new.saturating_add(1);
+    }
+    while old_pos < old_lines.len() {
+        ops.push(EditOp::Delete(old_pos));
+        old_pos = old_pos.saturating_add(1);
+        deletions = deletions.saturating_add(1);
+    }
+    while new_pos < new_lines.len() {
+        ops.push(EditOp::Insert(new_pos));
+        new_pos = new_pos.saturating_add(1);
+        insertions = insertions.saturating_add(1);
+    }
+
+    // Collect windows of `ops` indices around non-Equal runs, merging overlapping windows.
+    let mut windows: Vec<(usize, usize)> = Vec::new();
+    let mut idx = 0usize;
+    while let Some(op) = ops.get(idx) {
+        if matches!(op, EditOp::Equal(_, _)) {
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        let change_start = idx;
+        while ops
+            .get(idx)
+            .is_some_and(|item| !matches!(item, EditOp::Equal(_, _)))
+        {
+            idx = idx.saturating_add(1);
+        }
+        let change_end = idx;
+        let win_start = change_start.saturating_sub(context);
+        let win_end = change_end.saturating_add(context).min(ops.len());
+        if let Some(last) = windows.last_mut() {
+            if win_start <= last.1 {
+                last.1 = last.1.max(win_end);
+                continue;
+            }
+        }
+        windows.push((win_start, win_end));
+    }
+
+    let mut hunks = String::new();
+    for (win_start, win_end) in windows {
+        let Some(slice) = ops.get(win_start..win_end) else {
+            continue;
+        };
+        let mut old_count = 0usize;
+        let mut new_count = 0usize;
+        let mut first_old: Option<usize> = None;
+        let mut first_new: Option<usize> = None;
+
+        for op in slice {
+            match *op {
+                EditOp::Equal(oi, ni) => {
+                    if first_old.is_none() {
+                        first_old = Some(oi);
+                    }
+                    if first_new.is_none() {
+                        first_new = Some(ni);
+                    }
+                    old_count = old_count.saturating_add(1);
+                    new_count = new_count.saturating_add(1);
+                }
+                EditOp::Delete(oi) => {
+                    if first_old.is_none() {
+                        first_old = Some(oi);
+                    }
+                    old_count = old_count.saturating_add(1);
+                }
+                EditOp::Insert(ni) => {
+                    if first_new.is_none() {
+                        first_new = Some(ni);
+                    }
+                    new_count = new_count.saturating_add(1);
+                }
+            }
+        }
+
+        // Standard unified diff 1-based start line (or 0 when count == 0 at start).
+        let old_start = match first_old {
+            Some(oi) => oi.saturating_add(1),
+            None => 0,
+        };
+        let new_start = match first_new {
+            Some(ni) => ni.saturating_add(1),
+            None => 0,
+        };
+
+        let _ = writeln!(
+            hunks,
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@"
+        );
+        for op in slice {
+            match *op {
+                EditOp::Equal(oi, _) => {
+                    if let Some(line) = old_lines.get(oi) {
+                        push_diff_line(&mut hunks, ' ', line);
+                    }
+                }
+                EditOp::Delete(oi) => {
+                    if let Some(line) = old_lines.get(oi) {
+                        push_diff_line(&mut hunks, '-', line);
+                    }
+                }
+                EditOp::Insert(ni) => {
+                    if let Some(line) = new_lines.get(ni) {
+                        push_diff_line(&mut hunks, '+', line);
+                    }
+                }
+            }
+        }
+    }
+
+    TextDiff {
+        insertions,
+        deletions,
+        hunks,
+    }
+}
+
+fn push_diff_line(out: &mut String, prefix: char, line: &[u8]) {
+    out.push(prefix);
+    let text = String::from_utf8_lossy(line);
+    if let Some(stripped) = text.strip_suffix('\n') {
+        out.push_str(stripped);
+        out.push('\n');
+    } else {
+        out.push_str(&text);
+        out.push('\n');
+        out.push_str("\\ No newline at end of file\n");
+    }
+}
 
 /// Returns sorted `(parent_idx, child_idx)` pairs of matching lines between
 /// `parent` and `child`.
@@ -232,5 +417,36 @@ mod tests {
         let parent = to_slices(&["old1", "old2"]);
         let child = to_slices(&["new1", "new2", "new3"]);
         assert_eq!(match_lines(&parent, &child), Vec::new());
+    }
+
+    #[test]
+    fn diff_text_lines_renders_added_deleted_and_modified_hunks() {
+        let added = diff_text_lines(b"", b"one\ntwo\n", DEFAULT_CONTEXT_LINES);
+        assert_eq!(added.insertions, 2);
+        assert_eq!(added.deletions, 0);
+        assert_eq!(added.hunks, "@@ -0,0 +1,2 @@\n+one\n+two\n");
+
+        let deleted = diff_text_lines(b"one\ntwo\n", b"", DEFAULT_CONTEXT_LINES);
+        assert_eq!(deleted.insertions, 0);
+        assert_eq!(deleted.deletions, 2);
+        assert_eq!(deleted.hunks, "@@ -1,2 +0,0 @@\n-one\n-two\n");
+
+        let modified = diff_text_lines(b"a\nb\nc\nd\n", b"a\nB\nc\nd\ne\n", 1);
+        assert_eq!(modified.insertions, 2);
+        assert_eq!(modified.deletions, 1);
+        assert!(modified.hunks.contains("@@ -1,4 +1,5 @@\n"));
+        assert!(modified.hunks.contains("-b\n+B\n"));
+        assert!(modified.hunks.contains("+e\n"));
+    }
+
+    #[test]
+    fn diff_text_lines_marks_missing_trailing_newline() {
+        let diff = diff_text_lines(b"hello", b"world", DEFAULT_CONTEXT_LINES);
+        assert_eq!(diff.insertions, 1);
+        assert_eq!(diff.deletions, 1);
+        assert_eq!(
+            diff.hunks,
+            "@@ -1,1 +1,1 @@\n-hello\n\\ No newline at end of file\n+world\n\\ No newline at end of file\n"
+        );
     }
 }
