@@ -23,7 +23,7 @@ use proptest::prelude::*;
 
 use crate::common::git::{git_ok, git_stdin, ok, GitProbe};
 use crate::common::{self, checked, load, OrdHarness, Rng};
-use crate::git_common::{cat_file_batch_all, git, init_git, RepoTemplate};
+use crate::git_common::{cat_file_batch_all, init_git, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -1211,15 +1211,13 @@ const IMPORT_SHARD_SEEDS: [u64; 8] = [
 
 // Stagger the 13-case remainder onto shards 4..7 so it complements
 // prop_git_export (shards 0..3) and prop_git_index (shards 2..5).
-const IMPORT_SHARD_OFFSET: usize = 4;
-
 fn import_then_export_changes_nothing_in_git_shard(shard: usize) {
     let count = u32::try_from(
         common::shard_indices_with_offset(
             common::cases(100),
             shard,
             IMPORT_SHARD_SEEDS.len(),
-            IMPORT_SHARD_OFFSET,
+            common::shard_offset("prop_git_import"),
         )
         .len(),
     )

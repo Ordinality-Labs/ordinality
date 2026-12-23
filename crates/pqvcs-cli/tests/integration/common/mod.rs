@@ -606,6 +606,52 @@ pub fn shard_indices_with_offset(
     (start..u64::from(total)).step_by(shards).collect()
 }
 
+/// Canonical remainder-rotation schedule for all 22 8-way sharded property
+/// modules in `crates/pqvcs-cli/tests/integration/*.rs`.
+///
+/// Each entry is `(module_name, default_cases, offset, uses_contiguous_range)`.
+/// Complementary offsets (`o` and `(o + 4) % 8`) ensure that when
+/// `default_cases % 8 == 4` (100 cases across 8 shards), remainder cases are
+/// distributed evenly across shards 0..7 rather than stacking on shards 0..3.
+pub const SHARDED_PROPERTY_SCHEDULE: &[(&str, u32, usize, bool)] = &[
+    // Priority-100 Git subprocess-heavy modules (every shard gets 2 remainders)
+    ("prop_git_export", 100, 0, false),
+    ("prop_git_import", 100, 4, false),
+    ("prop_git_no_panic", 100, 2, true),
+    ("prop_git_smudge", 100, 6, false),
+    // Remaining cli_integration Git subprocess-heavy modules
+    ("prop_git_index", 100, 2, false),
+    ("prop_git_agent", 100, 6, false),
+    ("prop_git_clean", 100, 0, false),
+    ("prop_git_drift", 100, 4, false),
+    ("prop_git_ignore", 100, 1, false),
+    ("prop_git_objects", 100, 5, false),
+    ("prop_git_undo", 100, 3, false),
+    ("prop_git_verify", 100, 7, false),
+    ("prop_git_wc", 100, 1, false),
+    // backend_integration + cli_integration ord property modules
+    ("backend_prop_no_panic", 100, 5, true),
+    ("prop_roundtrip", 100, 0, false),
+    ("prop_unmaterialized", 100, 4, false),
+    ("prop_undo", 100, 2, false),
+    ("prop_undo_run", 100, 6, false),
+    ("prop_verify", 100, 3, false),
+    ("prop_no_escape", 256, 7, false),
+    // fault_integration modules (paired 0/4)
+    ("backend_prop_git_crash", 100, 0, false),
+    ("prop_checkout_safety", 100, 4, false),
+];
+
+/// Returns the configured remainder-rotation offset for a sharded property
+/// module listed in [`SHARDED_PROPERTY_SCHEDULE`].
+pub fn shard_offset(module: &str) -> usize {
+    SHARDED_PROPERTY_SCHEDULE
+        .iter()
+        .find(|&&(name, _, _, _)| name == module)
+        .map(|&(_, _, offset, _)| offset)
+        .unwrap_or_else(|| panic!("unknown sharded property module: {module}"))
+}
+
 /// Partitions sequential `0..total` case indices into `shards` disjoint
 /// contiguous balanced ranges without dropping or duplicating any index.
 ///

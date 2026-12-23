@@ -631,10 +631,13 @@ fn run_case(seed: u64, template: &OrdHarness) -> bool {
     import_undo_count > 0
 }
 
-const GIT_UNDO_SHARD_OFFSET: usize = 0;
-
 fn undo_reaches_across_the_bridge_shard(shard: usize) {
-    let cases = crate::common::shard_indices_with_offset(cases(), shard, 8, GIT_UNDO_SHARD_OFFSET);
+    let cases = crate::common::shard_indices_with_offset(
+        cases(),
+        shard,
+        8,
+        crate::common::shard_offset("prop_git_undo"),
+    );
     if cases.is_empty() {
         return;
     }

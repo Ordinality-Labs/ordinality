@@ -611,11 +611,10 @@ fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey) -> bool {
     redo_seen
 }
 
-const UNDO_SHARD_OFFSET: usize = 0;
-
 fn undo_restores_the_state_before_the_undone_operation_shard(shard: usize) {
     let total = common::cases(100);
-    let cases = common::shard_indices_with_offset(total, shard, 8, UNDO_SHARD_OFFSET);
+    let cases =
+        common::shard_indices_with_offset(total, shard, 8, common::shard_offset("prop_undo"));
     if cases.is_empty() {
         return;
     }
