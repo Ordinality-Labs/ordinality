@@ -39,7 +39,13 @@ TREE_PACKAGES: tuple[str, ...] = (
 )
 
 
-def run_cargo(repo_root: Path, cargo_args: list[str], cmd_args: list[str]) -> str:
+def run_cargo(
+    repo_root: Path,
+    cargo_args: list[str],
+    cmd_args: list[str],
+    *,
+    allow_online_fallback: bool = True,
+) -> str:
     cmd = ["cargo", *cmd_args[:1], *cargo_args, *cmd_args[1:]]
     proc = subprocess.run(
         cmd,
@@ -50,13 +56,38 @@ def run_cargo(repo_root: Path, cargo_args: list[str], cmd_args: list[str]) -> st
         encoding="utf-8",
         check=False,
     )
-    if proc.returncode != 0:
+    if proc.returncode == 0:
+        return proc.stdout
+
+    if allow_online_fallback and "--offline" in cmd_args:
+        online_args = [arg for arg in cmd_args if arg != "--offline"]
+        online_cmd = ["cargo", *online_args[:1], *cargo_args, *online_args[1:]]
         sys.stderr.write(
-            f"generate-firewall-graph: command failed ({proc.returncode}): {' '.join(cmd)}\n"
-            f"{proc.stderr}\n"
+            f"generate-firewall-graph: offline command failed ({proc.returncode}); "
+            f"retrying locked online: {' '.join(online_cmd)}\n"
         )
-        raise SystemExit(proc.returncode or 1)
-    return proc.stdout
+        retry = subprocess.run(
+            online_cmd,
+            cwd=repo_root,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        if retry.returncode == 0:
+            return retry.stdout
+        sys.stderr.write(
+            f"generate-firewall-graph: command failed ({retry.returncode}): {' '.join(online_cmd)}\n"
+            f"{retry.stderr}\n"
+        )
+        raise SystemExit(retry.returncode or 1)
+
+    sys.stderr.write(
+        f"generate-firewall-graph: command failed ({proc.returncode}): {' '.join(cmd)}\n"
+        f"{proc.stderr}\n"
+    )
+    raise SystemExit(proc.returncode or 1)
 
 
 def parse_tree_features(stdout: str) -> list[str]:

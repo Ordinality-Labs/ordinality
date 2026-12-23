@@ -597,6 +597,7 @@ if [[ -n "$ci_build" ]]; then
         echo "cargo-nextest is required for --ci-build." >&2
         exit 1
     fi
+    restore_sparse_registry_config
     mkdir -p "$(dirname "$archive_file")"
     step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
     if [[ -n "$test_list_json" ]]; then

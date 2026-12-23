@@ -1659,6 +1659,7 @@ try {
         throw "cargo-nextest is required for Windows CI build, lane, and shard execution."
     }
     if ($CiBuild) {
+        Restore-SparseRegistryConfig
         $archiveParent = Split-Path -Parent $ArchiveFile
         if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) {
             New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
