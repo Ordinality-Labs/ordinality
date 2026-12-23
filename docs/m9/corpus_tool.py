@@ -5,13 +5,13 @@ Subcommands:
   recover    network: recover the Trail #572 PR heads from PR timelines and
              fetch them into a scratch bare repository.
   snapshot   network: pin the current open-PR snapshot (base, heads).
-  synthetic  offline: generate the synthetic cases with Git plumbing only.
+  synthetic  offline: generate the synthetic cases deterministically.
   build      write docs/m9/corpus/manifest.json (and the thin bundle).
   check      offline: verify the committed manifest against its pins.
   replay     harness entry point: run adapters over the corpus pairs.
 
 The synthetic generator is deterministic: fixed seed, fixed identity and
-dates, and plumbing commands only (`hash-object`, `mktree`, `commit-tree`).
+dates, and direct loose Git object writing (SHA-1 + zlib).
 It never reads a working tree, so output is byte-identical on every system.
 """
 from __future__ import annotations
@@ -27,6 +27,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
+from datetime import datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -245,15 +247,42 @@ def cmd_snapshot(a):
 
 
 # ---------------------------------------------------------------- synthetic
+def _ident_line(role: str, name_key: str, email_key: str, date_key: str) -> str:
+    ts = int(datetime.fromisoformat(IDENT[date_key].replace("Z", "+00:00")).timestamp())
+    return f"{role} {IDENT[name_key]} <{IDENT[email_key]}> {ts} +0000"
+
+
+_AUTHOR_LINE = _ident_line("author", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE")
+_COMMITTER_LINE = _ident_line(
+    "committer", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_COMMITTER_DATE"
+)
+
+
 class Builder:
-    """Writes Git objects with plumbing only, so ids are system-independent."""
+    """Writes deterministic loose Git objects directly, so ids are system-independent."""
 
     def __init__(self, repo: Path):
         self.repo = repo
+        self._objects = repo / "objects"
+        self._blobs: dict[bytes, str] = {}
+        self._trees: dict[bytes, str] = {}
+
+    def _write_object(self, kind: str, payload: bytes) -> str:
+        raw = f"{kind} {len(payload)}\0".encode() + payload
+        oid = hashlib.sha1(raw).hexdigest()
+        obj_dir = self._objects / oid[:2]
+        obj_path = obj_dir / oid[2:]
+        if not obj_path.exists():
+            obj_dir.mkdir(parents=True, exist_ok=True)
+            obj_path.write_bytes(zlib.compress(raw))
+        return oid
 
     def blob(self, data: bytes) -> str:
-        return git(self.repo, "hash-object", "-w", "--stdin",
-                   input_bytes=data).stdout.decode().strip()
+        oid = self._blobs.get(data)
+        if oid is None:
+            oid = self._write_object("blob", data)
+            self._blobs[data] = oid
+        return oid
 
     def tree(self, entries: dict) -> str:
         """entries: path -> (mode, oid | bytes). Nested paths allowed."""
@@ -267,25 +296,35 @@ class Builder:
         return self._write(root)
 
     def _write(self, node: dict) -> str:
-        lines = []
-        for name, v in sorted(node.items()):
+        parts = []
+        items = sorted(
+            node.items(),
+            key=lambda kv: (kv[0].encode() + b"/") if isinstance(kv[1], dict) else kv[0].encode(),
+        )
+        for name, v in items:
             if isinstance(v, dict):
-                lines.append(f"040000 tree {self._write(v)}\t{name}")
-                continue
-            mode, val = v
-            if isinstance(val, bytes):
-                val = self.blob(val)
-            kind = "commit" if mode == "160000" else "blob"
-            lines.append(f"{mode} {kind} {val}\t{name}")
-        data = ("\n".join(lines) + "\n").encode() if lines else b""
-        return git(self.repo, "mktree", "--missing",
-                   input_bytes=data).stdout.decode().strip()
+                mode, oid = "40000", self._write(v)
+            else:
+                mode, val = v
+                oid = self.blob(val) if isinstance(val, bytes) else val
+                mode = mode.lstrip("0") or "0"
+            parts.append(f"{mode} {name}\0".encode() + bytes.fromhex(oid))
+        payload = b"".join(parts)
+        oid = self._trees.get(payload)
+        if oid is None:
+            oid = self._write_object("tree", payload)
+            self._trees[payload] = oid
+        return oid
 
     def commit(self, tree: str, parents=(), msg="c") -> str:
-        args = ["commit-tree", tree, "-m", msg]
+        header = [f"tree {tree}"]
         for p in parents:
-            args += ["-p", p]
-        return git(self.repo, *args, env=IDENT).stdout.decode().strip()
+            header.append(f"parent {p}")
+        header.append(_AUTHOR_LINE)
+        header.append(_COMMITTER_LINE)
+        body = msg if msg.endswith("\n") else msg + "\n"
+        payload = ("\n".join(header) + "\n\n" + body).encode()
+        return self._write_object("commit", payload)
 
 
 F = "100644"
@@ -475,17 +514,19 @@ def classify(repo, case) -> dict:
 
 
 def b_commit(repo, tree, parents):
-    args = ["commit-tree", tree, "-m", "order-step"]
-    for p in parents:
-        args += ["-p", p]
-    return git(repo, *args, env=IDENT).stdout.decode().strip()
+    return Builder(Path(repo)).commit(tree, parents, msg="order-step")
+
+
+def populate_synthetic(repo: Path) -> list:
+    if not (repo / "HEAD").exists():
+        run(["git", "init", "-q", "--bare", str(repo)])
+    b = Builder(repo)
+    rng = random.Random(SEED)
+    return synthetic_cases(b, rng)
 
 
 def generate_synthetic(repo: Path) -> list:
-    git(repo, "init", "-q", "--bare") if not (repo / "HEAD").exists() else None
-    b = Builder(repo)
-    rng = random.Random(SEED)
-    cases = synthetic_cases(b, rng)
+    cases = populate_synthetic(repo)
     out = []
     for c in cases:
         obs = classify(repo, c)
@@ -843,7 +884,7 @@ def cmd_replay(a):
     with tempfile.TemporaryDirectory() as d:
         repo = Path(d) / "r.git"
         run(["git", "init", "--bare", "-q", str(repo)])
-        generate_synthetic(repo)
+        populate_synthetic(repo)
         rows = replay_synthetic(man, repo, adapter)
     mism = [r for r in rows if r["expected"] != r["got"]]
     print(json.dumps({"adapter": adapter.name, "cases": len(rows), "mismatches": len(mism),
