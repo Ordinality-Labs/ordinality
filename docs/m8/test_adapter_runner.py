@@ -274,6 +274,52 @@ class CaseLoaderIntegrationTests(M8AdapterRunnerTest):
             m7q.select_m8_real_cases(tampered, "network")
         self.assertEqual(raised.exception.code, m7q.ERR_ZERO_CASES)
 
+    def test_m8_bundle_cache_isolates_mutations_and_invalidates_on_stat_change(self) -> None:
+        module1, bundle1 = m7q.load_m8_case_bundle()
+        self.assertEqual(len(bundle1["cases"]), 65)
+        bundle1["cases"].clear()
+        bundle1["registry"]["caseFragments"].clear()
+
+        module2, bundle2 = m7q.load_m8_case_bundle()
+        self.assertIs(module1, module2)
+        self.assertEqual(len(bundle2["cases"]), 65)
+        self.assertEqual(len(bundle2["registry"]["caseFragments"]), 14)
+
+        import qualify_common
+
+        real_stat_key = qualify_common.file_stat_key
+
+        def bumped_fragment_stat(path: Path):
+            key = real_stat_key(path)
+            if key is not None and path.name == "network.json":
+                return (key[0], key[1] + 1, key[2])
+            return key
+
+        with mock.patch.object(module2, "load_registry_bundle", wraps=module2.load_registry_bundle) as reload_spy:
+            with mock.patch.object(qualify_common, "file_stat_key", side_effect=bumped_fragment_stat):
+                _module3, bundle3 = m7q.load_m8_case_bundle()
+        self.assertEqual(reload_spy.call_count, 1)
+        self.assertEqual(len(bundle3["cases"]), 65)
+
+    def test_m8_check_module_cache_invalidates_on_stat_change(self) -> None:
+        import qualify_common
+
+        mod1 = m7q.load_m8_check_module()
+        mod2 = m7q.load_m8_check_module()
+        self.assertIs(mod1, mod2)
+
+        real_stat_key = qualify_common.file_stat_key
+
+        def bumped_check_stat(path: Path):
+            key = real_stat_key(path)
+            if key is not None and path == m7q.M8_CHECK_PATH:
+                return (key[0], key[1] + 1, key[2])
+            return key
+
+        with mock.patch.object(qualify_common, "file_stat_key", side_effect=bumped_check_stat):
+            mod3 = m7q.load_m8_check_module()
+        self.assertIsNot(mod1, mod3)
+
 
 class ProfileAndPinTests(M8AdapterRunnerTest):
     def test_valid_overlay_profile_exposes_only_nonsecret_public_pins(self) -> None:

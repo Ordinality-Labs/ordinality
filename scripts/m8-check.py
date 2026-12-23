@@ -39,6 +39,7 @@ from qualify_common import (  # noqa: E402
     _json_object_no_duplicates,
     _key_is_sensitive,
     bind_validators,
+    extract_m7_case_ids,
     fail,
     load_json_file,
     sha384_bytes,
@@ -434,7 +435,7 @@ def validate_evidence_schema_document(schema_doc: Any) -> dict[str, Any]:
     return root
 
 
-def validate_case_registry(registry: Any) -> dict[str, Any]:
+def validate_case_registry(registry: Any, *, _m7_case_ids_out: set[str] | None = None) -> dict[str, Any]:
     scan_for_secrets(registry, "$")
     root = require_object(registry, "$", ERR_REGISTRY)
     allowed = {
@@ -510,6 +511,7 @@ def validate_case_registry(registry: Any) -> dict[str, Any]:
     if baseline.get("manifestDigest") != sha384_file(M7_MANIFEST_PATH):
         fail(ERR_REGISTRY, "immutable M7 manifest digest changed", "$.m7Baseline.manifestDigest")
     m7_manifest = load_json_file(M7_MANIFEST_PATH, ERR_REGISTRY)
+    if _m7_case_ids_out is not None: _m7_case_ids_out.update(extract_m7_case_ids(m7_manifest, ERR_FRAGMENT))
     m7_suites = require_object(m7_manifest.get("suites"), "$.m7Baseline.suites", ERR_REGISTRY)
     if baseline.get("suiteIds") != REAL_SUITE_ORDER:
         fail(ERR_REGISTRY, "M8 overlay does not preserve the required M7 suite IDs", "$.m7Baseline.suiteIds")
@@ -710,7 +712,7 @@ def _validate_evidence_ref(value: Any, path: str, code: str = ERR_EVIDENCE) -> N
     require_digest(ref.get("digest"), f"{path}.digest", code)
 
 
-def validate_case_fragment(fragment: Any, fragment_path: str, registry: dict[str, Any]) -> dict[str, Any]:
+def validate_case_fragment(fragment: Any, fragment_path: str, registry: dict[str, Any], registered_m7_case_ids: set[str] | frozenset[str] | None = None) -> dict[str, Any]:
     scan_for_secrets(fragment, "$")
     root = require_object(fragment, "$", ERR_FRAGMENT)
     allowed = {"schema", "task", "status", "suite", "nativeSet", "mode", "ownerTask", "verificationLabel", "cases"}
@@ -819,11 +821,8 @@ def validate_case_fragment(fragment: Any, fragment_path: str, registry: dict[str
         _validate_string_set(require_array(scope.get("roles"), f"$.cases.{case_id}.scope.roles", ERR_FRAGMENT), ROLE_IDS, f"$.cases.{case_id}.scope.roles", ERR_FRAGMENT)
         inherited = require_array(case_obj.get("inheritedM7Cases"), f"$.cases.{case_id}.inheritedM7Cases", ERR_FRAGMENT)
         require_unique_strings(inherited, f"$.cases.{case_id}.inheritedM7Cases", ERR_FRAGMENT)
-        m7_manifest = load_json_file(M7_MANIFEST_PATH, ERR_FRAGMENT)
-        registered_m7_case_ids = {
-            require_string(m7_case.get("caseId"), "$.m7Baseline.cases[].caseId", ERR_FRAGMENT)
-            for m7_case in require_array(m7_manifest.get("cases"), "$.m7Baseline.cases", ERR_FRAGMENT)
-        }
+        if registered_m7_case_ids is None:
+            registered_m7_case_ids = extract_m7_case_ids(load_json_file(M7_MANIFEST_PATH, ERR_FRAGMENT), ERR_FRAGMENT)
         for inherited_id in inherited:
             inherited_text = require_string(inherited_id, f"$.cases.{case_id}.inheritedM7Cases", ERR_FRAGMENT)
             if not M7_CASE_ID_RE.fullmatch(inherited_text):
@@ -895,7 +894,8 @@ def validate_case_fragment(fragment: Any, fragment_path: str, registry: dict[str
 
 
 def load_registry_bundle(registry_path: Path = REGISTRY_PATH) -> dict[str, Any]:
-    registry = validate_case_registry(load_json_file(registry_path, ERR_REGISTRY))
+    registered_m7_case_ids: set[str] = set()
+    registry = validate_case_registry(load_json_file(registry_path, ERR_REGISTRY), _m7_case_ids_out=registered_m7_case_ids)
     validate_evidence_schema_document(load_json_file(EVIDENCE_SCHEMA_PATH, ERR_SCHEMA))
     for artifact in (TOPOLOGY_CONTRACT_PATH, TASKS_PATH, REPO / "docs" / "m8" / "test_qualification_cases.py"):
         if not artifact.is_file():
@@ -910,7 +910,7 @@ def load_registry_bundle(registry_path: Path = REGISTRY_PATH) -> dict[str, Any]:
             fail(ERR_FRAGMENT, "registered case fragment is missing", relative)
         if sha384_file(path) != fragment_ref["digest"]:
             fail(ERR_FRAGMENT, "case fragment digest does not match the registry pin", relative)
-        fragment = validate_case_fragment(load_json_file(path, ERR_FRAGMENT), relative, registry)
+        fragment = validate_case_fragment(load_json_file(path, ERR_FRAGMENT), relative, registry, registered_m7_case_ids=registered_m7_case_ids)
         if fragment["suite"] != fragment_ref["suite"] or fragment.get("nativeSet") != fragment_ref["nativeSet"]:
             fail(ERR_FRAGMENT, "case fragment identity does not match the registry entry", relative)
         if len(fragment["cases"]) != fragment_ref["caseCount"]:
