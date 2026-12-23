@@ -1179,14 +1179,14 @@ fn filter_wc_state(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     tree: &ObjectId,
-) -> Result<(), CliError> {
+) -> Result<Option<WcState>, CliError> {
     let mut state = WcState::load(repo)?;
     if !state
         .records
         .values()
         .any(|record| is_special_path_state(&record.state))
     {
-        return Ok(());
+        return Ok(None);
     }
     let mut flat = BTreeMap::new();
     flatten_tree(object_store, tree, b"", &mut flat)?;
@@ -1199,9 +1199,10 @@ fn filter_wc_state(
         }
     });
     if state.records.len() != before {
-        state.save(repo)?;
+        Ok(Some(state))
+    } else {
+        Ok(None)
     }
-    Ok(())
 }
 
 /// Summary of commits and parked refs imported from colocated Git.
@@ -1231,6 +1232,7 @@ struct Prepared {
     commits: Vec<ObjectId>,
     revisions: Vec<ObjectId>,
     parked: Vec<Parked>,
+    wc_state: Option<WcState>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1508,6 +1510,7 @@ fn prepare_import(
     };
     let git_head_changed = sync.is_none_or(|sync| state.head != sync.head) || new_head != old_head;
     let wc_parent_head_matches = wc_first_git == new_head.as_ref();
+    let mut wc_state = None;
     if git_head_changed && !repo_head_changed && !wc_parent_head_matches {
         if let Some(head_git) = &new_head {
             let parent = mapping
@@ -1546,7 +1549,7 @@ fn prepare_import(
                 },
             )?;
             working_copy = revision;
-            filter_wc_state(repo, object_store, &tree)?;
+            wc_state = filter_wc_state(repo, object_store, &tree)?;
         } else if matches!(state.head, HeadState::Unborn(_)) {
             let tree = checkout_tree_for_unborn(
                 object_store,
@@ -1570,7 +1573,7 @@ fn prepare_import(
                 },
             )?;
             working_copy = revision;
-            filter_wc_state(repo, object_store, &tree)?;
+            wc_state = filter_wc_state(repo, object_store, &tree)?;
         }
     } else if git_head_changed && repo_head_changed {
         if let Some(head_git) = &new_head {
@@ -1605,6 +1608,7 @@ fn prepare_import(
         commits,
         revisions,
         parked,
+        wc_state,
     })
 }
 
@@ -1856,6 +1860,12 @@ fn import_impl(
         std::slice::from_ref(&sync_id),
         None,
     )?;
+    if let Some(wc_state) = prepared.wc_state {
+        wc_state.save(repo)?;
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.set_wc_state(wc_state);
+        }
+    }
     for parked in &prepared.parked {
         print_parked(repo, parked)?;
     }

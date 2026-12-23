@@ -7,7 +7,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "Usage:\n  pqvcs-feature-qualification-adapter [--config build.rustc-wrapper='']\n  pqvcs-feature-qualification-adapter --lane <id> [--archive-file <path> [--extract-to <dir>] | --extracted-archive-dir <dir>] [--test-list-json <path>] [--partition count:<k>/<n>] --write-evidence <dir> [--config build.rustc-wrapper='']\n  pqvcs-feature-qualification-adapter --verify-evidence <dir>\n\nList, run and compare exact nextest evidence for the default, no-default/backend, fault-injection, and production-refusal release selectors."
+            "Usage:\n  pqvcs-feature-qualification-adapter [--config build.rustc-wrapper='']\n  pqvcs-feature-qualification-adapter --lane <id> [--archive-file <path> [--extract-to <dir>] | --extracted-archive-dir <dir>] [--test-list-json <path>] [--partition <count|hash>:<k>/<n>] --write-evidence <dir> [--config build.rustc-wrapper='']\n  pqvcs-feature-qualification-adapter --verify-evidence <dir>\n\nList, run and compare exact nextest evidence for the default, no-default/backend, fault-injection, and production-refusal release selectors."
         );
         return;
     }
