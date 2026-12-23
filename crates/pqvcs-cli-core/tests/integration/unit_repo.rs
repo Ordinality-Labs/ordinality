@@ -230,18 +230,18 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
 #[test]
 fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
     let dir = TestDir::new();
-    let sor = dir.0.join(".ord");
-    fs::create_dir(&sor).unwrap();
-    fs::write(sor.join("config"), sample().render()).unwrap();
-    fs::write(sor.join("lock"), b"").unwrap();
-    fs::write(sor.join("oplog"), b"").unwrap();
+    let ord = dir.0.join(".ord");
+    fs::create_dir(&ord).unwrap();
+    fs::write(ord.join("config"), sample().render()).unwrap();
+    fs::write(ord.join("lock"), b"").unwrap();
+    fs::write(ord.join("oplog"), b"").unwrap();
 
     let administrators = builtin_administrators_sid().unwrap();
     let paths = [
-        sor.clone(),
-        sor.join("config"),
-        sor.join("lock"),
-        sor.join("oplog"),
+        ord.clone(),
+        ord.join("config"),
+        ord.join("lock"),
+        ord.join("oplog"),
     ];
     for path in &paths {
         if let Err(error) = set_owner(path, &administrators) {
@@ -269,7 +269,7 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
         assert!(matches!(
             open,
             Err(CliError::Io { path, source })
-                if path == sor && source.kind() == io::ErrorKind::PermissionDenied
+                if path == ord && source.kind() == io::ErrorKind::PermissionDenied
         ));
     }
 }
@@ -301,7 +301,7 @@ fn lock_wait_defaults_to_30_seconds_and_the_test_variable_shortens_it() {
 }
 
 #[test]
-fn a_sor_dir_created_before_the_rename_leaves_no_temporary_directory() {
+fn an_ord_dir_created_before_the_rename_leaves_no_temporary_directory() {
     let dir = TestDir::new();
     let rival = dir.0.join(".ord");
     let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
@@ -318,7 +318,7 @@ fn a_sor_dir_created_before_the_rename_leaves_no_temporary_directory() {
 }
 
 #[test]
-fn an_empty_sor_dir_created_before_the_rename_is_not_replaced() {
+fn an_empty_ord_dir_created_before_the_rename_is_not_replaced() {
     let dir = TestDir::new();
     let rival = dir.0.join(".ord");
     let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
