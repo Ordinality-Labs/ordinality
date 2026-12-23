@@ -668,7 +668,17 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
 
-    // Defaults: pre_save_hook is null/empty, git_pre_commit_hook is false.
+    // Defaults: pre_save_hook is null/empty, allow_tracked_pre_save_hook and
+    // git_pre_commit_hook are false.
+    let get_tracked = ord.run(["config", "get", "allow_tracked_pre_save_hook"]);
+    assert_eq!(
+        get_tracked.status.code(),
+        Some(0),
+        "{}",
+        stderr(&get_tracked)
+    );
+    assert_eq!(stdout(&get_tracked), "false\n");
+
     let get_git = ord.run(["config", "get", "git_pre_commit_hook"]);
     assert_eq!(get_git.status.code(), Some(0), "{}", stderr(&get_git));
     assert_eq!(stdout(&get_git), "false\n");
@@ -685,10 +695,19 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
         "{\"schema\":\"ordinality.cli.v1\",\"command\":\"config get\",\"ok\":true,\"data\":{\"key\":\"pre_save_hook\",\"value\":null,\"mutable\":true}}\n"
     );
 
-    // Set and read back both keys.
+    // Set and read back hook keys.
     let set_hook = ord.run(["config", "set", "pre_save_hook", "echo ok"]);
     assert_eq!(set_hook.status.code(), Some(0), "{}", stderr(&set_hook));
     assert_eq!(stdout(&set_hook), "pre_save_hook = echo ok\n");
+
+    let set_tracked = ord.run(["config", "set", "allow_tracked_pre_save_hook", "true"]);
+    assert_eq!(
+        set_tracked.status.code(),
+        Some(0),
+        "{}",
+        stderr(&set_tracked)
+    );
+    assert_eq!(stdout(&set_tracked), "allow_tracked_pre_save_hook = true\n");
 
     let set_git = ord.run(["config", "set", "git_pre_commit_hook", "true"]);
     assert_eq!(set_git.status.code(), Some(0), "{}", stderr(&set_git));
@@ -702,11 +721,17 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
         "{list_text}"
     );
     assert!(
+        list_text.contains("\"allow_tracked_pre_save_hook\":true"),
+        "{list_text}"
+    );
+    assert!(
         list_text.contains("\"git_pre_commit_hook\":true"),
         "{list_text}"
     );
 
     // Invalid values are rejected without corrupting config.
+    let bad_tracked = ord.run(["config", "set", "allow_tracked_pre_save_hook", "yes"]);
+    assert_eq!(bad_tracked.status.code(), Some(1));
     let bad_bool = ord.run(["config", "set", "git_pre_commit_hook", "yes"]);
     assert_eq!(bad_bool.status.code(), Some(1));
     let bad_cmd = ord.run(["config", "set", "pre_save_hook", "   "]);
@@ -715,6 +740,17 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     // Unset restores defaults and omits optional lines from rendered config.
     let unset_hook = ord.run(["config", "unset", "pre_save_hook"]);
     assert_eq!(unset_hook.status.code(), Some(0), "{}", stderr(&unset_hook));
+    let unset_tracked = ord.run(["config", "unset", "allow_tracked_pre_save_hook"]);
+    assert_eq!(
+        unset_tracked.status.code(),
+        Some(0),
+        "{}",
+        stderr(&unset_tracked)
+    );
+    assert_eq!(
+        stdout(&unset_tracked),
+        "allow_tracked_pre_save_hook = false\n"
+    );
     let unset_git = ord.run(["config", "unset", "git_pre_commit_hook"]);
     assert_eq!(unset_git.status.code(), Some(0), "{}", stderr(&unset_git));
     assert_eq!(stdout(&unset_git), "git_pre_commit_hook = false\n");
@@ -722,6 +758,7 @@ fn config_supports_mutable_hook_keys_and_validates_values() {
     let disk = fs::read(ord.work().join(".ord/config")).unwrap();
     let parsed = Config::parse(&disk).unwrap();
     assert_eq!(parsed.pre_save_hook, None);
+    assert!(!parsed.allow_tracked_pre_save_hook);
     assert!(!parsed.git_pre_commit_hook);
     assert_no_config_temps(&ord.work());
 }
