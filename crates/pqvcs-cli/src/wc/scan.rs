@@ -492,7 +492,6 @@ fn scan_revision_with_store_and_preserved(
     })
 }
 
-#[path = "scan_paths.rs"]
 mod paths;
 use paths::*;
 /// What reading a file gave.

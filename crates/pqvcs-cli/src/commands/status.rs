@@ -1085,10 +1085,7 @@ fn line(out: &mut String, text: &str) {
     out.push('\n');
 }
 
-#[path = "status_json.rs"]
 mod status_json;
-#[path = "status_render.rs"]
 mod status_render;
 #[cfg(test)]
-#[path = "status_tests.rs"]
 mod tests;
