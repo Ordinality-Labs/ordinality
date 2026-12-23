@@ -89,7 +89,7 @@ fn managed_ref_name() -> impl Strategy<Value = Vec<u8>> {
     prop_oneof![
         branch_ref_name(),
         (strategies::byte_string(), any::<u64>()).prop_map(|(suffix, n)| {
-            let mut name = b"refs/sor/parked/x".to_vec();
+            let mut name = b"refs/ord/parked/x".to_vec();
             name.extend(suffix);
             name.push(b'/');
             name.extend(n.to_string().as_bytes());

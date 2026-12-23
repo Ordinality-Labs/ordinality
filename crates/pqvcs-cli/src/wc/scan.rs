@@ -56,7 +56,7 @@ pub fn snapshot(
 /// Paths are relative to the root, `/`-separated.
 ///
 /// 1. Walks the root with `read_dir`, entries in name-byte order.
-/// 2. Skips `.sor` and `.git` everywhere, `.sor-init-*` at the root, nested
+/// 2. Skips `.ord` and `.git` everywhere, `.ord-init-*` at the root, nested
 ///    repositories (keeping their tracked entries) and ignored untracked paths.
 /// 3. Records each file (reusing the WC_State Object_ID on the fast path),
 ///    symlink and directory; keeps the previous entries of anything it can't read.
@@ -640,7 +640,7 @@ impl Scan<'_> {
             Err(e) => {
                 // An execute-only (`0111`) nested repository fails `list_dir`
                 // with `PermissionDenied` but still allows `symlink_metadata`
-                // on `.sor`/`.git`. Fall back to `nested_repository` on
+                // on `.ord`/`.git`. Fall back to `nested_repository` on
                 // non-root `list_dir` failures so `Warning::NestedRepository`
                 // and tracked-entry retention still fire.
                 if !rel.is_empty() && matches!(nested_repository(abs), Ok(true)) {
@@ -661,11 +661,11 @@ impl Scan<'_> {
                 let Some(n) = name.as_deref() else {
                     continue;
                 };
-                if n == b".sor" || n == b".git" {
+                if n == b".ord" || n == b".git" {
                     exact_marker = true;
                     break;
                 }
-                if n.eq_ignore_ascii_case(b".sor") || n.eq_ignore_ascii_case(b".git") {
+                if n.eq_ignore_ascii_case(b".ord") || n.eq_ignore_ascii_case(b".git") {
                     case_variant_marker = true;
                 }
             }
@@ -726,9 +726,9 @@ impl Scan<'_> {
                 });
                 continue;
             };
-            if name == b".sor"
+            if name == b".ord"
                 || name == b".git"
-                || (rel.is_empty() && name.starts_with(b".sor-init-"))
+                || (rel.is_empty() && name.starts_with(b".ord-init-"))
             {
                 continue;
             }

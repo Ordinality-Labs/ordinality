@@ -115,7 +115,7 @@ fn reading_operation_records_leaves_an_incomplete_tail_untouched() {
     let ord = ord_with_private_key_dir("agent-log-read");
     init_repository(&ord);
     let work = ord.work();
-    let path = work.join(".sor/oplog");
+    let path = work.join(".ord/oplog");
     {
         let _repo = Repo::open(&work, LockMode::Write).unwrap();
         let mut log = fs::OpenOptions::new().append(true).open(&path).unwrap();
@@ -127,7 +127,7 @@ fn reading_operation_records_leaves_an_incomplete_tail_untouched() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].operation_type, op_type::INIT);
     assert_eq!(fs::read(&path).unwrap(), before);
-    assert!(!fs::read_dir(work.join(".sor")).unwrap().any(|entry| entry
+    assert!(!fs::read_dir(work.join(".ord")).unwrap().any(|entry| entry
         .unwrap()
         .file_name()
         .to_string_lossy()
@@ -136,7 +136,7 @@ fn reading_operation_records_leaves_an_incomplete_tail_untouched() {
 
 /// The Delegation stored for `run_hex`, and its Entry_ID.
 fn read_delegation(work: &Path, run_hex: &str) -> (DelegationRecord, Vec<u8>) {
-    let path = work.join(".sor/runs").join(run_hex).join("delegation");
+    let path = work.join(".ord/runs").join(run_hex).join("delegation");
     let bytes = fs::read(path).unwrap();
     let stored = StoredRecord::decode(&bytes).unwrap();
     let signed = stored.to_signed::<DelegationRecord>().unwrap();
@@ -330,7 +330,7 @@ fn mutation_oracle(work: &Path) -> String {
         .collect::<Vec<_>>()
         .join(",");
     [
-        format!("sor={}", tree_digest(&work.join(".sor"))),
+        format!("sor={}", tree_digest(&work.join(".ord"))),
         format!("ops={op_types}"),
         format!(
             "head={}",
@@ -528,7 +528,7 @@ fn proof_missing_warrant_child(work: &Path) {
     );
     assert_eq!(fs::read_dir(&empty_key_dir).unwrap().count(), 0);
     assert!(!proof_out.exists());
-    assert!(!work.join(".sor/proofs").exists());
+    assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
 }
 
@@ -595,7 +595,7 @@ fn proof_wrong_delegator_child(work: &Path) {
         stderr.contains("ERR_ACW_KEY_MISMATCH") || stderr.contains("delegatorKeyId"),
         "expected key mismatch error, got: {stderr}"
     );
-    assert!(!work.join(".sor/proofs").exists());
+    assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
 }
 
@@ -653,7 +653,7 @@ fn proof_tampered_signature_child(work: &Path) {
         stderr.contains("ERR_ACW_SIGNATURE_INVALID") || stderr.contains("warrant.signature"),
         "expected signature invalid error, got: {stderr}"
     );
-    assert!(!work.join(".sor/proofs").exists());
+    assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
 }
 
@@ -733,13 +733,13 @@ fn agent_child_operations_are_agent_signed_and_the_delegation_is_stored() {
     assert_eq!(middle.first().unwrap().op_type, op_type::SNAPSHOT);
     assert_eq!(middle.last().unwrap().op_type, op_type::SAVE);
     assert!(work
-        .join(".sor/signers")
+        .join(".ord/signers")
         .join(hex::encode(start.signer.as_bytes()))
         .is_file());
 
     let run_hex = hex::encode(&run);
     assert!(work
-        .join(".sor/runs")
+        .join(".ord/runs")
         .join(&run_hex)
         .join("active")
         .is_file());
@@ -1142,7 +1142,7 @@ fn save_reuse_child(work: &Path) {
     fs::remove_dir_all(work.join("nested/.git")).unwrap();
 
     // 3. Proof failure (UnchangedScan) must leave WcState and oplog untouched.
-    let wc_state_path = work.join(".sor/wc-state");
+    let wc_state_path = work.join(".ord/wc-state");
     let wc_before_unchanged = fs::read(&wc_state_path).unwrap();
     let ops_before_unchanged = operation_records(work).len();
     let save_unchanged = Command::new(binary())
@@ -1223,7 +1223,7 @@ fn agent_save_reuses_proof_scan_and_preserves_invariants() {
 fn proof_warrant_torn_tail_child(work: &Path) {
     fs::write(work.join("warrant-change.txt"), b"warrant scope change\n").unwrap();
     let run_hex = std::env::var(AGENT_RUN_VAR).unwrap();
-    let repo_dir = work.join(".sor");
+    let repo_dir = work.join(".ord");
     let oplog_path = repo_dir.join("oplog");
     let mut torn = fs::read(&oplog_path).unwrap();
     let tail: Vec<u8> = torn.iter().take(40).copied().collect();
@@ -1409,12 +1409,12 @@ fn agent_missing_command_fails_without_recording_unlaunched_run() {
     assert_eq!(ops.len(), 1, "expected only INIT op, got: {ops:?}");
     assert_eq!(ops[0].op_type, op_type::INIT);
 
-    let runs_dir = sor.work().join(".sor/runs");
+    let runs_dir = sor.work().join(".ord/runs");
     let run_entries = fs::read_dir(&runs_dir)
         .map(|entries| entries.count())
         .unwrap_or(0);
     assert_eq!(
         run_entries, 0,
-        "missing command must not create delegation or active lock under .sor/runs"
+        "missing command must not create delegation or active lock under .ord/runs"
     );
 }

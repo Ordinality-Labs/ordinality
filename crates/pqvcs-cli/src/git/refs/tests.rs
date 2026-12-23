@@ -194,9 +194,9 @@ fn files_ref_store_reads_packed_and_loose_override() {
     git_ok(&scratch, &["branch", "topic", &first_hex]);
     git_ok(
         &scratch,
-        &["update-ref", "refs/sor/parked/topic/1", &first_hex],
+        &["update-ref", "refs/ord/parked/topic/1", &first_hex],
     );
-    git_ok(&scratch, &["update-ref", "refs/sor/other", &first_hex]);
+    git_ok(&scratch, &["update-ref", "refs/ord/other", &first_hex]);
     git_ok(&scratch, &["pack-refs", "--all"]);
     assert!(
         !scratch.git_dir().join("refs/heads/topic").exists(),
@@ -211,10 +211,10 @@ fn files_ref_store_reads_packed_and_loose_override() {
         "the loose value must override the packed value"
     );
     assert_eq!(
-        ref_get(&state.refs, b"refs/sor/parked/topic/1"),
+        ref_get(&state.refs, b"refs/ord/parked/topic/1"),
         Some(&first)
     );
-    assert_eq!(ref_get(&state.refs, b"refs/sor/other"), None);
+    assert_eq!(ref_get(&state.refs, b"refs/ord/other"), None);
     assert_eq!(state.head, HeadState::Attached(b"refs/heads/main".to_vec()));
 }
 
@@ -234,7 +234,7 @@ fn unmanaged_refs_sor_parked_file_is_ignored() {
     fs::create_dir_all(&sor).unwrap();
     fs::write(sor.join("parked"), hex::encode(id.bytes())).unwrap();
     let state = files_state(&scratch);
-    assert!(ref_get(&state.refs, b"refs/sor/parked").is_none());
+    assert!(ref_get(&state.refs, b"refs/ord/parked").is_none());
     assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&id));
 }
 
@@ -313,7 +313,7 @@ fn ref_name_rules_match_git_check_ref_format() {
         b"refs/heads/foo]bar",
         b"refs/heads/foo{bar",
         b"refs/heads/foo@bar",
-        b"refs/sor/parked/main/1",
+        b"refs/ord/parked/main/1",
     ] {
         assert!(valid_ref_name(name), "valid: {}", escape_bytes(name));
     }
@@ -764,7 +764,7 @@ fn reftable_repository_is_read_through_fallback() {
     let first_hex = hex::encode(first.bytes());
     git_ok(
         &scratch,
-        &["update-ref", "refs/sor/parked/main/1", &first_hex],
+        &["update-ref", "refs/ord/parked/main/1", &first_hex],
     );
     let Some(git) = find_git(&scratch) else {
         return;
@@ -774,7 +774,7 @@ fn reftable_repository_is_read_through_fallback() {
     assert_eq!(state.head, HeadState::Attached(b"refs/heads/main".to_vec()));
     assert_eq!(ref_get(&state.refs, b"refs/heads/main"), Some(&first));
     assert_eq!(
-        ref_get(&state.refs, b"refs/sor/parked/main/1"),
+        ref_get(&state.refs, b"refs/ord/parked/main/1"),
         Some(&first)
     );
 }
@@ -889,17 +889,17 @@ fn moved_error_classifies_directory_file_lock_conflicts() {
     let exists_err = CliError::Git {
         command: "update-ref".to_owned(),
         status: Some(128),
-        stderr: "fatal: cannot lock ref 'refs/sor/parked/foo/1/1': 'refs/sor/parked/foo/1' exists; cannot create 'refs/sor/parked/foo/1/1'\n".to_owned(),
+        stderr: "fatal: cannot lock ref 'refs/ord/parked/foo/1/1': 'refs/ord/parked/foo/1' exists; cannot create 'refs/ord/parked/foo/1/1'\n".to_owned(),
     };
     let blocking_err = CliError::Git {
         command: "update-ref".to_owned(),
         status: Some(128),
-        stderr: "fatal: cannot lock ref 'refs/sor/parked/foo/1': blocking reference 'refs/sor/parked/foo/1/1'\n".to_owned(),
+        stderr: "fatal: cannot lock ref 'refs/ord/parked/foo/1': blocking reference 'refs/ord/parked/foo/1/1'\n".to_owned(),
     };
     let unrelated_err = CliError::Git {
         command: "update-ref".to_owned(),
         status: Some(128),
-        stderr: "fatal: 'refs/sor/parked/foo/1' exists; cannot create 'refs/sor/parked/foo/1/1'\n"
+        stderr: "fatal: 'refs/ord/parked/foo/1' exists; cannot create 'refs/ord/parked/foo/1/1'\n"
             .to_owned(),
     };
     assert!(moved_error(&exists_err));
@@ -911,11 +911,11 @@ fn moved_error_classifies_directory_file_lock_conflicts() {
     let first_hex = hex::encode(first.bytes());
     git_ok(
         &scratch,
-        &["update-ref", "refs/sor/parked/foo/1", &first_hex],
+        &["update-ref", "refs/ord/parked/foo/1", &first_hex],
     );
     let args = ["update-ref", "--stdin", "-z", "-m", "ord: df conflict"];
     let child_create = [RefUpdate {
-        name: b"refs/sor/parked/foo/1/1".to_vec(),
+        name: b"refs/ord/parked/foo/1/1".to_vec(),
         new: Some(first.clone()),
         old: None,
     }];
@@ -934,13 +934,13 @@ fn moved_error_classifies_directory_file_lock_conflicts() {
         "child D/F error is not Moved: {error:?}"
     );
 
-    git_ok(&scratch, &["update-ref", "-d", "refs/sor/parked/foo/1"]);
+    git_ok(&scratch, &["update-ref", "-d", "refs/ord/parked/foo/1"]);
     git_ok(
         &scratch,
-        &["update-ref", "refs/sor/parked/foo/1/1", &first_hex],
+        &["update-ref", "refs/ord/parked/foo/1/1", &first_hex],
     );
     let parent_create = [RefUpdate {
-        name: b"refs/sor/parked/foo/1".to_vec(),
+        name: b"refs/ord/parked/foo/1".to_vec(),
         new: Some(first),
         old: None,
     }];
@@ -2144,7 +2144,7 @@ fn packed_refs_skips_unmanaged_hex_decode_and_falls_back_on_malformed() {
         data.push_str(&format!("{valid_oid} refs/pull/{i}/head\n"));
     }
     data.push_str(&format!("{valid_oid} refs/heads/main\n"));
-    data.push_str(&format!("{parked_oid} refs/sor/parked/main/1\n"));
+    data.push_str(&format!("{parked_oid} refs/ord/parked/main/1\n"));
 
     let (parsed, raw_tag_oids) = packed_refs(data.as_bytes(), ObjectFormat::Sha1).unwrap();
     assert_eq!(parsed.len(), 2);
@@ -2154,7 +2154,7 @@ fn packed_refs_skips_unmanaged_hex_decode_and_falls_back_on_malformed() {
         Some(&parse_git_id(ObjectFormat::Sha1, valid_oid.as_bytes()).unwrap())
     );
     assert_eq!(
-        parsed.get(b"refs/sor/parked/main/1".as_slice()),
+        parsed.get(b"refs/ord/parked/main/1".as_slice()),
         Some(&parse_git_id(ObjectFormat::Sha1, parked_oid.as_bytes()).unwrap())
     );
 

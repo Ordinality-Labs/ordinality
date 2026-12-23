@@ -423,7 +423,7 @@ pub fn is_remote_tracking_ref_name(name: &[u8]) -> bool {
 
 /// Whether `name` is a Managed_Ref other than `HEAD`: `refs/heads/<name>`,
 /// `refs/tags/<name>`, `refs/remotes/<remote>/<branch>`, or
-/// `refs/sor/parked/<branch>/<n>` with a decimal `<n>`.
+/// `refs/ord/parked/<branch>/<n>` with a decimal `<n>`.
 fn is_managed_ref_name(name: &[u8]) -> bool {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return !branch.is_empty();
@@ -434,7 +434,7 @@ fn is_managed_ref_name(name: &[u8]) -> bool {
     if is_remote_tracking_ref_name(name) {
         return true;
     }
-    let Some(parked) = name.strip_prefix(b"refs/sor/parked/") else {
+    let Some(parked) = name.strip_prefix(b"refs/ord/parked/") else {
         return false;
     };
     match parked.iter().rposition(|&b| b == b'/') {
@@ -604,8 +604,8 @@ pub struct CommitBody<'a> {
     pub author: &'a [u8],
     /// The complete committer header value.
     pub committer: &'a [u8],
-    /// The `sor-change` Change_ID, or `None` if the header is absent or malformed.
-    pub sor_change: Option<ChangeId>,
+    /// The `ord-change` Change_ID, or `None` if the header is absent or malformed.
+    pub ord_change: Option<ChangeId>,
     /// The committer timestamp, if the second-to-last committer field parses as one.
     pub committer_time: Option<u64>,
     /// The exact commit message bytes after the empty line.
@@ -643,7 +643,7 @@ fn parse_hex_id(
     git_id_from_bytes(format, &bytes, field)
 }
 
-fn parse_sor_change(value: &[u8]) -> Option<ChangeId> {
+fn parse_ord_change(value: &[u8]) -> Option<ChangeId> {
     if value.len() != ChangeId::LEN.saturating_mul(2) {
         return None;
     }
@@ -682,7 +682,7 @@ fn is_header(line: &[u8], name: &[u8]) -> bool {
 /// The header order is exactly one `tree`, any number of `parent` lines, then
 /// `author`, `committer` and any other headers. Continuation lines of
 /// multi-line headers (lines starting with a space) are skipped with their
-/// header. A malformed `sor-change` value yields `None`, never an error.
+/// header. A malformed `ord-change` value yields `None`, never an error.
 pub fn parse_commit_body(format: ObjectFormat, body: &[u8]) -> Result<CommitBody<'_>, DecodeError> {
     let mut rest = body;
     let mut stage = CommitStage::Tree;
@@ -691,8 +691,8 @@ pub fn parse_commit_body(format: ObjectFormat, body: &[u8]) -> Result<CommitBody
     let mut author = None;
     let mut committer = None;
     let mut committer_time = None;
-    let mut sor_change = None;
-    let mut sor_change_open = false;
+    let mut ord_change = None;
+    let mut ord_change_open = false;
     let mut seen_other_header = false;
 
     let message = loop {
@@ -733,14 +733,14 @@ pub fn parse_commit_body(format: ObjectFormat, body: &[u8]) -> Result<CommitBody
                     if !seen_other_header {
                         return Err(invalid("commit header continuation"));
                     }
-                    if sor_change_open {
-                        sor_change = None;
-                        sor_change_open = false;
+                    if ord_change_open {
+                        ord_change = None;
+                        ord_change_open = false;
                     }
                     continue;
                 }
                 seen_other_header = true;
-                sor_change_open = false;
+                ord_change_open = false;
                 if is_header(line, b"tree") {
                     return Err(invalid("commit tree"));
                 }
@@ -753,10 +753,10 @@ pub fn parse_commit_body(format: ObjectFormat, body: &[u8]) -> Result<CommitBody
                 if is_header(line, b"committer") {
                     return Err(invalid("commit committer"));
                 }
-                if is_header(line, b"sor-change") {
-                    let value = line.strip_prefix(b"sor-change ").unwrap_or(&[]);
-                    sor_change = parse_sor_change(value);
-                    sor_change_open = true;
+                if is_header(line, b"ord-change") {
+                    let value = line.strip_prefix(b"ord-change ").unwrap_or(&[]);
+                    ord_change = parse_ord_change(value);
+                    ord_change_open = true;
                 }
             }
         }
@@ -767,7 +767,7 @@ pub fn parse_commit_body(format: ObjectFormat, body: &[u8]) -> Result<CommitBody
         parents,
         author: author.ok_or(invalid("commit author"))?,
         committer: committer.ok_or(invalid("commit committer"))?,
-        sor_change,
+        ord_change,
         committer_time,
         message,
     })

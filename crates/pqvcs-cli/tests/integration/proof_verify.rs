@@ -206,7 +206,7 @@ fn human_proof_create_and_verify_work_in_a_standalone_repository() {
     );
     assert_human_create_json(&create.stdout, false);
     let proof = proof_path(&create.stdout);
-    assert!(!ord.work().join(".sor/proofs/warrants").exists());
+    assert!(!ord.work().join(".ord/proofs/warrants").exists());
     let publication = decode_publication(&ord.work().join(&proof));
     assert_eq!(publication.kind, b"local-ordinal-status");
     assert!(publication.after_git_commit.is_empty());
@@ -522,8 +522,8 @@ fn proof_create_post_record_write_failure_returns_recorded_then_failed() {
     let ord = crate::common::OrdHarness::new("proof-post-record-recovery");
     assert!(ord.run(["init", "--no-git"]).status.success());
     fs::write(ord.work().join("file.txt"), b"work\n").unwrap();
-    // Block .sor/proofs with a regular file so write_atomic fails after op_type::SAVE.
-    let proofs_blocker = ord.work().join(".sor").join("proofs");
+    // Block .ord/proofs with a regular file so write_atomic fails after op_type::SAVE.
+    let proofs_blocker = ord.work().join(".ord").join("proofs");
     fs::write(&proofs_blocker, b"blocker").unwrap();
 
     let create = ord.run(["proof", "create"]);
@@ -811,7 +811,7 @@ fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
         let hex = hex_bytes(&object_id);
         let store_path = ord
             .work()
-            .join(".sor/objects/sha384")
+            .join(".ord/objects/sha384")
             .join(&hex[..2])
             .join(&hex[2..]);
         let bytes = fs::read(&store_path).unwrap_or_else(|error| {

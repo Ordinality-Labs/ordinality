@@ -894,7 +894,7 @@ fn undo_run_dry_run_previews_off_tty_without_yes_or_mutation() {
     // Unsnapshotted working-copy file proves commands::prepare is not called.
     write_work(&ord, "untracked_unsaved.txt", b"must not be snapshotted\n");
 
-    let oplog_path = ord.work().join(".sor/oplog");
+    let oplog_path = ord.work().join(".ord/oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     for flag in ["--dry-run", "-n"] {
@@ -938,11 +938,11 @@ fn undo_run_dry_run_refuses_existing_conflict_without_mutation() {
         String::from_utf8_lossy(&first.stderr)
     );
 
-    let oplog_path = ord.work().join(".sor/oplog");
+    let oplog_path = ord.work().join(".ord/oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
 
     // Dry-run against the same run detects the existing conflict, prints the
-    // refusal preview, exits non-zero, and leaves .sor/oplog byte-identical.
+    // refusal preview, exits non-zero, and leaves .ord/oplog byte-identical.
     let dry = ord.run(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
     assert_eq!(dry.status.code(), Some(1));
     let stdout = String::from_utf8(dry.stdout).unwrap();
@@ -1005,11 +1005,11 @@ fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() 
                 }
             }
         }
-        walk(&ord.work().join(".sor/objects"), &mut paths);
+        walk(&ord.work().join(".ord/objects"), &mut paths);
         paths.sort();
         paths
     };
-    let oplog_before = fs::read(ord.work().join(".sor/oplog")).unwrap();
+    let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
 
     // Dry-run previews `merge` and writes zero objects.
     let dry = ord.run(["undo", "--run", &run_hex_prefix(&info), "--dry-run"]);
@@ -1025,7 +1025,7 @@ fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() 
         "merge notes.txt\n1 path to undo: 0 revert, 0 remove, 0 restore, 1 merge, 0 conflict\n"
     );
     assert_eq!(
-        fs::read(ord.work().join(".sor/oplog")).unwrap(),
+        fs::read(ord.work().join(".ord/oplog")).unwrap(),
         oplog_before
     );
     let objects_after_dry: Vec<_> = {
@@ -1041,7 +1041,7 @@ fn non_overlapping_text_edit_previews_as_merge_and_completes_without_conflict() 
                 }
             }
         }
-        walk(&ord.work().join(".sor/objects"), &mut paths);
+        walk(&ord.work().join(".ord/objects"), &mut paths);
         paths.sort();
         paths
     };

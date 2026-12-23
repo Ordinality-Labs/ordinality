@@ -48,7 +48,7 @@ $ ord init
 initialized ord repository
 $ ord agent --name coder -- sh -c 'printf "fn add(a: i32, b: i32) -> i32 { a + b }\n" > lib.rs && ord save -m "add helper"'
 saved urnnqrypyxvknszzvwynvmxopowrvomn: add helper
-proof /tmp/ord-demo.E8U0hU/repo/.sor/objects/sha384/04/e547fd741e629f5932f8b35548281ea637ce978bc013e0e4a30e62aaf367b156dfa46d02c4636ce687663e9c8dd181
+proof /tmp/ord-demo.E8U0hU/repo/.ord/objects/sha384/04/e547fd741e629f5932f8b35548281ea637ce978bc013e0e4a30e62aaf367b156dfa46d02c4636ce687663e9c8dd181
 $ printf 'release notes\n' > NOTES.md && ord proof create -m "add notes" --output notes.ocp
 proof /tmp/ord-demo.E8U0hU/repo/notes.ocp
 $ ord proof verify notes.ocp
@@ -428,9 +428,9 @@ resulting history offline against byte-exact golden vectors.
   `ord` preview or a production service, and no external tenant data is in
   scope.
 
-> The names `.sor`, `refs/sor/`, `sor-change`, and `pqvcs-*` are intentionally
-> preserved format and compatibility identifiers from before the Ordinality
-> rename. They are wire- or fixture-reserved names, not leftover branding.
+> Ordinality uses `.ord`, `refs/ord/`, and `ord-change` for its repository
+> layout, Git bridge refs, and commit headers. The internal `pqvcs-*` crate and
+> package names are intentionally preserved workspace identifiers.
 
 ## Technical documentation
 

@@ -327,7 +327,7 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     assert!(positive_create
         .get("warrant_path")
         .and_then(Value::as_str)
-        .is_some_and(|path| path.starts_with(".sor/proofs/warrants/")));
+        .is_some_and(|path| path.starts_with(".ord/proofs/warrants/")));
 
     let refusal: Value = serde_json::from_slice(&refusal_bytes).expect("refusal JSON");
     assert_eq!(

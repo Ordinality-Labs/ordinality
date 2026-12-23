@@ -41,7 +41,7 @@ const RESERVED_DEVICE_STEMS: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
-const RESERVED_ALIASES: [&str; 2] = [".git", ".sor"];
+const RESERVED_ALIASES: [&str; 2] = [".git", ".ord"];
 
 /// Why a locator was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,7 +74,7 @@ pub enum LocatorErrorKind {
     PathTooLong,
     /// A path segment is `.`, `..` or ends in a dot.
     DotSegment,
-    /// A path segment is a reserved `.git`/`.sor` alias.
+    /// A path segment is a reserved `.git`/`.ord` alias.
     ReservedAlias,
     /// A path segment uses a portable reserved device stem.
     ReservedDeviceName,
@@ -820,7 +820,7 @@ mod tests {
             ("", LocatorErrorKind::EmptySegment, 0),
             (".git/config", LocatorErrorKind::ReservedAlias, 0),
             ("x/.GIT", LocatorErrorKind::ReservedAlias, 2),
-            (".sor", LocatorErrorKind::ReservedAlias, 0),
+            (".ord", LocatorErrorKind::ReservedAlias, 0),
             ("CON", LocatorErrorKind::ReservedDeviceName, 0),
             ("dir/nul.txt", LocatorErrorKind::ReservedDeviceName, 4),
             ("Com9.rs", LocatorErrorKind::ReservedDeviceName, 0),

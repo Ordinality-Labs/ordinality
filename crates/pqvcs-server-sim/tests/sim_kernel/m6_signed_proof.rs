@@ -575,13 +575,13 @@ pub fn forge_zeroed_expired_proof(base_proof: &[u8]) -> Vec<u8> {
     encode(&env).expect("forged proof encodes")
 }
 
-/// Loads all enrolled device signer public keys from `<repo>/.sor/signers/*`.
+/// Loads all enrolled device signer public keys from `<repo>/.ord/signers/*`.
 /// When `use_kernel_verifier` is true, attaches a `pqvcs-kernel` signature verifier
 /// so default-profile (`id-MLDSA87-ECDSA-P384-SHA512`) proofs verify end-to-end.
 pub fn load_repo_trust_anchors(repo_dir: &Path, use_kernel_verifier: bool) -> ProofTrustAnchors {
-    let signers_dir = repo_dir.join(".sor/signers");
+    let signers_dir = repo_dir.join(".ord/signers");
     let mut keys = Vec::new();
-    for entry in fs::read_dir(&signers_dir).expect("read .sor/signers") {
+    for entry in fs::read_dir(&signers_dir).expect("read .ord/signers") {
         let entry = entry.expect("signer entry");
         if !entry.file_type().expect("file type").is_file() {
             continue;

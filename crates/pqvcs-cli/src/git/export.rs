@@ -282,7 +282,7 @@ impl Exporter<'_> {
                 let parsed = parse_commit_body(record.id.format(), &record.body)
                     .map_err(KernelError::from)?;
                 Ok::<_, CliError>(ParentDir {
-                    sor: Some(change.tree),
+                    ord: Some(change.tree),
                     git: parsed.tree,
                 })
             })
@@ -295,7 +295,7 @@ impl Exporter<'_> {
         let attrs = self.attrs_loader.load(self.objects.repo, &change.tree)?;
         let parent_attrs = parent
             .as_ref()
-            .and_then(|parent| parent.sor.as_ref())
+            .and_then(|parent| parent.ord.as_ref())
             .map(|tree| self.attrs_loader.load(self.objects.repo, tree))
             .transpose()?;
         let mut trees = TreeBuilder::new(
@@ -527,7 +527,7 @@ impl Objects<'_> {
 }
 
 struct ParentDir {
-    sor: Option<ObjectId>,
+    ord: Option<ObjectId>,
     git: GitId,
 }
 
@@ -636,7 +636,7 @@ impl TreeBuilder<'_, '_> {
         budget.check_depth(depth)?;
         let prefix = join(&path, b"");
         let parent_git = if let Some(parent) = &parent {
-            if sor == parent.sor.as_ref()
+            if sor == parent.ord.as_ref()
                 && foreign == below(self.inherited, &prefix)
                 && self.reusable_subtrees
             {
@@ -661,7 +661,7 @@ impl TreeBuilder<'_, '_> {
             .map(|entry| (entry.name.clone(), entry))
             .collect();
         let parent_sor = parent
-            .and_then(|parent| parent.sor)
+            .and_then(|parent| parent.ord)
             .map(|id| load::<Tree>(self.objects.repo, &id))
             .transpose()?
             .unwrap_or_default();
@@ -1054,7 +1054,7 @@ impl TreeBuilder<'_, '_> {
 fn parent_dir(sor: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
     let git = git.filter(|entry| entry.mode & 0o170000 == mode(EntryKind::Directory))?;
     Some(ParentDir {
-        sor: sor
+        ord: sor
             .filter(|entry| entry.kind == EntryKind::Directory)
             .map(|entry| entry.target.clone()),
         git: git.id.clone(),

@@ -277,7 +277,7 @@ fn conversion_modes_submodules_foreign_entries_and_sor_warning() {
         ("100644", blob.as_str(), "file"),
         ("100644", attrs_blob.as_str(), ".gitattributes"),
         ("100644", lf_blob.as_str(), "crlf.txt"),
-        ("100644", blob.as_str(), ".sor/in"),
+        ("100644", blob.as_str(), ".ord/in"),
         ("120000", link_blob.as_str(), "link"),
         ("160000", base.as_str(), "sub"),
     ] {
@@ -312,11 +312,11 @@ fn conversion_modes_submodules_foreign_entries_and_sor_warning() {
     );
     let link: GitLink = object(&f, &flat[b"sub".as_slice()].target);
     assert_eq!(hex::encode(link.id.bytes()), base);
-    assert!(!flat.contains_key(b".sor/in".as_slice()));
+    assert!(!flat.contains_key(b".ord/in".as_slice()));
     assert_eq!(record.foreign_entries().len(), 1);
-    assert_eq!(record.foreign_entries()[0].path, b".sor");
-    let warning = foreign_warning(b".sor", &record.id).unwrap();
-    assert!(warning.contains(".sor"));
+    assert_eq!(record.foreign_entries()[0].path, b".ord");
+    let warning = foreign_warning(b".ord", &record.id).unwrap();
+    assert!(warning.contains(".ord"));
     assert!(warning.contains(&hex::encode(record.id.bytes())));
 }
 
@@ -1923,9 +1923,9 @@ fn checkout_tree_for_move_structural_diff_matches_reference_across_edge_cases() 
     // - file_to_dir/child.txt (file -> dir)
     // - dir_to_file (dir -> file)
     // - new_conflict_dir/added.txt (added dir colliding with local file)
-    // - foreign_empty/sor~1/data (all-foreign empty dir)
-    // - foreign_with_local/sor~1/data (all-foreign dir with local file below it)
-    // - foreign_beats_local_file/sor~1/data (new foreign dir colliding with local file)
+    // - foreign_empty/ord~1/data (all-foreign empty dir)
+    // - foreign_with_local/ord~1/data (all-foreign dir with local file below it)
+    // - foreign_beats_local_file/ord~1/data (new foreign dir colliding with local file)
     // - smudge/.gitattributes + smudge/doc.txt (changed -> smudged to CRLF)
     let c2 = write_commit(
         &[
@@ -1935,9 +1935,9 @@ fn checkout_tree_for_move_structural_diff_matches_reference_across_edge_cases() 
             ("100644", &b_v2, "file_to_dir/child.txt"),
             ("100644", &b_v2, "dir_to_file"),
             ("100644", &b_v2, "new_conflict_dir/added.txt"),
-            ("100644", &b_foreign, "foreign_empty/sor~1/data"),
-            ("100644", &b_foreign, "foreign_with_local/sor~1/data"),
-            ("100644", &b_foreign, "foreign_beats_local_file/sor~1/data"),
+            ("100644", &b_foreign, "foreign_empty/ord~1/data"),
+            ("100644", &b_foreign, "foreign_with_local/ord~1/data"),
+            ("100644", &b_foreign, "foreign_beats_local_file/ord~1/data"),
             ("100644", &b_attrs, "smudge/.gitattributes"),
             ("100644", &b_v2, "smudge/doc.txt"),
         ],

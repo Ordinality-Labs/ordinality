@@ -191,7 +191,7 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
     assert!(matches!(
         result,
         Err(CliError::Io { path, source })
-            if path == dir.0.join(".sor") && source.kind() == io::ErrorKind::PermissionDenied
+            if path == dir.0.join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
     ));
 }
 
@@ -210,7 +210,7 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
     assert!(matches!(
         result,
         Err(CliError::Io { path, source })
-            if path == dir.0.join(".sor") && source.kind() == io::ErrorKind::PermissionDenied
+            if path == dir.0.join(".ord") && source.kind() == io::ErrorKind::PermissionDenied
     ));
 }
 
@@ -218,7 +218,7 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
 #[test]
 fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
     let dir = TestDir::new();
-    let sor = dir.0.join(".sor");
+    let sor = dir.0.join(".ord");
     fs::create_dir(&sor).unwrap();
     fs::write(sor.join("config"), sample().render()).unwrap();
     fs::write(sor.join("lock"), b"").unwrap();
@@ -269,13 +269,13 @@ fn init_assigns_the_current_user_as_metadata_owner() {
     drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
     let user = crate::windows_owner::current_process_sid().unwrap();
     for path in [
-        ".sor",
-        ".sor/config",
-        ".sor/lock",
-        ".sor/oplog",
-        ".sor/objects",
-        ".sor/signers",
-        ".sor/runs",
+        ".ord",
+        ".ord/config",
+        ".ord/lock",
+        ".ord/oplog",
+        ".ord/objects",
+        ".ord/signers",
+        ".ord/runs",
     ] {
         assert!(owner_sid_is(&dir.0.join(path), &user).unwrap(), "{path}");
     }
@@ -291,7 +291,7 @@ fn lock_wait_defaults_to_30_seconds_and_the_test_variable_shortens_it() {
 #[test]
 fn a_sor_dir_created_before_the_rename_leaves_no_temporary_directory() {
     let dir = TestDir::new();
-    let rival = dir.0.join(".sor");
+    let rival = dir.0.join(".ord");
     let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
         fs::create_dir(&rival).unwrap();
         fs::write(rival.join("theirs"), b"keep").unwrap();
@@ -302,13 +302,13 @@ fn a_sor_dir_created_before_the_rename_leaves_no_temporary_directory() {
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert_eq!(names, [std::ffi::OsString::from(".sor")]);
+    assert_eq!(names, [std::ffi::OsString::from(".ord")]);
 }
 
 #[test]
 fn an_empty_sor_dir_created_before_the_rename_is_not_replaced() {
     let dir = TestDir::new();
-    let rival = dir.0.join(".sor");
+    let rival = dir.0.join(".ord");
     let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
         fs::create_dir(&rival).unwrap();
     });
@@ -319,7 +319,7 @@ fn an_empty_sor_dir_created_before_the_rename_is_not_replaced() {
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
-    assert_eq!(names, [std::ffi::OsString::from(".sor")]);
+    assert_eq!(names, [std::ffi::OsString::from(".ord")]);
 }
 
 #[test]
@@ -333,7 +333,7 @@ fn init_does_not_publish_when_staged_validation_fails() {
                 path.file_name()
                     .unwrap()
                     .to_string_lossy()
-                    .starts_with(".sor-init-")
+                    .starts_with(".ord-init-")
             })
             .unwrap();
         fs::remove_file(staging.join("config")).unwrap();
@@ -350,7 +350,7 @@ fn init_does_not_publish_when_staged_validation_fails() {
 fn open_refuses_an_unknown_config_value_without_waiting_for_the_lock() {
     let dir = TestDir::new();
     let held = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let config = dir.0.join(".sor/config");
+    let config = dir.0.join(".ord/config");
     let text = fs::read_to_string(&config)
         .unwrap()
         .replace("sha384", "md5");
@@ -419,7 +419,7 @@ fn write_config_replaces_atomically_flushes_dir_and_leaves_no_temp_files() {
     let flushed = dir_flush_log::take();
     assert!(
         flushed.iter().any(|path| path == repo.dir()),
-        "expected flush_dir on .sor, got {flushed:?}"
+        "expected flush_dir on .ord, got {flushed:?}"
     );
 
     let raw = fs::read(repo.dir().join("config")).unwrap();
@@ -595,8 +595,8 @@ fn open_rejects_symlinked_config_lock_and_oplog() {
     for name in ["config", "lock", "oplog"] {
         let dir = TestDir::new();
         drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-        let sor = dir.0.join(".sor");
-        let entry = sor.join(name);
+        let ord = dir.0.join(".ord");
+        let entry = ord.join(name);
         let target = dir.0.join(format!("real-{name}"));
         fs::rename(&entry, &target).unwrap();
         symlink(&target, &entry).unwrap();

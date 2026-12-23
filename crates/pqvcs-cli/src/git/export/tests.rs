@@ -257,7 +257,7 @@ mod export {
             b"Export Test <export@ord.invalid> 1700000000 +0000"
         );
         assert_eq!(body.committer, body.author);
-        assert_eq!(body.sor_change, Some(ChangeId([3; 16])));
+        assert_eq!(body.ord_change, Some(ChangeId([3; 16])));
         assert_eq!(body.message, b"revision 3\n");
         let expected = [
             (b"regular".as_slice(), 0o100644, b"one\ntwo\n".as_slice()),
@@ -333,7 +333,7 @@ mod export {
         let new_body = parse_commit_body(FORMAT, &new.body).unwrap();
         assert_eq!(new_body.author, parsed.author);
         assert_eq!(new_body.committer, parsed.committer);
-        assert_eq!(new_body.sor_change, parsed.sor_change);
+        assert_eq!(new_body.ord_change, parsed.ord_change);
         assert_eq!(new_body.message, parsed.message);
         assert_eq!(
             scratch.raw("blob", &get(&scratch.tree_of(&new_body.tree), b"file").id),
@@ -421,7 +421,7 @@ mod export {
         assert_eq!(blocked.commits[0].revision, independent);
         assert!(blocked.head.is_none());
         assert_eq!(blocked.updates.len(), 1);
-        assert_eq!(blocked.updates[0].name, b"refs/sor/parked/other%2Ftopic/2");
+        assert_eq!(blocked.updates[0].name, b"refs/ord/parked/other%2Ftopic/2");
         assert!(blocked
             .warnings
             .iter()
@@ -778,7 +778,7 @@ mod export {
         for _ in 0..300 {
             deep_path.extend_from_slice(b"d/");
         }
-        deep_path.extend_from_slice(b".sor");
+        deep_path.extend_from_slice(b".ord");
         let foreign = [ForeignEntry {
             path: deep_path,
             mode: 0o100644,

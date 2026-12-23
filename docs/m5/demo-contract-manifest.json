@@ -41,7 +41,7 @@
         "the repository is created below a fresh temporary root",
         "the key store is created below the same fresh temporary root",
         "no secret or key material is embedded in the harness or transcript",
-        "the repository ID is read from the fresh .sor/config and retained for comparison with proof evidence",
+        "the repository ID is read from the fresh .ord/config and retained for comparison with proof evidence",
         "the pre-change authoritative revision/tree and policy digest must be recorded in positive evidence as the exact step-1 boundary"
       ]
     },
@@ -76,8 +76,8 @@
       ],
       "assertions": [
         "accepted is true and code is OK",
-        "proof_path is a repository-relative forward-slash .ocp path below .sor/proofs",
-        "warrant_path is a repository-relative forward-slash .acw path below .sor/proofs/warrants",
+        "proof_path is a repository-relative forward-slash .ocp path below .ord/proofs",
+        "warrant_path is a repository-relative forward-slash .acw path below .ord/proofs/warrants",
         "proof_digest is sha384:<96 lowercase hex digits>",
         "capsule_digest is sha384:<96 lowercase hex digits>",
         "durable_receipt and git_mapping are non-empty objects",
@@ -162,8 +162,8 @@
         "refusal evidence statuses are repository/proposal/policy verified, warrant refused, and authorization/integration/durability/publication not_checked",
         "ordinal_head_revision is unchanged",
         "save operation count delta is zero",
-        ".sor/proofs tree digest is unchanged",
-        ".sor/objects tree digest is unchanged",
+        ".ord/proofs tree digest is unchanged",
+        ".ord/objects tree digest is unchanged",
         "git HEAD object is unchanged",
         "git refs digest is unchanged",
         "git commit count delta is zero",
