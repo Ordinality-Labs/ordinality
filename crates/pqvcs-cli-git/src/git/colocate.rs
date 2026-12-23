@@ -20,6 +20,8 @@ const FORMAT: &str = "1";
 const EXCLUDE_LINE: &[u8] = b"/.ord/";
 /// Maximum bytes read from `.git/info/exclude` before refusing as oversized.
 const MAX_EXCLUDE_BYTES: usize = 1 << 20;
+#[cfg(windows)]
+use pqvcs_cli_core::helpers::is_reparse_point;
 pub use pqvcs_cli_core::helpers::{is_real_dir, is_real_dir_metadata, is_real_file};
 
 /// Validates that `git_dir` exists and is a real local directory (not missing,

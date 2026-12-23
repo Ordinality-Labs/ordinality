@@ -27,7 +27,7 @@ pub fn is_valid_tool_selector(name: &str) -> bool {
 /// Returns whether `meta` (from `fs::symlink_metadata`) represents a Windows
 /// reparse point (such as a symlink or directory junction).
 #[cfg(windows)]
-fn is_reparse_point(meta: &fs::Metadata) -> bool {
+pub fn is_reparse_point(meta: &fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
     meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -36,7 +36,7 @@ fn is_reparse_point(meta: &fs::Metadata) -> bool {
 /// Non-Windows platforms do not have Windows reparse points; symlinks are
 /// already identified by `fs::symlink_metadata`.
 #[cfg(not(windows))]
-fn is_reparse_point(_meta: &fs::Metadata) -> bool {
+pub fn is_reparse_point(_meta: &fs::Metadata) -> bool {
     false
 }
 
