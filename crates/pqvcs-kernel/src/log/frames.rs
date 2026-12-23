@@ -36,6 +36,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use crate::clock::{Clock, SystemClock};
 use crate::error::KernelError;
@@ -47,6 +48,9 @@ const CRC_LEN: u64 = 4;
 
 /// Bytes a frame adds to its body: the length prefix and the CRC.
 pub(crate) const FRAME_OVERHEAD: u64 = PREFIX_LEN + CRC_LEN;
+
+/// Read buffer size for sequential log scans and full-log iterations.
+pub(crate) const SCAN_READ_BUF_CAPACITY: usize = 64 * 1024;
 
 /// Most times a taken sidecar name is retried with a later timestamp.
 const MAX_SIDECAR_ATTEMPTS: u32 = 1000;
@@ -91,6 +95,8 @@ pub(crate) enum TailRule {
     Strict {
         /// The longest tail accepted: one maximum frame, overhead included.
         max_tail: u64,
+        /// Required prefix of a valid frame body (empty matches any non-empty body).
+        body_prefix: &'static [u8],
     },
 }
 
@@ -193,9 +199,10 @@ fn scan<T>(
     file_len: u64,
     decode: &mut impl FnMut(&[u8]) -> Option<T>,
 ) -> Result<Scan<T>, KernelError> {
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(SCAN_READ_BUF_CAPACITY, file);
     let mut frames = Vec::new();
     let mut bodies = Vec::new();
+    let mut scratch = Vec::new();
     let mut corruption = None;
     let mut pos: u64 = 0;
     loop {
@@ -213,16 +220,21 @@ fn scan<T>(
         if size > remaining {
             break;
         }
-        let mut body = vec![0u8; usize::try_from(len).map_err(|_| KernelError::Corrupt { index })?];
-        reader.read_exact(&mut body)?;
-        let mut crc = [0u8; 4];
-        reader.read_exact(&mut crc)?;
+        let body_len = usize::try_from(len).map_err(|_| KernelError::Corrupt { index })?;
+        let body_and_crc_len = body_len
+            .checked_add(4)
+            .ok_or(KernelError::Corrupt { index })?;
+        scratch.resize(body_and_crc_len, 0);
+        reader.read_exact(&mut scratch)?;
+        let (body, crc) = scratch
+            .split_last_chunk::<4>()
+            .ok_or(KernelError::Corrupt { index })?;
         let end = pos.saturating_add(size);
-        let crc_ok = crc32c::crc32c(&body) == u32::from_be_bytes(crc);
+        let crc_ok = crc32c::crc32c(body) == u32::from_be_bytes(*crc);
         if !crc_ok && end == file_len {
             break;
         }
-        match crc_ok.then(|| decode(&body)).flatten() {
+        match crc_ok.then(|| decode(body)).flatten() {
             Some(decoded) => {
                 bodies.push(decoded);
                 frames.push(Frame { offset: pos, len });
@@ -245,31 +257,169 @@ fn scan<T>(
     })
 }
 
+const GF2_DIM: usize = 32;
+
+/// Precomputed GF(2) zero-shift matrices for `2^k` bytes (`0 <= k < 32`),
+/// matching `crc32c::crc32c_combine` without recomputing matrix squares per candidate.
+static CRC32C_ZERO_BYTE_POW2: LazyLock<[[u32; GF2_DIM]; 32]> =
+    LazyLock::new(build_crc32c_zero_byte_pow2);
+
+fn gf2_matrix_times(mat: &[u32; GF2_DIM], mut vec: u32) -> u32 {
+    let mut sum = 0u32;
+    for &row in mat {
+        if vec == 0 {
+            break;
+        }
+        if (vec & 1) != 0 {
+            sum ^= row;
+        }
+        vec >>= 1;
+    }
+    sum
+}
+
+fn gf2_matrix_square(mat: &[u32; GF2_DIM]) -> [u32; GF2_DIM] {
+    let mut sq = [0u32; GF2_DIM];
+    for (dst, &row) in sq.iter_mut().zip(mat.iter()) {
+        *dst = gf2_matrix_times(mat, row);
+    }
+    sq
+}
+
+fn build_crc32c_zero_byte_pow2() -> [[u32; GF2_DIM]; 32] {
+    // Operator for 1 zero bit (Castagnoli CRC32C polynomial 0x82F63B78).
+    let mut one_bit = [0u32; GF2_DIM];
+    if let Some((first, rest)) = one_bit.split_first_mut() {
+        *first = 0x82F6_3B78;
+        let mut row = 1u32;
+        for slot in rest {
+            *slot = row;
+            row <<= 1;
+        }
+    }
+    // Square 3 times: 1 bit -> 2 bits -> 4 bits -> 8 bits (1 byte).
+    let two_bits = gf2_matrix_square(&one_bit);
+    let four_bits = gf2_matrix_square(&two_bits);
+    let mut cur = gf2_matrix_square(&four_bits);
+
+    let mut table = [[0u32; GF2_DIM]; 32];
+    for slot in &mut table {
+        *slot = cur;
+        cur = gf2_matrix_square(&cur);
+    }
+    table
+}
+
+/// Combines `crc1` and `crc2` across `len2` bytes (identical to
+/// `crc32c::crc32c_combine(crc1, crc2, len2)` for `len2 <= u32::MAX`) using
+/// precomputed power-of-two GF(2) byte-shift matrices.
+fn combine_prefix_crc(mut crc1: u32, crc2: u32, mut len2: usize) -> u32 {
+    if len2 == 0 {
+        return crc1;
+    }
+    for mat in CRC32C_ZERO_BYTE_POW2.iter() {
+        if len2 == 0 {
+            break;
+        }
+        if (len2 & 1) != 0 {
+            crc1 = gf2_matrix_times(mat, crc1);
+        }
+        len2 >>= 1;
+    }
+    crc1 ^ crc2
+}
+
+fn prefix_crc_matches(
+    prefix_crc: &[u32],
+    body_start: usize,
+    body_end: usize,
+    expected_crc: u32,
+    len: usize,
+) -> bool {
+    prefix_crc
+        .get(body_start)
+        .zip(prefix_crc.get(body_end))
+        .is_some_and(|(&start_crc, &end_crc)| {
+            combine_prefix_crc(start_crc, expected_crc, len) == end_crc
+        })
+}
+
+/// Builds a prefix-CRC32C table where `prefix[k] == crc32c(&tail[..k])`.
+fn build_prefix_crcs(tail: &[u8]) -> Vec<u32> {
+    let mut prefix = Vec::with_capacity(tail.len().saturating_add(1));
+    let mut acc = 0u32;
+    prefix.push(acc);
+    for &b in tail {
+        acc = crc32c::crc32c_append(acc, &[b]);
+        prefix.push(acc);
+    }
+    prefix
+}
+
 /// Whether some offset in `tail` starts a frame with a non-empty body that
-/// fits in `tail` and whose CRC32C is valid.
+/// starts with `body_prefix`, fits in `tail`, and whose CRC32C is valid.
 ///
-/// Each offset costs at most one CRC over the rest of the tail, and the tail
-/// is at most one maximum frame long, so the worst case is bounded.
-fn hides_a_frame(tail: &[u8]) -> bool {
-    let mut rest = tail;
-    while let Some((prefix, after)) = rest.split_first_chunk::<4>() {
+/// Candidates whose body does not start with `body_prefix` are skipped before
+/// hashing. If cumulative hashed bytes would exceed `tail.len()`, a prefix-CRC
+/// table is built once and remaining candidates are checked in O(log len) via
+/// `combine_prefix_crc`.
+fn hides_a_frame(tail: &[u8], body_prefix: &[u8]) -> bool {
+    let mut hashed_bytes: usize = 0;
+    let mut prefix_crcs: Option<Vec<u32>> = None;
+
+    for start in 0..tail.len() {
+        let Some(rest) = tail.get(start..) else {
+            break;
+        };
+        let Some((prefix, after)) = rest.split_first_chunk::<4>() else {
+            break;
+        };
         let len = usize::try_from(u32::from_be_bytes(*prefix)).unwrap_or(usize::MAX);
-        let valid = len > 0
-            && after.split_at_checked(len).is_some_and(|(body, after)| {
-                after
-                    .split_first_chunk::<4>()
-                    .is_some_and(|(crc, _)| crc32c::crc32c(body) == u32::from_be_bytes(*crc))
-            });
-        if valid {
+        if len == 0 || len < body_prefix.len() {
+            continue;
+        }
+        let Some((body, trailer)) = after.split_at_checked(len) else {
+            continue;
+        };
+        let Some((crc_bytes, _)) = trailer.split_first_chunk::<4>() else {
+            continue;
+        };
+        if !body.starts_with(body_prefix) {
+            continue;
+        }
+        let expected_crc = u32::from_be_bytes(*crc_bytes);
+        let matched = if let Some(prefix_crc) = prefix_crcs.as_deref() {
+            let body_start = start.saturating_add(4);
+            let body_end = body_start.saturating_add(len);
+            prefix_crc_matches(prefix_crc, body_start, body_end, expected_crc, len)
+        } else {
+            hashed_bytes = hashed_bytes.saturating_add(len);
+            if hashed_bytes > tail.len() {
+                let table = build_prefix_crcs(tail);
+                let body_start = start.saturating_add(4);
+                let body_end = body_start.saturating_add(len);
+                let ok = prefix_crc_matches(&table, body_start, body_end, expected_crc, len);
+                prefix_crcs = Some(table);
+                ok
+            } else {
+                crc32c::crc32c(body) == expected_crc
+            }
+        };
+        if matched {
             return true;
         }
-        rest = rest.get(1..).unwrap_or_default();
     }
     false
 }
 
 /// Whether the strict rule accepts the tail from `start` to `file_len`.
-fn strict_tail_ok(file: &File, start: u64, file_len: u64, max_tail: u64) -> io::Result<bool> {
+fn strict_tail_ok(
+    file: &File,
+    start: u64,
+    file_len: u64,
+    max_tail: u64,
+    body_prefix: &[u8],
+) -> io::Result<bool> {
     let tail_len = file_len.saturating_sub(start);
     if tail_len > max_tail {
         return Ok(false);
@@ -281,7 +431,7 @@ fn strict_tail_ok(file: &File, start: u64, file_len: u64, max_tail: u64) -> io::
     let mut reader = file;
     reader.seek(SeekFrom::Start(start))?;
     reader.read_exact(&mut tail)?;
-    Ok(!hides_a_frame(&tail))
+    Ok(!hides_a_frame(&tail, body_prefix))
 }
 
 /// Scans `file` and applies `rule`'s corruption boundary without changing anything.
@@ -294,8 +444,14 @@ fn scan_checked<T>(
     let file_len = file.metadata()?.len();
     let mut scanned = scan(file, file_len, decode)?;
     if scanned.corruption.is_none() {
-        if let TailRule::Strict { max_tail } = rule {
-            if file_len > scanned.end && !strict_tail_ok(file, scanned.end, file_len, max_tail)? {
+        if let TailRule::Strict {
+            max_tail,
+            body_prefix,
+        } = rule
+        {
+            if file_len > scanned.end
+                && !strict_tail_ok(file, scanned.end, file_len, max_tail, body_prefix)?
+            {
                 scanned.corruption = Some(frame_index(&scanned.frames));
             }
         }
@@ -538,8 +694,25 @@ fn extract_validated_body(
 }
 
 /// Reads the frame whose body is `len` bytes long from the reader's position
+/// into `buf` and returns the validated body slice without compacting `buf`.
+/// A different length prefix, a short read, a length overflow, or a bad CRC
+/// is [`KernelError::Corrupt`] for `index`.
+pub(crate) fn read_frame_into<'a, R: Read>(
+    reader: &mut R,
+    buf: &'a mut Vec<u8>,
+    index: u64,
+    len: u32,
+) -> Result<&'a [u8], KernelError> {
+    let total_len = frame_buffer_len(index, len)?;
+    buf.resize(total_len, 0);
+    reader.read_exact(buf).map_err(|e| read_error(index, e))?;
+    validate_frame_bytes(buf, index, len)
+}
+
+/// Reads the frame whose body is `len` bytes long from the reader's position
 /// and returns the body. A different length prefix, a short read or a bad
 /// CRC is [`KernelError::Corrupt`] for `index`.
+#[cfg(any(not(unix), test))]
 pub(crate) fn read_frame<R: Read>(
     reader: &mut R,
     index: u64,
@@ -711,477 +884,4 @@ pub(crate) fn append_batch(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::store::test_dir::TestDir;
-
-    fn frame(body: &[u8]) -> Vec<u8> {
-        encode_frame(body).unwrap().0
-    }
-
-    /// A `File` wrapper whose write, flush and rollback operations fail on
-    /// demand. Failures here are simulated operating-system errors, not
-    /// physical power-loss evidence.
-    struct FaultFile {
-        file: File,
-        write_error_after: Option<usize>,
-        fail_sync_calls: std::collections::BTreeSet<usize>,
-        sync_calls: usize,
-        fail_truncate: bool,
-    }
-
-    impl FaultFile {
-        fn new(file: File) -> Self {
-            Self {
-                file,
-                write_error_after: None,
-                fail_sync_calls: std::collections::BTreeSet::new(),
-                sync_calls: 0,
-                fail_truncate: false,
-            }
-        }
-
-        fn injected(message: &'static str) -> io::Error {
-            io::Error::other(message)
-        }
-    }
-
-    impl AppendIo for FaultFile {
-        fn seek_to(&mut self, offset: u64) -> io::Result<()> {
-            self.file.seek(SeekFrom::Start(offset)).map(|_| ())
-        }
-
-        fn write_frame(&mut self, frame: &[u8]) -> io::Result<()> {
-            if let Some(keep) = self.write_error_after.take() {
-                self.file.write_all(&frame[..keep])?;
-                return Err(Self::injected("injected write failure"));
-            }
-            self.file.write_all(frame)
-        }
-
-        fn sync_data(&mut self) -> io::Result<()> {
-            self.sync_calls = self.sync_calls.saturating_add(1);
-            if self.fail_sync_calls.remove(&self.sync_calls) {
-                return Err(Self::injected("injected sync failure"));
-            }
-            self.file.sync_data()
-        }
-
-        fn truncate(&mut self, len: u64) -> io::Result<()> {
-            if self.fail_truncate {
-                return Err(Self::injected("injected truncation failure"));
-            }
-            self.file.set_len(len)
-        }
-    }
-
-    fn first_frame_file(path: &Path) -> (FaultFile, Vec<Frame>, u64, AppendState) {
-        let mut opened = open(path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
-        let mut state = AppendState::default();
-        append(
-            &mut opened.file,
-            &mut opened.frames,
-            &mut opened.end,
-            &mut state,
-            b"first",
-        )
-        .unwrap();
-        (
-            FaultFile::new(opened.file),
-            opened.frames,
-            opened.end,
-            state,
-        )
-    }
-
-    #[test]
-    fn a_write_failure_with_a_durable_rollback_can_be_retried() {
-        let dir = TestDir::new("frames-write-failure");
-        let path = dir.path().join("log");
-        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
-        let bytes_before = fs::read(&path).unwrap();
-        file.write_error_after = Some(5);
-
-        let err = append(&mut file, &mut frames, &mut end, &mut state, b"second").unwrap_err();
-        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
-        assert_eq!(fs::read(&path).unwrap(), bytes_before);
-        assert_eq!(frames.len(), 1);
-
-        append(&mut file, &mut frames, &mut end, &mut state, b"second").unwrap();
-        let reread = read(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
-        assert_eq!(reread.bodies, vec![b"first".to_vec(), b"second".to_vec()]);
-    }
-
-    #[test]
-    fn a_sync_failure_with_a_durable_rollback_can_be_retried() {
-        let dir = TestDir::new("frames-sync-failure");
-        let path = dir.path().join("log");
-        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
-        let bytes_before = fs::read(&path).unwrap();
-        file.fail_sync_calls.insert(1);
-
-        let err = append(&mut file, &mut frames, &mut end, &mut state, b"second").unwrap_err();
-        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
-        assert_eq!(fs::read(&path).unwrap(), bytes_before);
-
-        append(&mut file, &mut frames, &mut end, &mut state, b"second").unwrap();
-        assert_eq!(frames.len(), 2);
-    }
-
-    #[test]
-    fn rollback_truncation_failure_poisons_the_log_until_reopen() {
-        let dir = TestDir::new("frames-truncate-failure");
-        let path = dir.path().join("log");
-        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
-        file.write_error_after = Some(5);
-        file.fail_truncate = true;
-
-        let err = append(&mut file, &mut frames, &mut end, &mut state, b"second").unwrap_err();
-        assert!(
-            matches!(err, KernelError::AppendRollbackUncertain { .. }),
-            "{err:?}"
-        );
-        assert_eq!(frames.len(), 1);
-        let with_tail = fs::read(&path).unwrap();
-        assert!(
-            with_tail.len() > end as usize,
-            "the simulated truncation failed"
-        );
-
-        let err = append(&mut file, &mut frames, &mut end, &mut state, b"third").unwrap_err();
-        assert!(matches!(err, KernelError::AppendStateUncertain), "{err:?}");
-        assert_eq!(
-            fs::read(&path).unwrap(),
-            with_tail,
-            "a poisoned log must not write"
-        );
-
-        drop(file);
-        let reopened = open(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
-        assert_eq!(reopened.bodies, vec![b"first".to_vec()]);
-        assert!(reopened.report.discarded_tail_bytes > 0);
-        assert!(reopened.report.sidecar.is_some());
-    }
-
-    #[test]
-    fn rollback_sync_failure_poisons_even_when_the_prefix_is_visible() {
-        let dir = TestDir::new("frames-rollback-sync-failure");
-        let path = dir.path().join("log");
-        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
-        let clean = fs::read(&path).unwrap();
-        file.write_error_after = Some(5);
-        file.fail_sync_calls.insert(1);
-
-        let err = append(&mut file, &mut frames, &mut end, &mut state, b"second").unwrap_err();
-        assert!(
-            matches!(err, KernelError::AppendRollbackUncertain { .. }),
-            "{err:?}"
-        );
-        assert_eq!(
-            fs::read(&path).unwrap(),
-            clean,
-            "truncation itself succeeded"
-        );
-        let err = append(&mut file, &mut frames, &mut end, &mut state, b"third").unwrap_err();
-        assert!(matches!(err, KernelError::AppendStateUncertain), "{err:?}");
-    }
-
-    #[test]
-    fn a_complete_frame_left_by_failed_rollback_is_replayed_on_reopen() {
-        let dir = TestDir::new("frames-complete-uncertain");
-        let path = dir.path().join("log");
-        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
-        file.fail_sync_calls.insert(1);
-        file.fail_truncate = true;
-
-        let err = append(&mut file, &mut frames, &mut end, &mut state, b"second").unwrap_err();
-        assert!(
-            matches!(err, KernelError::AppendRollbackUncertain { .. }),
-            "{err:?}"
-        );
-        let err = append(&mut file, &mut frames, &mut end, &mut state, b"other").unwrap_err();
-        assert!(matches!(err, KernelError::AppendStateUncertain), "{err:?}");
-
-        drop(file);
-        let reopened = open(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
-        assert_eq!(
-            reopened.bodies,
-            vec![b"first".to_vec(), b"second".to_vec()],
-            "a complete valid frame is indistinguishable from an acknowledged one"
-        );
-        assert_eq!(reopened.report.discarded_tail_bytes, 0);
-    }
-
-    #[test]
-    fn sync_and_rollback_sync_failures_are_reported_with_both_causes() {
-        let dir = TestDir::new("frames-two-sync-failures");
-        let path = dir.path().join("log");
-        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
-        file.fail_sync_calls.insert(1);
-        file.fail_sync_calls.insert(2);
-
-        let err = append(&mut file, &mut frames, &mut end, &mut state, b"second").unwrap_err();
-        match err {
-            KernelError::AppendRollbackUncertain { source, rollback } => {
-                assert_eq!(source.to_string(), "injected sync failure");
-                assert_eq!(rollback.to_string(), "injected sync failure");
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn hidden_frames_are_found_at_any_offset() {
-        let good = frame(b"abc");
-        assert!(hides_a_frame(&good));
-        for junk in [0usize, 1, 5, 17] {
-            let mut tail = vec![0xa5; junk];
-            tail.extend_from_slice(&good);
-            tail.extend_from_slice(&[0x11; 3]);
-            assert!(hides_a_frame(&tail), "{junk}");
-        }
-        let mut bad = good.clone();
-        *bad.last_mut().unwrap() ^= 1;
-        assert!(!hides_a_frame(&bad));
-        // A cut-off frame and zeros hide nothing; an empty body doesn't count.
-        assert!(!hides_a_frame(&good[..good.len() - 1]));
-        assert!(!hides_a_frame(&[0; 100]));
-        assert!(!hides_a_frame(&frame(b"")));
-        assert!(!hides_a_frame(&[]));
-    }
-
-    #[test]
-    fn append_batch_writes_all_frames_with_one_sync_and_exact_wire_format() {
-        let dir = TestDir::new("frames-batch-ok");
-        let path = dir.path().join("log");
-        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
-        let expected_before = fs::read(&path).unwrap();
-
-        let batch = [
-            b"second".as_slice(),
-            b"third".as_slice(),
-            b"fourth".as_slice(),
-        ];
-        append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap();
-
-        assert_eq!(file.sync_calls, 1, "one sync_data for the whole batch");
-        assert_eq!(frames.len(), 4);
-
-        let mut expected = expected_before;
-        for body in batch {
-            expected.extend_from_slice(&frame(body));
-        }
-        assert_eq!(fs::read(&path).unwrap(), expected);
-        assert_eq!(end, expected.len() as u64);
-
-        let reread = read(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
-        assert_eq!(
-            reread.bodies,
-            vec![
-                b"first".to_vec(),
-                b"second".to_vec(),
-                b"third".to_vec(),
-                b"fourth".to_vec(),
-            ]
-        );
-    }
-
-    #[test]
-    fn append_batch_write_failure_truncates_entire_batch_and_allows_retry() {
-        let dir = TestDir::new("frames-batch-write-fail");
-        let path = dir.path().join("log");
-        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
-        let bytes_before = fs::read(&path).unwrap();
-        let end_before = end;
-        // Cut partway through the second frame of the batch.
-        file.write_error_after = Some(frame(b"second").len() + 3);
-
-        let batch = [b"second".as_slice(), b"third".as_slice()];
-        let err = append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap_err();
-        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
-        assert_eq!(fs::read(&path).unwrap(), bytes_before);
-        assert_eq!(frames.len(), 1);
-        assert_eq!(end, end_before);
-
-        append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap();
-        let reread = read(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
-        assert_eq!(
-            reread.bodies,
-            vec![b"first".to_vec(), b"second".to_vec(), b"third".to_vec()]
-        );
-    }
-
-    #[test]
-    fn append_batch_sync_failure_truncates_entire_batch_and_allows_retry() {
-        let dir = TestDir::new("frames-batch-sync-fail");
-        let path = dir.path().join("log");
-        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
-        let bytes_before = fs::read(&path).unwrap();
-        let end_before = end;
-        file.fail_sync_calls.insert(1);
-
-        let batch = [b"second".as_slice(), b"third".as_slice()];
-        let err = append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap_err();
-        assert!(matches!(err, KernelError::Io(_)), "{err:?}");
-        assert_eq!(fs::read(&path).unwrap(), bytes_before);
-        assert_eq!(frames.len(), 1);
-        assert_eq!(end, end_before);
-
-        append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap();
-        assert_eq!(frames.len(), 3);
-        let reread = read(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
-        assert_eq!(
-            reread.bodies,
-            vec![b"first".to_vec(), b"second".to_vec(), b"third".to_vec()]
-        );
-    }
-
-    #[test]
-    fn append_batch_rollback_truncation_failure_poisons_state() {
-        let dir = TestDir::new("frames-batch-truncate-fail");
-        let path = dir.path().join("log");
-        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
-        let end_before = end;
-        file.write_error_after = Some(5);
-        file.fail_truncate = true;
-
-        let batch = [b"second".as_slice(), b"third".as_slice()];
-        let err = append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap_err();
-        assert!(
-            matches!(err, KernelError::AppendRollbackUncertain { .. }),
-            "{err:?}"
-        );
-        assert_eq!(frames.len(), 1);
-        assert_eq!(end, end_before);
-        let with_tail = fs::read(&path).unwrap();
-        assert!(with_tail.len() > end as usize);
-
-        let err =
-            append_batch(&mut file, &mut frames, &mut end, &mut state, &[b"fourth"]).unwrap_err();
-        assert!(matches!(err, KernelError::AppendStateUncertain), "{err:?}");
-        let err = append(&mut file, &mut frames, &mut end, &mut state, b"fourth").unwrap_err();
-        assert!(matches!(err, KernelError::AppendStateUncertain), "{err:?}");
-        assert_eq!(fs::read(&path).unwrap(), with_tail);
-
-        drop(file);
-        let reopened = open(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
-        assert_eq!(reopened.bodies, vec![b"first".to_vec()]);
-        assert!(reopened.report.discarded_tail_bytes > 0);
-        assert!(reopened.report.sidecar.is_some());
-    }
-
-    #[test]
-    fn append_batch_rollback_sync_failure_poisons_state() {
-        let dir = TestDir::new("frames-batch-rollback-sync-fail");
-        let path = dir.path().join("log");
-        let (mut file, mut frames, mut end, mut state) = first_frame_file(&path);
-        let clean = fs::read(&path).unwrap();
-        file.fail_sync_calls.insert(1);
-        file.fail_sync_calls.insert(2);
-
-        let batch = [b"second".as_slice(), b"third".as_slice()];
-        let err = append_batch(&mut file, &mut frames, &mut end, &mut state, &batch).unwrap_err();
-        assert!(
-            matches!(err, KernelError::AppendRollbackUncertain { .. }),
-            "{err:?}"
-        );
-        assert_eq!(frames.len(), 1);
-        assert_eq!(fs::read(&path).unwrap(), clean);
-
-        let err =
-            append_batch(&mut file, &mut frames, &mut end, &mut state, &[b"fourth"]).unwrap_err();
-        assert!(matches!(err, KernelError::AppendStateUncertain), "{err:?}");
-    }
-
-    #[test]
-    fn read_frame_validates_prefix_crc_and_short_reads() {
-        let valid = frame(b"hello world");
-        let body = read_frame(&mut valid.as_slice(), 3, 11).unwrap();
-        assert_eq!(body, b"hello world");
-
-        // Empty body frame is valid.
-        let empty = frame(b"");
-        assert_eq!(read_frame(&mut empty.as_slice(), 0, 0).unwrap(), b"");
-
-        // Short read at EOF.
-        let mut short = &valid[..valid.len() - 1];
-        assert!(matches!(
-            read_frame(&mut short, 4, 11),
-            Err(KernelError::Corrupt { index: 4 })
-        ));
-
-        // Length prefix mismatch.
-        let mut bad_prefix = valid.clone();
-        bad_prefix[3] ^= 1;
-        assert!(matches!(
-            read_frame(&mut bad_prefix.as_slice(), 5, 11),
-            Err(KernelError::Corrupt { index: 5 })
-        ));
-
-        // CRC32C trailer mismatch.
-        let mut bad_crc = valid;
-        *bad_crc.last_mut().unwrap() ^= 1;
-        assert!(matches!(
-            read_frame(&mut bad_crc.as_slice(), 6, 11),
-            Err(KernelError::Corrupt { index: 6 })
-        ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn read_frame_at_reads_without_moving_cursor_and_detects_corruption() {
-        let dir = TestDir::new("frames-read-at");
-        let path = dir.path().join("log");
-        let mut opened = open(&path, TailRule::M1, |body| Some(body.to_vec())).unwrap();
-        let mut state = AppendState::default();
-        let payloads: &[&[u8]] = &[b"alpha", b"beta-payload", b"", b"gamma-delta"];
-        for payload in payloads {
-            append(
-                &mut opened.file,
-                &mut opened.frames,
-                &mut opened.end,
-                &mut state,
-                payload,
-            )
-            .unwrap();
-        }
-
-        // Set cursor to a known position and verify read_frame_at leaves it untouched.
-        let cursor_before = opened.file.seek(SeekFrom::Start(3)).unwrap();
-        for &idx in &[3usize, 0, 2, 1, 3, 0] {
-            let f = opened.frames[idx];
-            let body = read_frame_at(&opened.file, f.offset, idx as u64, f.len).unwrap();
-            assert_eq!(body.as_slice(), payloads[idx]);
-            assert_eq!(opened.file.stream_position().unwrap(), cursor_before);
-        }
-
-        // Short read past EOF returns Corrupt.
-        let last = opened.frames[3];
-        assert!(matches!(
-            read_frame_at(&opened.file, last.offset + 1, 3, last.len),
-            Err(KernelError::Corrupt { index: 3 })
-        ));
-
-        // Corrupt length prefix of frame 1.
-        let mut bytes = fs::read(&path).unwrap();
-        let f1 = opened.frames[1];
-        bytes[usize::try_from(f1.offset).unwrap() + 3] ^= 1;
-        fs::write(&path, &bytes).unwrap();
-        assert!(matches!(
-            read_frame_at(&opened.file, f1.offset, 1, f1.len),
-            Err(KernelError::Corrupt { index: 1 })
-        ));
-
-        // Restore frame 1 and corrupt CRC32C trailer of frame 0.
-        bytes[usize::try_from(f1.offset).unwrap() + 3] ^= 1;
-        let f0 = opened.frames[0];
-        let crc_byte = usize::try_from(f0.offset + frame_size(f0.len) - 1).unwrap();
-        bytes[crc_byte] ^= 0x80;
-        fs::write(&path, &bytes).unwrap();
-        assert!(matches!(
-            read_frame_at(&opened.file, f0.offset, 0, f0.len),
-            Err(KernelError::Corrupt { index: 0 })
-        ));
-        assert_eq!(opened.file.stream_position().unwrap(), cursor_before);
-    }
-}
+mod tests;
