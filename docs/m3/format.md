@@ -402,6 +402,23 @@ The parser derives `committer_time` from the second-to-last nonempty field of th
 
 The `sha1-fixed-commit` and `sha256-fixed-commit` examples in section 3 exercise the required headers, the Change_ID claim and the message separator. The parser does not verify Git signatures or the existence of any named object.
 
+### Advisory provenance trailers on export
+
+When `git_provenance_trailers` is enabled in `.ord/config` (default `false`), Git commit export (`crates/pqvcs-cli/src/git/objects.rs` and `crates/pqvcs-cli/src/git/export.rs`) appends optional Git trailers to the exported commit message:
+
+- `Ord-Signer: <Key_ID hex>`: 96 lowercase ASCII hex digits for the change's signing `Key_ID`.
+- `Ord-Agent-Run: <Run_ID hex>`: lowercase ASCII hex digits for the agent `Run_ID` (emitted only when the change was recorded inside an agent run).
+
+When `git_provenance_trailers` is disabled (or when neither trailer value is present), the raw Change description bytes are copied byte-for-byte unchanged.
+
+When one or more trailers are emitted, the exporter follows standard Git trailer spacing and deduplication rules:
+
+- Trailing `\r` and `\n` bytes are stripped only to inspect the final paragraph. If nothing remains, each trailer is emitted directly, terminated by LF.
+- If every line of the final paragraph (after the last `\n\n`, ignoring a trailing `\r` per line) is a Git trailer line (`Token: value`, where `Token` is nonempty ASCII alphanumeric or `-`), any wanted trailer already present verbatim in that paragraph is skipped. If all wanted trailers are already present, the original message bytes are copied unchanged; otherwise the missing trailers are appended after a single LF.
+- Otherwise (the message does not end in a trailer paragraph), all wanted trailers are appended after a blank line (`\n\n`), each terminated by LF.
+
+Like Git author/committer fields and the `ord-change` header, `Ord-Signer` and `Ord-Agent-Run` Git trailers are unverified advisory claims until verified offline against signed operations with `ord verify` or `ord proof verify`.
+
 ## 6. Git_Sync_Record (`pqvcs/gitsync/v1`)
 
 Git-side state read back after a sync, and what its Operation added (Requirement 2.3).
