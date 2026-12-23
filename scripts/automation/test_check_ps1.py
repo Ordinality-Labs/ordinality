@@ -318,7 +318,7 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
                     "-File",
                     str(CHECK_PS1),
                     "-Worker",
-                    "-p",
+                    "--package",
                     "pqvcs-server-ops",
                 ],
                 cwd=ROOT,
