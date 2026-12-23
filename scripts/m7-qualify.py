@@ -40,6 +40,8 @@ from qualify_common import (  # noqa: E402
     _key_is_sensitive,
     bind_validators,
     fail,
+    load_cached_m8_bundle,
+    load_cached_python_module,
     load_json_file,
     sha384_bytes,
     sha384_file,
@@ -2146,19 +2148,15 @@ def run_native_cases(
     return profile_summary, evidence_summary, actual_ids, assertion_count
 
 
+_M8_CHECK_MODULE_CACHE: dict[str, Any] = {}
+_M8_CASE_BUNDLE_CACHE: dict[str, Any] = {}
+
+
 def load_m8_check_module() -> Any:
     """Load the M8 registry/evidence validators without importing mutable state."""
-    if not M8_CHECK_PATH.is_file():
-        fail(ERR_PREREQUISITE, "M8 case registry validator is missing", "scripts/m8-check.py")
-    spec = importlib.util.spec_from_file_location("m8_check_runtime", M8_CHECK_PATH)
-    if spec is None or spec.loader is None:
-        fail(ERR_PREREQUISITE, "M8 case registry validator cannot be loaded", "scripts/m8-check.py")
-    module = importlib.util.module_from_spec(spec)
-    try:
-        spec.loader.exec_module(module)
-    except Exception:
-        fail(ERR_PREREQUISITE, "M8 case registry validator failed to initialize", "scripts/m8-check.py")
-    return module
+    return load_cached_python_module(
+        M8_CHECK_PATH, "m8_check_runtime", _M8_CHECK_MODULE_CACHE, error_code=ERR_PREREQUISITE, rel_path="scripts/m8-check.py"
+    )
 
 
 def _m8_call(module: Any, fn: Any, *args: Any, **kwargs: Any) -> Any:
@@ -2172,7 +2170,9 @@ def _m8_call(module: Any, fn: Any, *args: Any, **kwargs: Any) -> Any:
 def load_m8_case_bundle() -> tuple[Any, dict[str, Any]]:
     """Load and validate the digest-pinned M8 case registry and fragments."""
     module = load_m8_check_module()
-    bundle = _m8_call(module, module.load_registry_bundle, M8_REGISTRY_PATH)
+    bundle = load_cached_m8_bundle(
+        module, M8_CHECK_PATH, M8_REGISTRY_PATH, lambda: _m8_call(module, module.load_registry_bundle, M8_REGISTRY_PATH), _M8_CASE_BUNDLE_CACHE
+    )
     return module, bundle
 
 

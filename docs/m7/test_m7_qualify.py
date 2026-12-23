@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -54,6 +56,16 @@ class M7QualifyTestCase(unittest.TestCase):
             check=False,
         )
         return completed.returncode, completed.stdout, completed.stderr
+
+    def run_cli_in_process(self, *args: str) -> tuple[int, str, str]:
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+            try:
+                rc = m7q.main(list(args))
+            except SystemExit as exc:
+                rc = exc.code if isinstance(exc.code, int) else 1
+        return rc, stdout_buf.getvalue(), stderr_buf.getvalue()
 
 
 class ManifestTests(M7QualifyTestCase):
@@ -623,7 +635,7 @@ class ExecutableLaneTests(M7QualifyTestCase):
 
     def test_m8_registered_real_lane_fails_closed_without_profile(self) -> None:
         with mock.patch.dict(os.environ, {"ORD_M7_TEST_PROFILE": ""}):
-            rc, stdout, stderr = self.run_cli("store", "--mode", "real")
+            rc, stdout, stderr = self.run_cli_in_process("store", "--mode", "real")
         self.assertEqual(rc, 1)
         self.assertEqual(stdout, "")
         error = json.loads(stderr)
@@ -631,7 +643,7 @@ class ExecutableLaneTests(M7QualifyTestCase):
         self.assertIn("requires ORD_M7_TEST_PROFILE", error["error"]["message"])
 
     def test_registered_audit_m6_evidence_lane_uses_default_review_record(self) -> None:
-        rc, stdout, stderr = self.run_cli("audit-m6", "--mode", "evidence")
+        rc, stdout, stderr = self.run_cli_in_process("audit-m6", "--mode", "evidence")
         self.assertEqual(rc, 0, stderr)
         self.assertEqual(stderr, "")
         result = json.loads(stdout)
@@ -641,7 +653,7 @@ class ExecutableLaneTests(M7QualifyTestCase):
 
     def test_registered_dossier_and_decision_evidence_lanes_use_default_records(self) -> None:
         for suite, count, assertions in (("dossier", 3, 13), ("decision", 3, 11)):
-            rc, stdout, stderr = self.run_cli(suite, "--mode", "evidence")
+            rc, stdout, stderr = self.run_cli_in_process(suite, "--mode", "evidence")
             self.assertEqual(rc, 0, stderr)
             self.assertEqual(stderr, "")
             result = json.loads(stdout)
@@ -656,13 +668,13 @@ class ExecutableLaneTests(M7QualifyTestCase):
         with tempfile.TemporaryDirectory() as temp:
             evidence_path = Path(temp) / "evidence.json"
             evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
-            rc, stdout, stderr = self.run_cli("dossier", "--mode", "evidence", "--evidence", str(evidence_path))
+            rc, stdout, stderr = self.run_cli_in_process("dossier", "--mode", "evidence", "--evidence", str(evidence_path))
         self.assertEqual(rc, 1)
         self.assertEqual(stdout, "")
         self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_EVIDENCE)
 
     def test_rollout_real_lane_is_registered_and_fails_closed_without_profile(self) -> None:
-        rc, stdout, stderr = self.run_cli("rollout", "--mode", "real")
+        rc, stdout, stderr = self.run_cli_in_process("rollout", "--mode", "real")
         self.assertEqual(rc, 1)
         self.assertEqual(stdout, "")
         self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_PREREQUISITE)
@@ -689,14 +701,14 @@ class ExecutableLaneTests(M7QualifyTestCase):
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             profile_path.write_text(json.dumps(m7q.valid_profile_template()), encoding="utf-8")
             with mock.patch.dict(os.environ, {"ORD_M7_TEST_PROFILE": ""}):
-                rc, stdout, stderr = self.run_cli(
+                rc, stdout, stderr = self.run_cli_in_process(
                     "store", "--mode", "real", "--case-manifest", str(manifest_path)
                 )
             self.assertEqual(rc, 1)
             self.assertEqual(stdout, "")
             self.assertEqual(json.loads(stderr)["error"]["code"], m7q.ERR_PREREQUISITE)
 
-            rc, stdout, stderr = self.run_cli(
+            rc, stdout, stderr = self.run_cli_in_process(
                 "store",
                 "--mode",
                 "real",
@@ -868,7 +880,7 @@ class ExecutableLaneTests(M7QualifyTestCase):
             evidence_path = temp_path / "evidence.json"
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
-            rc, stdout, stderr = self.run_cli(
+            rc, stdout, stderr = self.run_cli_in_process(
                 "audit-m6",
                 "--mode",
                 "evidence",
@@ -884,7 +896,7 @@ class ExecutableLaneTests(M7QualifyTestCase):
 
             evidence["cases"][0]["caseId"] = "M7Q-AUDIT-M6-999"
             evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
-            rc, stdout, stderr = self.run_cli(
+            rc, stdout, stderr = self.run_cli_in_process(
                 "audit-m6",
                 "--mode",
                 "evidence",
