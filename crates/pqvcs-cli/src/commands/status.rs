@@ -1096,5 +1096,4 @@ fn line(out: &mut String, text: &str) {
 }
 
 #[cfg(test)]
-#[path = "status_tests.rs"]
 mod tests;

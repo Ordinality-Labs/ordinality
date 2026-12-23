@@ -2163,12 +2163,10 @@ fn render_resolved(resolved: &[(Vec<u8>, String)], report: Option<&CheckoutRepor
     out
 }
 
-#[path = "resolve_interactive.rs"]
 mod interactive;
 #[cfg(test)]
 use interactive::resolve_interactive_in;
 use interactive::{resolve_interactive, show_conflicts};
 
 #[cfg(test)]
-#[path = "resolve_tests.rs"]
 mod tests;

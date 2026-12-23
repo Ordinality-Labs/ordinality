@@ -1229,7 +1229,6 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::log::print(&out)
 }
 
-#[path = "agent_diff.rs"]
 mod diff;
 pub(crate) use diff::filter_changed_paths;
 use diff::{
