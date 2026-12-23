@@ -557,6 +557,7 @@ fn seed_wc_state(repo: &Repo, flat: &BTreeMap<Vec<u8>, Entry>) {
                 state: path_state,
                 size: 0,
                 mtime_ns: 0,
+                fingerprint: None,
             },
         );
     }
@@ -586,6 +587,7 @@ fn seed_wc_state(repo: &Repo, flat: &BTreeMap<Vec<u8>, Entry>) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.save(repo).unwrap();

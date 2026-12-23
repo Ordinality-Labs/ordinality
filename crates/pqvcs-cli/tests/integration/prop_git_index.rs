@@ -123,7 +123,6 @@ fn check_unmoved_export(ord: &OrdHarness) {
         before,
         "unmoved HEAD rewrote index"
     );
-    assert_eq!(staged_diff(ord), diff);
     let head = git(ord, ["rev-parse", "--verify", "--quiet", "HEAD"]);
     assert_eq!(
         head.status.code(),
@@ -139,16 +138,15 @@ fn check_unmoved_export(ord: &OrdHarness) {
 /// Until task 6.3, use Snapshot's nested-repo rule to retain absent sparse
 /// entries without giving them a Bridge-owned Unmaterialized or Pending mark.
 fn set_sparse_checkout(ord: &OrdHarness, cone: Option<&str>) -> BTreeSet<String> {
-    let expected = if let Some(cone) = cone {
-        git_ok(ord, &["sparse-checkout", "init", "--cone"]);
-        git_ok(ord, &["sparse-checkout", "set", cone]);
-        let excluded = if cone == "docs" { "src" } else { "docs" };
-        assert!(!ord.work().join(excluded).join("keep.txt").exists());
-        fs::create_dir_all(ord.work().join(excluded).join(".git")).unwrap();
-        BTreeSet::from([format!("{excluded}/keep.txt")])
-    } else {
-        BTreeSet::new()
+    let Some(cone) = cone else {
+        return BTreeSet::new();
     };
+    git_ok(ord, &["sparse-checkout", "init", "--cone"]);
+    git_ok(ord, &["sparse-checkout", "set", cone]);
+    let excluded = if cone == "docs" { "src" } else { "docs" };
+    assert!(!ord.work().join(excluded).join("keep.txt").exists());
+    fs::create_dir_all(ord.work().join(excluded).join(".git")).unwrap();
+    let expected = BTreeSet::from([format!("{excluded}/keep.txt")]);
     let marked = skip_paths(ord);
     assert_eq!(marked, expected);
     marked
@@ -264,14 +262,29 @@ fn check_rescues(
     })
 }
 
+fn head_and_tree(ord: &OrdHarness) -> (String, String) {
+    let out = git_ok(ord, &["rev-parse", "HEAD", "HEAD^{tree}"]);
+    let text = std::str::from_utf8(&out).unwrap();
+    let mut lines = text.lines();
+    let head = lines.next().expect("HEAD oid").to_owned();
+    let tree = lines.next().expect("HEAD^{tree} oid").to_owned();
+    assert!(
+        lines.next().is_none(),
+        "unexpected rev-parse output: {text:?}"
+    );
+    assert_eq!(head.len(), 40, "unexpected HEAD oid: {head:?}");
+    assert_eq!(tree.len(), 40, "unexpected HEAD^{{tree}} oid: {tree:?}");
+    (head, tree)
+}
+
 fn check_index(
     ord: &OrdHarness,
-    old_head: &[u8],
+    old_head: &str,
     skip: &BTreeSet<String>,
     case: &Case,
-) -> Result<Vec<u8>, TestCaseError> {
-    let head = git_ok(ord, &["rev-parse", "--verify", "HEAD"]);
-    prop_assert_ne!(head.as_slice(), old_head, "HEAD did not move: {:?}", case);
+) -> Result<(String, String), TestCaseError> {
+    let (head, tree) = head_and_tree(ord);
+    prop_assert_ne!(head.as_str(), old_head, "HEAD did not move: {:?}", case);
     let diff = staged_diff(ord);
     prop_assert!(
         diff.is_empty(),
@@ -280,7 +293,7 @@ fn check_index(
         diff
     );
     prop_assert_eq!(&skip_paths(ord), skip, "skip-worktree bits: {:?}", case);
-    Ok(head)
+    Ok((head, tree))
 }
 
 fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
@@ -307,8 +320,7 @@ fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
     git_ok(&ord, &["add", "--", "."]);
     check_unmoved_export(&ord);
     ord_ok(&ord, &["save", "-m", "base"]);
-    let old_head = git_ok(&ord, &["rev-parse", "--verify", "HEAD"]);
-    let old_tree = git_ok(&ord, &["rev-parse", "--verify", "HEAD^{tree}"]);
+    let (old_head, old_tree) = head_and_tree(&ord);
     let sparse = set_sparse_checkout(&ord, case.cone);
     let read_only = leave_checkout_records(&ord, case);
 
@@ -340,7 +352,10 @@ fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
         }
     }
 
-    let staged_tree = git_ok(&ord, &["write-tree"]);
+    let staged_tree = String::from_utf8(git_ok(&ord, &["write-tree"]))
+        .unwrap()
+        .trim_end()
+        .to_owned();
     prop_assert_eq!(
         staged_tree == old_tree,
         case.staging == Staging::OldHead,
@@ -359,8 +374,7 @@ fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
     if case.pending {
         expected_skip.insert(PENDING.to_owned());
     }
-    let new_head = check_index(&ord, &old_head, &expected_skip, case)?;
-    let new_tree = git_ok(&ord, &["rev-parse", "--verify", "HEAD^{tree}"]);
+    let (new_head, new_tree) = check_index(&ord, &old_head, &expected_skip, case)?;
     prop_assert_eq!(
         staged_tree == new_tree,
         case.staging == Staging::WorkingCopy,

@@ -2708,6 +2708,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -2726,6 +2727,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -2744,6 +2746,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "success",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "success",
                 },
                 0,
                 "verify=false",
@@ -2762,6 +2765,26 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "success",
+                },
+                1,
+                None,
+            ),
+            (
+                "non_rust_actions_pr_fails_when_verify_proof_action_skipped",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "true",
+                    "SCOPE_SIGN_ACTION": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "success",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2780,6 +2803,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "failure",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2798,6 +2822,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2816,6 +2841,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2834,6 +2860,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2856,6 +2883,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
@@ -2878,6 +2906,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "success",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
@@ -2900,6 +2929,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "failure",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2922,6 +2952,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2994,6 +3025,33 @@ elif "files" in payload:
         assert needs_match is not None
         needs_jobs = [item.strip() for item in needs_match.group(1).split(",")]
         self.assertIn("linux_sign_action", needs_jobs)
+        self.assertIn("linux_verify_proof_action", needs_jobs)
+
+    def test_check_workflow_linux_verify_proof_action_smoke_job(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        verify_body = job_body("linux_verify_proof_action")
+        verify_lines = {line.strip() for line in verify_body.splitlines()}
+        self.assertIn("runs-on: ubuntu-latest", verify_lines)
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.actions == 'true'",
+            verify_lines,
+        )
+        self.assertNotIn("contents: write", verify_body)
+        self.assertIn("uses: ./actions/setup-rust-toolchain", verify_lines)
+        self.assertIn("uses: ./actions/verify-proof", verify_lines)
+        self.assertIn("pqvcs/proof-verify-result/v1", verify_body)
+        self.assertIn("pqvcs/proof-refusal/v1", verify_body)
 
     def test_codeql_workflow_scope_job_passes_push_env_inputs(self) -> None:
         workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")
@@ -3577,6 +3635,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -3599,6 +3658,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -3621,6 +3681,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -3643,6 +3704,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
@@ -3665,6 +3727,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -3933,6 +3996,39 @@ elif "files" in payload:
                     "if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'",
                     install_lines,
                 )
+
+    def test_compile_jobs_disable_debuginfo(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        compile_jobs = (
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "windows_build",
+            "windows_fault_build",
+            "windows_static",
+            "windows_secondary",
+        )
+        for job_name in compile_jobs:
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                job_body = job_match.group(1)
+
+                env_match = re.search(
+                    r"^    env:\n((?:      [^\n]*\n)*)",
+                    job_body,
+                    flags=re.MULTILINE,
+                )
+                self.assertIsNotNone(env_match, f"missing env block in job {job_name}")
+                assert env_match is not None
+                env_lines = {line.strip() for line in env_match.group(1).splitlines()}
+                self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
+                self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
 
 
 if __name__ == "__main__":

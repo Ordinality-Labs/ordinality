@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -406,6 +407,138 @@ where
         .write_all(input)
         .expect("write Git stdin");
     child.wait_with_output().expect("wait for Git")
+}
+
+/// Parses raw stdout from `git cat-file --batch` or
+/// `git cat-file --batch-all-objects --batch`.
+///
+/// When `expected_ids` is `Some`, each frame's object ID and the total frame
+/// count must match `expected_ids` in order. Header lines accept both LF and
+/// CRLF; object bodies are sliced by exact byte length and terminated by LF.
+pub fn parse_cat_file_batch(
+    output: &[u8],
+    expected_ids: Option<&[&str]>,
+) -> Result<HashMap<String, (String, Vec<u8>)>, String> {
+    let mut cursor = 0usize;
+    let mut out = HashMap::new();
+    let mut expected_iter = expected_ids.map(|ids| ids.iter().copied());
+
+    while cursor < output.len() {
+        let end = output[cursor..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map(|offset| cursor + offset)
+            .ok_or_else(|| format!("incomplete cat-file header at byte {cursor}"))?;
+        let raw_header = output[cursor..end]
+            .strip_suffix(b"\r")
+            .unwrap_or(&output[cursor..end]);
+        let header = std::str::from_utf8(raw_header)
+            .map_err(|error| format!("non-UTF8 cat-file header at byte {cursor}: {error}"))?;
+        cursor = end + 1;
+
+        let mut parts = header.split(' ');
+        let id = parts
+            .next()
+            .filter(|part| !part.is_empty())
+            .ok_or_else(|| format!("empty cat-file header: {header:?}"))?;
+        if let Some(expected) = expected_iter.as_mut() {
+            let want = expected.next().ok_or_else(|| {
+                format!("unexpected extra cat-file frame for {id} at byte {cursor}")
+            })?;
+            if id != want {
+                return Err(format!("cat-file ID mismatch: want {want}, got {id}"));
+            }
+        }
+        let kind = parts
+            .next()
+            .ok_or_else(|| format!("missing cat-file object type in header: {header:?}"))?;
+        if kind == "missing" {
+            return Err(format!("Git object {id} is missing"));
+        }
+        let size_str = parts
+            .next()
+            .ok_or_else(|| format!("missing cat-file object size in header: {header:?}"))?;
+        if parts.next().is_some() {
+            return Err(format!(
+                "unexpected extra fields in cat-file header: {header:?}"
+            ));
+        }
+        let size: usize = size_str
+            .parse()
+            .map_err(|error| format!("invalid cat-file object size {size_str:?}: {error}"))?;
+        let body_end = cursor
+            .checked_add(size)
+            .filter(|&end| end <= output.len())
+            .ok_or_else(|| {
+                format!(
+                    "truncated cat-file body for {id}: need {size} bytes, have {}",
+                    output.len().saturating_sub(cursor)
+                )
+            })?;
+        let body = output[cursor..body_end].to_vec();
+        cursor = body_end;
+        if output.get(cursor) != Some(&b'\n') {
+            return Err(format!("missing cat-file LF terminator after {id}"));
+        }
+        cursor += 1;
+
+        if out.insert(id.to_owned(), (kind.to_owned(), body)).is_some() {
+            return Err(format!("duplicate cat-file answer for {id}"));
+        }
+    }
+
+    if let Some(mut expected) = expected_iter {
+        if let Some(missing) = expected.next() {
+            return Err(format!("missing cat-file response for {missing}"));
+        }
+    }
+
+    Ok(out)
+}
+
+/// Fetches the requested object IDs in one `git cat-file --batch` subprocess.
+/// Returns immediately without spawning Git when `ids` is empty.
+pub fn cat_file_batch<I, S>(
+    ord: &OrdHarness,
+    ids: I,
+) -> Result<HashMap<String, (String, Vec<u8>)>, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let requested: Vec<String> = ids.into_iter().map(|id| id.as_ref().to_owned()).collect();
+    if requested.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut input = Vec::with_capacity(requested.iter().map(|id| id.len() + 1).sum());
+    for id in &requested {
+        input.extend_from_slice(id.as_bytes());
+        input.push(b'\n');
+    }
+    let output = git_stdin(ord, ["cat-file", "--batch"], &input);
+    if !output.status.success() {
+        return Err(format!(
+            "git cat-file --batch failed ({:?}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let expected: Vec<&str> = requested.iter().map(String::as_str).collect();
+    parse_cat_file_batch(&output.stdout, Some(&expected))
+}
+
+/// Fetches every object in the repository in one
+/// `git cat-file --batch-all-objects --batch` subprocess.
+pub fn cat_file_batch_all(ord: &OrdHarness) -> Result<HashMap<String, (String, Vec<u8>)>, String> {
+    let output = git(ord, ["cat-file", "--batch-all-objects", "--batch"]);
+    if !output.status.success() {
+        return Err(format!(
+            "git cat-file --batch-all-objects --batch failed ({:?}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    parse_cat_file_batch(&output.stdout, None)
 }
 
 /// Runs Git in the scratch work tree, asserts success, and returns trimmed UTF-8 stdout.

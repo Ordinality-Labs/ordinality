@@ -8,7 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
-use pqvcs_cli::git::objects::{tree_body, GitTreeEntry, LooseWriter};
+use pqvcs_cli::git::objects::{parse_tree, tree_body, GitTreeEntry, LooseWriter};
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -30,7 +30,7 @@ use proptest::prelude::*;
 
 use crate::common::git::{git_ok, ord_ok, sync_records};
 use crate::common::{self, load, OrdHarness};
-use crate::git_common::RepoTemplate;
+use crate::git_common::{cat_file_batch, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const MAIN: &str = "refs/heads/main";
@@ -328,19 +328,22 @@ fn ord_tree(repo: &Repo, tree_id: &ObjectId, prefix: &str, result: &mut OrdTree)
     }
 }
 
-fn git_tree(ord: &OrdHarness, id: &GitId) -> GitEntries {
-    let listing = git_ok(ord, &["ls-tree", "-r", "-t", "-z", &git_hex(id)]);
-    std::str::from_utf8(&listing)
-        .unwrap()
-        .split_terminator('\0')
-        .map(|row| {
-            let (meta, path) = row.split_once('\t').unwrap();
-            let mut fields = meta.split(' ');
-            let mode = u32::from_str_radix(fields.next().unwrap(), 8).unwrap();
-            let target = oid(fields.nth(1).unwrap());
-            (path.to_owned(), (mode, target))
-        })
-        .collect()
+fn git_tree(trees: &HashMap<GitId, Vec<u8>>, tree_id: &GitId, prefix: &str, out: &mut GitEntries) {
+    let body = trees
+        .get(tree_id)
+        .unwrap_or_else(|| panic!("missing Git tree object {}", git_hex(tree_id)));
+    for entry in parse_tree(FORMAT, body).unwrap() {
+        let name = std::str::from_utf8(&entry.name).unwrap();
+        let path = format!("{prefix}{name}");
+        let mode = u32::try_from(entry.mode).unwrap();
+        assert!(
+            out.insert(path.clone(), (mode, entry.id.clone())).is_none(),
+            "duplicate Git tree path {path}",
+        );
+        if mode == 0o040000 {
+            git_tree(trees, &entry.id, &format!("{path}/"), out);
+        }
+    }
 }
 
 struct Verified {
@@ -352,9 +355,9 @@ struct Verified {
 }
 
 fn verify_commit(
-    ord: &OrdHarness,
     repo: &Repo,
     commits: &HashMap<ObjectId, Verified>,
+    trees: &HashMap<GitId, Vec<u8>>,
     observed: Option<&Observed>,
     record: &GitCommitRecord,
 ) -> Verified {
@@ -406,7 +409,8 @@ fn verify_commit(
             .insert(path, (entry.mode, entry.id.clone()))
             .is_none());
     }
-    let mut actual = git_tree(ord, &record.id);
+    let mut actual = GitEntries::new();
+    git_tree(trees, &root, "", &mut actual);
     let dirs = expected
         .dirs
         .into_iter()
@@ -604,7 +608,7 @@ fn check_status(ord: &OrdHarness, parent: Option<&Verified>) {
     );
 }
 
-fn actual_commits(ord: &OrdHarness) -> HashSet<GitId> {
+fn object_catalog(ord: &OrdHarness) -> (HashSet<GitId>, Vec<String>) {
     let catalog = git_ok(
         ord,
         &[
@@ -613,11 +617,16 @@ fn actual_commits(ord: &OrdHarness) -> HashSet<GitId> {
             "--batch-check=%(objecttype) %(objectname)",
         ],
     );
-    std::str::from_utf8(&catalog)
-        .unwrap()
-        .lines()
-        .filter_map(|row| row.strip_prefix("commit ").map(oid))
-        .collect()
+    let mut commits = HashSet::new();
+    let mut trees = Vec::new();
+    for row in std::str::from_utf8(&catalog).unwrap().lines() {
+        if let Some(id) = row.strip_prefix("commit ") {
+            commits.insert(oid(id));
+        } else if let Some(id) = row.strip_prefix("tree ") {
+            trees.push(id.to_owned());
+        }
+    }
+    (commits, trees)
 }
 
 struct Oracle<'a> {
@@ -626,10 +635,11 @@ struct Oracle<'a> {
     observed: Option<Observed>,
     head: HeadState,
     verified: HashMap<ObjectId, Verified>,
+    trees: HashMap<GitId, Vec<u8>>,
 }
 
 impl Oracle<'_> {
-    fn check(&mut self, step: &str) -> Option<ObjectId> {
+    fn check_fsck(&self) {
         // These repositories never get a commit-graph or multi-pack index, so
         // skip the two verify processes fsck would start for them.
         git_ok(
@@ -643,6 +653,9 @@ impl Oracle<'_> {
                 "--strict",
             ],
         );
+    }
+
+    fn check(&mut self, step: &str) -> Option<ObjectId> {
         let repo = Repo::open(&self.ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         let view: View = load(&repo, index.current_view().unwrap());
@@ -651,6 +664,7 @@ impl Oracle<'_> {
 
         let mut recorded = HashSet::new();
         let mut ids = HashSet::new();
+        let mut unverified = Vec::new();
         let mut last_sync = None;
         for sync in sync_records(&repo, &index) {
             for id in &sync.commits {
@@ -674,14 +688,7 @@ impl Oracle<'_> {
                         exportable.contains(&commit.revision),
                         "non-exportable revision"
                     );
-                    let verified = verify_commit(
-                        self.ord,
-                        &repo,
-                        &self.verified,
-                        self.observed.as_ref(),
-                        &commit,
-                    );
-                    self.verified.insert(commit.revision, verified);
+                    unverified.push(commit);
                 }
             }
             last_sync = Some(sync);
@@ -690,11 +697,35 @@ impl Oracle<'_> {
             exportable.is_subset(&recorded),
             "{step}: exportable revision missing"
         );
+        let (commits, tree_ids) = object_catalog(self.ord);
         assert_eq!(
-            actual_commits(self.ord),
-            ids,
+            commits, ids,
             "{step}: Git contains missing or unrecorded commits, including dangling ones",
         );
+
+        if !unverified.is_empty() {
+            let missing_trees: Vec<String> = tree_ids
+                .into_iter()
+                .filter(|hex| !self.trees.contains_key(&oid(hex)))
+                .collect();
+            for (hex, (kind, body)) in cat_file_batch(self.ord, &missing_trees).unwrap() {
+                assert_eq!(
+                    kind, "tree",
+                    "{step}: unexpected object type for tree {hex}"
+                );
+                self.trees.insert(oid(&hex), body);
+            }
+            for commit in unverified {
+                let verified = verify_commit(
+                    &repo,
+                    &self.verified,
+                    &self.trees,
+                    self.observed.as_ref(),
+                    &commit,
+                );
+                self.verified.insert(commit.revision, verified);
+            }
+        }
 
         let managed: Refs = view
             .branches()
@@ -868,6 +899,7 @@ fn run_case_with_setup(
         observed,
         head,
         verified: HashMap::new(),
+        trees: HashMap::new(),
     };
 
     ord_ok(&ord, &["restore", "--from", "@"]);
@@ -912,6 +944,7 @@ fn run_case_with_setup(
         }
         oracle.check(&format!("seed {seed:#018x}, step {position}: {step:?}"));
     }
+    oracle.check_fsck();
 }
 
 #[test]
