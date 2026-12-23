@@ -1,6 +1,7 @@
 //! Core CLI command integration tests for `pqvcs-cli`.
 
 mod cli_agent_inspect;
+mod cli_apply;
 mod cli_bundle;
 mod cli_context_and_config;
 mod cli_evolog_op;

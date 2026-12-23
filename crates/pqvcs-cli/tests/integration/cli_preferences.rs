@@ -978,3 +978,87 @@ fn agent_configured_deny_paths_enforce_scope_violation_at_runtime() {
         stderr(&denied)
     );
 }
+
+#[test]
+fn core_editor_config_round_trips_global_and_local_without_mutating_storage_config() {
+    let ord = OrdHarness::new("prefs-core-editor");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    let storage_config_before = fs::read(ord.work().join(".ord/config")).unwrap();
+
+    // Global set/get/list.
+    let set_global = ord.run(["config", "set", "--global", "core.editor", "code --wait"]);
+    assert_eq!(set_global.status.code(), Some(0), "{}", stderr(&set_global));
+    assert_eq!(stdout(&set_global), "core.editor = code --wait\n");
+
+    let get_global = ord.run(["config", "get", "--global", "core.editor"]);
+    assert_eq!(get_global.status.code(), Some(0), "{}", stderr(&get_global));
+    assert_eq!(stdout(&get_global), "code --wait\n");
+
+    let list_global = ord.run(["config", "list", "--global"]);
+    assert_eq!(
+        list_global.status.code(),
+        Some(0),
+        "{}",
+        stderr(&list_global)
+    );
+    assert!(
+        stdout(&list_global).contains("core.editor = code --wait\n"),
+        "{}",
+        stdout(&list_global)
+    );
+
+    // Local overrides global in default (auto) scope.
+    let set_local = ord.run(["config", "set", "--local", "core.editor", "hx --grammar"]);
+    assert_eq!(set_local.status.code(), Some(0), "{}", stderr(&set_local));
+
+    let get_auto = ord.run(["config", "get", "core.editor"]);
+    assert_eq!(get_auto.status.code(), Some(0), "{}", stderr(&get_auto));
+    assert_eq!(stdout(&get_auto), "hx --grammar\n");
+
+    let list_local = ord.run(["config", "list", "--local"]);
+    assert_eq!(list_local.status.code(), Some(0), "{}", stderr(&list_local));
+    assert!(
+        stdout(&list_local).contains("core.editor = hx --grammar\n"),
+        "{}",
+        stdout(&list_local)
+    );
+
+    // Invalid syntax (unterminated quote or whitespace-only) is rejected.
+    let bad_quote = ord.run([
+        "config",
+        "set",
+        "--global",
+        "core.editor",
+        "vim 'unterminated",
+    ]);
+    assert_ne!(bad_quote.status.code(), Some(0));
+    let bad_blank = ord.run(["config", "set", "--local", "core.editor", "   "]);
+    assert_ne!(bad_blank.status.code(), Some(0));
+
+    // Unsetting local falls back to global; unsetting global clears it.
+    let unset_local = ord.run(["config", "unset", "--local", "core.editor"]);
+    assert_eq!(
+        unset_local.status.code(),
+        Some(0),
+        "{}",
+        stderr(&unset_local)
+    );
+    let get_after_local_unset = ord.run(["config", "get", "core.editor"]);
+    assert_eq!(stdout(&get_after_local_unset), "code --wait\n");
+
+    let unset_global = ord.run(["config", "unset", "--global", "core.editor"]);
+    assert_eq!(
+        unset_global.status.code(),
+        Some(0),
+        "{}",
+        stderr(&unset_global)
+    );
+    let get_after_global_unset = ord.run(["config", "get", "core.editor"]);
+    assert_ne!(get_after_global_unset.status.code(), Some(0));
+
+    // `.ord/config` storage invariants are completely untouched.
+    assert_eq!(
+        fs::read(ord.work().join(".ord/config")).unwrap(),
+        storage_config_before
+    );
+}

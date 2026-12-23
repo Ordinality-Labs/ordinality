@@ -409,8 +409,7 @@ fn resolve_list_reports_no_conflicts_when_clean() {
 
 #[test]
 fn resolve_refuses_while_colocated_git_operation_is_in_progress_without_force() {
-    let ord = OrdHarness::shared("resolve-git-in-progress");
-    crate::cli_git_colocate::ok(crate::cli_git_colocate::ord_command(&ord, &["init"]));
+    let ord = crate::common::git::colocated_repo("resolve-git-in-progress");
     write_work(&ord, "blob.bin", b"\x00before");
     with_write_repo(&ord, |repo, idx, device| {
         scan::snapshot(repo, idx, device).unwrap();
