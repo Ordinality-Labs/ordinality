@@ -1408,6 +1408,25 @@ class PruneTargetCacheTest(unittest.TestCase):
         self.assertEqual(busy_stats.bytes_freed, 4)
         self.assertEqual(busy_stats.dirs_removed, 0)
 
+    def test_prune_preserves_prebuilt_m4_boundary_example(self) -> None:
+        target = self.tmp_root / "target-m4-example"
+        example_bin = target / "debug" / "examples" / "aws_lc_primitive_boundary"
+        example_bin.parent.mkdir(parents=True)
+        example_bin.write_bytes(b"\x7fELFprebuilt")
+        (target / "debug" / ".fingerprint").mkdir(parents=True, exist_ok=True)
+        marker = self.tmp_root / "m4-example-marker.json"
+
+        prep_proc = self.run_script("--prepare", "--target", str(target), "--marker", str(marker))
+        self.assertEqual(prep_proc.returncode, 0, prep_proc.stdout + prep_proc.stderr)
+
+        time.sleep(0.02)
+        prune_proc = self.run_script("--target", str(target), "--marker", str(marker))
+        self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
+        self.assertTrue(
+            example_bin.is_file(),
+            "prune-target-cache must preserve prebuilt target/debug/examples/aws_lc_primitive_boundary",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

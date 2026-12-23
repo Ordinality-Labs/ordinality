@@ -676,6 +676,7 @@ if [[ -n "$ci_static" ]]; then
     target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
     step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall --no-default-features
     firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
+    step "cargo build (aws_lc_primitive_boundary)" cargo build --locked -q -p pqvcs-server-sim --example aws_lc_primitive_boundary
 
     # Worker A: formatting and cargo-deny policy checks (do not lock target/).
     (
@@ -687,22 +688,23 @@ if [[ -n "$ci_static" ]]; then
     # Worker B: prebuilt firewall binary, Python suites, and experiment-2 selftest.
     # Run independent checks concurrently with a bounded worker pool (longest first
     # to avoid straggler tails) while flushing logs in exact deterministic order below.
+    # Full scripts/automation and scripts/m8-lab suites already run in check (linux automation),
+    # so scope --ci-static to test_stitch_snapshot.py and stitch_snapshot.py check (matching check.ps1).
     worker_b_jobs="$(bg_job_limit)"
     (
         bg_pool_pids=()
         trap bg_pool_cleanup EXIT INT TERM
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m8_static" run_m8_static_conformance_suites
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/m9_corpus" "$python" -m unittest discover -s docs/m9 -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/artifact_schemas" "$python" -m unittest scripts/test_artifact_schemas.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/experiment2" bash scripts/experiment-2/selftest.sh
         bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" .
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m8_static" run_m8_static_conformance_suites
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m4" "$python" -m unittest discover -s docs/m4 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m5" "$python" -m unittest discover -s docs/m5 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m6" "$python" -m unittest discover -s docs/m6 -p 'test_*.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m7" "$python" -m unittest discover -s docs/m7 -p 'test_*.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_tests" "$python" -m unittest discover -s scripts/automation -p 'test_stitch_snapshot.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
@@ -787,9 +789,8 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "conformance suites (docs/m7)" "$static_tmp/conformance_m7" || bg_rc=$?
     flush_bg_step "conformance suites (docs/m8 static)" "$static_tmp/conformance_m8_static" || bg_rc=$?
     flush_bg_step "CLI user-guide documentation coverage" "$static_tmp/cli_docs" || bg_rc=$?
-    flush_bg_step "M8 lab harness unit tests" "$static_tmp/m8_lab" || bg_rc=$?
     flush_bg_step "M9 corpus, schema and byte-identical tests" "$static_tmp/m9_corpus" || bg_rc=$?
-    flush_bg_step "automation and snapshot contract tests" "$static_tmp/automation_tests" || bg_rc=$?
+    flush_bg_step "snapshot contract unit tests" "$static_tmp/snapshot_tests" || bg_rc=$?
     flush_bg_step "context doc and snapshot drift check" "$static_tmp/snapshot_drift" || bg_rc=$?
     flush_bg_step "artifact JSON Schema validation" "$static_tmp/artifact_schemas" || bg_rc=$?
     flush_bg_step "parallel rustfmt helper unit tests" "$static_tmp/check_fmt_tests" || bg_rc=$?
