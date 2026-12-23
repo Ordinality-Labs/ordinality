@@ -320,6 +320,34 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
         stdout.contains("portability warnings:\n  NUL: reserved name"),
         "{stdout}"
     );
+
+    let json_out = ord.run(["status", "--json"]);
+    assert_eq!(
+        json_out.status.code(),
+        Some(0),
+        "{}",
+        text(&json_out.stderr)
+    );
+    let json_stdout = text(&json_out.stdout);
+    assert!(
+        json_stdout.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":true,\"data\":{"
+        ),
+        "{json_stdout}"
+    );
+    for expected in [
+        "\"conflicts\":[{\"path\":\"conflict.txt\",",
+        "\"unmaterialized_paths\":[{\"path\":\"NUL\",\"reason\":\"reserved name\"}]",
+        "\"pending_paths\":[{\"path\":\"locked.txt\",\"reason\":\"read-only file\"}]",
+        "\"too_large\":[{\"path\":\"big.bin\",\"bytes\":17}]",
+        "\"files_count\":1",
+        "\"portability_warnings\":[{\"path\":\"NUL\",\"reason\":\"reserved name\"}]",
+    ] {
+        assert!(
+            json_stdout.contains(expected),
+            "missing {expected} in {json_stdout}"
+        );
+    }
 }
 
 #[test]

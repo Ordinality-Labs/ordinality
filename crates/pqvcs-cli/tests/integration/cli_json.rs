@@ -121,13 +121,64 @@ fn json_output_is_byte_stable_when_color_is_forced() {
 }
 
 #[test]
+fn status_json_reports_clean_and_modified_working_copies() {
+    let ord = OrdHarness::shared("json-status");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    let clean = ord.run(["status", "--json"]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr(&clean));
+    assert!(clean.stderr.is_empty(), "{}", stderr(&clean));
+    let clean_text = stdout(&clean);
+    assert!(
+        clean_text.starts_with(
+            "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":true,\"data\":{"
+        ),
+        "{clean_text}"
+    );
+    for member in [
+        "\"working_copy\":\"",
+        "\"parent\":null",
+        "\"changes\":[]",
+        "\"conflicts\":[]",
+        "\"rescues\":[]",
+        "\"portability_warnings\":[]",
+        "\"git\":null",
+    ] {
+        assert!(
+            clean_text.contains(member),
+            "missing {member}: {clean_text}"
+        );
+    }
+    assert!(clean_text.ends_with("}}\n"), "{clean_text}");
+
+    std::fs::write(ord.work().join("hello.txt"), b"hello\n").unwrap();
+    let dirty = ord.run(["status", "--json"]);
+    assert_eq!(dirty.status.code(), Some(0), "{}", stderr(&dirty));
+    assert!(dirty.stderr.is_empty(), "{}", stderr(&dirty));
+    let dirty_text = stdout(&dirty);
+    assert!(
+        dirty_text.contains("\"changes\":[{\"path\":\"hello.txt\",\"kind\":\"added\"}]"),
+        "{dirty_text}"
+    );
+}
+
+#[test]
+fn status_json_outside_repository_emits_error_envelope_on_stderr() {
+    let ord = OrdHarness::shared("json-status-error");
+    let out = ord.run(["status", "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.stdout, b"");
+    assert_eq!(
+        stderr(&out),
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"status\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\"}}\n"
+    );
+}
+
+#[test]
 fn verbs_without_stable_json_do_not_advertise_or_accept_it() {
     let ord = OrdHarness::shared("json-inactive-verbs");
-    for args in [
-        vec!["status", "--help"],
-        vec!["save", "--help"],
-        vec!["log", "--help"],
-    ] {
+    for args in [vec!["save", "--help"], vec!["log", "--help"]] {
         let help = ord.run(args);
         assert_eq!(help.status.code(), Some(0));
         assert!(
@@ -137,7 +188,7 @@ fn verbs_without_stable_json_do_not_advertise_or_accept_it() {
         );
     }
 
-    let out = ord.run(["status", "--json"]);
+    let out = ord.run(["save", "--json"]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(out.stdout, b"");
     assert!(String::from_utf8_lossy(&out.stderr).contains("--json"));
