@@ -968,15 +968,13 @@ const EXPORT_SHARD_SEEDS: [u64; 8] = [
     0x1e84_c35b_7a90_42ed,
 ];
 
-const EXPORT_SHARD_OFFSET: usize = 0;
-
 fn exported_history_is_what_git_expects_shard(shard: usize) {
     let count = u32::try_from(
         common::shard_indices_with_offset(
             common::cases(100),
             shard,
             EXPORT_SHARD_SEEDS.len(),
-            EXPORT_SHARD_OFFSET,
+            common::shard_offset("prop_git_export"),
         )
         .len(),
     )

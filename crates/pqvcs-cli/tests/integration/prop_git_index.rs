@@ -511,15 +511,13 @@ const INDEX_SHARD_SEEDS: [u64; 8] = [
 // Stagger the 13-case remainder onto shards 2..5 so no shard carries all three
 // 13-case heavy suites across prop_git_export (0..3), prop_git_import (4..7),
 // and prop_git_index (2..5).
-const INDEX_SHARD_OFFSET: usize = 2;
-
 fn index_follows_head_and_staged_work_is_rescued_shard(shard: usize) {
     let count = u32::try_from(
         common::shard_indices_with_offset(
             common::cases(100),
             shard,
             INDEX_SHARD_SEEDS.len(),
-            INDEX_SHARD_OFFSET,
+            common::shard_offset("prop_git_index"),
         )
         .len(),
     )

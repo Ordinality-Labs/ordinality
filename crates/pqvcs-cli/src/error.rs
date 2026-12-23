@@ -169,7 +169,7 @@ pub enum CliError {
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
     /// A dead run cannot be attributed safely from this agent process.
-    #[error("a dead agent run needs recovery by a device-mode writing command, or by an agent whose own delegating device key is available; otherwise run a writing ord command outside the agent first")]
+    #[error("a dead agent run needs recovery by a device-mode writing command, or by an agent whose own delegating device key is available; otherwise run 'ord agent close' outside the agent first")]
     DeadRunRecovery,
     /// The current time is outside the agent's Delegation window.
     #[error("the agent run's delegation is not valid now")]
@@ -201,6 +201,9 @@ pub enum CliError {
         /// The active run ID (hex prefix or full ID).
         run_id: String,
     },
+    /// `ord agent --profile` or `ord agent policy --profile` named an undefined profile.
+    #[error("unknown agent profile '{}'", crate::display::escape(.0.as_bytes()))]
+    UnknownAgentProfile(String),
     /// Standard input is not a terminal and `--yes` was not given.
     #[error("refusing to apply without confirmation: pass --yes")]
     NeedsYes,
@@ -338,6 +341,7 @@ impl CliError {
             Self::BadAgentArgs(_) => "invalid_agent_arguments",
             Self::Workspace(_) => "workspace_error",
             Self::WorkspaceAgentActive { .. } => "workspace_agent_active",
+            Self::UnknownAgentProfile(_) => "unknown_agent_profile",
             Self::NeedsYes => "confirmation_required",
             Self::Verify { .. } => "verification_failed",
             Self::ProofShowInvalid(_) => "invalid_proof_bundle",

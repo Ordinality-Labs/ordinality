@@ -538,13 +538,19 @@ try {
 
     function Restore-SparseRegistryConfig {
         # Swatinem/rust-cache removes config.json from sparse registry indices.
-        # Restore it before the first Cargo command so warm caches skip fetching.
+        # Restore it before Cargo runs in CI modes so warm registry caches skip
+        # crates.io index network stalls.
         $cargoHome = if ($env:CARGO_HOME) {
             $env:CARGO_HOME
         } elseif ($env:USERPROFILE) {
             Join-Path $env:USERPROFILE ".cargo"
-        } else {
+        } elseif ($HOME) {
             Join-Path $HOME ".cargo"
+        } else {
+            $null
+        }
+        if (-not $cargoHome) {
+            return
         }
         $registryIndexRoot = Join-Path (Join-Path $cargoHome "registry") "index"
         if (Test-Path -LiteralPath $registryIndexRoot -PathType Container) {
@@ -719,7 +725,6 @@ try {
     }
 
     function Ensure-OfflineCargoMetadata {
-        Restore-SparseRegistryConfig
         # The offline AT-C20 test reads the full lock graph, including non-Windows
         # crates. Probe offline metadata first so warm shard caches skip fetching.
         $offlineMetadataReady = $false
@@ -1211,6 +1216,10 @@ try {
         [IO.File]::WriteAllText($outputPath, $baseConfig + $profileBlock, [Text.UTF8Encoding]::new($false))
     }
 
+    if ($isCiMode -or $env:CI) {
+        Restore-SparseRegistryConfig
+    }
+
     # Check all four interim-backend packages in one invocation to unify dependencies.
     $interim = @("-p", "pqvcs-kernel", "-p", "pqvcs-sign", "-p", "pqvcs-cli", "-p", "pqvcs-keystore", "--no-default-features")
     $clippyMessageFormatArgs = @()
@@ -1219,8 +1228,6 @@ try {
     }
 
     if ($CiStatic) {
-        Restore-SparseRegistryConfig
-
         $workspaceRoot = (Get-Location).Path
         $staticTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
         $staticTmpDir = Join-Path $staticTmpBase ("ord-ci-static-{0}" -f [Guid]::NewGuid().ToString("N"))
@@ -1659,7 +1666,6 @@ try {
         throw "cargo-nextest is required for Windows CI build, lane, and shard execution."
     }
     if ($CiBuild) {
-        Restore-SparseRegistryConfig
         $archiveParent = Split-Path -Parent $ArchiveFile
         if ($archiveParent -and -not (Test-Path -LiteralPath $archiveParent)) {
             New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null

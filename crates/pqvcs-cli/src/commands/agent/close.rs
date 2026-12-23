@@ -1,0 +1,353 @@
+//! Closing dead agent runs (`close_dead_runs` and `ord agent close`).
+
+use std::fmt::Write as _;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io;
+
+use clap::Args;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::View;
+use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::KernelError;
+use pqvcs_keystore::KeyStore;
+
+use super::{current_view, io_err, read_run_workspace, resolve_run};
+use crate::commands::RunContext;
+use crate::error::CliError;
+use crate::helpers::corrupt;
+use crate::json::{self, Json};
+use crate::keys::{device_signer, existing_device_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
+use crate::ops::{record, OpIndex};
+use crate::repo::{LockMode, Repo};
+use crate::wc;
+
+/// Arguments of `ord agent close`.
+#[derive(Debug, Args)]
+pub struct AgentCloseArgs {
+    /// The dead agent run to close (a Run_ID hex prefix).
+    #[arg(
+        value_name = "PREFIX",
+        conflicts_with = "all",
+        required_unless_present = "all"
+    )]
+    pub run: Option<String>,
+    /// Close all dead agent runs.
+    #[arg(long, conflicts_with = "run")]
+    pub all: bool,
+    /// Snapshot the current working copy into `RUN_CLOSED` instead of recording a zero-revision close.
+    #[arg(long)]
+    pub snapshot: bool,
+    /// Write the stable JSON envelope instead of human-readable text.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Records a run closed Operation, signed by the Device_Key from
+/// `key_store`, for each Agent_Run whose wrapper died (Requirement 13.10).
+///
+/// A run counts as dead when it has a start Operation, no end or run closed
+/// Operation, and this process can take the exclusive lock on its `active`
+/// file. A live run's lock is held by its wrapper, so it is left alone.
+/// Agent-mode commands use the run's delegating Device_Key when it already
+/// exists in the key store, but otherwise leave recovery to a device-mode
+/// command: an agent-accessible key-store location must not mint or plant a
+/// substitute device identity.
+pub fn close_dead_runs(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    key_store: &KeyStore,
+    current_signer: &Signer,
+) -> Result<(), CliError> {
+    struct OpenRun {
+        start: ObjectId,
+        run_bytes: [u8; 16],
+        _active: File,
+    }
+
+    let mut open = Vec::new();
+    for op in idx.ops() {
+        if op.op_type != op_type::RUN_START || !idx.run_is_open(&op.op_id) {
+            continue;
+        }
+        let Some(run) = op.run.as_deref().and_then(|r| <[u8; 16]>::try_from(r).ok()) else {
+            continue;
+        };
+        let path = repo
+            .dir()
+            .join("runs")
+            .join(hex::encode(run))
+            .join("active");
+        let file = match OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(source) => return Err(io_err(&path, source)),
+        };
+        match file.try_lock() {
+            Ok(()) => open.push(OpenRun {
+                start: op.op_id.clone(),
+                run_bytes: run,
+                _active: file,
+            }),
+            Err(TryLockError::WouldBlock) => {}
+            Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+        }
+    }
+    if open.is_empty() {
+        return Ok(());
+    }
+
+    let existing_device;
+    let device = match current_signer {
+        Signer::Device(_) => current_signer,
+        Signer::Agent { delegation, .. } => {
+            let delegator = delegation
+                .decode_record()
+                .map_err(KernelError::from)?
+                .delegator;
+            let Some(signer) = existing_device_signer(repo, key_store)? else {
+                return Err(CliError::DeadRunRecovery);
+            };
+            if signer.key().key_id() != delegator {
+                return Err(CliError::DeadRunRecovery);
+            }
+            existing_device = signer;
+            &existing_device
+        }
+    };
+    for run in open {
+        let run_workspace = read_run_workspace(repo, &run.run_bytes)
+            .unwrap_or_else(|| View::DEFAULT_WORKSPACE.to_owned());
+        if run_workspace == repo.workspace() {
+            let scan = wc::scan::scan_revision(repo, idx, &[])?;
+            for warning in &scan.report.warnings {
+                eprintln!("ord: warning: {warning}");
+            }
+            let (view, created) = match scan.changed {
+                Some((view, rev)) => (view, vec![rev]),
+                None => (current_view(repo, idx)?, Vec::new()),
+            };
+            record(
+                repo,
+                idx,
+                device,
+                op_type::RUN_CLOSED,
+                &view,
+                &created,
+                Some(&run.start),
+            )?;
+            // WC_State describes the Operation_Log only once the run closed
+            // Operation naming its Revision is durable.
+            scan.state.save(repo)?;
+        } else {
+            let view = current_view(repo, idx)?;
+            record(
+                repo,
+                idx,
+                device,
+                op_type::RUN_CLOSED,
+                &view,
+                &[],
+                Some(&run.start),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Explicitly closes one dead agent run (by Run_ID prefix) or all dead runs
+/// (`--all`) with a Device-signed `RUN_CLOSED` operation.
+///
+/// By default, records a zero-revision `RUN_CLOSED` operation so uncommitted
+/// working-copy edits remain outside the dead run. Passing `--snapshot` opts
+/// into snapshotting the current working copy into `RUN_CLOSED`.
+pub(super) fn agent_close(args: &AgentCloseArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if [AGENT_RUN_VAR, AGENT_KEY_VAR]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    {
+        return Err(CliError::BadAgentArgs(
+            "ord agent close must be run outside an agent run",
+        ));
+    }
+
+    struct DeadRunTarget {
+        run_id: String,
+        run_bytes: [u8; 16],
+        start: ObjectId,
+        _active: Option<File>,
+    }
+
+    struct ClosedRunRecord {
+        run_id: String,
+        op_id: ObjectId,
+        revision: Option<ObjectId>,
+    }
+
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let mut idx = crate::commands::open_index_write(&repo)?;
+    let key_store = KeyStore::device_default()?;
+    let mut stderr = io::stderr();
+    let device = device_signer(&repo, &key_store, &mut stderr)?;
+
+    let mut targets: Vec<DeadRunTarget> = Vec::new();
+    if args.all {
+        for op in idx.ops() {
+            if op.op_type != op_type::RUN_START || !idx.run_is_open(&op.op_id) {
+                continue;
+            }
+            let Some(run) = op.run.as_deref().and_then(|r| <[u8; 16]>::try_from(r).ok()) else {
+                continue;
+            };
+            let run_id = hex::encode(run);
+            let path = repo.dir().join("runs").join(&run_id).join("active");
+            let active = match OpenOptions::new().read(true).write(true).open(&path) {
+                Ok(file) => match file.try_lock() {
+                    Ok(()) => Some(file),
+                    Err(TryLockError::WouldBlock) => continue,
+                    Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+                },
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(source) => return Err(io_err(&path, source)),
+            };
+            targets.push(DeadRunTarget {
+                run_id,
+                run_bytes: run,
+                start: op.op_id.clone(),
+                _active: active,
+            });
+        }
+    } else if let Some(prefix) = args.run.as_deref() {
+        let start = resolve_run(&idx, prefix)?;
+        let start_op_id = start.op_id.clone();
+        let run = start
+            .run
+            .as_deref()
+            .and_then(|r| <[u8; 16]>::try_from(r).ok())
+            .ok_or_else(|| corrupt(start.position))?;
+        if !idx.run_is_open(&start_op_id) {
+            return Err(CliError::BadAgentArgs("agent run is already closed"));
+        }
+        let run_id = hex::encode(run);
+        let path = repo.dir().join("runs").join(&run_id).join("active");
+        let active = match OpenOptions::new().read(true).write(true).open(&path) {
+            Ok(file) => match file.try_lock() {
+                Ok(()) => Some(file),
+                Err(TryLockError::WouldBlock) => {
+                    return Err(CliError::BadAgentArgs(
+                        "agent run is still active; stop the agent before closing it",
+                    ));
+                }
+                Err(TryLockError::Error(source)) => return Err(io_err(&path, source)),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(source) => return Err(io_err(&path, source)),
+        };
+        targets.push(DeadRunTarget {
+            run_id,
+            run_bytes: run,
+            start: start_op_id,
+            _active: active,
+        });
+    } else {
+        return Err(CliError::BadAgentArgs(
+            "provide a run prefix or pass --all to close dead runs",
+        ));
+    }
+
+    let mut closed: Vec<ClosedRunRecord> = Vec::with_capacity(targets.len());
+    for target in targets {
+        let run_workspace = read_run_workspace(&repo, &target.run_bytes)
+            .unwrap_or_else(|| View::DEFAULT_WORKSPACE.to_owned());
+        if args.snapshot && run_workspace == repo.workspace() {
+            let scan = wc::scan::scan_revision(&repo, &idx, &[])?;
+            for warning in &scan.report.warnings {
+                eprintln!("ord: warning: {warning}");
+            }
+            let (view, created) = match scan.changed {
+                Some((view, rev)) => (view, vec![rev]),
+                None => (current_view(&repo, &idx)?, Vec::new()),
+            };
+            let op_id = record(
+                &repo,
+                &mut idx,
+                &device,
+                op_type::RUN_CLOSED,
+                &view,
+                &created,
+                Some(&target.start),
+            )?;
+            scan.state.save(&repo)?;
+            closed.push(ClosedRunRecord {
+                run_id: target.run_id,
+                op_id,
+                revision: created.into_iter().next(),
+            });
+        } else {
+            let view = current_view(&repo, &idx)?;
+            let op_id = record(
+                &repo,
+                &mut idx,
+                &device,
+                op_type::RUN_CLOSED,
+                &view,
+                &[],
+                Some(&target.start),
+            )?;
+            closed.push(ClosedRunRecord {
+                run_id: target.run_id,
+                op_id,
+                revision: None,
+            });
+        }
+    }
+
+    if let Some(last) = closed.last() {
+        crate::commands::finish(&repo, &mut idx, &device).map_err(|source| {
+            CliError::RecordedThenFailed {
+                op: crate::commands::save::id_prefix(&last.op_id),
+                source: Box::new(source),
+            }
+        })?;
+    }
+
+    if args.json {
+        let items = closed
+            .iter()
+            .map(|entry| {
+                Json::Object(vec![
+                    ("run_id", Json::text(entry.run_id.clone())),
+                    ("op_id", Json::text(entry.op_id.render())),
+                    ("snapshot", Json::Bool(entry.revision.is_some())),
+                    (
+                        "revision",
+                        entry
+                            .revision
+                            .as_ref()
+                            .map_or(Json::Null, |id| Json::text(id.render())),
+                    ),
+                ])
+            })
+            .collect();
+        return crate::commands::log::print(&json::success(
+            "agent close",
+            Json::Object(vec![("closed", Json::Array(items))]),
+        ));
+    }
+
+    let mut out = String::new();
+    if closed.is_empty() {
+        let _ = writeln!(out, "no dead agent runs");
+    } else {
+        for entry in &closed {
+            let run_prefix =
+                crate::commands::log::prefix(&entry.run_id, crate::commands::log::RUN_PREFIX);
+            let op_prefix = crate::commands::save::id_prefix(&entry.op_id);
+            if entry.revision.is_some() {
+                let _ = writeln!(out, "closed agent run {run_prefix} ({op_prefix}, snapshot)");
+            } else {
+                let _ = writeln!(out, "closed agent run {run_prefix} ({op_prefix})");
+            }
+        }
+    }
+    crate::commands::log::print(&out)
+}

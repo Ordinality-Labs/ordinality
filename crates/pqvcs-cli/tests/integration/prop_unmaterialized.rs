@@ -96,14 +96,12 @@ const UNMATERIALIZED_SHARD_SEEDS: [u64; 8] = [
     0xd05c_71f9_4b3a_e826,
 ];
 
-const UNMATERIALIZED_SHARD_OFFSET: usize = 2;
-
 fn shard_case_count(shard: usize) -> u32 {
     crate::common::shard_case_count(
         CASES,
         shard,
         UNMATERIALIZED_SHARD_SEEDS.len(),
-        UNMATERIALIZED_SHARD_OFFSET,
+        crate::common::shard_offset("prop_unmaterialized"),
     )
 }
 

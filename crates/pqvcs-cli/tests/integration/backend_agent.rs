@@ -704,6 +704,10 @@ fn child_helper() {
             let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
             proof_warrant_torn_tail_child(&work);
         }
+        "signal-edit-and-wait" => {
+            let work = PathBuf::from(std::env::var("ORD_AGENT_CHILD_WORK").unwrap());
+            signal_edit_and_wait_child(&work);
+        }
         other => panic!("unknown child mode {other}"),
     }
     if let Ok(code) = std::env::var("ORD_AGENT_CHILD_EXIT") {
@@ -1415,6 +1419,15 @@ fn agent_scope_allows_in_scope_save_and_refuses_out_of_scope_edits() {
 fn agent_deny_path_refuses_save_and_end_run_snapshot() {
     let ord = ord_with_private_key_dir("agent-deny-path");
     init_repository(&ord);
+    fs::create_dir_all(ord.work().join("crates")).unwrap();
+    fs::write(ord.work().join("crates/lib.rs"), b"pub fn ok() {}\n").unwrap();
+    let baseline = ord.run(["save", "-m", "baseline"]);
+    assert_eq!(
+        baseline.status.code(),
+        Some(0),
+        "baseline save failed: {}",
+        String::from_utf8_lossy(&baseline.stderr)
+    );
 
     let out = scoped_agent_command(
         &ord,
@@ -1435,13 +1448,304 @@ fn agent_deny_path_refuses_save_and_end_run_snapshot() {
     assert!(stderr.contains("crates/Cargo.lock"), "{stderr}");
     assert!(stderr.contains("ord restore crates/Cargo.lock"), "{stderr}");
 
-    let types: Vec<u64> = indexed_ops(&ord.work())
+    let ops = indexed_ops(&ord.work());
+    let types: Vec<u64> = ops.iter().map(|op| op.op_type).collect();
+    assert!(!types.contains(&op_type::RUN_CLOSED), "{types:?}");
+    assert_eq!(types.last(), Some(&op_type::RUN_END), "{types:?}");
+
+    // The run must not be left dead.
+    let list = ord.run(["agent", "list"]);
+    assert_eq!(list.status.code(), Some(0));
+    let list_stdout = String::from_utf8_lossy(&list.stdout);
+    assert!(list_stdout.contains("ended"), "{list_stdout}");
+    assert!(!list_stdout.contains("dead"), "{list_stdout}");
+
+    // Following the restore hint reverts the rejected file without recording
+    // a RUN_CLOSED snapshot.
+    let restore = ord.run(["restore", "crates/Cargo.lock"]);
+    assert_eq!(
+        restore.status.code(),
+        Some(0),
+        "restore failed: {}",
+        String::from_utf8_lossy(&restore.stderr)
+    );
+    assert!(!ord.work().join("crates/Cargo.lock").exists());
+    let types_after: Vec<u64> = indexed_ops(&ord.work())
         .iter()
         .map(|op| op.op_type)
         .collect();
-    assert!(!types.contains(&op_type::SAVE), "{types:?}");
-    assert!(!types.contains(&op_type::RUN_END), "{types:?}");
-    assert_eq!(types.last(), Some(&op_type::RUN_START), "{types:?}");
+    assert!(
+        !types_after.contains(&op_type::RUN_CLOSED),
+        "{types_after:?}"
+    );
+
+    let verify = ord.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+fn signal_edit_and_wait_child(work: &Path) {
+    fs::write(work.join("agent-work.txt"), b"from agent\n").unwrap();
+    let ready = PathBuf::from(std::env::var("ORD_AGENT_READY_FILE").unwrap());
+    fs::write(ready, b"ready\n").unwrap();
+    std::thread::sleep(Duration::from_secs(30));
+}
+
+#[cfg(unix)]
+fn wait_for_ready_file(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for ready file {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_sigint_records_run_end_and_preserves_subsequent_human_edit() {
+    use std::os::unix::process::CommandExt;
+
+    let ord = ord_with_private_key_dir("agent-sigint-teardown");
+    init_repository(&ord);
+    fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
+    let baseline = ord.run(["save", "-m", "baseline"]);
+    assert_eq!(baseline.status.code(), Some(0));
+
+    let ready_file = ord.dir().join("ready");
+    let mut command = agent_command(&ord, "signal-edit-and-wait");
+    command
+        .env("ORD_AGENT_READY_FILE", &ready_file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let child = command.spawn().unwrap();
+    let pid = child.id();
+
+    wait_for_ready_file(&ready_file);
+    // Give ord agent a brief moment to enter child.wait() after spawn.
+    std::thread::sleep(Duration::from_millis(100));
+
+    // Send SIGINT to the process group, matching interactive terminal Ctrl-C.
+    let kill_status = Command::new("kill")
+        .args(["-INT", "--", &format!("-{pid}")])
+        .status()
+        .unwrap();
+    assert!(kill_status.success(), "kill -INT failed: {kill_status}");
+
+    let out = child.wait_with_output().unwrap();
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "interrupted agent should exit non-zero"
+    );
+
+    let ops = indexed_ops(&ord.work());
+    let types: Vec<u64> = ops.iter().map(|op| op.op_type).collect();
+    assert!(types.contains(&op_type::RUN_START), "{types:?}");
+    assert_eq!(types.last(), Some(&op_type::RUN_END), "{types:?}");
+    assert!(!types.contains(&op_type::RUN_CLOSED), "{types:?}");
+
+    let run_hex = ops
+        .iter()
+        .find(|op| op.op_type == op_type::RUN_START)
+        .and_then(|op| op.run.as_deref())
+        .map(hex::encode)
+        .expect("RUN_START must have run id");
+
+    // Make a subsequent human edit and save it.
+    fs::write(ord.work().join("human.txt"), b"human edit\n").unwrap();
+    let save = ord.run(["save", "-m", "human work"]);
+    assert_eq!(
+        save.status.code(),
+        Some(0),
+        "human save failed: {}",
+        String::from_utf8_lossy(&save.stderr)
+    );
+
+    // Undo the agent run: agent-work.txt is reverted, human.txt is preserved.
+    let undo = ord.run(["undo", "--run", &run_hex[..8], "--yes"]);
+    assert_eq!(
+        undo.status.code(),
+        Some(0),
+        "undo --run failed: {}",
+        String::from_utf8_lossy(&undo.stderr)
+    );
+    assert!(!ord.work().join("agent-work.txt").exists());
+    assert_eq!(
+        fs::read_to_string(ord.work().join("human.txt")).unwrap(),
+        "human edit\n"
+    );
+
+    let verify = ord.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_sigterm_forwards_to_child_records_run_end_and_preserves_human_edit() {
+    let ord = ord_with_private_key_dir("agent-sigterm-teardown");
+    init_repository(&ord);
+    fs::write(ord.work().join("base.txt"), b"base\n").unwrap();
+    let baseline = ord.run(["save", "-m", "baseline"]);
+    assert_eq!(baseline.status.code(), Some(0));
+
+    let ready_file = ord.dir().join("ready");
+    let mut command = agent_command(&ord, "signal-edit-and-wait");
+    command
+        .env("ORD_AGENT_READY_FILE", &ready_file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = command.spawn().unwrap();
+    let pid = child.id();
+
+    wait_for_ready_file(&ready_file);
+    std::thread::sleep(Duration::from_millis(100));
+
+    // Send SIGTERM directly to ord's PID (not the process group) to verify
+    // forwarding to the child.
+    let kill_status = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(kill_status.success(), "kill -TERM failed: {kill_status}");
+
+    let out = child.wait_with_output().unwrap();
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "terminated agent should exit non-zero"
+    );
+
+    let ops = indexed_ops(&ord.work());
+    let types: Vec<u64> = ops.iter().map(|op| op.op_type).collect();
+    assert!(types.contains(&op_type::RUN_START), "{types:?}");
+    assert_eq!(types.last(), Some(&op_type::RUN_END), "{types:?}");
+    assert!(!types.contains(&op_type::RUN_CLOSED), "{types:?}");
+
+    let run_hex = ops
+        .iter()
+        .find(|op| op.op_type == op_type::RUN_START)
+        .and_then(|op| op.run.as_deref())
+        .map(hex::encode)
+        .expect("RUN_START must have run id");
+
+    fs::write(ord.work().join("human.txt"), b"human after sigterm\n").unwrap();
+    let save = ord.run(["save", "-m", "human work"]);
+    assert_eq!(
+        save.status.code(),
+        Some(0),
+        "human save failed: {}",
+        String::from_utf8_lossy(&save.stderr)
+    );
+
+    let undo = ord.run(["undo", "--run", &run_hex[..8], "--yes"]);
+    assert_eq!(
+        undo.status.code(),
+        Some(0),
+        "undo --run failed: {}",
+        String::from_utf8_lossy(&undo.stderr)
+    );
+    assert!(!ord.work().join("agent-work.txt").exists());
+    assert_eq!(
+        fs::read_to_string(ord.work().join("human.txt")).unwrap(),
+        "human after sigterm\n"
+    );
+
+    let verify = ord.run(["verify"]);
+    assert_eq!(
+        verify.status.code(),
+        Some(0),
+        "verify failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_second_interrupt_exits_promptly_when_child_ignores_first() {
+    use std::os::unix::process::CommandExt;
+
+    let ord = ord_with_private_key_dir("agent-second-signal");
+    init_repository(&ord);
+
+    let ready_file = ord.dir().join("ready");
+    let mut command = ord.command([
+        "agent",
+        "--name",
+        "hung-child",
+        "--hours",
+        "1",
+        "--",
+        "sh",
+        "-c",
+        "trap '' TERM; printf ready > \"$ORD_AGENT_READY_FILE\"; sleep 30",
+    ]);
+    command
+        .env("ORD_AGENT_READY_FILE", &ready_file)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut child = command.spawn().unwrap();
+    let pid = child.id();
+
+    wait_for_ready_file(&ready_file);
+    std::thread::sleep(Duration::from_millis(100));
+
+    // First SIGTERM is caught by ord and forwarded to sh (which traps/ignores it).
+    let kill1 = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(kill1.success());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "ord agent should still be waiting on the child after the first SIGTERM"
+    );
+
+    // Second SIGTERM restores default handling and exits ord promptly.
+    let start = Instant::now();
+    let kill2 = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(kill2.success());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "ord agent did not exit promptly after second SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "second signal took too long: {:?}",
+        start.elapsed()
+    );
+    assert!(!status.success());
+
+    // Clean up the backgrounded sleep child process group.
+    let _ = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{pid}")])
+        .status();
 }
 
 fn proof_warrant_torn_tail_child(work: &Path) {
