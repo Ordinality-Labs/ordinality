@@ -273,6 +273,7 @@
     const activeFile = action.files[state.fileIndex] || action.files[0];
     el.diffFilename.textContent = activeFile.path;
     el.diffStats.textContent = activeFile.stats;
+    el.diffLines.setAttribute('aria-label', `File diff code for ${activeFile.path}`);
     el.diffLines.innerHTML = '';
 
     activeFile.lines.forEach((line) => {
