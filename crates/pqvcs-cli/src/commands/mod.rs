@@ -35,7 +35,7 @@ pub mod restore;
 pub mod save;
 pub mod status;
 pub mod tag;
-pub(crate) mod tree_path;
+pub(crate) use crate::tree_path;
 pub mod undo;
 pub mod undo_run;
 pub mod verify;
@@ -43,7 +43,7 @@ pub(crate) mod verify_output;
 pub mod version;
 pub mod who;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -57,11 +57,8 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use crate::error::CliError;
-use crate::git::binary::Git;
-use crate::git::config::GitConfig;
 use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
-use crate::git::refs::GitState;
 use crate::git::sync::ExportSummary;
 use crate::keys::Signer;
 use crate::ops::OpIndex;
@@ -69,7 +66,9 @@ use crate::repo::Repo;
 use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
-use crate::wc::state::WcState;
+
+pub use crate::bridge_context::BridgeContext;
+pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 
 /// Explicit directory context for running an `ord` command without mutating the
 /// process working directory (`std::env::set_current_dir`).
@@ -233,177 +232,11 @@ fn ensure_existing_dir(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Replays the operation log without modifying it, for commands holding
-/// `LockMode::Read`. A missing or unreadable log is an error, and a torn tail
-/// is left in place for the next writing command to recover, with a warning on
-/// stderr.
-pub(crate) fn open_index_read_only(repo: &Repo) -> Result<OpIndex, CliError> {
-    let (idx, report) = OpIndex::open_read_only(repo)?;
-    if report.unrecovered_tail_bytes > 0 {
-        eprintln!(
-            "ord: warning: the operation log ends in {} bytes of an unfinished operation, not shown; \
-             the next command that writes moves them to a sidecar",
-            report.unrecovered_tail_bytes
-        );
-    }
-    Ok(idx)
-}
-
-/// Opens the operation log under `LockMode::Write`, recovering any torn tail
-/// into a sidecar file and printing a warning on stderr when recovery
-/// occurred.
-pub(crate) fn open_index_write(repo: &Repo) -> Result<OpIndex, CliError> {
-    let (idx, report) = OpIndex::open(repo)?;
-    if report.discarded_tail_bytes > 0 {
-        eprintln!(
-            "ord: warning: discarded {} bytes of an unacknowledged operation log tail into a sidecar file",
-            report.discarded_tail_bytes
-        );
-    }
-    Ok(idx)
-}
-
-/// Cached per-invocation Git bridge and working-copy state shared across
-/// [`prepare`], command rendering, and [`finish`] so routine colocated
-/// commands avoid repeating Git discovery, config reads, ref scans, mapping
-/// replays, working-copy state loads, and bridge-mark loads.
-#[derive(Debug, Default)]
-pub struct BridgeContext {
-    mapping: Option<(usize, Option<ObjectId>, Mapping)>,
-    git: Option<Git>,
-    config: Option<GitConfig>,
-    git_state: Option<GitState>,
-    wc_state: Option<WcState>,
-    bridge_marked: Option<BTreeSet<Vec<u8>>>,
-}
-
-impl BridgeContext {
-    /// Stores a [`Mapping`] keyed by the current `idx.git_syncs()` snapshot.
-    pub fn set_mapping(&mut self, idx: &OpIndex, mapping: Mapping) {
-        let syncs = idx.git_syncs();
-        self.mapping = Some((syncs.len(), syncs.last().cloned(), mapping));
-    }
-
-    /// Returns the cached [`Mapping`] if `idx.git_syncs()` has not changed
-    /// since it was cached.
-    pub fn mapping(&self, idx: &OpIndex) -> Option<&Mapping> {
-        let (count, last, mapping) = self.mapping.as_ref()?;
-        let syncs = idx.git_syncs();
-        (*count == syncs.len() && last.as_ref() == syncs.last()).then_some(mapping)
-    }
-
-    /// Takes the cached [`Mapping`] if `idx.git_syncs()` has not changed,
-    /// clearing any stale entry.
-    pub fn take_mapping(&mut self, idx: &OpIndex) -> Option<Mapping> {
-        let fresh = self.mapping(idx).is_some();
-        if fresh {
-            self.mapping.take().map(|(_, _, mapping)| mapping)
-        } else {
-            self.mapping = None;
-            None
-        }
-    }
-
-    /// Returns the cached [`Git`] handle, if any.
-    pub fn git(&self) -> Option<&Git> {
-        self.git.as_ref()
-    }
-
-    /// Takes the cached [`Git`] handle, if any.
-    pub fn take_git(&mut self) -> Option<Git> {
-        self.git.take()
-    }
-
-    /// Stores a [`Git`] handle for reuse in this command.
-    pub fn set_git(&mut self, git: Git) {
-        self.git = Some(git);
-    }
-
-    /// Returns the cached [`GitConfig`], if any.
-    pub fn config(&self) -> Option<&GitConfig> {
-        self.config.as_ref()
-    }
-
-    /// Takes the cached [`GitConfig`], if any.
-    pub fn take_config(&mut self) -> Option<GitConfig> {
-        self.config.take()
-    }
-
-    /// Stores a [`GitConfig`] for reuse in this command.
-    pub fn set_config(&mut self, config: GitConfig) {
-        self.config = Some(config);
-    }
-
-    /// Returns the cached [`GitState`], if any.
-    pub fn git_state(&self) -> Option<&GitState> {
-        self.git_state.as_ref()
-    }
-
-    /// Takes the cached [`GitState`], if any.
-    pub fn take_git_state(&mut self) -> Option<GitState> {
-        self.git_state.take()
-    }
-
-    /// Stores a [`GitState`] for reuse in this command.
-    pub fn set_git_state(&mut self, state: GitState) {
-        self.git_state = Some(state);
-    }
-
-    /// Returns the cached [`WcState`], if any.
-    pub fn wc_state(&self) -> Option<&WcState> {
-        self.wc_state.as_ref()
-    }
-
-    /// Takes the cached [`WcState`], if any.
-    pub fn take_wc_state(&mut self) -> Option<WcState> {
-        self.wc_state.take()
-    }
-
-    /// Stores a [`WcState`] for reuse in this command.
-    pub fn set_wc_state(&mut self, state: WcState) {
-        self.wc_state = Some(state);
-    }
-
-    /// Returns the cached bridge-marked paths, if any.
-    pub fn bridge_marked(&self) -> Option<&BTreeSet<Vec<u8>>> {
-        self.bridge_marked.as_ref()
-    }
-
-    /// Stores bridge-marked paths for reuse in this command.
-    pub fn set_bridge_marked(&mut self, marked: BTreeSet<Vec<u8>>) {
-        self.bridge_marked = Some(marked);
-    }
-
-    /// Clears the cached [`Mapping`].
-    pub fn invalidate_mapping(&mut self) {
-        self.mapping = None;
-    }
-
-    /// Clears the cached [`GitState`].
-    pub fn invalidate_git_state(&mut self) {
-        self.git_state = None;
-    }
-
-    /// Clears the cached [`WcState`].
-    pub fn invalidate_wc_state(&mut self) {
-        self.wc_state = None;
-    }
-
-    /// Clears state that a Git export mutates (`Mapping`, `GitState`, and
-    /// `bridge_marked`).
-    pub fn invalidate_after_export(&mut self) {
-        self.mapping = None;
-        self.git_state = None;
-        self.bridge_marked = None;
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExportResumePolicy {
     Strict,
     AllowRecoverySupersede,
 }
-
 /// Pre-snapshot recovery and colocated Git import run before scanning the
 /// working copy (M3 design.md, "Architecture"): verify the key store is
 /// outside the repository, retry Pending_Paths, resume a pending Checkout,

@@ -1,4 +1,8 @@
+use std::collections::BTreeSet;
+
 use super::*;
+use crate::git::refs::GitState;
+use crate::wc::state::WcState;
 
 #[test]
 fn run_context_chains_c_flags_and_preserves_r_external_dir() {
