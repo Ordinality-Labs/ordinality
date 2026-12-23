@@ -29,13 +29,13 @@
           </svg>
           <span>my-team/app-repo @ main</span>
         </div>
-        <button type="button" class="icon-btn" id="toggle-cli-btn" aria-label="Toggle ord CLI command log" aria-expanded="false" title="Open ord CLI command log">
+        <button type="button" class="icon-btn" id="toggle-cli-btn" aria-label="Toggle ord CLI command log" aria-expanded="false" aria-controls="cli-drawer" title="Open ord CLI command log">
           <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
             <rect x="1.5" y="2.5" width="13" height="11" rx="1"></rect>
             <path d="M4.5 6l2.5 2-2.5 2M8.5 10h3"></path>
           </svg>
         </button>
-        <button type="button" class="icon-btn" id="toggle-settings-btn" aria-label="Workbench settings and preview info" aria-expanded="false" title="Workbench info">
+        <button type="button" class="icon-btn" id="toggle-settings-btn" aria-label="Workbench settings and preview info" aria-expanded="false" aria-controls="settings-popover" title="Workbench info">
           <svg class="icon-svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
             <circle cx="8" cy="8" r="2.2"></circle>
             <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"></path>
@@ -105,9 +105,9 @@
             <div class="hunk-toolbar">
               <span class="section-label" id="hunk-toolbar-label">Hunk 1 Resolution:</span>
               <div class="hunk-toolbar-actions" id="hunk-actions">
-                <button type="button" class="btn btn-primary" data-choice="ours">Keep Ours</button>
-                <button type="button" class="btn" data-choice="theirs">Keep Theirs</button>
-                <button type="button" class="btn" data-choice="both">Combine Both</button>
+                <button type="button" class="btn btn-primary" data-choice="ours" aria-pressed="true">Keep Ours</button>
+                <button type="button" class="btn" data-choice="theirs" aria-pressed="false">Keep Theirs</button>
+                <button type="button" class="btn" data-choice="both" aria-pressed="false">Combine Both</button>
               </div>
             </div>
 
@@ -365,10 +365,10 @@
               <div class="card-section">
                 <div class="section-label mb-2">FILTER BY ACTOR</div>
                 <div class="filter-pill-list" id="log-filter-list">
-                  <button type="button" class="filter-btn is-active" data-actor="all"><span>All operations</span><span class="mono" id="count-actor-all">4</span></button>
-                  <button type="button" class="filter-btn" data-actor="human"><span>Human (#4092)</span><span class="mono" id="count-actor-human">1</span></button>
-                  <button type="button" class="filter-btn" data-actor="agent"><span>Agent Runs</span><span class="mono" id="count-actor-agent">1</span></button>
-                  <button type="button" class="filter-btn" data-actor="bridge"><span>Git Bridge</span><span class="mono" id="count-actor-bridge">2</span></button>
+                  <button type="button" class="filter-btn is-active" data-actor="all" aria-pressed="true"><span>All operations</span><span class="mono" id="count-actor-all">4</span></button>
+                  <button type="button" class="filter-btn" data-actor="human" aria-pressed="false"><span>Human (#4092)</span><span class="mono" id="count-actor-human">1</span></button>
+                  <button type="button" class="filter-btn" data-actor="agent" aria-pressed="false"><span>Agent Runs</span><span class="mono" id="count-actor-agent">1</span></button>
+                  <button type="button" class="filter-btn" data-actor="bridge" aria-pressed="false"><span>Git Bridge</span><span class="mono" id="count-actor-bridge">2</span></button>
                 </div>
               </div>
               <div class="card-section">
@@ -450,6 +450,7 @@
     </aside>
   </div>
 
+  <script src="./a11y-controls.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./app.js"></script>
 </body>

@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
-ASSET_FILES = ("index.html", "styles.css", "fixtures.js", "app.js", "README.md")
+ASSET_FILES = ("index.html", "styles.css", "a11y-controls.js", "fixtures.js", "app.js", "README.md")
 HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
 
 CANNED_SWAP_PATTERNS = (
@@ -103,6 +103,48 @@ CORE_VIEWS = (
     ("cli-command-drawer", 'id="cli-drawer"'),
 )
 
+MATERIAL_SYMBOL_SPAN_RE = re.compile(
+    r"<span\b[^>]*\bmaterial-symbols-outlined\b[^>]*>",
+    re.IGNORECASE,
+)
+ARIA_HIDDEN_TRUE_RE = re.compile(r"""\baria-hidden\s*=\s*["']true["']""", re.IGNORECASE)
+CONTENTEDITABLE_TAG_RE = re.compile(
+    r"<[^>]*\bcontenteditable\b[^>]*>",
+    re.IGNORECASE,
+)
+ROLE_TEXTBOX_RE = re.compile(r"""\brole\s*=\s*["']textbox["']""", re.IGNORECASE)
+ARIA_LABEL_RE = re.compile(r"""\baria-label(?:ledby)?\s*=""", re.IGNORECASE)
+
+
+def find_a11y_markup_violations(path: Path, text: str) -> tuple[dict[str, int], list[str]]:
+    counts = {
+        "unhidden-material-symbol": 0,
+        "unlabeled-contenteditable": 0,
+    }
+    findings: list[str] = []
+
+    for match in MATERIAL_SYMBOL_SPAN_RE.finditer(text):
+        tag = match.group(0)
+        if not ARIA_HIDDEN_TRUE_RE.search(tag):
+            line_no = text.count("\n", 0, match.start()) + 1
+            counts["unhidden-material-symbol"] += 1
+            findings.append(
+                f"{path}:{line_no}: a11y[unhidden-material-symbol]: {tag}"
+            )
+
+    for match in CONTENTEDITABLE_TAG_RE.finditer(text):
+        tag = match.group(0)
+        has_role = bool(ROLE_TEXTBOX_RE.search(tag))
+        has_label = bool(ARIA_LABEL_RE.search(tag))
+        if not (has_role and has_label):
+            line_no = text.count("\n", 0, match.start()) + 1
+            counts["unlabeled-contenteditable"] += 1
+            findings.append(
+                f"{path}:{line_no}: a11y[unlabeled-contenteditable]: {tag}"
+            )
+
+    return counts, findings
+
 
 @dataclass(frozen=True)
 class FileAudit:
@@ -110,6 +152,7 @@ class FileAudit:
     clutter_counts: dict[str, int]
     legacy_sor: int
     unshipped_counts: dict[str, int]
+    a11y_counts: dict[str, int]
     findings: list[str]
 
     @property
@@ -119,6 +162,10 @@ class FileAudit:
     @property
     def unshipped_total(self) -> int:
         return sum(self.unshipped_counts.values())
+
+    @property
+    def a11y_total(self) -> int:
+        return sum(self.a11y_counts.values())
 
 
 def audit_html_text(path: Path, text: str) -> FileAudit:
@@ -131,6 +178,7 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
         name: len(pattern.findall(text))
         for name, pattern in UNSHIPPED_PATTERNS.items()
     }
+    a11y_counts, a11y_findings = find_a11y_markup_violations(path, text)
 
     findings: list[str] = []
     for line_no, line in enumerate(text.splitlines(), start=1):
@@ -142,12 +190,14 @@ def audit_html_text(path: Path, text: str) -> FileAudit:
         for name, pattern in UNSHIPPED_PATTERNS.items():
             for match in pattern.finditer(line):
                 findings.append(f"{path}:{line_no}: unshipped[{name}]: {match.group(0)}")
+    findings.extend(a11y_findings)
 
     return FileAudit(
         path=path,
         clutter_counts=clutter_counts,
         legacy_sor=legacy_sor,
         unshipped_counts=unshipped_counts,
+        a11y_counts=a11y_counts,
         findings=findings,
     )
 
@@ -275,6 +325,14 @@ def audit() -> dict[str, object]:
         if required_token not in html_text:
             a11y_errors.append(f"missing accessibility/semantic token in index.html: {required_token}")
 
+    for rel_name in ("index.html", "HowItWorks.html", "TryIt.html", "Home.html", "app.js"):
+        check_path = PROTOTYPE_DIR / rel_name
+        if check_path.exists():
+            _, markup_findings = find_a11y_markup_violations(
+                check_path, check_path.read_text(encoding="utf-8")
+            )
+            a11y_errors.extend(markup_findings)
+
     home_report = audit_home_workbench(PROTOTYPE_DIR)
 
     passed = (
@@ -332,6 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     targets = args.paths if args.paths else [PROTOTYPE_DIR]
 
     results, total_clutter, total_sor, total_unshipped = run_audit(targets)
+    total_a11y = sum(r.a11y_total for r in results)
     for res in results:
         print(
             f"{res.path.name}: clutter={res.clutter_total} "
@@ -339,15 +398,17 @@ def main(argv: list[str] | None = None) -> int:
             f"animate-pulse-dot={res.clutter_counts['animate-pulse-dot']}, "
             f"bg-hero-aura={res.clutter_counts['bg-hero-aura']}, "
             f"shadow-2xl={res.clutter_counts['shadow-2xl']}), "
-            f"legacy_sor={res.legacy_sor}, unshipped={res.unshipped_total}"
+            f"legacy_sor={res.legacy_sor}, unshipped={res.unshipped_total}, "
+            f"a11y={res.a11y_total}"
         )
         for finding in res.findings:
             print(f"  FAIL: {finding}", file=sys.stderr)
 
-    print(f"TOTAL: clutter={total_clutter}, legacy_sor={total_sor}")
+    print(f"TOTAL: clutter={total_clutter}, legacy_sor={total_sor}, a11y={total_a11y}")
     assert total_clutter == 0, f"Expected total_clutter == 0, found {total_clutter}"
     assert total_sor == 0, f"Expected total_sor == 0, found {total_sor}"
     assert total_unshipped == 0, f"Expected total_unshipped == 0, found {total_unshipped}"
+    assert total_a11y == 0, f"Expected total_a11y == 0, found {total_a11y}"
 
     if any(target.resolve() == PROTOTYPE_DIR for target in targets):
         report = audit()

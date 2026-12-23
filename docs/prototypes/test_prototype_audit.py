@@ -93,6 +93,37 @@ class PrototypeAuditTest(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 main([str(bad)])
 
+    def test_rejects_unhidden_material_symbols_and_unlabeled_contenteditable(self) -> None:
+        snippet = """
+        <span class="material-symbols-outlined text-body-sm">check_circle</span>
+        <pre class="hunk-card-editor" contenteditable="true">let x = 1;</pre>
+        <div contenteditable="true" role="textbox">missing label</div>
+        <div contenteditable="true" aria-label="Editor">missing role</div>
+        """
+        res = audit_html_text(Path("a11y_bad.html"), snippet)
+        self.assertEqual(res.a11y_counts["unhidden-material-symbol"], 1)
+        self.assertEqual(res.a11y_counts["unlabeled-contenteditable"], 3)
+        self.assertEqual(res.a11y_total, 4)
+
+    def test_accepts_hidden_material_symbols_and_labeled_contenteditable(self) -> None:
+        snippet = """
+        <span class="material-symbols-outlined text-body-sm" aria-hidden="true">check_circle</span>
+        <div contenteditable="true" role="textbox" aria-label="Code editor">ok</div>
+        <div contenteditable="true" role="textbox" aria-labelledby="editor-heading">ok</div>
+        """
+        res = audit_html_text(Path("a11y_ok.html"), snippet)
+        self.assertEqual(res.a11y_total, 0)
+
+    def test_main_raises_assertion_error_when_a11y_violation_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad = Path(tmpdir) / "BadA11y.html"
+            bad.write_text(
+                '<span class="material-symbols-outlined">shield</span>',
+                encoding="utf-8",
+            )
+            with self.assertRaises(AssertionError):
+                main([str(bad)])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -120,7 +120,12 @@
       })
       .join('');
 
-    list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
+    var queueButtons = list.querySelectorAll('.queue-item-btn');
+    window.OrdA11y.syncCurrentItem(queueButtons, function (btn) {
+      return btn.getAttribute('data-conflict-id') === state.selectedConflictId;
+    });
+
+    queueButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.selectedConflictId = btn.getAttribute('data-conflict-id');
         state.selectedHunkIndex = 0;
@@ -208,13 +213,17 @@
       renderDiffColumn(activeHunk.oursLabel, activeHunk.oursStats, 'diff-head-ours', activeHunk.oursLines, 'ours') +
       renderDiffColumn(activeHunk.theirsLabel, activeHunk.theirsStats, 'diff-head-theirs', activeHunk.theirsLines, 'theirs');
 
-    document.querySelectorAll('#hunk-actions button').forEach(function (btn) {
+    var hunkActionButtons = document.querySelectorAll('#hunk-actions button');
+    hunkActionButtons.forEach(function (btn) {
       var choice = btn.getAttribute('data-choice');
       if (activeHunk.choice === choice) {
         btn.className = 'btn btn-primary';
       } else {
         btn.className = 'btn';
       }
+    });
+    window.OrdA11y.syncPressedGroup(hunkActionButtons, function (btn) {
+      return activeHunk.choice === btn.getAttribute('data-choice');
     });
 
     var badgesEl = document.getElementById('resolved-status-badges');
@@ -241,6 +250,8 @@
         } else if (h.choice === 'manual') {
           choiceTitle = 'Manual Edit';
         }
+        var editorRows = Math.max(3, String(h.resolvedText || '').split('\n').length);
+        var editorLabel = 'Resolved output for Hunk ' + h.index + ' in ' + file.path;
         return (
           '<div class="' +
           cardCls +
@@ -257,22 +268,31 @@
           escapeHtml(h.previewRange) +
           '</span>' +
           '</div>' +
-          '<pre class="hunk-card-editor" contenteditable="true" data-hunk-editor="' +
+          '<textarea class="hunk-card-editor" data-hunk-editor="' +
           idx +
-          '">' +
+          '" aria-label="' +
+          escapeHtml(editorLabel) +
+          '" rows="' +
+          editorRows +
+          '" spellcheck="false" wrap="off">' +
           escapeHtml(h.resolvedText) +
-          '</pre>' +
+          '</textarea>' +
           '</div>'
         );
       })
       .join('');
 
     hunksContainer.querySelectorAll('.hunk-card').forEach(function (card) {
-      card.addEventListener('click', function () {
+      card.addEventListener('click', function (e) {
         var idx = Number(card.getAttribute('data-hunk-card-index'));
         if (idx !== state.selectedHunkIndex) {
+          var clickedEditor = e.target && e.target.matches('[data-hunk-editor]');
           state.selectedHunkIndex = idx;
           renderConflictResolver();
+          if (clickedEditor) {
+            var nextEditor = document.querySelector('[data-hunk-editor="' + idx + '"]');
+            if (nextEditor) nextEditor.focus();
+          }
         }
       });
     });
@@ -281,7 +301,8 @@
       editor.addEventListener('input', function () {
         var idx = Number(editor.getAttribute('data-hunk-editor'));
         var targetHunk = file.hunks[idx];
-        targetHunk.resolvedText = editor.textContent || '';
+        targetHunk.resolvedText = editor.value || '';
+        editor.rows = Math.max(3, targetHunk.resolvedText.split('\n').length);
         if (targetHunk.resolvedText.indexOf('<<<<<<<') === -1) {
           targetHunk.status = 'resolved';
           if (!targetHunk.choice) {
@@ -545,7 +566,12 @@
       })
       .join('');
 
-    list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
+    var proofButtons = list.querySelectorAll('.queue-item-btn');
+    window.OrdA11y.syncCurrentItem(proofButtons, function (btn) {
+      return btn.getAttribute('data-proof-id') === selected.bundleId;
+    });
+
+    proofButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.selectedProofId = btn.getAttribute('data-proof-id');
         document.getElementById('proof-verify-feedback').textContent = '';
@@ -602,6 +628,14 @@
   /* ── Action Log Rendering ─────────────────────────────────────────────── */
 
   function renderActionLog() {
+    var logFilterButtons = document.querySelectorAll('#log-filter-list .filter-btn');
+    logFilterButtons.forEach(function (btn) {
+      btn.classList.toggle('is-active', btn.getAttribute('data-actor') === state.selectedLogActor);
+    });
+    window.OrdA11y.syncPressedGroup(logFilterButtons, function (btn) {
+      return btn.getAttribute('data-actor') === state.selectedLogActor;
+    });
+
     var allOps = state.data.actionLog;
     document.getElementById('count-actor-all').textContent = String(allOps.length);
     document.getElementById('count-actor-human').textContent = String(
@@ -864,14 +898,13 @@
       appendCliLog('$ ord proof verify --offline ' + bundle.filePath, msg);
     });
 
-    document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
-      btn.addEventListener('click', function () {
+    var logFilterBtns = document.querySelectorAll('#log-filter-list .filter-btn');
+    window.OrdA11y.bindPressedGroup(logFilterBtns, {
+      initial: document.querySelector('#log-filter-list .filter-btn[data-actor="all"]'),
+      onChange: function (btn) {
         state.selectedLogActor = btn.getAttribute('data-actor');
-        document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (b) {
-          b.classList.toggle('is-active', b === btn);
-        });
         renderActionLog();
-      });
+      }
     });
 
     document.getElementById('log-inspect-proof-btn').addEventListener('click', function () {
@@ -903,24 +936,18 @@
     /* CLI Drawer & Settings Popover */
     var cliDrawer = document.getElementById('cli-drawer');
     var toggleCliBtn = document.getElementById('toggle-cli-btn');
-    toggleCliBtn.addEventListener('click', function () {
-      var open = cliDrawer.classList.toggle('is-open');
-      toggleCliBtn.setAttribute('aria-expanded', String(open));
-    });
+    window.OrdA11y.bindDisclosure(toggleCliBtn, cliDrawer, { openClass: 'is-open' });
     document.getElementById('close-cli-btn').addEventListener('click', function () {
       cliDrawer.classList.remove('is-open');
-      toggleCliBtn.setAttribute('aria-expanded', 'false');
+      window.OrdA11y.syncDisclosure(toggleCliBtn, cliDrawer, false);
     });
 
     var settingsPopover = document.getElementById('settings-popover');
     var toggleSettingsBtn = document.getElementById('toggle-settings-btn');
-    toggleSettingsBtn.addEventListener('click', function () {
-      var open = settingsPopover.classList.toggle('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', String(open));
-    });
+    window.OrdA11y.bindDisclosure(toggleSettingsBtn, settingsPopover, { openClass: 'is-open' });
     document.getElementById('close-settings-btn').addEventListener('click', function () {
       settingsPopover.classList.remove('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', 'false');
+      window.OrdA11y.syncDisclosure(toggleSettingsBtn, settingsPopover, false);
     });
     document.getElementById('reset-fixtures-btn').addEventListener('click', function () {
       state.data = cloneFixtures();
@@ -933,7 +960,7 @@
       state.selectedOpId = 'op_91f4c2';
       renderAll();
       settingsPopover.classList.remove('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', 'false');
+      window.OrdA11y.syncDisclosure(toggleSettingsBtn, settingsPopover, false);
     });
 
     window.addEventListener('hashchange', function () {

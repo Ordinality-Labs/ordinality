@@ -68,7 +68,7 @@ button {
 button:focus-visible,
 a:focus-visible,
 [tabindex]:focus-visible,
-[contenteditable="true"]:focus-visible {
+textarea:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -701,8 +701,12 @@ pre,
 }
 
 .hunk-card-editor {
+  display: block;
+  width: 100%;
   margin: 0;
   padding: 10px;
+  border: 0;
+  resize: vertical;
   font-family: var(--font-mono);
   font-size: 11px;
   line-height: 18px;
@@ -710,6 +714,11 @@ pre,
   background: var(--panel);
   white-space: pre;
   overflow-x: auto;
+}
+
+.hunk-card-editor:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .hunk-card.is-pending .hunk-card-editor {
