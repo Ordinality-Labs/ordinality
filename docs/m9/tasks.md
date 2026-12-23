@@ -38,7 +38,7 @@ grep -c '^- \[x\] \*\*Done' docs/m9/tasks.md   # finished tasks, of 17
 - Every task keeps the frozen wire (`FROZEN` below) green. No new domain
   tag, signed record, op code, Tree kind, View or Conflict version. A task
   that seems to need one stops and reports `question`.
-- Add no `.sor`-named path or identifier. New formats wait for D5.
+- Add no legacy-named path or identifier; use `.ord`. New formats wait for D5.
 - Do not run full suites by hand before pushing. Iterate with targeted
   checks (`cargo test -p <pkg> <filter>`,
   `bash scripts/check.sh --worker -p <pkg> -E '<filter>'`,
@@ -56,7 +56,7 @@ grep -c '^- \[x\] \*\*Done' docs/m9/tasks.md   # finished tasks, of 17
 | D2 repair-time protocol | SCRUM-331 | Open. |
 | D3 close SCRUM-349 | SCRUM-349 | Open; evidence on main (PR #716). |
 | D4 no Tree change for submodules | SCRUM-350 | Open. |
-| D5 naming and `.sor` rename | Every task that adds a format or command name | Open. Design and tests may start; format strings and command names land after D5. |
+| D5 naming and `.ord` rename | Every task that adds a format or command name | Open. Design and tests may start; format strings and command names land after D5. |
 | D6 workspace placement | SCRUM-332 to SCRUM-334 | Open. |
 | D7 PR #690 | None in M9 (no task depends on it) | Open. |
 | D8 post-freeze local versions | SCRUM-330 frozen-wire test baseline | Open. |
@@ -94,15 +94,15 @@ not block M9a.
   (`m9_rehearse_inventory_*`); before/after digest helper shared with
   later tasks; schema case in `docs/m9/test_m9_schemas.py`.
 
-- [ ] Each of the seven availability states is reached by a fixture, with
+- [x] Each of the seven availability states is reached by a fixture, with
       its reason and next step.
-- [ ] Missing objects, shallow bases and format mismatch never appear as
+- [x] Missing objects, shallow bases and format mismatch never appear as
       `available`.
 - [ ] Output order is identical across two runs and both systems.
-- [ ] 1,024 candidates list fully; 1,025 report `truncated`.
-- [ ] Working tree, ord repository directory, `.git` and refs have equal
+- [x] 1,024 candidates list fully; 1,025 report `truncated`.
+- [x] Working tree, ord repository directory, `.git` and refs have equal
       digests before and after (`READONLY`).
-- [ ] `--github` without `gh` or network marks candidates `unknown`;
+- [x] `--github` without `gh` or network marks candidates `unknown`;
       without `--github` no network call is made.
 - [ ] `RUST-WORKER`, `SCHEMAS` and `FROZEN` pass.
 - [ ] **Done** on native Linux and native Windows.
@@ -127,10 +127,11 @@ not block M9a.
 - [x] Synthetic cases cover renames, deletions, modes, binary, symlinks,
       submodules, criss-cross, order effects, divergent trees and missing
       objects.
-- [ ] Generator output is byte-identical across two runs and both systems.
+- [x] Generator output is byte-identical across two runs and both systems.
+      (`docs/m9/test_byte_identical.py` runs in the Linux and Windows static lanes.)
 - [x] Bundle size, Gitleaks and privacy guard results recorded; above
       8 MiB the task stops with `question`.
-- [ ] `CORPUS` and `SPEC` pass.
+- [x] `CORPUS` and `SPEC` pass. (`docs/m9/test_corpus_manifest.py` and `test_m9_schemas.py` run in the Linux and Windows static lanes.)
 - [ ] **Done** on native Linux and native Windows.
 
 ### 3. SCRUM-349 - M9c-1: hooks and pre-commit parity
@@ -143,12 +144,12 @@ not block M9a.
   that proves it; tests for any unproven row.
 - **Tests:** `crates/pqvcs-cli/tests/integration/cli_hooks.rs`.
 
-- [ ] Gap list compares jj's documented "Hooks: No" with each hook feature
+- [x] Gap list compares jj's documented "Hooks: No" with each hook feature
       on main.
 - [ ] Every row names a passing test or gets a new one.
 - [ ] Windows `.cmd`, `.bat`, `.exe` and shebang-via-`sh` hooks proven on
       native Windows.
-- [ ] Extras (`post-save`, `commit-msg`, timeout) listed as follow-up, not
+- [x] Extras (`post-save`, `commit-msg`, timeout) listed as follow-up, not
       built, unless D3 says so.
 - [ ] `HOOKS` and `FROZEN` pass.
 - [ ] **Done** on native Linux and native Windows.
@@ -297,14 +298,14 @@ not block M9a.
   `crates/pqvcs-cli/src/wc/checkout/git_tests.rs` additions, LFS fixtures
   with and without git-lfs installed.
 
-- [ ] Gitlink pointers round-trip through import, export and checkout,
+- [x] Gitlink pointers round-trip through import, export and checkout,
       with `.gitmodules` unchanged.
 - [ ] Nested and moved submodules round-trip; object-format mismatch is
       refused.
-- [ ] Submodule working trees are never written by ord.
-- [ ] An LFS pointer with a missing object is reported, never shown as
+- [x] Submodule working trees are never written by ord.
+- [x] An LFS pointer with a missing object is reported, never shown as
       content, never dropped.
-- [ ] `FROZEN` shows no Tree or tag change.
+- [x] `FROZEN` shows no Tree or tag change.
 - [ ] `RUST-WORKER` passes.
 - [ ] **Done** on native Linux and native Windows.
 

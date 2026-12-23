@@ -2,7 +2,9 @@
 
 use crate::strategies;
 
-use pqvcs_kernel::chunk::{read_file, store_file, verify_chunk, CHUNKER_ID};
+use pqvcs_kernel::chunk::{
+    read_file, read_file_to_writer, store_file, store_file_reader, verify_chunk, CHUNKER_ID,
+};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::object::{Chunk, FileManifest};
@@ -54,6 +56,16 @@ proptest! {
         let store = MemoryStore::new(alg);
         let id = store_file(&store, alg, &data, &params).unwrap();
         prop_assert_eq!(read_file(&store, &id).unwrap(), data.clone());
+
+        let stream_store = MemoryStore::new(alg);
+        let (stream_id, stream_len) =
+            store_file_reader(&stream_store, alg, std::io::Cursor::new(&data), &params).unwrap();
+        prop_assert_eq!(&stream_id, &id);
+        prop_assert_eq!(stream_len, data.len() as u64);
+        let mut streamed_out = Vec::new();
+        let written = read_file_to_writer(&stream_store, &stream_id, &mut streamed_out).unwrap();
+        prop_assert_eq!(written, data.len() as u64);
+        prop_assert_eq!(streamed_out, data.clone());
 
         let manifest = FileManifest::decode(&store.get(&id).unwrap()).unwrap();
         prop_assert_eq!(&id, &ObjectId::of(alg, &manifest).unwrap());

@@ -118,10 +118,10 @@ pub(crate) struct ProducedProof {
 
 #[allow(dead_code)]
 pub(crate) fn load_repo_trust_anchors(work: &Path) -> (ProofTrustAnchors, Vec<RawTrustKey>) {
-    let signers_dir = work.join(".sor/signers");
+    let signers_dir = work.join(".ord/signers");
     let mut keys = Vec::new();
     let mut raw_keys = Vec::new();
-    for entry in fs::read_dir(&signers_dir).expect("read .sor/signers") {
+    for entry in fs::read_dir(&signers_dir).expect("read .ord/signers") {
         let entry = entry.expect("signer entry");
         if !entry.file_type().expect("file type").is_file() {
             continue;
@@ -237,7 +237,7 @@ fn archive_objects_for_proof(work: &Path, proof_bytes: &[u8]) -> Vec<ArchiveObje
     for object_id in &roots {
         let hex = hex_bytes(object_id);
         let store_path = work
-            .join(".sor/objects/sha384")
+            .join(".ord/objects/sha384")
             .join(&hex[..2])
             .join(&hex[2..]);
         let bytes = fs::read(&store_path).unwrap_or_else(|error| {

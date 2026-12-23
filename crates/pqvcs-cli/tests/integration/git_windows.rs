@@ -185,15 +185,15 @@ mod tests {
         let ord = OrdHarness::new("windows-marker-clean");
         init_git(&ord, "false");
         ok(ord_command(&ord, &["init"]));
-        let oplog = ord.work().join(".sor/oplog");
+        let oplog = ord.work().join(".ord/oplog");
         let before = fs::read(&oplog).unwrap();
 
         for flag in ["-fdx", "-fdX"] {
             let clean = git(&ord, ["clean", flag]);
             assert!(clean.status.success(), "git clean {flag}: {clean:?}");
             assert_eq!(fs::read(&oplog).unwrap(), before, "git clean {flag}");
-            assert!(ord.work().join(".sor/.git/HEAD").is_file(), "{flag}");
-            assert!(ord.work().join(".sor/git/config").is_file(), "{flag}");
+            assert!(ord.work().join(".ord/.git/HEAD").is_file(), "{flag}");
+            assert!(ord.work().join(".ord/git/config").is_file(), "{flag}");
         }
     }
 
@@ -213,7 +213,7 @@ mod tests {
         );
 
         let body = git_ok(&ord, &["cat-file", "commit", &id]);
-        assert!(body.windows(10).any(|w| w == b"sor-change"), "{body:?}");
+        assert!(body.windows(10).any(|w| w == b"ord-change"), "{body:?}");
         let fsck = git(&ord, ["fsck", "--strict"]);
         assert!(fsck.status.success(), "{fsck:?}");
     }

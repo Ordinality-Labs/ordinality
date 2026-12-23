@@ -60,7 +60,7 @@ fn object_path(ord: &OrdHarness, id: &ObjectId) -> std::path::PathBuf {
     let hex = hex::encode(id.digest());
     let (shard, rest) = hex.split_at(2);
     ord.work()
-        .join(".sor")
+        .join(".ord")
         .join("objects")
         .join(id.alg().name())
         .join(shard)
@@ -104,7 +104,7 @@ fn restore_defaults_to_parent_restores_everything_and_records_one_revision() {
     assert_eq!(read(&ord, "a"), b"two");
     assert_eq!(read(&ord, "b"), b"two");
     assert!(!ord.work().join("extra").exists());
-    assert!(!ord.work().join(".sor/checkout-pending").exists());
+    assert!(!ord.work().join(".ord/checkout-pending").exists());
 
     let op = last_restore(&ord);
     assert_eq!(op.created.len(), 1);
@@ -294,7 +294,7 @@ fn restore_keeps_an_ignored_normalization_equivalent_sibling() {
     }
     write(&ord, nfc, b"edited");
     set_case_insensitive(&ord, true);
-    let config = fs::read_to_string(ord.work().join(".sor/config")).unwrap();
+    let config = fs::read_to_string(ord.work().join(".ord/config")).unwrap();
     assert!(config.contains("normalization = none"), "{config}");
 
     let out = ok(ord.run(["restore", nfc]));
@@ -504,4 +504,82 @@ fn restore_dot_restores_all_paths() {
     let out = ok(ord.run(["restore", "."]));
     assert_eq!(stdout(&out), "restored .\n");
     assert_eq!(read(&ord, "a"), b"two");
+}
+
+fn collect_dir_bytes(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    out: &mut std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_dir() {
+            collect_dir_bytes(root, &path, out);
+        } else {
+            let rel = path.strip_prefix(root).unwrap().to_path_buf();
+            out.insert(rel, fs::read(&path).unwrap());
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct StoreSnapshot {
+    oplog: Vec<u8>,
+    wc_state: Option<Vec<u8>>,
+    objects: std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>,
+}
+
+fn store_snapshot(ord: &OrdHarness) -> StoreSnapshot {
+    let ord_dir = ord.work().join(".ord");
+    let oplog = fs::read(ord_dir.join("oplog")).unwrap();
+    let wc_state = fs::read(ord_dir.join("wc-state")).ok();
+    let mut objects = std::collections::BTreeMap::new();
+    let objects_dir = ord_dir.join("objects");
+    collect_dir_bytes(&objects_dir, &objects_dir, &mut objects);
+    StoreSnapshot {
+        oplog,
+        wc_state,
+        objects,
+    }
+}
+
+#[test]
+fn restore_dry_run_previews_changes_without_mutation() {
+    let sor = OrdHarness::new("restore-dry-run");
+    two_save_history(&sor);
+    // Unsaved edits: modify `a`, add `extra.txt`, delete `b`.
+    write(&sor, "a", b"dirty\n");
+    write(&sor, "extra.txt", b"untracked-edit\n");
+    fs::remove_file(sor.work().join("b")).unwrap();
+
+    let state_before = store_snapshot(&sor);
+
+    for flag in ["--dry-run", "-n"] {
+        let dry = ok(sor.run(["restore", flag]));
+        let out = stdout(&dry);
+        assert!(out.contains("would restore all paths from @-\n"), "{out}");
+        assert!(out.contains("revert a\n"), "{out}");
+        assert!(out.contains("restore b\n"), "{out}");
+        assert!(out.contains("remove extra.txt\n"), "{out}");
+        assert!(
+            out.contains("3 paths to change: 1 revert, 1 remove, 1 restore\n"),
+            "{out}"
+        );
+        assert_eq!(store_snapshot(&sor), state_before);
+        assert_eq!(read(&sor, "a"), b"dirty\n");
+        assert!(sor.work().join("extra.txt").exists());
+        assert!(!sor.work().join("b").exists());
+    }
+
+    // Explicit path preview only shows that path.
+    let single = ok(sor.run(["restore", "--dry-run", "a"]));
+    let out = stdout(&single);
+    assert!(out.contains("would restore 1 path from @-\n"), "{out}");
+    assert!(out.contains("revert a\n"), "{out}");
+    assert!(!out.contains("extra.txt"), "{out}");
+    assert_eq!(store_snapshot(&sor), state_before);
 }

@@ -21,9 +21,9 @@ use pqvcs_kernel::history::View;
 use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::common::fixture::copy_dir;
+use crate::common::fixture::copy_dir_linking_objects;
 use crate::common::{checked, OrdHarness};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::git_common::{git, init_git, isolate_git, test_git_shim};
 use crate::reference::drift_model::{
     self, branch_for_ref, Commit, CommitGraph, Head, Input, State,
 };
@@ -39,8 +39,8 @@ const INJECT_UNMANAGED: Commit = 7;
 const INJECT_HEAD: Commit = 8;
 const MAIN_REF: &str = "refs/heads/main";
 const TOPIC_REF: &str = "refs/heads/topic";
-const PARKED_REF: &str = "refs/sor/parked/main/1";
-const UNMANAGED_REF: &str = "refs/sor/other";
+const PARKED_REF: &str = "refs/ord/parked/main/1";
+const UNMANAGED_REF: &str = "refs/ord/other";
 const MAIN_BRANCH: &[u8] = b"main";
 const TOPIC_BRANCH: &[u8] = b"topic";
 const PARKED_BRANCH: &[u8] = b"parked:main:1";
@@ -184,7 +184,7 @@ fn commit_tree(ord: &OrdHarness, parent: Option<&str>, message: &str) -> String 
 }
 
 /// Builds one synchronized repository with a head branch, a second branch,
-/// a historical parked branch, and an unmanaged `refs/sor/` ref. Cases copy
+/// a historical parked branch, and an unmanaged `refs/ord/` ref. Cases copy
 /// this template so a hundred signed setups do not cost a hundred key and
 /// object-store initializations.
 struct Template {
@@ -217,18 +217,13 @@ fn template() -> Template {
 }
 
 fn copy_template(template: &Template, seed: u64) -> OrdHarness {
-    let ord = OrdHarness::new(&format!("git-drift-case-{seed:016x}"));
-    copy_dir(&template.ord.work(), &ord.work());
-    copy_dir(&template.ord.key_dir(), &ord.key_dir());
-    copy_dir(&template.ord.sign_key_dir(), &ord.sign_key_dir());
+    let ord = OrdHarness::sharing_keys(&format!("git-drift-case-{seed:016x}"), &template.ord);
+    copy_dir_linking_objects(&template.ord.work(), &ord.work());
     ord
 }
 
 fn race_git() -> PathBuf {
-    env::var_os("NEXTEST_BIN_EXE_race_git")
-        .or_else(|| env::var_os("CARGO_BIN_EXE_race_git"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_race_git")))
+    test_git_shim("race_git")
 }
 
 fn real_git() -> PathBuf {

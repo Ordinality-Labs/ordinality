@@ -1,0 +1,372 @@
+//! Read-only Git probes for the candidate inventory.
+//!
+//! Every call here is a Git command that only reads: `for-each-ref`,
+//! `rev-parse`, `cat-file -t`, `merge-base`, `rev-list` and `diff-tree`.
+//! The Git configuration is read with `read_uncached`, which unlike
+//! `config::read` writes no cache file under `.ord`.
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+
+use pqvcs_kernel::git::{GitId, GitObjectType, ObjectFormat};
+
+use super::types::{Probe, State};
+use crate::display::escape;
+use crate::error::CliError;
+use crate::git::binary::Git;
+use crate::git::objects::{parse_tree, CatFile, CatFileCheck};
+use crate::git::{colocate, config, import};
+use crate::repo::Repo;
+
+/// Tree entry modes `git/import.rs` accepts.
+const IMPORTABLE_MODES: [u64; 6] = [
+    0o040_000, 0o100_644, 0o100_664, 0o100_755, 0o120_000, 0o160_000,
+];
+/// The Git side of a colocated repository, ready to answer probes.
+#[derive(Debug)]
+pub(crate) struct GitCtx {
+    git: Git,
+    format: ObjectFormat,
+    head: Option<String>,
+    shallow: HashSet<GitId>,
+}
+
+/// Whether Git can be asked at all.
+#[derive(Debug)]
+pub(crate) enum GitAccess {
+    /// The repository has no colocated Git, so there are no Git candidates.
+    NotColocated,
+    /// Colocated, but Git cannot be used now; the text says why.
+    Unavailable(String),
+    /// Git answers.
+    Ready(Box<GitCtx>),
+}
+
+/// How an explicit argument resolved against Git.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Resolved {
+    /// A commit-ish that names this object id.
+    Oid(String),
+    /// A full object id of the other hash format.
+    FormatMismatch(String),
+    /// Git does not know the name.
+    NotFound,
+    /// Git failed; the text says how.
+    Failed(String),
+}
+
+fn run(git: &Git, args: &[&str]) -> Result<Vec<u8>, CliError> {
+    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    git.run(&args, b"")
+}
+
+fn exit_status(error: &CliError) -> Option<i32> {
+    match error {
+        CliError::Git { status, .. } => *status,
+        _ => None,
+    }
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).trim().to_owned()
+}
+
+fn short(id: &str) -> &str {
+    id.get(..12).unwrap_or(id)
+}
+
+fn hex_len(format: ObjectFormat) -> usize {
+    format.digest_len().saturating_mul(2)
+}
+
+fn format_name(format: ObjectFormat) -> &'static str {
+    match format {
+        ObjectFormat::Sha1 => "sha1",
+        ObjectFormat::Sha256 => "sha256",
+    }
+}
+
+fn is_full_hex(spec: &str) -> bool {
+    matches!(spec.len(), 40 | 64) && spec.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl GitAccess {
+    /// Opens the Git side without writing anything.
+    pub(crate) fn open(repo: &Repo) -> Self {
+        match colocate::read_config(repo) {
+            Ok(None) => Self::NotColocated,
+            Err(error) => Self::Unavailable(error.to_string()),
+            Ok(Some(_)) => match GitCtx::open(repo) {
+                Ok(ctx) => Self::Ready(Box::new(ctx)),
+                Err(reason) => Self::Unavailable(reason),
+            },
+        }
+    }
+}
+
+impl GitCtx {
+    fn open(repo: &Repo) -> Result<Self, String> {
+        let git = Git::find(repo.root()).map_err(|unavailable| unavailable.0.to_owned())?;
+        let format = config::read_uncached(&git)
+            .map_err(|error| error.to_string())?
+            .object_format;
+        let shallow = import::shallow_commits(&git, format).map_err(|error| error.to_string())?;
+        let head = match run(&git, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) {
+            Ok(out) => Some(text(&out)),
+            Err(error) if exit_status(&error) == Some(1) => None,
+            Err(error) => return Err(error.to_string()),
+        };
+        Ok(Self {
+            git,
+            format,
+            head,
+            shallow,
+        })
+    }
+
+    /// Local and remote-tracking branches as `(escaped ref name, object id)`.
+    pub(crate) fn list_refs(&self) -> Result<Vec<(String, String)>, CliError> {
+        let out = run(
+            &self.git,
+            &[
+                "for-each-ref",
+                "--format=%(objectname) %(refname)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )?;
+        let mut refs = Vec::new();
+        for line in out.split(|&b| b == b'\n').filter(|line| !line.is_empty()) {
+            let Some(space) = line.iter().position(|&b| b == b' ') else {
+                continue;
+            };
+            let (oid, name) = line.split_at(space);
+            let name = name.get(1..).unwrap_or_default();
+            if name.ends_with(b"/HEAD") {
+                continue;
+            }
+            refs.push((escape(name), text(oid)));
+        }
+        Ok(refs)
+    }
+
+    /// Resolves an explicit argument against Git.
+    pub(crate) fn resolve(&self, spec: &str) -> Resolved {
+        if is_full_hex(spec) && spec.len() != hex_len(self.format) {
+            return Resolved::FormatMismatch(spec.to_ascii_lowercase());
+        }
+        if is_full_hex(spec) {
+            return Resolved::Oid(spec.to_ascii_lowercase());
+        }
+        let peeled = format!("{spec}^{{commit}}");
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &peeled,
+        ];
+        match run(&self.git, &args) {
+            Ok(out) => Resolved::Oid(text(&out)),
+            Err(error) if exit_status(&error) == Some(1) => Resolved::NotFound,
+            Err(error) => Resolved::Failed(error.to_string()),
+        }
+    }
+
+    /// Probes one Git commit. `fetch` is the command that would supply it
+    /// when its objects are missing.
+    pub(crate) fn probe(&self, oid: &str, fetch: &str) -> Probe {
+        let head = Some(oid.to_owned());
+        if oid.len() != hex_len(self.format) {
+            return Probe::refused(
+                State::FormatMismatch,
+                head,
+                format!(
+                    "object id has {} hex digits; this repository uses {} ({})",
+                    oid.len(),
+                    format_name(self.format),
+                    hex_len(self.format)
+                ),
+                None,
+            );
+        }
+        let unreadable = |error: &CliError| {
+            Probe::refused(State::Unreadable, head.clone(), error.to_string(), None)
+        };
+        match run(&self.git, &["cat-file", "-t", oid]) {
+            Ok(_) => {}
+            Err(error) if matches!(exit_status(&error), Some(1 | 128)) => {
+                return Probe::refused(
+                    State::MissingObjects,
+                    head,
+                    format!("commit {} is not in the local object store", short(oid)),
+                    Some(fetch.to_owned()),
+                );
+            }
+            Err(error) => return unreadable(&error),
+        }
+        let peeled = format!("{oid}^{{commit}}");
+        let commit = match run(&self.git, &["rev-parse", "--verify", "--quiet", &peeled]) {
+            Ok(out) => text(&out),
+            Err(error) if exit_status(&error) == Some(1) => {
+                return Probe::refused(
+                    State::Unsupported,
+                    head,
+                    format!("object {} does not name a commit", short(oid)),
+                    None,
+                );
+            }
+            Err(error) => return unreadable(&error),
+        };
+        let base = match self.base_of(&commit) {
+            Ok(base) => base,
+            Err(error) => return unreadable(&error),
+        };
+        if let Some(probe) = self.shallow_refusal(&commit, base.as_deref()) {
+            return probe;
+        }
+        let (missing, present) = match self.new_objects(&commit, base.as_deref()) {
+            Ok(found) => found,
+            Err(error) => return unreadable(&error),
+        };
+        if !missing.is_empty() {
+            return Probe::refused(
+                State::MissingObjects,
+                Some(commit),
+                format!(
+                    "{} object(s) needed by this commit are missing, first {}",
+                    missing.len(),
+                    missing.first().map_or("", |id| short(id))
+                ),
+                Some(fetch.to_owned()),
+            );
+        }
+        match self.refused_mode(&present) {
+            Ok(None) => {}
+            Ok(Some(reason)) => {
+                return Probe::refused(State::Unsupported, Some(commit), reason, None);
+            }
+            Err(error) => return unreadable(&error),
+        }
+        Probe::available(commit, base)
+    }
+
+    /// The merge base with Git's `HEAD`, or the first parent when `HEAD` is
+    /// unborn. `None` for a root commit or unrelated history.
+    fn base_of(&self, commit: &str) -> Result<Option<String>, CliError> {
+        let result = match &self.head {
+            Some(head) => run(&self.git, &["merge-base", head, commit]),
+            None => run(
+                &self.git,
+                &["rev-parse", "--verify", "--quiet", &format!("{commit}^1")],
+            ),
+        };
+        match result {
+            Ok(out) => Ok(Some(text(&out))),
+            Err(error) if exit_status(&error) == Some(1) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn in_shallow(&self, id: &str) -> bool {
+        hex::decode(id)
+            .ok()
+            .and_then(|bytes| GitId::new(self.format, &bytes).ok())
+            .is_some_and(|id| self.shallow.contains(&id))
+    }
+
+    /// In a shallow clone a base that is missing or sits on the boundary is
+    /// not a trustworthy base: the real one may lie in the cut history.
+    fn shallow_refusal(&self, commit: &str, base: Option<&str>) -> Option<Probe> {
+        if self.shallow.is_empty() {
+            return None;
+        }
+        let cut = match base {
+            None => Some("no common base with HEAD in the shallow history".to_owned()),
+            Some(base) if self.in_shallow(base) => {
+                Some(format!("base {} is a shallow boundary commit", short(base)))
+            }
+            Some(_) if self.in_shallow(commit) => Some(format!(
+                "commit {} is a shallow boundary commit",
+                short(commit)
+            )),
+            Some(_) => None,
+        }?;
+        Some(Probe::refused(
+            State::Shallow,
+            Some(commit.to_owned()),
+            cut,
+            Some("git fetch --unshallow".to_owned()),
+        ))
+    }
+
+    /// The objects the commit adds over its base, as `(missing, present)`.
+    // shortcut: walks every new object once; with no base that is the whole
+    // history. Upgrade to a bounded walk if a corpus repository makes it slow.
+    fn new_objects(
+        &self,
+        commit: &str,
+        base: Option<&str>,
+    ) -> Result<(Vec<String>, Vec<String>), CliError> {
+        let exclude = base.map(|base| format!("^{base}"));
+        let mut args = vec![
+            "rev-list",
+            "--objects",
+            "--missing=print",
+            "--no-object-names",
+        ];
+        args.push(commit);
+        if let Some(exclude) = &exclude {
+            args.push(exclude);
+        }
+        let out = run(&self.git, &args)?;
+        let mut missing = Vec::new();
+        let mut present = Vec::new();
+        for line in out.split(|&b| b == b'\n').filter(|line| !line.is_empty()) {
+            match line.strip_prefix(b"?") {
+                Some(id) => missing.push(text(id)),
+                None => present.push(text(line)),
+            }
+        }
+        Ok((missing, present))
+    }
+
+    /// The first new tree with an entry import refuses. Git's own diff
+    /// output canonicalizes modes, so the raw tree bodies are read.
+    fn refused_mode(&self, present: &[String]) -> Result<Option<String>, CliError> {
+        let mut check = CatFileCheck::start(&self.git)?;
+        let mut cat = CatFile::start(&self.git)?;
+        for id in present {
+            let Some(git_id) = hex::decode(id)
+                .ok()
+                .and_then(|bytes| GitId::new(self.format, &bytes).ok())
+            else {
+                continue;
+            };
+            if check.check(&git_id)? != Some(GitObjectType::Tree) {
+                continue;
+            }
+            let Some((_, body)) = cat.read(&git_id)? else {
+                continue;
+            };
+            let Ok(entries) = parse_tree(self.format, &body) else {
+                return Ok(Some(format!(
+                    "tree {} is malformed, which import refuses",
+                    short(id)
+                )));
+            };
+            if let Some(entry) = entries
+                .iter()
+                .find(|entry| !IMPORTABLE_MODES.contains(&entry.mode))
+            {
+                return Ok(Some(format!(
+                    "tree {} entry {} has Git mode {:o}, which import refuses",
+                    short(id),
+                    escape(&entry.name),
+                    entry.mode
+                )));
+            }
+        }
+        Ok(None)
+    }
+}

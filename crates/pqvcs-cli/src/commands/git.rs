@@ -96,7 +96,7 @@ fn open_write(
     ctx: &RunContext,
 ) -> Result<(Repo, OpIndex, crate::keys::Signer, KeyStore), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    let (idx, _) = OpIndex::open(&repo)?;
+    let idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
     Ok((repo, idx, signer, key_store))
@@ -108,7 +108,7 @@ fn open_write(
 /// has moved ahead of the last sync without mutating the repository.
 fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = super::log::open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let mapping = crate::git::mapping::load(&repo, &idx)?;
     let mut entries: Vec<(String, String)> = mapping
@@ -563,7 +563,7 @@ mod tests {
     fn format_sync_summary_reports_imports_exports_refs_head_and_warnings() {
         let import = ImportSummary {
             commits: 2,
-            parked_refs: vec![b"refs/sor/parked/main/1".to_vec()],
+            parked_refs: vec![b"refs/ord/parked/main/1".to_vec()],
         };
         let export = ExportSummary {
             commits: 1,
@@ -590,7 +590,7 @@ mod tests {
             concat!(
                 "Imported 3 commits from Git.\n",
                 "Parked refs:\n",
-                "  refs/sor/parked/main/1\n",
+                "  refs/ord/parked/main/1\n",
                 "Exported 1 commit to Git.\n",
                 "Updated refs:\n",
                 "  updated refs/heads/main\n",

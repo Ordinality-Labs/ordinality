@@ -86,7 +86,7 @@ class ValidationTests(unittest.TestCase):
             "code": "OK",
             "warrant_id": None,
             "warrant_path": None,
-            "proof_path": ".sor/proofs/" + "a" * 96 + ".ocp",
+            "proof_path": ".ord/proofs/" + "a" * 96 + ".ocp",
             "proof_digest": "sha384:" + "a" * 96,
             "capsule_digest": "sha384:" + "b" * 96,
             "durable_receipt": {"operation_id": "x", "position": 1},
@@ -98,7 +98,7 @@ class ValidationTests(unittest.TestCase):
             result["evidence"]["warrant"]["absence"] = "explicit_human_device"
         else:
             result["warrant_id"] = "c" * 96
-            result["warrant_path"] = ".sor/proofs/warrants/" + "c" * 96 + ".acw"
+            result["warrant_path"] = ".ord/proofs/warrants/" + "c" * 96 + ".acw"
         return result
 
     def test_human_and_agent_positive_shapes_are_accepted(self) -> None:
@@ -151,10 +151,10 @@ class ValidationTests(unittest.TestCase):
     def test_hosted_configuration_marker_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             repo = Path(temp) / "repo"
-            (repo / ".sor").mkdir(parents=True)
-            (repo / ".sor" / "config").write_text("repository = 0123456789abcdef0123456789abcdef\n", encoding="utf-8")
+            (repo / ".ord").mkdir(parents=True)
+            (repo / ".ord" / "config").write_text("repository = 0123456789abcdef0123456789abcdef\n", encoding="utf-8")
             local_baseline.assert_no_hosted_configuration(repo)
-            (repo / ".sor" / "enrollment.json").write_text("{}", encoding="utf-8")
+            (repo / ".ord" / "enrollment.json").write_text("{}", encoding="utf-8")
             with self.assertRaises(local_baseline.HarnessFailure) as raised:
                 local_baseline.assert_no_hosted_configuration(repo)
             self.assertEqual(raised.exception.code, "ERR_M6_HOSTED_CONFIGURATION")
@@ -200,6 +200,113 @@ class ValidationTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, "ERR_M6_HOSTED_CONFIGURATION")
             self.assertEqual(raised.exception.field, "ORD_HOSTED_ACCOUNT")
             self.assertFalse((hosted_root / "keys").exists())
+
+
+class OfflineCommandProbeCacheTests(unittest.TestCase):
+    def setUp(self) -> None:
+        local_baseline.harness_common.reset_linux_unshare_probe_cache()
+        self.addCleanup(local_baseline.harness_common.reset_linux_unshare_probe_cache)
+
+    def _resolve(
+        self,
+        command: list[str],
+        *,
+        offline_runner: str = "",
+        env: dict[str, str] | None = None,
+        run_probe,
+    ) -> tuple[list[str], str]:
+        return local_baseline.harness_common.resolve_offline_command(
+            command,
+            offline_runner=offline_runner,
+            probe_cwd=Path("."),
+            env={"PATH": "/usr/bin"} if env is None else env,
+            split_prefix=local_baseline.split_command_prefix,
+            run_probe=run_probe,
+            empty_code="ERR_M6_OFFLINE_RUNNER_EMPTY",
+            empty_detail="offline runner did not contain an executable command",
+            unavailable_code="ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE",
+        )
+
+    def test_linux_unshare_probe_is_cached_per_unshare_and_path_key(self) -> None:
+        probe_calls: list[list[str]] = []
+
+        def fake_probe(argv: list[str], cwd: Path, env: dict[str, str]) -> local_baseline.CommandResult:
+            probe_calls.append(argv)
+            exit_code = 1 if "--user" in argv else 0
+            return local_baseline.CommandResult(argv=argv, cwd=cwd, exit_code=exit_code, stdout="", stderr="")
+
+        with (
+            mock.patch.object(local_baseline.harness_common.sys, "platform", "linux"),
+            mock.patch.object(local_baseline.harness_common.shutil, "which", return_value="/usr/bin/unshare"),
+        ):
+            first_cmd, first_label = self._resolve(["ord", "proof", "verify", "a.ocp"], run_probe=fake_probe)
+            second_cmd, second_label = self._resolve(["ord", "proof", "verify", "b.ocp"], run_probe=fake_probe)
+            third_cmd, third_label = self._resolve(
+                ["ord", "proof", "verify", "c.ocp"],
+                env={"PATH": "/usr/local/bin:/usr/bin"},
+                run_probe=fake_probe,
+            )
+
+        self.assertEqual(first_label, "linux-unshare-net")
+        self.assertEqual(second_label, "linux-unshare-net")
+        self.assertEqual(third_label, "linux-unshare-net")
+        self.assertEqual(first_cmd, ["/usr/bin/unshare", "--net", "ord", "proof", "verify", "a.ocp"])
+        self.assertEqual(second_cmd, ["/usr/bin/unshare", "--net", "ord", "proof", "verify", "b.ocp"])
+        self.assertEqual(third_cmd, ["/usr/bin/unshare", "--net", "ord", "proof", "verify", "c.ocp"])
+        # 2 probes for the first PATH (user-net fails, net succeeds), 0 for the repeated PATH,
+        # and 2 for the distinct PATH key.
+        self.assertEqual(len(probe_calls), 4)
+
+    def test_explicit_offline_runner_bypasses_probe_cache(self) -> None:
+        probe_calls: list[list[str]] = []
+
+        def fake_probe(argv: list[str], cwd: Path, env: dict[str, str]) -> local_baseline.CommandResult:
+            probe_calls.append(argv)
+            return local_baseline.CommandResult(argv=argv, cwd=cwd, exit_code=0, stdout="", stderr="")
+
+        with (
+            mock.patch.object(local_baseline.harness_common.sys, "platform", "linux"),
+            mock.patch.object(local_baseline.harness_common.shutil, "which", return_value="/usr/bin/unshare"),
+        ):
+            m7_cmd, m7_label = self._resolve(
+                ["ord", "proof", "verify"],
+                offline_runner="python3 /opt/m7-offline.py run",
+                run_probe=fake_probe,
+            )
+            custom_cmd, custom_label = self._resolve(
+                ["ord", "proof", "verify"],
+                offline_runner="custom-runner --net",
+                run_probe=fake_probe,
+            )
+
+        self.assertEqual(m7_cmd, ["python3", "/opt/m7-offline.py", "run", "ord", "proof", "verify"])
+        self.assertEqual(m7_label, "m7-offline-runner")
+        self.assertEqual(custom_cmd, ["custom-runner", "--net", "ord", "proof", "verify"])
+        self.assertEqual(custom_label, "caller-supplied")
+        self.assertEqual(probe_calls, [])
+
+    def test_failed_linux_unshare_probe_caches_none_and_fails_closed_until_reset(self) -> None:
+        probe_calls: list[list[str]] = []
+
+        def failing_probe(argv: list[str], cwd: Path, env: dict[str, str]) -> local_baseline.CommandResult:
+            probe_calls.append(argv)
+            return local_baseline.CommandResult(argv=argv, cwd=cwd, exit_code=1, stdout="", stderr="denied")
+
+        with (
+            mock.patch.object(local_baseline.harness_common.sys, "platform", "linux"),
+            mock.patch.object(local_baseline.harness_common.shutil, "which", return_value="/usr/bin/unshare"),
+        ):
+            for _ in range(2):
+                with self.assertRaises(local_baseline.HarnessFailure) as raised:
+                    self._resolve(["ord", "proof", "verify"], run_probe=failing_probe)
+                self.assertEqual(raised.exception.code, "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE")
+            self.assertEqual(len(probe_calls), 2)
+
+            local_baseline.harness_common.reset_linux_unshare_probe_cache()
+            with self.assertRaises(local_baseline.HarnessFailure) as raised:
+                self._resolve(["ord", "proof", "verify"], run_probe=failing_probe)
+            self.assertEqual(raised.exception.code, "ERR_M6_OFFLINE_ISOLATION_UNAVAILABLE")
+            self.assertEqual(len(probe_calls), 4)
 
 
 class ArtifactTests(unittest.TestCase):
