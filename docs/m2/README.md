@@ -100,7 +100,7 @@ Override the wait timeout with the global `--lock-timeout <DURATION>` flag (for 
 
 Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations. These are:
 
-- `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
+- `ord diff`, `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
 - `ord agent list` and `ord agent show`;
 - `ord config list`, `ord config get`, and `ord config path`;
@@ -173,6 +173,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 
 - `ord version --json`: positive product and binary identification;
 - `ord status --json`: working-copy status, changed paths, conflicts, rescues, warnings, and colocated Git state;
+- `ord diff --json`: read-only line-level unified diffs or per-file stats between revisions or for the live working copy (`from`, `to`, `files`, `summary`);
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
 - `ord provenance <revset> --format json`: offline-verified range provenance summary grouping human signers and agent runs;
 - `ord gc --json`: packfile compaction and stale-artifact cleanup counts (or planned counts under `--dry-run`);
@@ -283,6 +284,22 @@ rescued <n> files into <Change_ID prefix>
 An unmaterialized path is still in history. It could not be written on this disk. A pending path is still at its old content. The next command retries it.
 
 Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `"command":"status"`. The `data` object contains `working_copy`, `working_copy_prefix`, `parent`, `parent_prefix`, `changes`, `conflicts`, `unmaterialized_paths`, `pending_paths`, `too_large`, `rescues`, `portability_warnings`, `git` (`null` in standalone repositories, or an object with `status` `"active"`, `"unavailable"`, or `"ownership_refused"`), and `warnings`.
+
+### `ord diff [-r <rev> | --from <rev> --to <rev>] [-U <n>] [--stat] [--json] [<path>...]`
+
+Shows unified line-level diffs or per-file change summaries under a shared read lock (`LockMode::Read`). `ord diff` never takes a persisted working-copy snapshot and never records an operation.
+
+By default, `ord diff` compares `@-` (the working-copy change's first parent, or the empty tree if `@` has no parent) against the live working copy (`@`). Whenever default arguments are used or an endpoint references `@`, unsaved working-copy edits are scanned into an ephemeral in-memory overlay so pre-save diffs reflect disk state without modifying `.ord/` or `.git/`.
+
+Flags:
+
+- `-r <rev>` / `--revision <rev>`: show changes introduced by a single revision compared against its first parent (mutually exclusive with `--from` and `--to`).
+- `--from <rev>`: starting revision for the comparison.
+- `--to <rev>`: ending revision for the comparison (defaults to `@`).
+- `-U <n>` / `--context <n>`: number of unchanged context lines around each unified diff hunk (default `3`).
+- `--stat`: show per-file change kinds and line counts instead of unified hunks.
+- `--json`: emit the `ordinality.cli.v1` JSON envelope with `"command":"diff"` and `data` containing `from`, `to`, `files`, and `summary` (omitting patch text when combined with `--stat`).
+- `<path>...`: optional file or directory path filters relative to the current working directory.
 
 ### `ord save [-m <message>] [--message <message>] [--include <path>...] [--allow-empty]`
 

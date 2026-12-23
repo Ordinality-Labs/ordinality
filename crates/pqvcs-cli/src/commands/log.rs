@@ -47,6 +47,7 @@ use super::log_graph::GraphStyle;
 use super::log_graph::{self, GraphNode, RenderOptions};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
+use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
@@ -69,8 +70,9 @@ mod topo;
 
 pub(super) use format::render_git_operation;
 use format::{
-    changed_git_refs, classify_node, collect_conflicts, empty_format_output, normalize_op_type,
-    render_export_format, render_local_operation, resolve_render_options, ExportInput,
+    changed_git_refs, classify_node, collect_conflicts, empty_format_output, format_stat_bar,
+    normalize_op_type, render_export_format, render_local_operation, resolve_render_options,
+    ExportInput,
 };
 pub use format::{GraphStyleArg, LogFormat};
 
@@ -84,8 +86,6 @@ pub(crate) use crate::term::{CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX};
 const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 /// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
 const MAX_STAT_BLOB_BYTES: usize = 1024 * 1024;
-/// Maximum width of the `+/-` bar in `--stat` output.
-const MAX_STAT_BAR_WIDTH: usize = 20;
 
 /// Arguments of `ord log`.
 #[derive(Debug, Args)]
@@ -129,6 +129,12 @@ pub struct LogArgs {
     /// Show only revisions whose description contains TEXT.
     #[arg(long, value_name = "TEXT", conflicts_with = "ops")]
     pub grep: Option<String>,
+    /// Show only revisions that change the occurrence count of literal TEXT in a changed text file.
+    #[arg(short = 'S', value_name = "TEXT", conflicts_with = "ops")]
+    pub pickaxe: Option<String>,
+    /// Show only revisions with an inserted or deleted line matching REGEX in a changed text file.
+    #[arg(short = 'G', value_name = "REGEX", conflicts_with = "ops")]
+    pub diff_regex: Option<String>,
     /// Show only revisions or operations whose signer (or Git author) contains TEXT.
     #[arg(long, value_name = "TEXT")]
     pub author: Option<String>,
@@ -165,6 +171,7 @@ pub struct LogArgs {
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
     let repo = ctx.open_repo(LockMode::Read)?;
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
     let paths: Vec<Vec<Vec<u8>>> = args
@@ -243,6 +250,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             format: args.format,
             render_options,
             grep: args.grep.as_deref(),
+            diff_filter: diff_filter.as_ref(),
             author: args.author.as_deref(),
             template: template.as_ref(),
             since_ms,
@@ -265,6 +273,7 @@ struct RevisionQuery<'a> {
     format: LogFormat,
     render_options: RenderOptions,
     grep: Option<&'a str>,
+    diff_filter: Option<&'a DiffFilter>,
     author: Option<&'a str>,
     template: Option<&'a LogTemplate>,
     since_ms: Option<u64>,
@@ -631,6 +640,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             selected = kept;
         }
 
+        if let Some(diff_filter) = query.diff_filter {
+            if !selected.is_empty() {
+                selected = diff_filter.filter_revisions(
+                    self.store,
+                    &selected,
+                    &mut changes,
+                    query.paths,
+                )?;
+            }
+        }
+
         if selected.is_empty() {
             return Ok(empty_format_output(query.format));
         }
@@ -699,6 +719,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         let author_needle = query.author.map(str::to_lowercase);
         let mut changes: HashMap<ObjectId, Change> = HashMap::new();
         let mut path_cache: HashMap<ObjectId, Vec<TreeEntry>> = HashMap::new();
+        let mut tree_cache = TreeCache::new(self.store);
         let mut discovered: HashSet<ObjectId> = HashSet::new();
         let mut expanded: HashSet<ObjectId> = HashSet::new();
         let mut heap: BinaryHeap<TopoKey> = BinaryHeap::new();
@@ -757,6 +778,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     &mut changes,
                     &mut path_cache,
                 )?;
+            }
+            if keep {
+                if let Some(diff_filter) = query.diff_filter {
+                    keep = diff_filter.matches_revision_id(
+                        self.store,
+                        &id,
+                        &mut changes,
+                        &mut tree_cache,
+                        query.paths,
+                    )?;
+                }
             }
             if keep {
                 matched.push(id.clone());
@@ -1602,42 +1634,6 @@ fn compute_stat_counts(
         insertions,
         deletions,
     })
-}
-
-fn format_stat_bar(insertions: usize, deletions: usize) -> String {
-    let total = insertions.saturating_add(deletions);
-    if total == 0 {
-        return String::new();
-    }
-    let (plus_count, minus_count) = if total <= MAX_STAT_BAR_WIDTH {
-        (insertions, deletions)
-    } else {
-        let mut plus = insertions
-            .saturating_mul(MAX_STAT_BAR_WIDTH)
-            .checked_div(total)
-            .unwrap_or(0);
-        let mut minus = deletions
-            .saturating_mul(MAX_STAT_BAR_WIDTH)
-            .checked_div(total)
-            .unwrap_or(0);
-        if insertions > 0 && plus == 0 {
-            plus = 1;
-            minus = minus.saturating_sub(1);
-        }
-        if deletions > 0 && minus == 0 {
-            minus = 1;
-            plus = plus.saturating_sub(1);
-        }
-        (plus, minus)
-    };
-    let mut bar = String::with_capacity(plus_count.saturating_add(minus_count));
-    for _ in 0..plus_count {
-        bar.push('+');
-    }
-    for _ in 0..minus_count {
-        bar.push('-');
-    }
-    bar
 }
 
 /// Computes read-only `--name-status` and/or `--stat` summary lines for `change`,

@@ -12,10 +12,10 @@ pub enum Json {
     Null,
     /// A boolean.
     Bool(bool),
-    /// A nonnegative integer. The initial schema has no fractional or negative
-    /// numbers, and nonnegative integers are exactly representable in the
-    /// range this type covers on supported platforms.
+    /// A nonnegative integer.
     Number(u64),
+    /// A signed integer (for example, platform process exit codes).
+    Signed(i64),
     /// A string.
     String(String),
     /// An array.
@@ -51,6 +51,7 @@ impl Json {
             Self::Bool(true) => out.push_str("true"),
             Self::Bool(false) => out.push_str("false"),
             Self::Number(n) => write_json_u64(*n, out),
+            Self::Signed(n) => write_json_i64(*n, out),
             Self::String(s) => write_json_string(s, out),
             Self::Array(values) => {
                 out.push('[');
@@ -127,6 +128,11 @@ impl JsonWriter {
     /// Write a JSON nonnegative integer without heap allocation.
     pub fn u64(&mut self, value: u64) {
         write_json_u64(value, &mut self.out);
+    }
+
+    /// Write a JSON signed integer without heap allocation.
+    pub fn i64(&mut self, value: i64) {
+        write_json_i64(value, &mut self.out);
     }
 
     /// Write a JSON-escaped quoted string.
@@ -206,6 +212,12 @@ impl JsonObject<'_> {
     pub fn field_u64(&mut self, key: &str, value: u64) {
         self.begin_field(key);
         write_json_u64(value, self.out);
+    }
+
+    /// Write a signed integer object member.
+    pub fn field_i64(&mut self, key: &str, value: i64) {
+        self.begin_field(key);
+        write_json_i64(value, self.out);
     }
 
     /// Write a string object member.
@@ -290,6 +302,12 @@ impl JsonArray<'_> {
         write_json_u64(value, self.out);
     }
 
+    /// Write a signed integer array element.
+    pub fn i64(&mut self, value: i64) {
+        self.begin_item();
+        write_json_i64(value, self.out);
+    }
+
     /// Write a string array element.
     pub fn str(&mut self, value: &str) {
         self.begin_item();
@@ -359,6 +377,14 @@ pub fn write_json_u64(mut value: u64, out: &mut String) {
             out.push_str(text);
         }
     }
+}
+
+/// Write a signed integer into `out` in base 10 without heap allocation.
+pub fn write_json_i64(value: i64, out: &mut String) {
+    if value < 0 {
+        out.push('-');
+    }
+    write_json_u64(value.unsigned_abs(), out);
 }
 
 fn write_control_escape(byte: u8, out: &mut String) {
@@ -718,5 +744,28 @@ mod tests {
             obj.field_str("ok", "yes");
         });
         assert_eq!(writer.into_string(), "prefix:{\"ok\":\"yes\"}");
+    }
+
+    #[test]
+    fn signed_integers_handle_negative_zero_and_boundaries() {
+        for n in [i64::MIN, -1_073_741_819, -1, 0, 1, 42, i64::MAX] {
+            assert_eq!(Json::Signed(n).render(), n.to_string());
+            let mut writer = JsonWriter::new();
+            writer.i64(n);
+            assert_eq!(writer.as_str(), n.to_string());
+        }
+        let mut writer = JsonWriter::new();
+        writer.object(|obj| {
+            obj.field_i64("exit_code", -1_073_741_819);
+            obj.field_array("codes", |arr| {
+                arr.i64(0);
+                arr.i64(-1);
+                arr.i64(137);
+            });
+        });
+        assert_eq!(
+            writer.as_str(),
+            "{\"exit_code\":-1073741819,\"codes\":[0,-1,137]}"
+        );
     }
 }

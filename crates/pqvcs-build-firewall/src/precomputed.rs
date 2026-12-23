@@ -178,7 +178,19 @@ pub fn check_workspace_with_precomputed_graph(
     root: &Path,
     bundle_path: &Path,
 ) -> Result<crate::AnalysisReport, FirewallError> {
-    crate::firewall::check_workspace_with_options(root, true, Some(bundle_path))
+    crate::firewall::check_workspace_with_options(root, true, Some(bundle_path), None)
+}
+
+/// Evaluates `root` using a precomputed `cargo metadata` JSON file.
+///
+/// Reads `metadata_path` with bounded regular-file checks (refusing symlinks,
+/// non-regular files, and oversized inputs) and cross-verifies it against
+/// `Cargo.lock`, `supply-chain/approved-graph.toml`, and `deny.toml`.
+pub fn check_workspace_with_metadata_path(
+    root: &Path,
+    metadata_path: &Path,
+) -> Result<crate::AnalysisReport, FirewallError> {
+    crate::firewall::check_workspace_with_options(root, false, None, Some(metadata_path))
 }
 
 pub(crate) fn load_metadata_for_lock(
