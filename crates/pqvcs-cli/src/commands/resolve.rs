@@ -22,7 +22,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::{LockMode, Repo};
@@ -576,7 +576,7 @@ fn apply_resolution(
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let paths = if all {
         Vec::new()
     } else {
@@ -713,30 +713,28 @@ fn apply_resolution(
     let PreparedResolution {
         resolved_details,
         rewrite,
-    } = match result {
-        Ok(v) => v,
-        Err(err) => return Err(after_snapshot(snapshot_op.as_ref(), err)),
-    };
+    } = result.map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
 
     let needs_checkout = rewrite.old_wc_tree != rewrite.new_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &rewrite.old_wc_tree, &rewrite.new_wc_tree)
-            .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
-    }
     let op_kind = if rewrite.created.len() == 1 {
         op_type::RESTORE
     } else {
         op_type::REBASE
     };
-    let op = record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_kind,
-        &rewrite.next_view,
-        &rewrite.created,
-        None,
-    )
+    let op = (|| {
+        if needs_checkout {
+            checkout::begin(&repo, &rewrite.old_wc_tree, &rewrite.new_wc_tree)?;
+        }
+        record(
+            &repo,
+            &mut idx,
+            signer.resolve()?,
+            op_kind,
+            &rewrite.next_view,
+            &rewrite.created,
+            None,
+        )
+    })()
     .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
     let checkout_report = if needs_checkout {
         Some(
@@ -840,7 +838,7 @@ fn apply_tool_workflow(
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
         let mut idx = super::open_index_write(&repo)?;
-        let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+        let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
         let paths = if all {
             Vec::new()
         } else {
@@ -1053,7 +1051,7 @@ fn commit_tool_resolution(
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = current_signer(&repo, key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
     super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
     let target = if is_wc {
@@ -1125,7 +1123,7 @@ fn commit_tool_resolution(
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_kind,
         &rewrite.next_view,
         &rewrite.created,

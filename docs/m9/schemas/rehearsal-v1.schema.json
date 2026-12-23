@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ordinality.local/docs/m9/schemas/rehearsal-v1.schema.json",
+  "title": "ord rehearse pairs --json (pqvcs/rehearsal/v1, stage pairs)",
+  "description": "The ordinality.cli.v1 envelope around the pairwise rehearsal. Output only: never wire input, never stored by ord. Later stages add groups, graph and waves to this schema.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "command", "ok", "data"],
+  "properties": {
+    "schema": {"const": "ordinality.cli.v1"},
+    "command": {"const": "rehearse pairs"},
+    "ok": {"const": true},
+    "data": {"$ref": "#/$defs/rehearsal"}
+  },
+  "$defs": {
+    "conflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "kind"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "kind": {
+          "enum": [
+            "add-add",
+            "modify-delete",
+            "delete-delete",
+            "kind-mismatch",
+            "symlink",
+            "submodule",
+            "content",
+            "other"
+          ]
+        }
+      }
+    },
+    "rehearsal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "stage",
+        "base",
+        "complete",
+        "incomplete_reason",
+        "overlay_cap_bytes",
+        "candidates",
+        "pairs",
+        "totals"
+      ],
+      "properties": {
+        "schema": {"const": "pqvcs/rehearsal/v1"},
+        "stage": {"const": "pairs"},
+        "base": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["head", "tree"],
+          "properties": {
+            "head": {"type": "string", "minLength": 1},
+            "tree": {"type": "string", "minLength": 1}
+          }
+        },
+        "complete": {"type": "boolean"},
+        "incomplete_reason": {"type": ["string", "null"]},
+        "overlay_cap_bytes": {"type": "integer", "minimum": 1},
+        "candidates": {"type": "array", "items": {"$ref": "#/$defs/candidate"}},
+        "pairs": {"type": "array", "items": {"$ref": "#/$defs/pair"}},
+        "totals": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["candidates", "pairs", "clean_disjoint", "clean_overlap", "conflict", "error"],
+          "properties": {
+            "candidates": {"type": "integer", "minimum": 0},
+            "pairs": {"type": "integer", "minimum": 0},
+            "clean_disjoint": {"type": "integer", "minimum": 0},
+            "clean_overlap": {"type": "integer", "minimum": 0},
+            "conflict": {"type": "integer", "minimum": 0},
+            "error": {"type": "integer", "minimum": 0}
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "complete": {"const": true},
+            "incomplete_reason": {"type": "null"}
+          }
+        },
+        {
+          "properties": {
+            "complete": {"const": false},
+            "incomplete_reason": {"type": "string"}
+          }
+        }
+      ]
+    },
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "source", "name", "head", "availability", "state", "reason", "conflicts"],
+      "properties": {
+        "index": {"type": "integer", "minimum": 0},
+        "source": {"enum": ["explicit", "ord-branch", "git-ref", "github-pr"]},
+        "name": {"type": "string", "minLength": 1},
+        "head": {"type": ["string", "null"]},
+        "availability": {
+          "enum": [
+            "available",
+            "missing-objects",
+            "shallow",
+            "format-mismatch",
+            "unsupported",
+            "unreadable",
+            "unknown"
+          ]
+        },
+        "state": {"enum": ["rehearsed", "conflicts-with-base", "unavailable"]},
+        "reason": {"type": ["string", "null"]},
+        "conflicts": {"type": "array", "items": {"$ref": "#/$defs/conflict"}}
+      }
+    },
+    "pair": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["a", "b", "class", "shared_paths", "conflicts", "error"],
+      "properties": {
+        "a": {"type": "integer", "minimum": 0},
+        "b": {"type": "integer", "minimum": 0},
+        "class": {"enum": ["clean-disjoint", "clean-overlap", "conflict", "error"]},
+        "shared_paths": {"type": "array", "items": {"type": "string"}},
+        "conflicts": {"type": "array", "items": {"$ref": "#/$defs/conflict"}},
+        "error": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

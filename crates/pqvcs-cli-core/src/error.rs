@@ -100,6 +100,11 @@ pub enum CliError {
     /// error message (such as `ord file check-ignore` when no path is ignored).
     #[error("")]
     SilentExit(u8),
+    /// `ord restore --from` resolved to the working-copy revision (`@`).
+    #[error(
+        "cannot restore from the working copy (@); pass '--from @-' or omit '--from' to restore from the parent revision"
+    )]
+    RestoreFromWorkingCopy,
     /// A file inspection command targeted a conflicted path.
     #[error(
         "path is conflicted: {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
@@ -318,6 +323,7 @@ impl CliError {
             Self::PathNotFound(_) => "path_not_found",
             Self::NotIgnored(_) => "not_ignored",
             Self::SilentExit(_) => "silent_exit",
+            Self::RestoreFromWorkingCopy => "restore_from_working_copy",
             Self::PathConflicted(_) => "path_conflicted",
             Self::BinaryFile(_) => "binary_file",
             Self::UnknownRevision(_) => "unknown_revision",
@@ -494,5 +500,14 @@ mod tests {
         assert!(shown.contains("assets/logo\\x1b[31m\\x0a.png"), "{shown}");
         assert!(!shown.contains(['\n', '\x1b']));
         assert_eq!(err.stable_kind(), "binary_file");
+    }
+
+    #[test]
+    fn restore_from_working_copy_hints_parent_and_has_stable_kind() {
+        let err = CliError::RestoreFromWorkingCopy;
+        let shown = err.to_string();
+        assert!(shown.contains("--from @-"), "{shown}");
+        assert!(shown.contains("omit '--from'"), "{shown}");
+        assert_eq!(err.stable_kind(), "restore_from_working_copy");
     }
 }

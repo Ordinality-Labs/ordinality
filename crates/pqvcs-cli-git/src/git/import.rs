@@ -12,9 +12,7 @@ use pqvcs_kernel::git::{
     GitSyncRecord, HeadState, ObjectFormat, Origin,
 };
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{
-    check_entry_name, fold, Change, ChangeId, EntryKind, Tree, TreeEntry, View,
-};
+use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
@@ -33,17 +31,19 @@ use super::objects::{parse_tree, CatFile, GitTreeEntry};
 use super::refs::{self, GitState};
 use super::{MAX_GIT_CONFIG_BYTES, MAX_SHALLOW_FILE_BYTES};
 use pqvcs_cli_core::display::escape;
-use pqvcs_cli_core::keys::Signer;
+use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::state::{Entry, PathState, WcState};
 use pqvcs_cli_core::wc::tree::{validate_ord_tree_budget_cached, TreeBudget, TreeCache};
 use pqvcs_cli_core::CliError;
 
+mod overlay_tree;
 mod probe;
 mod tree_budget;
 mod tree_cache;
 
+pub use self::overlay_tree::{convert_git_tree, Converted};
 #[cfg(test)]
 use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
 use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeCache, ProbeOutcome};
@@ -340,119 +340,8 @@ fn reachable_from_sync(
     Ok(reachable)
 }
 
-enum Visit {
-    Enter(GitId),
-    Finish(GitId),
-}
-
-struct Walk {
-    order: Vec<GitId>,
-    bodies: HashMap<GitId, Vec<u8>>,
-}
-
-/// Walks parents-first from `roots`. Every root is required: it is visited
-/// even when reached first as another root's ancestor, and it never counts
-/// against the limit, which only bounds the optional unmapped ancestors.
-fn walk_commits(
-    reader: &mut CatFile,
-    mapping: &Mapping,
-    sync_reachable: &HashSet<GitId>,
-    shallow: &HashSet<GitId>,
-    roots: &[GitId],
-    tips_only: bool,
-) -> Result<Walk, CliError> {
-    let required: HashSet<&GitId> = roots.iter().collect();
-    let optional_limit = import_limit().saturating_sub(required.len());
-    let mut optional = 0_usize;
-    let mut order = Vec::new();
-    let mut bodies = HashMap::new();
-    let mut active = HashSet::new();
-    let mut done = HashSet::new();
-    let mut boundary = HashSet::new();
-    let mut work: Vec<Visit> = roots
-        .iter()
-        .rev()
-        .map(|id| Visit::Enter(id.clone()))
-        .collect();
-    while let Some(visit) = work.pop() {
-        match visit {
-            Visit::Enter(id) => {
-                let root = required.contains(&id);
-                if mapping.revision_for_git(&id).is_some()
-                    || (!root && sync_reachable.contains(&id))
-                    || done.contains(&id)
-                    || active.contains(&id)
-                    || boundary.contains(&id)
-                {
-                    continue;
-                }
-                if !root {
-                    if tips_only || optional >= optional_limit {
-                        boundary.insert(id);
-                        continue;
-                    }
-                    optional = optional.saturating_add(1);
-                }
-                let body = read_commit(reader, &id)?;
-                let parsed = parse_commit_body(id.format(), &body).map_err(KernelError::from)?;
-                let parents = effective_parents(&id, &parsed.parents, shallow).to_vec();
-                active.insert(id.clone());
-                bodies.insert(id.clone(), body);
-                work.push(Visit::Finish(id));
-                for parent in parents.iter().rev() {
-                    work.push(Visit::Enter(parent.clone()));
-                }
-            }
-            Visit::Finish(id) => {
-                active.remove(&id);
-                if done.insert(id.clone()) {
-                    order.push(id);
-                }
-            }
-        }
-    }
-    Ok(Walk { order, bodies })
-}
-
-fn object(reader: &mut CatFile, id: &GitId, expected: GitObjectType) -> Result<Vec<u8>, CliError> {
-    match reader.read(id)? {
-        Some((kind, body)) if kind == expected => Ok(body),
-        Some(_) => Err(CliError::GitData(
-            "unexpected Git object type during import",
-        )),
-        None => Err(CliError::GitData("Git object is missing during import")),
-    }
-}
-
-fn sor_alias(name: &[u8]) -> bool {
-    let end = name
-        .iter()
-        .rposition(|&b| b != b' ' && b != b'.')
-        .map_or(0, |p| p.saturating_add(1));
-    let trimmed = name.get(..end).unwrap_or_default();
-    let folded = match std::str::from_utf8(trimmed) {
-        Ok(s) => fold(s).into_bytes(),
-        Err(_) => trimmed.to_ascii_uppercase(),
-    };
-    folded == b".ORD"
-        || folded
-            .strip_prefix(b"ORD~")
-            .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
-}
-
-fn sor_alias_in_path(path: &[u8]) -> bool {
-    path.split(|&b| b == b'/').any(sor_alias)
-}
-
-fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
-    sor_alias_in_path(path).then(|| {
-        format!(
-            "imported commit {} leaves Git path {} inside .ord as a foreign entry",
-            hex::encode(commit.bytes()),
-            escape(path)
-        )
-    })
-}
+mod walk;
+use walk::{foreign_warning, object, walk_commits};
 
 #[cfg(test)]
 std::thread_local! {
@@ -1288,14 +1177,14 @@ fn filter_wc_state(
     repo: &Repo,
     object_store: &dyn ObjectStore,
     tree: &ObjectId,
-) -> Result<(), CliError> {
+) -> Result<Option<WcState>, CliError> {
     let mut state = WcState::load(repo)?;
     if !state
         .records
         .values()
         .any(|record| is_special_path_state(&record.state))
     {
-        return Ok(());
+        return Ok(None);
     }
     let mut flat = BTreeMap::new();
     flatten_tree(object_store, tree, b"", &mut flat)?;
@@ -1308,9 +1197,10 @@ fn filter_wc_state(
         }
     });
     if state.records.len() != before {
-        state.save(repo)?;
+        Ok(Some(state))
+    } else {
+        Ok(None)
     }
-    Ok(())
 }
 
 /// Summary of commits and parked refs imported from colocated Git.
@@ -1340,6 +1230,7 @@ struct Prepared {
     commits: Vec<ObjectId>,
     revisions: Vec<ObjectId>,
     parked: Vec<Parked>,
+    wc_state: Option<WcState>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1617,6 +1508,7 @@ fn prepare_import(
     };
     let git_head_changed = sync.is_none_or(|sync| state.head != sync.head) || new_head != old_head;
     let wc_parent_head_matches = wc_first_git == new_head.as_ref();
+    let mut wc_state = None;
     if git_head_changed && !repo_head_changed && !wc_parent_head_matches {
         if let Some(head_git) = &new_head {
             let parent = mapping
@@ -1655,7 +1547,7 @@ fn prepare_import(
                 },
             )?;
             working_copy = revision;
-            filter_wc_state(repo, object_store, &tree)?;
+            wc_state = filter_wc_state(repo, object_store, &tree)?;
         } else if matches!(state.head, HeadState::Unborn(_)) {
             let tree = checkout_tree_for_unborn(
                 object_store,
@@ -1679,7 +1571,7 @@ fn prepare_import(
                 },
             )?;
             working_copy = revision;
-            filter_wc_state(repo, object_store, &tree)?;
+            wc_state = filter_wc_state(repo, object_store, &tree)?;
         }
     } else if git_head_changed && repo_head_changed {
         if let Some(head_git) = &new_head {
@@ -1714,6 +1606,7 @@ fn prepare_import(
         commits,
         revisions,
         parked,
+        wc_state,
     })
 }
 
@@ -1831,7 +1724,7 @@ pub fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
 fn import_impl(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
     mut ctx: Option<&mut crate::bridge_context::BridgeContext>,
@@ -1959,12 +1852,18 @@ fn import_impl(
     record(
         repo,
         idx,
-        signer,
+        signer.resolve()?,
         op_type::GIT_IMPORT,
         &prepared.view,
         std::slice::from_ref(&sync_id),
         None,
     )?;
+    if let Some(wc_state) = prepared.wc_state {
+        wc_state.save(repo)?;
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.set_wc_state(wc_state);
+        }
+    }
     for parked in &prepared.parked {
         print_parked(repo, parked)?;
     }
@@ -1978,7 +1877,11 @@ fn import_impl(
 }
 
 /// Imports Git-side changes using the command's signer.
-pub fn import(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), CliError> {
+pub fn import(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<(), CliError> {
     import_impl(repo, idx, signer, None, None, None)?;
     Ok(())
 }
@@ -1988,7 +1891,7 @@ pub fn import(repo: &Repo, idx: &mut OpIndex, signer: &Signer) -> Result<(), Cli
 pub fn import_with_summary(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
 ) -> Result<ImportSummary, CliError> {
     Ok(import_impl(repo, idx, signer, None, None, None)?
         .map(|(_, summary)| summary)
@@ -2000,7 +1903,7 @@ pub fn import_with_summary(
 pub fn import_with_context(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     ctx: &mut crate::bridge_context::BridgeContext,
 ) -> Result<ImportSummary, CliError> {
     Ok(import_impl(repo, idx, signer, None, None, Some(ctx))?
@@ -2014,7 +1917,7 @@ pub fn import_with_context(
 pub(crate) fn import_with_baseline(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     baseline: Option<&GitSyncRecord>,
 ) -> Result<(), CliError> {
     import_impl(repo, idx, signer, baseline, None, None)?;
@@ -2029,7 +1932,7 @@ pub(crate) fn import_with_baseline(
 pub(crate) fn import_transient(
     repo: &Repo,
     idx: &mut OpIndex,
-    signer: &Signer,
+    signer: &(impl SignerProvider + ?Sized),
     baseline: Option<&GitSyncRecord>,
     publish: Option<&GitSyncRecord>,
 ) -> Result<Option<(GitState, ImportSummary)>, CliError> {

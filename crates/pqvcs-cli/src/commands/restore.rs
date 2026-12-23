@@ -18,7 +18,7 @@ use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -61,8 +61,19 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
+    let from_expr = args.from.as_deref().unwrap_or("@-");
+    if let Some(view_id) = idx.current_view() {
+        let current_view = load_view(repo.store(), view_id)?;
+        if let Ok(source_revision) =
+            revset::resolve_with(&repo, repo.store(), &idx, Some(&current_view), from_expr)
+        {
+            if source_revision == current_view.working_copy {
+                return Err(CliError::RestoreFromWorkingCopy);
+            }
+        }
+    }
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
@@ -73,7 +84,6 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             "restore needs the init operation first",
         ))?;
     let view = load_view(repo.store(), &view_id)?;
-    let from_expr = args.from.as_deref().unwrap_or("@-");
     let plan = plan_restore(&repo, repo.store(), &idx, &view, from_expr, &paths)?;
 
     let restored_change = Change {
@@ -95,7 +105,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::RESTORE,
         &next_view,
         std::slice::from_ref(&restored),
@@ -177,6 +187,9 @@ fn plan_restore(
     paths: &[Vec<u8>],
 ) -> Result<RestorePlan, CliError> {
     let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
+    if source_revision == view.working_copy {
+        return Err(CliError::RestoreFromWorkingCopy);
+    }
     let source_change = load_change(store, &source_revision)?;
     let current = load_change(store, &view.working_copy)?;
 

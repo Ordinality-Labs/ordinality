@@ -453,9 +453,11 @@ mod tests {
         })
     }
 
-    /// Loading an existing Laptop_Key for signing repeats the durability
-    /// barrier: a key left visible by an uncertain publication must not be
-    /// used as if it were already durable.
+    /// Loading an unconfirmed existing Laptop_Key for signing repeats the
+    /// durability barrier: a key left visible by an uncertain publication must
+    /// not be used as if it were already durable. Once confirmed, the
+    /// durability marker is written so subsequent loads skip repeated directory
+    /// flushes.
     #[test]
     fn an_existing_laptop_key_is_confirmed_before_use() {
         let dir =
@@ -465,8 +467,10 @@ mod tests {
         let (created, _) = store
             .load_or_create(KEY_FILE_NAME, Profile::Strict)
             .unwrap();
-        // Simulate an unconfirmed / uncertain-publication key with no marker.
-        fs::remove_file(store.durability_marker_path(KEY_FILE_NAME)).unwrap();
+        // Remove the confirmation marker to simulate an unconfirmed key left
+        // visible by an uncertain publication.
+        let marker_path = store.durability_marker_path(KEY_FILE_NAME);
+        fs::remove_file(&marker_path).unwrap();
         let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
         fail_next_confirm_durability(&dir);
 
@@ -475,11 +479,11 @@ mod tests {
             matches!(err, ToolError::PublicationUncertain { ref path, .. } if path == &store.path(KEY_FILE_NAME)),
             "{err:?}"
         );
-        assert!(!store.durability_marker_path(KEY_FILE_NAME).exists());
+        assert!(!marker_path.exists());
 
         let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
         assert_eq!(selected.pair.key_id(), created.key_id());
-        assert!(store.durability_marker_path(KEY_FILE_NAME).is_file());
+        assert!(marker_path.is_file());
         fs::remove_dir_all(&dir).unwrap();
     }
 }
