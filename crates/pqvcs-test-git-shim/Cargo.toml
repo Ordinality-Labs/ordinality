@@ -19,6 +19,12 @@ test = false
 bench = false
 
 [[bin]]
+name = "probe_git"
+path = "src/probe_git.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "filter_process"
 path = "src/filter_process.rs"
 test = false

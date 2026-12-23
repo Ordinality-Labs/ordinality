@@ -406,14 +406,7 @@ fn commit_tree(ord: &OrdHarness, message: &str) -> String {
     git_ok(ord, &["add", "--", "."], "git add generated tree");
     git_ok(
         ord,
-        &[
-            "-c",
-            "maintenance.auto=false",
-            "commit",
-            "-q",
-            "-m",
-            message,
-        ],
+        &["commit", "-q", "-m", message],
         "git commit generated tree",
     );
     text(&git_ok(ord, &["rev-parse", "HEAD"], "read committed HEAD"))

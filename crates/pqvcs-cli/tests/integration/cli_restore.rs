@@ -188,7 +188,15 @@ fn restore_output_escapes_printed_path_names() {
     write(&ord, "caf\u{e9}.txt", b"one");
     save(&ord, "one");
     let out = ok(ord.run(["restore", "caf\u{e9}.txt"]));
-    assert_eq!(stdout(&out), "restored caf\\xc3\\xa9.txt\n");
+    assert_eq!(stdout(&out), "restored caf\u{e9}.txt\n");
+
+    let bidi_missing = ord.run(["restore", "spoof\u{202e}txt"]);
+    assert_eq!(bidi_missing.status.code(), Some(1));
+    let bidi_stderr = String::from_utf8_lossy(&bidi_missing.stderr);
+    assert!(
+        bidi_stderr.contains("path not found: spoof\\xe2\\x80\\xaetxt"),
+        "stderr: {bidi_stderr}"
+    );
 
     let missing = ord.run(["restore", "line\nfeed"]);
     assert_eq!(missing.status.code(), Some(1));
@@ -302,7 +310,7 @@ fn restore_keeps_an_ignored_normalization_equivalent_sibling() {
 
     let out = ok(ord.run(["restore", nfc]));
 
-    assert_eq!(stdout(&out), "restored caf\\xc3\\xa9.txt\n");
+    assert_eq!(stdout(&out), "restored caf\u{e9}.txt\n");
     assert_eq!(read(&ord, nfc), b"saved");
     assert_eq!(read(&ord, nfd), b"ignored");
 }
