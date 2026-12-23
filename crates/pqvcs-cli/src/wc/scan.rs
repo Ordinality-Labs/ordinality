@@ -27,7 +27,7 @@ use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::file_kind;
 use crate::wc::ignore::{git_excludes, ExcludeSource, IgnoreRules};
-use crate::wc::portable::{fold_key, is_hfs_repository_alias, portability_warnings};
+use crate::wc::portable::{is_hfs_repository_alias, portability_warnings, NameFolding};
 use crate::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
 use crate::wc::tree::{join, EmptyDirs, TreeCache};
 
@@ -385,16 +385,26 @@ fn scan_revision_with_store_and_preserved(
     let state_existed = old_state_on_disk.is_some();
     let old_state = old_state_on_disk.unwrap_or_default();
 
-    let resolved_include: Vec<Vec<u8>> = if repo.config().case_insensitive {
+    let folding = repo.config().name_folding();
+    let resolved_include: Vec<Vec<u8>> = if folding.any() {
         include
             .iter()
-            .map(|p| resolve_include_path(repo.root(), p))
+            .map(|p| resolve_include_path(repo.root(), p, folding))
             .collect()
     } else {
         include.to_vec()
     };
     let git_rules = git_wc_rules(repo, ctx)?;
     let mut skip_paths: BTreeSet<Vec<u8>> = git_rules.sparse.iter().cloned().collect();
+    let mut skip_folded: BTreeSet<Vec<u8>> = if folding.any() {
+        git_rules
+            .sparse
+            .iter()
+            .map(|p| folded_path_key(folding, p))
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut kept = git_rules.sparse;
     for path in preserve_conflicts {
         if old
@@ -403,8 +413,8 @@ fn scan_revision_with_store_and_preserved(
         {
             kept.push(path.clone());
             skip_paths.insert(path.clone());
-            if repo.config().case_insensitive {
-                skip_paths.insert(resolve_include_path(repo.root(), path));
+            if folding.any() {
+                skip_folded.insert(folded_path_key(folding, path));
             }
         }
     }
@@ -418,7 +428,9 @@ fn scan_revision_with_store_and_preserved(
         old_state: &old_state,
         rules: IgnoreRules::new(),
         symlinks_as_files: git_rules.symlinks_as_files,
+        folding,
         skip_paths,
+        skip_folded,
         new: BTreeMap::new(),
         new_state: WcState::new(started),
         seen: HashSet::new(),
@@ -517,10 +529,14 @@ struct Scan<'a> {
     rules: IgnoreRules,
     /// Whether plain files written for symlinks read back as symlinks.
     symlinks_as_files: bool,
+    /// How names compare on the working copy's volume.
+    folding: NameFolding,
     /// Paths kept from the previous Tree without reading disk (Git sparse
     /// checkout skip-worktree paths and targeted conflict paths preserved for
     /// `ord resolve`).
     skip_paths: BTreeSet<Vec<u8>>,
+    /// Folded keys of `skip_paths` when `folding.any()` is true.
+    skip_folded: BTreeSet<Vec<u8>>,
     /// The new Tree, by path.
     new: BTreeMap<Vec<u8>, Entry>,
     new_state: WcState,
@@ -746,12 +762,27 @@ impl Scan<'_> {
         Ok(())
     }
 
+    /// Whether `path` matches a skip-worktree or preserved-conflict entry
+    /// (exact or under the volume's `NameFolding`).
+    fn is_skipped(&self, path: &[u8]) -> bool {
+        if self.skip_paths.is_empty() {
+            return false;
+        }
+        if self.skip_paths.contains(path) {
+            return true;
+        }
+        self.folding.any()
+            && self
+                .skip_folded
+                .contains(&folded_path_key(self.folding, path))
+    }
+
     /// Step 3 for one directory entry.
     fn entry(&mut self, abs: &Path, path: Vec<u8>, ignored: bool) -> Result<(), CliError> {
         // Git's sparse checkout or `ord resolve`'s preserved conflict list owns
         // this path. It is added back from the Tree in step 4, whatever is or
         // is not on disk here.
-        if self.skip_paths.contains(&path) {
+        if self.is_skipped(&path) {
             return Ok(());
         }
         let meta = match fs::symlink_metadata(abs) {

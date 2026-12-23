@@ -15,7 +15,7 @@ use pqvcs_kernel::KernelError;
 
 use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
-use super::config::{self, GitConfig};
+use super::config::{self, GitConfig, RefStorage};
 use super::convert::{self, AttributeScratch, Cleaned};
 use super::drift::{branch_for_ref, ref_for_branch, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
@@ -29,6 +29,7 @@ use crate::keys::Signer;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::conflict;
+use crate::wc::portable::fold_key;
 use crate::wc::tree::TreeBudget;
 use crate::CliError;
 
@@ -111,6 +112,7 @@ pub(crate) fn export_with_config(
         repo,
         idx,
         mapping,
+        cfg,
         &view,
         wc.parents.first(),
         &exporter.resolved,
@@ -1186,10 +1188,12 @@ fn repository_deletion_intent(
     Ok(deletions)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn plan_refs(
     repo: &Repo,
     idx: &OpIndex,
     mapping: &Mapping,
+    cfg: &GitConfig,
     view: &View,
     head_parent: Option<&ObjectId>,
     resolved: &Resolved,
@@ -1223,6 +1227,14 @@ fn plan_refs(
             }
         };
         desired_refs.insert(name, target);
+    }
+    if matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase {
+        filter_case_colliding_refs(&mut desired_refs, report);
+        for (name, target) in &mut branches {
+            if desired_refs.get(name).is_none_or(Option::is_none) {
+                *target = None;
+            }
+        }
     }
     let mut candidates: BTreeSet<_> = report
         .observed
@@ -1286,6 +1298,9 @@ pub(crate) use rehydrate::rehydrate_commits;
 
 mod head;
 use head::{target_head, unborn_head};
+
+mod case_fold;
+use case_fold::filter_case_colliding_refs;
 
 fn warn_unchanged(report: &mut ExportReport, name: &[u8], reason: &str) {
     report.warnings.push(format!(

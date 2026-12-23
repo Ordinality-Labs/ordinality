@@ -5,8 +5,8 @@ use std::path::Path;
 use pqvcs_kernel::git::{GitId, HeadState, ObjectFormat};
 
 use super::{
-    byte_lines, cli_git_status, head_ref_exists, is_managed_ref_name, parse_git_id, read_head_link,
-    HeadLink,
+    byte_lines, cli_git_status, files_ignorecase, find_folded_ref, head_ref_exists,
+    is_managed_ref_name, parse_git_id, read_head_link, HeadLink,
 };
 use crate::error::CliError;
 use crate::git::binary::Git;
@@ -48,6 +48,12 @@ pub(super) fn read_head_fallback(
             if is_managed_ref_name(&target) {
                 if refs.contains_key(target.as_slice()) {
                     Ok((HeadState::Attached(target), None))
+                } else if files_ignorecase(cfg) {
+                    if let Some(canonical) = find_folded_ref(refs, &target) {
+                        Ok((HeadState::Attached(canonical.clone()), None))
+                    } else {
+                        Ok((HeadState::Unborn(target), None))
+                    }
                 } else {
                     Ok((HeadState::Unborn(target), None))
                 }

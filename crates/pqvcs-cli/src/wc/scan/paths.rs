@@ -52,12 +52,24 @@ pub(super) fn shown_path(root: &Path, path: &Path) -> Vec<u8> {
     bytes
 }
 
+/// Folds each `/`-separated component of `path` using `folding`.
+pub(super) fn folded_path_key(folding: NameFolding, path: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(path.len());
+    for (i, comp) in path.split(|&b| b == b'/').enumerate() {
+        if i > 0 {
+            out.push(b'/');
+        }
+        out.extend_from_slice(&folding.key(comp));
+    }
+    out
+}
+
 /// Resolves one `include` path against actual on-disk directory entries for
-/// case-insensitive repositories: prefers an exact match per component and
-/// falls back to an unambiguous case-folded match. Leaves the path unchanged
-/// when no unambiguous match exists or when an intermediate component is not
-/// a real directory (never traverses symlinks).
-pub(super) fn resolve_include_path(root: &Path, path: &[u8]) -> Vec<u8> {
+/// volumes that fold names (case-insensitive or Unicode-normalizing): prefers
+/// an exact match per component and falls back to an unambiguous folded match.
+/// Leaves the path unchanged when no unambiguous match exists or when an
+/// intermediate component is not a real directory (never traverses symlinks).
+pub(super) fn resolve_include_path(root: &Path, path: &[u8], folding: NameFolding) -> Vec<u8> {
     if path.is_empty() {
         return Vec::new();
     }
@@ -74,10 +86,10 @@ pub(super) fn resolve_include_path(root: &Path, path: &[u8]) -> Vec<u8> {
         {
             (comp, os)
         } else {
-            let wanted = fold_key(comp);
+            let wanted = folding.key(comp);
             let mut folded = entries.iter().filter_map(|(name, os)| {
                 let name = name.as_deref()?;
-                (fold_key(name) == wanted).then_some((name, os))
+                (folding.key(name) == wanted).then_some((name, os))
             });
             let Some(first) = folded.next() else {
                 return path.to_vec();
