@@ -21,6 +21,7 @@ on:
       - 'scripts/repro-record.ps1'
       - 'scripts/diff-pe-summary.py'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/compare-repro-records/**'
       - '.github/workflows/repro.yml'
       - 'crates/pqvcs-build-firewall/src/repro.rs'
       - '!crates/*/tests/**'
@@ -44,6 +45,7 @@ on:
       - 'scripts/repro-record.ps1'
       - 'scripts/diff-pe-summary.py'
       - 'actions/setup-rust-toolchain/**'
+      - 'actions/compare-repro-records/**'
       - '.github/workflows/repro.yml'
       - 'crates/pqvcs-build-firewall/src/repro.rs'
       - '!crates/*/tests/**'
@@ -132,63 +134,38 @@ jobs:
   compare:
     name: compare records
     needs: build
+    if: >-
+      !((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      CARGO_INCREMENTAL: 0
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
-      - name: Setup pinned Rust toolchain
-        uses: ./actions/setup-rust-toolchain
-      - name: Restore Cargo registry cache
-        if: runner.environment == 'github-hosted'
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          # Restore the Cargo registry/tools cache populated by linux_build on main.
-          cache-targets: false
-          shared-key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
-          save-if: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: records
-          merge-multiple: true
-      - name: Compare
-        id: compare
-        run: cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- compare-builds --checksums-out repro-sha256sums.txt records/record-a.txt records/record-b.txt
-      - name: Upload verified checksums
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: repro-verified-checksums
-          path: repro-sha256sums.txt
-          if-no-files-found: error
-      - name: Diagnose PE mismatch
-        if: ${{ failure() && steps.compare.outcome == 'failure' }}
-        run: |
-          echo "=== ord.exe ==="
-          python3 scripts/diff-pe-summary.py records/record-a.pe.txt records/record-b.pe.txt
-          echo "=== pqvcs-sign.exe ==="
-          python3 scripts/diff-pe-summary.py records/record-a.pqvcs-sign.pe.txt records/record-b.pqvcs-sign.pe.txt
+      - name: Compare repro records
+        uses: ./actions/compare-repro-records
 
-  attest:
-    name: attest verified checksums
-    needs: compare
+  compare_and_attest:
+    name: compare and attest verified checksums
+    needs: build
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
       attestations: write
     steps:
-      - name: Download verified checksums
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: repro-verified-checksums
-          path: .
+          fetch-depth: 1
+      - name: Compare repro records
+        uses: ./actions/compare-repro-records
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

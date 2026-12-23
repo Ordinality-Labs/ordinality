@@ -48,11 +48,13 @@ hash="${INPUT_HASH:-sha384}"
 upload="${INPUT_UPLOAD:-auto}"
 overwrite="${INPUT_OVERWRITE:-false}"
 dry_run="${INPUT_DRY_RUN:-false}"
+cache_mode="${INPUT_CACHE:-false}"
 out_dir="${INPUT_OUTPUT_DIR-}"
 case "$hash" in sha384 | sha512) ;; *) fail "hash must be sha384 or sha512, not '$hash'" ;; esac
 case "$upload" in auto | release | none) ;; *) fail "upload must be auto, release or none, not '$upload'" ;; esac
 case "$overwrite" in true | false) ;; *) fail "overwrite must be true or false, not '$overwrite'" ;; esac
 case "$dry_run" in true | false) ;; *) fail "dry-run must be true or false, not '$dry_run'" ;; esac
+case "$cache_mode" in true | false) ;; *) fail "cache must be true or false, not '$cache_mode'" ;; esac
 
 # Every gh call: no signing key in its environment.
 run_gh() {

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
@@ -267,6 +267,46 @@ impl Git {
     /// The repository's working tree directory.
     pub fn work_tree(&self) -> &Path {
         &self.work_tree
+    }
+
+    /// Runs one remote Git transport command (`fetch` or `push`) with inherited
+    /// stdio so progress, remote hooks, pull request links, and interactive
+    /// authentication prompts reach the user.
+    ///
+    /// Keeps [`REMOVED_ENVIRONMENT`] scrubbing and [`HOOKS_OVERRIDE`] active,
+    /// and only disables `GIT_TERMINAL_PROMPT` when standard input is not a
+    /// terminal.
+    pub fn run_interactive(&self, args: &[&OsStr]) -> Result<(), CliError> {
+        self.run_interactive_with_tty(args, io::stdin().is_terminal())
+    }
+
+    pub(crate) fn run_interactive_with_tty(
+        &self,
+        args: &[&OsStr],
+        stdin_is_tty: bool,
+    ) -> Result<(), CliError> {
+        let mut command = Command::new(&self.exe);
+        command
+            .arg(prefixed_os("--git-dir=", &self.git_dir))
+            .arg(prefixed_os("--work-tree=", &self.work_tree))
+            .args(["-c", HOOKS_OVERRIDE])
+            .args(args)
+            .current_dir(&self.work_tree)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        crate::env::apply_to_command(&mut command);
+        scrub_environment_interactive(&mut command, stdin_is_tty);
+        let name = command_name(args);
+        let mut child =
+            spawn_command(&mut command).map_err(|e| git_error(&name, None, e.to_string()))?;
+        let status = child
+            .wait()
+            .map_err(|e| git_error(&name, None, e.to_string()))?;
+        if !status.success() {
+            return Err(git_error(&name, status.code(), "see Git output above"));
+        }
+        Ok(())
     }
 
     /// Runs one Git command, writing `stdin` and returning its standard output.
@@ -646,6 +686,17 @@ fn scrub_environment(command: &mut Command) {
     }
     command.env("GIT_TERMINAL_PROMPT", "0");
     command.env("LC_ALL", "C");
+}
+
+/// Removes every environment variable that can redirect Git and the agent key,
+/// while allowing interactive terminal prompts when standard input is a TTY.
+fn scrub_environment_interactive(command: &mut Command, stdin_is_tty: bool) {
+    for variable in REMOVED_ENVIRONMENT {
+        command.env_remove(variable);
+    }
+    if !stdin_is_tty {
+        command.env("GIT_TERMINAL_PROMPT", "0");
+    }
 }
 
 /// The variable holding the real work tree for commands from [`Git::run_in`].
