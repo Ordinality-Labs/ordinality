@@ -4,9 +4,11 @@
 
 use std::fs;
 use std::process::Output;
+use std::sync::OnceLock;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::OrdHarness;
+use crate::common::git::{init_git, RepoTemplate};
+use crate::common::{shared_keys, OrdHarness};
 use crate::m9_support::{digest_diff, tree_digest};
 
 fn stdout(out: &Output) -> String {
@@ -31,16 +33,24 @@ fn lines(edits: &[(usize, &str)]) -> Vec<u8> {
     text.into_bytes()
 }
 
+static BASE_REPO: OnceLock<(RepoTemplate, String)> = OnceLock::new();
+
 /// A colocated repository whose first commit holds `a.txt` (ten lines) and
 /// `b.txt`. Returns the harness and the commit's Git id.
 fn base_repo(name: &str) -> (OrdHarness, String) {
-    let ord = OrdHarness::new(name);
-    ok(ord_command(&ord, &["init"]));
-    fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
-    fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
-    ok(ord_command(&ord, &["save", "-m", "base"]));
-    let base = git_text(&ord, &["rev-parse", "HEAD"]);
-    (ord, base)
+    let (template, base) = BASE_REPO.get_or_init(|| {
+        let mut base = String::new();
+        let template = RepoTemplate::sharing_keys("m9-pairs-template", shared_keys(), |ord| {
+            init_git(ord, "false");
+            ok(ord_command(ord, &["init"]));
+            fs::write(ord.work().join("a.txt"), lines(&[])).unwrap();
+            fs::write(ord.work().join("b.txt"), b"b\n").unwrap();
+            ok(ord_command(ord, &["save", "-m", "base"]));
+            base = git_text(ord, &["rev-parse", "HEAD"]);
+        });
+        (template, base)
+    });
+    (template.instantiate(name), base.clone())
 }
 
 /// Creates Git branch `name` from `from` with `files` written and committed,
