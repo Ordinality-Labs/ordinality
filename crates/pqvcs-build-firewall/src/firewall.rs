@@ -245,19 +245,20 @@ fn cargo_metadata(root: &Path, all_features: bool, offline: bool) -> Result<Stri
 
 /// Reads and evaluates the workspace at `root` without modifying it.
 pub fn check_workspace(root: &Path) -> Result<AnalysisReport, FirewallError> {
-    check_workspace_with_options(root, false, None)
+    check_workspace_with_options(root, false, None, None)
 }
 
 /// Reads and evaluates `root` offline, honoring [`crate::PRECOMPUTED_GRAPH_ENV`] if set.
 pub fn check_workspace_offline(root: &Path) -> Result<AnalysisReport, FirewallError> {
     let env_path = std::env::var_os(crate::precomputed::PRECOMPUTED_GRAPH_ENV);
-    check_workspace_with_options(root, true, env_path.as_deref().map(Path::new))
+    check_workspace_with_options(root, true, env_path.as_deref().map(Path::new), None)
 }
 
 pub(crate) fn check_workspace_with_options(
     root: &Path,
     offline: bool,
     precomputed_bundle: Option<&Path>,
+    metadata_path: Option<&Path>,
 ) -> Result<AnalysisReport, FirewallError> {
     let root = root.canonicalize().map_err(|source| FirewallError::Io {
         path: root.display().to_string(),
@@ -271,9 +272,10 @@ pub(crate) fn check_workspace_with_options(
     )?;
     let cargo_deny = read_string(&root.join("deny.toml"), regular_file::MAX_MANIFEST_BYTES)?;
     // `--all-features` is the conservative feature universe matching cargo-deny.
-    let (metadata_json, bundle_root) = match precomputed_bundle {
-        Some(path) => crate::precomputed::load_metadata_for_lock(path, cargo_lock.as_bytes())?,
-        None => (cargo_metadata(&root, true, offline)?, None),
+    let (metadata_json, bundle_root) = match (precomputed_bundle, metadata_path) {
+        (Some(path), _) => crate::precomputed::load_metadata_for_lock(path, cargo_lock.as_bytes())?,
+        (None, Some(path)) => (read_string(path, regular_file::MAX_METADATA_BYTES)?, None),
+        (None, None) => (cargo_metadata(&root, true, offline)?, None),
     };
     let (qualification, mut metadata) = qualify_locked_graph_with_metadata(
         &cargo_lock,

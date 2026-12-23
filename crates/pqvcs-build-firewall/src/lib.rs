@@ -41,7 +41,8 @@ pub use firewall::{
     BoundaryRule, SourceFile, Violation,
 };
 pub use precomputed::{
-    check_workspace_with_precomputed_graph, PrecomputedGraph, PRECOMPUTED_GRAPH_ENV,
+    check_workspace_with_metadata_path, check_workspace_with_precomputed_graph, PrecomputedGraph,
+    PRECOMPUTED_GRAPH_ENV,
 };
 #[cfg(feature = "provenance")]
 pub use provenance::{
