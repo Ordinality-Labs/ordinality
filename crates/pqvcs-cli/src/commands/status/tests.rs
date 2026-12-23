@@ -7,7 +7,7 @@ use super::*;
 use crate::git::config::{AutoCrlf, Eol, RefStorage};
 use crate::ops::test_support::fixture;
 
-fn test_config(autocrlf: AutoCrlf) -> GitConfig {
+pub(super) fn test_config(autocrlf: AutoCrlf) -> GitConfig {
     GitConfig {
         autocrlf,
         eol: Eol::Native,
@@ -26,7 +26,7 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
     }
 }
 
-fn file_entry(repo: &Repo, bytes: &[u8]) -> Entry {
+pub(super) fn file_entry(repo: &Repo, bytes: &[u8]) -> Entry {
     let blob = Blob {
         content: bytes.to_vec(),
     };
@@ -497,288 +497,211 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
     assert!(rendered.contains("\"branch\":\"main\""));
 }
 
+fn reference_normalize_crlf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut input = bytes.iter().copied().peekable();
+    while let Some(byte) = input.next() {
+        if byte == b'\r' && input.peek() == Some(&b'\n') {
+            input.next();
+            out.push(b'\n');
+        } else {
+            out.push(byte);
+        }
+    }
+    out
+}
+
+fn reference_differs_only_in_crlf(before: &[u8], after: &[u8]) -> bool {
+    before != after && reference_normalize_crlf(before) == reference_normalize_crlf(after)
+}
+
 #[test]
-fn line_endings_streams_crlf_and_skips_binary_and_oversized_chunks() {
+fn streaming_crlf_matches_reference_across_buffer_sizes_and_edge_cases() {
+    let cases: &[(&[u8], &[u8])] = &[
+        // Empty and single-byte cases
+        (b"", b""),
+        (b"", b"\n"),
+        (b"", b"\r"),
+        (b"", b"\r\n"),
+        (b"\n", b"\r\n"),
+        (b"\r\n", b"\n"),
+        // Identical files (must return false)
+        (b"hello\nworld\n", b"hello\nworld\n"),
+        (b"hello\r\nworld\r\n", b"hello\r\nworld\r\n"),
+        (b"a\rb\r\nc\r", b"a\rb\r\nc\r"),
+        // Split CRLF across buffer boundaries (1, 2, 3, 4, 7, 16 bytes)
+        (b"1234567\r\nabcdef", b"1234567\nabcdef"),
+        (b"1234567\nabcdef", b"1234567\r\nabcdef"),
+        (b"a\r\nb\r\nc\r\nd\r\n", b"a\nb\nc\nd\n"),
+        // Double CR before LF (\r\r\n normalizes to \r\n, NOT \n)
+        (b"\r\r\n", b"\r\n"),
+        (b"\r\n", b"\r\r\n"),
+        (b"\r\r\n", b"\n"),
+        (b"x\r\r\ny", b"x\r\ny"),
+        (b"x\r\r\ny", b"x\ny"),
+        // Lone CR and trailing CR
+        (b"a\rb", b"a\nb"),
+        (b"a\rb", b"a\r\nb"),
+        (b"a\r", b"a\n"),
+        (b"a\r", b"a\r\n"),
+        (b"a\r\n\r", b"a\n\r"),
+        (b"a\n\r", b"a\r\n\r"),
+        // Mixed LF and CRLF of equal raw length
+        (b"a\nb\r\n", b"a\r\nb\n"),
+        (b"a\r\nb\nc\r\nd\n", b"a\nb\r\nc\nd\r\n"),
+        // Binary bytes including NUL
+        (b"\x00\x01\r\n\xff\x00", b"\x00\x01\n\xff\x00"),
+        (b"\x00\x01\r\n\xff\x00", b"\x00\x01\n\xfe\x00"),
+        (b"\x00\r\x00", b"\x00\n\x00"),
+        // Content mismatch after matching CRLF prefix
+        (b"line1\r\nline2\r\nfoo", b"line1\nline2\nbar"),
+        // Extra trailing bytes
+        (b"line1\r\n", b"line1\nextra"),
+        (b"line1\n", b"line1\r\nextra"),
+    ];
+
+    for &(before, after) in cases {
+        let expected = reference_differs_only_in_crlf(before, after);
+        if expected {
+            assert!(
+                crlf::lengths_compatible(before.len() as u64, after.len() as u64),
+                "lengths_compatible rejected valid CRLF-only pair: {before:?} vs {after:?}"
+            );
+        }
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 1>(before, after).unwrap(),
+            expected,
+            "buf=1 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 2>(before, after).unwrap(),
+            expected,
+            "buf=2 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 3>(before, after).unwrap(),
+            expected,
+            "buf=3 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 4>(before, after).unwrap(),
+            expected,
+            "buf=4 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 7>(before, after).unwrap(),
+            expected,
+            "buf=7 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::streams_differ_only_in_crlf::<_, _, 16>(before, after).unwrap(),
+            expected,
+            "buf=16 failed for {before:?} vs {after:?}"
+        );
+        assert_eq!(
+            crlf::readers_differ_only_in_crlf(before, after).unwrap(),
+            expected,
+            "default buf failed for {before:?} vs {after:?}"
+        );
+    }
+}
+
+#[test]
+fn lengths_compatible_checks_div_ceil_bounds_without_overflow() {
+    assert!(crlf::lengths_compatible(0, 0));
+    assert!(!crlf::lengths_compatible(0, 1));
+    assert!(!crlf::lengths_compatible(1, 0));
+    assert!(crlf::lengths_compatible(1, 2));
+    assert!(crlf::lengths_compatible(2, 1));
+    assert!(!crlf::lengths_compatible(1, 3));
+    assert!(!crlf::lengths_compatible(3, 1));
+    assert!(crlf::lengths_compatible(u64::MAX, u64::MAX));
+    assert!(!crlf::lengths_compatible(u64::MAX, 0));
+}
+
+#[test]
+fn chunked_file_crlf_across_chunk_boundary_and_short_circuit() {
+    use pqvcs_kernel::chunk::{ChunkerParams, CHUNKER_ID, CHUNK_THRESHOLD};
     use pqvcs_kernel::object::{Chunk, FileManifest};
-    use pqvcs_kernel::store::ObjectStore;
 
     let f = fixture();
-    let mut cache = TreeCache::new(f.repo.store());
-    let empty_tree = f
+    let half = usize::try_from(CHUNK_THRESHOLD / 2).unwrap();
+
+    // Build two 2-chunk manifests where `\r\n` is split directly across the
+    // chunk 0 / chunk 1 boundary in `after`, while `before` has `\n`.
+    let mut before_c0 = vec![b'a'; half];
+    before_c0[half - 1] = b'\n';
+    let before_c1 = vec![b'b'; half];
+
+    let mut after_c0 = vec![b'a'; half];
+    after_c0[half - 1] = b'\r';
+    let mut after_c1 = vec![b'b'; half + 1];
+    after_c1[0] = b'\n';
+
+    let put_chunk = |bytes: Vec<u8>| -> (ObjectId, u64) {
+        let len = bytes.len() as u64;
+        let id = f
+            .repo
+            .store()
+            .put(&Chunk { content: bytes }.encode().unwrap())
+            .unwrap();
+        (id, len)
+    };
+    let put_manifest = |chunks: Vec<(ObjectId, u64)>| -> Entry {
+        let total_length = chunks.iter().map(|(_, len)| *len).sum();
+        let manifest = FileManifest {
+            chunker_id: CHUNKER_ID.to_owned(),
+            params: ChunkerParams::default(),
+            total_length,
+            chunks,
+        };
+        let target = f.repo.store().put(&manifest.encode().unwrap()).unwrap();
+        Entry {
+            kind: EntryKind::File,
+            target,
+        }
+    };
+
+    let before_entry = put_manifest(vec![put_chunk(before_c0.clone()), put_chunk(before_c1)]);
+    let after_entry = put_manifest(vec![put_chunk(after_c0), put_chunk(after_c1)]);
+
+    let path = b"chunked.txt".to_vec();
+    let mut parent = BTreeMap::new();
+    parent.insert(path.clone(), before_entry.clone());
+    let mut current = BTreeMap::new();
+    current.insert(path.clone(), after_entry);
+    let config = test_config(AutoCrlf::True);
+    let tree = f
         .repo
         .store()
         .put(&Tree::empty().encode().unwrap())
         .unwrap();
     let git_dir = f.repo.root().join(".git");
-
-    // 1. Small text CRLF-only edit (including CRLF split across the 8192-byte buffer boundary).
-    let mut boundary_lf = vec![b'x'; 8191];
-    boundary_lf.extend_from_slice(b"\ntail\n");
-    let mut boundary_crlf = vec![b'x'; 8191];
-    boundary_crlf.extend_from_slice(b"\r\ntail\r\n");
-    let old_boundary = file_entry(&f.repo, &boundary_lf);
-    let new_boundary = file_entry(&f.repo, &boundary_crlf);
+    let mut lazy = LazyStatusAttributes::new(&f.repo, &git_dir, &tree, &config);
+    let changes = changed_paths(&f.repo, &parent, &current, Some(&mut lazy)).unwrap();
+    assert_eq!(changes.len(), 1);
     assert_eq!(
-        line_endings::line_endings(
-            &f.repo,
-            &mut cache,
-            b"boundary.txt",
-            &old_boundary,
-            &new_boundary,
-            None,
-        )
-        .unwrap(),
-        LineEndings::Only
+        changes[0].render(Style::plain()),
+        "  modified chunked.txt (line endings only (Git sees no change))"
     );
+    assert!(lazy.loaded.is_some());
 
-    // Identical and lone-\r vs \n edge cases return LineEndings::No.
-    assert_eq!(
-        line_endings::line_endings(
-            &f.repo,
-            &mut cache,
-            b"same.txt",
-            &old_boundary,
-            &old_boundary,
-            None,
-        )
-        .unwrap(),
-        LineEndings::No
-    );
-    let lone_cr = file_entry(&f.repo, b"a\r");
-    let lone_lf = file_entry(&f.repo, b"a\n");
-    assert_eq!(
-        line_endings::line_endings(&f.repo, &mut cache, b"cr.txt", &lone_cr, &lone_lf, None)
-            .unwrap(),
-        LineEndings::No
-    );
-
-    // 2. GitIgnoresOnly preserved when Git attributes clean the difference.
-    let cfg_true = test_config(AutoCrlf::True);
-    let mut lazy = LazyStatusAttributes::new(&f.repo, &git_dir, &empty_tree, &cfg_true);
-    assert_eq!(
-        line_endings::line_endings(
-            &f.repo,
-            &mut cache,
-            b"boundary.txt",
-            &old_boundary,
-            &new_boundary,
-            Some(&mut lazy),
-        )
-        .unwrap(),
-        LineEndings::GitIgnoresOnly
-    );
-
-    // 3. Oversized FileManifest (> 1 MiB) returns LineEndings::No without reading any chunk.
-    // The chunk ObjectIds are deliberately NOT stored in the ObjectStore: any chunk read would fail.
-    let missing_chunk_a = ObjectId::of_encoded(f.repo.config().hash, b"unstored-oversized-a");
-    let missing_chunk_b = ObjectId::of_encoded(f.repo.config().hash, b"unstored-oversized-b");
-    let oversized_len = line_endings::MAX_LINE_ENDINGS_BYTES + 1;
-    let oversized_params = pqvcs_kernel::chunk::ChunkerParams {
-        max: 2 * 1024 * 1024,
-        ..pqvcs_kernel::chunk::ChunkerParams::default()
-    };
-    let oversized_old_id = f
-        .repo
-        .store()
-        .put(
-            &FileManifest {
-                chunker_id: pqvcs_kernel::chunk::CHUNKER_ID.into(),
-                params: oversized_params,
-                total_length: oversized_len,
-                chunks: vec![(missing_chunk_a, oversized_len)],
-            }
-            .encode()
-            .unwrap(),
-        )
-        .unwrap();
-    let oversized_new_id = f
-        .repo
-        .store()
-        .put(
-            &FileManifest {
-                chunker_id: pqvcs_kernel::chunk::CHUNKER_ID.into(),
-                params: oversized_params,
-                total_length: oversized_len,
-                chunks: vec![(missing_chunk_b, oversized_len)],
-            }
-            .encode()
-            .unwrap(),
-        )
-        .unwrap();
-    let oversized_old = Entry {
-        kind: EntryKind::File,
-        target: oversized_old_id,
-    };
-    let oversized_new = Entry {
-        kind: EntryKind::File,
-        target: oversized_new_id,
-    };
-    assert_eq!(
-        line_endings::line_endings(
-            &f.repo,
-            &mut cache,
-            b"huge.bin",
-            &oversized_old,
-            &oversized_new,
-            None,
-        )
-        .unwrap(),
-        LineEndings::No
-    );
-
-    // 4. Binary FileManifest (<= 1 MiB) with NUL byte in chunk 0 returns LineEndings::No
-    // without reading chunk 1 (chunk 1 is deliberately unstored).
-    let bin_chunk_0_old = f
-        .repo
-        .store()
-        .put(
-            &Chunk {
-                content: b"header\0binary\n".to_vec(),
-            }
-            .encode()
-            .unwrap(),
-        )
-        .unwrap();
-    let bin_chunk_0_new = f
-        .repo
-        .store()
-        .put(
-            &Chunk {
-                content: b"header\0binary\r\n".to_vec(),
-            }
-            .encode()
-            .unwrap(),
-        )
-        .unwrap();
-    let unstored_tail = ObjectId::of_encoded(f.repo.config().hash, b"unstored-binary-tail");
-    let bin_params = pqvcs_kernel::chunk::ChunkerParams {
-        min: 1,
-        avg: 4096,
-        max: 65536,
-        ..pqvcs_kernel::chunk::ChunkerParams::default()
-    };
-    let bin_old_id = f
-        .repo
-        .store()
-        .put(
-            &FileManifest {
-                chunker_id: pqvcs_kernel::chunk::CHUNKER_ID.into(),
-                params: bin_params,
-                total_length: 14 + 4096,
-                chunks: vec![(bin_chunk_0_old, 14), (unstored_tail.clone(), 4096)],
-            }
-            .encode()
-            .unwrap(),
-        )
-        .unwrap();
-    let bin_new_id = f
-        .repo
-        .store()
-        .put(
-            &FileManifest {
-                chunker_id: pqvcs_kernel::chunk::CHUNKER_ID.into(),
-                params: bin_params,
-                total_length: 15 + 4096,
-                chunks: vec![(bin_chunk_0_new, 15), (unstored_tail, 4096)],
-            }
-            .encode()
-            .unwrap(),
-        )
-        .unwrap();
-    let bin_old = Entry {
-        kind: EntryKind::File,
-        target: bin_old_id,
-    };
-    let bin_new = Entry {
-        kind: EntryKind::File,
-        target: bin_new_id,
-    };
-    assert_eq!(
-        line_endings::line_endings(&f.repo, &mut cache, b"asset.bin", &bin_old, &bin_new, None)
-            .unwrap(),
-        LineEndings::No
-    );
-}
-
-#[test]
-fn walk_status_tree_portability_matches_portability_warnings() {
-    use crate::wc::portable::{portability_warnings, windows_name_problem, Problem};
-    use crate::wc::tree::{build_tree, EmptyDirs};
-
-    let f = fixture();
-    let blob = file_entry(&f.repo, b"data\n");
-    let empty_dir = f
-        .repo
-        .store()
-        .put(&Tree::empty().encode().unwrap())
-        .unwrap();
-
-    // `Tree` caps raw component names at 255 bytes, while `windows_name_problem`
-    // flags components over 255 UTF-16 code units.
-    assert_eq!(
-        windows_name_problem("a".repeat(256).as_bytes()),
-        Some(Problem::ComponentTooLong)
-    );
-    let max_component = format!("dir/{}", "a".repeat(255));
-    let too_long_path = format!(
-        "deep/{}/{}/{}/leaf.txt",
-        "x".repeat(80),
-        "y".repeat(80),
-        "z".repeat(80)
-    );
-
-    let mut flat = BTreeMap::new();
-    // Normal portable files
-    flat.insert(b"ok/file.txt".to_vec(), blob.clone());
-    // Case clash: file vs file
-    flat.insert(b"README.md".to_vec(), blob.clone());
-    flat.insert(b"readme.md".to_vec(), blob.clone());
-    // Case clash: losing directory flags nested leaves, but child ReservedName takes precedence
-    flat.insert(b"Src/a.rs".to_vec(), blob.clone());
-    flat.insert(b"src/b.rs".to_vec(), blob.clone());
-    flat.insert(b"src/CON".to_vec(), blob.clone());
-    // Empty directory omitted under EmptyDirs::Omit must NOT cause a case clash with sibling file
-    flat.insert(
-        b"EmptyOnly".to_vec(),
-        Entry {
-            kind: EntryKind::Directory,
-            target: empty_dir,
-        },
-    );
-    flat.insert(b"emptyonly".to_vec(), blob.clone());
-    // Reserved names, bad characters, trailing dots/spaces, non-UTF-8, component length, PathTooLong
-    flat.insert(b"sub/nul.txt".to_vec(), blob.clone());
-    flat.insert(b"bad:char.txt".to_vec(), blob.clone());
-    flat.insert(b"trailing.".to_vec(), blob.clone());
-    flat.insert(b"space ".to_vec(), blob.clone());
-    flat.insert(b"non\xffutf8".to_vec(), blob.clone());
-    flat.insert(max_component.into_bytes(), blob.clone());
-    flat.insert(too_long_path.into_bytes(), blob.clone());
-    // Ordering edge case: '-' (45) < '/' (47) so `foo-bar.` precedes `foo/COM1` in full-path order
-    flat.insert(b"foo-bar.".to_vec(), blob.clone());
-    flat.insert(b"foo/COM1".to_vec(), blob);
-
-    let root_tree = build_tree(f.repo.store(), &flat).unwrap();
-
-    let mut cache = TreeCache::new(f.repo.store());
-    let mut flattened = BTreeMap::new();
-    cache
-        .flatten(&root_tree, &mut flattened, None, EmptyDirs::Omit)
-        .unwrap();
-    let tree_paths: Vec<&[u8]> = flattened.keys().map(Vec::as_slice).collect();
-    let expected: Vec<(Vec<u8>, _)> = portability_warnings(f.repo.root(), &tree_paths)
-        .into_iter()
-        .map(|(p, problem)| (p.to_vec(), problem))
-        .collect();
-
-    let mut walk_cache = TreeCache::new(f.repo.store());
-    let summary = walk_cache
-        .walk_status_tree(&root_tree, f.repo.root(), true, |_, _| {})
-        .unwrap();
-
-    assert_eq!(summary.portability, expected);
-    assert_eq!(
-        summary.all_paths,
-        flattened.keys().cloned().collect::<Vec<_>>()
+    // Now verify short-circuiting on a chunked file with a content mismatch in
+    // chunk 0: chunk 1 is NOT stored in the object store, so reading it would
+    // fail, yet the comparator short-circuits in chunk 0 and never fetches it,
+    // nor does it load Git attributes.
+    let mut diff_c0 = before_c0;
+    diff_c0[0] = b'Z';
+    let missing_chunk_id = ObjectId::of_encoded(f.repo.config().hash, b"missing-chunk-1");
+    let diff_entry = put_manifest(vec![put_chunk(diff_c0), (missing_chunk_id, half as u64)]);
+    let mut diff_current = BTreeMap::new();
+    diff_current.insert(path, diff_entry);
+    let mut lazy = LazyStatusAttributes::new(&f.repo, &git_dir, &tree, &config);
+    let changes = changed_paths(&f.repo, &parent, &diff_current, Some(&mut lazy)).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].render(Style::plain()), "  modified chunked.txt");
+    assert!(
+        lazy.loaded.is_none(),
+        "short-circuited chunked mismatch must not load Git attributes"
     );
 }

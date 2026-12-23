@@ -1080,8 +1080,11 @@ fn line(out: &mut String, text: &str) {
     out.push('\n');
 }
 
+mod crlf;
 mod line_endings;
 mod status_json;
 mod status_render;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod walk_tests;

@@ -1,11 +1,11 @@
 //! Bounded, streaming line-ending-only detection for `ord status`.
 
-use std::io::Read as _;
+use std::io::{self, Read};
 
-use pqvcs_kernel::chunk::{open_file, read_file, FileReader};
+use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::history::EntryKind;
 
-use super::{LazyStatusAttributes, LineEndings};
+use super::{crlf, LazyStatusAttributes, LineEndings};
 use crate::commands::file_search::{is_binary_content, BINARY_SNIFF_LEN};
 use crate::error::CliError;
 use crate::git::attributes::Attributes;
@@ -15,9 +15,10 @@ use crate::repo::Repo;
 use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
 
-/// Maximum file size (in bytes) inspected for line-ending-only status hints,
-/// matching `MAX_STAT_BLOB_BYTES` and `MAX_DIFFSTAT_BYTES`.
-pub(super) const MAX_LINE_ENDINGS_BYTES: u64 = 1024 * 1024;
+/// Maximum file size (in bytes) inspected for line-ending-only status hints
+/// (2 MiB, large enough for multi-chunk text files just over `CHUNK_THRESHOLD`
+/// while bounding `clean_removes_difference` reads on huge blobs).
+pub(super) const MAX_LINE_ENDINGS_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Classifies whether `old` -> `new` differs only by `\r\n` vs `\n` line
 /// endings, without reading oversized files or binary chunk tails into RAM.
@@ -39,12 +40,20 @@ pub(super) fn line_endings(
     let Ok(after_reader) = open_file(repo.store(), &new.target) else {
         return Ok(LineEndings::No);
     };
-    if before_reader.total_length() > MAX_LINE_ENDINGS_BYTES
-        || after_reader.total_length() > MAX_LINE_ENDINGS_BYTES
+    let before_len = before_reader.total_length();
+    let after_len = after_reader.total_length();
+    if before_len > MAX_LINE_ENDINGS_BYTES
+        || after_len > MAX_LINE_ENDINGS_BYTES
+        || !crlf::lengths_compatible(before_len, after_len)
     {
         return Ok(LineEndings::No);
     }
-    if !streams_differ_only_by_crlf(before_reader, after_reader) {
+    let only_crlf = crlf::readers_differ_only_in_crlf(
+        BinarySniffReader::new(before_reader),
+        BinarySniffReader::new(after_reader),
+    )
+    .unwrap_or(false);
+    if !only_crlf {
         return Ok(LineEndings::No);
     }
     if let Some(lazy) = git {
@@ -63,113 +72,33 @@ pub(super) fn line_endings(
     Ok(LineEndings::Only)
 }
 
-/// Zero-heap-allocation byte comparator over two [`FileReader`] streams that
-/// sniffs the leading [`BINARY_SNIFF_LEN`] bytes for NUL bytes, ignores
-/// `\r\n` vs `\n` differences, and stops at the first non-CRLF mismatch.
-fn streams_differ_only_by_crlf(before: FileReader<'_>, after: FileReader<'_>) -> bool {
-    let mut left = CrlfStream::new(before);
-    let mut right = CrlfStream::new(after);
-    let mut saw_crlf_diff = false;
-    loop {
-        let Ok(a) = left.next_normalized() else {
-            return false;
-        };
-        let Ok(b) = right.next_normalized() else {
-            return false;
-        };
-        match (a, b) {
-            (None, None) => return saw_crlf_diff,
-            (Some((byte_a, crlf_a)), Some((byte_b, crlf_b))) => {
-                if byte_a != byte_b {
-                    return false;
-                }
-                if crlf_a != crlf_b {
-                    saw_crlf_diff = true;
-                }
-            }
-            _ => return false,
-        }
-    }
-}
-
-struct CrlfStream<'a> {
-    reader: FileReader<'a>,
-    buf: [u8; BINARY_SNIFF_LEN],
-    pos: usize,
-    len: usize,
-    eof: bool,
+/// Wrapper around a [`Read`] stream that sniffs the leading [`BINARY_SNIFF_LEN`]
+/// bytes for NUL bytes and aborts immediately on binary content without reading
+/// remaining chunks.
+struct BinarySniffReader<R> {
+    inner: R,
     sniffed: usize,
 }
 
-impl<'a> CrlfStream<'a> {
-    fn new(reader: FileReader<'a>) -> Self {
-        Self {
-            reader,
-            buf: [0u8; BINARY_SNIFF_LEN],
-            pos: 0,
-            len: 0,
-            eof: false,
-            sniffed: 0,
-        }
+impl<R> BinarySniffReader<R> {
+    fn new(inner: R) -> Self {
+        Self { inner, sniffed: 0 }
     }
+}
 
-    /// Ensures at least `min` unread bytes are buffered (unless EOF is reached).
-    /// Returns `Err(())` on read error or when a NUL byte is found within the
-    /// leading [`BINARY_SNIFF_LEN`] bytes.
-    fn ensure_bytes(&mut self, min: usize) -> Result<(), ()> {
-        while self.len.saturating_sub(self.pos) < min && !self.eof {
-            let unread = self.len.saturating_sub(self.pos);
-            if unread > 0 && self.pos > 0 {
-                self.buf.copy_within(self.pos..self.len, 0);
-            }
-            self.pos = 0;
-            self.len = unread;
-            let Some(dst) = self.buf.get_mut(self.len..) else {
-                return Ok(());
-            };
-            if dst.is_empty() {
-                return Ok(());
-            }
-            let n = self.reader.read(dst).map_err(|_| ())?;
-            if n == 0 {
-                self.eof = true;
-                break;
-            }
-            let new_end = self.len.saturating_add(n);
-            if self.sniffed < BINARY_SNIFF_LEN {
-                let sniff_take = BINARY_SNIFF_LEN.saturating_sub(self.sniffed).min(n);
-                let sniff_end = self.len.saturating_add(sniff_take);
-                if let Some(slice) = self.buf.get(self.len..sniff_end) {
-                    if is_binary_content(slice) {
-                        return Err(());
-                    }
+impl<R: Read> Read for BinarySniffReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 && self.sniffed < BINARY_SNIFF_LEN {
+            let take = BINARY_SNIFF_LEN.saturating_sub(self.sniffed).min(n);
+            if let Some(slice) = buf.get(..take) {
+                if is_binary_content(slice) {
+                    return Err(io::Error::other("binary content"));
                 }
-                self.sniffed = self.sniffed.saturating_add(sniff_take);
             }
-            self.len = new_end;
+            self.sniffed = self.sniffed.saturating_add(take);
         }
-        Ok(())
-    }
-
-    /// Returns the next normalized byte and whether it originated from `\r\n`.
-    fn next_normalized(&mut self) -> Result<Option<(u8, bool)>, ()> {
-        self.ensure_bytes(1)?;
-        let Some(&byte) = self.buf.get(self.pos) else {
-            return Ok(None);
-        };
-        if self.pos >= self.len {
-            return Ok(None);
-        }
-        if byte == b'\r' {
-            self.ensure_bytes(2)?;
-            let next_pos = self.pos.saturating_add(1);
-            if next_pos < self.len && self.buf.get(next_pos) == Some(&b'\n') {
-                self.pos = self.pos.saturating_add(2);
-                return Ok(Some((b'\n', true)));
-            }
-        }
-        self.pos = self.pos.saturating_add(1);
-        Ok(Some((byte, false)))
+        Ok(n)
     }
 }
 
