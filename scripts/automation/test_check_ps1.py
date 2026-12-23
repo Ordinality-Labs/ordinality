@@ -130,6 +130,18 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         self.assertNotIn("m8-lab", ci_static_match.group(1))
         self.assertIn('if (Test-StepEnabled "M8Lab") {', text)
 
+    def test_check_ps1_e5_binary_conformance_builds_ord_and_records_active_units(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn(
+            'Record-CargoJsonUnits "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord }',
+            text,
+        )
+        self.assertIn(
+            'Step "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-cli --bin ord }',
+            text,
+        )
+        self.assertIn("$env:ORD_M8_REPLAY_BIN = $ordCandidate", text)
+
     @unittest.skipUnless(
         shutil.which("pwsh"),
         "pwsh is required to execute scripts/check.ps1",

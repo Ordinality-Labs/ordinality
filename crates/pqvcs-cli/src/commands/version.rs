@@ -5,6 +5,12 @@ use clap::Args;
 use crate::error::CliError;
 use crate::json::{self, Json};
 
+/// Version string passed to `clap`, which prepends the `ord` binary name.
+pub const CLAP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (Ordinality)");
+
+/// Single-line CLI identity banner printed by `ord version`, `ord --version`, and `ord -V`.
+pub const VERSION_BANNER: &str = concat!("ord ", env!("CARGO_PKG_VERSION"), " (Ordinality)");
+
 /// Arguments of `ord version`.
 #[derive(Debug, Args)]
 pub struct VersionArgs {
@@ -28,7 +34,7 @@ pub fn version(args: &VersionArgs) -> Result<(), CliError> {
             ]),
         )
     } else {
-        format!("ord {} (Ordinality)\n", env!("CARGO_PKG_VERSION"))
+        format!("{VERSION_BANNER}\n")
     };
     super::save::write_stdout(&text)
 }
