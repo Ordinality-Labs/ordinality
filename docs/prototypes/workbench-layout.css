@@ -1,0 +1,373 @@
+/* Ordinality Shared Responsive Workbench Layout
+ * Implements WCAG 2.2 SC 1.4.10 Reflow (Level AA) using:
+ *   - Technique C31 (CSS Flexbox reflow)
+ *   - Technique C32 (CSS Grid media queries)
+ *   - Technique C33 (min-width: 0, overflow-wrap: anywhere, wrapping controls)
+ *   - Failure F102 remediation (no outer horizontal clipping at narrow widths)
+ * Preserves 1280px desktop multi-column geometry and flat zero-clutter styling.
+ */
+
+/* ── Shared Layout Primitives ─────────────────────────────────────────── */
+
+.wb-2d-scroll,
+.diff-code,
+.unified-diff-view,
+.diff-scroll,
+.svg-dag-container,
+.hunk-card-editor {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.wb-wrap-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ── Tablet & Narrow Desktop Breakpoint (<= 960px) ────────────────────── */
+
+@media (max-width: 960px) {
+  /* Remove outer clipping to prevent WCAG 2.2 Failure F102 */
+  .wb-shell,
+  .app-shell,
+  .workspace-shell,
+  .workbench-shell {
+    max-width: 100%;
+    overflow-x: visible;
+  }
+
+  .workbench-shell {
+    border-left: none;
+    border-right: none;
+  }
+
+  /* Wrapping top bars with static positioning at narrow widths */
+  .wb-topbar,
+  .topbar,
+  .top-bar {
+    position: static;
+    height: auto;
+    min-height: 48px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 8px 12px;
+  }
+
+  .wb-topbar-group,
+  .topbar-left,
+  .topbar-right,
+  .primary-nav,
+  .top-bar-left,
+  .breadcrumb {
+    height: auto;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .topbar-left {
+    gap: 8px 16px;
+  }
+
+  .primary-nav {
+    align-items: center;
+    gap: 4px 12px;
+  }
+
+  .top-bar-left {
+    flex-shrink: 1;
+    gap: 8px 12px;
+  }
+
+  .command-palette {
+    flex: 1 1 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  /* Technique C31: Collapse flex split-pane workbenches into vertical column */
+  .wb-split,
+  .resolver-workbench,
+  .upper-split-pane,
+  .workbench-grid {
+    flex-direction: column;
+    min-height: auto;
+    overflow: visible;
+  }
+
+  /* Reset fixed rail and pane widths in stacked order (DOM order preserved) */
+  .wb-rail,
+  .wb-main,
+  .resolver-left,
+  .resolver-center,
+  .resolver-right,
+  .file-tree-panel,
+  .diff-command-pane,
+  .left-rail,
+  .center-stream,
+  .right-inspector {
+    width: 100%;
+    max-width: 100%;
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+
+  .resolver-left,
+  .resolver-center {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .resolver-right {
+    border-left: none;
+    border-right: none;
+  }
+
+  .left-rail,
+  .center-stream {
+    border-right: none;
+    border-bottom: 1px solid var(--hairline);
+    overflow-y: visible;
+  }
+
+  .right-inspector {
+    overflow-y: visible;
+  }
+
+  /* Technique C32: Collapse multi-column CSS grids to single column */
+  .wb-grid,
+  .bridge-grid,
+  .proofs-grid,
+  .log-grid,
+  .diff-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .diff-col {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .diff-col:last-child {
+    border-bottom: none;
+  }
+
+  /* Ensure cards and grid children cannot expand past viewport width */
+  .card,
+  .wb-grid > *,
+  .bridge-grid > *,
+  .proofs-grid > *,
+  .log-grid > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* Technique C33: Wrapping headers, toolbars, and action groups */
+  .wb-wrap-group,
+  .file-header,
+  .file-header-left,
+  .file-header-right,
+  .hunk-toolbar,
+  .hunk-toolbar-actions,
+  .resolved-header,
+  .card-header,
+  .card-footer,
+  .action-row-end,
+  .hunk-header,
+  .hunk-header-left,
+  .hunk-actions,
+  .graph-header,
+  .timeline-scrubber-bar,
+  .card-top,
+  .card-badges,
+  .card-actions-row,
+  .dry-run-header,
+  .dry-run-controls,
+  .inspector-tabs,
+  .diff-card-header,
+  .proof-card-top,
+  .cli-drawer-head {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+}
+
+/* ── 320px / 400% Zoom Reflow Breakpoint (<= 640px) ───────────────────── */
+
+@media (max-width: 640px) {
+  body:has(.workspace-shell) {
+    padding: 8px;
+  }
+
+  .workbench-container {
+    padding: 8px;
+  }
+
+  .topbar,
+  .top-bar {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .divider-v {
+    display: none;
+  }
+
+  .top-bar-left,
+  .top-bar-left > div,
+  .repo-selector {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .command-palette-wrap {
+    flex-wrap: wrap;
+  }
+
+  .command-input {
+    flex: 1 1 180px;
+    max-width: 100%;
+  }
+
+  .left-rail,
+  .center-stream,
+  .right-inspector {
+    padding: 12px;
+  }
+
+  .action-graph-timeline {
+    padding: 10px;
+  }
+
+  .tree-indent-1 {
+    padding-left: 8px;
+  }
+
+  .tree-indent-2 {
+    padding-left: 16px;
+  }
+
+  /* Collapse 2-column stat/tree grids to single column at narrow widths */
+  .stat-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Keep settings popover inside 320px viewport */
+  .settings-popover {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: calc(100vw - 16px);
+  }
+
+  /* Technique C33: Prevent long paths, hashes, and labels from overflowing */
+  .repo-pill,
+  .status-badge-btn,
+  .btn,
+  .btn-outline,
+  .btn-primary,
+  .btn-confirm,
+  .btn-ghost,
+  .ord-verb-btn,
+  .diff-file-btn,
+  .code-chip,
+  .badge,
+  .tree-agent-scope {
+    white-space: normal;
+    height: auto;
+    min-height: 24px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .btn:not(.btn-sm) {
+    min-height: 30px;
+  }
+
+  .btn-full {
+    min-height: 34px;
+  }
+
+  .repo-pill,
+  .status-badge-btn {
+    text-align: left;
+  }
+
+  .file-header-path,
+  .active-file-label,
+  .hunk-range,
+  .kv-val,
+  .kv-label,
+  .tree-hash,
+  .tree-ref,
+  .ref-name,
+  .dry-run-cmd,
+  .dry-run-out,
+  .command-output-pre,
+  .save-feedback,
+  .undo-feedback,
+  .proof-run-status,
+  .inspector-title,
+  .inspector-subtitle,
+  .selected-revision-summary,
+  .diff-filename,
+  .card-summary,
+  .tree-agent-name,
+  .tree-agent-meta,
+  .checklist-row dt,
+  .checklist-row dd,
+  .affected-file-row,
+  .cli-entry-cmd,
+  .cli-entry-out {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .command-output-pre,
+  .dry-run-out,
+  .cli-entry-out {
+    white-space: pre-wrap;
+  }
+
+  .kv-row,
+  .attestation-row,
+  .sync-pill-row,
+  .affected-file-row,
+  .ref-target,
+  .checklist-row,
+  .dry-run-files li,
+  .file-tree-footer,
+  .command-output-head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 4px 8px;
+  }
+
+  .checklist-row dd {
+    text-align: left;
+  }
+
+  .scrubber-readout {
+    width: auto;
+    text-align: left;
+  }
+
+  input[type="range"].timeline-scrubber {
+    flex: 1 1 160px;
+    min-width: 0;
+  }
+
+  .action-row-end {
+    justify-content: flex-start;
+  }
+
+  .cli-drawer-head,
+  .cli-drawer-body {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+}
