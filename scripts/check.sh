@@ -482,18 +482,24 @@ run_m8_binary_conformance_suite() {
     local target_dir ord_bin
     target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
     ord_bin="${ORD_M8_REPLAY_BIN:-}"
-    if [[ -z "$ord_bin" && -x "${target_dir%/}/debug/ord" ]]; then
+    if [[ -z "$ord_bin" ]]; then
         ord_bin="${target_dir%/}/debug/ord"
+        if [[ ! -x "$ord_bin" ]]; then
+            cargo build --locked -q -p pqvcs-cli --bin ord
+        fi
     fi
-    if [[ -n "$ord_bin" ]]; then
-        env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
-    else
-        "$python" -m unittest docs/m8/test_qualification_cases.py
-    fi
+    env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
 }
 
 run_binary_conformance_suites() {
-    step "conformance suites (docs/m8 binary)" run_m8_binary_conformance_suite
+    local target_dir ord_bin
+    target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
+    ord_bin="${ORD_M8_REPLAY_BIN:-}"
+    if [[ -z "$ord_bin" ]]; then
+        step "cargo build (pqvcs-cli)" cargo build --locked -q -p pqvcs-cli --bin ord
+        ord_bin="${target_dir%/}/debug/ord"
+    fi
+    step "conformance suites (docs/m8 binary)" env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
 }
 
 resolve_onramp_bash() {
@@ -713,7 +719,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/cli_docs" "$python" scripts/check-cli-docs-coverage.py
@@ -1093,7 +1099,7 @@ if not fail_closed:
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py "${worker_existing_files[@]}" &
             worker_pids+=("$!")
-            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py "${worker_existing_files[@]}" &
+            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack "${worker_existing_files[@]}" &
             worker_pids+=("$!")
             if [[ ${#worker_wildcard_files[@]} -gt 0 ]]; then
                 run_bg_step "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py "${worker_wildcard_files[@]}" &
@@ -1108,7 +1114,7 @@ if not fail_closed:
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py &
             worker_pids+=("$!")
-            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py &
+            run_bg_step "$worker_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack &
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py &
             worker_pids+=("$!")
@@ -1173,7 +1179,7 @@ if [[ -z "$compile_only" ]]; then
     step "cargo fmt --check" "$python" scripts/check_fmt.py
     step "legacy naming guard" "$python" scripts/check-legacy-names.py
     step "no #[path] attributes" "$python" scripts/check-no-path-attrs.py
-    step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py
+    step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack
 fi
 step "wildcard re-export check" "$python" scripts/check-wildcard-reexports.py
 step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .

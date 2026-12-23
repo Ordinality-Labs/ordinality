@@ -1427,6 +1427,418 @@ class PruneTargetCacheTest(unittest.TestCase):
             "prune-target-cache must preserve prebuilt target/debug/examples/aws_lc_primitive_boundary",
         )
 
+    def test_parse_package_name_from_id_supports_pkgidspec_and_legacy_formats(self) -> None:
+        mod = _load_prune_module()
+        cases = (
+            ("path+file:///C:/a/ordinality/crates/pqvcs-cli#0.1.0", "pqvcs-cli"),
+            ("path+file:///C:/a/ordinality/crates/cli-dir#pqvcs-cli@0.1.0", "pqvcs-cli"),
+            ("path+file:///tmp/my%20ws/sample-app#0.2.3", "sample-app"),
+            ("registry+https://github.com/rust-lang/crates.io-index#serde@1.0.215", "serde"),
+            ("registry+https://github.com/rust-lang/crates.io-index#serde", "serde"),
+            ("git+https://github.com/org/my-pkg.git?rev=abcdef#0.1.0", "my-pkg"),
+            ("git+https://github.com/org/repo.git?branch=main#custom-pkg@0.4.0", "custom-pkg"),
+            ("pqvcs-cli 0.1.0 (path+file:///C:/a/ordinality/crates/pqvcs-cli)", "pqvcs-cli"),
+            ("serde 1.0.215 (registry+https://github.com/rust-lang/crates.io-index)", "serde"),
+            ("", None),
+            ("   ", None),
+            ("#0.1.0", None),
+            ("path+file:///#0.1.0", None),
+        )
+        for package_id, expected in cases:
+            with self.subTest(package_id=package_id):
+                self.assertEqual(mod.parse_package_name_from_id(package_id), expected)
+
+    def test_cargo_units_retains_unhashed_bin_and_example_in_modern_and_classic_layouts(
+        self,
+    ) -> None:
+        target = self.tmp_root / "target-unhashed"
+        marker = self.tmp_root / "marker-unhashed.json"
+        active_units = self.tmp_root / "active-unhashed.jsonl"
+
+        now = time.time()
+        recent_before_build = now - 300.0
+        build_start = now - 60.0
+
+        # Modern layout with hyphenated package and target names.
+        m_bin = target / "debug" / "build" / "pqvcs-cli" / "1111111111111111"
+        m_ex = target / "debug" / "build" / "pqvcs-cli" / "2222222222222222"
+        m_test_bin = target / "debug" / "build" / "pqvcs-cli" / "3333333333333333"
+        m_stale = target / "debug" / "build" / "pqvcs-cli" / "4444444444444444"
+        for unit, fp_name, out_name in (
+            (m_bin, "bin-ord-cli", "ord_cli.exe"),
+            (m_ex, "example-demo-ex", "demo_ex.exe"),
+            (m_test_bin, "bin-ignored-test", "ignored_test.exe"),
+            (m_stale, "bin-old-bin", "old_bin.exe"),
+        ):
+            (unit / "fingerprint").mkdir(parents=True)
+            (unit / "out").mkdir(parents=True)
+            fp_file = unit / "fingerprint" / fp_name
+            out_file = unit / "out" / out_name
+            fp_file.write_bytes(b"fp")
+            out_file.write_bytes(b"bin")
+            os.utime(fp_file, (recent_before_build, recent_before_build))
+            os.utime(out_file, (recent_before_build, recent_before_build))
+
+        # Classic layout: .fingerprint/<pkg>-<16hex>/ + matching build/ + deps/.
+        c_fp_bin = target / "release" / ".fingerprint" / "pqvcs-cli-aaaa1111bbbb2222"
+        c_fp_ex = target / "release" / ".fingerprint" / "my-examples-cccc3333dddd4444"
+        c_fp_stale = target / "release" / ".fingerprint" / "pqvcs-cli-eeee5555ffff6666"
+        c_build_bin = target / "release" / "build" / "pqvcs-cli-aaaa1111bbbb2222" / "out"
+        c_build_stale = target / "release" / "build" / "pqvcs-cli-eeee5555ffff6666" / "out"
+        c_deps = target / "release" / "deps"
+        for d in (c_fp_bin, c_fp_ex, c_fp_stale, c_build_bin, c_build_stale, c_deps):
+            d.mkdir(parents=True)
+
+        classic_files = [
+            c_fp_bin / "bin-ord-cli",
+            c_fp_ex / "example-demo-ex",
+            c_fp_stale / "bin-old-bin",
+            c_build_bin / "generated.rs",
+            c_build_stale / "generated.rs",
+            c_deps / "ord_cli-aaaa1111bbbb2222.d",
+            c_deps / "demo_ex-cccc3333dddd4444.d",
+            c_deps / "old_bin-eeee5555ffff6666.d",
+        ]
+        for f in classic_files:
+            f.write_bytes(b"classic")
+            os.utime(f, (recent_before_build, recent_before_build))
+
+        marker.write_text(
+            json.dumps({"build_start": build_start, "atime_supported": False}),
+            encoding="utf-8",
+        )
+
+        # Only unhashed compiler-artifact records (no 16-hex hashes anywhere in the stream)
+        # to verify use_cargo_units activates on unhashed targets alone.
+        json_lines = [
+            json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "package_id": "path+file:///C:/a/ordinality/crates/pqvcs-cli#0.1.0",
+                    "target": {"name": "ord-cli", "kind": ["bin"]},
+                    "profile": {"test": False},
+                    "filenames": [r"C:\a\ordinality\target\debug\ord-cli.exe"],
+                    "executable": r"C:\a\ordinality\target\debug\ord-cli.exe",
+                    "fresh": True,
+                }
+            ),
+            json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "package_id": "path+file:///C:/a/ordinality/crates/pqvcs-cli#0.1.0",
+                    "target": {"name": "demo-ex", "kind": ["example"]},
+                    "profile": {"test": False},
+                    "filenames": [r"C:\a\ordinality\target\debug\examples\demo-ex.exe"],
+                    "executable": r"C:\a\ordinality\target\debug\examples\demo-ex.exe",
+                    "fresh": True,
+                }
+            ),
+            json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "package_id": "my-examples 0.1.0 (path+file:///C:/a/ordinality/examples)",
+                    "target": {"name": "demo-ex", "kind": ["example"]},
+                    "profile": {"test": False},
+                    "filenames": [r"C:\a\ordinality\target\release\examples\demo-ex.exe"],
+                    "executable": r"C:\a\ordinality\target\release\examples\demo-ex.exe",
+                    "fresh": True,
+                }
+            ),
+            # profile.test=True with no hashes must NOT retain bin-ignored-test.
+            json.dumps(
+                {
+                    "reason": "compiler-artifact",
+                    "package_id": "path+file:///C:/a/ordinality/crates/pqvcs-cli#0.1.0",
+                    "target": {"name": "ignored-test", "kind": ["bin"]},
+                    "profile": {"test": True},
+                    "filenames": [r"C:\a\ordinality\target\debug\ignored-test.exe"],
+                    "executable": r"C:\a\ordinality\target\debug\ignored-test.exe",
+                    "fresh": True,
+                }
+            ),
+            json.dumps({"reason": "build-finished", "success": True}),
+        ]
+        active_units.write_text("\n".join(json_lines) + "\n", encoding="utf-8")
+
+        proc = self.run_script(
+            "--target",
+            str(target),
+            "--marker",
+            str(marker),
+            "--active-units",
+            str(active_units),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("mode=cargo-units, active_units=3", proc.stdout)
+
+        # Active modern bin and example units must be retained.
+        self.assertTrue((m_bin / "out" / "ord_cli.exe").exists())
+        self.assertTrue((m_ex / "out" / "demo_ex.exe").exists())
+        # Non-matching modern units must be pruned.
+        self.assertFalse(m_test_bin.exists())
+        self.assertFalse(m_stale.exists())
+
+        # Active classic bin/example units and their build/ + deps/ entries must be retained.
+        self.assertTrue((c_fp_bin / "bin-ord-cli").exists())
+        self.assertTrue((c_fp_ex / "example-demo-ex").exists())
+        self.assertTrue((c_build_bin / "generated.rs").exists())
+        self.assertTrue((c_deps / "ord_cli-aaaa1111bbbb2222.d").exists())
+        self.assertTrue((c_deps / "demo_ex-cccc3333dddd4444.d").exists())
+        # Stale classic units and their build/ + deps/ entries must be pruned.
+        self.assertFalse(c_fp_stale.exists())
+        self.assertFalse(c_build_stale.parent.exists())
+        self.assertFalse((c_deps / "old_bin-eeee5555ffff6666.d").exists())
+
+    def test_cargo_units_unhashed_duplicate_pruning_keeps_newest_and_recent_prunes_old(
+        self,
+    ) -> None:
+        target = self.tmp_root / "target-dups"
+        marker = self.tmp_root / "marker-dups.json"
+        active_units = self.tmp_root / "active-dups.jsonl"
+
+        now = time.time()
+        build_start = now - 60.0
+        recent_1 = now - 300.0
+        recent_2 = now - 600.0
+        old_1 = now - (10.0 * 86400.0)
+        old_2 = now - (12.0 * 86400.0)
+
+        # Modern duplicates for (my-app, bin-app):
+        # - newest (recent_1) -> retained
+        # - recent_dup (recent_2, within 7d cutoff) -> retained (multi-feature build)
+        # - old_dup (old_1, older than 7d cutoff, not hashed) -> pruned
+        # - old_hashed_dup (old_2, older than 7d cutoff, in active_unit_hashes) -> retained
+        m_units = {
+            "newest": ("1111000000000001", "bin-app", recent_1),
+            "recent_dup": ("2222000000000002", "bin-app", recent_2),
+            "old_dup": ("3333000000000003", "bin-app", old_1),
+            "old_hashed": ("4444000000000004", "bin-app", old_2),
+            # Single old unit for active example-solo -> still retained because it is newest.
+            "solo_old": ("5555000000000005", "example-solo", old_1),
+        }
+        m_dirs: dict[str, Path] = {}
+        for label, (h, fp_name, ts) in m_units.items():
+            unit = target / "debug" / "build" / "my-app" / h
+            (unit / "fingerprint").mkdir(parents=True)
+            f = unit / "fingerprint" / fp_name
+            f.write_bytes(b"fp")
+            os.utime(f, (ts, ts))
+            m_dirs[label] = unit
+
+        # Classic duplicates for (my-app, bin-app):
+        c_units = {
+            "newest": ("aaaa000000000001", recent_1),
+            "recent_dup": ("bbbb000000000002", recent_2),
+            "old_dup": ("cccc000000000003", old_1),
+            "old_hashed": ("dddd000000000004", old_2),
+        }
+        c_deps = target / "release" / "deps"
+        c_deps.mkdir(parents=True)
+        c_fp_dirs: dict[str, Path] = {}
+        c_dep_files: dict[str, Path] = {}
+        for label, (h, ts) in c_units.items():
+            fp_dir = target / "release" / ".fingerprint" / f"my-app-{h}"
+            fp_dir.mkdir(parents=True)
+            fp_file = fp_dir / "bin-app"
+            fp_file.write_bytes(b"fp")
+            os.utime(fp_file, (ts, ts))
+            dep_file = c_deps / f"app-{h}.d"
+            dep_file.write_bytes(b"dep")
+            os.utime(dep_file, (ts, ts))
+            c_fp_dirs[label] = fp_dir
+            c_dep_files[label] = dep_file
+
+        marker.write_text(
+            json.dumps({"build_start": build_start, "atime_supported": False}),
+            encoding="utf-8",
+        )
+        active_units.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "reason": "compiler-artifact",
+                            "package_id": "path+file:///repo/crates/my-app#0.1.0",
+                            "target": {"name": "app", "kind": ["bin"]},
+                            "profile": {"test": False},
+                            "filenames": ["target/debug/app"],
+                            "executable": "target/debug/app",
+                            "fresh": True,
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "reason": "compiler-artifact",
+                            "package_id": "path+file:///repo/crates/my-app#0.1.0",
+                            "target": {"name": "solo", "kind": ["example"]},
+                            "profile": {"test": False},
+                            "filenames": ["target/debug/examples/solo"],
+                            "executable": "target/debug/examples/solo",
+                            "fresh": True,
+                        }
+                    ),
+                    # Explicitly keep old_hashed units via active_unit_hashes.
+                    "4444000000000004",
+                    "dddd000000000004",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        proc = self.run_script(
+            "--target",
+            str(target),
+            "--marker",
+            str(marker),
+            "--active-units",
+            str(active_units),
+            "--max-age-days",
+            "7",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("mode=cargo-units", proc.stdout)
+
+        # Modern assertions.
+        self.assertTrue(m_dirs["newest"].exists())
+        self.assertTrue(m_dirs["recent_dup"].exists())
+        self.assertFalse(m_dirs["old_dup"].exists())
+        self.assertTrue(m_dirs["old_hashed"].exists())
+        self.assertTrue(m_dirs["solo_old"].exists())
+
+        # Classic assertions.
+        self.assertTrue(c_fp_dirs["newest"].exists())
+        self.assertTrue(c_dep_files["newest"].exists())
+        self.assertTrue(c_fp_dirs["recent_dup"].exists())
+        self.assertTrue(c_dep_files["recent_dup"].exists())
+        self.assertFalse(c_fp_dirs["old_dup"].exists())
+        self.assertFalse(c_dep_files["old_dup"].exists())
+        self.assertTrue(c_fp_dirs["old_hashed"].exists())
+        self.assertTrue(c_dep_files["old_hashed"].exists())
+
+    @unittest.skipUnless(shutil.which("cargo"), "cargo integration test requires cargo")
+    def test_cargo_units_real_cargo_retains_unhashed_bin_and_example_for_warm_reuse(
+        self,
+    ) -> None:
+        ws = self.tmp_root / "ws-bin-example"
+        (ws / "src").mkdir(parents=True)
+        (ws / "examples").mkdir(parents=True)
+        (ws / "Cargo.toml").write_text(
+            '[package]\nname = "sample-app"\nversion = "0.1.0"\nedition = "2021"\n\n'
+            '[[bin]]\nname = "sample-bin"\npath = "src/main.rs"\n',
+            encoding="utf-8",
+        )
+        (ws / "src" / "lib.rs").write_text("pub fn v() -> u32 { 42 }\n", encoding="utf-8")
+        (ws / "src" / "main.rs").write_text(
+            'fn main() { println!("{}", sample_app::v()); }\n', encoding="utf-8"
+        )
+        (ws / "examples" / "sample-ex.rs").write_text(
+            'fn main() { println!("{}", sample_app::v()); }\n', encoding="utf-8"
+        )
+
+        old_src = time.time() - 86400.0
+        for p in (
+            ws / "Cargo.toml",
+            ws / "src" / "lib.rs",
+            ws / "src" / "main.rs",
+            ws / "examples" / "sample-ex.rs",
+        ):
+            os.utime(p, (old_src, old_src))
+
+        env = dict(os.environ, CARGO_INCREMENTAL="0")
+        subprocess.run(
+            ["cargo", "test", "--no-run"], cwd=ws, env=env, check=True, capture_output=True
+        )
+        subprocess.run(
+            ["cargo", "build", "--bins", "--examples"],
+            cwd=ws,
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+
+        target = ws / "target"
+        stale_unit = target / "debug" / "build" / "sample-app" / "0000000000000000"
+        (stale_unit / "out").mkdir(parents=True)
+        (stale_unit / "out" / "stale.rlib").write_bytes(b"stale")
+
+        old_dup_bin = target / "debug" / "build" / "sample-app" / "1111111111111111"
+        (old_dup_bin / "fingerprint").mkdir(parents=True)
+        old_dup_fp = old_dup_bin / "fingerprint" / "bin-sample-bin"
+        old_dup_fp.write_bytes(b"old-dup")
+
+        cached_ts = time.time() - 300.0
+        old_dup_ts = time.time() - (10.0 * 86400.0)
+        for item in target.rglob("*"):
+            if item.is_file():
+                ts = old_dup_ts if item == old_dup_fp else cached_ts
+                os.utime(item, (ts, ts))
+
+        marker = self.tmp_root / "marker-bin-ex.json"
+        marker.write_text(
+            json.dumps({"build_start": time.time(), "atime_supported": False}),
+            encoding="utf-8",
+        )
+
+        warm_test = subprocess.run(
+            ["cargo", "test", "--no-run", "--message-format=json"],
+            cwd=ws,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        warm_bins = subprocess.run(
+            ["cargo", "build", "--bins", "--examples", "--message-format=json"],
+            cwd=ws,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotIn("Compiling sample-app", warm_test.stderr)
+        self.assertNotIn("Compiling sample-app", warm_bins.stderr)
+
+        units_test = self.tmp_root / "units-test.jsonl"
+        units_bins = self.tmp_root / "units-bins.jsonl"
+        units_test.write_text(warm_test.stdout, encoding="utf-8")
+        units_bins.write_text(warm_bins.stdout, encoding="utf-8")
+
+        prune_proc = self.run_script(
+            "--target",
+            str(target),
+            "--marker",
+            str(marker),
+            "--active-units",
+            str(units_test),
+            "--active-units",
+            str(units_bins),
+        )
+        self.assertEqual(prune_proc.returncode, 0, prune_proc.stdout + prune_proc.stderr)
+        self.assertIn("mode=cargo-units", prune_proc.stdout)
+        self.assertFalse(stale_unit.exists(), "unreferenced stale unit should be pruned")
+        self.assertFalse(old_dup_bin.exists(), "old duplicate bin unit should be pruned")
+
+        # Subsequent builds must remain warm cache hits (bin and example units preserved).
+        after_test = subprocess.run(
+            ["cargo", "test", "--no-run"],
+            cwd=ws,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        after_bins = subprocess.run(
+            ["cargo", "build", "--bins", "--examples"],
+            cwd=ws,
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotIn("Compiling sample-app", after_test.stderr)
+        self.assertNotIn("Compiling sample-app", after_bins.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -143,12 +143,32 @@
     return parts.join('\n');
   }
 
-  function setCommandOutput(text, exitCode) {
+  function announceStatus(message) {
+    if (global.OrdLiveAnnouncer && typeof global.OrdLiveAnnouncer.announceStatus === 'function') {
+      global.OrdLiveAnnouncer.announceStatus(message);
+    }
+  }
+
+  function announceAlert(message) {
+    if (global.OrdLiveAnnouncer && typeof global.OrdLiveAnnouncer.announceAlert === 'function') {
+      global.OrdLiveAnnouncer.announceAlert(message);
+    }
+  }
+
+  function setCommandOutput(text, exitCode, announcement) {
     state.lastOutput = text;
     state.lastExitCode = exitCode;
     commandOutputPre.textContent = text;
     cmdStatusCode.textContent = 'exit ' + exitCode;
     cmdStatusCode.classList.toggle('is-error', exitCode !== 0);
+    if (announcement === false) {
+      return;
+    }
+    if (exitCode !== 0) {
+      announceAlert(announcement || text);
+    } else if (typeof announcement === 'string' && announcement.trim()) {
+      announceStatus(announcement);
+    }
   }
 
   function setActiveVerbButton(verb) {
@@ -241,7 +261,11 @@
         renderDiffPane();
         setActiveVerbButton('ord status');
         paletteInput.value = '$ ord status --json';
-        setCommandOutput(formatStatusJson(), 0);
+        setCommandOutput(
+          formatStatusJson(),
+          0,
+          (cb.checked ? 'Staged ' : 'Unstaged ') + filePath + '. ' + stagedCounter.textContent + '.'
+        );
       });
 
       const selectBtn = document.createElement('button');
@@ -388,7 +412,8 @@
           renderDiffPane();
           setCommandOutput(
             'Unstaged hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
-            0
+            0,
+            'Unstaged hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
           );
         } else {
           hunk.status = 'staged';
@@ -398,7 +423,8 @@
           renderDiffPane();
           setCommandOutput(
             'Staged hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
-            0
+            0,
+            'Staged hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
           );
         }
       });
@@ -420,7 +446,8 @@
           renderDiffPane();
           setCommandOutput(
             'Restored hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
-            0
+            0,
+            'Restored hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
           );
         } else {
           hunk.status = 'reverted';
@@ -429,7 +456,8 @@
           renderDiffPane();
           setCommandOutput(
             'Reverted hunk ' + hunk.header + ' in ' + state.selectedFile + '\n' + formatStatusJson(),
-            0
+            0,
+            'Reverted hunk ' + hunk.header + ' in ' + state.selectedFile + '. ' + stagedCounter.textContent + '.'
           );
         }
       });
@@ -547,7 +575,11 @@
     renderDiffPane();
     setActiveVerbButton('ord status');
     paletteInput.value = '$ ord status --json';
-    setCommandOutput(formatStatusJson(), 0);
+    setCommandOutput(
+      formatStatusJson(),
+      0,
+      'Selected ' + rev.id + ' ' + rev.label + ' (' + rev.changedFilesLabel + '). ' + stagedCounter.textContent + '.'
+    );
   }
 
   function executeCommand(rawCmd) {
@@ -562,13 +594,38 @@
 
     if (cleaned === 'ord status' || cleaned === 'ord status --json') {
       setActiveVerbButton('ord status');
-      setCommandOutput(formatStatusJson(), 0);
+      const statusPayload = getStatusPayload();
+      setCommandOutput(
+        formatStatusJson(),
+        0,
+        'ord status exited 0. ' +
+          statusPayload.head +
+          ', ' +
+          statusPayload.staged.length +
+          ' staged, ' +
+          statusPayload.modified.length +
+          ' modified.'
+      );
       return;
     }
 
     if (cleaned === 'ord diff' || cleaned.indexOf('ord diff ') === 0) {
       setActiveVerbButton('ord diff');
-      setCommandOutput(renderLiveDiffText(), 0);
+      const diffEntry = rev.files[state.selectedFile];
+      const hunkCount = diffEntry && diffEntry.hunks ? diffEntry.hunks.length : 0;
+      const diffSummary =
+        hunkCount === 0
+          ? 'ord diff exited 0. No diff hunks for ' + state.selectedFile + ' at ' + rev.id + '.'
+          : 'ord diff exited 0. Showing ' +
+            hunkCount +
+            ' hunk' +
+            (hunkCount === 1 ? '' : 's') +
+            ' for ' +
+            state.selectedFile +
+            ' at ' +
+            rev.id +
+            '.';
+      setCommandOutput(renderLiveDiffText(), 0, diffSummary);
       return;
     }
 
@@ -584,18 +641,17 @@
       }
       state.savedSnapshots += 1;
       const nextId = '#409' + (2 + state.savedSnapshots);
-      setCommandOutput(
+      const saveMsg =
         'Saved local snapshot ' +
-          nextId +
-          ' (' +
-          payload.staged.length +
-          ' staged file' +
-          (payload.staged.length === 1 ? '' : 's') +
-          ': ' +
-          payload.staged.join(', ') +
-          '; signed locally, .git synced).',
-        0
-      );
+        nextId +
+        ' (' +
+        payload.staged.length +
+        ' staged file' +
+        (payload.staged.length === 1 ? '' : 's') +
+        ': ' +
+        payload.staged.join(', ') +
+        '; signed locally, .git synced).';
+      setCommandOutput(saveMsg, 0, 'ord save exited 0. ' + saveMsg);
       return;
     }
 
@@ -609,31 +665,33 @@
       renderDagAndScrubber();
       renderFileTree();
       renderDiffPane();
-      setCommandOutput(
-        'Reverted Agent Run #8f2a (#4091) -> restored working copy to #4090 (.git Sync); #4092 preserved.',
-        0
-      );
+      const undoMsg =
+        'Reverted Agent Run #8f2a (#4091) -> restored working copy to #4090 (.git Sync); #4092 preserved.';
+      setCommandOutput(undoMsg, 0, 'ord undo exited 0. ' + undoMsg);
       return;
     }
 
     if (cleaned === 'ord log' || cleaned.indexOf('ord log ') === 0) {
       setActiveVerbButton('ord log');
-      setCommandOutput(renderAsciiLogGraph(), 0);
+      setCommandOutput(
+        renderAsciiLogGraph(),
+        0,
+        'ord log exited 0. Showing ' + state.revisions.length + ' revisions; HEAD at ' + rev.id + ' ' + rev.label + '.'
+      );
       return;
     }
 
     if (cleaned === 'ord proof verify' || cleaned.indexOf('ord proof verify') === 0) {
       setActiveVerbButton('ord proof verify');
-      setCommandOutput(
+      const proofMsg =
         'Proof OK (offline): Ed25519 signature + BLAKE3 tree digest ' +
-          rev.proofDigest +
-          ' verified for ' +
-          rev.id +
-          ' (' +
-          rev.changeId +
-          ', early-preview draft format).',
-        0
-      );
+        rev.proofDigest +
+        ' verified for ' +
+        rev.id +
+        ' (' +
+        rev.changeId +
+        ', early-preview draft format).';
+      setCommandOutput(proofMsg, 0, 'ord proof verify exited 0. ' + proofMsg);
       return;
     }
 
@@ -649,9 +707,14 @@
   if (repoSelector) {
     repoSelector.addEventListener('change', function () {
       state.repoId = repoSelector.value;
+      const activeRepo = getActiveRepo();
       setActiveVerbButton('ord status');
       paletteInput.value = '$ ord status --json';
-      setCommandOutput(formatStatusJson(), 0);
+      setCommandOutput(
+        formatStatusJson(),
+        0,
+        'Switched repository to ' + activeRepo.repo + ' on ' + activeRepo.branch + '. ' + stagedCounter.textContent + '.'
+      );
     });
   }
 
@@ -694,5 +757,5 @@
   renderFileTree();
   renderDiffPane();
   setActiveVerbButton('ord status');
-  setCommandOutput(formatStatusJson(), 0);
+  setCommandOutput(formatStatusJson(), 0, false);
 })(window);
