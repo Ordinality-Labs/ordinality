@@ -1,5 +1,5 @@
 use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
-use pqvcs_server_core::local_agent_environment::*;
+use pqvcs_server_governance::local_agent_environment::*;
 
 const RUN: [u8; 16] = [0x42; 16];
 const ENV_PATH: &str = "PATH";

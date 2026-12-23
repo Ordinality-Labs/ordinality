@@ -244,52 +244,46 @@ fn cargo_metadata(root: &Path, all_features: bool, offline: bool) -> Result<Stri
 }
 
 /// Reads and evaluates the workspace at `root` without modifying it.
-///
-/// Locked dependency qualification deliberately completes before source-tree
-/// scanning or boundary analysis. If it refuses, the typed refusal is returned
-/// before any later workspace-open-like effect in this checker. The metadata
-/// probe is `--locked`; callers that require offline input acquisition can call
-/// [`check_workspace_offline`].
 pub fn check_workspace(root: &Path) -> Result<AnalysisReport, FirewallError> {
-    check_workspace_with_options(root, false)
+    check_workspace_with_options(root, false, None)
 }
 
-/// Reads and evaluates the workspace at `root` offline without modifying it.
-///
-/// Behaves identically to [`check_workspace`], except Cargo metadata acquisition
-/// is invoked with `--offline` in addition to `--locked`.
+/// Reads and evaluates `root` offline, honoring [`crate::PRECOMPUTED_GRAPH_ENV`] if set.
 pub fn check_workspace_offline(root: &Path) -> Result<AnalysisReport, FirewallError> {
-    check_workspace_with_options(root, true)
+    let env_path = std::env::var_os(crate::precomputed::PRECOMPUTED_GRAPH_ENV);
+    check_workspace_with_options(root, true, env_path.as_deref().map(Path::new))
 }
 
-fn check_workspace_with_options(
+pub(crate) fn check_workspace_with_options(
     root: &Path,
     offline: bool,
+    precomputed_bundle: Option<&Path>,
 ) -> Result<AnalysisReport, FirewallError> {
     let root = root.canonicalize().map_err(|source| FirewallError::Io {
         path: root.display().to_string(),
         source,
     })?;
-    let manifest_path = root.join("Cargo.toml");
-    let workspace_toml = read_string(&manifest_path, regular_file::MAX_MANIFEST_BYTES)?;
+    let workspace_toml = read_string(&root.join("Cargo.toml"), regular_file::MAX_MANIFEST_BYTES)?;
     let cargo_lock = read_string(&root.join("Cargo.lock"), regular_file::MAX_MANIFEST_BYTES)?;
     let approved_policy = read_string(
         &root.join("supply-chain").join("approved-graph.toml"),
         regular_file::MAX_MANIFEST_BYTES,
     )?;
     let cargo_deny = read_string(&root.join("deny.toml"), regular_file::MAX_MANIFEST_BYTES)?;
-    // `--all-features` is the conservative feature universe: Cargo feature
-    // activation is additive, so a graph qualified there qualifies every
-    // smaller feature selection checked by the scripts. It also matches the
-    // cargo-deny `[graph] all-features = true` ruling.
-    let metadata_json = cargo_metadata(&root, true, offline)?;
-    let (qualification, metadata) = qualify_locked_graph_with_metadata(
+    // `--all-features` is the conservative feature universe matching cargo-deny.
+    let (metadata_json, bundle_root) = match precomputed_bundle {
+        Some(path) => crate::precomputed::load_metadata_for_lock(path, cargo_lock.as_bytes())?,
+        None => (cargo_metadata(&root, true, offline)?, None),
+    };
+    let (qualification, mut metadata) = qualify_locked_graph_with_metadata(
         &cargo_lock,
         &metadata_json,
         &approved_policy,
         &cargo_deny,
     )?;
-
+    if let Some(from_root) = bundle_root.as_deref() {
+        crate::precomputed::remap_workspace_manifests(&mut metadata, from_root, &root)?;
+    }
     let sources = load_sources(&metadata)?;
     let mut report = analyze_metadata(&workspace_toml, &metadata, &sources);
     report.qualification = Some(qualification);
@@ -1124,10 +1118,13 @@ fn is_production_scan_target(name: &str) -> bool {
         "pqvcs-kernel"
             | "pqvcs-keystore"
             | "pqvcs-sign"
+            | "pqvcs-cli-core"
+            | "pqvcs-cli-git"
+            | "pqvcs-cli-wc"
             | "pqvcs-cli"
+            | "pqvcs-hosted-client"
             | "pqvcs-server-admission"
             | "pqvcs-server-concealment"
-            | "pqvcs-server-core"
             | "pqvcs-server-error"
             | "pqvcs-server-foundation"
             | "pqvcs-server-governance"
@@ -1289,7 +1286,6 @@ fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violati
     for crate_name in [
         "pqvcs-server-admission",
         "pqvcs-server-concealment",
-        "pqvcs-server-core",
         "pqvcs-server-error",
         "pqvcs-server-foundation",
         "pqvcs-server-governance",
@@ -1518,7 +1514,7 @@ mod tests {
 
     fn core_source(text: &str) -> SourceFile {
         SourceFile {
-            path: PathBuf::from("/workspace/crates/pqvcs-server-core/src/lib.rs"),
+            path: PathBuf::from("/workspace/crates/pqvcs-server-foundation/src/lib.rs"),
             text: text.to_owned(),
         }
     }
@@ -1951,7 +1947,7 @@ mod tests {
                 "tokio",
                 forbidden(
                     BoundaryRule::ServerCore,
-                    "pqvcs-server-core",
+                    "pqvcs-server-foundation",
                     "tokio",
                     "Tokio/async runtime",
                 ),
@@ -1960,21 +1956,21 @@ mod tests {
                 "rusqlite",
                 forbidden(
                     BoundaryRule::AuthoritativePath,
-                    "pqvcs-server-core",
+                    "pqvcs-server-foundation",
                     "rusqlite",
                     "database/HTTP3/gRPC",
                 ),
             ),
         ] {
             let mut metadata = fixture();
-            add_workspace(&mut metadata, "pqvcs-server-core");
+            add_workspace(&mut metadata, "pqvcs-server-foundation");
             let id = add_registry(&mut metadata, dependency, "1.0.0");
-            add_edge(&mut metadata, "pqvcs-server-core", &id, KIND_NORMAL);
+            add_edge(&mut metadata, "pqvcs-server-foundation", &id, KIND_NORMAL);
             assert_has(&analyze(&metadata, std::slice::from_ref(&safe)), expected);
         }
 
         let mut metadata = fixture();
-        add_workspace(&mut metadata, "pqvcs-server-core");
+        add_workspace(&mut metadata, "pqvcs-server-foundation");
         let unsafe_root = core_source("pub fn core() {}\n");
         assert_has(
             &analyze(&metadata, std::slice::from_ref(&unsafe_root)),
@@ -2119,7 +2115,7 @@ mod tests {
         ));
         let kernel_dir = temp_root.join("crates/pqvcs-kernel");
         let sim_dir = temp_root.join("crates/pqvcs-server-sim");
-        let core_dir = temp_root.join("crates/pqvcs-server-core");
+        let core_dir = temp_root.join("crates/pqvcs-server-foundation");
         let bench_dir = temp_root.join("crates/pqvcs-bench");
 
         fs::create_dir_all(kernel_dir.join("src")).unwrap();
@@ -2143,13 +2139,13 @@ mod tests {
 
         let mut metadata = fixture();
         add_workspace(&mut metadata, "pqvcs-server-sim");
-        add_workspace(&mut metadata, "pqvcs-server-core");
+        add_workspace(&mut metadata, "pqvcs-server-foundation");
         add_workspace(&mut metadata, "pqvcs-bench");
 
         for (name, dir) in [
             ("pqvcs-kernel", &kernel_dir),
             ("pqvcs-server-sim", &sim_dir),
-            ("pqvcs-server-core", &core_dir),
+            ("pqvcs-server-foundation", &core_dir),
             ("pqvcs-bench", &bench_dir),
         ] {
             let id = workspace_id(name);

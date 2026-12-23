@@ -10,17 +10,17 @@ use pqvcs_evidence_gate_adapter::portable::{
     parse_review_contract, PortablePolicyPin, PortableReviewExpectation, PortableReviewSubjectKind,
     PortableScope, REVIEW_CONTRACT_SCHEMA,
 };
-use pqvcs_server_core::change_proof::{
-    authorization_digest, decode, encode, evaluate, publication_digest, sha384, PccValue,
-    ProofVerdict, RecordKind, RefusalCode,
-};
-use pqvcs_server_core::hosted_enrollment::HostedScope;
-use pqvcs_server_core::hosted_review::{
+use pqvcs_server_hosted::hosted_review::{
     FailureProjection, HostedReviewError, IngestOutcome, ProofIngest, QueueFilter, QueueItem,
     QueueItemKind, QueueOutcome, RefusalReportSubmission, ReproducedFailure, ReviewAuditResult,
     ReviewOperation, ReviewPolicyPin, ReviewState, ServiceProjection, SharedExceptionQueue,
     VerificationBasis, MAX_REVIEW_INVENTORY_PAGE,
 };
+use pqvcs_server_proofs::change_proof::{
+    authorization_digest, decode, encode, evaluate, publication_digest, sha384, PccValue,
+    ProofVerdict, RecordKind, RefusalCode,
+};
+use pqvcs_wire::hosted_enrollment::HostedScope;
 use serde_json::{json, Value};
 
 fn signed_fixture() -> &'static SignedM6Proof {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-dev-feature-unify", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-test-support", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-proofs", "crates/pqvcs-server-core", "crates/pqvcs-server-sim", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-test-git-shim"]
+members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli-core", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli", "crates/pqvcs-hosted-client", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-dev-feature-unify", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-test-support", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-proofs", "crates/pqvcs-server-sim", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-test-git-shim"]
 
 [workspace.package]
 version = "0.1.0"
@@ -30,9 +30,12 @@ zeroize = "=1.9.2"
 # Already in Cargo.lock through tempfile; pinned to that version. Its safe
 # renameat_with(NOREPLACE) is the key store's no-replace publish (issue #30).
 rustix = { version = "=1.1.6", default-features = false, features = ["std", "fs"] }
+# Already in Cargo.lock through rustix/aws-lc-rs; pinned to that version for
+# the isolated Unix signal guard in pqvcs-cli.
+libc = "=0.2.191"
 # Already in Cargo.lock through anstyle; pinned to that version for the
-# isolated Windows ownership module in pqvcs-cli.
-windows-sys = { version = "=0.101.0", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Threading"] }
+# isolated Windows ownership and console signal modules in pqvcs-cli.
+windows-sys = { version = "=0.101.0", default-features = false, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Threading"] }
 postgres = "=0.19.15"
 postgres-native-tls = "=0.5.3"
 native-tls = "=0.2.18"
@@ -54,7 +57,6 @@ pqvcs-server-hosted = { path = "crates/pqvcs-server-hosted" }
 pqvcs-server-identity = { path = "crates/pqvcs-server-identity" }
 pqvcs-server-ops = { path = "crates/pqvcs-server-ops" }
 pqvcs-server-proofs = { path = "crates/pqvcs-server-proofs" }
-pqvcs-server-core = { path = "crates/pqvcs-server-core" }
 pqvcs-server-error = { path = "crates/pqvcs-server-error" }
 pqvcs-server-qualification = { path = "crates/pqvcs-server-qualification" }
 pqvcs-hosted-net = { path = "crates/pqvcs-hosted-net" }

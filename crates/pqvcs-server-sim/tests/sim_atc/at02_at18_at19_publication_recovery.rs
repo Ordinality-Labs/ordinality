@@ -1,7 +1,7 @@
 //! Task 4.29 W/C publication recovery. Feature: m4-server-core,
 //! AT-02 / AT-18 / AT-19, requirements 4.3 / 7.1.
 
-use pqvcs_server_core::{
+use pqvcs_server_proofs::publication_pair::{
     PublicationCadence, PublicationCause, PublicationCut, PublicationHeadRecovery,
     PublicationLeafRecovery, PublicationOutcome, PublicationPairError, PublicationPairPublisher,
     PublicationPins, PublicationRecoveryStatus, PublicationReservationStage,
@@ -201,7 +201,7 @@ fn at02_conflicting_reserved_input_is_refused_before_any_clock_renewal() {
 
 #[test]
 fn at18_foreign_dependent_leaf_is_fork_halt_and_never_renews_clocks() {
-    use pqvcs_server_core::StorageFs;
+    use pqvcs_server_foundation::storage::StorageFs;
 
     let (mut crashed, anchor, dependent, cut) = gap_after_first_complete();
     let dependent_path = paths().leaf_path(3).expect("dependent path");
@@ -252,7 +252,7 @@ fn at18_foreign_dependent_leaf_is_fork_halt_and_never_renews_clocks() {
 
 #[test]
 fn at18_preexisting_leaf_conflict_halts_before_reservation_or_clock_mutation() {
-    use pqvcs_server_core::StorageFs;
+    use pqvcs_server_foundation::storage::StorageFs;
 
     let mut fs = SimFs::new();
     let cut = cut();
@@ -435,7 +435,8 @@ fn at19_reserved_idle_gap_does_not_advance_idle_or_coverage_clocks() {
 
 #[test]
 fn at18_conflicting_or_missing_advertised_head_halts_without_clock_renewal() {
-    use pqvcs_server_core::{PhysicalDisposalFs, PublishMode, StorageFs};
+    use pqvcs_server_foundation::storage::{PublishMode, StorageFs};
+    use pqvcs_server_hosted::physical_disposal::PhysicalDisposalFs;
 
     for mutate_head in [true, false] {
         let mut fs = SimFs::new();
@@ -444,8 +445,9 @@ fn at18_conflicting_or_missing_advertised_head_halts_without_clock_renewal() {
         let metadata = fs.stat(&head_path).expect("head metadata");
         if mutate_head {
             let original = fs.volatile_bytes(&head_path).expect("head").to_vec();
-            let mut conflicting = pqvcs_server_core::PublicationHead::decode(&original, &pins())
-                .expect("decode original");
+            let mut conflicting =
+                pqvcs_server_proofs::publication_pair::PublicationHead::decode(&original, &pins())
+                    .expect("decode original");
             conflicting.checkpoint_ms += 1;
             let conflicting = conflicting.encode(&pins()).expect("encode conflict");
             fs.publish(

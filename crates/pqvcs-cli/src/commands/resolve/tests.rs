@@ -1,5 +1,5 @@
 use super::*;
-use crate::keys::device_signer;
+use crate::keys::{current_signer, device_signer};
 use pqvcs_kernel::history::ChangeId;
 use std::io::{BufRead, Cursor};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -65,6 +65,7 @@ fn apply_disk_state_non_unix_preserves_executable_for_file_conflict() {
     let mut flat = BTreeMap::new();
     apply_disk_state_for_platform(
         &repo,
+        repo.store(),
         &mut flat,
         b"deploy.sh",
         &conflict,
@@ -139,6 +140,7 @@ fn apply_disk_state_non_unix_preserves_executable_in_dir_conflict() {
     let mut flat = BTreeMap::new();
     apply_disk_state_for_platform(
         &repo,
+        repo.store(),
         &mut flat,
         b"scripts",
         &conflict,
@@ -182,6 +184,7 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
     let mut flat = BTreeMap::new();
     apply_disk_state_for_platform(
         &repo,
+        repo.store(),
         &mut flat,
         b"link",
         &symlink_conflict,
@@ -216,6 +219,7 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
     fs::write(repo.root().join("link-from-state"), b"target-a").unwrap();
     apply_disk_state_for_platform(
         &repo,
+        repo.store(),
         &mut flat,
         b"link-from-state",
         &empty_conflict,
@@ -241,6 +245,7 @@ fn apply_disk_state_non_unix_preserves_symlink_fallback_and_rejects_mixed() {
     fs::write(repo.root().join("mixed"), b"plain contents").unwrap();
     let err = apply_disk_state_for_platform(
         &repo,
+        repo.store(),
         &mut flat,
         b"mixed",
         &mixed_conflict,

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{PoisonError, RwLock};
 
-use super::{try_map_parallel, verified, verify_bytes, ObjectStore};
+use super::{try_map_parallel, verified, verify_bytes, ObjectStore, PreparedObject};
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::check_object;
@@ -93,6 +93,30 @@ impl ObjectStore for MemoryStore {
             objects
                 .entry(id.clone())
                 .or_insert_with(|| (*bytes).to_vec());
+        }
+        Ok(ids)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        for obj in &objects {
+            if obj.id().alg() != self.alg {
+                return Err(KernelError::InvalidParams(
+                    "the store's hash algorithm differs from the one requested",
+                ));
+            }
+        }
+        let mut ids = Vec::with_capacity(objects.len());
+        let mut store = self.objects.write().unwrap_or_else(PoisonError::into_inner);
+        for obj in objects {
+            let (id, bytes) = obj.into_parts();
+            store.entry(id.clone()).or_insert(bytes);
+            ids.push(id);
         }
         Ok(ids)
     }

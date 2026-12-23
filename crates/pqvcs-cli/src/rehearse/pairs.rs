@@ -1,0 +1,260 @@
+//! Pairwise rehearsal in a disposable store (`docs/m9/design.md` 2.2).
+//!
+//! One in-memory overlay holds every object the rehearsal creates. Nothing
+//! is persisted, no ref, operation, remote or working file is touched, and
+//! the only lock is the shared read lock the caller holds.
+
+use std::collections::BTreeSet;
+
+use pqvcs_kernel::history::ConflictOrigin;
+
+use super::candidate_tree::Loader;
+use super::capped::CappedStore;
+use super::git_probe::{GitAccess, Resolved};
+use super::inventory::{self, render_id, Request};
+use super::pairs_types::{
+    BasePin, CandidateRow, CandidateState, Completion, ConflictInfo, PairClass, PairRow, Rehearsal,
+};
+use super::paths::{changed_paths, conflict_kind};
+use super::types::{Inventory, State};
+use crate::commands::open_index_read_only;
+use crate::display::escape;
+use crate::error::CliError;
+use crate::ops::OpIndex;
+use crate::repo::Repo;
+use crate::revset;
+use crate::wc::overlay::ScanOverlayStore;
+use crate::wc::tree_merge::merge_trees;
+
+/// What to rehearse.
+#[derive(Debug, Clone)]
+pub(crate) struct PairsRequest {
+    /// The candidate listing to rehearse.
+    pub candidates: Request,
+    /// `--base`: an ord revision or Git commit. When absent, the one base
+    /// every available candidate declares.
+    pub base: Option<String>,
+    /// Cap on new object bytes held in memory.
+    pub cap_bytes: u64,
+}
+
+fn resolve_base(
+    repo: &Repo,
+    idx: &OpIndex,
+    git: &GitAccess,
+    spec: &str,
+) -> Result<String, CliError> {
+    if let Ok(id) = revset::resolve(repo, idx, spec) {
+        return Ok(render_id(&id));
+    }
+    let shown = escape(spec.as_bytes());
+    match git {
+        GitAccess::Ready(ctx) => match ctx.resolve(spec) {
+            Resolved::Oid(oid) => Ok(oid),
+            Resolved::FormatMismatch(_) => Err(CliError::Rehearse(format!(
+                "base '{shown}' uses another Git object format than this repository"
+            ))),
+            Resolved::NotFound => Err(CliError::Rehearse(format!(
+                "base '{shown}' does not name an ord revision or a Git commit"
+            ))),
+            Resolved::Failed(error) => Err(CliError::Rehearse(error)),
+        },
+        _ => Err(CliError::Rehearse(format!(
+            "base '{shown}' does not name an ord revision"
+        ))),
+    }
+}
+
+fn declared_base(inventory: &Inventory) -> Result<String, CliError> {
+    let bases: BTreeSet<&str> = inventory
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.probe.state == State::Available)
+        .filter_map(|candidate| candidate.probe.base.as_deref())
+        .collect();
+    let mut bases = bases.into_iter();
+    match (bases.next(), bases.next()) {
+        (Some(only), None) => Ok(only.to_owned()),
+        (None, _) => Err(CliError::Rehearse(
+            "no available candidate declares a base; pass --base".to_owned(),
+        )),
+        _ => Err(CliError::Rehearse(
+            "the candidates declare different bases; pass --base to pin one".to_owned(),
+        )),
+    }
+}
+
+fn infos(
+    store: &dyn pqvcs_kernel::store::ObjectStore,
+    tree: &pqvcs_kernel::hash::ObjectId,
+    paths: &[Vec<u8>],
+) -> Result<Vec<ConflictInfo>, CliError> {
+    paths
+        .iter()
+        .map(|path| {
+            Ok(ConflictInfo {
+                path: escape(path),
+                kind: conflict_kind(store, tree, path)?,
+            })
+        })
+        .collect()
+}
+
+struct Rehearsed {
+    index: usize,
+    tree: pqvcs_kernel::hash::ObjectId,
+    changed: BTreeSet<Vec<u8>>,
+}
+
+/// Rehearses every available candidate alone, then every pair. Writes nothing.
+pub(crate) fn rehearse(repo: &Repo, request: &PairsRequest) -> Result<Rehearsal, CliError> {
+    let listing = inventory::collect(repo, &request.candidates)?;
+    let idx = open_index_read_only(repo)?;
+    let git = GitAccess::open(repo);
+    let base_head = match &request.base {
+        Some(spec) => resolve_base(repo, &idx, &git, spec)?,
+        None => declared_base(&listing)?,
+    };
+    let backing = ScanOverlayStore::new(repo.store(), repo.config().hash);
+    let store = CappedStore::new(&backing, request.cap_bytes);
+    let mut loader = Loader::new(repo, &store, &git, &base_head)?;
+    let base_tree = loader.base_tree().clone();
+
+    let mut rows = Vec::with_capacity(listing.candidates.len());
+    let mut ready: Vec<Rehearsed> = Vec::new();
+    let mut stopped: Option<String> = None;
+    for (index, candidate) in listing.candidates.iter().enumerate() {
+        let probe = &candidate.probe;
+        let mut row = CandidateRow {
+            source: candidate.source,
+            name: candidate.name.clone(),
+            head: probe.head.clone(),
+            availability: probe.state,
+            state: CandidateState::Unavailable,
+            reason: probe.reason.clone(),
+            conflicts: Vec::new(),
+        };
+        let head = probe
+            .head
+            .as_deref()
+            .filter(|_| probe.state == State::Available);
+        if let (Some(head), None) = (head, &stopped) {
+            match loader.integrate(head) {
+                Ok(integrated) if integrated.conflicts.is_empty() => {
+                    match changed_paths(&store, &base_tree, &integrated.tree) {
+                        Ok(changed) => {
+                            row.state = CandidateState::Rehearsed;
+                            ready.push(Rehearsed {
+                                index,
+                                tree: integrated.tree,
+                                changed,
+                            });
+                        }
+                        Err(error) => row.reason = Some(error.to_string()),
+                    }
+                }
+                Ok(integrated) => {
+                    row.state = CandidateState::ConflictsWithBase;
+                    row.reason = Some("integrating it onto the base conflicts".to_owned());
+                    row.conflicts = infos(&store, &integrated.tree, &integrated.conflicts)?;
+                }
+                Err(error) if store.cap_reached() => {
+                    stopped = Some(cap_message(request.cap_bytes));
+                    row.reason = Some(error.to_string());
+                }
+                Err(error) => row.reason = Some(error.to_string()),
+            }
+        } else if head.is_some() {
+            row.reason = stopped.clone();
+        }
+        rows.push(row);
+    }
+    if listing.omitted() > 0 && stopped.is_none() {
+        stopped = Some(format!(
+            "{} candidate(s) past the limit of {} were not rehearsed",
+            listing.omitted(),
+            listing.limit
+        ));
+    }
+
+    let mut pairs = Vec::new();
+    'pairs: for (position, first) in ready.iter().enumerate() {
+        for second in ready.iter().skip(position.saturating_add(1)) {
+            if store.cap_reached() {
+                break 'pairs;
+            }
+            match rehearse_pair(&store, repo, &base_tree, first, second) {
+                Ok(pair) => pairs.push(pair),
+                Err(_) if store.cap_reached() => {
+                    stopped = Some(cap_message(request.cap_bytes));
+                    break 'pairs;
+                }
+                Err(error) => pairs.push(PairRow {
+                    a: first.index,
+                    b: second.index,
+                    class: PairClass::Error,
+                    shared_paths: Vec::new(),
+                    conflicts: Vec::new(),
+                    error: Some(error.to_string()),
+                }),
+            }
+        }
+    }
+    Ok(Rehearsal {
+        base: BasePin {
+            head: base_head,
+            tree: render_id(&base_tree),
+        },
+        completion: stopped.map_or(Completion::Complete, Completion::Incomplete),
+        cap_bytes: request.cap_bytes,
+        candidates: rows,
+        pairs,
+    })
+}
+
+fn cap_message(cap: u64) -> String {
+    format!("the overlay reached its cap of {cap} bytes")
+}
+
+fn rehearse_pair(
+    store: &CappedStore<'_>,
+    repo: &Repo,
+    base_tree: &pqvcs_kernel::hash::ObjectId,
+    first: &Rehearsed,
+    second: &Rehearsed,
+) -> Result<PairRow, CliError> {
+    let shared: Vec<String> = first
+        .changed
+        .intersection(&second.changed)
+        .map(|path| escape(path))
+        .collect();
+    let merged = merge_trees(
+        store,
+        repo.config().hash,
+        base_tree,
+        &first.tree,
+        &second.tree,
+        ConflictOrigin::Merge,
+    )?;
+    let (class, conflicts) = if merged.conflicts.is_empty() {
+        let class = if shared.is_empty() {
+            PairClass::CleanDisjoint
+        } else {
+            PairClass::CleanOverlap
+        };
+        (class, Vec::new())
+    } else {
+        (
+            PairClass::Conflict,
+            infos(store, &merged.tree, &merged.conflicts)?,
+        )
+    };
+    Ok(PairRow {
+        a: first.index,
+        b: second.index,
+        class,
+        shared_paths: shared,
+        conflicts,
+        error: None,
+    })
+}

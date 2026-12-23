@@ -1,11 +1,12 @@
 //! Client freshness clock fixtures.
 
-use pqvcs_server_core::client_freshness::{
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_governance::client_freshness::{
     ClientFreshnessClock, ClientFreshnessPaths, ClientFreshnessPin, ClientNowSample,
     ContinuityAttestation, IndependentHeadObservation, ObservedPublicationHead,
 };
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::{StoragePath, TimeIntervalMs};
 
 pub const DOMAIN: [u8; 16] = [0xd4; 16];
 pub const OPERATOR: [u8; 16] = [0x74; 16];

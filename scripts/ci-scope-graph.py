@@ -18,14 +18,23 @@ import sys
 import tomllib
 from pathlib import Path
 
-FAULT_ROOTS = frozenset({"pqvcs-cli"})
-NO_DEFAULT_ROOTS = frozenset({"pqvcs-kernel", "pqvcs-sign", "pqvcs-cli", "pqvcs-keystore"})
+FAULT_ROOTS = frozenset({"pqvcs-cli", "pqvcs-cli-wc", "pqvcs-cli-git"})
+NO_DEFAULT_ROOTS = frozenset(
+    {
+        "pqvcs-kernel",
+        "pqvcs-sign",
+        "pqvcs-cli-core",
+        "pqvcs-cli-wc",
+        "pqvcs-cli-git",
+        "pqvcs-cli",
+        "pqvcs-keystore",
+    }
+)
 E5_STATIC_ROOTS = frozenset(
     {
         "pqvcs-e5-test-adapter",
         "pqvcs-server-admission",
         "pqvcs-server-concealment",
-        "pqvcs-server-core",
         "pqvcs-server-foundation",
         "pqvcs-server-governance",
         "pqvcs-server-hosted",
@@ -73,6 +82,7 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "LICENSE*",
     "NOTICE",
     ".gitignore",
+    ".ignore",
     ".mergify.yml",
     ".githooks/*",
     "scripts/privacy-guard.py",
@@ -98,7 +108,26 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     ".github/codeql/codeql-config.yml",
     ".github/dependabot.yml",
     ".github/hooks/entire.json",
+    ".github/ISSUE_TEMPLATE/*",
+    ".github/badges/*",
     ".gitleaks.toml",
+    "infra/pulumi/*",
+    "scripts/install-ord.ps1",
+    "Dockerfile",
+    ".dockerignore",
+    ".devcontainer/*",
+    "scripts/check_fmt.py",
+    "scripts/test_check_fmt.py",
+    "scripts/check-legacy-names.py",
+    "scripts/check-no-path-attrs.py",
+    "scripts/check-wildcard-reexports.py",
+    "scripts/check-file-size-ratchet.py",
+    "scripts/file-size-ratchet-baseline.json",
+    "scripts/check-cli-docs-coverage.py",
+    "scripts/prune-target-cache.py",
+    "scripts/test_artifact_schemas.py",
+    "scripts/validate_artifact_schemas.py",
+    "scripts/test_doc_honesty.py",
     "actions/sign/*",
 )
 

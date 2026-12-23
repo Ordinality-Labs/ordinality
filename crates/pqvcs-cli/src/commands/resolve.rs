@@ -22,7 +22,7 @@ use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
 use crate::error::CliError;
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::prefs::{LayeredPreferences, PrefKey};
 use crate::repo::{LockMode, Repo};
@@ -576,7 +576,7 @@ fn apply_resolution(
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let paths = if all {
         Vec::new()
     } else {
@@ -665,41 +665,45 @@ fn apply_resolution(
 
         let mut target_flat = target.flat;
         let mut resolved_details = Vec::with_capacity(resolved_paths.len());
-        for path in &resolved_paths {
-            let entry = conflicts
-                .get(path)
-                .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
-            let how = match mode {
-                ResolutionMode::Take(side_arg) => {
-                    let conflict = load_conflict(&repo, &entry.target)?;
-                    let side = select_side(&conflict, side_arg, path)?;
-                    apply_conflict_side(repo.store(), &mut target_flat, path, side)?;
-                    format!("took {}", side_arg.label_for_origin(conflict.origin))
-                }
-                ResolutionMode::MarkResolved { allow_markers } => {
-                    let conflict = load_conflict(&repo, &entry.target)?;
-                    apply_disk_state(
-                        &repo,
-                        &mut target_flat,
-                        path,
-                        &conflict,
-                        &wc_state,
-                        allow_markers,
-                    )?;
-                    "marked resolved".to_owned()
-                }
-            };
-            resolved_details.push((path.clone(), how));
-        }
+        let rewrite = repo.with_store_batch(|batch| {
+            for path in &resolved_paths {
+                let entry = conflicts
+                    .get(path)
+                    .ok_or_else(|| not_conflicted_error(path, &conflicts))?;
+                let how = match mode {
+                    ResolutionMode::Take(side_arg) => {
+                        let conflict = load_conflict(&repo, &entry.target)?;
+                        let side = select_side(&conflict, side_arg, path)?;
+                        apply_conflict_side(batch, &mut target_flat, path, side)?;
+                        format!("took {}", side_arg.label_for_origin(conflict.origin))
+                    }
+                    ResolutionMode::MarkResolved { allow_markers } => {
+                        let conflict = load_conflict(&repo, &entry.target)?;
+                        apply_disk_state(
+                            &repo,
+                            batch,
+                            &mut target_flat,
+                            path,
+                            &conflict,
+                            &wc_state,
+                            allow_markers,
+                        )?;
+                        "marked resolved".to_owned()
+                    }
+                };
+                resolved_details.push((path.clone(), how));
+            }
 
-        let target_tree = build_tree(repo.store(), &target_flat)?;
-        let rewrite = rewrite_and_replay(
-            &repo,
-            &target.view,
-            &target.rev_id,
-            &target.change,
-            target_tree,
-        )?;
+            let target_tree = build_tree(batch, &target_flat)?;
+            rewrite_and_replay_in(
+                &repo,
+                batch,
+                &target.view,
+                &target.rev_id,
+                &target.change,
+                target_tree,
+            )
+        })?;
         Ok(PreparedResolution {
             resolved_details,
             rewrite,
@@ -709,30 +713,28 @@ fn apply_resolution(
     let PreparedResolution {
         resolved_details,
         rewrite,
-    } = match result {
-        Ok(v) => v,
-        Err(err) => return Err(after_snapshot(snapshot_op.as_ref(), err)),
-    };
+    } = result.map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
 
     let needs_checkout = rewrite.old_wc_tree != rewrite.new_wc_tree;
-    if needs_checkout {
-        checkout::begin(&repo, &rewrite.old_wc_tree, &rewrite.new_wc_tree)
-            .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
-    }
     let op_kind = if rewrite.created.len() == 1 {
         op_type::RESTORE
     } else {
         op_type::REBASE
     };
-    let op = record(
-        &repo,
-        &mut idx,
-        &signer,
-        op_kind,
-        &rewrite.next_view,
-        &rewrite.created,
-        None,
-    )
+    let op = (|| {
+        if needs_checkout {
+            checkout::begin(&repo, &rewrite.old_wc_tree, &rewrite.new_wc_tree)?;
+        }
+        record(
+            &repo,
+            &mut idx,
+            signer.resolve()?,
+            op_kind,
+            &rewrite.next_view,
+            &rewrite.created,
+            None,
+        )
+    })()
     .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
     let checkout_report = if needs_checkout {
         Some(
@@ -836,7 +838,7 @@ fn apply_tool_workflow(
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
         super::undo::refuse_git_in_progress(&repo, force)?;
         let mut idx = super::open_index_write(&repo)?;
-        let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+        let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
         let paths = if all {
             Vec::new()
         } else {
@@ -1049,7 +1051,7 @@ fn commit_tool_resolution(
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     super::undo::refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = current_signer(&repo, key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
     super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
 
     let target = if is_wc {
@@ -1082,29 +1084,32 @@ fn commit_tool_resolution(
         }
     }
 
-    let file_target = store_file(
-        repo.store(),
-        repo.config().hash,
-        merged_bytes,
-        &ChunkerParams::default(),
-    )?;
     let mut target_flat = target.flat;
-    target_flat.insert(
-        path.to_vec(),
-        Entry {
-            kind: resolved_kind,
-            target: file_target,
-        },
-    );
+    let rewrite = repo.with_store_batch(|batch| {
+        let file_target = store_file(
+            batch,
+            repo.config().hash,
+            merged_bytes,
+            &ChunkerParams::default(),
+        )?;
+        target_flat.insert(
+            path.to_vec(),
+            Entry {
+                kind: resolved_kind,
+                target: file_target,
+            },
+        );
 
-    let target_tree = build_tree(repo.store(), &target_flat)?;
-    let rewrite = rewrite_and_replay(
-        &repo,
-        &target.view,
-        &target.rev_id,
-        &target.change,
-        target_tree,
-    )?;
+        let target_tree = build_tree(batch, &target_flat)?;
+        rewrite_and_replay_in(
+            &repo,
+            batch,
+            &target.view,
+            &target.rev_id,
+            &target.change,
+            target_tree,
+        )
+    })?;
 
     let needs_checkout = rewrite.old_wc_tree != rewrite.new_wc_tree;
     if needs_checkout {
@@ -1118,7 +1123,7 @@ fn commit_tool_resolution(
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_kind,
         &rewrite.next_view,
         &rewrite.created,
@@ -1148,85 +1153,81 @@ fn commit_tool_resolution(
     Ok((rewrite.resolved_id, checkout_report))
 }
 
-fn rewrite_and_replay(
+fn rewrite_and_replay_in(
     repo: &Repo,
+    store: &dyn ObjectStore,
     view: &View,
     target_rev: &ObjectId,
     target_change: &Change,
     target_tree: ObjectId,
 ) -> Result<RewritePlan, CliError> {
     let now = SystemClock.now();
-    let old_wc_tree = load_change(repo.store(), &view.working_copy)?.tree;
-    let children = reachable_children(repo.store(), view)?;
+    let old_wc_tree = load_change(store, &view.working_copy)?.tree;
+    let children = reachable_children(store, view)?;
     let descendants = descendants_of([target_rev.clone()], &children);
-    let desc_order = topo_sort(repo.store(), &descendants)?;
+    let desc_order = topo_sort(store, &descendants)?;
 
     let hash_alg = repo.config().hash;
-    let batch = repo.store().batch();
-    let plan = {
-        let mut cache = crate::wc::tree::TreeCache::new(&batch);
+    let mut cache = crate::wc::tree::TreeCache::new(store);
 
-        let resolved_change = Change {
-            id: target_change.id,
-            parents: target_change.parents.clone(),
-            predecessors: vec![target_rev.clone()],
-            tree: target_tree,
-            description: target_change.description.clone(),
-            time: now,
-        };
-        let resolved_id = batch.put(&resolved_change.encode()?)?;
-
-        let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
-        rewritten.insert(target_rev.clone(), resolved_id.clone());
-        let mut created: Vec<ObjectId> = vec![resolved_id.clone()];
-
-        for desc_id in desc_order {
-            let desc_change = super::integrate::load_change(&batch, &desc_id)?;
-            let new_parents = dedup_preserving_order(
-                desc_change
-                    .parents
-                    .iter()
-                    .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
-                    .collect(),
-            );
-            let (new_id, _conflicts) = replay_revision(
-                &mut cache,
-                hash_alg,
-                &desc_id,
-                &desc_change,
-                new_parents,
-                now,
-            )?;
-            rewritten.insert(desc_id, new_id.clone());
-            created.push(new_id);
-        }
-
-        let next_wc = rewritten
-            .get(&view.working_copy)
-            .cloned()
-            .unwrap_or_else(|| view.working_copy.clone());
-        let next_branches: Vec<(Vec<u8>, ObjectId)> = view
-            .branches()
-            .iter()
-            .map(|(name, tip)| {
-                let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
-                (name.clone(), updated)
-            })
-            .collect();
-        let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
-        let new_wc_tree = super::integrate::load_change(&batch, &next_wc)?.tree;
-
-        RewritePlan {
-            resolved_id,
-            next_view,
-            created,
-            old_wc_tree,
-            new_wc_tree,
-        }
+    let resolved_change = Change {
+        id: target_change.id,
+        parents: target_change.parents.clone(),
+        predecessors: vec![target_rev.clone()],
+        tree: target_tree,
+        description: target_change.description.clone(),
+        time: now,
     };
+    let resolved_id = store.put(&resolved_change.encode()?)?;
 
-    batch.finish()?;
-    Ok(plan)
+    let mut rewritten: HashMap<ObjectId, ObjectId> = HashMap::new();
+    rewritten.insert(target_rev.clone(), resolved_id.clone());
+    let mut created: Vec<ObjectId> = vec![resolved_id.clone()];
+
+    for desc_id in desc_order {
+        let desc_change = super::integrate::load_change(store, &desc_id)?;
+        let new_parents = dedup_preserving_order(
+            desc_change
+                .parents
+                .iter()
+                .map(|p| rewritten.get(p).cloned().unwrap_or_else(|| p.clone()))
+                .collect(),
+        );
+        let (new_id, _conflicts) = replay_revision(
+            &mut cache,
+            hash_alg,
+            &desc_id,
+            &desc_change,
+            new_parents,
+            now,
+        )?;
+        rewritten.insert(desc_id, new_id.clone());
+        created.push(new_id);
+    }
+
+    let next_wc = rewritten
+        .get(&view.working_copy)
+        .cloned()
+        .unwrap_or_else(|| view.working_copy.clone());
+    let next_branches: Vec<(Vec<u8>, ObjectId)> = view
+        .branches()
+        .iter()
+        .map(|(name, tip)| {
+            let updated = rewritten.get(tip).cloned().unwrap_or_else(|| tip.clone());
+            (name.clone(), updated)
+        })
+        .collect();
+    let next_view = View::new_with_tags(next_wc.clone(), next_branches, view.tags().to_vec())?;
+    store.put(&next_view.encode()?)?;
+    let new_wc_tree = super::integrate::load_change(store, &next_wc)?.tree;
+
+    Ok(RewritePlan {
+        resolved_id,
+        next_view,
+        created,
+        old_wc_tree,
+        new_wc_tree,
+    })
 }
 
 fn render_partial_tool_summary(committed: &[Vec<u8>], remaining: &[Vec<u8>]) -> String {
@@ -1543,6 +1544,7 @@ fn flatten_conflict_dir_sides(
 
 fn apply_disk_state(
     repo: &Repo,
+    store: &dyn ObjectStore,
     target_flat: &mut BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
     conflict: &MultiConflict,
@@ -1551,6 +1553,7 @@ fn apply_disk_state(
 ) -> Result<(), CliError> {
     apply_disk_state_for_platform(
         repo,
+        store,
         target_flat,
         path,
         conflict,
@@ -1560,8 +1563,10 @@ fn apply_disk_state(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_disk_state_for_platform(
     repo: &Repo,
+    store: &dyn ObjectStore,
     target_flat: &mut BTreeMap<Vec<u8>, Entry>,
     path: &[u8],
     conflict: &MultiConflict,
@@ -1592,12 +1597,7 @@ fn apply_disk_state_for_platform(
         let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
             KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
         ))?;
-        let target = store_file(
-            repo.store(),
-            repo.config().hash,
-            &bytes,
-            &ChunkerParams::default(),
-        )?;
+        let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
         target_flat.insert(
             path.to_vec(),
             Entry {
@@ -1622,18 +1622,22 @@ fn apply_disk_state_for_platform(
             ConflictSideKinds::from_multi_conflict(conflict),
             wc_state.records.get(path).map(|r| &r.state),
         )?;
-        let target = store_file(
-            repo.store(),
-            repo.config().hash,
-            &bytes,
-            &ChunkerParams::default(),
-        )?;
+        let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
         target_flat.insert(path.to_vec(), Entry { kind, target });
         return Ok(());
     }
     if ft.is_dir() {
-        let dir_sides = flatten_conflict_dir_sides(repo.store(), path, conflict)?;
-        scan_dir_into_flat(repo, &abs, path, wc_state, &dir_sides, is_unix, target_flat)?;
+        let dir_sides = flatten_conflict_dir_sides(store, path, conflict)?;
+        scan_dir_into_flat(
+            repo,
+            store,
+            &abs,
+            path,
+            wc_state,
+            &dir_sides,
+            is_unix,
+            target_flat,
+        )?;
         return Ok(());
     }
     Err(CliError::Resolve(format!(
@@ -1642,8 +1646,10 @@ fn apply_disk_state_for_platform(
     )))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_dir_into_flat(
     repo: &Repo,
+    store: &dyn ObjectStore,
     dir: &Path,
     prefix: &[u8],
     wc_state: &WcState,
@@ -1692,12 +1698,7 @@ fn scan_dir_into_flat(
             let bytes = os_bytes(link.as_os_str()).ok_or(CliError::Kernel(
                 KernelError::InvalidParams("symlink target is not valid Unicode on this platform"),
             ))?;
-            let target = store_file(
-                repo.store(),
-                repo.config().hash,
-                &bytes,
-                &ChunkerParams::default(),
-            )?;
+            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
             out.insert(
                 child_rel,
                 Entry {
@@ -1717,16 +1718,11 @@ fn scan_dir_into_flat(
                 dir_sides.side_kinds(&child_rel),
                 wc_state.records.get(&child_rel).map(|r| &r.state),
             )?;
-            let target = store_file(
-                repo.store(),
-                repo.config().hash,
-                &bytes,
-                &ChunkerParams::default(),
-            )?;
+            let target = store_file(store, repo.config().hash, &bytes, &ChunkerParams::default())?;
             out.insert(child_rel, Entry { kind, target });
         } else if ft.is_dir() {
             scan_dir_into_flat(
-                repo, &child_abs, &child_rel, wc_state, dir_sides, is_unix, out,
+                repo, store, &child_abs, &child_rel, wc_state, dir_sides, is_unix, out,
             )?;
         }
     }

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -27,6 +29,7 @@ def _sample_spannercg() -> dict[str, object]:
         "files": 741,
         "nodes": 39700,
         "edges": 195000,
+        "references_resolved_pct": 99.2,
     }
 
 
@@ -88,6 +91,8 @@ def _create_mini_repo(base: Path, crates: list[str], doc_crates: list[str]) -> P
         f"[workspace]\nresolver = \"2\"\nmembers = [{members}]\n",
         encoding="utf-8",
     )
+    for name in crates:
+        (base / "crates" / name).mkdir(parents=True, exist_ok=True)
     (base / "AGENTS.md").write_text("# Agents\n", encoding="utf-8")
     ctx_dir = base / "docs" / "agent-context"
     ctx_dir.mkdir(parents=True, exist_ok=True)
@@ -103,7 +108,11 @@ def _create_mini_repo(base: Path, crates: list[str], doc_crates: list[str]) -> P
 class StitchSnapshotTest(unittest.TestCase):
     def test_live_repo_crates_and_architecture_doc_match(self) -> None:
         crates = stitch_snapshot.parse_workspace_crates(ROOT)
-        self.assertEqual(len(crates), 29)
+        self.assertEqual(len(crates), 32)
+        self.assertIn("pqvcs-cli-core", crates)
+        self.assertIn("pqvcs-cli-wc", crates)
+        self.assertIn("pqvcs-cli-git", crates)
+        self.assertIn("pqvcs-hosted-client", crates)
         self.assertIn("pqvcs-wire", crates)
         self.assertIn("pqvcs-wire-test-support", crates)
         self.assertIn("pqvcs-dev-feature-unify", crates)
@@ -254,6 +263,129 @@ class StitchSnapshotTest(unittest.TestCase):
                 ["validate", str(snapshot_file), "--repo-root", str(repo)]
             )
             self.assertEqual(rc, 0)
+
+    def test_validate_spannercg_references_resolved_pct(self) -> None:
+        base = _sample_spannercg()
+        self.assertEqual(stitch_snapshot.validate_spannercg_block(base), [])
+
+        # Missing references_resolved_pct must fail.
+        missing = dict(base)
+        del missing["references_resolved_pct"]
+        errors = stitch_snapshot.validate_spannercg_block(missing)
+        self.assertTrue(any("references_resolved_pct" in e for e in errors), errors)
+
+        # Invalid values: 0, 0.0, negative, > 100, booleans, non-numbers, non-finite.
+        for bad_val in (0, 0.0, -1, -0.5, 100.01, 101, True, False, "99.2", float("nan"), float("inf")):
+            candidate = {**base, "references_resolved_pct": bad_val}
+            errors = stitch_snapshot.validate_spannercg_block(candidate)
+            self.assertTrue(
+                any("references_resolved_pct" in e for e in errors),
+                f"expected error for references_resolved_pct={bad_val!r}, got {errors}",
+            )
+
+        # Valid values at top level (int and float, up to 100).
+        for good_val in (1, 0.1, 99.5, 100, 100.0):
+            candidate = {**base, "references_resolved_pct": good_val}
+            self.assertEqual(stitch_snapshot.validate_spannercg_block(candidate), [])
+
+        # Valid value nested under stats.
+        nested = {
+            "repo": "danielrwhitaker/ordinality",
+            "project": "ordinality-spannercg",
+            "status": "ready",
+            "stats": {
+                "files": 741,
+                "nodes": 39700,
+                "edges": 195000,
+                "references_resolved_pct": 98.5,
+            },
+        }
+        self.assertEqual(stitch_snapshot.validate_spannercg_block(nested), [])
+
+    def test_cli_build_compact_outputs_single_line_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = _create_mini_repo(tmp_path / "repo", ["pqvcs-kernel"], ["pqvcs-kernel"])
+            spannercg_file = tmp_path / "spannercg.json"
+            spannercg_file.write_text(json.dumps(_sample_spannercg()), encoding="utf-8")
+            clean_git = {
+                "branch": "main",
+                "head": "2290fcf0",
+                "head_full": "2" * 40,
+                "dirty_count": 0,
+                "dirty_sample": [],
+                "recent_commits": ["2290fcf0 test commit"],
+            }
+            with (
+                mock.patch.object(stitch_snapshot, "collect_git_state", return_value=clean_git),
+                mock.patch.object(
+                    stitch_snapshot, "collect_ord_cli", return_value=_sample_ord_cli()
+                ),
+            ):
+                compact_buf = io.StringIO()
+                with redirect_stdout(compact_buf):
+                    rc_compact = stitch_snapshot.main(
+                        [
+                            "build",
+                            "--repo-root",
+                            str(repo),
+                            "--spannercg-json",
+                            str(spannercg_file),
+                            "--compact",
+                        ]
+                    )
+                pretty_buf = io.StringIO()
+                with redirect_stdout(pretty_buf):
+                    rc_pretty = stitch_snapshot.main(
+                        [
+                            "build",
+                            "--repo-root",
+                            str(repo),
+                            "--spannercg-json",
+                            str(spannercg_file),
+                        ]
+                    )
+
+            self.assertEqual(rc_compact, 0)
+            self.assertEqual(rc_pretty, 0)
+            compact_out = compact_buf.getvalue()
+            pretty_out = pretty_buf.getvalue()
+            self.assertEqual(len(compact_out.splitlines()), 1)
+            self.assertNotIn(": ", compact_out)
+            self.assertNotIn(", ", compact_out)
+            self.assertLess(len(compact_out), len(pretty_out))
+            self.assertEqual(json.loads(compact_out)["schema"], "ordinality.stitch.snapshot.v1")
+            self.assertEqual(json.loads(pretty_out)["schema"], "ordinality.stitch.snapshot.v1")
+
+    def test_context_doc_drift_detects_broken_links_and_brace_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), ["pqvcs-kernel"], ["pqvcs-kernel"])
+            src_dir = repo / "crates" / "pqvcs-kernel" / "src"
+            src_dir.mkdir(parents=True, exist_ok=True)
+            (src_dir / "alpha.rs").write_text("// alpha\n", encoding="utf-8")
+            (src_dir / "beta.rs").write_text("// beta\n", encoding="utf-8")
+            (repo / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+
+            map_doc = repo / "docs" / "agent-context" / "map.md"
+            map_doc.write_text(
+                "# Map\n\n"
+                "See [guide](../guide.md) and `crates/pqvcs-kernel/src/{alpha,beta}.rs`.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            # Break both a relative link and a brace-expanded backticked path.
+            map_doc.write_text(
+                "# Map\n\n"
+                "See [missing](../missing.md) and `crates/pqvcs-kernel/src/{alpha,deleted}.rs`.\n",
+                encoding="utf-8",
+            )
+            drift = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(drift), 2, drift)
+            self.assertTrue(any("../missing.md" in err for err in drift), drift)
+            self.assertTrue(
+                any("crates/pqvcs-kernel/src/deleted.rs" in err for err in drift), drift
+            )
 
 
 if __name__ == "__main__":

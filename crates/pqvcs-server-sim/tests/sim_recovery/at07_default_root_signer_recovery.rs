@@ -3,15 +3,20 @@ use aws_lc_rs::rand;
 use aws_lc_rs::signature::{
     EcdsaKeyPair, KeyPair as _, PqdsaKeyPair, ECDSA_P384_SHA384_ASN1_SIGNING, ML_DSA_87_SIGNING,
 };
-use pqvcs_server_core::root_operation_recovery::RootOperationError;
-use pqvcs_server_core::root_operation_recovery::{
+use pqvcs_server_error::error::{RefusalReason, SignFailure};
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::id::{Digest48, SignRequestId};
+use pqvcs_server_foundation::wire::ALG_COMPOSITE_INTERIM;
+use pqvcs_server_hosted::default_root_signer::{
+    verify_interim_composite_signature, ApprovedCompositeRootKey, DefaultRootSigner,
+};
+use pqvcs_server_hosted::root_operation_recovery::RootOperationError;
+use pqvcs_server_hosted::root_operation_recovery::{
     BeginRootOperation, RootOperationOutcome, RootOperationPolicy, RootOperationRecovery,
 };
-use pqvcs_server_core::wire::ALG_COMPOSITE_INTERIM;
-use pqvcs_server_core::{
-    verify_interim_composite_signature, ApprovedCompositeRootKey, CompositeRootSecret,
-    DefaultRootSigner, Digest48, Profile, ProvisionedCompositeRootSecret, RefusalReason,
-    RootKeyType, RootPin, RootSignerV2, SignFailure, SignPurpose, SignRequestId,
+use pqvcs_server_identity::certificate_lifecycle::RootPin;
+use pqvcs_server_identity::sign::{
+    CompositeRootSecret, ProvisionedCompositeRootSecret, RootKeyType, RootSignerV2, SignPurpose,
 };
 use pqvcs_server_sim::SimFs;
 

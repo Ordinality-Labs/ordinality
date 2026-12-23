@@ -29,11 +29,13 @@ use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
-use pqvcs_server_core::{
-    AdapterKind, BackendError, BackendErrorKind, FenceToken, FloorStorageFs, PhysicalDisposalFs,
-    PublishMode, PublishReceipt, SeamAdapter, StorageFailure, StorageFs, StorageObjectMetadata,
-    StoragePath,
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::seams::{AdapterKind, SeamAdapter};
+use pqvcs_server_foundation::storage::{
+    FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
 };
+use pqvcs_server_hosted::physical_disposal::PhysicalDisposalFs;
+use pqvcs_server_proofs::floor_custody::FloorStorageFs;
 
 use crate::storage::{SimStorageCounts, SimStorageOperation};
 

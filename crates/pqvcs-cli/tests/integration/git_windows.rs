@@ -6,17 +6,13 @@
 
 mod tests {
     use std::fs;
-    use std::process::{Command, Output, Stdio};
+    use std::process::{Command, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
 
     use crate::cli_git_colocate::{git_ok, ok, ord_command};
-    use crate::common::OrdHarness;
+    use crate::common::{stderr, OrdHarness};
     use crate::git_common::{git, init_git};
-
-    fn stderr(out: &Output) -> String {
-        String::from_utf8_lossy(&out.stderr).into_owned()
-    }
 
     fn save(ord: &OrdHarness, path: &str, bytes: &[u8], message: &str) {
         fs::write(ord.work().join(path), bytes).unwrap();
@@ -253,6 +249,8 @@ mod tests {
         // 2) Non-empty wrong-case ancestor: place an untracked file in `Dir` and
         //    restore to the lower-case revision `@-`. Ordinality must preserve the
         //    untracked file and refuse to write into the wrong-case directory.
+        // Ord snapshots every file, so the file must be ignored to stay untouched.
+        fs::write(ord.work().join(".git/info/exclude"), b"untracked.txt\n").unwrap();
         fs::write(ord.work().join("Dir/untracked.txt"), b"keep untracked\r\n").unwrap();
         let restored = ok(ord_command(&ord, &["restore", "--from", "@-"]));
         let stdout = String::from_utf8_lossy(&restored.stdout);
@@ -329,7 +327,10 @@ mod tests {
         let pack = git(&ord, ["pack-refs", "--all"]);
         assert!(pack.status.success(), "{pack:?}");
         let packed_path = ord.work().join(".git/packed-refs");
-        let mut packed = fs::read_to_string(&packed_path).unwrap();
+        // Appended refs are unsorted, so drop the `sorted` trait Git binary-searches on.
+        let mut packed = fs::read_to_string(&packed_path)
+            .unwrap()
+            .replace(" sorted", "");
         packed.push_str(&format!("{first} refs/heads/Feature\n"));
         packed.push_str(&format!("{second} refs/heads/feature\n"));
         fs::write(&packed_path, packed).unwrap();
@@ -358,6 +359,17 @@ mod tests {
 
         let cfg_sparse = git(&ord, ["config", "--local", "core.sparseCheckout", "true"]);
         assert!(cfg_sparse.status.success(), "{cfg_sparse:?}");
+        // NTFS finds the wrong-case file, so Git would otherwise clear skip-worktree.
+        let cfg_outside = git(
+            &ord,
+            [
+                "config",
+                "--local",
+                "sparse.expectFilesOutsideOfPatterns",
+                "true",
+            ],
+        );
+        assert!(cfg_outside.status.success(), "{cfg_outside:?}");
         let skip = git(
             &ord,
             ["update-index", "--skip-worktree", "Sparse/Hidden.txt"],

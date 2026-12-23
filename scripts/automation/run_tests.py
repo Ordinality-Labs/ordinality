@@ -33,6 +33,10 @@ AUTOMATION_DIR = Path(__file__).resolve().parent
 
 EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".mergify.yml": ("test_required_checks",),
+    ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
+    ".agents/hooks.json": ("test_agent_navigation_hygiene",),
+    ".claude/settings.json": ("test_agent_navigation_hygiene",),
+    ".ignore": ("test_agent_navigation_hygiene",),
     ".github/workflows/gitleaks.yml": (
         "test_required_checks",
         "test_workflow_concurrency",
@@ -54,8 +58,18 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks"),
     "scripts/ci-scope-graph.py": ("test_ci_scope",),
+    "scripts/sccache-probe.sh": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_githooks",),
-    "scripts/check.ps1": ("test_check_ps1",),
+    "scripts/check.sh": (
+        "test_check_static_workers",
+        "test_githooks",
+        "test_sparse_registry_config",
+    ),
+    "scripts/check.ps1": (
+        "test_check_ps1",
+        "test_check_static_workers",
+        "test_sparse_registry_config",
+    ),
     ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
     "scripts/update-windows-shard-weights.py": ("test_windows_shard_weights",),
     "scripts/check-action-pins.py": ("test_check_action_pins", "test_githooks"),
@@ -63,18 +77,25 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet",),
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
+    "scripts/naming-guard.py": ("test_naming_guard", "test_githooks"),
+    "scripts/naming-guard-baseline.json": ("test_naming_guard",),
     "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
+    "actions/setup-rust-toolchain/action.yml": ("test_ci_scope",),
+    "Cargo.toml": ("test_ci_scope", "test_stitch_snapshot"),
+    "AGENTS.md": ("test_stitch_snapshot",),
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
+    "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".githooks/", ("test_githooks",)),
+    ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
 )
 

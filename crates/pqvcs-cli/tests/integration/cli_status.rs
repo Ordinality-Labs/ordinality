@@ -20,11 +20,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::OrdHarness;
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
+use crate::common::{load_change, load_view, text, OrdHarness};
 
 fn init(ord: &OrdHarness) {
     let out = ord.run(["init", "--no-git"]);
@@ -39,14 +35,6 @@ fn device(ord: &OrdHarness, repo: &Repo) -> Signer {
     let store = KeyStore::file(ord.key_dir());
     let mut sink = io::sink();
     device_signer(repo, &store, &mut sink).unwrap()
-}
-
-fn load_view(repo: &Repo, id: &ObjectId) -> View {
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Change {
-    Change::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn current(repo: &Repo, idx: &OpIndex) -> (View, Change) {
@@ -398,6 +386,45 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
     assert!(
         tree.entries().iter().all(|e| e.name != b".keys"),
         "key directory must never be recorded in the working copy tree"
+    );
+}
+
+#[test]
+fn clean_status_does_not_create_or_load_device_key() {
+    let ord = OrdHarness::new("status-lazy-signer");
+    init(&ord);
+    save_fixture(&ord);
+
+    let fresh_key_dir = ord.key_dir().parent().unwrap().join("unused-keys");
+    assert!(!fresh_key_dir.exists());
+
+    let out = ord
+        .command_in(&ord.work(), ["status"])
+        .env("PQVCS_KEY_DIR", &fresh_key_dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("changes: none"),
+        "{}",
+        text(&out.stdout)
+    );
+    assert!(
+        !fresh_key_dir.exists(),
+        "clean `ord status` must not create or load a device key"
+    );
+
+    // Making the working copy dirty requires snapshotting and therefore signing.
+    fs::write(ord.work().join("dirty.txt"), b"hello").unwrap();
+    let dirty = ord
+        .command_in(&ord.work(), ["status"])
+        .env("PQVCS_KEY_DIR", &fresh_key_dir)
+        .output()
+        .unwrap();
+    assert_eq!(dirty.status.code(), Some(0), "{}", text(&dirty.stderr));
+    assert!(
+        fresh_key_dir.exists(),
+        "dirty `ord status` should initialize the device key on demand"
     );
 }
 

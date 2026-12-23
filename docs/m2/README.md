@@ -96,7 +96,7 @@ ord: the repository is locked by another ord process
 
 Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot the working copy, and record no operations. These are:
 
-- `ord log`, `ord who`, and `ord verify`;
+- `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
 - `ord agent list` and `ord agent show`;
 - `ord config list`, `ord config get`, and `ord config path`;
@@ -173,6 +173,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 - `ord provenance <revset> --format json`: offline-verified range provenance summary grouping human signers and agent runs;
 - `ord gc --json`: packfile compaction and stale-artifact cleanup counts (or planned counts under `--dry-run`);
 - `ord config <list|get|set|unset|path> --json`: repository configuration values and updates;
+- `ord evolog --json` and `ord op <log|show|diff> --json`: change evolution history, signed operation listing, operation details, and repository state diffs between operations;
 - `ord tag list --json`: lightweight tags in the current view (`name`, `revision`, and `change_id` under `data.tags`);
 - `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
@@ -561,6 +562,30 @@ With `--ops`, operations are listed newest first:
 
 `ord log` is a listing, not a proof. A tampered operation log can make a false claim about a signer. Use `ord verify` to check it.
 
+### `ord evolog [-r <revision>] [-n <count>] [--no-graph] [--stat] [--json]`
+
+Opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and traces the predecessor evolution history (`Change.predecessors`) of a revision (default `@`) newest first.
+
+Flags:
+
+- `-r <revision>` / `--revision <revision>`: revision to trace (default `@`).
+- `-n <count>`: show at most `<count>` predecessor revisions.
+- `--no-graph`: print flat lines without the ASCII DAG graph.
+- `--stat`: show per-step file changes (`A`, `M`, `D`) relative to each revision's first predecessor.
+- `--json`: emit an `ordinality.cli.v1` envelope (`"command":"evolog"`).
+
+Each entry shows the Change_ID prefix, Revision prefix, UTC timestamp, signer, creating `Op_ID` and operation type, optional `[rescue]`/`[run closed]` tag, and escaped description.
+
+### `ord op <log | show | diff>`
+
+Opens the repository with a shared read lock (`LockMode::Read`) and inspects signed operations in `.ord/oplog` without modifying repository state.
+
+Subcommands:
+
+- `ord op log [-n <count>] [--json]`: lists signed operations newest first (matching `ord log --ops`). With `--json`, emits an `ordinality.cli.v1` envelope (`"command":"op log"`).
+- `ord op show <op> [--stat] [--json]`: resolves `<op>` (an `Op_ID` hex prefix, `<alg>:<hex>` prefix, or `@` for the latest operation) and displays operation metadata, signer or agent run, undone state, second input, Git sync summary, created revisions, working-copy change, branch deltas (added/moved/deleted), and optional `--stat` working-copy file changes. With `--json`, emits `"command":"op show"`.
+- `ord op diff --from <op1> [--to <op2>] [--stat] [--json]`: compares the output views of two operations (`--to` defaults to `@`), showing working-copy revision changes, branch deltas, and optional `--stat` working-copy file changes. With `--json`, emits `"command":"op diff"`.
+
 ### `ord provenance <revset> [--format <text|markdown|json>]`
 
 Summarizes signed human and agent provenance for every revision matched by `<revset>` (for example, `main..@`) under a shared read lock (`LockMode::Read`, no working-copy snapshot).
@@ -745,6 +770,20 @@ Lists integration candidates and says why each is or is not available. Name pend
 - States: `available`, `missing-objects`, `shallow`, `format-mismatch`, `unsupported`, `unreadable`, `unknown`. Each unavailable row carries a reason and the next step.
 - Rows sort by source, then name (byte order). At most `--limit` rows are listed (default 256, maximum 1024); the rest are reported as truncated.
 - With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse inventory"`) whose `data.schema` is `pqvcs/rehearsal-inventory/v1` (`docs/m9/schemas/rehearsal-inventory-v1.schema.json`).
+### `ord rehearse pairs`
+
+Merges every candidate onto one pinned base, then every pair of candidates, in memory. Name pending decision D5. Opens the repository with a shared read lock (`LockMode::Read`). The new objects live in an in-memory overlay that is never persisted, so nothing changes in the working copy, the ord repository directory, `.git`, any ref, the operation log or any remote.
+
+`ord rehearse pairs [--base <rev>] [--candidate <rev>]... [--github <owner/repo>] [--limit <n>] [--overlay-cap-mib <n>] [--json]`
+
+- Candidates are the ones `ord rehearse inventory` lists. Only `available` ones are merged; the others are listed with their reason and join no pair.
+- `--base` pins one ord revision or Git commit. Without it, the one base every available candidate declares is used; different bases are an error. Each candidate is first integrated onto the base from its own merge base. One that conflicts with the base is `conflicts-with-base` and joins no pair. The base and the candidates must be the same kind, all Git commits or all ord revisions.
+- Each pair is merged with the pinned base as common base and gets one class: `clean-disjoint` (no shared path), `clean-overlap` (both changed the same file, merged cleanly: file overlap, not a conflict), `conflict` (true merge conflict, with each path and its kind: `add-add`, `modify-delete`, `content`, `kind-mismatch`, `symlink`, `submodule`) or `error`. Conflicts are ord's own merge result. It has no rename detection and can conflict where Git merges.
+- A Git tree whose attributes hand conversion to Git (`filter`, `ident`, `working-tree-encoding`) is refused, because that needs a scratch directory.
+- `--overlay-cap-mib` (default 1024) bounds the new objects held in memory. Reaching it stops the run with `complete: false` and the reason; finished pairs are kept.
+- The same input gives byte-identical output. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse pairs"`) whose `data.schema` is `pqvcs/rehearsal/v1` (`docs/m9/schemas/rehearsal-v1.schema.json`).
+- The corpus replay compares the result with `git merge-tree` and lists every disagreement: `python docs/m9/corpus_tool.py replay --adapter rehearsal [--corpus trail]`.
+||||||| 1f7e7988
 
 ## What `verify` proves
 

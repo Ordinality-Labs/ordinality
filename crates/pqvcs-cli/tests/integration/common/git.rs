@@ -21,7 +21,7 @@ use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use super::{checked_args, OrdHarness, TestDir};
+use super::{checked, checked_args, OrdHarness, TestDir};
 
 /// Isolates Git configuration for a Git command or an ord command that runs Git.
 pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
@@ -190,9 +190,7 @@ pub fn ok(mut command: Command) -> Output {
 }
 
 pub fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    let out = git(ord, args);
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    out.stdout
+    checked(git(ord, args), "git", args)
 }
 
 pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
@@ -542,8 +540,9 @@ fn target_profile_dir() -> PathBuf {
     workspace_root().join("target/debug")
 }
 
-/// Locates a helper binary from `pqvcs-test-git-shim` (e.g. `race_git` or
-/// `fake_git`), building it on demand if invoked via a single-package test run.
+/// Locates a helper binary from `pqvcs-test-git-shim` (e.g. `race_git`,
+/// `fake_git`, or `filter_process`), building it on demand if invoked via a
+/// single-package test run.
 pub fn test_git_shim(name: &str) -> PathBuf {
     let nextest_var = format!("NEXTEST_BIN_EXE_{name}");
     let cargo_var = format!("CARGO_BIN_EXE_{name}");
@@ -581,4 +580,49 @@ pub fn test_git_shim(name: &str) -> PathBuf {
         binary.display()
     );
     binary
+}
+
+/// Formats a binary path for a Git config `filter.<name>.process` entry.
+///
+/// Converts backslashes to forward slashes and leaves the path unquoted unless
+/// it contains whitespace or shell metacharacters, so Git invokes the binary
+/// directly instead of wrapping it in `/bin/sh -c` or `sh.exe`.
+pub fn format_git_filter_command(path: &Path) -> String {
+    let raw = path
+        .to_str()
+        .expect("filter_process path is valid UTF-8")
+        .replace('\\', "/");
+    let needs_quoting = raw.is_empty()
+        || raw.chars().any(|ch| {
+            ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '|' | '&'
+                        | ';'
+                        | '<'
+                        | '>'
+                        | '('
+                        | ')'
+                        | '$'
+                        | '`'
+                        | '"'
+                        | '\''
+                        | '*'
+                        | '?'
+                        | '['
+                        | ']'
+                        | '~'
+                        | '='
+                        | '#'
+                        | '%'
+                        | '!'
+                        | '{'
+                        | '}'
+                )
+        });
+    if !needs_quoting {
+        return raw;
+    }
+    let escaped = raw.replace('\'', "'\\\\''");
+    format!("'{escaped}'")
 }

@@ -1,0 +1,40 @@
+[package]
+name = "pqvcs-cli-core"
+description = "Shared foundation types, storage, keys, ops, prefs, revset, protected_compose, and core working-copy data structures for pqvcs-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+# Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
+# --no-default-features gives the Interim_Build (interim algorithm ID).
+default = ["mldsa-context", "pqvcs-kernel/default", "pqvcs-keystore/default"]
+mldsa-context = ["pqvcs-kernel/mldsa-context", "pqvcs-keystore/mldsa-context"]
+[dependencies]
+# A path dependency, not the workspace entry: that one keeps the kernel's
+# default features on for pqvcs-bench, and this crate must be able to turn
+# mldsa-context off.
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+# Device_Key files (M2 Requirement 1.1), with features passed on as above.
+pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
+pqvcs-wire.workspace = true
+fs-mac-unicode = "=0.2.1"
+getrandom.workspace = true
+hex.workspace = true
+thiserror.workspace = true
+unicode-normalization = "=0.1.26"
+zeroize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+pqvcs-dev-feature-unify.workspace = true
+rand.workspace = true

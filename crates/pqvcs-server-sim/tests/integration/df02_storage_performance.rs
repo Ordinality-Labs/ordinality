@@ -1,5 +1,7 @@
-use pqvcs_server_core::m4_experiment2::{evaluate_pass_bar, PassBarMeasurement, NH13_SPAN_NAMES};
-use pqvcs_server_core::storage_performance::{
+use pqvcs_server_qualification::m4_experiment2::{
+    evaluate_pass_bar, PassBarMeasurement, NH13_SPAN_NAMES,
+};
+use pqvcs_server_qualification::storage_performance::{
     check_storage_performance_row, evaluate_storage_performance_matrix,
     required_storage_matrix_expectations, DurabilityObjectKind, MeasurementScope,
     ObjectDurabilityRecord, PerformanceResultLabel, RetryEvidence, StorageAttemptKey,

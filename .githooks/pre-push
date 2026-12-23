@@ -109,6 +109,14 @@ fail_open_all() {
     needs_action_pins=true
     needs_automation=true
     needs_m8_lab=true
+    rust_fail_open=true
+}
+
+is_windows_host() {
+    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
+        MINGW*|MSYS*|CYGWIN*|Windows_NT) return 0 ;;
+        *) return 1 ;;
+    esac
 }
 
 classify_diff() {
@@ -118,6 +126,8 @@ classify_diff() {
     fi
     scope_out="$(printf '%s\n' "$diff_output" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')" || return 1
     parsed_rust=""
+    parsed_linux_rust=""
+    parsed_windows_rust=""
     parsed_deps=""
     parsed_action_pins=""
     parsed_automation=""
@@ -125,6 +135,8 @@ classify_diff() {
     for line in $scope_out; do
         case "$line" in
             rust=true|rust=false) parsed_rust="${line#rust=}" ;;
+            linux_rust=true|linux_rust=false) parsed_linux_rust="${line#linux_rust=}" ;;
+            windows_rust=true|windows_rust=false) parsed_windows_rust="${line#windows_rust=}" ;;
             deps=true|deps=false) parsed_deps="${line#deps=}" ;;
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
@@ -134,7 +146,12 @@ classify_diff() {
     if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ]; then
         return 1
     fi
-    if [ "$parsed_rust" = "true" ]; then
+    if is_windows_host; then
+        host_rust="${parsed_windows_rust:-$parsed_rust}"
+    else
+        host_rust="${parsed_linux_rust:-$parsed_rust}"
+    fi
+    if [ "$host_rust" = "true" ]; then
         needs_rust=true
     fi
     if [ "$parsed_deps" = "true" ]; then
@@ -269,6 +286,7 @@ if [ "$has_non_delete_push" = "true" ]; then
         exit 1
     fi
     run_privacy_guard
+    step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py
 fi
 
 if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ]; then
@@ -363,6 +381,41 @@ if [ "$rust_fail_open" = "false" ] && [ -n "$changed_crates" ]; then
     done
 else
     set -- --workspace
+fi
+
+worker_changed_files_file=""
+cleanup_worker_changed_files() {
+    if [ -n "${worker_changed_files_file:-}" ]; then
+        rm -f "$worker_changed_files_file"
+    fi
+}
+trap cleanup_worker_changed_files EXIT
+
+if [ "$rust_fail_open" = "false" ]; then
+    worker_changed_paths="$(printf '%s\n' "$pushed_changed_files" | while IFS= read -r path; do
+        if [ -n "$path" ]; then
+            printf '%s\n' "$path"
+        fi
+    done | sort -u)"
+    if [ -n "$worker_changed_paths" ]; then
+        worker_changed_files_file="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-push-changed-", delete=False); f.close(); print(f.name)' 2>/dev/null | tr -d '\r' || true)"
+        if [ -n "$worker_changed_files_file" ]; then
+            printf '%s\n' "$worker_changed_paths" > "$worker_changed_files_file"
+            export ORD_WORKER_CHANGED_FILES_FILE="$worker_changed_files_file"
+        else
+            unset ORD_WORKER_CHANGED_FILES_FILE
+        fi
+    else
+        unset ORD_WORKER_CHANGED_FILES_FILE
+    fi
+    if [ "$needs_deps" = "true" ]; then
+        export ORD_WORKER_NEEDS_DEPS=1
+    else
+        export ORD_WORKER_NEEDS_DEPS=0
+    fi
+else
+    unset ORD_WORKER_CHANGED_FILES_FILE
+    export ORD_WORKER_NEEDS_DEPS=1
 fi
 
 export PROPTEST_CASES="${PROPTEST_CASES:-16}"

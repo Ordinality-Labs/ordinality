@@ -22,7 +22,7 @@ use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::undo::refuse_git_in_progress;
 use super::RunContext;
 use crate::error::CliError;
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -83,7 +83,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
@@ -91,12 +91,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let Some(plan) = (|| -> Result<Option<RebasePlan>, CliError> {
         let view = load_current_view(repo.store(), &idx)?;
-        let batch = repo.store().batch();
-        let plan = compute_rebase(&repo, &batch, &idx, &view, args)?;
-        if plan.is_some() {
-            batch.finish()?;
-        }
-        Ok(plan)
+        repo.with_store_batch(|batch| compute_rebase(&repo, batch, &idx, &view, args))
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?
     else {
@@ -110,10 +105,13 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     }
 
+    let resolved_signer = signer
+        .resolve()
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        resolved_signer,
         op_type::REBASE,
         &plan.next_view,
         &plan.created,

@@ -34,7 +34,7 @@ use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, load_change_from_store, load_view};
-use crate::keys::current_signer;
+use crate::keys::LazySigner;
 use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
@@ -120,7 +120,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let case_insensitive = repo.config().case_insensitive;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
     // Requirement 8.1 comes first even though the undo-by-run design lists
     // run lookup first: recovery, dead-run closure and the automatic Snapshot
@@ -168,10 +168,13 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         build_target(&repo, &prepared).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     checkout::begin(&repo, &prepared.current_change.tree, &target.tree)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let resolved_signer = signer
+        .resolve()
+        .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        resolved_signer,
         op_type::UNDO_RUN,
         &target.view,
         std::slice::from_ref(&target.revision),
@@ -704,84 +707,80 @@ fn confirm_in(
 /// after confirmation; before that the preview writes no objects and never
 /// flattens `current_change.tree`.
 fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
-    let mut target_flat = load_flat(repo.store(), &prepared.current_change.tree)?;
-    let mut has_non_text_conflict = false;
-    for plan in &prepared.plans {
-        match plan.action {
-            Action::Conflict => {
-                let conflict = Conflict {
-                    origin: ConflictOrigin::UndoRun,
-                    base: conflict_side(plan.after.as_ref())?,
-                    current: conflict_side(plan.current.as_ref())?,
-                    other: conflict_side(plan.before.as_ref())?,
-                };
-                if !crate::wc::conflict::classify(repo.store(), &conflict)?.is_text() {
-                    has_non_text_conflict = true;
+    repo.with_store_batch(|batch| {
+        let mut target_flat = load_flat(batch, &prepared.current_change.tree)?;
+        let mut has_non_text_conflict = false;
+        for plan in &prepared.plans {
+            match plan.action {
+                Action::Conflict => {
+                    let conflict = Conflict {
+                        origin: ConflictOrigin::UndoRun,
+                        base: conflict_side(plan.after.as_ref())?,
+                        current: conflict_side(plan.current.as_ref())?,
+                        other: conflict_side(plan.before.as_ref())?,
+                    };
+                    if !crate::wc::conflict::classify(batch, &conflict)?.is_text() {
+                        has_non_text_conflict = true;
+                    }
+                    let id = batch.put(&conflict.encode()?)?;
+                    apply_shape(
+                        &mut target_flat,
+                        &plan.path,
+                        Some(Entry {
+                            kind: EntryKind::Conflict,
+                            target: id,
+                        }),
+                    );
                 }
-                let id = repo.store().put(&conflict.encode()?)?;
-                apply_shape(
-                    &mut target_flat,
-                    &plan.path,
-                    Some(Entry {
-                        kind: EntryKind::Conflict,
-                        target: id,
-                    }),
-                );
-            }
-            Action::Merge => {
-                let bytes =
-                    plan.merged
-                        .as_deref()
-                        .ok_or(CliError::Kernel(KernelError::InvalidParams(
-                            "merge plan is missing merged content",
-                        )))?;
-                let kind = plan
-                    .current
-                    .as_ref()
-                    .map(|entry| entry.kind)
-                    .unwrap_or(EntryKind::File);
-                let id = store_file(
-                    repo.store(),
-                    repo.config().hash,
-                    bytes,
-                    &ChunkerParams::default(),
-                )?;
-                apply_shape(
-                    &mut target_flat,
-                    &plan.path,
-                    Some(Entry { kind, target: id }),
-                );
-            }
-            Action::Revert | Action::Remove | Action::Restore => {
-                apply_shape(&mut target_flat, &plan.path, plan.before.clone());
-            }
-            Action::Refuse => {
-                return Err(CliError::UndoRunExistingConflict {
-                    path: escape(&plan.path),
-                });
+                Action::Merge => {
+                    let bytes = plan.merged.as_deref().ok_or(CliError::Kernel(
+                        KernelError::InvalidParams("merge plan is missing merged content"),
+                    ))?;
+                    let kind = plan
+                        .current
+                        .as_ref()
+                        .map(|entry| entry.kind)
+                        .unwrap_or(EntryKind::File);
+                    let id =
+                        store_file(batch, repo.config().hash, bytes, &ChunkerParams::default())?;
+                    apply_shape(
+                        &mut target_flat,
+                        &plan.path,
+                        Some(Entry { kind, target: id }),
+                    );
+                }
+                Action::Revert | Action::Remove | Action::Restore => {
+                    apply_shape(&mut target_flat, &plan.path, plan.before.clone());
+                }
+                Action::Refuse => {
+                    return Err(CliError::UndoRunExistingConflict {
+                        path: escape(&plan.path),
+                    });
+                }
             }
         }
-    }
-    let tree = build_tree(repo.store(), &target_flat)?;
-    let revision_change = Change {
-        id: prepared.current_change.id,
-        parents: prepared.current_change.parents.clone(),
-        predecessors: vec![prepared.current_view.working_copy.clone()],
-        tree: tree.clone(),
-        description: prepared.current_change.description.clone(),
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&revision_change.encode()?)?;
-    let view = View::new_with_tags(
-        revision.clone(),
-        prepared.current_view.branches().to_vec(),
-        prepared.current_view.tags().to_vec(),
-    )?;
-    Ok(Target {
-        tree,
-        revision,
-        view,
-        has_non_text_conflict,
+        let tree = build_tree(batch, &target_flat)?;
+        let revision_change = Change {
+            id: prepared.current_change.id,
+            parents: prepared.current_change.parents.clone(),
+            predecessors: vec![prepared.current_view.working_copy.clone()],
+            tree: tree.clone(),
+            description: prepared.current_change.description.clone(),
+            time: SystemClock.now(),
+        };
+        let revision = batch.put(&revision_change.encode()?)?;
+        let view = View::new_with_tags(
+            revision.clone(),
+            prepared.current_view.branches().to_vec(),
+            prepared.current_view.tags().to_vec(),
+        )?;
+        batch.put(&view.encode()?)?;
+        Ok(Target {
+            tree,
+            revision,
+            view,
+            has_non_text_conflict,
+        })
     })
 }
 

@@ -1,7 +1,6 @@
 //! CLI integration tests for `ord save` (Requirements 11.1 to 11.3, 8.11).
 
 use std::fs;
-use std::process::Output;
 
 use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
 use pqvcs_cli::commands::RunContext;
@@ -18,30 +17,12 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::common::{
-    init_repo_with_snapshot as init_repo, inspect, ok_output as ok, set_case_insensitive,
-    write_work as write, OrdHarness,
+    current_view, init_repo_with_snapshot as init_repo, inspect, load as get, ok_output as ok,
+    op_types, set_case_insensitive, stdout, write_work as write, OrdHarness,
 };
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn get<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn current_view(repo: &Repo, idx: &OpIndex) -> View {
-    get(repo, idx.current_view().unwrap())
-}
 
 fn current_change(repo: &Repo, idx: &OpIndex) -> Change {
     get(repo, &current_view(repo, idx).working_copy)
-}
-
-fn op_types(ord: &OrdHarness) -> Vec<u64> {
-    inspect(ord, |_, idx| {
-        idx.ops().iter().map(|op| op.op_type).collect()
-    })
 }
 
 fn save_op_created(ord: &OrdHarness) -> Vec<ObjectId> {
@@ -529,4 +510,35 @@ fn save_tty_launches_editor_releases_lock_and_picks_up_concurrent_edits() {
     assert_eq!(described.description, b"Edited via VISUAL");
     assert!(config_path_exists(&ord, "a.txt"));
     assert!(config_path_exists(&ord, "b.txt"));
+}
+
+#[test]
+fn undo_after_save_restores_snapshot_view_with_edits_intact_and_verifies() {
+    let ord = OrdHarness::shared("save-then-undo");
+    init_repo(&ord);
+    write(&ord, "a.txt", b"v1\n");
+    ok(ord.run(["save", "-m", "first"]));
+
+    write(&ord, "a.txt", b"v2\n");
+    write(&ord, "b.txt", b"added\n");
+    ok(ord.run(["save", "-m", "second"]));
+    assert_eq!(
+        op_types(&ord),
+        [
+            op_type::INIT,
+            op_type::SNAPSHOT,
+            op_type::SAVE,
+            op_type::SNAPSHOT,
+            op_type::SAVE,
+        ]
+    );
+
+    // First undo reverts op_type::SAVE back to the op_type::SNAPSHOT view,
+    // leaving working-copy edits intact on disk.
+    ok(ord.run(["undo"]));
+    assert_eq!(fs::read(ord.work().join("a.txt")).unwrap(), b"v2\n");
+    assert_eq!(fs::read(ord.work().join("b.txt")).unwrap(), b"added\n");
+
+    // Repository passes full verification.
+    ok(ord.run(["verify"]));
 }

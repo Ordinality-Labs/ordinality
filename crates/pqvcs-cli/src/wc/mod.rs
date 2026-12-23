@@ -1,18 +1,9 @@
 //! The working copy: scanning, ignore rules, portability, the WC_State cache,
 //! checkout and conflict files (Requirements 8, 9, 10).
 
-pub mod checkout;
-pub mod conflict;
-pub mod file_kind;
-pub mod ignore;
-pub mod merge;
-pub mod overlay;
-pub mod portable;
 pub mod scan;
-pub mod state;
-pub(crate) mod tree;
-pub mod tree_merge;
 
-/// Builds a hierarchical [`Tree`](pqvcs_kernel::history::Tree) from a flat
-/// path map.
-pub use tree::build_tree;
+pub use pqvcs_cli_wc::wc::{
+    build_tree, checkout, conflict, file_kind, ignore, merge, myers, overlay, portable, state,
+    tree, tree_merge, GitWcRules, MAX_EXCLUDE_FILE_BYTES, MAX_GIT_CONFIG_BYTES, RESCUE_DESCRIPTION,
+};

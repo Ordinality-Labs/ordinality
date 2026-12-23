@@ -770,11 +770,13 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "clap",
- "fs-mac-unicode",
  "getrandom 0.4.3",
  "hex",
+ "libc",
+ "pqvcs-cli-core",
+ "pqvcs-cli-git",
+ "pqvcs-cli-wc",
  "pqvcs-dev-feature-unify",
- "pqvcs-hosted-net",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-wire",
@@ -782,9 +784,52 @@ dependencies = [
  "rand",
  "rustix",
  "thiserror",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "pqvcs-cli-core"
+version = "0.1.0"
+dependencies = [
+ "fs-mac-unicode",
+ "getrandom 0.4.3",
+ "hex",
+ "pqvcs-dev-feature-unify",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+ "pqvcs-wire",
+ "rand",
+ "rustix",
+ "thiserror",
  "unicode-normalization",
  "windows-sys 0.101.0",
  "zeroize",
+]
+
+[[package]]
+name = "pqvcs-cli-git"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-dev-feature-unify",
+ "pqvcs-kernel",
+ "rand",
+ "rustix",
+]
+
+[[package]]
+name = "pqvcs-cli-wc"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "hex",
+ "pqvcs-cli-core",
+ "pqvcs-dev-feature-unify",
+ "pqvcs-kernel",
+ "rand",
+ "rustix",
 ]
 
 [[package]]
@@ -821,6 +866,14 @@ dependencies = [
  "pqvcs-nextest-adapter-common",
  "pqvcs-server-qualification",
  "serde_json",
+]
+
+[[package]]
+name = "pqvcs-hosted-client"
+version = "0.1.0"
+dependencies = [
+ "pqvcs-hosted-net",
+ "pqvcs-wire",
 ]
 
 [[package]]
@@ -939,27 +992,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pqvcs-server-core"
-version = "0.1.0"
-dependencies = [
- "aws-lc-rs",
- "pqvcs-server-admission",
- "pqvcs-server-concealment",
- "pqvcs-server-error",
- "pqvcs-server-foundation",
- "pqvcs-server-governance",
- "pqvcs-server-hosted",
- "pqvcs-server-identity",
- "pqvcs-server-ops",
- "pqvcs-server-proofs",
- "pqvcs-server-qualification",
- "pqvcs-wire",
- "pqvcs-wire-test-support",
- "serde_json",
- "zeroize",
-]
-
-[[package]]
 name = "pqvcs-server-error"
 version = "0.1.0"
 
@@ -1059,8 +1091,18 @@ dependencies = [
  "getrandom 0.4.3",
  "pqvcs-evidence-gate-adapter",
  "pqvcs-kernel",
- "pqvcs-server-core",
+ "pqvcs-server-admission",
+ "pqvcs-server-concealment",
+ "pqvcs-server-error",
+ "pqvcs-server-foundation",
+ "pqvcs-server-governance",
+ "pqvcs-server-hosted",
+ "pqvcs-server-identity",
+ "pqvcs-server-ops",
+ "pqvcs-server-proofs",
+ "pqvcs-server-qualification",
  "pqvcs-server-sim",
+ "pqvcs-wire",
  "pqvcs-wire-test-support",
  "serde_json",
 ]

@@ -33,7 +33,7 @@ class IntegrationPortRegistrationPositiveTests(unittest.TestCase):
         ipr.validate_manifest(self.manifest, REPO)
 
     def test_integrator_inventory_counts_and_boundary_are_explicit(self) -> None:
-        self.assertEqual(33, len(self.manifest["ownership"]["ownedFiles"]))
+        self.assertEqual(36, len(self.manifest["ownership"]["ownedFiles"]))
         self.assertEqual(6, len(self.manifest["integrationPorts"]))
         self.assertEqual(2, len(self.manifest["dependencyQualification"]["cryptoProviders"]))
         self.assertEqual(2, len(self.manifest["dependencyQualification"]["transport"]["directDependencies"]))
@@ -91,7 +91,7 @@ class IntegrationPortRegistrationPositiveTests(unittest.TestCase):
         self.assertTrue(proofs["defaultVerifier"]["hostedClientFeatureAbsent"])
         self.assertEqual([], proofs["defaultVerifier"]["normalBuildHostedEdges"])
         self.assertEqual([], proofs["defaultVerifier"]["forbiddenNormalDependencyClosure"])
-        self.assertTrue(proofs["defaultVerifier"]["positiveControl"]["hostedClientFeaturePresent"])
+        self.assertTrue(proofs["defaultVerifier"]["positiveControl"]["hostedClientCratePresent"])
         self.assertFalse(proofs["noSimulatorInProduction"]["productionClosureContainsSimulator"])
         self.assertEqual("ERR_SERVER_SIM_IN_PRODUCTION", proofs["noSimulatorInProduction"]["firewallViolation"])
         self.assertEqual("ERR_SIMULATION_ADAPTER_IN_PRODUCTION", proofs["noSimulatorInProduction"]["runtimeAdapterRefusal"]["error"])
@@ -149,7 +149,7 @@ class IntegrationPortRegistrationNegativeTests(unittest.TestCase):
         manifest = self.mutated()
         manifest["ownership"]["ownedFiles"] = [
             pin for pin in manifest["ownership"]["ownedFiles"]
-            if pin["path"] != "crates/pqvcs-server-core/Cargo.toml"
+            if pin["path"] != "crates/pqvcs-server-proofs/Cargo.toml"
         ]
         self.assert_registration_error(manifest, "does not pin every workspace manifest")
 
@@ -197,8 +197,8 @@ class IntegrationPortRegistrationNegativeTests(unittest.TestCase):
 
     def test_refuses_positive_control_rewrite(self) -> None:
         manifest = self.mutated()
-        manifest["graphProofs"]["defaultVerifier"]["positiveControl"]["optionalHostedNetNormalEdge"] = False
-        self.assert_registration_error(manifest, "positiveControl.optionalHostedNetNormalEdge")
+        manifest["graphProofs"]["defaultVerifier"]["positiveControl"]["hostedClientHostedNetNormalEdge"] = False
+        self.assert_registration_error(manifest, "positiveControl.hostedClientHostedNetNormalEdge")
 
     def test_refuses_simulator_production_overclaim(self) -> None:
         manifest = self.mutated()

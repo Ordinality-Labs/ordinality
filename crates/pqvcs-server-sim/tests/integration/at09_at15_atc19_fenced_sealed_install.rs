@@ -2,44 +2,60 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::action_v2::{ActionV2, Scope};
-use pqvcs_server_core::agentrun::{AgentRun, TERMINAL_RUN_END};
-use pqvcs_server_core::authority_event;
-use pqvcs_server_core::cas::ObjectHasher;
-use pqvcs_server_core::closed_run_admission::{
+use pqvcs_server_admission::group_install::{
+    GroupInstallError, GroupInstallInput, GroupInstallOutcome, GroupInstallReport,
+};
+use pqvcs_server_admission::sealed_install::{
+    install_fenced_sealed, GroupInstallLane, LandSealInput, QuotaCommitLane, SealedInstallError,
+    SealedInstallInput, SealedInstallKind, SealedInstallLanes, StopFenceLane, UsageCommitLane,
+};
+use pqvcs_server_error::error::SignFailure;
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::config::ProfileSet;
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_foundation::id::SignRequestId;
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::rec_codec::{Ctx, SignedHeader as RecSignedHeader, TypedId};
+use pqvcs_server_foundation::storage::{FenceToken, PublishReceipt, StorageObjectMetadata};
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_foundation::wire::{SignedHeader, ALG_COMPOSITE_RFC};
+use pqvcs_server_governance::closed_run_admission::ClosedRunAdmission;
+use pqvcs_server_governance::closed_run_admission::{
     ClosedRunAdmissionInput, ClosedRunAgentFacts, ClosedRunConsumptionKey,
     ClosedRunConsumptionRecord, RunAttemptDisposition, RunTerminalScope,
 };
-use pqvcs_server_core::delegation_v2::{
+use pqvcs_server_governance::preseal::{
+    PresealBinding, PresealInput, PresealIssuer, PresealPayload, PresealRecheck, PresealSigner,
+    StoredPreseal,
+};
+use pqvcs_server_hosted::prepare::{HeadPosition, IfMatch, PreparePrestate};
+use pqvcs_server_hosted::prepare::{PrepareInput, PrepareScheduler};
+use pqvcs_server_hosted::stop_priority::{OrdinaryInstallFence, StopPriorityError};
+use pqvcs_server_identity::action_v2::{ActionV2, Scope};
+use pqvcs_server_identity::agentrun::{AgentRun, TERMINAL_RUN_END};
+use pqvcs_server_identity::authority_event;
+use pqvcs_server_identity::delegation_v2::{
     ActionType, AgentKey, Ctx as DelegationCtx, DelegationScope, DelegationV2, SignatureAlgorithm,
     SignedHeader as DelegationHeader,
 };
-use pqvcs_server_core::envelope_v2::{EnvelopeV2, NativeHash};
-use pqvcs_server_core::group_boundary::{Descriptor, StorageRole, Tuple};
-use pqvcs_server_core::group_install::{
-    GroupInstallError, GroupInstallInput, GroupInstallOutcome, GroupInstallReport,
+use pqvcs_server_identity::run_delegation_guard::{DeviceKeyFacts, TerminalEvidence};
+use pqvcs_server_identity::sign::{
+    Remaining, RootKeyType, SignPurpose, VerifiedPackage, VerifiedPackageParts,
 };
-use pqvcs_server_core::land_receipt::ReceiptPin;
-use pqvcs_server_core::prepare::{PrepareInput, PrepareScheduler};
-use pqvcs_server_core::quota::{QuotaCommit, QuotaError, Reservation};
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::rec_codec::{Ctx, SignedHeader as RecSignedHeader, TypedId};
-use pqvcs_server_core::stop_priority::{OrdinaryInstallFence, StopPriorityError};
-use pqvcs_server_core::unpublished_work::{HeadroomCharge, ResolutionOutcome, WorkResolution};
-use pqvcs_server_core::wire::{SignedHeader, ALG_COMPOSITE_RFC};
-use pqvcs_server_core::{
-    install_fenced_sealed, ByteLimits, CasNonce, ClosedRunAdmission, Digest48, FenceToken,
-    GroupCharge, GroupInstallLane, HeadPosition, IfMatch, LandSealInput, ObligationId,
-    ObligationInput, ObligationKind, PreparePrestate, ProfileSet, ProofIoCharge, PublishReceipt,
-    QuotaCommitLane, QuotaLedger, QuotaLimits, QuotaScope, ReservationId, RetainedBytes,
-    SealedInstallError, SealedInstallInput, SealedInstallKind, SealedInstallLanes, StopFenceLane,
-    StorageObjectMetadata, UnpublishedWorkError, UsageCommitLane, WorkCharge, WorkLane,
+use pqvcs_server_ops::cas::CasNonce;
+use pqvcs_server_ops::cas::ObjectHasher;
+use pqvcs_server_ops::envelope_v2::{EnvelopeV2, NativeHash};
+use pqvcs_server_ops::group_boundary::{Descriptor, StorageRole, Tuple};
+use pqvcs_server_ops::land_receipt::ReceiptPin;
+use pqvcs_server_ops::quota::{
+    ByteLimits, GroupCharge, ProofIoCharge, QuotaLedger, QuotaLimits, QuotaScope, ReservationId,
+    RetainedBytes,
+};
+use pqvcs_server_ops::quota::{QuotaCommit, QuotaError, Reservation};
+use pqvcs_server_ops::unpublished_work::{HeadroomCharge, ResolutionOutcome, WorkResolution};
+use pqvcs_server_ops::unpublished_work::{
+    ObligationId, ObligationInput, ObligationKind, UnpublishedWorkError, WorkCharge, WorkLane,
     WorkReservation,
-};
-use pqvcs_server_core::{
-    DeviceKeyFacts, PresealBinding, PresealInput, PresealIssuer, PresealPayload, PresealRecheck,
-    PresealSigner, Profile, Remaining, RootKeyType, SignFailure, SignPurpose, SignRequestId,
-    StoredPreseal, TerminalEvidence, TimeIntervalMs, VerifiedPackage, VerifiedPackageParts,
 };
 use pqvcs_server_sim::SimFs;
 
@@ -485,7 +501,7 @@ fn test_retained_bytes() -> RetainedBytes {
 }
 
 fn charge_with_retained(retained: RetainedBytes) -> GroupCharge {
-    let object = pqvcs_server_core::rec_codec::TypedId {
+    let object = pqvcs_server_foundation::rec_codec::TypedId {
         alg: HashAlg::Sha384,
         digest: vec![4; 48],
     };
@@ -502,7 +518,7 @@ fn charge_with_retained(retained: RetainedBytes) -> GroupCharge {
         },
         staged_peak_bytes: 100,
         closure_objects: vec![object.clone()],
-        object_measurements: vec![pqvcs_server_core::CasObjectMeasurement {
+        object_measurements: vec![pqvcs_server_ops::quota::CasObjectMeasurement {
             object,
             encoded_len: 10,
         }],
@@ -537,7 +553,7 @@ fn limits() -> QuotaLimits {
 }
 
 pub(crate) struct Fixture {
-    pub(crate) prepared: pqvcs_server_core::PreparedCandidate,
+    pub(crate) prepared: pqvcs_server_hosted::prepare::PreparedCandidate,
     pub(crate) prestate: PreparePrestate,
     pub(crate) quota: Reservation,
     pub(crate) usage: WorkReservation,
@@ -787,8 +803,11 @@ fn projection_land_event_native(native: NativeHash, land_hash: &[u8], candidate:
 fn preseal_input_native(native: NativeHash, land_hash: &[u8]) -> PresealInput {
     let mut signer_public_key = vec![0x51; 2_689];
     signer_public_key[2_592] = 4;
-    let (_, key_ids) = pqvcs_server_core::typed_key_ids(ALG_COMPOSITE_RFC, &signer_public_key)
-        .expect("valid composite Repo key");
+    let (_, key_ids) = pqvcs_server_identity::certificate_lifecycle::typed_key_ids(
+        ALG_COMPOSITE_RFC,
+        &signer_public_key,
+    )
+    .expect("valid composite Repo key");
     let (algorithm, width) = match native {
         NativeHash::Sha384 => (b"sha384".to_vec(), 48),
         NativeHash::Sha512 => (b"sha512".to_vec(), 64),
@@ -1397,8 +1416,8 @@ fn atc19_different_actions_on_one_closed_run_yield_exactly_one_durable_land() {
 
     assert!(matches!(
         err,
-        SealedInstallError::ClosedRun(pqvcs_server_core::ClosedRunAdmissionError {
-            kind: pqvcs_server_core::ClosedRunAdmissionErrorKind::RunAlreadyConsumed { .. },
+        SealedInstallError::ClosedRun(pqvcs_server_governance::closed_run_admission::ClosedRunAdmissionError {
+            kind: pqvcs_server_governance::closed_run_admission::ClosedRunAdmissionErrorKind::RunAlreadyConsumed { .. },
             ..
         })
     ));
@@ -1650,9 +1669,11 @@ fn at09_stale_prestate_on_first_install_is_refused_before_lane_mutation() {
 
     assert!(matches!(
         err,
-        SealedInstallError::Prepare(pqvcs_server_core::PrepareError::PreconditionFailed(
-            pqvcs_server_core::prepare::PreconditionDimension::Hwm
-        ))
+        SealedInstallError::Prepare(
+            pqvcs_server_hosted::prepare::PrepareError::PreconditionFailed(
+                pqvcs_server_hosted::prepare::PreconditionDimension::Hwm
+            )
+        )
     ));
     assert!(group.calls.is_empty());
     assert!(stop.calls.is_empty());

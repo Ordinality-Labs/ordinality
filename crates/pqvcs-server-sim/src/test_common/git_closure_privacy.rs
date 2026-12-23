@@ -3,13 +3,14 @@
 use std::collections::BTreeSet;
 
 use crate::SimStorageFs;
-use pqvcs_server_core::metadata_admission::{
-    Candidate, IssuedWorkload, Origin, PathChange, PreState, Use,
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_hosted::git_closure_privacy::{
+    GitBodyMode, GitClosureObject, GitClosureObjectKind, GitClosurePrivacyInput,
+    RegionalPrivacyFacts,
 };
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::{
-    GitBodyMode, GitClosureObject, GitClosureObjectKind, GitClosurePrivacyInput, HeadPosition,
-    PrepareScheduler, PreparedCandidate, RegionalPrivacyFacts,
+use pqvcs_server_hosted::prepare::{HeadPosition, PrepareScheduler, PreparedCandidate};
+use pqvcs_server_identity::metadata_admission::{
+    Candidate, IssuedWorkload, Origin, PathChange, PreState, Use,
 };
 
 use super::prepare::{fixture as prepare_fixture, input as prepare_input, position, Sha384};
@@ -139,7 +140,10 @@ pub struct PromotionState {
 }
 
 impl PromotionState {
-    pub fn promote(&mut self, admission: &pqvcs_server_core::GitClosureAdmission) {
+    pub fn promote(
+        &mut self,
+        admission: &pqvcs_server_hosted::git_closure_privacy::GitClosureAdmission,
+    ) {
         assert!(admission.may_promote());
         self.installed = true;
     }
@@ -148,10 +152,13 @@ impl PromotionState {
 pub fn finish(
     request: &GitClosurePrivacyInput<'_>,
 ) -> (
-    Result<pqvcs_server_core::GitClosureAdmission, pqvcs_server_core::GitClosurePrivacyError>,
+    Result<
+        pqvcs_server_hosted::git_closure_privacy::GitClosureAdmission,
+        pqvcs_server_hosted::git_closure_privacy::GitClosurePrivacyError,
+    >,
     PromotionState,
 ) {
-    let result = pqvcs_server_core::admit_git_closure_privacy(request);
+    let result = pqvcs_server_hosted::git_closure_privacy::admit_git_closure_privacy(request);
     let mut promotion = PromotionState::default();
     if let Ok(admission) = result.as_ref() {
         promotion.promote(admission);

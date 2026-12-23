@@ -39,12 +39,12 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::commands::tree_path::{self, TreeEntry};
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::prefs::{LayeredPreferences, MAX_REVSET_ALIAS_DEPTH};
 use crate::repo::Repo;
+use crate::tree_path::{self, TreeEntry};
 use crate::wc::tree_merge;
 
 /// Shortest Change_ID prefix accepted.
@@ -268,14 +268,14 @@ fn by_run_prefix(
         Some(prefix) => (prefix, true),
         None => (run_spec, false),
     };
-    let start = crate::commands::agent::resolve_run(idx, prefix)?;
+    let start = crate::ops::resolve_run(idx, prefix)?;
     let view_id = if before {
         start
             .input_view
             .as_ref()
             .ok_or_else(|| CliError::UnknownRevision(full_expr.to_owned()))?
     } else {
-        let end = crate::commands::agent::run_end(idx, start);
+        let end = crate::ops::run_end(idx, start);
         &end.output_view
     };
     let bytes = store.get(view_id)?;
@@ -483,7 +483,7 @@ impl RevsetContext for NoAuthorContext {
 /// Parsed UTC timestamp or relative duration used by `after(...)`,
 /// `before(...)`, `--since`, and `--until`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DateSpec {
+pub enum DateSpec {
     /// Exact UTC timestamp in milliseconds since Unix epoch.
     ExactMs(u64),
     /// Calendar date in UTC (`YYYY-MM-DD`); stores `00:00:00.000Z` in ms.
@@ -498,7 +498,7 @@ pub(crate) enum DateSpec {
 
 /// Whether a date-only [`DateSpec`] resolves to the start or end of its UTC day.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DateBound {
+pub enum DateBound {
     /// `00:00:00.000Z` of that UTC date.
     Start,
     /// `23:59:59.999Z` of that UTC date.
@@ -514,7 +514,7 @@ const MS_PER_WEEK: u64 = 604_800_000;
 impl DateSpec {
     /// Resolves this specification to a UTC millisecond timestamp relative to
     /// `now_ms`.
-    pub(crate) fn to_millis(self, now_ms: u64, bound: DateBound) -> u64 {
+    pub fn to_millis(self, now_ms: u64, bound: DateBound) -> u64 {
         let day_end = |start: u64| start.saturating_add(MS_PER_DAY.saturating_sub(1));
         match self {
             Self::ExactMs(ms) => ms,
@@ -557,7 +557,7 @@ impl DateSpec {
 /// - `ms:<u64>`
 /// - Relative durations: `<N>s`, `<N>m`, `<N>h`, `<N>d`, `<N>w` (with optional ` ago`)
 /// - Keywords: `now`, `today`, `yesterday`
-pub(crate) fn parse_date_spec(raw: &str) -> Result<DateSpec, CliError> {
+pub fn parse_date_spec(raw: &str) -> Result<DateSpec, CliError> {
     let trimmed = raw.trim();
     let invalid = || {
         CliError::InvalidRevset(format!(
@@ -794,7 +794,7 @@ pub fn all_reachable_with(
 /// All Revisions reachable from `view.working_copy`, every branch in
 /// `View::branches`, and every tag in `View::tags`, populating `cache` so
 /// callers can reuse decoded `Change` structs without re-reading from `store`.
-pub(crate) fn all_reachable_cached(
+pub fn all_reachable_cached(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,
@@ -855,7 +855,7 @@ pub fn ancestors_of_with(
 
 /// All Revisions reachable from `roots` (inclusive), populating `cache` so
 /// each visited `Change` is decoded once and reused by callers.
-pub(crate) fn ancestors_of_cached(
+pub fn ancestors_of_cached(
     store: &dyn ObjectStore,
     roots: impl IntoIterator<Item = ObjectId>,
     cache: &mut HashMap<ObjectId, Change>,
@@ -942,7 +942,7 @@ pub fn resolve_log_set(
 
 /// Evaluates a revset expression for `ord log -r`, populating `cache` with
 /// every `Change` decoded during evaluation.
-pub(crate) fn resolve_log_set_cached(
+pub fn resolve_log_set_cached(
     repo: &Repo,
     store: &dyn ObjectStore,
     idx: &OpIndex,

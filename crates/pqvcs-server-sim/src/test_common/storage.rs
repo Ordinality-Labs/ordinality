@@ -1,7 +1,8 @@
 //! Shared storage I/O helpers and `StorageFs` delegation utilities for `pqvcs-server-sim` tests.
 
 use crate::{SimFs, SimStorageCounts, SimStorageFs};
-use pqvcs_server_core::{FenceToken, PublishReceipt, StorageFailure, StorageFs, StoragePath};
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::storage::{FenceToken, PublishReceipt, StorageFs, StoragePath};
 
 pub fn read_all<S: StorageFs + ?Sized>(
     storage: &mut S,
@@ -70,20 +71,20 @@ macro_rules! delegate_storage_fs {
     (read_at => $self:ident . $($field:tt)+) => {
         fn read_at(
             &mut $self,
-            path: &pqvcs_server_core::StoragePath,
+            path: &pqvcs_server_foundation::storage::StoragePath,
             offset: u64,
             buf: &mut [u8],
-        ) -> Result<usize, pqvcs_server_core::StorageFailure> {
+        ) -> Result<usize, pqvcs_server_error::error::StorageFailure> {
             $self.$($field)+.read_at(path, offset, buf)
         }
     };
     (publish => $self:ident . $($field:tt)+) => {
         fn publish(
             &mut $self,
-            path: &pqvcs_server_core::StoragePath,
+            path: &pqvcs_server_foundation::storage::StoragePath,
             bytes: &[u8],
-            mode: pqvcs_server_core::PublishMode,
-        ) -> Result<pqvcs_server_core::PublishReceipt, pqvcs_server_core::StorageFailure> {
+            mode: pqvcs_server_foundation::storage::PublishMode,
+        ) -> Result<pqvcs_server_foundation::storage::PublishReceipt, pqvcs_server_error::error::StorageFailure> {
             $self.$($field)+.publish(path, bytes, mode)
         }
     };
@@ -93,7 +94,7 @@ macro_rules! delegate_storage_fs {
 #[macro_export]
 macro_rules! delegate_sync_data {
     () => {
-        fn sync_data(&mut self) -> Result<(), pqvcs_server_core::StorageFailure> {
+        fn sync_data(&mut self) -> Result<(), pqvcs_server_error::error::StorageFailure> {
             $crate::test_common::storage::sync_staged_temp(
                 &mut self.fs,
                 &self.temporary,

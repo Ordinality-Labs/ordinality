@@ -42,7 +42,7 @@ mod common {
     }
 
     pub mod hosted {
-        use pqvcs_server_core::hosted_enrollment::HostedScope;
+        use pqvcs_wire::hosted_enrollment::HostedScope;
 
         pub use super::super::common_base::hosted::*;
 

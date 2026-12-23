@@ -2,21 +2,22 @@
 //! requirements 7.2 / 7.3.
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::checkpoint_v2::{self, CheckpointKind};
-use pqvcs_server_core::floor_custody::FloorStorageFs;
-use pqvcs_server_core::identity_replay::KeyIdDerivation;
-use pqvcs_server_core::note_time::{parse_publication_note, NoteSignatureVerifier};
-use pqvcs_server_core::publication_pair::PublicationPins;
-use pqvcs_server_core::signer_roster::Roster;
-use pqvcs_server_core::storage::{
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_foundation::storage::{
     FenceToken, PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata,
 };
-use pqvcs_server_core::witness_quorum::{
+use pqvcs_server_identity::checkpoint_v2::{self, CheckpointKind};
+use pqvcs_server_identity::identity_replay::KeyIdDerivation;
+use pqvcs_server_proofs::floor_custody::FloorStorageFs;
+use pqvcs_server_proofs::note_time::{parse_publication_note, NoteSignatureVerifier};
+use pqvcs_server_proofs::publication_pair::PublicationPins;
+use pqvcs_server_proofs::witness_quorum::{
     WitnessQuorumError, WitnessQuorumOutcome, WitnessQuorumPins, WitnessQuorumPublisher,
     WitnessQuorumVerifiers,
 };
-use pqvcs_server_core::{StorageFailure, StoragePath};
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
+use pqvcs_wire::signer_roster::Roster;
 use std::cell::Cell;
 
 use crate::common::encoding::{base64_encode, sha384_array};
@@ -406,7 +407,7 @@ fn at18_quorum_state_is_bound_to_identity_log_and_publisher_key() {
         assert!(matches!(
             error,
             WitnessQuorumError::StateCodec(ref error)
-                if error.kind == pqvcs_server_core::rec_codec::RecordErrorKind::ScopeMismatch
+                if error.kind == pqvcs_server_foundation::rec_codec::RecordErrorKind::ScopeMismatch
         ));
         let after = fs.counts();
         assert_eq!(after.create_exclusive, before.create_exclusive);

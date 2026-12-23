@@ -16,11 +16,12 @@ use pqvcs_keystore::KeyStore;
 use super::integrate::after_snapshot;
 use super::save::id_prefix;
 use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
-use crate::commands::{prepare, RunContext};
+use crate::commands::{prepare, prepare_for_recovery, RunContext};
 use crate::error::CliError;
 use crate::helpers::load_view;
-use crate::keys::current_signer;
-use crate::ops::{record, IndexedOp, OpIndex};
+use crate::keys::LazySigner;
+use crate::op_resolve::resolve_op;
+use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 
@@ -131,10 +132,16 @@ pub(crate) fn apply_undo_operation(
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
 
-    // Every writing command starts with `prepare`.
-    let (report, _) = prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    // Every writing command starts with `prepare`; `ord undo` uses recovery
+    // preparation so an unexportable pending Git export cannot block recovery.
+    let (report, _) = match kind {
+        UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => {
+            prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?
+        }
+        UndoTargetKind::Redo => prepare(&repo, &mut idx, &signer, &key_store, &[])?,
+    };
     for warning in &report.warnings {
         eprintln!("ord: warning: {warning}");
     }
@@ -169,7 +176,7 @@ pub(crate) fn apply_undo_operation(
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::UNDO,
         &view,
         &[],
@@ -258,43 +265,6 @@ fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
         super::log::print(&out)
     })
-}
-
-/// The Operation named by an Op_ID digest prefix: lowercase hex, at least six
-/// digits, optionally after the Repository's hash name and a colon.
-fn resolve_op(idx: &OpIndex, prefix: &str) -> Result<IndexedOp, CliError> {
-    let unknown = || CliError::Kernel(KernelError::InvalidParams("unknown operation"));
-    let digits = match prefix.split_once(':') {
-        Some((name, digits)) => {
-            let matches = idx
-                .ops()
-                .first()
-                .is_some_and(|op| op.op_id.alg().name() == name);
-            if !matches {
-                return Err(unknown());
-            }
-            digits
-        }
-        None => prefix,
-    };
-    let hex_digits = digits
-        .bytes()
-        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    if digits.len() < 6 || !hex_digits {
-        return Err(unknown());
-    }
-    let matches: Vec<&IndexedOp> = idx
-        .ops()
-        .iter()
-        .filter(|op| hex::encode(op.op_id.digest()).starts_with(digits))
-        .collect();
-    match matches.as_slice() {
-        [one] => Ok((*one).clone()),
-        [] => Err(unknown()),
-        _ => Err(CliError::Kernel(KernelError::InvalidParams(
-            "ambiguous operation",
-        ))),
-    }
 }
 
 pub(crate) fn working_copy_tree(
