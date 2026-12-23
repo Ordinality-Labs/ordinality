@@ -43,7 +43,7 @@ use super::file_diff;
 use super::log_graph::{self, GraphNode};
 use super::tree_path::{self, TreeEntry};
 use super::RunContext;
-use crate::display::escape;
+use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
 use crate::keys::delegation_path;
@@ -528,7 +528,9 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             let needle = grep.to_lowercase();
             selected.retain(|id| {
                 changes.get(id).is_some_and(|change| {
-                    escape(&change.description).to_lowercase().contains(&needle)
+                    utf8_or_escape(&change.description)
+                        .to_lowercase()
+                        .contains(&needle)
                 })
             });
         }
@@ -668,7 +670,9 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             let mut keep = true;
             if let Some(needle) = &grep_needle {
                 keep = changes.get(&id).is_some_and(|change| {
-                    escape(&change.description).to_lowercase().contains(needle)
+                    utf8_or_escape(&change.description)
+                        .to_lowercase()
+                        .contains(needle)
                 });
             }
             if keep {
@@ -1412,7 +1416,7 @@ impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
         let signer = self.revision_signer(id);
         let mut fields = vec![signer];
         if let Some(identity) = self.ensure_git_metadata()?.observed.get(id) {
-            fields.push(escape(&identity.author));
+            fields.push(utf8_or_escape(&identity.author).into_owned());
         }
         Ok(fields)
     }
@@ -1433,7 +1437,7 @@ impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
         };
         let mut fields = vec![hex::encode(&run), self.signer(op)];
         if let Some(workload) = self.workload(op, &run) {
-            fields.push(escape(&workload));
+            fields.push(utf8_or_escape(&workload).into_owned());
         }
         Ok(Some(fields))
     }
