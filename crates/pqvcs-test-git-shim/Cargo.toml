@@ -17,3 +17,9 @@ name = "fake_git"
 path = "src/fake_git.rs"
 test = false
 bench = false
+
+[[bin]]
+name = "filter_process"
+path = "src/filter_process.rs"
+test = false
+bench = false
