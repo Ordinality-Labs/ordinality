@@ -4,15 +4,7 @@
 use std::fs;
 use std::process::Stdio;
 
-use crate::common::OrdHarness;
-
-fn stdout(out: &std::process::Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn stderr(out: &std::process::Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
-}
+use crate::common::{stderr, stdout, OrdHarness};
 
 /// Strips ANSI CSI SGR sequences (`\x1b[...m`) so styled output can be compared
 /// against plain output for byte-exact text equivalence.

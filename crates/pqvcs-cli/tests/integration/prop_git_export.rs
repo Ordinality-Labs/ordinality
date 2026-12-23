@@ -28,9 +28,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
-use crate::common::git::{ord_ok, sync_records};
-use crate::common::{self, checked_args, OrdHarness};
-use crate::git_common::{cat_file_batch, git, RepoTemplate};
+use crate::common::git::{git_ok, ord_ok, sync_records};
+use crate::common::{self, load, OrdHarness};
+use crate::git_common::{cat_file_batch, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const MAIN: &str = "refs/heads/main";
@@ -42,14 +42,6 @@ const FOREIGN_PATH: &str = "ORD~17";
 
 type Refs = BTreeMap<String, GitId>;
 type GitEntries = BTreeMap<String, (u32, GitId)>;
-
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked_args(git(ord, args), args)
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
-}
 
 fn put(repo: &Repo, object: &impl Canonical) -> ObjectId {
     repo.store().put(&object.encode().unwrap()).unwrap()
