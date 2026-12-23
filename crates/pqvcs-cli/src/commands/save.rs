@@ -1,10 +1,10 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
 //! 11.3).
 
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -27,12 +27,12 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::keys::current_signer;
-use crate::ops::{record, OpIndex};
+use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::portable::{fold_key, is_hfs_repository_alias};
 use crate::wc::scan::SnapshotReport;
-use crate::wc::tree::{flatten, EmptyDirs};
+use crate::wc::tree::{EmptyDirs, TreeCache};
 
 const CHANGE_PREFIX_CHARS: usize = 8;
 
@@ -77,16 +77,8 @@ fn save_with_terminal(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    let (repo_root, config, colocated, signer) = {
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-        let signer = current_signer(&repo, key_store, SystemClock.now())?;
-        (
-            repo.root().to_path_buf(),
-            repo.config().clone(),
-            crate::git::colocate::is_colocated(&repo),
-            signer,
-        )
-    };
+    let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let signer = current_signer(&repo, key_store, SystemClock.now())?;
     let signer_kind = match &signer {
         crate::keys::Signer::Device(_) => crate::hooks::SignerKind::Device,
         crate::keys::Signer::Agent { .. } => crate::hooks::SignerKind::Agent,
@@ -97,14 +89,20 @@ fn save_with_terminal(
         }
         eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
     } else {
-        crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+        let colocated = crate::git::colocate::is_colocated(&repo);
+        if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
+            let repo_root = repo.root().to_path_buf();
+            let config = repo.config().clone();
+            // Drop `repo` and its write lock before running any hook subprocess.
+            drop(repo);
+            crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+            repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        }
     }
 
     let message = if args.message.is_none() && is_terminal {
         let template = {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
             let mut idx = super::open_index_write(&repo)?;
-            let signer = current_signer(&repo, key_store, SystemClock.now())?;
             let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
             let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &include)?;
             print_snapshot_warnings(&report);
@@ -121,34 +119,49 @@ fn save_with_terminal(
                 Some(parent) => Some(load_change(repo.store(), parent)?.tree),
                 None => None,
             };
+            let empty_tree = empty_tree_id(&repo)?;
             let unchanged = match &parent_tree {
                 Some(tree) => current.tree == *tree,
-                None => current.tree == empty_tree_id(&repo)?,
+                None => current.tree == empty_tree,
             };
             if unchanged && !args.allow_empty {
                 return Err(CliError::NothingToSave);
             }
-            let diff = diff_trees(&repo, parent_tree.as_ref(), &current.tree)?;
+            let diff = diff_trees(
+                repo.store(),
+                parent_tree.as_ref(),
+                &current.tree,
+                &empty_tree,
+            )?;
             save_editor_template(&diff)
         };
         // `repo` and its write lock are dropped before spawning the editor.
-        Some(editor::prompt_message(&template)?)
+        drop(repo);
+        let prompted = editor::prompt_message(&template)?;
+        repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        Some(prompted)
     } else {
         args.message.clone()
     };
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = current_signer(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
-    let (proof_path, report, mut bridge) = match &signer {
+    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
+    let batch = repo.store().batch();
+    let scan = crate::wc::scan::scan_revision_with_store_and_context(
+        &repo,
+        &idx,
+        &include,
+        &batch,
+        Some(&mut bridge),
+    )?;
+    let proof_path = match &signer {
         crate::keys::Signer::Agent { .. } => {
-            let bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
             let intent = message.as_deref().unwrap_or("").as_bytes();
-            let captured = proof::capture_working_copy(
+            let snapshot = proof::capture_scan_with_store(
                 &repo,
                 &idx,
-                &include,
+                &scan,
                 CaptureInput {
                     authority: AuthorityScope {
                         authority_domain: repo.config().repository,
@@ -158,54 +171,89 @@ fn save_with_terminal(
                     signer: &signer,
                     intent,
                 },
+                &batch,
             )
             .map_err(|error| match error {
                 proof::ProofSnapshotError::Cli(error) => error,
                 error => CliError::Proof(error.to_string()),
             })?;
-            let proof_path = create_agent_proof(&repo, &signer, key_store, &captured.snapshot)?;
-            let report = crate::wc::scan::record_scan(&repo, &mut idx, &signer, captured.scan)?;
-            (Some(proof_path), report, bridge)
+            Some(create_agent_proof(
+                &repo, &batch, &signer, key_store, &snapshot,
+            )?)
         }
-        crate::keys::Signer::Device(_) => {
-            let (report, bridge) = super::prepare(&repo, &mut idx, &signer, key_store, &include)?;
-            (None, report, bridge)
+        crate::keys::Signer::Device(_) => None,
+    };
+    print_snapshot_warnings(&scan.report);
+
+    let (view, working_copy_rev, current) = match &scan.changed {
+        Some((snap_view, snap_rev)) => (
+            snap_view.clone(),
+            snap_rev.clone(),
+            load_change(&batch, snap_rev)?,
+        ),
+        None => {
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "save needs the init operation first",
+                ))?;
+            let view = load_view(repo.store(), &view_id)?;
+            let working_copy_rev = view.working_copy.clone();
+            let current = load_change(repo.store(), &working_copy_rev)?;
+            (view, working_copy_rev, current)
         }
     };
-    print_snapshot_warnings(&report);
-
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "save needs the init operation first",
-        ))?;
-    let view = load_view(repo.store(), &view_id)?;
-    let current = load_change(repo.store(), &view.working_copy)?;
     let parent_tree = match current.parents.first() {
-        Some(parent) => Some(load_change(repo.store(), parent)?.tree),
+        Some(parent) => Some(load_change(&batch, parent)?.tree),
         None => None,
     };
+    let empty_tree = empty_tree_id(&repo)?;
     let unchanged = match &parent_tree {
         Some(tree) => current.tree == *tree,
-        None => current.tree == empty_tree_id(&repo)?,
+        None => current.tree == empty_tree,
     };
     if unchanged && !args.allow_empty {
+        drop(batch);
         return Err(CliError::NothingToSave);
     }
 
-    let diff = diff_trees(&repo, parent_tree.as_ref(), &current.tree)?;
+    let diff = diff_trees(&batch, parent_tree.as_ref(), &current.tree, &empty_tree)?;
     let description = message.as_deref().unwrap_or("").as_bytes().to_vec();
-    let recorded = record_save_commit(
+    let now = SystemClock.now();
+    let (described, next, next_view) = stage_save_objects_in_batch(
         &repo,
-        &mut idx,
-        &signer,
+        &idx,
+        &batch,
         &view,
-        &view.working_copy,
+        &working_copy_rev,
         &current,
         &description,
+        now,
     )?;
-    let op = recorded.op;
+    batch.finish()?;
+
+    let save_created = [described, next];
+    let mut pending_ops = Vec::with_capacity(2);
+    if let Some((ref snap_view, ref snap_rev)) = scan.changed {
+        pending_ops.push(PendingOp {
+            op_type: op_type::SNAPSHOT,
+            view: snap_view,
+            created: std::slice::from_ref(snap_rev),
+            second_input: None,
+        });
+    }
+    pending_ops.push(PendingOp {
+        op_type: op_type::SAVE,
+        view: &next_view,
+        created: &save_created,
+        second_input: None,
+    });
+    let op_ids = record_batch(&repo, &mut idx, &signer, &pending_ops)?;
+    let op = op_ids
+        .last()
+        .cloned()
+        .ok_or(KernelError::InvalidParams("save recorded no operation"))?;
 
     let short_id: String = current
         .id
@@ -228,7 +276,15 @@ fn save_with_terminal(
         text.push_str(&path.display().to_string());
     }
     text.push('\n');
-    write_stdout(&text)
+    let persist_wc_state = || -> Result<(), CliError> {
+        if scan.changed.is_some() || scan.save_state {
+            scan.state.save(&repo)?;
+        }
+        bridge.set_wc_state(scan.state);
+        Ok(())
+    };
+    persist_wc_state()
+        .and_then(|()| write_stdout(&text))
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -243,45 +299,29 @@ struct TreeDiffSummary {
 }
 
 fn diff_trees(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     parent_tree_id: Option<&ObjectId>,
     current_tree_id: &ObjectId,
+    empty_tree_id: &ObjectId,
 ) -> Result<TreeDiffSummary, CliError> {
-    let parent_tree = match parent_tree_id {
-        Some(id) => load_tree(repo, id)?,
-        None => Tree::empty(),
+    let mut cache = TreeCache::new(store);
+    let old_root = match parent_tree_id {
+        Some(id) => id,
+        None => {
+            cache.insert(empty_tree_id.clone(), Rc::new(Tree::empty()));
+            empty_tree_id
+        }
     };
-    let current_tree = load_tree(repo, current_tree_id)?;
-    let mut parent_entries = BTreeMap::new();
-    flatten(
-        repo.store(),
-        &parent_tree,
-        &mut parent_entries,
-        None,
-        EmptyDirs::Omit,
-    )?;
-    let mut current_entries = BTreeMap::new();
-    flatten(
-        repo.store(),
-        &current_tree,
-        &mut current_entries,
-        None,
-        EmptyDirs::Omit,
-    )?;
-
+    let diff = cache.diff_trees_with(old_root, current_tree_id, EmptyDirs::Omit)?;
     let mut added = Vec::new();
     let mut modified = Vec::new();
     let mut deleted = Vec::new();
-    for (path, cur_entry) in &current_entries {
-        match parent_entries.get(path) {
-            None => added.push(path.clone()),
-            Some(prev_entry) if prev_entry != cur_entry => modified.push(path.clone()),
-            Some(_) => {}
-        }
-    }
-    for path in parent_entries.keys() {
-        if !current_entries.contains_key(path) {
-            deleted.push(path.clone());
+    for (path, entry) in diff {
+        match (entry.old, entry.new) {
+            (None, Some(_)) => added.push(path),
+            (Some(_), Some(_)) => modified.push(path),
+            (Some(_), None) => deleted.push(path),
+            (None, None) => {}
         }
     }
     Ok(TreeDiffSummary {
@@ -317,6 +357,7 @@ fn save_editor_template(diff: &TreeDiffSummary) -> String {
 /// agent save, then stores both signed records in the ordinary object store.
 fn create_agent_proof(
     repo: &Repo,
+    store: &dyn ObjectStore,
     signer: &crate::keys::Signer,
     key_store: &KeyStore,
     snapshot: &proof::ProofSnapshot,
@@ -441,9 +482,9 @@ fn create_agent_proof(
         },
     )
     .map_err(|error| CliError::Proof(error.to_string()))?;
-    // Store the validated device-signed ACW before the save records its
-    // reference in the agent authorization evidence.
-    repo.store().put(&signed_warrant.payload)?;
+    // Stage the validated device-signed ACW in the caller's store/batch before
+    // the save commits its reference in the agent authorization evidence.
+    store.put(&signed_warrant.payload)?;
     Ok(repo.store().object_path(&warrant_object))
 }
 
@@ -454,6 +495,62 @@ pub struct RecordedSave {
     pub op: ObjectId,
     /// The logical timestamp used for the saved change.
     pub now: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_save_objects_in_batch(
+    repo: &Repo,
+    idx: &OpIndex,
+    store: &dyn ObjectStore,
+    view: &View,
+    base_revision: &ObjectId,
+    current: &Change,
+    description: &[u8],
+    now: u64,
+) -> Result<(ObjectId, ObjectId, View), CliError> {
+    let described_change = Change {
+        id: current.id,
+        parents: current.parents.clone(),
+        predecessors: vec![base_revision.clone()],
+        tree: current.tree.clone(),
+        description: description.to_vec(),
+        time: now,
+    };
+    let described = store.put(&described_change.encode()?)?;
+    let (next, next_view) =
+        stage_next_revision_in_batch(repo, idx, store, view, &described, &described_change, now)?;
+    Ok((described, next, next_view))
+}
+
+fn stage_next_revision_in_batch(
+    repo: &Repo,
+    idx: &OpIndex,
+    store: &dyn ObjectStore,
+    view: &View,
+    saved_revision: &ObjectId,
+    saved_change: &Change,
+    now: u64,
+) -> Result<(ObjectId, View), CliError> {
+    let attached = attached_sync_point_branch(repo, idx)?;
+    let next_change = Change {
+        id: ChangeId::random()?,
+        parents: vec![saved_revision.clone()],
+        predecessors: Vec::new(),
+        tree: saved_change.tree.clone(),
+        description: Vec::new(),
+        time: now,
+    };
+    let next = store.put(&next_change.encode()?)?;
+
+    let branch = branch_to_move(view, saved_change.parents.first(), &attached);
+    let mut branches = view.branches().to_vec();
+    if let Some(branch) = branch {
+        branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
+        branches.push((branch, saved_revision.clone()));
+    }
+    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
+    store.put(&next_view.encode()?)?;
+    Ok((next, next_view))
 }
 
 /// Records the described save change, advances the resolved attached branch
@@ -468,16 +565,28 @@ pub fn record_save_commit(
     description: &[u8],
 ) -> Result<RecordedSave, CliError> {
     let now = SystemClock.now();
-    let described_change = Change {
-        id: current.id,
-        parents: current.parents.clone(),
-        predecessors: vec![base_revision.clone()],
-        tree: current.tree.clone(),
-        description: description.to_vec(),
-        time: now,
-    };
-    let described = repo.store().put(&described_change.encode()?)?;
-    record_saved_revision(repo, idx, signer, view, &described, &described_change, now)
+    let batch = repo.store().batch();
+    let (described, next, next_view) = stage_save_objects_in_batch(
+        repo,
+        idx,
+        &batch,
+        view,
+        base_revision,
+        current,
+        description,
+        now,
+    )?;
+    batch.finish()?;
+    let op = record(
+        repo,
+        idx,
+        signer,
+        op_type::SAVE,
+        &next_view,
+        &[described, next],
+        None,
+    )?;
+    Ok(RecordedSave { op, now })
 }
 
 /// Advances the resolved attached branch (or `main`) to an already-persisted
@@ -491,26 +600,9 @@ pub(super) fn record_saved_revision(
     saved_change: &Change,
     now: u64,
 ) -> Result<RecordedSave, CliError> {
-    let attached = attached_sync_point_branch(repo, idx)?;
     let batch = repo.store().batch();
-    let next_change = Change {
-        id: ChangeId::random()?,
-        parents: vec![saved_revision.clone()],
-        predecessors: Vec::new(),
-        tree: saved_change.tree.clone(),
-        description: Vec::new(),
-        time: now,
-    };
-    let next = batch.put(&next_change.encode()?)?;
-
-    let branch = branch_to_move(view, saved_change.parents.first(), &attached);
-    let mut branches = view.branches().to_vec();
-    if let Some(branch) = branch {
-        branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
-        branches.push((branch, saved_revision.clone()));
-    }
-    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
-    batch.put(&next_view.encode()?)?;
+    let (next, next_view) =
+        stage_next_revision_in_batch(repo, idx, &batch, view, saved_revision, saved_change, now)?;
     batch.finish()?;
     let op = record(
         repo,
@@ -603,10 +695,6 @@ pub(crate) fn branch_to_move(
         }
         SyncPointBranch::DefaultMain => follows(b"main").then(|| b"main".to_vec()),
     }
-}
-
-fn load_tree(repo: &Repo, id: &ObjectId) -> Result<Tree, CliError> {
-    Ok(Tree::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
 fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
@@ -898,5 +986,91 @@ mod tests {
             branch_to_move(&branch_view(&[]), None, &SyncPointBranch::Detached),
             None
         );
+    }
+
+    #[test]
+    fn diff_trees_matches_flatten_oracle_for_added_modified_deleted_and_empty_dirs() {
+        use std::collections::BTreeMap;
+
+        use pqvcs_kernel::history::EntryKind;
+
+        use crate::wc::state::Entry;
+        use crate::wc::tree::{build_tree, flatten};
+
+        let f = crate::ops::test_support::fixture();
+        let store = f.repo.store();
+        let blob = |data: &[u8]| {
+            let mut enc =
+                pqvcs_kernel::encoding::Encoder::new(pqvcs_kernel::encoding::DomainTag::BLOB);
+            enc.bytes(data);
+            store.put(&enc.finish().unwrap()).unwrap()
+        };
+        let empty_tree = store.put(&Tree::empty().encode().unwrap()).unwrap();
+        let file = |data: &[u8]| Entry {
+            kind: EntryKind::File,
+            target: blob(data),
+        };
+        let empty_dir = Entry {
+            kind: EntryKind::Directory,
+            target: empty_tree.clone(),
+        };
+
+        let mut old_map = BTreeMap::new();
+        old_map.insert(b"unchanged/a.txt".to_vec(), file(b"same"));
+        old_map.insert(b"dir/mod.txt".to_vec(), file(b"v1"));
+        old_map.insert(b"dir/del.txt".to_vec(), file(b"gone"));
+        old_map.insert(b"empty_old".to_vec(), empty_dir.clone());
+        let old_root = build_tree(store, &old_map).unwrap();
+
+        let mut new_map = BTreeMap::new();
+        new_map.insert(b"unchanged/a.txt".to_vec(), file(b"same"));
+        new_map.insert(b"dir/mod.txt".to_vec(), file(b"v2"));
+        new_map.insert(b"dir/add.txt".to_vec(), file(b"new"));
+        new_map.insert(b"empty_new".to_vec(), empty_dir);
+        let new_root = build_tree(store, &new_map).unwrap();
+
+        let oracle = |parent: Option<&ObjectId>, current: &ObjectId| {
+            let p_tree = match parent {
+                Some(id) => Tree::decode(&store.get(id).unwrap()).unwrap(),
+                None => Tree::empty(),
+            };
+            let c_tree = Tree::decode(&store.get(current).unwrap()).unwrap();
+            let mut p_flat = BTreeMap::new();
+            flatten(store, &p_tree, &mut p_flat, None, EmptyDirs::Omit).unwrap();
+            let mut c_flat = BTreeMap::new();
+            flatten(store, &c_tree, &mut c_flat, None, EmptyDirs::Omit).unwrap();
+            let mut added = Vec::new();
+            let mut modified = Vec::new();
+            let mut deleted = Vec::new();
+            for (path, cur) in &c_flat {
+                match p_flat.get(path) {
+                    None => added.push(path.clone()),
+                    Some(prev) if prev != cur => modified.push(path.clone()),
+                    Some(_) => {}
+                }
+            }
+            for path in p_flat.keys() {
+                if !c_flat.contains_key(path) {
+                    deleted.push(path.clone());
+                }
+            }
+            (added, modified, deleted)
+        };
+
+        let diff = diff_trees(store, Some(&old_root), &new_root, &empty_tree).unwrap();
+        let (exp_add, exp_mod, exp_del) = oracle(Some(&old_root), &new_root);
+        assert_eq!(diff.added, exp_add);
+        assert_eq!(diff.modified, exp_mod);
+        assert_eq!(diff.deleted, exp_del);
+        assert_eq!(diff.added, vec![b"dir/add.txt".to_vec()]);
+        assert_eq!(diff.modified, vec![b"dir/mod.txt".to_vec()]);
+        assert_eq!(diff.deleted, vec![b"dir/del.txt".to_vec()]);
+
+        // Initial commit (parent = None)
+        let init_diff = diff_trees(store, None, &new_root, &empty_tree).unwrap();
+        let (exp_add, exp_mod, exp_del) = oracle(None, &new_root);
+        assert_eq!(init_diff.added, exp_add);
+        assert_eq!(init_diff.modified, exp_mod);
+        assert_eq!(init_diff.deleted, exp_del);
     }
 }

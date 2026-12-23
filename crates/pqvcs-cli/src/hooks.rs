@@ -48,6 +48,31 @@ impl SignerKind {
     }
 }
 
+/// Returns `true` if any pre-save hook may need to run (native `.ord/hooks/pre-save`,
+/// configured `pre_save_hook`, or opt-in colocated Git `pre-commit`).
+///
+/// Spawns no subprocesses so callers holding `LockMode::Write` can check hook
+/// presence first, drop the lock only when hooks are active, and avoid
+/// reopening the repository on the common no-hook path. Invalid native hook
+/// files (non-regular files or broken symlinks) still fail immediately.
+pub fn has_pre_save_hooks(
+    repo_root: &Path,
+    config: &Config,
+    colocated: bool,
+) -> Result<bool, CliError> {
+    let native_base = repo_root.join(".ord").join("hooks").join("pre-save");
+    if resolve_hook_executable(&native_base, ".ord/hooks/pre-save", false)?.is_some() {
+        return Ok(true);
+    }
+    if config.pre_save_hook.is_some() {
+        return Ok(true);
+    }
+    if config.git_pre_commit_hook && colocated {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Runs all active pre-save hooks in deterministic order:
 /// 1. Native `.ord/hooks/pre-save` executable (when present).
 /// 2. Configured `pre_save_hook` shell command from `.ord/config` (when set).

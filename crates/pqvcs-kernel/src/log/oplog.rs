@@ -266,30 +266,59 @@ impl OpLogFile {
     /// unchanged, and further appends are refused with
     /// [`KernelError::AppendStateUncertain`] until the log is reopened.
     pub fn append(&mut self, record: &StoredRecord) -> Result<(), KernelError> {
-        let Some(file) = self.file.as_mut() else {
-            return Err(KernelError::InvalidParams(
-                "operation log is open read-only",
-            ));
-        };
-        let body = record.encode()?;
-        if body.len() > MAX_OP_RECORD {
-            return Err(KernelError::InvalidParams(
-                "operation record is longer than 64 KiB",
-            ));
+        self.append_batch(std::slice::from_ref(record))
+    }
+
+    /// Appends every record in `records` as contiguous frames with a single
+    /// write and a single `sync_data` flush before returning.
+    ///
+    /// Every record is encoded and validated before anything is written:
+    /// [`KernelError::InvalidParams`], with the file and in-memory log
+    /// unchanged, if any encoded record is longer than [`MAX_OP_RECORD`], if
+    /// any record isn't a Stored_Record of a Local_Operation_Record that
+    /// [`open`](Self::open) would accept, or if the log was opened with
+    /// [`open_read_only`](Self::open_read_only). If the write or sync fails,
+    /// the file is cut back to the pre-batch offset (`self.end`) and that
+    /// rollback is flushed; a rollback failure poisons the log with
+    /// [`KernelError::AppendRollbackUncertain`] and refuses further appends
+    /// with [`KernelError::AppendStateUncertain`] until reopened.
+    pub fn append_batch(&mut self, records: &[StoredRecord]) -> Result<(), KernelError> {
+        let mut file = self.file.take().ok_or(KernelError::InvalidParams(
+            "operation log is open read-only",
+        ))?;
+        let res = self.append_batch_with_io(&mut file, records);
+        self.file = Some(file);
+        res
+    }
+
+    fn append_batch_with_io(
+        &mut self,
+        io: &mut impl frames::AppendIo,
+        records: &[StoredRecord],
+    ) -> Result<(), KernelError> {
+        let mut bodies = Vec::with_capacity(records.len());
+        for record in records {
+            let body = record.encode()?;
+            if body.len() > MAX_OP_RECORD {
+                return Err(KernelError::InvalidParams(
+                    "operation record is longer than 64 KiB",
+                ));
+            }
+            if decode_operation(&body).is_none() {
+                return Err(KernelError::InvalidParams(
+                    "not a stored local operation record",
+                ));
+            }
+            bodies.push(body);
         }
-        if decode_operation(&body).is_none() {
-            return Err(KernelError::InvalidParams(
-                "not a stored local operation record",
-            ));
-        }
-        frames::append(
-            file,
+        frames::append_batch(
+            io,
             &mut self.frames,
             &mut self.end,
             &mut self.append_state,
-            &body,
+            &bodies,
         )?;
-        self.records.push(record.clone());
+        self.records.extend_from_slice(records);
         Ok(())
     }
 
@@ -701,5 +730,174 @@ mod backend_tests {
         #[allow(clippy::permissions_set_readonly_false)]
         perms.set_readonly(false);
         fs::set_permissions(&path, perms).unwrap();
+    }
+
+    #[test]
+    fn append_batch_round_trips_and_validates_all_records_before_writing() {
+        let dir = TestDir::new("oplog-batch-roundtrip");
+        let path = log_path(&dir);
+        let (mut log, _) = OpLogFile::open(&path).unwrap();
+        let batch = vec![record(1), record(2)];
+        log.append_batch(&batch).unwrap();
+        assert_eq!(log.records(), batch);
+        let after_first = fs::read(&path).unwrap();
+
+        // A batch whose second record is invalid leaves file and memory untouched.
+        let mut bad = record(4);
+        bad.signature = Signature::new(SigAlgorithm::InterimMlDsa87EcdsaP384, vec![1]);
+        assert!(matches!(
+            log.append_batch(&[record(3), bad]),
+            Err(KernelError::InvalidParams(_))
+        ));
+        assert_eq!(log.records(), batch);
+        assert_eq!(fs::read(&path).unwrap(), after_first);
+        drop(log);
+
+        // Reopen reads both frames in order.
+        let (reopened, report) = OpLogFile::open(&path).unwrap();
+        assert_eq!(report.discarded_tail_bytes, 0);
+        assert_eq!(reopened.records(), batch);
+
+        // Read-only log refuses append_batch.
+        let (mut ro, _) = OpLogFile::open_read_only(&path).unwrap();
+        assert!(matches!(
+            ro.append_batch(&[record(5)]),
+            Err(KernelError::InvalidParams(_))
+        ));
+        assert_eq!(fs::read(&path).unwrap(), after_first);
+    }
+
+    #[test]
+    fn append_batch_torn_tail_recovery_handles_partial_multi_frame_writes() {
+        let dir = TestDir::new("oplog-batch-torn");
+        let path = log_path(&dir);
+        let (mut log, _) = OpLogFile::open(&path).unwrap();
+        let r0 = record(0);
+        let r1 = record(1);
+        let r2 = record(2);
+        log.append(&r0).unwrap();
+        let start_r1 = log.end as usize;
+        log.append_batch(&[r1.clone(), r2.clone()]).unwrap();
+        let full = fs::read(&path).unwrap();
+        let r1_frame_len = 4 + r1.encode().unwrap().len() + 4;
+        let start_r2 = start_r1 + r1_frame_len;
+        drop(log);
+
+        // 1. Partial write truncated inside frame 1 (r1): recovers r0 only.
+        let cut_in_r1 = start_r1 + 25;
+        fs::write(&path, &full[..cut_in_r1]).unwrap();
+        let (recovered, report) = OpLogFile::open(&path).unwrap();
+        assert_eq!(recovered.records(), std::slice::from_ref(&r0));
+        assert_eq!(report.discarded_tail_bytes, 25);
+        assert_eq!(report.discarded_tail_offset, start_r1 as u64);
+        let sidecar = report.sidecar.unwrap();
+        assert_eq!(fs::read(&sidecar).unwrap(), &full[start_r1..cut_in_r1]);
+        fs::remove_file(sidecar).unwrap();
+        drop(recovered);
+
+        // 2. Complete frame 1 (r1) + partial frame 2 (r2): keeps [r0, r1], discards torn r2.
+        let cut_in_r2 = start_r2 + 37;
+        fs::write(&path, &full[..cut_in_r2]).unwrap();
+        let (recovered, report) = OpLogFile::open(&path).unwrap();
+        assert_eq!(recovered.records(), &[r0, r1]);
+        assert_eq!(report.discarded_tail_bytes, 37);
+        assert_eq!(report.discarded_tail_offset, start_r2 as u64);
+        let sidecar = report.sidecar.unwrap();
+        assert_eq!(fs::read(&sidecar).unwrap(), &full[start_r2..cut_in_r2]);
+        fs::remove_file(sidecar).unwrap();
+    }
+
+    #[test]
+    fn append_batch_rolls_back_on_write_and_sync_failure() {
+        use std::io::{self, Seek, SeekFrom, Write};
+
+        struct FaultIo {
+            file: File,
+            fail_write_after: Option<usize>,
+            fail_sync_once: bool,
+            fail_truncate: bool,
+        }
+
+        impl frames::AppendIo for FaultIo {
+            fn seek_to(&mut self, offset: u64) -> io::Result<()> {
+                self.file.seek(SeekFrom::Start(offset)).map(|_| ())
+            }
+
+            fn write_frame(&mut self, frame: &[u8]) -> io::Result<()> {
+                if let Some(keep) = self.fail_write_after.take() {
+                    self.file.write_all(&frame[..keep])?;
+                    return Err(io::Error::other("injected write failure"));
+                }
+                self.file.write_all(frame)
+            }
+
+            fn sync_data(&mut self) -> io::Result<()> {
+                if self.fail_sync_once {
+                    self.fail_sync_once = false;
+                    return Err(io::Error::other("injected sync failure"));
+                }
+                self.file.sync_data()
+            }
+
+            fn truncate(&mut self, len: u64) -> io::Result<()> {
+                if self.fail_truncate {
+                    return Err(io::Error::other("injected truncate failure"));
+                }
+                self.file.set_len(len)
+            }
+        }
+
+        let dir = TestDir::new("oplog-batch-fault");
+        let path = log_path(&dir);
+        let (mut log, _) = OpLogFile::open(&path).unwrap();
+        log.append(&record(0)).unwrap();
+        let baseline_end = log.end;
+        let baseline_bytes = fs::read(&path).unwrap();
+
+        // 1. Write failure after partial bytes rolls back to baseline_end.
+        let file = log.file.take().unwrap();
+        let mut fault = FaultIo {
+            file,
+            fail_write_after: Some(64),
+            fail_sync_once: false,
+            fail_truncate: false,
+        };
+        let err = log
+            .append_batch_with_io(&mut fault, &[record(1), record(2)])
+            .unwrap_err();
+        assert!(matches!(err, KernelError::Io(_)));
+        assert_eq!(log.end, baseline_end);
+        assert_eq!(log.records(), &[record(0)]);
+        assert_eq!(fs::read(&path).unwrap(), baseline_bytes);
+
+        // 2. Sync failure after full write rolls back to baseline_end.
+        fault.fail_sync_once = true;
+        let err = log
+            .append_batch_with_io(&mut fault, &[record(1), record(2)])
+            .unwrap_err();
+        assert!(matches!(err, KernelError::Io(_)));
+        assert_eq!(log.end, baseline_end);
+        assert_eq!(log.records(), &[record(0)]);
+        assert_eq!(fs::read(&path).unwrap(), baseline_bytes);
+
+        // 3. Subsequent clean batch succeeds after durable rollback.
+        log.append_batch_with_io(&mut fault, &[record(1), record(2)])
+            .unwrap();
+        assert_eq!(log.records(), &[record(0), record(1), record(2)]);
+
+        // 4. Rollback failure poisons append_state.
+        let pre_poison_records = log.records().to_vec();
+        fault.fail_sync_once = true;
+        fault.fail_truncate = true;
+        let err = log
+            .append_batch_with_io(&mut fault, &[record(3), record(4)])
+            .unwrap_err();
+        assert!(matches!(err, KernelError::AppendRollbackUncertain { .. }));
+        assert_eq!(log.records(), pre_poison_records);
+        let err = log
+            .append_batch_with_io(&mut fault, &[record(5)])
+            .unwrap_err();
+        assert!(matches!(err, KernelError::AppendStateUncertain));
+        log.file = Some(fault.file);
     }
 }

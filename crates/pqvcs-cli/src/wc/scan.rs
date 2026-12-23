@@ -350,6 +350,19 @@ pub(crate) fn scan_revision_with_store_at(
     scan_revision_with_store_and_preserved(repo, idx, include, &[], scan_store, change_time, None)
 }
 
+/// [`scan_revision`] over a caller-supplied object store, reusing cached
+/// [`BridgeContext`] state. Objects written while scanning remain the caller's
+/// responsibility; no batch is finished here.
+pub(crate) fn scan_revision_with_store_and_context(
+    repo: &Repo,
+    idx: &OpIndex,
+    include: &[Vec<u8>],
+    scan_store: &dyn ObjectStore,
+    ctx: Option<&mut crate::commands::BridgeContext>,
+) -> Result<RevisionScan, CliError> {
+    scan_revision_with_store_and_preserved(repo, idx, include, &[], scan_store, None, ctx)
+}
+
 fn scan_revision_with_store_and_preserved(
     repo: &Repo,
     idx: &OpIndex,
