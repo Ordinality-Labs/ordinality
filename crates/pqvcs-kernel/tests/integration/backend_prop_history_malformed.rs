@@ -62,7 +62,7 @@ fn breakage() -> impl Strategy<Value = Breakage> {
         Just(Breakage::ViewUnsorted),
         Just(Breakage::ViewRepeated),
         prop_oneof![0usize..16, 17usize..40].prop_map(Breakage::ChangeIdLength),
-        prop_oneof![Just(0u64), 4u64..].prop_map(Breakage::ConflictOrigin),
+        prop_oneof![Just(0u64), 5u64..].prop_map(Breakage::ConflictOrigin),
         (0usize..3).prop_map(Breakage::SideAbsentWithId),
         (0usize..3, 1u64..=5).prop_map(|(i, k)| Breakage::SideKindWithoutId(i, k)),
         (0usize..3, prop_oneof![Just(5u64), 7u64..]).prop_map(|(i, k)| Breakage::SideBadKind(i, k)),

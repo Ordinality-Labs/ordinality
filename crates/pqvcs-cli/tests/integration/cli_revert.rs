@@ -389,11 +389,17 @@ fn revert_single_save_inside_agent_run_preserves_other_run_saves() {
     let _r0 = save_repo(&ord, "init files");
 
     // Run an agent that makes two separate `ord save` calls inside one Agent_Run.
-    let ord_bin = env!("CARGO_BIN_EXE_ord");
-    let script = format!(
-        "printf 'a1\\n' > a.txt && \"{ord_bin}\" save -m 'agent save 1' && printf 'b1\\n' > b.txt && \"{ord_bin}\" save -m 'agent save 2'"
-    );
-    let out = ord.run(["agent", "--", "sh", "-c", &script]);
+    let ord_bin = crate::common::binary();
+    let script = "printf 'a1\\n' > a.txt && \"$1\" save -m 'agent save 1' && printf 'b1\\n' > b.txt && \"$1\" save -m 'agent save 2'";
+    let out = ord.run([
+        "agent",
+        "--",
+        "sh",
+        "-c",
+        script,
+        "--",
+        ord_bin.to_str().expect("utf-8 ord binary path"),
+    ]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
 
     // Locate the first save created during the agent run.

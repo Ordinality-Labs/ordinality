@@ -66,6 +66,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "rebase",
     "merge",
     "duplicate",
+    "revert",
     "resolve",
     "restore",
     "undo",
