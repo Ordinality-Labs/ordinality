@@ -13,10 +13,13 @@ use std::io::{self, Read as _};
 
 use fastcdc::v2020::{self, FastCDC, Normalization, StreamCDC};
 
-use crate::encoding::{Canonical, DomainTag, Encoder};
+use crate::encoding::{Canonical, DomainTag};
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
-use crate::object::{check_object, decode_content_borrowed, Blob, Chunk, FileManifest, ObjectKind};
+use crate::object::{
+    check_object, decode_content_slice, encode_content, has_tag, Blob, Chunk, FileManifest,
+    ObjectKind,
+};
 use crate::store::{try_map_parallel, ObjectStore};
 
 /// Maximum number of chunks processed in one parallel batch window.
@@ -24,6 +27,10 @@ const MAX_BATCH_CHUNKS: usize = 64;
 
 /// Soft byte cap per parallel batch window to keep peak memory bounded.
 const MAX_BATCH_BYTES: u64 = 32 << 20;
+
+/// Upper bound on the upfront reservation in [`read_file`] after the first
+/// chunk resolves. Larger valid files grow via per-chunk `try_reserve`.
+const INITIAL_READ_RESERVE_CAP: usize = 64 << 20;
 
 /// Files of this many bytes or more are chunked (Requirement 4.1, 4.2).
 pub const CHUNK_THRESHOLD: u64 = 1 << 20;
@@ -109,9 +116,7 @@ impl ChunkerParams {
 
 /// Encodes `content` as a [`Chunk`] without copying it into a `Chunk` first.
 fn encode_chunk(content: &[u8]) -> Result<Vec<u8>, KernelError> {
-    let mut e = Encoder::new(DomainTag::CHUNK);
-    e.bytes(content);
-    e.finish()
+    encode_content(DomainTag::CHUNK, content)
 }
 
 /// Stores encoded bytes and checks the store named them with `alg`.
@@ -184,9 +189,7 @@ pub fn store_file(
     let total_length = u64::try_from(data.len())
         .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
     if total_length < CHUNK_THRESHOLD {
-        let mut e = Encoder::new(Blob::TAG);
-        e.bytes(data);
-        return put_with(store, alg, &e.finish()?);
+        return put_with(store, alg, &encode_content(Blob::TAG, data)?);
     }
     // validate() checked every size fits the crate's usize limits.
     let size = |v: u32| usize::try_from(v).map_err(|_| KernelError::InvalidParams("chunker size"));
@@ -310,9 +313,7 @@ pub fn store_file_reader<R: io::Read>(
     if prefix.len() < threshold {
         let total_length = u64::try_from(prefix.len())
             .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
-        let mut e = Encoder::new(Blob::TAG);
-        e.bytes(&prefix);
-        let id = put_with(store, alg, &e.finish()?)?;
+        let id = put_with(store, alg, &encode_content(Blob::TAG, &prefix)?)?;
         return Ok((id, total_length));
     }
     let size = |v: u32| usize::try_from(v).map_err(|_| KernelError::InvalidParams("chunker size"));
@@ -428,12 +429,76 @@ fn validate_manifest_for_read(id: &ObjectId, manifest: &FileManifest) -> Result<
 /// Decodes a `Blob` or `Chunk` without copying its payload, returning the
 /// `(start, end)` byte offsets of the payload inside `encoded`.
 fn content_bounds(encoded: &[u8], tag: DomainTag) -> Result<(usize, usize), KernelError> {
-    let content = decode_content_borrowed(encoded, tag)?;
+    let content = decode_content_slice(encoded, tag)?;
     let start = encoded
         .len()
         .checked_sub(content.len())
         .ok_or(KernelError::InvalidParams("decoded payload exceeds input"))?;
     Ok((start, encoded.len()))
+}
+
+fn read_manifest_file(
+    store: &dyn ObjectStore,
+    id: &ObjectId,
+    manifest: &FileManifest,
+) -> Result<Vec<u8>, KernelError> {
+    validate_manifest_for_read(id, manifest)?;
+    if manifest.total_length > isize::MAX as u64 {
+        return Err(KernelError::InvalidParams("file cannot fit in memory"));
+    }
+    let bad = || KernelError::Integrity(id.clone());
+    // Wait until the first chunk resolves and passes verification before reserving,
+    // and bound the initial reservation so hostile manifests cannot trigger huge allocations.
+    let mut out = Vec::new();
+    let mut total: u64 = 0;
+    let mut append_chunk = |encoded_chunk: &[u8], len: u64| -> Result<(), KernelError> {
+        let content = decode_content_slice(encoded_chunk, Chunk::TAG)?;
+        if u64::try_from(content.len()).ok() != Some(len) {
+            return Err(bad());
+        }
+        total = total.checked_add(len).ok_or_else(bad)?;
+        if total > manifest.total_length {
+            return Err(bad());
+        }
+        if out.is_empty() {
+            if let Ok(target) = usize::try_from(manifest.total_length) {
+                let _ = out.try_reserve_exact(target.min(INITIAL_READ_RESERVE_CAP));
+            }
+        }
+        out.try_reserve(content.len())
+            .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
+        out.extend_from_slice(content);
+        Ok(())
+    };
+    match manifest.chunks.as_slice() {
+        [] => {}
+        [(chunk_id, len)] => {
+            let chunk_encoded = store.get(chunk_id)?;
+            append_chunk(&chunk_encoded, *len)?;
+        }
+        mut remaining => {
+            while !remaining.is_empty() {
+                let take = next_window_len(remaining, |(_, len)| *len);
+                let Some((window, rest)) = remaining.split_at_checked(take) else {
+                    break;
+                };
+                remaining = rest;
+                let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
+                let fetched = store.get_batch(&ids)?;
+                if fetched.len() != window.len() {
+                    return Err(bad());
+                }
+                for ((_, len), encoded_chunk) in window.iter().zip(fetched) {
+                    append_chunk(&encoded_chunk, *len)?;
+                }
+            }
+        }
+    }
+    if total == manifest.total_length {
+        Ok(out)
+    } else {
+        Err(bad())
+    }
 }
 
 enum FileReaderState<'a> {
@@ -611,6 +676,37 @@ pub fn open_file<'a>(
     id: &ObjectId,
 ) -> Result<FileReader<'a>, KernelError> {
     let encoded = store.get(id)?;
+    if has_tag(&encoded, Blob::TAG) {
+        let (start, end) = content_bounds(&encoded, Blob::TAG)?;
+        let total_length = u64::try_from(end.saturating_sub(start))
+            .map_err(|_| KernelError::InvalidParams("file longer than u64::MAX bytes"))?;
+        return Ok(FileReader {
+            total_length,
+            state: FileReaderState::Blob {
+                encoded,
+                end,
+                pos: start,
+            },
+        });
+    }
+    if has_tag(&encoded, FileManifest::TAG) {
+        let manifest = FileManifest::decode(&encoded)?;
+        validate_manifest_for_read(id, &manifest)?;
+        let total_length = manifest.total_length;
+        return Ok(FileReader {
+            total_length,
+            state: FileReaderState::Manifest {
+                store,
+                manifest_id: id.clone(),
+                manifest,
+                next_chunk: 0,
+                current_encoded: Vec::new(),
+                end: 0,
+                pos: 0,
+                bytes_read: 0,
+            },
+        });
+    }
     match check_object(&encoded)? {
         ObjectKind::Blob => {
             let (start, end) = content_bounds(&encoded, Blob::TAG)?;
@@ -709,74 +805,30 @@ pub fn read_file_prefix(
 /// chunks, or don't add up to its total length, is [`KernelError::Integrity`]
 /// for the manifest.
 pub fn read_file(store: &dyn ObjectStore, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-    let reader = open_file(store, id)?;
-    if reader.total_length() > isize::MAX as u64 {
-        return Err(KernelError::InvalidParams("file cannot fit in memory"));
+    let encoded = store.get(id)?;
+    if has_tag(&encoded, Blob::TAG) {
+        return Ok(Blob::decode(&encoded)?.content);
     }
-    match reader.state {
-        FileReaderState::Blob { encoded, end, pos } => {
-            Ok(encoded.get(pos..end).unwrap_or_default().to_vec())
+    if has_tag(&encoded, FileManifest::TAG) {
+        let manifest = FileManifest::decode(&encoded)?;
+        return read_manifest_file(store, id, &manifest);
+    }
+    match check_object(&encoded)? {
+        ObjectKind::Blob => Ok(Blob::decode(&encoded)?.content),
+        ObjectKind::FileManifest => {
+            let manifest = FileManifest::decode(&encoded)?;
+            read_manifest_file(store, id, &manifest)
         }
-        FileReaderState::Manifest {
-            manifest_id,
-            manifest,
-            ..
-        } => {
-            let bad = || KernelError::Integrity(manifest_id.clone());
-            // Grow as chunks arrive: the manifest's lengths are not trusted for allocation.
-            let mut out = Vec::new();
-            let mut total: u64 = 0;
-            match manifest.chunks.as_slice() {
-                [] => {}
-                [(chunk_id, len)] => {
-                    let encoded_chunk = store.get(chunk_id)?;
-                    let content = decode_content_borrowed(&encoded_chunk, Chunk::TAG)?;
-                    if u64::try_from(content.len()).ok() != Some(*len) {
-                        return Err(bad());
-                    }
-                    total = total.checked_add(*len).ok_or_else(bad)?;
-                    if total > manifest.total_length {
-                        return Err(bad());
-                    }
-                    out.try_reserve(content.len())
-                        .map_err(|_| KernelError::InvalidParams("file cannot fit in memory"))?;
-                    out.extend_from_slice(content);
-                }
-                mut remaining => {
-                    while !remaining.is_empty() {
-                        let take = next_window_len(remaining, |(_, len)| *len);
-                        let Some((window, rest)) = remaining.split_at_checked(take) else {
-                            break;
-                        };
-                        remaining = rest;
-                        let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
-                        let fetched = store.get_batch(&ids)?;
-                        if fetched.len() != window.len() {
-                            return Err(bad());
-                        }
-                        for ((_, len), encoded_chunk) in window.iter().zip(fetched) {
-                            let content = decode_content_borrowed(&encoded_chunk, Chunk::TAG)?;
-                            if u64::try_from(content.len()).ok() != Some(*len) {
-                                return Err(bad());
-                            }
-                            total = total.checked_add(*len).ok_or_else(bad)?;
-                            if total > manifest.total_length {
-                                return Err(bad());
-                            }
-                            out.try_reserve(content.len()).map_err(|_| {
-                                KernelError::InvalidParams("file cannot fit in memory")
-                            })?;
-                            out.extend_from_slice(content);
-                        }
-                    }
-                }
-            }
-            if total == manifest.total_length {
-                Ok(out)
-            } else {
-                Err(bad())
-            }
-        }
+        ObjectKind::Chunk => Err(KernelError::InvalidParams("object is a chunk, not a file")),
+        ObjectKind::Tree | ObjectKind::Change | ObjectKind::View | ObjectKind::Conflict => Err(
+            KernelError::InvalidParams("object is a history object, not a file"),
+        ),
+        ObjectKind::GitCommit | ObjectKind::GitSync | ObjectKind::GitLink => Err(
+            KernelError::InvalidParams("object is a Git bridge object, not a file"),
+        ),
+        ObjectKind::AgentChangeWarrant => Err(KernelError::InvalidParams(
+            "object is a proof object, not a file",
+        )),
     }
 }
 
@@ -802,7 +854,7 @@ pub fn verify_chunk(
     if ObjectId::of_encoded(id.alg(), chunk_encoded) != *id {
         return Err(KernelError::Integrity(id.clone()));
     }
-    let content = decode_content_borrowed(chunk_encoded, Chunk::TAG)?;
+    let content = decode_content_slice(chunk_encoded, Chunk::TAG)?;
     if u64::try_from(content.len()).ok() == Some(*len) {
         Ok(())
     } else {
@@ -811,4 +863,5 @@ pub fn verify_chunk(
 }
 
 #[cfg(test)]
+#[path = "chunk_tests.rs"]
 mod tests;

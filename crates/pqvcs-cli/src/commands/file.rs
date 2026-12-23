@@ -32,8 +32,8 @@ use super::file_diff::match_lines;
 use super::file_search::{is_binary_content, PatternMatcher, BINARY_SNIFF_LEN};
 use super::integrate::load_change;
 use super::log::{
-    format_time, hex_prefix, io_err, open_index, prefix, print, print_paged, warn_unreadable_key,
-    Listing, CHANGE_PREFIX, HEX_PREFIX,
+    format_time, hex_prefix, io_err, prefix, print, print_paged, warn_unreadable_key, Listing,
+    CHANGE_PREFIX, HEX_PREFIX,
 };
 use super::tree_path;
 use super::RunContext;
@@ -139,7 +139,7 @@ pub fn annotate(args: &FileAnnotateArgs, ctx: &RunContext) -> Result<(), CliErro
     };
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let mut listing =
         Listing::open_with_presentation(&repo, &idx, warn_unreadable_key, ctx.presentation())?;
@@ -340,7 +340,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
 pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let names = tree_path::repo_names(repo.root(), ctx.work_dir(), &args.path)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(repo.store(), &rev_id)?;
@@ -374,7 +374,7 @@ pub fn show(args: &FileShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 pub fn list(args: &FileListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(repo.store(), &rev_id)?;
@@ -431,7 +431,7 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     let matcher = PatternMatcher::compile(&args.pattern, args.fixed_strings, args.ignore_case)?;
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
-    let idx = open_index(&repo)?;
+    let idx = super::open_index_read_only(&repo)?;
     crate::git::import::warn_if_git_stale(&repo, &idx);
     let rev_id = resolve_revision(&repo, &idx, args.revision.as_deref())?;
     let change = load_change(repo.store(), &rev_id)?;

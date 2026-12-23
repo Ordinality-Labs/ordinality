@@ -303,6 +303,306 @@ fn manifests_must_have_known_parameters_and_lengths() {
     }
 }
 
+#[test]
+fn encode_chunk_pre_sizes_exact_wire_output() {
+    let content = filler(8192);
+    let encoded = encode_chunk(&content).unwrap();
+    let via_struct = Chunk {
+        content: content.clone(),
+    }
+    .encode()
+    .unwrap();
+    assert_eq!(encoded, via_struct);
+    assert_eq!(encoded.capacity(), encoded.len());
+}
+
+#[test]
+fn read_file_missing_chunk_after_first_valid_chunk_fails_cleanly() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let params = ChunkerParams::default();
+    let len = u64::from(params.max);
+    let first_data = filler(params.max as usize);
+    let first_id = store.put(&encode_chunk(&first_data).unwrap()).unwrap();
+    let missing_id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"missing second chunk");
+
+    let mut chunks = vec![(first_id, len)];
+    // Declare > 64 MiB total with repeated missing chunks after the valid first chunk.
+    chunks.resize(128, (missing_id.clone(), len));
+    let manifest = FileManifest {
+        chunker_id: CHUNKER_ID.into(),
+        params,
+        total_length: len * (chunks.len() as u64),
+        chunks,
+    };
+    let manifest_id = store.put(&manifest.encode().unwrap()).unwrap();
+    assert!(matches!(
+        read_file(&store, &manifest_id),
+        Err(KernelError::NotFound(ref found)) if *found == missing_id
+    ));
+}
+
+#[test]
+fn read_file_and_verify_chunk_report_malformed_encodings() {
+    use crate::error::DecodeError;
+
+    struct RawStore(Vec<u8>);
+    impl ObjectStore for RawStore {
+        fn put(&self, _encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            unimplemented!()
+        }
+        fn get(&self, _id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            Ok(self.0.clone())
+        }
+        fn contains(&self, _id: &ObjectId) -> Result<bool, KernelError> {
+            Ok(true)
+        }
+    }
+
+    let dummy_id = ObjectId::of_encoded(HashAlgorithm::Sha384, b"dummy");
+    assert!(matches!(
+        read_file(&RawStore(b"pqvcs/blob".to_vec()), &dummy_id),
+        Err(KernelError::Decode(DecodeError::Truncated))
+    ));
+    assert!(matches!(
+        read_file(&RawStore(b"pqvcs/unknown/v1\0".to_vec()), &dummy_id),
+        Err(KernelError::Decode(DecodeError::UnknownRecord { .. }))
+    ));
+    assert!(matches!(
+        read_file(
+            &RawStore(b"pqvcs/blob/v1\0\xff\xff\xff\xff".to_vec()),
+            &dummy_id
+        ),
+        Err(KernelError::Decode(DecodeError::LengthExceedsInput))
+    ));
+    let mut trailing_blob = encode_content(Blob::TAG, b"hi").unwrap();
+    trailing_blob.push(0);
+    assert!(matches!(
+        read_file(&RawStore(trailing_blob), &dummy_id),
+        Err(KernelError::Decode(DecodeError::TrailingBytes))
+    ));
+
+    // verify_chunk rejects malformed chunk bytes even when their hash matches the manifest.
+    let mut trailing_chunk = encode_chunk(&filler(MIB)).unwrap();
+    trailing_chunk.push(0);
+    let trailing_id = ObjectId::of_encoded(HashAlgorithm::Sha384, &trailing_chunk);
+    let manifest = FileManifest {
+        chunker_id: CHUNKER_ID.into(),
+        params: ChunkerParams::default(),
+        total_length: MIB as u64,
+        chunks: vec![(trailing_id, MIB as u64)],
+    };
+    assert!(matches!(
+        verify_chunk(&manifest, 0, &trailing_chunk),
+        Err(KernelError::Decode(DecodeError::TrailingBytes))
+    ));
+
+    let oversized_chunk = b"pqvcs/chunk/v1\0\xff\xff\xff\xff";
+    let oversized_id = ObjectId::of_encoded(HashAlgorithm::Sha384, oversized_chunk);
+    let manifest_oversized = FileManifest {
+        chunker_id: CHUNKER_ID.into(),
+        params: ChunkerParams::default(),
+        total_length: MIB as u64,
+        chunks: vec![(oversized_id, MIB as u64)],
+    };
+    assert!(matches!(
+        verify_chunk(&manifest_oversized, 0, oversized_chunk),
+        Err(KernelError::Decode(DecodeError::LengthExceedsInput))
+    ));
+}
+
+#[test]
+fn store_and_read_file_work_with_non_sync_store_and_fs_batch() {
+    use std::cell::RefCell;
+
+    struct NonSyncStore {
+        inner: MemoryStore,
+        puts: RefCell<usize>,
+        gets: RefCell<usize>,
+    }
+
+    impl ObjectStore for NonSyncStore {
+        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+            *self.puts.borrow_mut() += 1;
+            self.inner.put(encoded)
+        }
+
+        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+            *self.gets.borrow_mut() += 1;
+            self.inner.get(id)
+        }
+
+        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+            self.inner.contains(id)
+        }
+    }
+
+    let data = filler(3 * MIB);
+    let params = ChunkerParams::default();
+    let non_sync = NonSyncStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        puts: RefCell::new(0),
+        gets: RefCell::new(0),
+    };
+    let id = store_file(&non_sync, HashAlgorithm::Sha384, &data, &params).unwrap();
+    assert!(*non_sync.puts.borrow() > 2);
+    assert_eq!(read_file(&non_sync, &id).unwrap(), data);
+    assert!(*non_sync.gets.borrow() > 2);
+
+    // Bit-for-bit identical ObjectId with MemoryStore and FsStoreBatch.
+    let mem = MemoryStore::new(HashAlgorithm::Sha384);
+    assert_eq!(
+        store_file(&mem, HashAlgorithm::Sha384, &data, &params).unwrap(),
+        id
+    );
+    assert_eq!(read_file(&mem, &id).unwrap(), data);
+
+    let dir = crate::store::test_dir::TestDir::new("chunk-fs-batch");
+    let fs_store = crate::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let batch = fs_store.batch();
+    assert_eq!(
+        store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap(),
+        id
+    );
+    batch.finish().unwrap();
+    assert_eq!(read_file(&fs_store, &id).unwrap(), data);
+}
+
+#[test]
+fn read_file_reports_deterministic_integrity_and_not_found_in_parallel_batches() {
+    let dir = crate::store::test_dir::TestDir::new("chunk-parallel-errors");
+    let store = crate::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
+    let data = filler(3 * MIB);
+    let params = ChunkerParams::default();
+    let batch = store.batch();
+    let id = store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap();
+    batch.finish().unwrap();
+
+    let manifest = FileManifest::decode(&store.get(&id).unwrap()).unwrap();
+    assert!(manifest.chunks.len() >= 4);
+
+    // Corrupt chunk 2 and chunk 3: chunk 2 must be reported deterministically.
+    let c2 = &manifest.chunks[2].0;
+    let c3 = &manifest.chunks[3].0;
+    for cid in [c2, c3] {
+        let path = store.object_path(cid);
+        let mut bytes = std::fs::read(&path).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+    }
+    let err = read_file(&store, &id).unwrap_err();
+    assert!(
+        matches!(err, KernelError::Integrity(ref bad_id) if bad_id == c2),
+        "expected Integrity({c2}), got {err:?}"
+    );
+
+    // Remove chunk 1: chunk 1 NotFound must precede chunk 2 Integrity.
+    let c1 = &manifest.chunks[1].0;
+    std::fs::remove_file(store.object_path(c1)).unwrap();
+    let err = read_file(&store, &id).unwrap_err();
+    assert!(
+        matches!(err, KernelError::NotFound(ref missing_id) if missing_id == c1),
+        "expected NotFound({c1}), got {err:?}"
+    );
+}
+
+#[test]
+fn read_file_and_verify_chunk_enforce_manifest_bounds() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let params = ChunkerParams::default();
+    let min = params.min as usize;
+    let max = params.max as usize;
+
+    // 16 chunks of `params.min` (1 MiB) plus one final shorter chunk (100 B)
+    // sits right on the `floor(total_length / params.min) + 1` boundary.
+    let min_chunk_bytes = encode_chunk(&filler(min)).unwrap();
+    let min_cid = store.put(&min_chunk_bytes).unwrap();
+    let tail_chunk_bytes = encode_chunk(&filler(100)).unwrap();
+    let tail_cid = store.put(&tail_chunk_bytes).unwrap();
+
+    let mut boundary_chunks = vec![(min_cid.clone(), min as u64); 16];
+    boundary_chunks.push((tail_cid.clone(), 100));
+    let boundary_manifest = FileManifest {
+        chunker_id: CHUNKER_ID.into(),
+        params,
+        total_length: MIB as u64 + 100,
+        chunks: boundary_chunks,
+    };
+    let boundary_id = store.put(&boundary_manifest.encode().unwrap()).unwrap();
+    assert_eq!(read_file(&store, &boundary_id).unwrap().len(), MIB + 100);
+    verify_chunk(&boundary_manifest, 0, &min_chunk_bytes).unwrap();
+    verify_chunk(&boundary_manifest, 16, &tail_chunk_bytes).unwrap();
+
+    // One more chunk exceeds `floor(total_length / params.min) + 1`:
+    // both read_file and verify_chunk reject with InvalidParams.
+    let half_min = (min / 2) as u64;
+    let too_many = FileManifest {
+        chunker_id: CHUNKER_ID.into(),
+        params,
+        total_length: MIB as u64,
+        chunks: vec![(min_cid.clone(), half_min); 32],
+    };
+    let too_many_id = store.put(&too_many.encode().unwrap()).unwrap();
+    assert!(matches!(
+        read_file(&store, &too_many_id),
+        Err(KernelError::InvalidParams(_))
+    ));
+    assert!(matches!(
+        verify_chunk(&too_many, 0, &min_chunk_bytes),
+        Err(KernelError::InvalidParams(_))
+    ));
+
+    // A declared chunk length above `params.max`:
+    // read_file rejects with Integrity(manifest_id) before fetching chunks;
+    // verify_chunk rejects with InvalidParams (not Integrity for the chunk).
+    let over_max_chunk = encode_chunk(&filler(max + 1)).unwrap();
+    let over_max_cid = store.put(&over_max_chunk).unwrap();
+    let over_max = FileManifest {
+        chunker_id: CHUNKER_ID.into(),
+        params,
+        total_length: (max + 1) as u64,
+        chunks: vec![(over_max_cid, (max + 1) as u64)],
+    };
+    let over_max_id = store.put(&over_max.encode().unwrap()).unwrap();
+    assert!(matches!(
+        read_file(&store, &over_max_id),
+        Err(KernelError::Integrity(ref found)) if *found == over_max_id
+    ));
+    assert!(matches!(
+        verify_chunk(&over_max, 0, &over_max_chunk),
+        Err(KernelError::InvalidParams(_))
+    ));
+
+    // Inconsistent declared length sum (both under-sum and over-sum):
+    // read_file rejects with Integrity(manifest_id); verify_chunk rejects with InvalidParams.
+    let full_chunk = encode_chunk(&filler(max)).unwrap();
+    let full_cid = store.put(&full_chunk).unwrap();
+    for (chunk_len, total_length) in [(max as u64 - 1, max as u64), (max as u64, max as u64 + 1)] {
+        let bad_sum = FileManifest {
+            chunker_id: CHUNKER_ID.into(),
+            params,
+            total_length,
+            chunks: vec![(full_cid.clone(), chunk_len)],
+        };
+        let bad_sum_id = store.put(&bad_sum.encode().unwrap()).unwrap();
+        assert!(matches!(
+            read_file(&store, &bad_sum_id),
+            Err(KernelError::Integrity(ref found)) if *found == bad_sum_id
+        ));
+        assert!(matches!(
+            verify_chunk(&bad_sum, 0, &full_chunk),
+            Err(KernelError::InvalidParams(_))
+        ));
+    }
+
+    // Known non-file object kinds (e.g., M2 Tree) fail read_file with InvalidParams.
+    let tree = crate::history::Tree::new(vec![]).unwrap();
+    let tree_id = store.put(&tree.encode().unwrap()).unwrap();
+    assert!(matches!(
+        read_file(&store, &tree_id),
+        Err(KernelError::InvalidParams(_))
+    ));
+}
+
 /// A reader that yields at most `step` bytes per `read` call and injects
 /// occasional `Interrupted` errors to exercise short-read handling.
 struct ShortReader<'a> {
@@ -473,8 +773,8 @@ fn streaming_readers_detect_corrupted_chunks_and_bad_manifests() {
         chunks: vec![(cid.clone(), MIB as u64 - 1)],
     };
     let bad_id = store.put(&wrong_chunk_len.encode().unwrap()).unwrap();
-    // Wait: total_length = MIB - 1 is under CHUNK_THRESHOLD so InvalidParams;
-    // test wrong chunk length above CHUNK_THRESHOLD:
+    // total_length = MIB - 1 is under CHUNK_THRESHOLD so InvalidParams;
+    // test wrong chunk length above CHUNK_THRESHOLD below.
     assert!(matches!(
         open_file(&store, &bad_id),
         Err(KernelError::InvalidParams(_))
@@ -506,197 +806,4 @@ fn streaming_readers_detect_corrupted_chunks_and_bad_manifests() {
         open_file(&store, &trunc_id),
         Err(KernelError::Integrity(ref i)) if *i == trunc_id
     ));
-}
-
-#[test]
-fn read_file_and_verify_chunk_enforce_manifest_bounds() {
-    let store = MemoryStore::new(HashAlgorithm::Sha384);
-    let params = ChunkerParams::default();
-    let min = params.min as usize;
-    let max = params.max as usize;
-
-    // 16 chunks of `params.min` (1 MiB) plus one final shorter chunk (100 B)
-    // sits right on the `floor(total_length / params.min) + 1` boundary.
-    let min_chunk_bytes = encode_chunk(&filler(min)).unwrap();
-    let min_cid = store.put(&min_chunk_bytes).unwrap();
-    let tail_chunk_bytes = encode_chunk(&filler(100)).unwrap();
-    let tail_cid = store.put(&tail_chunk_bytes).unwrap();
-
-    let mut boundary_chunks = vec![(min_cid.clone(), min as u64); 16];
-    boundary_chunks.push((tail_cid.clone(), 100));
-    let boundary_manifest = FileManifest {
-        chunker_id: CHUNKER_ID.into(),
-        params,
-        total_length: MIB as u64 + 100,
-        chunks: boundary_chunks,
-    };
-    let boundary_id = store.put(&boundary_manifest.encode().unwrap()).unwrap();
-    assert_eq!(read_file(&store, &boundary_id).unwrap().len(), MIB + 100);
-    verify_chunk(&boundary_manifest, 0, &min_chunk_bytes).unwrap();
-    verify_chunk(&boundary_manifest, 16, &tail_chunk_bytes).unwrap();
-
-    // One more chunk exceeds `floor(total_length / params.min) + 1`:
-    // both read_file and verify_chunk reject with InvalidParams.
-    let half_min = (min / 2) as u64;
-    let too_many = FileManifest {
-        chunker_id: CHUNKER_ID.into(),
-        params,
-        total_length: MIB as u64,
-        chunks: vec![(min_cid.clone(), half_min); 32],
-    };
-    let too_many_id = store.put(&too_many.encode().unwrap()).unwrap();
-    assert!(matches!(
-        read_file(&store, &too_many_id),
-        Err(KernelError::InvalidParams(_))
-    ));
-    assert!(matches!(
-        verify_chunk(&too_many, 0, &min_chunk_bytes),
-        Err(KernelError::InvalidParams(_))
-    ));
-
-    // A declared chunk length above `params.max`:
-    // read_file rejects with Integrity(manifest_id) before fetching chunks;
-    // verify_chunk rejects with InvalidParams (not Integrity for the chunk).
-    let over_max_chunk = encode_chunk(&filler(max + 1)).unwrap();
-    let over_max_cid = store.put(&over_max_chunk).unwrap();
-    let over_max = FileManifest {
-        chunker_id: CHUNKER_ID.into(),
-        params,
-        total_length: (max + 1) as u64,
-        chunks: vec![(over_max_cid, (max + 1) as u64)],
-    };
-    let over_max_id = store.put(&over_max.encode().unwrap()).unwrap();
-    assert!(matches!(
-        read_file(&store, &over_max_id),
-        Err(KernelError::Integrity(ref found)) if *found == over_max_id
-    ));
-    assert!(matches!(
-        verify_chunk(&over_max, 0, &over_max_chunk),
-        Err(KernelError::InvalidParams(_))
-    ));
-
-    // Inconsistent declared length sum (both under-sum and over-sum):
-    // read_file rejects with Integrity(manifest_id); verify_chunk rejects with InvalidParams.
-    let full_chunk = encode_chunk(&filler(max)).unwrap();
-    let full_cid = store.put(&full_chunk).unwrap();
-    for (chunk_len, total_length) in [(max as u64 - 1, max as u64), (max as u64, max as u64 + 1)] {
-        let bad_sum = FileManifest {
-            chunker_id: CHUNKER_ID.into(),
-            params,
-            total_length,
-            chunks: vec![(full_cid.clone(), chunk_len)],
-        };
-        let bad_sum_id = store.put(&bad_sum.encode().unwrap()).unwrap();
-        assert!(matches!(
-            read_file(&store, &bad_sum_id),
-            Err(KernelError::Integrity(ref found)) if *found == bad_sum_id
-        ));
-        assert!(matches!(
-            verify_chunk(&bad_sum, 0, &full_chunk),
-            Err(KernelError::InvalidParams(_))
-        ));
-    }
-
-    // Known non-file object kinds (e.g., M2 Tree) fail read_file with InvalidParams.
-    let tree = crate::history::Tree::new(vec![]).unwrap();
-    let tree_id = store.put(&tree.encode().unwrap()).unwrap();
-    assert!(matches!(
-        read_file(&store, &tree_id),
-        Err(KernelError::InvalidParams(_))
-    ));
-}
-
-#[test]
-fn store_and_read_file_work_with_non_sync_store_and_fs_batch() {
-    use std::cell::RefCell;
-
-    struct NonSyncStore {
-        inner: MemoryStore,
-        puts: RefCell<usize>,
-        gets: RefCell<usize>,
-    }
-
-    impl ObjectStore for NonSyncStore {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            *self.puts.borrow_mut() += 1;
-            self.inner.put(encoded)
-        }
-
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            *self.gets.borrow_mut() += 1;
-            self.inner.get(id)
-        }
-
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-    }
-
-    let data = filler(3 * MIB);
-    let params = ChunkerParams::default();
-    let non_sync = NonSyncStore {
-        inner: MemoryStore::new(HashAlgorithm::Sha384),
-        puts: RefCell::new(0),
-        gets: RefCell::new(0),
-    };
-    let id = store_file(&non_sync, HashAlgorithm::Sha384, &data, &params).unwrap();
-    assert!(*non_sync.puts.borrow() > 2);
-    assert_eq!(read_file(&non_sync, &id).unwrap(), data);
-    assert!(*non_sync.gets.borrow() > 2);
-
-    // Bit-for-bit identical ObjectId with MemoryStore and FsStoreBatch.
-    let mem = MemoryStore::new(HashAlgorithm::Sha384);
-    assert_eq!(
-        store_file(&mem, HashAlgorithm::Sha384, &data, &params).unwrap(),
-        id
-    );
-    assert_eq!(read_file(&mem, &id).unwrap(), data);
-
-    let dir = crate::store::test_dir::TestDir::new("chunk-fs-batch");
-    let fs_store = crate::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let batch = fs_store.batch();
-    assert_eq!(
-        store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap(),
-        id
-    );
-    batch.finish().unwrap();
-    assert_eq!(read_file(&fs_store, &id).unwrap(), data);
-}
-
-#[test]
-fn read_file_reports_deterministic_integrity_and_not_found_in_parallel_batches() {
-    let dir = crate::store::test_dir::TestDir::new("chunk-parallel-errors");
-    let store = crate::store::FsStore::new(dir.path(), HashAlgorithm::Sha384);
-    let data = filler(3 * MIB);
-    let params = ChunkerParams::default();
-    let batch = store.batch();
-    let id = store_file(&batch, HashAlgorithm::Sha384, &data, &params).unwrap();
-    batch.finish().unwrap();
-
-    let manifest = FileManifest::decode(&store.get(&id).unwrap()).unwrap();
-    assert!(manifest.chunks.len() >= 4);
-
-    // Corrupt chunk 2 and chunk 3: chunk 2 must be reported deterministically.
-    let c2 = &manifest.chunks[2].0;
-    let c3 = &manifest.chunks[3].0;
-    for cid in [c2, c3] {
-        let path = store.object_path(cid);
-        let mut bytes = std::fs::read(&path).unwrap();
-        *bytes.last_mut().unwrap() ^= 1;
-        std::fs::write(&path, &bytes).unwrap();
-    }
-    let err = read_file(&store, &id).unwrap_err();
-    assert!(
-        matches!(err, KernelError::Integrity(ref bad_id) if bad_id == c2),
-        "expected Integrity({c2}), got {err:?}"
-    );
-
-    // Remove chunk 1: chunk 1 NotFound must precede chunk 2 Integrity.
-    let c1 = &manifest.chunks[1].0;
-    std::fs::remove_file(store.object_path(c1)).unwrap();
-    let err = read_file(&store, &id).unwrap_err();
-    assert!(
-        matches!(err, KernelError::NotFound(ref missing_id) if missing_id == c1),
-        "expected NotFound({c1}), got {err:?}"
-    );
 }

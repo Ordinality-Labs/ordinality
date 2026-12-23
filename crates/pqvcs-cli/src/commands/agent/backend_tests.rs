@@ -1037,3 +1037,68 @@ fn changed_summary_by_run_aggregates_multi_step_binary_symlink_and_oversized() {
     );
     assert_eq!(timeline[3].op_type, op_type::RUN_END);
 }
+
+#[test]
+fn filter_changed_paths_handles_files_dirs_excludes_and_case_sensitivity() {
+    let changed: BTreeSet<Vec<u8>> = [
+        b"src/app.rs".to_vec(),
+        b"src/lib.rs".to_vec(),
+        b"Docs/Guide.md".to_vec(),
+        b"config.toml".to_vec(),
+    ]
+    .into_iter()
+    .collect();
+
+    // Directory prefix + exclude.
+    let filtered = filter_changed_paths(
+        &changed,
+        &[b"src".to_vec()],
+        &[b"src/lib.rs".to_vec()],
+        false,
+        "abcd",
+    )
+    .unwrap();
+    assert_eq!(filtered, BTreeSet::from([b"src/app.rs".to_vec()]));
+
+    // Empty include (`.`) matches all, minus exclude.
+    let filtered =
+        filter_changed_paths(&changed, &[Vec::new()], &[b"src".to_vec()], false, "abcd").unwrap();
+    assert_eq!(
+        filtered,
+        BTreeSet::from([b"Docs/Guide.md".to_vec(), b"config.toml".to_vec()])
+    );
+
+    // Requested path not changed by run errors clearly.
+    let err =
+        filter_changed_paths(&changed, &[b"missing.rs".to_vec()], &[], false, "abcd").unwrap_err();
+    assert!(matches!(
+        err,
+        CliError::PathNotChangedByRun { ref path, ref run }
+            if path == b"missing.rs" && run == "abcd"
+    ));
+
+    // Case-sensitive rejects wrong case; case-insensitive resolves unambiguously.
+    assert!(
+        filter_changed_paths(&changed, &[b"docs/guide.md".to_vec()], &[], false, "abcd",).is_err()
+    );
+    let ci =
+        filter_changed_paths(&changed, &[b"docs/guide.md".to_vec()], &[], true, "abcd").unwrap();
+    assert_eq!(ci, BTreeSet::from([b"Docs/Guide.md".to_vec()]));
+
+    // Case-insensitive rejects ambiguous spellings.
+    let ambiguous_changed: BTreeSet<Vec<u8>> = [b"Notes.txt".to_vec(), b"notes.txt".to_vec()]
+        .into_iter()
+        .collect();
+    let err = filter_changed_paths(
+        &ambiguous_changed,
+        &[b"NOTES.TXT".to_vec()],
+        &[],
+        true,
+        "abcd",
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, CliError::Kernel(KernelError::InvalidParams(msg)) if msg.contains("ambiguous")),
+        "unexpected error: {err:?}"
+    );
+}
