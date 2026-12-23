@@ -19,36 +19,20 @@ use std::thread;
 use pqvcs_cli::git::mapping;
 use pqvcs_cli::repo::Repo;
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{copy_dir_linking_objects, disk_files as read_disk_files, DiskSkip};
-use crate::common::{checked, inspect_read_only_clean, join, write_work, OrdHarness, Rng};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::common::git::{git_ok, ord_ok};
+use crate::common::{inspect_read_only_clean, join, load, write_work, OrdHarness, Rng};
+use crate::git_common::{git, init_git};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
 
 const A: &str = "a.txt";
 const B: &str = "dir/b.txt";
 const PATHS: [&str; 2] = [A, B];
 const MAIN: &str = "refs/heads/main";
-
-fn args(args: &[&str]) -> Vec<String> {
-    args.iter().map(ToString::to_string).collect()
-}
-
-fn git_ok(ord: &OrdHarness, argv: &[&str]) -> Vec<u8> {
-    checked(git(ord, argv), "git", &args(argv))
-}
-
-fn ord_ok(ord: &OrdHarness, argv: &[&str]) {
-    let mut command = ord.command(argv);
-    isolate_git(&mut command, ord);
-    command.env_remove("ORD_GIT");
-    checked(command.output().unwrap(), "ord", &args(argv));
-}
 
 fn remove_work(ord: &OrdHarness, path: &str) {
     match fs::remove_file(ord.work().join(path)) {
@@ -60,10 +44,6 @@ fn remove_work(ord: &OrdHarness, path: &str) {
 
 fn disk_files(root: &Path) -> FileState {
     read_disk_files(root, DiskSkip::RootSorAndGit)
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn files_in_view(repo: &Repo, view_id: &ObjectId) -> FileState {
@@ -651,10 +631,13 @@ fn run_case(seed: u64, template: &OrdHarness) -> bool {
     import_undo_count > 0
 }
 
-const GIT_UNDO_SHARD_OFFSET: usize = 0;
-
 fn undo_reaches_across_the_bridge_shard(shard: usize) {
-    let cases = crate::common::shard_indices_with_offset(cases(), shard, 8, GIT_UNDO_SHARD_OFFSET);
+    let cases = crate::common::shard_indices_with_offset(
+        cases(),
+        shard,
+        8,
+        crate::common::shard_offset("prop_git_undo"),
+    );
     if cases.is_empty() {
         return;
     }
