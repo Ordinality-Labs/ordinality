@@ -234,6 +234,14 @@ class GitHooksTest(unittest.TestCase):
 
     def hook_env(self, bin_dir, **values):
         env = os.environ.copy()
+        # The hooks treat OS=Windows_NT as a Windows host before they look at uname,
+        # which would defeat the tests' stubbed uname on a Windows runner.
+        env.pop("OS", None)
+        uname_value = self.tmp_root / "uname_value"
+        if os.name == "nt" and uname_value.exists():
+            # Git sh puts /usr/bin ahead of PATH, so a stub uname is never found there;
+            # an exported shell function takes priority over any executable.
+            env["BASH_FUNC_uname%%"] = f'() {{ cat "{shell_path(uname_value)}"; }}'
         env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
         for key, value in values.items():
             env[key] = shell_path(value)
@@ -1588,7 +1596,7 @@ class GitHooksTest(unittest.TestCase):
         write_text(self.repo / "src" / "lib.rs", "pub fn good() {}\n")
         failed = self.run_hook(".githooks/pre-commit", alt_env)
         self.assertNotEqual(failed.returncode, 0)
-        self.assertIn("src/lib.rs", failed.stdout + failed.stderr)
+        self.assertIn("src/lib.rs", (failed.stdout + failed.stderr).replace("\\", "/"))
         self.assertIn("FAILED [pre-commit]: rustfmt --check (staged .rs)", failed.stderr)
 
     def test_pre_commit_fails_open_to_cargo_fmt_all_on_uncertain_scope_or_config(self):
@@ -1794,6 +1802,11 @@ class GitHooksTest(unittest.TestCase):
         self.assertNotIn("ord-pre-commit-fmt-", combined)
         self.assertNotIn(tempfile.gettempdir(), combined)
 
+    @unittest.skipIf(
+        os.name == "nt",
+        "the rustfmt stub is a .cmd shim and cmd.exe caps a command line at 8191 chars, "
+        "below the hook's 24000-char chunks; real rustfmt.exe allows 32767. Linux CI covers it.",
+    )
     def test_pre_commit_chunks_rustfmt_command_lines_at_24000_chars(self):
         self.init_hook_repo()
         write_text(
@@ -2139,6 +2152,7 @@ class GitHooksTest(unittest.TestCase):
 
         def write_uname(value):
             write_executable(bin_dir / "uname", f"#!/bin/sh\nprintf '{value}\\n'\n")
+            write_text(self.tmp_root / "uname_value", f"{value}\n")
 
         # Linux host: editing scripts/check.ps1 skips Cargo; editing scripts/check.sh runs Cargo.
         write_uname("Linux")
@@ -2203,6 +2217,7 @@ class GitHooksTest(unittest.TestCase):
 
         def write_uname(value):
             write_executable(bin_dir / "uname", f"#!/bin/sh\nprintf '{value}\\n'\n")
+            write_text(self.tmp_root / "uname_value", f"{value}\n")
 
         # Commit editing only scripts/check.ps1
         write_text(self.repo / "scripts" / "check.ps1", "# windows check edit\n")
