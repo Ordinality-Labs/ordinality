@@ -814,6 +814,7 @@ fn assert_sor_not_written(f: &Fixture) {
         "checkout-pending",
         "config",
         "lock",
+        "lock.owner",
         "objects",
         "oplog",
         "runs",
