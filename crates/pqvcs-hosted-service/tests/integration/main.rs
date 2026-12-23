@@ -1,4 +1,4 @@
-//! Grouped integration test harness for `pqvcs-hosted-service`.
+//! Consolidated integration tests for `pqvcs-hosted-service`.
 
 mod support;
 
@@ -9,6 +9,7 @@ mod m7_protected_journey;
 mod m8_admission;
 mod m8_collaboration;
 mod m8_daemon_tls;
+mod m8_functional_acceptance;
 mod m8_ingress;
 mod m8_lifecycle;
 mod m8_operations;

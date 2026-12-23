@@ -1904,6 +1904,402 @@ class GitHooksTest(unittest.TestCase):
         self.assertEqual(override_res.returncode, 0, override_res.stdout + override_res.stderr)
         self.assertEqual(override_res.stdout, "DEV=off\nTEST=packed\n")
 
+    def test_pre_commit_selects_host_platform_rust_flag_and_fails_open_when_omitted(self):
+        self.init_hook_repo()
+        bin_dir = self.make_cargo_stubs()
+
+        def write_uname(value):
+            write_executable(bin_dir / "uname", f"#!/bin/sh\nprintf '{value}\\n'\n")
+
+        # Linux host: editing scripts/check.ps1 skips Cargo; editing scripts/check.sh runs Cargo.
+        write_uname("Linux")
+        cargo_log = self.tmp_root / "cargo_linux_ps1.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+        write_text(self.repo / "scripts" / "check.ps1", "# windows check edit\n")
+        git(self.repo, "add", "scripts/check.ps1")
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("automation unit tests", res.stdout)
+        self.assertFalse(cargo_log.exists(), "pre-commit should skip Cargo on Linux for scripts/check.ps1")
+
+        git(self.repo, "reset", "HEAD", "scripts/check.ps1")
+        cargo_log = self.tmp_root / "cargo_linux_sh.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+        write_text(self.repo / "scripts" / "check.sh", "#!/usr/bin/env bash\n# linux check edit\n")
+        git(self.repo, "add", "scripts/check.sh")
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(cargo_log.exists(), "pre-commit should run Cargo on Linux for scripts/check.sh")
+        self.assertIn("clippy", cargo_log.read_text(encoding="utf-8"))
+
+        # Windows host: editing scripts/check.sh skips Cargo; editing scripts/check.ps1 runs Cargo.
+        write_uname("MINGW64_NT-10.0")
+        cargo_log = self.tmp_root / "cargo_win_sh.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertFalse(cargo_log.exists(), "pre-commit should skip Cargo on Windows for scripts/check.sh")
+
+        git(self.repo, "reset", "HEAD", "scripts/check.sh")
+        git(self.repo, "add", "scripts/check.ps1")
+        cargo_log = self.tmp_root / "cargo_win_ps1.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(cargo_log.exists(), "pre-commit should run Cargo on Windows for scripts/check.ps1")
+        self.assertIn("clippy", cargo_log.read_text(encoding="utf-8"))
+
+        # Omitted platform flags fail open to rust=true.
+        write_uname("Linux")
+        write_executable(
+            self.repo / "scripts" / "ci-scope.sh",
+            "#!/usr/bin/env bash\n"
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\n'\n",
+        )
+        cargo_log = self.tmp_root / "cargo_fail_open.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
+        res = self.run_hook(".githooks/pre-commit", env)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(cargo_log.exists(), "pre-commit should fail open to rust=true when platform flags are omitted")
+        self.assertIn("clippy", cargo_log.read_text(encoding="utf-8"))
+
+    def test_pre_push_selects_host_platform_rust_flag_and_fails_open_when_omitted(self):
+        base_sha = self.init_hook_repo()
+        bin_dir = self.tmp_root / "host_push_bin"
+        bin_dir.mkdir()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\nprintf 'pwsh:%s\\n' \"$*\" >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n",
+        )
+
+        def write_uname(value):
+            write_executable(bin_dir / "uname", f"#!/bin/sh\nprintf '{value}\\n'\n")
+
+        # Commit editing only scripts/check.ps1
+        write_text(self.repo / "scripts" / "check.ps1", "# windows check edit\n")
+        git(self.repo, "add", "scripts/check.ps1")
+        git(self.repo, "commit", "-m", "edit check.ps1")
+        ps1_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Commit editing only scripts/check.sh
+        write_executable(
+            self.repo / "scripts" / "check.sh",
+            "#!/usr/bin/env bash\nprintf 'sh:%s\\n' \"$*\" >> \"$HOOK_TEST_CHECK_LOG\"\n",
+        )
+        git(self.repo, "add", "scripts/check.sh")
+        git(self.repo, "commit", "-m", "edit check.sh")
+        sh_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Linux host: check.ps1-only push skips check.sh; check.sh-only push runs check.sh.
+        write_uname("Linux")
+        check_log = self.tmp_root / "push_linux_ps1.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+        res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {ps1_sha} refs/heads/main {base_sha}\n",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("automation unit tests", res.stdout)
+        self.assertIn("skipping full check suite", res.stdout)
+        self.assertFalse(check_log.exists())
+
+        check_log = self.tmp_root / "push_linux_sh.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+        res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {sh_sha} refs/heads/main {ps1_sha}\n",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(check_log.exists())
+        self.assertIn("sh:--worker --workspace", check_log.read_text(encoding="utf-8"))
+
+        # Windows host: check.sh-only push skips check.ps1; check.ps1-only push runs pwsh check.ps1.
+        write_uname("MINGW64_NT-10.0")
+        check_log = self.tmp_root / "push_win_sh.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+        res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {sh_sha} refs/heads/main {ps1_sha}\n",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("automation unit tests", res.stdout)
+        self.assertIn("skipping full check suite", res.stdout)
+        self.assertFalse(check_log.exists())
+
+        check_log = self.tmp_root / "push_win_ps1.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+        res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {ps1_sha} refs/heads/main {base_sha}\n",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(check_log.exists())
+        self.assertIn("pwsh:scripts/check.ps1 -Worker --workspace", check_log.read_text(encoding="utf-8"))
+
+        # Omitted platform flags fail open to rust=true.
+        write_uname("Linux")
+        write_executable(
+            self.repo / "scripts" / "ci-scope.sh",
+            "#!/usr/bin/env bash\n"
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\n'\n",
+        )
+        check_log = self.tmp_root / "push_fail_open.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
+        res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {ps1_sha} refs/heads/main {base_sha}\n",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertTrue(check_log.exists())
+        self.assertIn("sh:--worker --workspace", check_log.read_text(encoding="utf-8"))
+
+    def test_pre_push_passes_worker_manifest_needs_deps_and_cleans_up_temp_file(self):
+        base_sha = self.init_hook_repo()
+        write_text(
+            self.repo / "crates" / "pqvcs-server-ops" / "Cargo.toml",
+            '[package]\nname = "pqvcs-server-ops"\nversion = "0.1.0"\nedition = "2021"\n',
+        )
+        write_text(
+            self.repo / "crates" / "pqvcs-server-ops" / "src" / "lib.rs",
+            "pub fn init() {}\n",
+        )
+        write_text(
+            self.repo / "Cargo.toml",
+            '[workspace]\nmembers = ["crates/pqvcs-server-ops"]\n',
+        )
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-m", "add sample crate")
+        crate_base_sha = git(self.repo, "rev-parse", "HEAD")
+
+        # Replace stub check.sh to record args, env vars, manifest content, and manifest path.
+        write_executable(
+            self.repo / "scripts" / "check.sh",
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "printf 'ARGS=%s\\n' \"$*\" > \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "printf 'NEEDS_DEPS=%s\\n' \"${ORD_WORKER_NEEDS_DEPS-<unset>}\" >> \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "printf 'MANIFEST_PATH=%s\\n' \"${ORD_WORKER_CHANGED_FILES_FILE-<unset>}\" >> \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "if [ -n \"${ORD_WORKER_CHANGED_FILES_FILE:-}\" ] && [ -f \"$ORD_WORKER_CHANGED_FILES_FILE\" ]; then\n"
+            "  printf 'MANIFEST_CONTENT_START\\n' >> \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "  cat \"$ORD_WORKER_CHANGED_FILES_FILE\" >> \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "  printf 'MANIFEST_CONTENT_END\\n' >> \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "fi\n"
+            "exit \"${HOOK_TEST_CHECK_EXIT:-0}\"\n",
+        )
+        bin_dir = self.make_cargo_stubs()
+        write_executable(
+            bin_dir / "pwsh",
+            "#!/bin/sh\n"
+            "printf 'ARGS=%s\\n' \"$*\" > \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "printf 'NEEDS_DEPS=%s\\n' \"${ORD_WORKER_NEEDS_DEPS-<unset>}\" >> \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "printf 'MANIFEST_PATH=%s\\n' \"${ORD_WORKER_CHANGED_FILES_FILE-<unset>}\" >> \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "if [ -n \"${ORD_WORKER_CHANGED_FILES_FILE:-}\" ] && [ -f \"$ORD_WORKER_CHANGED_FILES_FILE\" ]; then\n"
+            "  printf 'MANIFEST_CONTENT_START\\n' >> \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "  cat \"$ORD_WORKER_CHANGED_FILES_FILE\" >> \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "  printf 'MANIFEST_CONTENT_END\\n' >> \"$HOOK_TEST_WORKER_ENV_LOG\"\n"
+            "fi\n"
+            "exit \"${HOOK_TEST_CHECK_EXIT:-0}\"\n",
+        )
+
+        # 1. Crate-local Rust edit -> needs_deps=0, manifest contains changed file, temp file cleaned up.
+        write_text(
+            self.repo / "crates" / "pqvcs-server-ops" / "src" / "lib.rs",
+            "pub fn updated() {}\n",
+        )
+        git(self.repo, "add", "crates/pqvcs-server-ops/src/lib.rs")
+        git(self.repo, "commit", "-m", "update crate lib")
+        crate_edit_sha = git(self.repo, "rev-parse", "HEAD")
+
+        worker_env_log = self.tmp_root / "worker_env.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_WORKER_ENV_LOG=worker_env_log)
+        res = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {crate_edit_sha} refs/heads/main {crate_base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        log_text = worker_env_log.read_text(encoding="utf-8")
+        self.assertIn("NEEDS_DEPS=0\n", log_text)
+        self.assertIn("crates/pqvcs-server-ops/src/lib.rs\n", log_text)
+        manifest_match = re.search(r"MANIFEST_PATH=(.+)", log_text)
+        self.assertIsNotNone(manifest_match)
+        manifest_path = Path(manifest_match.group(1).strip())
+        self.assertFalse(manifest_path.exists(), f"temp manifest was not cleaned up: {manifest_path}")
+
+        # 2. Failed worker run still cleans up the temp manifest via EXIT trap.
+        fail_env = env.copy()
+        fail_env["HOOK_TEST_CHECK_EXIT"] = "7"
+        res_fail = self.run_hook(
+            ".githooks/pre-push",
+            fail_env,
+            f"refs/heads/main {crate_edit_sha} refs/heads/main {crate_base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res_fail.returncode, 7, res_fail.stdout + res_fail.stderr)
+        fail_log_text = worker_env_log.read_text(encoding="utf-8")
+        fail_manifest_match = re.search(r"MANIFEST_PATH=(.+)", fail_log_text)
+        self.assertIsNotNone(fail_manifest_match)
+        self.assertFalse(
+            Path(fail_manifest_match.group(1).strip()).exists(),
+            "temp manifest was not cleaned up after failing push",
+        )
+
+        # 3. Root Cargo.toml edit -> needs_deps=1 and manifest contains Cargo.toml.
+        write_text(
+            self.repo / "Cargo.toml",
+            '[workspace]\nresolver = "2"\nmembers = ["crates/pqvcs-server-ops"]\n',
+        )
+        git(self.repo, "add", "Cargo.toml")
+        git(self.repo, "commit", "-m", "update root Cargo.toml")
+        manifest_edit_sha = git(self.repo, "rev-parse", "HEAD")
+
+        res_deps = self.run_hook(
+            ".githooks/pre-push",
+            env,
+            f"refs/heads/main {manifest_edit_sha} refs/heads/main {crate_edit_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res_deps.returncode, 0, res_deps.stdout + res_deps.stderr)
+        deps_log_text = worker_env_log.read_text(encoding="utf-8")
+        self.assertIn("NEEDS_DEPS=1\n", deps_log_text)
+        self.assertIn("Cargo.toml\n", deps_log_text)
+
+        # 4. ORD_FULL_PREPUSH=1 bypasses worker mode and invokes full scripts/check.sh.
+        full_env = env.copy()
+        full_env["ORD_FULL_PREPUSH"] = "1"
+        res_full = self.run_hook(
+            ".githooks/pre-push",
+            full_env,
+            f"refs/heads/main {crate_edit_sha} refs/heads/main {crate_base_sha}\n",
+            "origin",
+        )
+        self.assertEqual(res_full.returncode, 0, res_full.stdout + res_full.stderr)
+        self.assertIn("ORD_FULL_PREPUSH=1", res_full.stdout)
+        full_log_text = worker_env_log.read_text(encoding="utf-8")
+        self.assertNotIn("--worker", full_log_text)
+        self.assertNotIn("-Worker", full_log_text)
+        _ = base_sha
+
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_scopes_static_firewall_clippy_and_handles_deleted_and_fail_closed(self):
+        real_cargo = shutil.which("cargo")
+        self.assertIsNotNone(real_cargo, "cargo is required for check_fmt.py metadata probe")
+
+        bin_dir = self.tmp_root / "worker_bin"
+        bin_dir.mkdir()
+        cargo_log = self.tmp_root / "worker_cargo.log"
+        write_executable(
+            bin_dir / "cargo",
+            f"#!/usr/bin/env bash\n"
+            f"if [ \"${{1:-}}\" = \"metadata\" ]; then\n"
+            f"  exec \"{shell_path(real_cargo)}\" \"$@\"\n"
+            f"fi\n"
+            f"printf '%s\\n' \"$*\" >> \"$WORKER_TEST_CARGO_LOG\"\n"
+            f"if [ \"${{1:-}}\" = \"nextest\" ]; then\n"
+            f"  printf '1 passed\\n'\n"
+            f"fi\n"
+            f"exit 0\n",
+        )
+        write_executable(bin_dir / "cargo-nextest", "#!/bin/sh\nexit 0\n")
+
+        def run_worker(manifest_content=None, needs_deps=None, missing_manifest=False):
+            if cargo_log.exists():
+                cargo_log.unlink()
+            env = os.environ.copy()
+            env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+            env["WORKER_TEST_CARGO_LOG"] = str(cargo_log)
+            env.pop("ORD_WORKER_CHANGED_FILES_FILE", None)
+            env.pop("ORD_WORKER_NEEDS_DEPS", None)
+            if missing_manifest:
+                env["ORD_WORKER_CHANGED_FILES_FILE"] = str(self.tmp_root / "does-not-exist.txt")
+            elif manifest_content is not None:
+                manifest_file = self.tmp_root / "changed-files.txt"
+                manifest_file.write_text(manifest_content, encoding="utf-8")
+                env["ORD_WORKER_CHANGED_FILES_FILE"] = str(manifest_file)
+            if needs_deps is not None:
+                env["ORD_WORKER_NEEDS_DEPS"] = needs_deps
+            proc = subprocess.run(
+                [shutil.which("bash"), str(ROOT / "scripts" / "check.sh"), "--worker", "-p", "pqvcs-server-ops"],
+                cwd=ROOT,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            calls = cargo_log.read_text(encoding="utf-8").splitlines() if cargo_log.exists() else []
+            return proc, calls
+
+        # 1. Single-crate edit outside fault & no_default closures.
+        proc, calls = run_worker("crates/pqvcs-server-ops/src/lib.rs\n", needs_deps="0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("OK: 1 tracked files checked", proc.stdout)
+        self.assertIn("ok: scanned 1 Rust files", proc.stdout)
+        self.assertIn("1 production files checked", proc.stdout)
+        self.assertIn("across 1 Rust source files", proc.stdout)
+        self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
+        self.assertIn(
+            "clippy --locked -p pqvcs-server-ops --all-targets -- -D warnings",
+            calls,
+        )
+        self.assertFalse(any("fault-injection,hosted-client" in c for c in calls), calls)
+        self.assertFalse(any("--no-default-features" in c for c in calls), calls)
+
+        # 2. Edit to pqvcs-kernel (inside both fault and no_default closures).
+        proc, calls = run_worker("crates/pqvcs-kernel/src/lib.rs\n", needs_deps="0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
+        self.assertIn(
+            "clippy --locked -p pqvcs-kernel --all-targets -- -D warnings",
+            calls,
+        )
+        self.assertTrue(any("fault-injection,hosted-client" in c for c in calls), calls)
+        self.assertTrue(any("--no-default-features" in c for c in calls), calls)
+
+        # 3. Fail-closed on Cargo.toml -> runs firewall, --workspace clippy, and both secondary clippy passes.
+        proc, calls = run_worker("Cargo.toml\n", needs_deps="0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
+        self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in calls), calls)
+        self.assertTrue(any("fault-injection,hosted-client" in c for c in calls), calls)
+        self.assertTrue(any("--no-default-features" in c for c in calls), calls)
+
+        # 4. Deleted .rs file only -> succeeds with no file-not-found errors.
+        proc, calls = run_worker("crates/pqvcs-server-ops/src/deleted_file_does_not_exist.rs\n", needs_deps="0")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("static checks (skipped; no existing changed files)", proc.stdout)
+        self.assertIn(
+            "clippy --locked -p pqvcs-server-ops --all-targets -- -D warnings",
+            calls,
+        )
+
+        # 5. Mixed deleted + existing .rs file -> checks only the existing file.
+        proc, calls = run_worker(
+            "crates/pqvcs-server-ops/src/deleted_file_does_not_exist.rs\ncrates/pqvcs-server-ops/src/lib.rs\n",
+            needs_deps="0",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("OK: 1 tracked files checked", proc.stdout)
+        self.assertIn("ok: scanned 1 Rust files", proc.stdout)
+
+        # 6. Absent / empty / unreadable manifest fails closed to full checks.
+        for case_name, kwargs in (
+            ("absent", {"manifest_content": None}),
+            ("empty", {"manifest_content": "\n"}),
+            ("unreadable_missing", {"missing_manifest": True}),
+        ):
+            with self.subTest(fail_closed_case=case_name):
+                proc, calls = run_worker(**kwargs)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
+                self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in calls), calls)
+                self.assertTrue(any("fault-injection,hosted-client" in c for c in calls), calls)
+                self.assertTrue(any("--no-default-features" in c for c in calls), calls)
+
 
 class PrePushLauncherTest(unittest.TestCase):
     def extract_shell_function(self, function_name, hook_name="pre-push"):

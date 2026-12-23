@@ -482,11 +482,15 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(out["automation"], "true")
                 self.assertEqual(out["m8_lab"], "false")
 
-        for path, expected_check_rust, expected_cache_pruning in (
-            ("scripts/prune-gha-target-caches.py", "false", "true"),
-            ("scripts/prune-target-cache.py", "true", "true"),
+        for path, expected_check_rust, expected_static_scripts, expected_cache_pruning in (
+            ("scripts/prune-gha-target-caches.py", "false", "false", "true"),
+            ("scripts/prune-target-cache.py", "false", "true", "true"),
         ):
             with self.subTest(cache_or_mtime_script=path):
+                out_check = self.run_classify_stdin(
+                    f"{path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out_check["static_scripts"], expected_static_scripts)
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="check"),
                     {
@@ -518,14 +522,21 @@ class CiScopeTest(unittest.TestCase):
                     },
                 )
 
+        prune_mixed = self.run_classify_stdin(
+            "scripts/prune-target-cache.py\nREADME.md\n",
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(prune_mixed["static_scripts"], "true")
+        self.assertEqual(prune_mixed["tier"], "automation")
         self.assertEqual(
             self.run_classify_stdin(
                 "scripts/prune-target-cache.py\nREADME.md\n", mode="check"
             ),
             {
-                "rust": "true",
-                "linux_rust": "true",
-                "windows_rust": "true",
+                "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
@@ -1009,7 +1020,7 @@ class CiScopeTest(unittest.TestCase):
         linux_only_paths = (
             ("scripts/check.sh", "true", "true"),
             ("scripts/cargo-env.sh", "true", "false"),
-            ("scripts/sccache-probe.sh", "false", "false"),
+            ("scripts/sccache-probe.sh", "true", "false"),
         )
         for path, expected_automation, expected_cache_pruning in linux_only_paths:
             with self.subTest(linux_only=path):
@@ -1064,27 +1075,22 @@ class CiScopeTest(unittest.TestCase):
             },
         )
 
-        # Shared runtime scripts and unknown files fail open to both OSes.
-        for path, expected_automation, expected_cache_pruning in (
-            ("scripts/prune-target-cache.py", "true", "true"),
-            ("scripts/unclassified-new-helper.sh", "false", "false"),
-        ):
-            with self.subTest(both_os=path):
-                self.assertEqual(
-                    self.run_classify_stdin(f"{path}\n", mode="check"),
-                    {
-                        "rust": "true",
-                        "linux_rust": "true",
-                        "windows_rust": "true",
-                        "deps": "false",
-                        "actions": "false",
-                        "action_pins": "false",
-                        "automation": expected_automation,
-                        "m8_lab": "false",
-                        "cache_pruning": expected_cache_pruning,
-                        "sign_action": "false",
-                    },
-                )
+        # Unknown files fail open to both OSes.
+        self.assertEqual(
+            self.run_classify_stdin("scripts/unclassified-new-helper.sh\n", mode="check"),
+            {
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
+                "deps": "false",
+                "actions": "false",
+                "action_pins": "false",
+                "automation": "false",
+                "m8_lab": "false",
+                "cache_pruning": "false",
+                "sign_action": "false",
+            },
+        )
 
     def test_classify_stdin_check_mode_tightened_exclusions_and_policy_scope(self) -> None:
         excluded_automation_paths = (
@@ -1163,7 +1169,6 @@ class CiScopeTest(unittest.TestCase):
             "scripts/check.ps1",
             "scripts/cargo-env.sh",
             "scripts/sccache-probe.sh",
-            "scripts/prune-target-cache.py",
             ".github/workflows/check.yml",
             "actions/setup-rust-toolchain/action.yml",
             ".cargo/config.toml",
@@ -1329,7 +1334,7 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
             ([".githooks/pre-commit"], ["test_githooks"]),
             (["scripts/cargo-env.sh"], ["test_githooks"]),
-            (["scripts/check.sh"], ["test_sparse_registry_config"]),
+            (["scripts/check.sh"], ["test_githooks", "test_sparse_registry_config"]),
             (["scripts/check.ps1"], ["test_check_ps1", "test_sparse_registry_config"]),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
@@ -2607,17 +2612,24 @@ elif "files" in payload:
             "windows_rust: ${{ steps.scope.outputs.windows_rust }}",
             scope_block,
         )
+        self.assertIn(
+            "static_scripts: ${{ steps.scope.outputs.static_scripts }}",
+            scope_block,
+        )
 
-        for job_name in ("linux_build", "linux_static", "linux_secondary", "linux_shard"):
+        for job_name in ("linux_build", "linux_secondary", "linux_shard"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
                     job_block(job_name),
                 )
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.linux_rust == 'true' || needs.scope.outputs.static_scripts == 'true')",
+            job_block("linux_static"),
+        )
 
         for job_name in (
             "windows_build",
-            "windows_static",
             "windows_secondary",
             "windows_shard",
         ):
@@ -2626,10 +2638,18 @@ elif "files" in payload:
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
                     job_block(job_name),
                 )
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.windows_rust == 'true' || needs.scope.outputs.static_scripts == 'true')",
+            job_block("windows_static"),
+        )
 
         linux_gate = job_block("linux")
         self.assertIn(
             "SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}",
+            linux_gate,
+        )
+        self.assertIn(
+            "SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}",
             linux_gate,
         )
         self.assertNotIn("needs.scope.outputs.rust", linux_gate)
@@ -2637,6 +2657,10 @@ elif "files" in payload:
         windows_gate = job_block("windows")
         self.assertIn(
             "SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}",
+            windows_gate,
+        )
+        self.assertIn(
+            "SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}",
             windows_gate,
         )
         self.assertNotIn("needs.scope.outputs.rust", windows_gate)
@@ -3780,6 +3804,78 @@ elif "files" in payload:
                 1,
                 None,
             ),
+            (
+                "static_scripts_only_with_linux_static_success_passes",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "success",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                0,
+                "verify=false",
+            ),
+            (
+                "static_scripts_only_with_linux_static_skipped_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "static_scripts_only_with_linux_static_failure_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "LINUX_SECONDARY_LANES": "[]",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "failure",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
         )
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -3979,6 +4075,60 @@ elif "files" in payload:
                 },
                 1,
             ),
+            (
+                "static_scripts_only_with_windows_static_success_passes",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                0,
+            ),
+            (
+                "static_scripts_only_with_windows_static_skipped_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "skipped",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                1,
+            ),
+            (
+                "static_scripts_only_with_windows_static_failure_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "false",
+                    "SCOPE_STATIC_SCRIPTS": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": "[]",
+                    "WINDOWS_BUILD_RESULT": "skipped",
+                    "WINDOWS_STATIC_RESULT": "failure",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "skipped",
+                },
+                1,
+            ),
         )
 
         for label, env_overrides, expected_rc in windows_cases:
@@ -4045,6 +4195,182 @@ elif "files" in payload:
                     "if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'",
                     install_lines,
                 )
+
+    def test_non_rust_paths_and_static_scripts_scope_and_allowlist(self) -> None:
+        non_rust_paths = (
+            "infra/pulumi/.gitignore",
+            "infra/pulumi/Pulumi.dev.yaml",
+            "infra/pulumi/Pulumi.yaml",
+            "infra/pulumi/esc/ordinality-dev.yaml",
+            "infra/pulumi/index.ts",
+            "infra/pulumi/package-lock.json",
+            "infra/pulumi/package.json",
+            "infra/pulumi/policy/PulumiPolicy.yaml",
+            "infra/pulumi/policy/index.ts",
+            "infra/pulumi/policy/package.json",
+            "infra/pulumi/policy/tsconfig.json",
+            "infra/pulumi/tsconfig.json",
+            "scripts/install-ord.ps1",
+            ".github/ISSUE_TEMPLATE/bug_report.yml",
+            ".github/ISSUE_TEMPLATE/config.yml",
+            ".github/ISSUE_TEMPLATE/feature_request.yml",
+            ".github/badges/license-apache-2.0.svg",
+            "Dockerfile",
+            ".dockerignore",
+            ".devcontainer/devcontainer.json",
+        )
+        static_script_paths = (
+            "scripts/check_fmt.py",
+            "scripts/test_check_fmt.py",
+            "scripts/check-legacy-names.py",
+            "scripts/check-no-path-attrs.py",
+            "scripts/check-wildcard-reexports.py",
+            "scripts/check-file-size-ratchet.py",
+            "scripts/file-size-ratchet-baseline.json",
+            "scripts/check-cli-docs-coverage.py",
+            "scripts/prune-target-cache.py",
+            "scripts/test_artifact_schemas.py",
+            "scripts/validate_artifact_schemas.py",
+            "scripts/test_doc_honesty.py",
+        )
+
+        # Empty diff must fail open to static_scripts=true as well.
+        for mode in ("check", "codeql"):
+            empty_out = self.run_classify_stdin("", mode=mode, include_metadata=True)
+            self.assertEqual(empty_out["static_scripts"], "true")
+            self.assertEqual(empty_out["rust"], "true")
+
+        for path in non_rust_paths:
+            for mode in ("check", "codeql"):
+                with self.subTest(non_rust_path=path, mode=mode):
+                    out = self.run_classify_stdin(f"{path}\n", mode=mode, include_metadata=True)
+                    self.assertEqual(out["rust"], "false")
+                    self.assertEqual(out["linux_rust"], "false")
+                    self.assertEqual(out["windows_rust"], "false")
+                    self.assertEqual(out["static_scripts"], "false")
+                    self.assertEqual(out["deps"], "false")
+
+        for path in static_script_paths:
+            with self.subTest(static_script_path=path):
+                out_check = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out_check["static_scripts"], "true")
+                self.assertEqual(out_check["rust"], "false")
+                self.assertEqual(out_check["linux_rust"], "false")
+                self.assertEqual(out_check["windows_rust"], "false")
+                self.assertEqual(out_check["deps"], "false")
+                self.assertEqual(out_check["tier"], "automation")
+
+                out_codeql = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
+                self.assertEqual(out_codeql["static_scripts"], "true")
+                self.assertEqual(out_codeql["rust"], "false")
+
+        # All 20 non-Rust paths and 12 static scripts must remain allowlisted in ci-scope-graph.py
+        # when paired with a crate-local change that needs no secondary lanes.
+        for path in (*non_rust_paths, *static_script_paths):
+            with self.subTest(graph_allowlist_path=path):
+                proc = subprocess.run(
+                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
+                    input=f"crates/pqvcs-bench/src/lib.rs\n{path}\n",
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(
+                    parse_kv(proc.stdout),
+                    {"fault": "false", "no_default": "false", "e5": "false"},
+                )
+
+        # Preserve existing Rust and dependency coverage for artifacts/* and sidecars/sentry-telemetry/Cargo.{toml,lock}.
+        artifact_out = self.run_classify_stdin(
+            "artifacts/m5-handoff/m5-handoff-packet.schema.json\n",
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(artifact_out["rust"], "true")
+        self.assertEqual(artifact_out["linux_rust"], "true")
+        self.assertEqual(artifact_out["windows_rust"], "true")
+        self.assertEqual(artifact_out["static_scripts"], "false")
+
+        for sidecar_manifest in (
+            "sidecars/sentry-telemetry/Cargo.toml",
+            "sidecars/sentry-telemetry/Cargo.lock",
+        ):
+            with self.subTest(sidecar_manifest=sidecar_manifest):
+                out = self.run_classify_stdin(
+                    f"{sidecar_manifest}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out["deps"], "true")
+                self.assertEqual(out["tier"], "high-risk-core")
+
+        # Verify GHA check mode emits static_scripts=true on static-script-only and mixed PR diffs.
+        repo, base = self.init_workspace_repo()
+        git(repo, "checkout", "-B", "static-only", base)
+        target = repo / "scripts" / "check_fmt.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("# static script edit\n", encoding="utf-8")
+        git(repo, "add", "scripts/check_fmt.py")
+        git(repo, "commit", "-m", "edit static script")
+        static_head = git(repo, "rev-parse", "HEAD")
+
+        static_gha = self.run_gha_mode(
+            repo,
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": static_head},
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(static_gha["static_scripts"], "true")
+        self.assertEqual(static_gha["rust"], "false")
+        self.assertEqual(static_gha["linux_rust"], "false")
+        self.assertEqual(static_gha["windows_rust"], "false")
+        self.assertEqual(static_gha["tier"], "automation")
+        self.assertEqual(static_gha["fault"], "false")
+        self.assertEqual(static_gha["no_default"], "false")
+        self.assertEqual(static_gha["e5"], "false")
+
+        git(repo, "checkout", "-B", "static-plus-crate", base)
+        (repo / "scripts").mkdir(parents=True, exist_ok=True)
+        (repo / "scripts" / "check_fmt.py").write_text("# static script edit\n", encoding="utf-8")
+        (repo / "crates" / "pqvcs-bench" / "src" / "lib.rs").write_text("// bench\n", encoding="utf-8")
+        git(repo, "add", "scripts/check_fmt.py", "crates/pqvcs-bench/src/lib.rs")
+        git(repo, "commit", "-m", "edit static script and bench crate")
+        mixed_head = git(repo, "rev-parse", "HEAD")
+
+        mixed_gha = self.run_gha_mode(
+            repo,
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": mixed_head},
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(mixed_gha["static_scripts"], "true")
+        self.assertEqual(mixed_gha["rust"], "true")
+        self.assertEqual(mixed_gha["linux_rust"], "true")
+        self.assertEqual(mixed_gha["windows_rust"], "true")
+        self.assertEqual(mixed_gha["tier"], "crate-local")
+        self.assertEqual(mixed_gha["fault"], "false")
+        self.assertEqual(mixed_gha["no_default"], "false")
+        self.assertEqual(mixed_gha["e5"], "false")
+
+        # Sidecar Cargo.toml in GHA check mode still promotes rust=true and fails closed on secondary lanes.
+        git(repo, "checkout", "-B", "sidecar-cargo", base)
+        sidecar_toml = repo / "sidecars" / "sentry-telemetry" / "Cargo.toml"
+        sidecar_toml.parent.mkdir(parents=True, exist_ok=True)
+        sidecar_toml.write_text("[package]\nname = \"sentry-telemetry\"\n", encoding="utf-8")
+        git(repo, "add", "sidecars/sentry-telemetry/Cargo.toml")
+        git(repo, "commit", "-m", "edit sidecar cargo toml")
+        sidecar_head = git(repo, "rev-parse", "HEAD")
+
+        sidecar_gha = self.run_gha_mode(
+            repo,
+            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": sidecar_head},
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(sidecar_gha["rust"], "true")
+        self.assertEqual(sidecar_gha["linux_rust"], "true")
+        self.assertEqual(sidecar_gha["windows_rust"], "true")
+        self.assertEqual(sidecar_gha["fault"], "true")
+        self.assertEqual(sidecar_gha["no_default"], "true")
+        self.assertEqual(sidecar_gha["e5"], "true")
 
     def test_macos_rust_scope_and_workflow_contract(self) -> None:
         cases = (

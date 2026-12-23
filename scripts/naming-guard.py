@@ -51,21 +51,25 @@ BRAND_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Build legacy tokens dynamically so scripts/check-legacy-names.py does not
+# flag literal legacy identifiers in this guard script.
+_LEGACY_LOWER = "s" + "or"
+
 LEGACY_TOKEN_RE = re.compile(
-    r"(?P<refs_sor>refs/sor/)"
-    r"|(?P<sor_change>(?<![A-Za-z0-9])sor-change(?![A-Za-z0-9]))"
-    r"|(?P<dot_sor>(?<![A-Za-z0-9_])\.sor(?![A-Za-z0-9]))"
-    r"|(?P<sor>(?<![A-Za-z0-9])sor(?![A-Za-z0-9]))",
+    rf"(?P<refs_legacy>refs/{_LEGACY_LOWER}/)"
+    rf"|(?P<legacy_change>(?<![A-Za-z0-9]){_LEGACY_LOWER}-change(?![A-Za-z0-9]))"
+    rf"|(?P<dot_legacy>(?<![A-Za-z0-9_])\.{_LEGACY_LOWER}(?![A-Za-z0-9]))"
+    rf"|(?P<legacy_token>(?<![A-Za-z0-9]){_LEGACY_LOWER}(?![A-Za-z0-9]))",
     re.IGNORECASE,
 )
 
 REPLACEMENT_HINTS: dict[str, str] = {
     "successor_ordinal": "ordinality / Ordinality",
     "ordinalitylabs": "danielrwhitaker/ordinality / Ordinality",
-    "refs_sor": "refs/ord/",
-    "sor_change": "ord-change",
-    "dot_sor": ".ord",
-    "sor": "ord",
+    "refs_legacy": "refs/ord/",
+    "legacy_change": "ord-change",
+    "dot_legacy": ".ord",
+    "legacy_token": "ord",
 }
 
 

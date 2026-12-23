@@ -8,7 +8,24 @@
 set -euo pipefail
 
 sccache_live() {
-    sccache --show-stats --stats-format=json 2>/dev/null | grep '"effective_cache_mode":"' > /dev/null
+    local stats
+    stats="$(sccache --show-stats --stats-format=json 2>/dev/null)" || return 1
+    [[ -n "$stats" ]] || return 1
+    if command -v jq >/dev/null 2>&1; then
+        printf '%s\n' "$stats" | jq -e 'type == "object" and (.effective_cache_mode | type == "string" and length > 0)' >/dev/null 2>&1
+    elif command -v python3 >/dev/null 2>&1; then
+        printf '%s\n' "$stats" | python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+mode = data.get("effective_cache_mode") if isinstance(data, dict) else None
+sys.exit(0 if isinstance(mode, str) and len(mode) > 0 else 1)
+' >/dev/null 2>&1
+    else
+        return 1
+    fi
 }
 
 if command -v sccache >/dev/null 2>&1 &&

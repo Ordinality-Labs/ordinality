@@ -16,7 +16,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::error::CliError;
@@ -48,8 +48,34 @@ impl SignerKind {
     }
 }
 
+/// Returns `true` if any pre-save hook may need to run (native `.ord/hooks/pre-save`,
+/// configured `pre_save_hook`, or opt-in colocated Git `pre-commit`).
+///
+/// Spawns no subprocesses so callers holding `LockMode::Write` can check hook
+/// presence first, drop the lock only when hooks are active, and avoid
+/// reopening the repository on the common no-hook path. Invalid native hook
+/// files (non-regular files or broken symlinks) still fail immediately.
+pub fn has_pre_save_hooks(
+    repo_root: &Path,
+    config: &Config,
+    colocated: bool,
+) -> Result<bool, CliError> {
+    let native_base = repo_root.join(".ord").join("hooks").join("pre-save");
+    if resolve_hook_executable(&native_base, ".ord/hooks/pre-save", false)?.is_some() {
+        return Ok(true);
+    }
+    if config.pre_save_hook.is_some() {
+        return Ok(true);
+    }
+    if config.git_pre_commit_hook && colocated {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Runs all active pre-save hooks in deterministic order:
-/// 1. Native `.ord/hooks/pre-save` executable (when present).
+/// 1. Native `.ord/hooks/pre-save` executable (when
+///    `config.allow_tracked_pre_save_hook` is `true` and the hook is present).
 /// 2. Configured `pre_save_hook` shell command from `.ord/config` (when set).
 /// 3. Colocated Git `pre-commit` hook (when `config.git_pre_commit_hook` and
 ///    `colocated` are both `true`).
@@ -60,8 +86,16 @@ pub fn run_pre_save(
     signer_kind: SignerKind,
 ) -> Result<(), CliError> {
     let native_base = repo_root.join(".ord").join("hooks").join("pre-save");
-    if let Some(hook_path) = resolve_hook_executable(&native_base, ".ord/hooks/pre-save", false)? {
-        run_hook_file(repo_root, &hook_path, ".ord/hooks/pre-save", signer_kind)?;
+    if config.allow_tracked_pre_save_hook {
+        if let Some(hook_path) =
+            resolve_hook_executable(&native_base, ".ord/hooks/pre-save", false)?
+        {
+            run_hook_file(repo_root, &hook_path, ".ord/hooks/pre-save", signer_kind)?;
+        }
+    } else if has_any_hook_candidate(&native_base) {
+        eprintln!(
+            "ord: warning: skipping .ord/hooks/pre-save (run `ord config set allow_tracked_pre_save_hook true` to enable)"
+        );
     }
 
     if let Some(command) = &config.pre_save_hook {
@@ -76,6 +110,12 @@ pub fn run_pre_save(
     }
 
     Ok(())
+}
+
+fn has_any_hook_candidate(base_path: &Path) -> bool {
+    platform_hook_candidates(base_path)
+        .into_iter()
+        .any(|candidate| fs::symlink_metadata(&candidate).is_ok())
 }
 
 /// Resolves the active Git `pre-commit` hook path for a colocated repository,
@@ -126,6 +166,20 @@ enum HookPresence {
     Ready,
 }
 
+fn is_symlink_or_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 fn inspect_hook_file(
     path: &Path,
     label: &str,
@@ -145,19 +199,14 @@ fn inspect_hook_file(
         }
     };
 
-    let meta = if sym_meta.file_type().is_symlink() {
-        fs::metadata(path).map_err(|err| CliError::HookFailed {
+    if is_symlink_or_reparse_point(&sym_meta) {
+        return Err(CliError::HookFailed {
             hook: label.to_owned(),
-            reason: format!(
-                "refusing broken or unreadable symlink at {}: {err}",
-                path.display()
-            ),
-        })?
-    } else {
-        sym_meta
-    };
+            reason: format!("refusing symlink at {}", path.display()),
+        });
+    }
 
-    if !meta.is_file() {
+    if !sym_meta.is_file() {
         return Err(CliError::HookFailed {
             hook: label.to_owned(),
             reason: format!("refusing non-regular file at {}", path.display()),
@@ -167,12 +216,72 @@ fn inspect_hook_file(
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o111 == 0 {
+        if sym_meta.permissions().mode() & 0o111 == 0 {
             return Ok(HookPresence::NotExecutable);
         }
     }
 
     Ok(HookPresence::Ready)
+}
+
+/// Ensures neither the hook file itself nor its parent hook directory
+/// components are symlinks (or Windows reparse points).
+fn verify_no_symlink_components(
+    repo_root: &Path,
+    hook_path: &Path,
+    label: &str,
+) -> Result<(), CliError> {
+    let check_entry = |entry: &Path| -> Result<fs::Metadata, CliError> {
+        let meta = fs::symlink_metadata(entry).map_err(|err| CliError::HookFailed {
+            hook: label.to_owned(),
+            reason: format!("cannot inspect {}: {err}", entry.display()),
+        })?;
+        if is_symlink_or_reparse_point(&meta) {
+            return Err(CliError::HookFailed {
+                hook: label.to_owned(),
+                reason: format!("refusing symlink at {}", entry.display()),
+            });
+        }
+        Ok(meta)
+    };
+
+    let rel_inside_repo = hook_path.strip_prefix(repo_root).ok().filter(|rel| {
+        rel.components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    });
+
+    if let Some(rel) = rel_inside_repo {
+        let mut cursor = repo_root.to_path_buf();
+        let mut last_meta = None;
+        for component in rel.components() {
+            if matches!(component, Component::CurDir) {
+                continue;
+            }
+            cursor.push(component);
+            last_meta = Some(check_entry(&cursor)?);
+        }
+        if let Some(meta) = last_meta {
+            if !meta.is_file() {
+                return Err(CliError::HookFailed {
+                    hook: label.to_owned(),
+                    reason: format!("refusing non-regular file at {}", hook_path.display()),
+                });
+            }
+        }
+    } else {
+        if let Some(parent) = hook_path.parent() {
+            let _ = check_entry(parent)?;
+        }
+        let meta = check_entry(hook_path)?;
+        if !meta.is_file() {
+            return Err(CliError::HookFailed {
+                hook: label.to_owned(),
+                reason: format!("refusing non-regular file at {}", hook_path.display()),
+            });
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(not(windows))]
@@ -222,6 +331,7 @@ fn run_hook_file(
     label: &str,
     signer_kind: SignerKind,
 ) -> Result<(), CliError> {
+    verify_no_symlink_components(repo_root, hook_path, label)?;
     let mut command = build_hook_file_command(hook_path)?;
     prepare_hook_command(&mut command, repo_root, signer_kind);
     run_prepared_command(&mut command, label)
@@ -368,6 +478,7 @@ mod tests {
             git_provenance_trailers: crate::repo::DEFAULT_GIT_PROVENANCE_TRAILERS,
             mergetool: None,
             pre_save_hook: None,
+            allow_tracked_pre_save_hook: false,
             git_pre_commit_hook: false,
         }
     }
@@ -434,13 +545,44 @@ mod tests {
     }
 
     #[test]
+    fn native_hook_is_skipped_unless_explicitly_allowed() {
+        let dir = TestDir::new("hook-default-opt-out");
+        let root = dir.path().join("repo");
+        fs::create_dir_all(&root).unwrap();
+        #[cfg(windows)]
+        let hook_path = root.join(".ord").join("hooks").join("pre-save.cmd");
+        #[cfg(not(windows))]
+        let hook_path = root.join(".ord").join("hooks").join("pre-save");
+        write_hook(
+            &hook_path,
+            "#!/bin/sh\necho ran > marker.txt\n",
+            "@echo off\r\necho ran> marker.txt\r\n",
+        );
+
+        let mut cfg = sample_config();
+        assert!(!cfg.allow_tracked_pre_save_hook);
+        run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap();
+        assert!(
+            !root.join("marker.txt").exists(),
+            "native hook must not execute when allow_tracked_pre_save_hook is false"
+        );
+
+        cfg.allow_tracked_pre_save_hook = true;
+        run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap();
+        assert!(root.join("marker.txt").is_file());
+    }
+
+    #[test]
     fn non_regular_hook_files_are_refused() {
         let dir = TestDir::new("hook-non-regular");
         let root = dir.path().join("repo");
         let hook_path = root.join(".ord").join("hooks").join("pre-save");
         fs::create_dir_all(&hook_path).unwrap();
 
-        let err = run_pre_save(&root, &sample_config(), false, SignerKind::Device).unwrap_err();
+        let mut cfg = sample_config();
+        cfg.allow_tracked_pre_save_hook = true;
+
+        let err = run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap_err();
         assert!(
             matches!(err, CliError::HookFailed { .. }),
             "expected HookFailed for directory, got {err:?}"
@@ -453,21 +595,54 @@ mod tests {
 
             // Broken symlink is refused.
             symlink(root.join("does-not-exist"), &hook_path).unwrap();
-            let err = run_pre_save(&root, &sample_config(), false, SignerKind::Device).unwrap_err();
+            let err = run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap_err();
             assert!(
                 matches!(err, CliError::HookFailed { .. }),
                 "expected HookFailed for broken symlink, got {err:?}"
             );
             fs::remove_file(&hook_path).unwrap();
 
+            // Valid symlink pointing to an executable regular file is also refused.
+            let target_script = dir.path().join("real-hook.sh");
+            write_hook(
+                &target_script,
+                "#!/bin/sh\necho symlink-ran > symlink-marker.txt\n",
+                "",
+            );
+            symlink(&target_script, &hook_path).unwrap();
+            let err = run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap_err();
+            assert!(
+                matches!(err, CliError::HookFailed { .. }),
+                "expected HookFailed for valid symlink, got {err:?}"
+            );
+            assert!(!root.join("symlink-marker.txt").exists());
+            fs::remove_file(&hook_path).unwrap();
+
             // FIFO is refused without blocking.
             crate::mkfifo_for_test(&hook_path, "0700");
-            let err = run_pre_save(&root, &sample_config(), false, SignerKind::Device).unwrap_err();
+            let err = run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap_err();
             assert!(
                 matches!(err, CliError::HookFailed { .. }),
                 "expected HookFailed for FIFO, got {err:?}"
             );
             fs::remove_file(&hook_path).unwrap();
+
+            // Symlinked parent directory (.ord/hooks -> external dir) is refused.
+            let external_hooks = dir.path().join("external-hooks");
+            write_hook(
+                &external_hooks.join("pre-save"),
+                "#!/bin/sh\necho parent-symlink-ran > parent-marker.txt\n",
+                "",
+            );
+            let hooks_dir = root.join(".ord").join("hooks");
+            fs::remove_dir(&hooks_dir).unwrap();
+            symlink(&external_hooks, &hooks_dir).unwrap();
+            let err = run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap_err();
+            assert!(
+                matches!(err, CliError::HookFailed { .. }),
+                "expected HookFailed for symlinked parent directory, got {err:?}"
+            );
+            assert!(!root.join("parent-marker.txt").exists());
         }
     }
 
