@@ -56,7 +56,6 @@ fn print_warning(message: &str) {
     eprintln!("ord: warning: {message}");
 }
 
-#[path = "import_fast_state.rs"]
 mod fast_files;
 use fast_files::{fast_files_state_with_mapping, same_git_dir, FastFilesRead};
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
@@ -990,7 +989,6 @@ mod checkout;
 use checkout::checkout_tree_for_unborn;
 use move_checkout::{checkout_tree_for_move, CheckoutMove};
 
-#[path = "import_tree.rs"]
 mod import_tree;
 use import_tree::*;
 
