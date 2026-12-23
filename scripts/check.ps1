@@ -120,6 +120,7 @@ $offlineProbeReceiptPath = $null
 $startedSccache = $false
 $staticJobs = @()
 $staticTmpDir = $null
+$localBgTmpDir = $null
 $script:lastStepExitCode = 0
 
 function Read-CargoConfigRustcWrapper([string]$ConfigPath) {
@@ -563,6 +564,70 @@ try {
             return $rc
         }
         return 0
+    }
+
+    function Get-BoundedBgJobLimit {
+        $cpus = [Environment]::ProcessorCount
+        if ($cpus -lt 1) { return 1 }
+        if ($cpus -gt 4) { return 4 }
+        return $cpus
+    }
+
+    function Invoke-ParallelBgSteps([string]$root, [array]$steps, [int]$maxJobs) {
+        if ($null -eq $steps -or $steps.Count -eq 0) {
+            return
+        }
+        $boundedJobs = [Math]::Max(1, [Math]::Min($maxJobs, $steps.Count))
+        $pool = [runspacefactory]::CreateRunspacePool(1, $boundedJobs)
+        $pool.Open()
+        $handles = [System.Collections.Generic.List[object]]::new()
+        try {
+            foreach ($stepSpec in $steps) {
+                $ps = [powershell]::Create()
+                $ps.RunspacePool = $pool
+                $null = $ps.AddScript({
+                    param([string]$workRoot, [string]$prefix, [string]$exe, [string[]]$cmdArgs)
+                    $ErrorActionPreference = "Continue"
+                    $PSNativeCommandUseErrorActionPreference = $false
+                    Set-Location -LiteralPath $workRoot
+
+                    function Invoke-BgStep([string]$stepPrefix, [scriptblock]$cmd) {
+                        $logPath = "$stepPrefix.log"
+                        $rcPath = "$stepPrefix.rc"
+                        $rc = 0
+                        try {
+                            $global:LASTEXITCODE = 0
+                            & $cmd *> $logPath
+                            if ($null -ne $LASTEXITCODE) {
+                                $rc = [int]$LASTEXITCODE
+                            }
+                        } catch {
+                            $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                            $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
+                        }
+                        [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+                    }
+
+                    Invoke-BgStep $prefix { & $exe @cmdArgs }
+                }).AddArgument($root).AddArgument([string]$stepSpec.Prefix).AddArgument([string]$stepSpec.Exe).AddArgument([string[]]$stepSpec.Args)
+                $async = $ps.BeginInvoke()
+                $handles.Add([pscustomobject]@{ PowerShell = $ps; Handle = $async })
+            }
+            foreach ($entry in $handles) {
+                try {
+                    $null = $entry.PowerShell.EndInvoke($entry.Handle)
+                } catch {
+                    # Per-step failures are already captured in .log/.rc by Invoke-BgStep.
+                }
+            }
+        } finally {
+            foreach ($entry in $handles) {
+                try { $entry.PowerShell.Stop() } catch {}
+                try { $entry.PowerShell.Dispose() } catch {}
+            }
+            try { $pool.Close() } catch {}
+            try { $pool.Dispose() } catch {}
+        }
     }
 
     function Step([string]$name, [scriptblock]$cmd, [switch]$NoExit) {
@@ -1201,45 +1266,85 @@ try {
         } -ArgumentList @($workspaceRoot, $staticTmpDir, $cargoWrapperArgs, $pythonCommand)
 
         # Worker B: prebuilt firewall binary and Python conformance/corpus/M8 lab suites.
+        # Run independent checks concurrently with a bounded RunspacePool (longest first)
+        # while flushing results in exact deterministic order below.
+        $workerBJobs = Get-BoundedBgJobLimit
         $workerB = Start-Job -ScriptBlock {
-            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$pyCmd)
+            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$pyCmd, [int]$maxJobs)
             $ErrorActionPreference = "Continue"
             $PSNativeCommandUseErrorActionPreference = $false
             Set-Location -LiteralPath $root
 
-            function Invoke-BgStep([string]$prefix, [scriptblock]$cmd) {
-                $logPath = "$prefix.log"
-                $rcPath = "$prefix.rc"
-                $rc = 0
-                try {
-                    $global:LASTEXITCODE = 0
-                    & $cmd *> $logPath
-                    if ($null -ne $LASTEXITCODE) {
-                        $rc = [int]$LASTEXITCODE
-                    }
-                } catch {
-                    $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
-                    $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
-                }
-                [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
-            }
+            $stepSpecs = @(
+                @{ Prefix = (Join-Path $tmpDir "m9_corpus"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") },
+                @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") },
+                @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
+                @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pyCmd; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
+                @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $fwBin; Args = @(".") },
+                @{ Prefix = (Join-Path $tmpDir "m8_lab"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/m8-lab", "-p", "test_*.py") },
+                @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
+                @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
+                @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pyCmd; Args = @("scripts/check-legacy-names.py") },
+                @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pyCmd; Args = @("scripts/check-no-path-attrs.py") },
+                @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pyCmd; Args = @("scripts/check-wildcard-reexports.py") },
+                @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pyCmd; Args = @("scripts/check-file-size-ratchet.py") },
+                @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pyCmd; Args = @("scripts/check-cli-docs-coverage.py") },
+                @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pyCmd; Args = @("scripts/automation/stitch_snapshot.py", "check") },
+                @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") }
+            )
 
-            Invoke-BgStep (Join-Path $tmpDir "legacy_names") { & $pyCmd scripts/check-legacy-names.py }
-            Invoke-BgStep (Join-Path $tmpDir "no_path_attrs") { & $pyCmd scripts/check-no-path-attrs.py }
-            Invoke-BgStep (Join-Path $tmpDir "wildcard_reexports") { & $pyCmd scripts/check-wildcard-reexports.py }
-            Invoke-BgStep (Join-Path $tmpDir "file_size_ratchet") { & $pyCmd scripts/check-file-size-ratchet.py }
-            Invoke-BgStep (Join-Path $tmpDir "firewall") { & $fwBin . }
-            Invoke-BgStep (Join-Path $tmpDir "m4") { & $pyCmd -m unittest discover -s docs/m4 -p test_standalone_format.py }
-            Invoke-BgStep (Join-Path $tmpDir "cli_docs") { & $pyCmd scripts/check-cli-docs-coverage.py }
-            Invoke-BgStep (Join-Path $tmpDir "m5_m7") { & $pyCmd -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
-            Invoke-BgStep (Join-Path $tmpDir "m8_lab") { & $pyCmd -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
-            Invoke-BgStep (Join-Path $tmpDir "m9_corpus") { & $pyCmd -m unittest discover -s docs/m9 -p 'test_*.py' }
-            Invoke-BgStep (Join-Path $tmpDir "snapshot_tests") { & $pyCmd -m unittest discover -s scripts/automation -p 'test_stitch_snapshot.py' }
-            Invoke-BgStep (Join-Path $tmpDir "snapshot_drift") { & $pyCmd scripts/automation/stitch_snapshot.py check }
-            Invoke-BgStep (Join-Path $tmpDir "artifact_schemas") { & $pyCmd -m unittest scripts/test_artifact_schemas.py }
-            Invoke-BgStep (Join-Path $tmpDir "check_fmt_tests") { & $pyCmd -m unittest scripts/test_check_fmt.py }
-            Invoke-BgStep (Join-Path $tmpDir "doc_honesty") { & $pyCmd -m unittest discover -s scripts -p 'test_doc_honesty.py' }
-        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $pythonCommand)
+            $boundedJobs = [Math]::Max(1, [Math]::Min($maxJobs, $stepSpecs.Count))
+            $pool = [runspacefactory]::CreateRunspacePool(1, $boundedJobs)
+            $pool.Open()
+            $handles = [System.Collections.Generic.List[object]]::new()
+            try {
+                foreach ($spec in $stepSpecs) {
+                    $ps = [powershell]::Create()
+                    $ps.RunspacePool = $pool
+                    $null = $ps.AddScript({
+                        param([string]$workRoot, [string]$prefix, [string]$exe, [string[]]$cmdArgs)
+                        $ErrorActionPreference = "Continue"
+                        $PSNativeCommandUseErrorActionPreference = $false
+                        Set-Location -LiteralPath $workRoot
+
+                        function Invoke-BgStep([string]$stepPrefix, [scriptblock]$cmd) {
+                            $logPath = "$stepPrefix.log"
+                            $rcPath = "$stepPrefix.rc"
+                            $rc = 0
+                            try {
+                                $global:LASTEXITCODE = 0
+                                & $cmd *> $logPath
+                                if ($null -ne $LASTEXITCODE) {
+                                    $rc = [int]$LASTEXITCODE
+                                }
+                            } catch {
+                                $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                                $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
+                            }
+                            [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+                        }
+
+                        Invoke-BgStep $prefix { & $exe @cmdArgs }
+                    }).AddArgument($root).AddArgument([string]$spec.Prefix).AddArgument([string]$spec.Exe).AddArgument([string[]]$spec.Args)
+                    $async = $ps.BeginInvoke()
+                    $handles.Add([pscustomobject]@{ PowerShell = $ps; Handle = $async })
+                }
+                foreach ($entry in $handles) {
+                    try {
+                        $null = $entry.PowerShell.EndInvoke($entry.Handle)
+                    } catch {
+                        # Per-step failures are already captured in .log/.rc by Invoke-BgStep.
+                    }
+                }
+            } finally {
+                foreach ($entry in $handles) {
+                    try { $entry.PowerShell.Stop() } catch {}
+                    try { $entry.PowerShell.Dispose() } catch {}
+                }
+                try { $pool.Close() } catch {}
+                try { $pool.Dispose() } catch {}
+            }
+        } -ArgumentList @($workspaceRoot, $staticTmpDir, $firewallBin, $pythonCommand, $workerBJobs)
 
         $staticJobs = @($workerA, $workerB)
 
@@ -1423,15 +1528,19 @@ try {
             }
         }
     }
+    $localBgTmpDir = $null
+    $localStaticSteps = [System.Collections.Generic.List[object]]::new()
+    $localStaticPythonPurpose = $null
     if (Test-StepEnabled "WireTables") {
-        $pythonCommand = Resolve-PythonCommand "the M4 and M7 wire table checks"
-        Step "M4 wire table check" { & $pythonCommand docs/m4/gen_wire_table.py --check }
-        Step "M7 wire table check" { & $pythonCommand docs/m7/gen_wire_table.py --check }
+        $localStaticPythonPurpose = "the M4 and M7 wire table checks"
+        $localStaticSteps.Add(@{ Name = "M4 wire table check"; Key = "wire_m4"; Weight = 1; Args = @("docs/m4/gen_wire_table.py", "--check") })
+        $localStaticSteps.Add(@{ Name = "M7 wire table check"; Key = "wire_m7"; Weight = 1; Args = @("docs/m7/gen_wire_table.py", "--check") })
     }
     if (Test-StepEnabled "ConformanceStatic") {
-        $pythonCommand = Resolve-PythonCommand "the docs/m4..m8 static conformance suites"
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the docs/m4..m8 static conformance suites" }
         foreach ($suiteDir in @("docs/m4", "docs/m5", "docs/m6", "docs/m7")) {
-            Step "conformance suites ($suiteDir)" { & $pythonCommand -m unittest discover -s $suiteDir -p 'test_*.py' }
+            $suiteKey = "conformance_" + ($suiteDir -replace '[^A-Za-z0-9_]', '_')
+            $localStaticSteps.Add(@{ Name = "conformance suites ($suiteDir)"; Key = $suiteKey; Weight = 3; Args = @("-m", "unittest", "discover", "-s", $suiteDir, "-p", "test_*.py") })
         }
         $m8StaticSuites = @(
             Get-ChildItem -LiteralPath "docs/m8" -File -Filter "test_*.py" |
@@ -1442,39 +1551,75 @@ try {
         if ($m8StaticSuites.Count -eq 0) {
             throw "No static conformance suites found in docs/m8."
         }
-        Step "conformance suites (docs/m8 static)" { & $pythonCommand -m unittest @m8StaticSuites }
+        $localStaticSteps.Add(@{ Name = "conformance suites (docs/m8 static)"; Key = "conformance_m8_static"; Weight = 4; Args = (@("-m", "unittest") + $m8StaticSuites) })
     }
     if (Test-StepEnabled "CliDocsCoverage") {
-        $pythonCommand = Resolve-PythonCommand "the CLI user-guide documentation coverage check"
-        Step "CLI user-guide documentation coverage" { & $pythonCommand scripts/check-cli-docs-coverage.py }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the CLI user-guide documentation coverage check" }
+        $localStaticSteps.Add(@{ Name = "CLI user-guide documentation coverage"; Key = "cli_docs"; Weight = 1; Args = @("scripts/check-cli-docs-coverage.py") })
     }
     if (Test-StepEnabled "M8Lab") {
-        $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
-        Step "M8 lab harness unit tests" { & $pythonCommand -m unittest discover -s scripts/m8-lab -p 'test_*.py' }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the M8 lab harness unit tests" }
+        $localStaticSteps.Add(@{ Name = "M8 lab harness unit tests"; Key = "m8_lab"; Weight = 2; Args = @("-m", "unittest", "discover", "-s", "scripts/m8-lab", "-p", "test_*.py") })
     }
     if (Test-StepEnabled "M9Corpus") {
-        $pythonCommand = Resolve-PythonCommand "the M9 corpus, schema and byte-identical tests"
-        Step "M9 corpus, schema and byte-identical tests" { & $pythonCommand -m unittest discover -s docs/m9 -p 'test_*.py' }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the M9 corpus, schema and byte-identical tests" }
+        $localStaticSteps.Add(@{ Name = "M9 corpus, schema and byte-identical tests"; Key = "m9_corpus"; Weight = 10; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") })
     }
     if (Test-StepEnabled "SnapshotTests") {
-        $pythonCommand = Resolve-PythonCommand "the snapshot contract unit tests"
-        Step "snapshot contract unit tests" { & $pythonCommand -m unittest discover -s scripts/automation -p 'test_stitch_snapshot.py' }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the snapshot contract unit tests" }
+        $localStaticSteps.Add(@{ Name = "snapshot contract unit tests"; Key = "snapshot_tests"; Weight = 2; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") })
     }
     if (Test-StepEnabled "SnapshotDrift") {
-        $pythonCommand = Resolve-PythonCommand "the context doc and snapshot drift check"
-        Step "context doc and snapshot drift check" { & $pythonCommand scripts/automation/stitch_snapshot.py check }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the context doc and snapshot drift check" }
+        $localStaticSteps.Add(@{ Name = "context doc and snapshot drift check"; Key = "snapshot_drift"; Weight = 1; Args = @("scripts/automation/stitch_snapshot.py", "check") })
     }
     if (Test-StepEnabled "ArtifactSchemas") {
-        $pythonCommand = Resolve-PythonCommand "the artifact JSON Schema validation tests"
-        Step "artifact JSON Schema validation" { & $pythonCommand -m unittest scripts/test_artifact_schemas.py }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the artifact JSON Schema validation tests" }
+        $localStaticSteps.Add(@{ Name = "artifact JSON Schema validation"; Key = "artifact_schemas"; Weight = 6; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") })
     }
     if (Test-StepEnabled "CheckFmtTests") {
-        $pythonCommand = Resolve-PythonCommand "the parallel rustfmt helper unit tests"
-        Step "parallel rustfmt helper unit tests" { & $pythonCommand -m unittest scripts/test_check_fmt.py }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the parallel rustfmt helper unit tests" }
+        $localStaticSteps.Add(@{ Name = "parallel rustfmt helper unit tests"; Key = "check_fmt_tests"; Weight = 8; Args = @("-m", "unittest", "scripts/test_check_fmt.py") })
     }
     if (Test-StepEnabled "DocHonesty") {
-        $pythonCommand = Resolve-PythonCommand "the documentation honesty checks"
-        Step "documentation honesty check" { & $pythonCommand -m unittest discover -s scripts -p 'test_doc_honesty.py' }
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the documentation honesty checks" }
+        $localStaticSteps.Add(@{ Name = "documentation honesty check"; Key = "doc_honesty"; Weight = 1; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") })
+    }
+    if ($localStaticSteps.Count -gt 0) {
+        $pythonCommand = Resolve-PythonCommand $localStaticPythonPurpose
+        $localBgTmpBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+        $localBgTmpDir = Join-Path $localBgTmpBase ("ord-local-static-{0}" -f [Guid]::NewGuid().ToString("N"))
+        New-Item -ItemType Directory -Force -Path $localBgTmpDir | Out-Null
+        try {
+            $orderedSpecs = @(
+                foreach ($item in $localStaticSteps) {
+                    @{
+                        Name = $item.Name
+                        Prefix = (Join-Path $localBgTmpDir $item.Key)
+                        Weight = $item.Weight
+                        Exe = $pythonCommand
+                        Args = $item.Args
+                    }
+                }
+            )
+            $scheduledSpecs = @($orderedSpecs | Sort-Object -Property @{ Expression = { $_.Weight }; Descending = $true })
+            Invoke-ParallelBgSteps (Get-Location).Path $scheduledSpecs (Get-BoundedBgJobLimit)
+            $localStaticExit = 0
+            foreach ($spec in $orderedSpecs) {
+                $stepExit = Write-BgStepResult $spec.Name $spec.Prefix
+                if ($stepExit -ne 0) {
+                    $localStaticExit = $stepExit
+                }
+            }
+            if ($localStaticExit -ne 0) {
+                exit $localStaticExit
+            }
+        } finally {
+            if ($localBgTmpDir) {
+                Remove-Item -LiteralPath $localBgTmpDir -Recurse -Force -ErrorAction SilentlyContinue
+                $localBgTmpDir = $null
+            }
+        }
     }
     # The interim build reruns only the tests whose behavior depends on the active
     # signature build (issue #20, .kiro/steering/rust-kernel.md): those under a
@@ -1798,6 +1943,7 @@ try {
         }
     }
     if ($staticTmpDir) { Remove-Item -LiteralPath $staticTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($localBgTmpDir) { Remove-Item -LiteralPath $localBgTmpDir -Recurse -Force -ErrorAction SilentlyContinue }
     if ($denyMetadata) { Remove-Item -LiteralPath $denyMetadata -ErrorAction SilentlyContinue }
     if ($offlineProbeReceiptPath) { Remove-Item -LiteralPath $offlineProbeReceiptPath -Force -ErrorAction SilentlyContinue }
     $env:PATH = $originalPath
