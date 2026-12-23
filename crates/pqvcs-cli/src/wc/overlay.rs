@@ -2,7 +2,7 @@
 //!
 //! Used by pre-mutation proof capture and read-only undo dry-runs so newly
 //! scanned chunks, trees, changes, and views stay in memory without touching
-//! `.sor/objects`.
+//! `.ord/objects`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

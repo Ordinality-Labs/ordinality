@@ -1,8 +1,8 @@
 //! Managed Git refs and compare-and-swap transactions.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -12,15 +12,37 @@ use pqvcs_kernel::regular_file::{open_read_only, read_bounded, BoundedFile};
 use super::binary::Git;
 use super::config::{GitConfig, RefStorage};
 use super::mapping::Mapping;
-use crate::repo::flush_dir;
 use crate::wc::portable::fold_key;
 use crate::CliError;
+
+mod barriers;
+mod txn;
+
+#[cfg(test)]
+pub(crate) use barriers::file_sync_log;
+pub use barriers::flush_barriers;
+use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
+pub(crate) use txn::can_unify_transaction;
+#[cfg(test)]
+use txn::moved_error;
+use txn::{
+    head_link_matches, plan_unified_head, ref_error, transaction_input,
+    transaction_input_with_head, update_head, HeadTxnOp,
+};
+
+/// Git 2.46 added `symref-update` and `symref-verify` to `update-ref --stdin`.
+const SYMREF_TXN_VERSION: (u32, u32, u32) = (2, 46, 0);
+/// Git 2.52 checks dangling symrefs under its own ref lock during `update-ref --stdin`.
+const DANGLING_SYMREF_CHECK_VERSION: (u32, u32, u32) = (2, 52, 0);
 
 /// The Git state observed by the bridge.
 #[derive(Debug, Clone)]
 pub struct GitState {
     /// Git's attached, detached or unborn HEAD.
     pub head: HeadState,
+    /// Resolved commit ID when `head` is `HeadState::Attached` to an unmanaged
+    /// symbolic ref that is not present in `refs`, or `None` otherwise.
+    pub head_commit: Option<GitId>,
     /// Managed ref names and the commits they point to (annotated tags are peeled).
     pub refs: BTreeMap<Vec<u8>, GitId>,
     /// Raw tag object IDs for peeled annotated tags, keyed by full ref name.
@@ -33,6 +55,16 @@ impl GitState {
     /// for a peeled annotated tag, or the commit ID otherwise.
     pub fn raw_ref_oid(&self, name: &[u8]) -> Option<&GitId> {
         self.raw_tag_oids.get(name).or_else(|| self.refs.get(name))
+    }
+
+    /// The commit ID that `HEAD` resolves to, including when `HEAD` points
+    /// symbolically to an existing unmanaged ref.
+    pub fn head_commit(&self) -> Option<&GitId> {
+        match &self.head {
+            HeadState::Attached(name) => self.refs.get(name).or(self.head_commit.as_ref()),
+            HeadState::Detached(id) => Some(id),
+            HeadState::Unborn(_) => None,
+        }
     }
 }
 
@@ -77,12 +109,6 @@ enum HeadLink {
     Detached(GitId),
 }
 
-#[derive(Debug)]
-struct HeadNow {
-    symbolic: Option<Vec<u8>>,
-    commit: Option<GitId>,
-}
-
 fn io_err(path: &Path, source: io::Error) -> CliError {
     CliError::Io {
         path: path.to_path_buf(),
@@ -104,6 +130,10 @@ fn byte_lines(data: &[u8]) -> Vec<&[u8]> {
 
 fn hex_len(format: ObjectFormat) -> usize {
     format.digest_len().saturating_mul(2)
+}
+
+fn is_valid_hex_id(format: ObjectFormat, text: &[u8]) -> bool {
+    text.len() == hex_len(format) && text.iter().all(u8::is_ascii_hexdigit)
 }
 
 fn parse_git_id(format: ObjectFormat, text: &[u8]) -> Option<GitId> {
@@ -158,7 +188,7 @@ fn valid_head_ref_name(name: &[u8]) -> bool {
 }
 
 fn is_parked_ref_name(name: &[u8]) -> bool {
-    let Some(parked) = name.strip_prefix(b"refs/sor/parked/") else {
+    let Some(parked) = name.strip_prefix(b"refs/ord/parked/") else {
         return false;
     };
     match parked.iter().rposition(|&b| b == b'/') {
@@ -171,7 +201,7 @@ fn is_parked_ref_name(name: &[u8]) -> bool {
     }
 }
 
-fn is_writable_ref_name(name: &[u8]) -> bool {
+pub(crate) fn is_writable_ref_name(name: &[u8]) -> bool {
     name.strip_prefix(b"refs/heads/")
         .is_some_and(|branch| !branch.is_empty())
         || name
@@ -180,7 +210,7 @@ fn is_writable_ref_name(name: &[u8]) -> bool {
         || is_parked_ref_name(name)
 }
 
-fn is_managed_ref_name(name: &[u8]) -> bool {
+pub(crate) fn is_managed_ref_name(name: &[u8]) -> bool {
     is_writable_ref_name(name) || is_remote_tracking_ref_name(name)
 }
 
@@ -204,12 +234,14 @@ fn packed_refs(data: &[u8], format: ObjectFormat) -> Result<RefMaps, ()> {
             continue;
         }
         if let Some(peeled_hex) = line.strip_prefix(b"^") {
-            let peeled_id = parse_git_id(format, peeled_hex).ok_or(())?;
             if let Some((last_name, raw_id)) = last_ref.take() {
+                let peeled_id = parse_git_id(format, peeled_hex).ok_or(())?;
                 if last_name.starts_with(b"refs/tags/") {
                     refs.insert(last_name.clone(), peeled_id);
                     raw_tag_oids.insert(last_name, raw_id);
                 }
+            } else if !is_valid_hex_id(format, peeled_hex) {
+                return Err(());
             }
             continue;
         }
@@ -223,15 +255,17 @@ fn packed_refs(data: &[u8], format: ObjectFormat) -> Result<RefMaps, ()> {
         if hex.is_empty() || name.is_empty() || !valid_ref_name(name) {
             return Err(());
         }
-        let id = parse_git_id(format, hex).ok_or(())?;
-        if name.starts_with(b"refs/tags/") && !has_peeled_header {
-            return Err(());
-        }
         if is_managed_ref_name(name) {
+            if name.starts_with(b"refs/tags/") && !has_peeled_header {
+                return Err(());
+            }
+            let id = parse_git_id(format, hex).ok_or(())?;
             if refs.insert(name.to_vec(), id.clone()).is_some() {
                 return Err(());
             }
             last_ref = Some((name.to_vec(), id));
+        } else if !is_valid_hex_id(format, hex) {
+            return Err(());
         }
     }
     Ok((refs, raw_tag_oids))
@@ -293,11 +327,14 @@ impl LooseRefBudget {
     }
 }
 
-fn files_ignorecase(cfg: &GitConfig) -> bool {
+pub(super) fn files_ignorecase(cfg: &GitConfig) -> bool {
     matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase
 }
 
-fn find_folded_ref<'a>(refs: &'a BTreeMap<Vec<u8>, GitId>, target: &[u8]) -> Option<&'a Vec<u8>> {
+pub(super) fn find_folded_ref<'a>(
+    refs: &'a BTreeMap<Vec<u8>, GitId>,
+    target: &[u8],
+) -> Option<&'a Vec<u8>> {
     let wanted = fold_key(target);
     refs.keys().find(|name| fold_key(name) == wanted)
 }
@@ -564,10 +601,10 @@ fn scan_loose_refs(
     )? {
         return Ok(true);
     }
-    let parked = git_dir.join("refs").join("sor").join("parked");
+    let parked = git_dir.join("refs").join("ord").join("parked");
     if scan_loose_dir(
         &parked,
-        b"refs/sor/parked",
+        b"refs/ord/parked",
         format,
         refs,
         folded_keys.as_deref_mut(),
@@ -731,6 +768,7 @@ fn read_files_state_with_limits(
     };
     Ok(FastRead::State(GitState {
         head,
+        head_commit: None,
         refs,
         raw_tag_oids,
     }))
@@ -830,6 +868,132 @@ fn head_ref_exists(git: &Git, name: &[u8]) -> Result<bool, CliError> {
     Ok(byte_lines(&out).into_iter().any(|line| line == name))
 }
 
+fn read_single_ref(
+    git: &Git,
+    format: ObjectFormat,
+    name: &[u8],
+) -> Result<Option<GitId>, CliError> {
+    let Some(name_os) = os_name(name) else {
+        return Err(CliError::GitData("Git ref name is not representable"));
+    };
+    let command = OsStr::new("for-each-ref");
+    let fmt = OsStr::new("--format=%(refname) %(objectname)");
+    let end_of_options = OsStr::new("--");
+    let out = git.run(&[command, fmt, end_of_options, name_os], &[])?;
+    for line in byte_lines(&out) {
+        let mut fields = line.splitn(2, |&b| b == b' ');
+        let ref_name = fields
+            .next()
+            .ok_or(CliError::GitData("malformed Git ref output"))?;
+        let hex = fields
+            .next()
+            .ok_or(CliError::GitData("malformed Git ref output"))?;
+        if ref_name == name {
+            let id = parse_git_id(format, hex).ok_or(CliError::GitData("invalid Git object id"))?;
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+fn read_files_managed_ref(
+    git_dir: &Path,
+    cfg: &GitConfig,
+    git: &Git,
+    name: &[u8],
+) -> Result<Option<GitId>, CliError> {
+    let path = loose_ref_path(git_dir, name)?;
+    match read_bounded(&path, MAX_REF_FILE_BYTES) {
+        Ok(BoundedFile::Bytes(data)) => {
+            if !data.starts_with(b"ref:") {
+                let lines = byte_lines(&data);
+                if let [line] = lines.as_slice() {
+                    if let Some(id) = parse_git_id(cfg.object_format, line) {
+                        return Ok(Some(id));
+                    }
+                }
+            }
+            read_single_ref(git, cfg.object_format, name)
+        }
+        Ok(BoundedFile::NotFound) => {
+            if !git_dir.join("packed-refs").exists() {
+                return Ok(None);
+            }
+            read_single_ref(git, cfg.object_format, name)
+        }
+        Ok(BoundedFile::NotRegular) => {
+            Err(CliError::GitData("Git loose ref is not a regular file"))
+        }
+        Ok(BoundedFile::TooLarge) => Err(CliError::GitData("Git loose ref exceeds size limit")),
+        Err(e) => Err(io_err(&path, e)),
+    }
+}
+
+/// Reads `HEAD` and its resolved commit without scanning unrelated refs.
+///
+/// Mirrors `(state.head, state.head_commit().cloned())` from [`read_state`],
+/// resolving an existing unmanaged symbolic `HEAD` target to its commit and
+/// returning `HeadState::Unborn` with `None` if dangling or non-commit.
+pub(crate) fn read_head_and_commit(
+    git_dir: &Path,
+    cfg: &GitConfig,
+    git: &Git,
+) -> Result<(HeadState, Option<GitId>), CliError> {
+    match cfg.ref_storage {
+        RefStorage::Files => match read_files_head_link(git_dir)? {
+            HeadLink::Detached(id) => Ok((HeadState::Detached(id.clone()), Some(id))),
+            HeadLink::Symbolic(target) => {
+                if is_managed_ref_name(&target) {
+                    match read_files_managed_ref(git_dir, cfg, git, &target)? {
+                        Some(id) => Ok((HeadState::Attached(target), Some(id))),
+                        None => Ok((HeadState::Unborn(target), None)),
+                    }
+                } else if head_ref_exists(git, &target)? {
+                    match head::rev_parse_head_commit(git, cfg.object_format)? {
+                        Some(commit) => Ok((HeadState::Attached(target), Some(commit))),
+                        None => Ok((HeadState::Unborn(target), None)),
+                    }
+                } else {
+                    Ok((HeadState::Unborn(target), None))
+                }
+            }
+        },
+        RefStorage::Reftable => {
+            let args = [
+                OsStr::new("rev-parse"),
+                OsStr::new("HEAD^{commit}"),
+                OsStr::new("--symbolic-full-name"),
+                OsStr::new("HEAD"),
+                OsStr::new("--"),
+            ];
+            match git.run(&args, &[]) {
+                Ok(out) => {
+                    let lines = byte_lines(&out);
+                    let [oid_line, sym, ..] = lines.as_slice() else {
+                        return Err(CliError::GitData("malformed Git HEAD rev-parse output"));
+                    };
+                    let oid = parse_git_id(cfg.object_format, oid_line)
+                        .ok_or(CliError::GitData("invalid Git HEAD object id"))?;
+                    if *sym == b"HEAD" {
+                        Ok((HeadState::Detached(oid.clone()), Some(oid)))
+                    } else if valid_head_ref_name(sym) {
+                        Ok((HeadState::Attached(sym.to_vec()), Some(oid)))
+                    } else {
+                        Err(CliError::GitData("invalid Git HEAD ref name"))
+                    }
+                }
+                Err(error) if cli_git_status(&error) == Some(128) => {
+                    match read_head_link(git_dir, cfg, git)? {
+                        HeadLink::Symbolic(target) => Ok((HeadState::Unborn(target), None)),
+                        HeadLink::Detached(id) => Ok((HeadState::Detached(id.clone()), Some(id))),
+                    }
+                }
+                Err(error) => Err(error),
+            }
+        }
+    }
+}
+
 fn rev_parse_head(git: &Git) -> Result<GitId, CliError> {
     let rev_parse = OsStr::new("rev-parse");
     let verify = OsStr::new("--verify");
@@ -915,35 +1079,8 @@ fn read_head_link(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<HeadLink
     }
 }
 
-fn read_head_fallback(
-    git_dir: &Path,
-    cfg: &GitConfig,
-    git: &Git,
-    refs: &BTreeMap<Vec<u8>, GitId>,
-) -> Result<HeadState, CliError> {
-    match read_head_link(git_dir, cfg, git)? {
-        HeadLink::Symbolic(target) => {
-            if is_managed_ref_name(&target) {
-                if refs.contains_key(target.as_slice()) {
-                    Ok(HeadState::Attached(target))
-                } else if files_ignorecase(cfg) {
-                    if let Some(canonical) = find_folded_ref(refs, &target) {
-                        Ok(HeadState::Attached(canonical.clone()))
-                    } else {
-                        Ok(HeadState::Unborn(target))
-                    }
-                } else {
-                    Ok(HeadState::Unborn(target))
-                }
-            } else if head_ref_exists(git, &target)? {
-                Ok(HeadState::Attached(target))
-            } else {
-                Ok(HeadState::Unborn(target))
-            }
-        }
-        HeadLink::Detached(id) => Ok(HeadState::Detached(id)),
-    }
-}
+mod head;
+use head::read_head_fallback;
 
 pub(crate) fn read_state_fallback(
     git_dir: &Path,
@@ -955,7 +1092,7 @@ pub(crate) fn read_state_fallback(
         OsStr::new("--format=%(refname) %(objectname) %(objecttype) %(*objectname) %(*objecttype)");
     let end_of_options = OsStr::new("--");
     let heads = OsStr::new("refs/heads");
-    let parked = OsStr::new("refs/sor/parked");
+    let parked = OsStr::new("refs/ord/parked");
     let remotes = OsStr::new("refs/remotes");
     let tags = OsStr::new("refs/tags");
     let out = git.run(
@@ -971,9 +1108,10 @@ pub(crate) fn read_state_fallback(
         &[],
     )?;
     let (refs, raw_tag_oids) = parse_for_each_ref(&out, cfg.object_format)?;
-    let head = read_head_fallback(git_dir, cfg, git, &refs)?;
+    let (head, head_commit) = read_head_fallback(git_dir, cfg, git, &refs)?;
     Ok(GitState {
         head,
+        head_commit,
         refs,
         raw_tag_oids,
     })
@@ -1144,362 +1282,18 @@ fn expected_absence_holds(
     Ok(true)
 }
 
-// Every command is `no-deref`: a symbolic Managed_Ref is written or deleted by
-// its own name and never redirects the write to its target.
-fn transaction_input(updates: &[RefUpdate]) -> Vec<u8> {
-    let mut input = Vec::new();
-    input.extend_from_slice(b"start\0");
-    for update in updates {
-        input.extend_from_slice(b"option no-deref\0");
-        match (&update.new, &update.old) {
-            (Some(new), Some(old)) => {
-                input.extend_from_slice(b"update ");
-                input.extend_from_slice(&update.name);
-                input.push(0);
-                input.extend_from_slice(hex::encode(new.bytes()).as_bytes());
-                input.push(0);
-                input.extend_from_slice(hex::encode(old.bytes()).as_bytes());
-                input.push(0);
-            }
-            (Some(new), None) => {
-                input.extend_from_slice(b"create ");
-                input.extend_from_slice(&update.name);
-                input.push(0);
-                input.extend_from_slice(hex::encode(new.bytes()).as_bytes());
-                input.push(0);
-            }
-            (None, Some(old)) => {
-                input.extend_from_slice(b"delete ");
-                input.extend_from_slice(&update.name);
-                input.push(0);
-                input.extend_from_slice(hex::encode(old.bytes()).as_bytes());
-                input.push(0);
-            }
-            (None, None) => {
-                input.extend_from_slice(b"verify ");
-                input.extend_from_slice(&update.name);
-                input.push(0);
-                input.push(0);
-            }
-        }
-    }
-    input.extend_from_slice(b"prepare\0commit\0");
-    input
-}
-
-fn moved_error(error: &CliError) -> bool {
-    let CliError::Git { stderr, .. } = error else {
-        return false;
-    };
-    stderr.contains("cannot lock ref")
-        && (stderr.contains("but expected")
-            || stderr.contains("reference already exists")
-            || stderr.contains("unable to resolve reference")
-            || stderr.contains("dangling symref already exists"))
-}
-
-fn ref_error(error: CliError) -> RefError {
-    if moved_error(&error) {
-        RefError::Moved
-    } else {
-        RefError::Cli(error)
-    }
-}
-
-fn read_head_now(cfg: &GitConfig, git: &Git) -> Result<HeadNow, CliError> {
-    match read_head_link(git.git_dir(), cfg, git)? {
-        HeadLink::Detached(id) => Ok(HeadNow {
-            symbolic: None,
-            commit: Some(id),
-        }),
-        HeadLink::Symbolic(name) => match rev_parse_head(git) {
-            Ok(commit) => Ok(HeadNow {
-                symbolic: Some(name),
-                commit: Some(commit),
-            }),
-            Err(error) if cli_git_status(&error) == Some(128) => Ok(HeadNow {
-                symbolic: Some(name),
-                commit: None,
-            }),
-            Err(error) => Err(error),
-        },
-    }
-}
-
-// Attached and unborn compare only the branch name: whether that branch
-// exists is a ref value, checked by the branch transaction.
-fn head_link_matches(link: &HeadLink, state: &HeadState, ignorecase: bool) -> bool {
-    match (link, state) {
-        (HeadLink::Symbolic(now), HeadState::Attached(name) | HeadState::Unborn(name)) => {
-            now == name || (ignorecase && fold_key(now) == fold_key(name))
-        }
-        (HeadLink::Detached(now), HeadState::Detached(id)) => now == id,
-        _ => false,
-    }
-}
-
-fn head_matches(now: &HeadNow, target: &HeadState, ignorecase: bool) -> bool {
-    match target {
-        HeadState::Attached(name) | HeadState::Unborn(name) => {
-            now.symbolic.as_deref() == Some(name.as_slice())
-                || (ignorecase
-                    && now
-                        .symbolic
-                        .as_deref()
-                        .is_some_and(|sym| fold_key(sym) == fold_key(name)))
-        }
-        HeadState::Detached(id) => now.symbolic.is_none() && now.commit.as_ref() == Some(id),
-    }
-}
-
-fn update_head(
-    cfg: &GitConfig,
-    git: &Git,
-    update: &HeadUpdate,
-    message: &str,
-) -> Result<(), RefError> {
-    let ignorecase = files_ignorecase(cfg);
-    let now = read_head_now(cfg, git).map_err(RefError::Cli)?;
-    if !head_matches(&now, &update.old, ignorecase) {
-        return Err(RefError::Moved);
-    }
-    let target = &update.new;
-    if head_matches(&now, target, false) {
-        return Ok(());
-    }
-    let reason = OsString::from(message);
-    let end_of_options = OsStr::new("--");
-    let head = OsStr::new("HEAD");
-    match target {
-        HeadState::Attached(name) | HeadState::Unborn(name) => {
-            if !valid_head_ref_name(name) {
-                return Err(RefError::Cli(CliError::GitData(
-                    "invalid Git HEAD ref name",
-                )));
-            }
-            let Some(name_os) = os_name(name) else {
-                return Err(RefError::Cli(CliError::GitData(
-                    "Git HEAD ref name is not representable",
-                )));
-            };
-            let symbolic_ref = OsStr::new("symbolic-ref");
-            let message_arg = OsStr::new("-m");
-            let result = git.run(
-                &[
-                    symbolic_ref,
-                    message_arg,
-                    reason.as_os_str(),
-                    end_of_options,
-                    head,
-                    name_os,
-                ],
-                &[],
-            );
-            result.map_err(ref_error)?;
-        }
-        HeadState::Detached(id) => {
-            let update_ref = OsStr::new("update-ref");
-            let message_arg = OsStr::new("-m");
-            let no_deref = OsStr::new("--no-deref");
-            let new_hex = hex::encode(id.bytes());
-            let new_os = OsStr::new(&new_hex);
-            if let Some(old) = &now.commit {
-                let old_hex = hex::encode(old.bytes());
-                let old_os = OsStr::new(&old_hex);
-                let result = git.run(
-                    &[
-                        update_ref,
-                        message_arg,
-                        reason.as_os_str(),
-                        no_deref,
-                        end_of_options,
-                        head,
-                        new_os,
-                        old_os,
-                    ],
-                    &[],
-                );
-                result.map_err(ref_error)?;
-            } else {
-                let result = git.run(
-                    &[
-                        update_ref,
-                        message_arg,
-                        reason.as_os_str(),
-                        no_deref,
-                        end_of_options,
-                        head,
-                        new_os,
-                    ],
-                    &[],
-                );
-                result.map_err(ref_error)?;
-            }
-        }
-    }
-    let after = read_head_now(cfg, git).map_err(RefError::Cli)?;
-    if head_matches(&after, target, false) {
-        Ok(())
-    } else {
-        Err(RefError::Moved)
-    }
-}
-
-/// Adds `dir` and every ancestor through `git_dir` to `dirs`. `dir` itself
-/// must already be inside `git_dir`; malformed or nonrepresentable ref names
-/// were rejected before the transaction.
-fn add_dir_chain(dirs: &mut BTreeSet<PathBuf>, git_dir: &Path, mut dir: PathBuf) {
-    if !dir.starts_with(git_dir) {
-        return;
-    }
-    loop {
-        let at_root = dir == git_dir;
-        dirs.insert(dir.clone());
-        if at_root || !dir.pop() {
-            break;
-        }
-    }
-}
-
-/// Syncs `path` when it is a regular file. Missing paths are deletions whose
-/// durability is the parent directory's barrier, and other file types are not
-/// ref data Git wrote.
-fn sync_file_if_present(path: &Path) -> Result<(), CliError> {
-    match fs::metadata(path) {
-        // Windows' FlushFileBuffers needs a write handle; opening for write
-        // does not itself modify the already committed ref file.
-        Ok(metadata) if metadata.is_file() => OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)
-            .and_then(|file| file.sync_all())
-            .map_err(|error| io_err(path, error)),
-        Ok(_) => Ok(()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(())
-        }
-        Err(error) => Err(io_err(path, error)),
-    }
-}
-
-/// Syncs the files and directories that make the named ref and/or `HEAD`
-/// changes durable. Git versions before its `core.fsync=reference` support do
-/// not necessarily flush the committed lockfile data themselves, so the bridge
-/// syncs the final loose ref, HEAD, packed-refs or reftable files before
-/// flushing each containing directory. Missing leaf directories are skipped
-/// because deleting the last ref in a namespace may remove them. Reflog
-/// durability is deliberately Git's own concern: recovery never depends on
-/// reflog entries.
-pub fn flush_barriers<I, N>(
-    cfg: &GitConfig,
-    git: &Git,
-    ref_names: I,
-    flush_head: bool,
-) -> Result<(), CliError>
-where
-    I: IntoIterator<Item = N>,
-    N: AsRef<[u8]>,
-{
-    let names: Vec<Vec<u8>> = ref_names
-        .into_iter()
-        .map(|name| name.as_ref().to_vec())
-        .collect();
-    if names.is_empty() && !flush_head {
-        return Ok(());
-    }
-    if names.iter().any(|name| !valid_update_name(name)) {
-        return Err(CliError::GitData("ref update is not a Managed_Ref"));
-    }
-    let git_dir = git.git_dir();
-    let mut dirs = BTreeSet::new();
-    match cfg.ref_storage {
-        RefStorage::Files => {
-            if !names.is_empty() {
-                sync_file_if_present(&git_dir.join("packed-refs"))?;
-                for name in &names {
-                    let path = loose_ref_path(git_dir, name)?;
-                    sync_file_if_present(&path)?;
-                    if let Some(parent) = path.parent() {
-                        add_dir_chain(&mut dirs, git_dir, parent.to_path_buf());
-                    }
-                }
-            }
-            if flush_head {
-                sync_file_if_present(&git_dir.join("HEAD"))?;
-                dirs.insert(git_dir.to_path_buf());
-            }
-        }
-        RefStorage::Reftable => {
-            if !names.is_empty() || flush_head {
-                let tables = git_dir.join("reftable");
-                match fs::read_dir(&tables) {
-                    Ok(entries) => {
-                        for entry in entries {
-                            let entry = entry.map_err(|error| io_err(&tables, error))?;
-                            let path = entry.path();
-                            if entry
-                                .file_type()
-                                .map_err(|error| io_err(&path, error))?
-                                .is_file()
-                            {
-                                sync_file_if_present(&path)?;
-                            }
-                        }
-                    }
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                        ) => {}
-                    Err(error) => return Err(io_err(&tables, error)),
-                }
-                dirs.insert(tables);
-            }
-            if flush_head {
-                sync_file_if_present(&git_dir.join("HEAD"))?;
-                dirs.insert(git_dir.to_path_buf());
-            }
-        }
-    }
-    for dir in dirs {
-        match fs::symlink_metadata(&dir) {
-            Ok(metadata) if metadata.is_dir() => flush_dir(&dir)?,
-            Ok(_) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) => {}
-            Err(error) => return Err(io_err(&dir, error)),
-        }
-    }
-    Ok(())
-}
-
-fn flush_transaction_dirs(
-    cfg: &GitConfig,
-    git: &Git,
-    updates: &[RefUpdate],
-    head: Option<&HeadUpdate>,
-) -> Result<(), CliError> {
-    flush_barriers(
-        cfg,
-        git,
-        updates.iter().map(|update| update.name.as_slice()),
-        head.is_some(),
-    )
+fn skip_absence_precheck(cfg: &GitConfig, git: &Git) -> bool {
+    matches!(cfg.ref_storage, RefStorage::Reftable)
+        && git.version() >= DANGLING_SYMREF_CHECK_VERSION
 }
 
 /// Applies ref updates atomically, then applies a requested HEAD update.
 ///
-/// `HEAD` is compared with `head.old` before the ref updates and again just
-/// before it is written, so a checkout since `read_state` returns
-/// `RefError::Moved`.
+/// On Git 2.46 or newer, compatible ref and `HEAD` updates are merged into a
+/// single `git update-ref --stdin -z` transaction using `symref-update` and
+/// `symref-verify`. On older Git releases or incompatible transitions, `HEAD`
+/// is compared with `head.old` before the ref updates and again just before it
+/// is written, so a checkout since `read_state` returns `RefError::Moved`.
 pub fn transaction(
     cfg: &GitConfig,
     git: &Git,
@@ -1515,17 +1309,98 @@ pub fn transaction(
             "ref update is not a Managed_Ref",
         )));
     }
+    if updates.is_empty() && head.is_none() {
+        return Ok(());
+    }
+    let snapshot = BarrierSnapshot::capture(cfg, git.git_dir(), updates);
+    let reason = format!("ord: {message}");
+
+    let mixed_case_head = if files_ignorecase(cfg) {
+        if let Some(update) = head {
+            if matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
+                let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
+                !head_link_matches(&link, &update.old, false)
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    if !mixed_case_head && can_unify_transaction(git, updates, head) {
+        let head_op = head.and_then(|h| plan_unified_head(updates, h));
+        if let Some(update) = head {
+            if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new {
+                if !valid_head_ref_name(name) {
+                    return Err(RefError::Cli(CliError::GitData(
+                        "invalid Git HEAD ref name",
+                    )));
+                }
+            }
+            if matches!(
+                head_op,
+                Some(
+                    HeadTxnOp::SymrefUpdateFromOid { .. }
+                        | HeadTxnOp::AlreadySymbolicVerifyPre
+                        | HeadTxnOp::DetachedUpdate { .. }
+                        | HeadTxnOp::DetachedVerify { .. }
+                )
+            ) {
+                let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
+                if !head_link_matches(&link, &update.old, files_ignorecase(cfg)) {
+                    return Err(RefError::Moved);
+                }
+            }
+        }
+        if !skip_absence_precheck(cfg, git) {
+            let absent = expected_absence_holds(updates, |name| raw_ref_present(cfg, git, name));
+            if !absent.map_err(RefError::Cli)? {
+                return Err(RefError::Moved);
+            }
+        }
+        let emits_head_cmd =
+            head_op.is_some() && !matches!(head_op, Some(HeadTxnOp::AlreadySymbolicVerifyPre));
+        if !updates.is_empty() || emits_head_cmd {
+            let input = transaction_input_with_head(updates, head_op.as_ref());
+            let update_ref = OsStr::new("update-ref");
+            let stdin = OsStr::new("--stdin");
+            let nul = OsStr::new("-z");
+            let message_arg = OsStr::new("-m");
+            let reason_os = OsString::from(reason);
+            let result = git.run(
+                &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
+                &input,
+            );
+            result.map_err(ref_error)?;
+        }
+        if !updates.is_empty() {
+            super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
+                .map_err(RefError::Cli)?;
+        }
+        if head.is_some() {
+            super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
+                .map_err(RefError::Cli)?;
+        }
+        flush_transaction_dirs_scoped(cfg, git, updates, head, Some(&snapshot))
+            .map_err(RefError::Cli)?;
+        return Ok(());
+    }
+
     if let Some(update) = head {
         let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
         if !head_link_matches(&link, &update.old, files_ignorecase(cfg)) {
             return Err(RefError::Moved);
         }
     }
-    let absent = expected_absence_holds(updates, |name| raw_ref_present(cfg, git, name));
-    if !absent.map_err(RefError::Cli)? {
-        return Err(RefError::Moved);
+    if !skip_absence_precheck(cfg, git) {
+        let absent = expected_absence_holds(updates, |name| raw_ref_present(cfg, git, name));
+        if !absent.map_err(RefError::Cli)? {
+            return Err(RefError::Moved);
+        }
     }
-    let reason = format!("ord: {message}");
     if !updates.is_empty() {
         let input = transaction_input(updates);
         let update_ref = OsStr::new("update-ref");
@@ -1546,7 +1421,8 @@ pub fn transaction(
         super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
             .map_err(RefError::Cli)?;
     }
-    flush_transaction_dirs(cfg, git, updates, head).map_err(RefError::Cli)?;
+    flush_transaction_dirs_scoped(cfg, git, updates, head, Some(&snapshot))
+        .map_err(RefError::Cli)?;
     Ok(())
 }
 

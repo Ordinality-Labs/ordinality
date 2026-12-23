@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use crate::common::git::{git, isolate_git, ord_ok};
+use crate::common::git::{git, isolate_git, ord_ok, RepoTemplate};
 use crate::common::{self, checked_args, OrdHarness};
 use pqvcs_cli::git::{colocate, mapping, sync};
 use pqvcs_cli::keys::device_signer;
@@ -217,18 +217,6 @@ struct StagedInput {
 }
 
 fn initialize_case_history(ord: &OrdHarness, seed: u64) {
-    git_ok(
-        ord,
-        &[
-            "init",
-            "--quiet",
-            "--template=",
-            "--object-format=sha1",
-            "-b",
-            "main",
-        ],
-    );
-    ord_ok(ord, &["init", "--no-git"]);
     write_case_files(ord, seed);
     ord_ok(ord, &["save", "-m", "crash property input"]);
 
@@ -321,7 +309,7 @@ fn interrupt_export(ord: &OrdHarness, seed: u64, point: &sync::fault::Point) -> 
         let export_error =
             result.expect_err(&format!("seed {seed:#x}: export did not stop at {point:?}"));
         assert!(
-            ord.work().join(".sor/git/export-pending").is_file(),
+            ord.work().join(".ord/git/export-pending").is_file(),
             "seed {seed:#x}: no export marker after {point:?}: {export_error:?}"
         );
     }
@@ -380,7 +368,7 @@ fn recover_export(
         let signer = device_signer(&repo, &KeyStore::file(ord.key_dir()), &mut Vec::new()).unwrap();
         sync::resume_export(&repo, &mut idx, &signer).unwrap();
         assert!(
-            !ord.work().join(".sor/git/export-pending").exists(),
+            !ord.work().join(".ord/git/export-pending").exists(),
             "seed {seed:#x}: marker left after recovery at {point:?}"
         );
         after_repo_payloads = repository_payloads(&repo, &idx);
@@ -493,12 +481,25 @@ fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
     if cases.is_empty() {
         return;
     }
-    let keys = OrdHarness::key_holder("git-crash-keys");
+    let template = RepoTemplate::new("git-crash-template", |ord| {
+        git_ok(
+            ord,
+            &[
+                "init",
+                "--quiet",
+                "--template=",
+                "--object-format=sha1",
+                "-b",
+                "main",
+            ],
+        );
+        ord_ok(ord, &["init", "--no-git"]);
+    });
     common::run_parallel(
         &cases,
         |case| format!("bridge crash safety case seed {case} failed"),
         |&case| {
-            run_case(case, OrdHarness::sharing_keys("git-crash-property", &keys));
+            run_case(case, template.instantiate("git-crash-property"));
             Ok(())
         },
     )

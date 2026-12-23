@@ -64,7 +64,9 @@ fn a_fresh_repository_verifies_and_ord_verify_lists_the_device_key() {
     let key_hex = hex::encode(h.device.key().key_id().as_bytes());
     assert_eq!(
         render(&s),
-        format!("verified 2 operations by 1 signers; 7 objects\n  {key_hex} device\n")
+        format!(
+            "verified 2 operations by 1 signers; 7 objects\n  objects: 2 views, 2 changes, 2 trees, 1 blob\n  {key_hex} device\n"
+        )
     );
     h.close();
 
@@ -274,7 +276,7 @@ fn a_changed_signer_file_fails_at_the_signers_first_operation() {
 fn a_stray_signer_file_fails_after_the_last_operation() {
     let dir = TestDir::new("verify-stray");
     let h = small_history(dir.path());
-    fs::write(h.sor().join("signers").join("not-a-key"), b"x").unwrap();
+    fs::write(h.ord().join("signers").join("not-a-key"), b"x").unwrap();
     let (position, reason) = failure(h.verify());
     assert_eq!(position, 4);
     assert!(reason.contains("not a Key_ID"), "{reason}");
@@ -304,7 +306,7 @@ fn swapped_operations_fail_at_the_earlier_position() {
     let ord = OrdHarness::new("verify-swap");
     let mut h = small_history(&ord.work());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     bodies.swap(1, 2);
     write_frames(&oplog, &bodies);
@@ -332,7 +334,7 @@ fn a_removed_operation_fails_where_it_was() {
     let dir = TestDir::new("verify-remove-op");
     let mut h = small_history(dir.path());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     bodies.remove(2);
     write_frames(&oplog, &bodies);
@@ -344,7 +346,7 @@ fn a_changed_payload_byte_fails_at_that_operation_and_a_new_signature_passes() {
     let dir = TestDir::new("verify-payload");
     let mut h = small_history(dir.path());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let good = frames(&oplog);
     let mut bodies = good.clone();
     let mut stored = StoredRecord::decode(&bodies[2]).unwrap();
@@ -382,7 +384,7 @@ fn a_torn_tail_is_a_warning_not_a_failure() {
     let dir = TestDir::new("verify-tail");
     let mut h = small_history(dir.path());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bytes = fs::read(&oplog).unwrap();
     bytes.extend_from_slice(&[0, 0, 1, 0, 7, 7]);
     fs::write(&oplog, bytes).unwrap();
@@ -392,7 +394,7 @@ fn a_torn_tail_is_a_warning_not_a_failure() {
     assert_eq!(s.report.unrecovered_tail_bytes, 6);
     assert_eq!(fs::read(&oplog).unwrap(), before);
     assert_eq!(
-        fs::read_dir(h.sor())
+        fs::read_dir(h.ord())
             .unwrap()
             .filter(|e| e
                 .as_ref()
@@ -412,7 +414,7 @@ fn a_damaged_middle_frame_fails_at_its_position() {
     let dir = TestDir::new("verify-frame");
     let mut h = small_history(dir.path());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     bodies[1] = b"not a stored record".to_vec();
     write_frames(&oplog, &bodies);
@@ -426,13 +428,13 @@ fn first_frame_damage_is_not_masked_by_an_unused_signer_entry() {
     let dir = TestDir::new("verify-frame-signer-io");
     let mut h = small_history(dir.path());
     h.close();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     bodies[0] = b"not a stored record".to_vec();
     write_frames(&oplog, &bodies);
     let mut unused = h.device.key().key_id().0;
     unused[0] ^= 1;
-    fs::create_dir(h.sor().join("signers").join(hex::encode(unused))).unwrap();
+    fs::create_dir(h.ord().join("signers").join(hex::encode(unused))).unwrap();
     let (position, reason) = failure(verify_at(&h.root));
     assert_eq!(position, 0);
     assert!(reason.contains("damaged"), "{reason}");
@@ -447,7 +449,7 @@ fn later_log_damage_does_not_mask_an_earlier_failure() {
     let missing = h.repo().store().object_path(&first_revision);
     h.close();
     fs::remove_file(missing).unwrap();
-    let oplog = h.sor().join("oplog");
+    let oplog = h.ord().join("oplog");
     let mut bodies = frames(&oplog);
     bodies[3] = b"not a stored record".to_vec();
     write_frames(&oplog, &bodies);
@@ -485,10 +487,33 @@ fn agent_runs_verify_and_list_the_agent_signer() {
         ]
     );
     assert!(render(&s).contains(&format!(
-        "  {} agent run {}\n",
+        "    {} agent run {}\n",
         hex::encode(agent.key().key_id().as_bytes()),
         "09".repeat(16)
     )));
+    assert_eq!(s.signers[1].delegator, Some(h.device.key().key_id()));
+    assert_eq!(s.signers[2].delegator, Some(h.device.key().key_id()));
+
+    // If an agent's delegator is absent from the active device signer list,
+    // render still lists the agent with its delegator key prefix so no verified
+    // signer is hidden.
+    let mut orphan_summary = s.clone();
+    orphan_summary
+        .signers
+        .retain(|signer| signer.kind != SignerKind::Device);
+    let orphan_rendered = render(&orphan_summary);
+    let delegator_prefix: String = hex::encode(h.device.key().key_id().as_bytes())
+        .chars()
+        .take(12)
+        .collect();
+    assert!(
+        orphan_rendered.contains(&format!(
+            "  {} agent run {} (delegated by {delegator_prefix})\n",
+            hex::encode(agent.key().key_id().as_bytes()),
+            "09".repeat(16)
+        )),
+        "{orphan_rendered}"
+    );
 }
 
 #[test]
@@ -708,7 +733,7 @@ fn a_clean_read_only_repository_verifies() {
     let dir = TestDir::new("verify-read-only-files");
     let mut h = small_history(dir.path());
     h.close();
-    let _restore = readonly_files(&h.sor());
+    let _restore = readonly_files(&h.ord());
     let s = verify_at(&h.root).unwrap();
     assert_eq!(s.operations, 4);
 }
@@ -744,13 +769,66 @@ fn ord_verify_takes_only_the_read_lock_and_writes_nothing() {
     let ord = OrdHarness::new("verify-readonly");
     let mut h = small_history(&ord.work());
     h.close();
-    let before = listing(&h.sor());
+    let before = listing(&h.ord());
     // Two readers at once: a held read lock doesn't stop `ord verify`.
     let held = Repo::open(&h.root, LockMode::Read).unwrap();
     let out = ord.run(["verify"]);
     assert_eq!(out.status.code(), Some(0));
     drop(held);
-    assert_eq!(listing(&h.sor()), before);
+    assert_eq!(listing(&h.ord()), before);
+}
+
+#[test]
+fn parallel_verify_reports_earliest_failing_operation_across_corrupted_batches() {
+    let dir = TestDir::new("verify-parallel-earliest-op");
+    let mut h = Hist::new(dir.path(), HashAlgorithm::Sha384, Profile::Default);
+    h.init();
+
+    // Operation 1: snapshot with 12 files (> PARALLEL_OBJECT_THRESHOLD).
+    let op1_files: Vec<_> = (0u8..12)
+        .map(|i| file(&format!("op1-{i:02}.txt"), &[i; 32]))
+        .collect();
+    h.snapshot(&op1_files);
+
+    // Operation 2: snapshot with 12 different files.
+    let op2_files: Vec<_> = (0u8..12)
+        .map(|i| file(&format!("op2-{i:02}.txt"), &[i.wrapping_add(100); 32]))
+        .collect();
+    h.snapshot(&op2_files);
+
+    // Corrupt/remove multiple blobs in BOTH operation 1 and operation 2.
+    let op1_bad_a = pqvcs_kernel::object::Blob {
+        content: vec![3; 32],
+    }
+    .encode()
+    .unwrap();
+    let op1_bad_b = pqvcs_kernel::object::Blob {
+        content: vec![9; 32],
+    }
+    .encode()
+    .unwrap();
+    let op2_bad = pqvcs_kernel::object::Blob {
+        content: vec![105; 32],
+    }
+    .encode()
+    .unwrap();
+    let id1_a = ObjectId::of_encoded(HashAlgorithm::Sha384, &op1_bad_a);
+    let id1_b = ObjectId::of_encoded(HashAlgorithm::Sha384, &op1_bad_b);
+    let id2 = ObjectId::of_encoded(HashAlgorithm::Sha384, &op2_bad);
+
+    fs::remove_file(h.repo().store().object_path(&id1_a)).unwrap();
+    fs::write(h.repo().store().object_path(&id1_b), b"tampered").unwrap();
+    fs::remove_file(h.repo().store().object_path(&id2)).unwrap();
+
+    // Operation 1 must always be reported (never operation 2), and within
+    // operation 1 the deterministic frontier order must report id1_b first
+    // (entries are popped LIFO, so op1-09 precedes op1-03).
+    let expected_reason = format!("object {} doesn't hash to its ID", id1_b.render());
+    for _ in 0..5 {
+        let (position, reason) = failure(h.verify());
+        assert_eq!(position, 1);
+        assert_eq!(reason, expected_reason);
+    }
 }
 
 /// Every path under `dir` with its bytes.
@@ -769,4 +847,113 @@ fn listing(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     }
     out.sort();
     out
+}
+
+#[test]
+fn verify_passes_scoped_agent_run_and_fails_on_forged_uncovered_or_denied_path() {
+    use pqvcs_kernel::record::{ActionType, DelegationRecord, DelegationScope};
+
+    fn scoped_agent(h: &Hist, run: [u8; 16], patterns: Vec<Vec<u8>>) -> Signer {
+        let key = KeyPair::generate(Profile::Default).unwrap();
+        let now = pqvcs_kernel::clock::Clock::now(&pqvcs_kernel::clock::SystemClock);
+        let record = DelegationRecord {
+            delegator: h.device.key().key_id(),
+            agent_public_key: key.public().clone(),
+            workload: b"local:scoped".to_vec(),
+            agent_run: run.to_vec(),
+            scopes: vec![DelegationScope {
+                repository: h.repo().config().repository.to_vec(),
+                patterns,
+                actions: vec![ActionType::Land],
+            }],
+            not_before: now - 1000,
+            expiry: now + 3_600_000,
+        };
+        let delegation = SignedRecord::sign(&record, h.device.key(), Profile::Default).unwrap();
+        let path = delegation_path(h.repo(), &run);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            StoredRecord::from_signed(&delegation).encode().unwrap(),
+        )
+        .unwrap();
+        let delegation_id = delegation.entry_id(h.alg());
+        Signer::Agent {
+            key,
+            delegation,
+            delegation_id,
+            run,
+        }
+    }
+
+    fn base_hist(root: &Path) -> Hist {
+        let mut h = Hist::new(root, HashAlgorithm::Sha384, Profile::Default);
+        h.init();
+        h.snapshot(&[file("a.txt", b"one")]);
+        h.save(b"first");
+        h
+    }
+
+    // 1. Valid scoped agent run passes verify.
+    let dir_ok = TestDir::new("verify-scope-ok");
+    let mut h_ok = base_hist(dir_ok.path());
+    let agent_ok = scoped_agent(
+        &h_ok,
+        [0x41; 16],
+        vec![b"docs/**".to_vec(), b"!docs/secret.md".to_vec()],
+    );
+    h_ok.run_start(&agent_ok);
+    h_ok.snapshot_as(
+        Some(&agent_ok),
+        op_type::SNAPSHOT,
+        &[
+            file("a.txt", b"one"),
+            (
+                b"docs".to_vec(),
+                Item::Dir(vec![(b"guide.md".to_vec(), b"allowed\n".to_vec())]),
+            ),
+        ],
+    );
+    h_ok.run_end(&agent_ok);
+    h_ok.verify().unwrap();
+
+    // 2. Forged agent snapshot touching an uncovered path fails at exact op position.
+    let dir_uncovered = TestDir::new("verify-scope-uncovered");
+    let mut h_uncovered = base_hist(dir_uncovered.path());
+    let agent_bad = scoped_agent(&h_uncovered, [0x42; 16], vec![b"docs/**".to_vec()]);
+    h_uncovered.run_start(&agent_bad); // position 3
+    h_uncovered.snapshot_as(
+        Some(&agent_bad),
+        op_type::SNAPSHOT,
+        &[file("a.txt", b"one"), file("Cargo.toml", b"tampered\n")],
+    ); // position 4
+    h_uncovered.run_end(&agent_bad); // position 5
+    let (position, reason) = failure(h_uncovered.verify());
+    assert_eq!(position, 4, "{reason}");
+    assert!(reason.contains("Cargo.toml"), "{reason}");
+
+    // 3. Forged agent snapshot touching a denied path fails at exact op position.
+    let dir_denied = TestDir::new("verify-scope-denied");
+    let mut h_denied = base_hist(dir_denied.path());
+    let agent_denied = scoped_agent(
+        &h_denied,
+        [0x43; 16],
+        vec![b"docs/**".to_vec(), b"!docs/secret.md".to_vec()],
+    );
+    h_denied.run_start(&agent_denied); // position 3
+    h_denied.snapshot_as(
+        Some(&agent_denied),
+        op_type::SNAPSHOT,
+        &[
+            file("a.txt", b"one"),
+            (
+                b"docs".to_vec(),
+                Item::Dir(vec![(b"secret.md".to_vec(), b"leaked\n".to_vec())]),
+            ),
+        ],
+    ); // position 4
+    h_denied.run_end(&agent_denied); // position 5
+    let (position, reason) = failure(h_denied.verify());
+    assert_eq!(position, 4, "{reason}");
+    assert!(reason.contains("docs/secret.md"), "{reason}");
 }

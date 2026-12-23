@@ -52,6 +52,9 @@ fn verify_json_has_the_stable_counts_schema() {
         assert!(text.contains(member), "missing {member}: {text}");
     }
     assert!(text.ends_with("}}\n"), "{text}");
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    assert!(!text.contains("object_counts"), "{text}");
+    assert!(!text.contains("delegator"), "{text}");
 }
 
 #[test]
@@ -76,7 +79,7 @@ fn json_runtime_errors_are_enveloped_on_stderr_with_exit_one() {
     assert_eq!(out.stdout, b"");
     assert_eq!(
         stderr(&out),
-        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .sor directory here or above)\"}}\n"
+        "{\"schema\":\"ordinality.cli.v1\",\"command\":\"verify\",\"ok\":false,\"error\":{\"kind\":\"no_repository\",\"message\":\"not in an ord repository (no .ord directory here or above)\"}}\n"
     );
 }
 

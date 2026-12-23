@@ -9,7 +9,8 @@
         clippy::arithmetic_side_effects,
         clippy::panic,
         clippy::todo,
-        clippy::unimplemented
+        clippy::unimplemented,
+        clippy::wildcard_imports
     )
 )]
 #![forbid(unsafe_code)]
@@ -51,7 +52,6 @@ pub mod persistence_checkpoint;
 pub mod policy_receipt;
 pub mod profile_promotion;
 pub mod protected_admission_checkpoint;
-pub mod protected_proof;
 pub mod quota;
 pub mod redacted;
 pub mod redaction;
@@ -69,3 +69,5 @@ pub mod strict_witness;
 pub mod transport_negotiation;
 pub mod trusted_workflow;
 pub mod unpublished_work;
+
+pub use pqvcs_wire::protected_proof;

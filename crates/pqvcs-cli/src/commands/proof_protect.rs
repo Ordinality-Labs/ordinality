@@ -38,10 +38,10 @@ pub struct ProofProtectArgs {
     /// Content-addressed evidence object root; repeat for disjoint roots.
     #[arg(long = "object-root")]
     pub object_roots: Vec<PathBuf>,
-    /// Explicit trusted signer public key file or directory (such as `.sor/signers`); repeatable.
+    /// Explicit trusted signer public key file or directory (such as `.ord/signers`); repeatable.
     #[arg(long = "trust-anchors", value_name = "PATH")]
     pub trust_anchors: Vec<PathBuf>,
-    /// Optional read-only repository path whose `.sor/signers` directory supplies trust anchors.
+    /// Optional read-only repository path whose `.ord/signers` directory supplies trust anchors.
     #[arg(long = "repo", value_name = "PATH")]
     pub repo: Option<PathBuf>,
     /// Output path for the protected v2 proof; must not already exist.
@@ -206,24 +206,24 @@ fn load_trust_anchors(
         load_trust_anchor_path(&resolved, &mut keys)?;
     }
     if let Some(repo) = &args.repo {
-        let sor_dir = ctx.resolve_external(repo).join(".sor");
-        let sor_meta = fs::symlink_metadata(&sor_dir).map_err(|source| CliError::Io {
-            path: sor_dir.clone(),
+        let ord_dir = ctx.resolve_external(repo).join(".ord");
+        let ord_meta = fs::symlink_metadata(&ord_dir).map_err(|source| CliError::Io {
+            path: ord_dir.clone(),
             source,
         })?;
-        if sor_meta.file_type().is_symlink() {
+        if ord_meta.file_type().is_symlink() {
             return Err(CliError::Proof(format!(
                 "repository metadata directory {} must not be a symlink",
-                sor_dir.display()
+                ord_dir.display()
             )));
         }
-        if !sor_meta.is_dir() {
+        if !ord_meta.is_dir() {
             return Err(CliError::Proof(format!(
                 "repository metadata directory {} is not a directory",
-                sor_dir.display()
+                ord_dir.display()
             )));
         }
-        let signers_dir = sor_dir.join("signers");
+        let signers_dir = ord_dir.join("signers");
         let meta = fs::symlink_metadata(&signers_dir).map_err(|source| CliError::Io {
             path: signers_dir.clone(),
             source,
@@ -419,12 +419,12 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        // Symlinked `.sor/signers` in `--repo` is rejected.
+        // Symlinked `.ord/signers` in `--repo` is rejected.
         let repo_dir = dir.0.join("repo");
-        fs::create_dir_all(repo_dir.join(".sor")).unwrap();
+        fs::create_dir_all(repo_dir.join(".ord")).unwrap();
         let external_dir = dir.0.join("external-signers");
         fs::create_dir(&external_dir).unwrap();
-        symlink(&external_dir, repo_dir.join(".sor").join("signers")).unwrap();
+        symlink(&external_dir, repo_dir.join(".ord").join("signers")).unwrap();
         let args = ProofProtectArgs {
             proof: regular.clone(),
             descriptor: regular.clone(),

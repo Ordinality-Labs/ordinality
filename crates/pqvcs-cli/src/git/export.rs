@@ -5,23 +5,23 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
-    HeadState, Origin,
+    Origin,
 };
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, EntryKind, Tree, TreeEntry, View};
+use pqvcs_kernel::history::{Change, EntryKind, MultiConflict, Tree, TreeEntry, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::attributes::Attributes;
+use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
 use super::config::{self, GitConfig, RefStorage};
 use super::convert::{self, AttributeScratch, Cleaned};
-use super::drift::{branch_for_ref, ref_for_tag, tag_for_ref};
+use super::drift::{branch_for_ref, ref_for_branch, ref_for_tag, tag_for_ref};
 use super::mapping::Mapping;
 use super::objects::{
-    commit_body, parse_tree, read_blob_source, tree_body, CatFile, CatFileCheck, GitTreeEntry,
-    LooseWriter, NewCommit,
+    commit_body, loose_object_exists, parse_tree, read_blob_source, tree_body, CatFile,
+    CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::{self, GitState, RefUpdate};
 use crate::display::escape;
@@ -30,38 +30,12 @@ use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::wc::conflict;
 use crate::wc::portable::fold_key;
-use crate::wc::tree::{validate_ord_tree_budget, TreeBudget};
+use crate::wc::tree::TreeBudget;
 use crate::CliError;
 
-/// A Git commit and its stored record, ready to be named by the sync step.
-#[derive(Debug)]
-pub struct ExportedCommit {
-    /// The commit's Git object ID.
-    pub git: GitId,
-    /// The Object_ID of the Git_Commit_Record.
-    pub record: ObjectId,
-    /// The exported Revision.
-    pub revision: ObjectId,
-}
+mod types;
 
-/// The outcome of an export to Git.
-#[derive(Debug)]
-pub struct ExportReport {
-    /// Git state at the start of planning, for compare-and-swap ref updates.
-    pub observed: GitState,
-    /// Changed branch and parked refs, before Git-side drift filtering.
-    pub updates: Vec<RefUpdate>,
-    /// The target HEAD, or `None` to leave HEAD alone.
-    pub head: Option<HeadState>,
-    /// The commit `HEAD` is intended to resolve to, or `None` when unborn or
-    /// unexportable. Used to verify that a post-filter attached branch holds
-    /// the intended commit before attaching `HEAD`.
-    pub head_commit: Option<GitId>,
-    /// Commits written or rebuilt, parents first, with their stored records.
-    pub commits: Vec<ExportedCommit>,
-    /// Targets that could not be exported, with the missing dependency.
-    pub warnings: Vec<String>,
-}
+pub use types::{ExportReport, ExportedCommit};
 
 /// Plans ref targets and writes saved Revisions and their records (steps 1 and 2).
 /// Steps 3 to 6 are in `sync.rs`; this function changes no refs, index or Operations.
@@ -73,7 +47,7 @@ pub fn export(
     git: &Git,
 ) -> Result<ExportReport, CliError> {
     let cfg = config::read(git, repo)?;
-    export_with_config(repo, idx, signer, mapping, git, &cfg)
+    export_with_config(repo, idx, signer, mapping, git, &cfg, None)
 }
 
 /// Plans an export with the configuration already read by the sync boundary.
@@ -87,8 +61,12 @@ pub(crate) fn export_with_config(
     mapping: &Mapping,
     git: &Git,
     cfg: &GitConfig,
+    observed: Option<GitState>,
 ) -> Result<ExportReport, CliError> {
-    let observed = refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?;
+    let observed = match observed {
+        Some(state) => state,
+        None => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping))?,
+    };
     let mut report = ExportReport {
         observed,
         updates: Vec::new(),
@@ -100,17 +78,21 @@ pub(crate) fn export_with_config(
     let Some(view_id) = idx.current_view() else {
         return Ok(report);
     };
-    let view: View = load(repo, view_id)?;
-    let wc: Change = load(repo, &view.working_copy)?;
+    let batch = repo.store().batch();
+    let view: View = load_from(&batch, view_id)?;
+    let wc: Change = load_from(&batch, &view.working_copy)?;
     let mut exporter = Exporter {
         objects: Objects {
             repo,
+            store: &batch,
             git,
             cfg,
             writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
             reader: None,
             checker: None,
         },
+        attrs_loader: AttributesLoader::new(repo, cfg),
+        scratch: AttributeScratch::new(repo, cfg),
         idx,
         signer,
         mapping,
@@ -145,16 +127,27 @@ pub(crate) fn export_with_config(
         }
     }
     exporter.objects.writer.flush()?;
-    report.commits = exporter.commits;
+    report.commits = std::mem::take(&mut exporter.commits);
+    drop(exporter);
+    batch.finish()?;
     Ok(report)
 }
 
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
-    Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+fn load_from<T: Canonical>(store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
+    Ok(T::decode(&store.get(id)?).map_err(KernelError::from)?)
 }
 
+fn store_in(store: &dyn ObjectStore, object: &impl Canonical) -> Result<ObjectId, CliError> {
+    Ok(store.put(&object.encode()?)?)
+}
+
+fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
+    load_from(repo.store(), id)
+}
+
+#[cfg(test)]
 fn store(repo: &Repo, object: &impl Canonical) -> Result<ObjectId, CliError> {
-    Ok(repo.store().put(&object.encode()?)?)
+    store_in(repo.store(), object)
 }
 
 #[derive(Debug)]
@@ -185,6 +178,8 @@ enum Visit {
 
 struct Exporter<'a> {
     objects: Objects<'a>,
+    attrs_loader: AttributesLoader,
+    scratch: AttributeScratch,
     idx: &'a OpIndex,
     signer: &'a Signer,
     mapping: &'a Mapping,
@@ -209,14 +204,13 @@ impl Exporter<'_> {
                         continue;
                     }
                     if let Some(git) = self.mapping.git_for_revision(&id) {
-                        if loose_object_exists(self.objects.git, git)
-                            || self.objects.read(git, GitObjectType::Commit)?.is_some()
-                        {
+                        if self.objects.exists(git, GitObjectType::Commit)? {
                             self.resolved.insert(id, Ok(git.clone()));
                             continue;
                         }
                     }
-                    let change = load::<Change>(self.objects.repo, &id).map_err(BuildError::from);
+                    let change =
+                        load_from::<Change>(self.objects.store, &id).map_err(BuildError::from);
                     let Some(change) = self.remember_missing(&id, change)? else {
                         continue;
                     };
@@ -272,7 +266,7 @@ impl Exporter<'_> {
             .map(|written| &written.record)
             .or_else(|| self.mapping.commit_record(git))
             .ok_or(CliError::GitData("mapped commit has no Git_Commit_Record"))?;
-        load(self.objects.repo, record)
+        load_from(self.objects.store, record)
     }
 
     fn write_revision(&mut self, revision: &ObjectId, change: Change) -> BuildResult<GitId> {
@@ -300,11 +294,11 @@ impl Exporter<'_> {
             .first()
             .zip(first.as_ref())
             .map(|(id, record)| {
-                let change: Change = load(self.objects.repo, id)?;
+                let change: Change = load_from(self.objects.store, id)?;
                 let parsed = parse_commit_body(record.id.format(), &record.body)
                     .map_err(KernelError::from)?;
                 Ok::<_, CliError>(ParentDir {
-                    sor: Some(change.tree),
+                    ord: Some(change.tree),
                     git: parsed.tree,
                 })
             })
@@ -314,31 +308,31 @@ impl Exporter<'_> {
         let foreign = old
             .as_ref()
             .map_or(inherited, GitCommitRecord::foreign_entries);
-        let attrs = Attributes::from_tree(self.objects.repo, &change.tree, self.objects.cfg)?;
+        let attrs = self
+            .attrs_loader
+            .load_in(self.objects.store, &change.tree)?;
         let parent_attrs = parent
             .as_ref()
-            .and_then(|parent| parent.sor.as_ref())
-            .map(|tree| Attributes::from_tree(self.objects.repo, tree, self.objects.cfg))
+            .and_then(|parent| parent.ord.as_ref())
+            .map(|tree| self.attrs_loader.load_in(self.objects.store, tree))
             .transpose()?;
-        let mut scratch = AttributeScratch::new(self.objects.repo, self.objects.cfg);
-        let mut trees = TreeBuilder {
-            objects: &mut self.objects,
-            attrs: &attrs,
-            parent_attrs: parent_attrs.as_ref(),
-            scratch: &mut scratch,
+        let mut trees = TreeBuilder::new(
+            &mut self.objects,
+            &mut self.attrs_loader,
+            &attrs,
+            parent_attrs.as_deref(),
+            &mut self.scratch,
             inherited,
-            kept: Vec::new(),
-        };
+        );
         let tree = trees.directory(b"", Some(&change.tree), parent, foreign)?;
         let kept = trees.kept;
         let (body, boundary_parents) = if let Some(old) = old {
             self.rebuild_body(old, &tree, &change.parents, &parents)?
         } else {
-            let key = self
-                .idx
-                .creator(revision)
-                .map_or_else(|| self.signer.key().key_id(), |op| op.signer);
+            let creator = self.idx.creator(revision);
+            let key = creator.map_or_else(|| self.signer.key().key_id(), |op| op.signer);
             let (name, email) = identity(self.objects.cfg, key);
+            let emit = self.objects.repo.config().git_provenance_trailers;
             let body = commit_body(&NewCommit {
                 tree,
                 parents,
@@ -347,6 +341,8 @@ impl Exporter<'_> {
                 time_ms: change.time,
                 change_id: change.id,
                 message: change.description,
+                ord_signer: emit.then_some(key),
+                ord_agent_run: creator.filter(|_| emit).and_then(|op| op.run.clone()),
             })?;
             (body, Vec::new())
         };
@@ -368,7 +364,7 @@ impl Exporter<'_> {
             boundary_parents,
         )
         .map_err(CliError::from)?;
-        let record = store(self.objects.repo, &record)?;
+        let record = store_in(self.objects.store, &record)?;
         self.written.insert(git.clone(), self.commits.len());
         self.commits.push(ExportedCommit {
             git: git.clone(),
@@ -396,9 +392,7 @@ impl Exporter<'_> {
                     .mapping
                     .revision_for_git(parent)
                     .is_some_and(|id| revisions.contains(id));
-            if (keep_exact || !mapped)
-                && self.objects.read(parent, GitObjectType::Commit)?.is_none()
-            {
+            if (keep_exact || !mapped) && !self.objects.exists(parent, GitObjectType::Commit)? {
                 if !mapped {
                     return Err(BuildError::Missing(format!(
                         "boundary commit {} is missing from Git",
@@ -420,10 +414,26 @@ impl Exporter<'_> {
 }
 
 mod format;
-use self::format::{git_hex, identity, loose_object_exists, replace_tree_and_parents};
+use self::format::{git_hex, identity, replace_tree_and_parents};
+
+#[cfg(test)]
+std::thread_local! {
+    static EXPORT_GIT_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_export_git_tree_read() {
+    EXPORT_GIT_TREE_READS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_export_git_tree_reads() -> usize {
+    EXPORT_GIT_TREE_READS.with(|count| count.replace(0))
+}
 
 struct Objects<'a> {
     repo: &'a Repo,
+    store: &'a dyn ObjectStore,
     git: &'a Git,
     cfg: &'a GitConfig,
     writer: LooseWriter,
@@ -459,6 +469,10 @@ impl Objects<'_> {
             return Err(CliError::GitData(
                 "object ID does not match Git's object format",
             ));
+        }
+        #[cfg(test)]
+        if expected == GitObjectType::Tree {
+            record_export_git_tree_read();
         }
         let reader = match &mut self.reader {
             Some(reader) => reader,
@@ -499,14 +513,14 @@ impl Objects<'_> {
             if !visited.insert((kind, id.clone())) {
                 continue;
             }
-            let Some(body) = self.read(&id, kind)? else {
-                return Err(BuildError::Missing(format!(
-                    "Git object {} for foreign entry {} is missing",
-                    git_hex(&id),
-                    escape(&entry.path)
-                )));
-            };
             if kind == GitObjectType::Tree {
+                let Some(body) = self.read(&id, GitObjectType::Tree)? else {
+                    return Err(BuildError::Missing(format!(
+                        "Git object {} for foreign entry {} is missing",
+                        git_hex(&id),
+                        escape(&entry.path)
+                    )));
+                };
                 let entries = parse_tree(self.cfg.object_format, &body)?;
                 budget.enter_raw(
                     depth,
@@ -519,6 +533,12 @@ impl Objects<'_> {
                     let child_prefix_len = sep_prefix_len.saturating_add(child.name.len());
                     work.push((child_depth, child_prefix_len, child.mode, child.id));
                 }
+            } else if !self.exists(&id, kind)? {
+                return Err(BuildError::Missing(format!(
+                    "Git object {} for foreign entry {} is missing",
+                    git_hex(&id),
+                    escape(&entry.path)
+                )));
             }
         }
         Ok(())
@@ -526,17 +546,78 @@ impl Objects<'_> {
 }
 
 struct ParentDir {
-    sor: Option<ObjectId>,
+    ord: Option<ObjectId>,
     git: GitId,
+}
+
+struct PendingClean {
+    path: Vec<u8>,
+    bytes: Vec<u8>,
+}
+
+enum DeferredEntry {
+    Ready(GitTreeEntry),
+    PendingClean {
+        mode: u64,
+        name: Vec<u8>,
+        clean_index: usize,
+    },
+    PendingDir {
+        name: Vec<u8>,
+        tree_index: usize,
+    },
+}
+
+enum LeafOutcome {
+    Omit,
+    Ready(GitId),
+    PendingClean(usize),
 }
 
 struct TreeBuilder<'a, 'repo> {
     objects: &'a mut Objects<'repo>,
+    attrs_loader: &'a mut AttributesLoader,
     attrs: &'a Attributes,
     parent_attrs: Option<&'a Attributes>,
+    same_tree_attrs: bool,
+    reusable_subtrees: bool,
     scratch: &'a mut AttributeScratch,
     inherited: &'a [ForeignEntry],
     kept: Vec<ForeignEntry>,
+    pending_clean: Vec<PendingClean>,
+    pending_trees: Vec<Vec<DeferredEntry>>,
+}
+
+impl<'a, 'repo> TreeBuilder<'a, 'repo> {
+    fn new(
+        objects: &'a mut Objects<'repo>,
+        attrs_loader: &'a mut AttributesLoader,
+        attrs: &'a Attributes,
+        parent_attrs: Option<&'a Attributes>,
+        scratch: &'a mut AttributeScratch,
+        inherited: &'a [ForeignEntry],
+    ) -> Self {
+        let same_tree_attrs = parent_attrs.is_some_and(|parent| {
+            std::ptr::eq(parent, attrs) || parent.tree_files() == attrs.tree_files()
+        });
+        let reusable_subtrees = same_tree_attrs
+            && !attrs.has_delegated_rules()
+            && parent_attrs
+                .is_some_and(|parent| std::ptr::eq(parent, attrs) || !parent.has_delegated_rules());
+        Self {
+            objects,
+            attrs_loader,
+            attrs,
+            parent_attrs,
+            same_tree_attrs,
+            reusable_subtrees,
+            scratch,
+            inherited,
+            kept: Vec::new(),
+            pending_clean: Vec::new(),
+            pending_trees: Vec::new(),
+        }
+    }
 }
 
 enum EnterDir<'f> {
@@ -555,7 +636,8 @@ struct DirFrame<'f> {
     parent_git: BTreeMap<Vec<u8>, GitTreeEntry>,
     foreign: &'f [ForeignEntry],
     foreign_rest: &'f [ForeignEntry],
-    entries: Vec<GitTreeEntry>,
+    entries: Vec<DeferredEntry>,
+    has_pending: bool,
 }
 
 impl TreeBuilder<'_, '_> {
@@ -573,19 +655,19 @@ impl TreeBuilder<'_, '_> {
         budget.check_depth(depth)?;
         let prefix = join(&path, b"");
         let parent_git = if let Some(parent) = &parent {
-            if let Some(body) = self.objects.read(&parent.git, GitObjectType::Tree)? {
-                if sor == parent.sor.as_ref()
-                    && foreign == below(self.inherited, &prefix)
-                    && self
-                        .parent_attrs
-                        .is_some_and(|p| self.attrs.reusable_with(p))
-                {
+            if sor == parent.ord.as_ref()
+                && foreign == below(self.inherited, &prefix)
+                && self.reusable_subtrees
+            {
+                if self.objects.exists(&parent.git, GitObjectType::Tree)? {
                     for entry in foreign {
                         self.objects.require_foreign(entry)?;
                     }
                     self.kept.extend_from_slice(foreign);
                     return Ok(EnterDir::Reused(parent.git.clone()));
                 }
+                Vec::new()
+            } else if let Some(body) = self.objects.read(&parent.git, GitObjectType::Tree)? {
                 parse_tree(self.objects.cfg.object_format, &body)?
             } else {
                 Vec::new()
@@ -598,12 +680,12 @@ impl TreeBuilder<'_, '_> {
             .map(|entry| (entry.name.clone(), entry))
             .collect();
         let parent_sor = parent
-            .and_then(|parent| parent.sor)
-            .map(|id| load::<Tree>(self.objects.repo, &id))
+            .and_then(|parent| parent.ord)
+            .map(|id| load_from::<Tree>(self.objects.store, &id))
             .transpose()?
             .unwrap_or_default();
         let tree = sor
-            .map(|id| load::<Tree>(self.objects.repo, id))
+            .map(|id| load_from::<Tree>(self.objects.store, id))
             .transpose()?
             .unwrap_or_default();
         budget.enter(&tree, &path)?;
@@ -619,6 +701,7 @@ impl TreeBuilder<'_, '_> {
             foreign,
             foreign_rest: foreign,
             entries: Vec::new(),
+            has_pending: false,
         }))
     }
 
@@ -648,7 +731,8 @@ impl TreeBuilder<'_, '_> {
             EnterDir::Frame(frame) => frame,
         };
         if let Some(sor_id) = sor {
-            validate_ord_tree_budget(self.objects.repo.store(), sor_id, path)?;
+            self.attrs_loader
+                .validate_tree_budget(self.objects.store, sor_id, path)?;
         }
         let mut stack = vec![root];
         loop {
@@ -675,14 +759,23 @@ impl TreeBuilder<'_, '_> {
                         ));
                         break;
                     }
-                    if let Some(id) =
-                        self.leaf(&child_path, entry, frame.parent_sor.get(&entry.name), had)?
-                    {
-                        frame.entries.push(GitTreeEntry {
-                            mode: mode(entry.kind),
-                            name: entry.name.clone(),
-                            id,
-                        });
+                    match self.leaf(&child_path, entry, frame.parent_sor.get(&entry.name), had)? {
+                        LeafOutcome::Omit => {}
+                        LeafOutcome::Ready(id) => {
+                            frame.entries.push(DeferredEntry::Ready(GitTreeEntry {
+                                mode: mode(entry.kind),
+                                name: entry.name.clone(),
+                                id,
+                            }));
+                        }
+                        LeafOutcome::PendingClean(clean_index) => {
+                            frame.has_pending = true;
+                            frame.entries.push(DeferredEntry::PendingClean {
+                                mode: mode(entry.kind),
+                                name: entry.name.clone(),
+                                clean_index,
+                            });
+                        }
                     }
                 }
                 if next_child.is_none() {
@@ -710,11 +803,11 @@ impl TreeBuilder<'_, '_> {
                                 )?;
                                 self.objects.require_foreign(entry)?;
                                 self.kept.push(entry.clone());
-                                frame.entries.push(GitTreeEntry {
+                                frame.entries.push(DeferredEntry::Ready(GitTreeEntry {
                                     mode: u64::from(entry.mode),
                                     name: name.to_vec(),
                                     id: entry.id.clone(),
-                                });
+                                }));
                             }
                         } else {
                             let child_prefix = join(&child_path, b"");
@@ -759,11 +852,11 @@ impl TreeBuilder<'_, '_> {
                 )? {
                     EnterDir::Reused(id) => {
                         if let Some(parent) = stack.last_mut() {
-                            parent.entries.push(GitTreeEntry {
+                            parent.entries.push(DeferredEntry::Ready(GitTreeEntry {
                                 mode: mode(EntryKind::Directory),
                                 name,
                                 id,
-                            });
+                            }));
                         }
                     }
                     EnterDir::Frame(child) => stack.push(child),
@@ -773,23 +866,105 @@ impl TreeBuilder<'_, '_> {
             let Some(frame) = stack.pop() else {
                 return Err(CliError::GitData("empty export tree stack").into());
             };
+            if frame.has_pending {
+                let tree_index = self.pending_trees.len();
+                self.pending_trees.push(frame.entries);
+                if let Some(parent) = stack.last_mut() {
+                    let name = frame
+                        .parent_name
+                        .ok_or(CliError::GitData("missing directory entry name"))?;
+                    parent.has_pending = true;
+                    parent
+                        .entries
+                        .push(DeferredEntry::PendingDir { name, tree_index });
+                } else {
+                    return self.finish_pending_trees();
+                }
+            } else {
+                let entries: Vec<GitTreeEntry> = frame
+                    .entries
+                    .into_iter()
+                    .map(|entry| match entry {
+                        DeferredEntry::Ready(entry) => Ok(entry),
+                        DeferredEntry::PendingClean { .. } | DeferredEntry::PendingDir { .. } => {
+                            Err(CliError::GitData("unexpected pending entry in ready tree"))
+                        }
+                    })
+                    .collect::<Result<_, _>>()?;
+                let id = self
+                    .objects
+                    .writer
+                    .write(GitObjectType::Tree, &tree_body(&entries)?)?;
+                if let Some(parent) = stack.last_mut() {
+                    let name = frame
+                        .parent_name
+                        .ok_or(CliError::GitData("missing directory entry name"))?;
+                    parent.entries.push(DeferredEntry::Ready(GitTreeEntry {
+                        mode: mode(EntryKind::Directory),
+                        name,
+                        id,
+                    }));
+                } else {
+                    return Ok(id);
+                }
+            }
+        }
+    }
+
+    fn finish_pending_trees(&mut self) -> BuildResult<GitId> {
+        let items: Vec<(&[u8], &[u8])> = self
+            .pending_clean
+            .iter()
+            .map(|item| (item.path.as_slice(), item.bytes.as_slice()))
+            .collect();
+        let cleaned_ids = convert::clean_batch_with_git(
+            self.objects.git,
+            self.scratch,
+            self.attrs,
+            self.objects.cfg.object_format,
+            &items,
+        )?;
+        self.pending_clean.clear();
+        let pending_trees = std::mem::take(&mut self.pending_trees);
+        let mut resolved_trees: Vec<GitId> = Vec::with_capacity(pending_trees.len());
+        for deferred_entries in pending_trees {
+            let mut entries = Vec::with_capacity(deferred_entries.len());
+            for entry in deferred_entries {
+                match entry {
+                    DeferredEntry::Ready(entry) => entries.push(entry),
+                    DeferredEntry::PendingClean {
+                        mode,
+                        name,
+                        clean_index,
+                    } => {
+                        let id = cleaned_ids
+                            .get(clean_index)
+                            .ok_or(CliError::GitData("missing cleaned blob ID"))?
+                            .clone();
+                        entries.push(GitTreeEntry { mode, name, id });
+                    }
+                    DeferredEntry::PendingDir { name, tree_index } => {
+                        let id = resolved_trees
+                            .get(tree_index)
+                            .ok_or(CliError::GitData("missing resolved child tree ID"))?
+                            .clone();
+                        entries.push(GitTreeEntry {
+                            mode: mode(EntryKind::Directory),
+                            name,
+                            id,
+                        });
+                    }
+                }
+            }
             let id = self
                 .objects
                 .writer
-                .write(GitObjectType::Tree, &tree_body(&frame.entries)?)?;
-            if let Some(parent) = stack.last_mut() {
-                let name = frame
-                    .parent_name
-                    .ok_or(CliError::GitData("missing directory entry name"))?;
-                parent.entries.push(GitTreeEntry {
-                    mode: mode(EntryKind::Directory),
-                    name,
-                    id,
-                });
-            } else {
-                return Ok(id);
-            }
+                .write(GitObjectType::Tree, &tree_body(&entries)?)?;
+            resolved_trees.push(id);
         }
+        resolved_trees
+            .pop()
+            .ok_or_else(|| CliError::GitData("missing root resolved tree ID").into())
     }
 
     fn reuse_parent_blob(
@@ -818,24 +993,24 @@ impl TreeBuilder<'_, '_> {
         entry: &TreeEntry,
         parent_sor: Option<&TreeEntry>,
         parent: Option<&GitTreeEntry>,
-    ) -> BuildResult<Option<GitId>> {
-        let store = self.objects.repo.store();
+    ) -> BuildResult<LeafOutcome> {
+        let store = self.objects.store;
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
-                if let (Some(prev), Some(had), Some(parent_attrs)) =
-                    (parent_sor, parent, self.parent_attrs)
-                {
-                    if (prev.kind, &prev.target) == (entry.kind, &entry.target)
-                        && had.mode == mode(entry.kind)
-                        && !attrs.filter
-                        && !attrs.ident
-                        && !attrs.encoding
-                        && (parent_attrs.tree_files() == self.attrs.tree_files()
-                            || parent_attrs.for_path(path)? == attrs)
-                        && self.objects.exists(&had.id, GitObjectType::Blob)?
+                if attrs.filter.is_none() {
+                    if let (Some(prev), Some(had), Some(parent_attrs)) =
+                        (parent_sor, parent, self.parent_attrs)
                     {
-                        return Ok(Some(had.id.clone()));
+                        let attrs_match =
+                            self.same_tree_attrs || parent_attrs.for_path(path)? == attrs;
+                        if (prev.kind, &prev.target) == (entry.kind, &entry.target)
+                            && had.mode == mode(entry.kind)
+                            && attrs_match
+                            && self.objects.exists(&had.id, GitObjectType::Blob)?
+                        {
+                            return Ok(LeafOutcome::Ready(had.id.clone()));
+                        }
                     }
                 }
                 let bytes = read_blob_source(store, &entry.target)?;
@@ -851,53 +1026,54 @@ impl TreeBuilder<'_, '_> {
                 match convert::clean(&attrs, self.objects.cfg, &bytes, parent_blob.as_deref())? {
                     Cleaned::Bytes(bytes) => bytes,
                     Cleaned::AskGit => {
-                        let id = convert::clean_with_git(
-                            self.objects.git,
-                            self.scratch,
-                            self.attrs,
-                            self.objects.cfg.object_format,
-                            path,
-                            &bytes,
-                        )?;
-                        return Ok(Some(id));
+                        let clean_index = self.pending_clean.len();
+                        self.pending_clean.push(PendingClean {
+                            path: path.to_vec(),
+                            bytes,
+                        });
+                        return Ok(LeafOutcome::PendingClean(clean_index));
                     }
                 }
             }
             EntryKind::Symlink => {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
-                    return Ok(Some(id));
+                    return Ok(LeafOutcome::Ready(id));
                 }
                 read_blob_source(store, &entry.target)?
             }
             EntryKind::Conflict => {
                 if let Some(id) = self.reuse_parent_blob(entry, parent_sor, parent)? {
-                    return Ok(Some(id));
+                    return Ok(LeafOutcome::Ready(id));
                 }
-                let conflict = load::<Conflict>(self.objects.repo, &entry.target)?;
-                let Some(bytes) = conflict::render(store, &conflict)? else {
-                    return Ok(None);
+                let raw = store.get(&entry.target).map_err(CliError::from)?;
+                let conflict = MultiConflict::decode_any(&raw)
+                    .map_err(|e| CliError::from(KernelError::from(e)))?;
+                let Some(bytes) = conflict::render_multi(store, &conflict)? else {
+                    return Ok(LeafOutcome::Omit);
                 };
                 bytes
             }
             EntryKind::Submodule => {
-                let link = load::<GitLink>(self.objects.repo, &entry.target)?;
+                let link = load_from::<GitLink>(store, &entry.target)?;
                 if link.id.format() != self.objects.cfg.object_format {
                     return Err(
                         CliError::GitData("submodule object format does not match Git").into(),
                     );
                 }
-                return Ok(Some(link.id));
+                return Ok(LeafOutcome::Ready(link.id));
             }
             EntryKind::Directory => return Err(CliError::GitData("expected a tree leaf").into()),
         };
-        Ok(Some(self.objects.writer.write(GitObjectType::Blob, &body)?))
+        Ok(LeafOutcome::Ready(
+            self.objects.writer.write(GitObjectType::Blob, &body)?,
+        ))
     }
 }
 
 fn parent_dir(sor: Option<&TreeEntry>, git: Option<&GitTreeEntry>) -> Option<ParentDir> {
     let git = git.filter(|entry| entry.mode & 0o170000 == mode(EntryKind::Directory))?;
     Some(ParentDir {
-        sor: sor
+        ord: sor
             .filter(|entry| entry.kind == EntryKind::Directory)
             .map(|entry| entry.target.clone()),
         git: git.id.clone(),
@@ -931,18 +1107,6 @@ fn mode(kind: EntryKind) -> u64 {
 }
 
 const MAIN_REF: &[u8] = b"refs/heads/main";
-
-fn ref_name(branch: &[u8]) -> Vec<u8> {
-    if let Some(parked) = branch.strip_prefix(b"parked:") {
-        let mut parts = parked.rsplitn(2, |&byte| byte == b':');
-        if let (Some(number), Some(name)) = (parts.next(), parts.next()) {
-            if !name.is_empty() && !number.is_empty() && number.iter().all(u8::is_ascii_digit) {
-                return [b"refs/sor/parked/", name, b"/", number].concat();
-            }
-        }
-    }
-    [b"refs/heads/", branch].concat()
-}
 
 fn planned<'a>(
     resolved: &'a Resolved,
@@ -1037,7 +1201,7 @@ fn plan_refs(
 ) -> Result<(), CliError> {
     let mut branches = BTreeMap::new();
     for (branch, revision) in view.branches() {
-        let name = ref_name(branch);
+        let name = ref_for_branch(branch);
         let target = match planned(resolved, revision)? {
             Ok(git) => Some(git.clone()),
             Err(reason) => {
@@ -1109,10 +1273,13 @@ fn plan_refs(
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     report.updates = updates;
     let (target, head_commit) = match head_parent {
-        None => (Some(HeadState::Unborn(MAIN_REF.to_vec())), None),
+        None => (
+            Some(unborn_head(&report.observed.head, mapping.sync_point())),
+            None,
+        ),
         Some(revision) => match planned(resolved, revision)? {
             Ok(git) => (
-                Some(target_head(mapping, &branches, git)),
+                Some(target_head(&report.observed, mapping, &branches, git)),
                 Some(git.clone()),
             ),
             Err(reason) => {
@@ -1126,166 +1293,11 @@ fn plan_refs(
     Ok(())
 }
 
-/// Rehydrates missing Git commits named in `commit_records` (parents first)
-/// from their stored `GitCommitRecord`s and Sor `Change`s, verifying each
-/// rebuilt tree and commit ID against the record. Returns warnings for any
-/// commit that could not be rebuilt because an external dependency is missing.
-pub(crate) fn rehydrate_commits(
-    repo: &Repo,
-    git: &Git,
-    cfg: &GitConfig,
-    commit_records: &[ObjectId],
-) -> Result<Vec<String>, CliError> {
-    let mut warnings = Vec::new();
-    if commit_records.is_empty() {
-        return Ok(warnings);
-    }
-    let mut objects = Objects {
-        repo,
-        git,
-        cfg,
-        writer: LooseWriter::new(git.git_dir().join("objects"), cfg.object_format),
-        reader: None,
-        checker: None,
-    };
-    for record_id in commit_records {
-        let record: GitCommitRecord = load(repo, record_id)?;
-        if objects.read(&record.id, GitObjectType::Commit)?.is_some() {
-            continue;
-        }
-        let parsed =
-            parse_commit_body(record.id.format(), &record.body).map_err(KernelError::from)?;
-        let expected_id = git_object_id(cfg.object_format, GitObjectType::Commit, &record.body);
-        if expected_id != record.id {
-            return Err(CliError::GitData(
-                "planned Git commit record ID does not match its body",
-            ));
-        }
-        let mut missing_parent = None;
-        let mut first_parent_body = None;
-        for (index, parent) in parsed.parents.iter().enumerate() {
-            match objects.read(parent, GitObjectType::Commit)? {
-                Some(body) => {
-                    if index == 0 {
-                        first_parent_body = Some(body);
-                    }
-                }
-                None => {
-                    missing_parent = Some(parent.clone());
-                    break;
-                }
-            }
-        }
-        if let Some(parent) = missing_parent {
-            warnings.push(format!(
-                "could not rebuild pruned Git commit {}: parent commit {} is missing from Git",
-                git_hex(&record.id),
-                git_hex(&parent)
-            ));
-            continue;
-        }
-        let change: Change = match load(repo, &record.revision) {
-            Ok(change) => change,
-            Err(CliError::Kernel(KernelError::NotFound(id))) => {
-                warnings.push(format!(
-                    "could not rebuild pruned Git commit {}: ord object {} is missing",
-                    git_hex(&record.id),
-                    hex::encode(id.digest())
-                ));
-                continue;
-            }
-            Err(err) => return Err(err),
-        };
-        let first_parent_git_tree = parsed
-            .parents
-            .first()
-            .zip(first_parent_body.as_deref())
-            .map(|(parent, body)| {
-                parse_commit_body(parent.format(), body)
-                    .map(|parsed_parent| parsed_parent.tree)
-                    .map_err(KernelError::from)
-            })
-            .transpose()?;
-        let parent_sor = match change.parents.first() {
-            Some(id) => match load::<Change>(repo, id) {
-                Ok(parent_change) => Some(parent_change.tree),
-                Err(CliError::Kernel(KernelError::NotFound(_))) => None,
-                Err(err) => return Err(err),
-            },
-            None => None,
-        };
-        let parent = first_parent_git_tree.map(|git| ParentDir {
-            sor: parent_sor.clone(),
-            git,
-        });
-        let attrs = Attributes::from_tree(repo, &change.tree, cfg)?;
-        let parent_attrs = match parent.as_ref().and_then(|parent| parent.sor.as_ref()) {
-            Some(tree) => match Attributes::from_tree(repo, tree, cfg) {
-                Ok(parent_attrs) => Some(parent_attrs),
-                Err(CliError::Kernel(KernelError::NotFound(_))) => None,
-                Err(err) => return Err(err),
-            },
-            None => None,
-        };
-        let mut scratch = AttributeScratch::new(repo, cfg);
-        let built = {
-            let mut trees = TreeBuilder {
-                objects: &mut objects,
-                attrs: &attrs,
-                parent_attrs: parent_attrs.as_ref(),
-                scratch: &mut scratch,
-                inherited: &[],
-                kept: Vec::new(),
-            };
-            trees.directory(b"", Some(&change.tree), parent, record.foreign_entries())
-        };
-        match built {
-            Ok(rebuilt_tree) => {
-                if rebuilt_tree != parsed.tree {
-                    warnings.push(format!(
-                        "could not rebuild pruned Git commit {}: rebuilt tree {} did not match planned tree {}",
-                        git_hex(&record.id),
-                        git_hex(&rebuilt_tree),
-                        git_hex(&parsed.tree)
-                    ));
-                    continue;
-                }
-                objects.writer.write(GitObjectType::Commit, &record.body)?;
-                // Reset cat-file so subsequent parent/target checks see the
-                // newly written loose commit immediately.
-                objects.reader = None;
-                objects.checker = None;
-            }
-            Err(BuildError::Missing(reason)) => {
-                warnings.push(format!(
-                    "could not rebuild pruned Git commit {}: {reason}",
-                    git_hex(&record.id)
-                ));
-            }
-            Err(BuildError::Cli(err)) => return Err(err),
-        }
-    }
-    objects.writer.flush()?;
-    Ok(warnings)
-}
+mod rehydrate;
+pub(crate) use rehydrate::rehydrate_commits;
 
-fn target_head(
-    mapping: &Mapping,
-    branches: &BTreeMap<Vec<u8>, Option<GitId>>,
-    git: &GitId,
-) -> HeadState {
-    let points_to_head = |name: &[u8]| branches.get(name).and_then(Option::as_ref) == Some(git);
-    if let Some(HeadState::Attached(name)) = mapping.sync_point().map(|sync| &sync.head) {
-        if points_to_head(name) {
-            return HeadState::Attached(name.clone());
-        }
-    }
-    if points_to_head(MAIN_REF) {
-        HeadState::Attached(MAIN_REF.to_vec())
-    } else {
-        HeadState::Detached(git.clone())
-    }
-}
+mod head;
+use head::{target_head, unborn_head};
 
 mod case_fold;
 use case_fold::filter_case_colliding_refs;

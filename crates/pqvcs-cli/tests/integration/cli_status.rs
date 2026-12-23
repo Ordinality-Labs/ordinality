@@ -268,7 +268,7 @@ fn crlf_bytes_are_stored_exactly_and_a_crlf_only_change_is_labelled() {
     );
 
     let repo = open_repo(&ord, LockMode::Read);
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let (view, _) = current(&repo, &idx);
     let change = load_change(&repo, &view.working_copy);
     let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
@@ -285,7 +285,7 @@ fn status_shows_conflicts_special_paths_large_files_rescues_and_portability() {
     init(&ord);
     rescue_fixture(&ord);
     inject_checkout_states(&ord);
-    let config_path = ord.work().join(".sor/config");
+    let config_path = ord.work().join(".ord/config");
     let config = fs::read_to_string(&config_path)
         .unwrap()
         .replace("max_new_file_size = 1048576", "max_new_file_size = 16");
@@ -360,7 +360,7 @@ fn status_refuses_when_key_store_is_inside_working_copy_without_snapshotting_key
 
     // Confirm the key file was never snapshotted into the operation log.
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let view = View::decode(&repo.store().get(idx.current_view().unwrap()).unwrap()).unwrap();
     let change = Change::decode(&repo.store().get(&view.working_copy).unwrap()).unwrap();
     let tree = Tree::decode(&repo.store().get(&change.tree).unwrap()).unwrap();
@@ -384,7 +384,7 @@ fn status_skips_noop_wc_state_rewrite_and_upgrades_freshness() {
         .unwrap();
     init(&ord);
 
-    let wc_state_path = ord.work().join(".sor/wc-state");
+    let wc_state_path = ord.work().join(".ord/wc-state");
     let before_bytes = fs::read(&wc_state_path).unwrap();
     let before_state = WcState::load(&open_repo(&ord, LockMode::Read)).unwrap();
     let rec = before_state

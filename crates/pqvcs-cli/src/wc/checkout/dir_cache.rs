@@ -1,0 +1,516 @@
+//! Directory-FD cache (Unix), ancestor verification cache (non-Unix),
+//! `fstat` fingerprints, and checkout test-probe counters.
+
+#[cfg(unix)]
+use std::collections::HashMap;
+#[cfg(not(unix))]
+use std::collections::HashSet;
+#[cfg(unix)]
+use std::io;
+#[cfg(unix)]
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[cfg(unix)]
+use rustix::fs::{open, openat, FileType, Mode as FsMode, OFlags, Stat as UnixStat};
+#[cfg(all(unix, not(target_os = "linux")))]
+use rustix::fs::{statat, AtFlags};
+#[cfg(unix)]
+use rustix::io::Errno;
+
+use super::is_below;
+#[cfg(unix)]
+use super::{abs_path, ancestors, io_err, os_name, split_last, Disk, Stat};
+#[cfg(unix)]
+use crate::error::CliError;
+
+/// Default maximum number of verified subdirectory FDs kept open in
+/// [`DirFdCache`] per checkout (excluding the pinned working-copy root FD).
+#[cfg(unix)]
+pub(super) const DEFAULT_DIR_FD_CACHE_CAP: usize = 128;
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_ancestor_lookup() {
+    checkout_probe::note_ancestor_lookup();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_ancestor_lookup() {}
+
+#[cfg(test)]
+#[inline]
+pub(in crate::wc::checkout) fn note_file_read() {
+    checkout_probe::note_file_read();
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(in crate::wc::checkout) fn note_file_read() {}
+
+#[cfg(all(test, unix))]
+#[inline]
+pub(in crate::wc::checkout) fn note_recheck_hit() {
+    checkout_probe::note_recheck_hit();
+}
+
+#[cfg(all(not(test), unix))]
+#[inline]
+pub(in crate::wc::checkout) fn note_recheck_hit() {}
+
+#[cfg(all(test, unix))]
+#[inline]
+pub(in crate::wc::checkout) fn note_dir_fd_eviction() {
+    checkout_probe::note_dir_fd_eviction();
+}
+
+#[cfg(all(not(test), unix))]
+#[inline]
+pub(in crate::wc::checkout) fn note_dir_fd_eviction() {}
+
+#[cfg(all(test, unix))]
+pub(super) fn configured_dir_fd_cache_cap() -> usize {
+    checkout_probe::dir_fd_cache_cap().unwrap_or(DEFAULT_DIR_FD_CACHE_CAP)
+}
+
+#[cfg(all(not(test), unix))]
+pub(super) fn configured_dir_fd_cache_cap() -> usize {
+    DEFAULT_DIR_FD_CACHE_CAP
+}
+
+#[cfg(test)]
+pub(super) mod checkout_probe {
+    use std::cell::Cell;
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub(in crate::wc::checkout) struct Counts {
+        pub(in crate::wc::checkout) ancestor_lookups: u64,
+        pub(in crate::wc::checkout) file_reads: u64,
+        pub(in crate::wc::checkout) recheck_hits: u64,
+        pub(in crate::wc::checkout) dir_fd_evictions: u64,
+    }
+
+    thread_local! {
+        static ANCESTOR_LOOKUPS: Cell<u64> = const { Cell::new(0) };
+        static FILE_READS: Cell<u64> = const { Cell::new(0) };
+        static RECHECK_HITS: Cell<u64> = const { Cell::new(0) };
+        static DIR_FD_EVICTIONS: Cell<u64> = const { Cell::new(0) };
+        #[cfg(unix)]
+        static DIR_FD_CAP_OVERRIDE: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(in crate::wc::checkout) fn reset() {
+        ANCESTOR_LOOKUPS.with(|c| c.set(0));
+        FILE_READS.with(|c| c.set(0));
+        RECHECK_HITS.with(|c| c.set(0));
+        DIR_FD_EVICTIONS.with(|c| c.set(0));
+    }
+
+    pub(in crate::wc::checkout) fn note_ancestor_lookup() {
+        ANCESTOR_LOOKUPS.with(|c| c.set(c.get().saturating_add(1)));
+    }
+
+    pub(in crate::wc::checkout) fn note_file_read() {
+        FILE_READS.with(|c| c.set(c.get().saturating_add(1)));
+    }
+
+    #[cfg(unix)]
+    pub(in crate::wc::checkout) fn note_recheck_hit() {
+        RECHECK_HITS.with(|c| c.set(c.get().saturating_add(1)));
+    }
+
+    #[cfg(unix)]
+    pub(in crate::wc::checkout) fn note_dir_fd_eviction() {
+        DIR_FD_EVICTIONS.with(|c| c.set(c.get().saturating_add(1)));
+    }
+
+    #[cfg(unix)]
+    pub(in crate::wc::checkout) fn set_dir_fd_cache_cap(cap: Option<usize>) {
+        DIR_FD_CAP_OVERRIDE.with(|c| c.set(cap));
+    }
+
+    #[cfg(unix)]
+    pub(in crate::wc::checkout) fn dir_fd_cache_cap() -> Option<usize> {
+        DIR_FD_CAP_OVERRIDE.with(Cell::get)
+    }
+
+    pub(in crate::wc::checkout) fn counts() -> Counts {
+        Counts {
+            ancestor_lookups: ANCESTOR_LOOKUPS.with(Cell::get),
+            file_reads: FILE_READS.with(Cell::get),
+            recheck_hits: RECHECK_HITS.with(Cell::get),
+            dir_fd_evictions: DIR_FD_EVICTIONS.with(Cell::get),
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn now_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_nanos()).ok())
+        .unwrap_or(0)
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+pub(super) fn unix_time_ns(sec: i64, nsec: i64) -> u64 {
+    if sec < 0 || nsec < 0 {
+        return 0;
+    }
+    (sec as u64)
+        .checked_mul(1_000_000_000)
+        .and_then(|s| s.checked_add(nsec as u64))
+        .unwrap_or(0)
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+pub(super) fn stat_mtime_ns(st: &UnixStat) -> u64 {
+    unix_time_ns(st.st_mtime as i64, st.st_mtime_nsec as i64)
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+pub(super) fn stat_ctime_ns(st: &UnixStat) -> u64 {
+    unix_time_ns(st.st_ctime as i64, st.st_ctime_nsec as i64)
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+pub(super) fn stat_of_unix(st: &UnixStat) -> Stat {
+    let ft = FileType::from_raw_mode(st.st_mode as _);
+    let kind = match ft {
+        FileType::Symlink => 2,
+        FileType::Directory => 3,
+        FileType::RegularFile => 1,
+        _ => 4,
+    };
+    let mode = st.st_mode as u32;
+    Stat {
+        kind,
+        len: u64::try_from(st.st_size).unwrap_or(0),
+        mtime: stat_mtime_ns(st),
+        readonly: (mode & 0o222) == 0,
+    }
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+pub(super) fn stat_exec_bit(st: &UnixStat) -> bool {
+    (st.st_mode as u32) & 0o100 != 0
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileFingerprint {
+    pub(super) dev: u64,
+    pub(super) ino: u64,
+    pub(super) size: u64,
+    pub(super) mtime_ns: u64,
+    pub(super) ctime_ns: u64,
+    pub(super) mode: u32,
+}
+
+#[cfg(unix)]
+impl FileFingerprint {
+    #[allow(clippy::unnecessary_cast)]
+    pub(super) fn from_stat(st: &UnixStat) -> Self {
+        Self {
+            dev: st.st_dev as u64,
+            ino: st.st_ino as u64,
+            size: u64::try_from(st.st_size).unwrap_or(0),
+            mtime_ns: stat_mtime_ns(st),
+            ctime_ns: stat_ctime_ns(st),
+            mode: st.st_mode as u32,
+        }
+    }
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone)]
+pub(super) struct PrepassFile {
+    pub(super) fingerprint: FileFingerprint,
+    pub(super) observed_ns: u64,
+    pub(super) disk: Disk,
+}
+
+#[cfg(unix)]
+pub(super) fn is_non_dir_errno(e: Errno) -> bool {
+    #[cfg(any(
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "netbsd",
+        target_os = "openbsd"
+    ))]
+    if e == Errno::MLINK {
+        return true;
+    }
+    matches!(e, Errno::NOTDIR | Errno::LOOP)
+}
+
+#[cfg(unix)]
+pub(super) fn abs_path_or_root(root: &Path, rel: &[u8]) -> PathBuf {
+    if rel.is_empty() {
+        root.to_path_buf()
+    } else {
+        abs_path(root, rel).unwrap_or_else(|| root.to_path_buf())
+    }
+}
+
+#[cfg(unix)]
+pub(super) enum DirLookup<'a> {
+    /// Verified real directory FD (the pinned root FD or a cached entry).
+    Dir(BorrowedFd<'a>),
+    /// A component cannot be named on this platform.
+    Unnameable,
+    /// The directory or one of its ancestors does not exist.
+    Absent,
+    /// An ancestor or the directory itself is not a real directory.
+    Blocked(Vec<u8>),
+    /// A real directory that is search-only (execute without read) on a Unix
+    /// platform without `O_PATH`; caller falls back to verified path lookup.
+    #[cfg(not(target_os = "linux"))]
+    SearchOnly,
+}
+
+#[cfg(unix)]
+pub(super) struct CachedDirFd {
+    fd: OwnedFd,
+    last_used: u64,
+}
+
+/// Bounded LRU cache of verified real-directory file descriptors anchored at
+/// the working-copy root FD (Requirements 9.3). Every cached entry was opened
+/// component-by-component with `O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC`.
+#[cfg(unix)]
+pub(super) struct DirFdCache {
+    root_fd: OwnedFd,
+    entries: HashMap<Vec<u8>, CachedDirFd>,
+    clock: u64,
+    cap: usize,
+}
+
+#[cfg(unix)]
+impl DirFdCache {
+    pub(super) fn new(root: &Path, cap: usize) -> Result<Self, CliError> {
+        let root_fd = open(
+            root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            FsMode::empty(),
+        )
+        .map_err(|e| io_err(root, io::Error::from(e)))?;
+        Ok(Self {
+            root_fd,
+            entries: HashMap::new(),
+            clock: 0,
+            cap: cap.max(1),
+        })
+    }
+
+    fn insert(&mut self, rel: Vec<u8>, fd: OwnedFd) {
+        if !self.entries.contains_key(&rel) && self.entries.len() >= self.cap {
+            if let Some(evict_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, v)| v.last_used)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&evict_key);
+                note_dir_fd_eviction();
+            }
+        }
+        self.clock = self.clock.saturating_add(1);
+        self.entries.insert(
+            rel,
+            CachedDirFd {
+                fd,
+                last_used: self.clock,
+            },
+        );
+    }
+
+    /// Invalidates `rel` and every cached descendant directory below it.
+    pub(super) fn invalidate(&mut self, rel: &[u8]) {
+        if rel.is_empty() {
+            self.entries.clear();
+            return;
+        }
+        self.entries
+            .retain(|k, _| k.as_slice() != rel && !is_below(k, rel));
+    }
+
+    /// Resolves `dir` (`b""` for the working-copy root) to a verified real
+    /// directory FD, opening only components not already cached.
+    pub(super) fn resolve(&mut self, root: &Path, dir: &[u8]) -> Result<DirLookup<'_>, CliError> {
+        if dir.is_empty() {
+            return Ok(DirLookup::Dir(self.root_fd.as_fd()));
+        }
+        if let Some(entry) = self.entries.get_mut(dir) {
+            self.clock = self.clock.saturating_add(1);
+            entry.last_used = self.clock;
+        } else {
+            // Collect all prefixes of `dir` (shallowest to deepest) and find
+            // the deepest one already present in the cache.
+            let mut prefixes: Vec<&[u8]> = Vec::new();
+            for anc in ancestors(dir) {
+                prefixes.push(anc);
+            }
+            prefixes.push(dir);
+
+            let mut start_idx = 0usize;
+            for (idx, pref) in prefixes.iter().enumerate().rev() {
+                if let Some(entry) = self.entries.get_mut(*pref) {
+                    self.clock = self.clock.saturating_add(1);
+                    entry.last_used = self.clock;
+                    start_idx = idx.saturating_add(1);
+                    break;
+                }
+            }
+
+            for cur_rel in prefixes.iter().skip(start_idx) {
+                let (parent_rel, comp) = split_last(cur_rel);
+                let Some(comp_os) = os_name(comp) else {
+                    return Ok(DirLookup::Unnameable);
+                };
+                note_ancestor_lookup();
+                let opened = {
+                    let parent_fd = if parent_rel.is_empty() {
+                        self.root_fd.as_fd()
+                    } else {
+                        match self.entries.get(parent_rel) {
+                            Some(entry) => entry.fd.as_fd(),
+                            None => return Ok(DirLookup::Absent),
+                        }
+                    };
+                    openat(
+                        parent_fd,
+                        comp_os,
+                        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                        FsMode::empty(),
+                    )
+                };
+                match opened {
+                    Ok(fd) => {
+                        self.insert(cur_rel.to_vec(), fd);
+                    }
+                    Err(Errno::NOENT) => return Ok(DirLookup::Absent),
+                    Err(e) if is_non_dir_errno(e) => {
+                        return Ok(DirLookup::Blocked(cur_rel.to_vec()));
+                    }
+                    Err(Errno::ACCESS) => {
+                        #[cfg(target_os = "linux")]
+                        {
+                            let path_opened = {
+                                let parent_fd = if parent_rel.is_empty() {
+                                    self.root_fd.as_fd()
+                                } else {
+                                    match self.entries.get(parent_rel) {
+                                        Some(entry) => entry.fd.as_fd(),
+                                        None => return Ok(DirLookup::Absent),
+                                    }
+                                };
+                                openat(
+                                    parent_fd,
+                                    comp_os,
+                                    OFlags::PATH
+                                        | OFlags::DIRECTORY
+                                        | OFlags::NOFOLLOW
+                                        | OFlags::CLOEXEC,
+                                    FsMode::empty(),
+                                )
+                            };
+                            match path_opened {
+                                Ok(fd) => {
+                                    self.insert(cur_rel.to_vec(), fd);
+                                }
+                                Err(Errno::NOENT) => return Ok(DirLookup::Absent),
+                                Err(e) if is_non_dir_errno(e) => {
+                                    return Ok(DirLookup::Blocked(cur_rel.to_vec()));
+                                }
+                                Err(e) => {
+                                    return Err(io_err(
+                                        &abs_path_or_root(root, cur_rel),
+                                        io::Error::from(e),
+                                    ));
+                                }
+                            }
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            let st = {
+                                let parent_fd = if parent_rel.is_empty() {
+                                    self.root_fd.as_fd()
+                                } else {
+                                    match self.entries.get(parent_rel) {
+                                        Some(entry) => entry.fd.as_fd(),
+                                        None => return Ok(DirLookup::Absent),
+                                    }
+                                };
+                                statat(parent_fd, comp_os, AtFlags::SYMLINK_NOFOLLOW)
+                            };
+                            match st {
+                                Ok(st)
+                                    if FileType::from_raw_mode(st.st_mode as _)
+                                        == FileType::Directory =>
+                                {
+                                    return Ok(DirLookup::SearchOnly);
+                                }
+                                Ok(_) => return Ok(DirLookup::Blocked(cur_rel.to_vec())),
+                                Err(Errno::NOENT) => return Ok(DirLookup::Absent),
+                                Err(e) => {
+                                    return Err(io_err(
+                                        &abs_path_or_root(root, cur_rel),
+                                        io::Error::from(e),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        return Err(io_err(&abs_path_or_root(root, cur_rel), io::Error::from(e)));
+                    }
+                }
+            }
+        }
+
+        match self.entries.get(dir) {
+            Some(entry) => Ok(DirLookup::Dir(entry.fd.as_fd())),
+            None => Ok(DirLookup::Absent),
+        }
+    }
+}
+
+/// Portable per-checkout ancestor verification cache for non-Unix targets.
+#[cfg(not(unix))]
+#[derive(Default)]
+pub(super) struct DirCache {
+    verified: HashSet<Vec<u8>>,
+}
+
+#[cfg(not(unix))]
+impl DirCache {
+    pub(super) fn is_verified(&self, dir: &[u8]) -> bool {
+        dir.is_empty() || self.verified.contains(dir)
+    }
+
+    pub(super) fn mark_verified(&mut self, dir: &[u8]) {
+        if !dir.is_empty() {
+            self.verified.insert(dir.to_vec());
+        }
+    }
+
+    pub(super) fn invalidate(&mut self, rel: &[u8]) {
+        if rel.is_empty() {
+            self.verified.clear();
+            return;
+        }
+        self.verified
+            .retain(|k| k.as_slice() != rel && !is_below(k, rel));
+    }
+}

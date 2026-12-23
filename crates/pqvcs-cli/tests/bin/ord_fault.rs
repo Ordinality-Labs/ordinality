@@ -2,9 +2,6 @@
 
 #![deny(unsafe_code)]
 
-#[path = "../../src/main.rs"]
-mod ord_main;
-
 fn main() -> std::process::ExitCode {
-    ord_main::main()
+    pqvcs_cli::run_binary()
 }

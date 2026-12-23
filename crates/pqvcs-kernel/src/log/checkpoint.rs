@@ -71,6 +71,25 @@ impl Signable for Checkpoint {
 }
 
 impl<S: LogStorage> ActionLog<S> {
+    /// Validates `log_key`'s profile and snapshots the current durable prefix
+    /// `(tree_size, root_hash, time)` as an unsigned [`Checkpoint`].
+    pub(crate) fn snapshot_checkpoint(&self, log_key: &KeyPair) -> Result<Checkpoint, KernelError> {
+        if log_key.profile() != self.profile() {
+            return Err(KernelError::ProfileMismatch {
+                expected: self.profile(),
+                found: log_key.profile().id().to_vec(),
+            });
+        }
+        let tree_size = self.tree().len();
+        Ok(Checkpoint {
+            log_id: self.log_id().to_vec(),
+            tree_size,
+            root_hash: self.tree().root(tree_size)?,
+            time: self.clock_now(),
+            log_key_id: log_key.key_id(),
+        })
+    }
+
     /// Closes a batch: signs the log ID, the current tree size and root, and
     /// the clock's time with `log_key` (Requirement 10.9).
     ///
@@ -83,20 +102,7 @@ impl<S: LogStorage> ActionLog<S> {
         &mut self,
         log_key: &KeyPair,
     ) -> Result<SignedRecord<Checkpoint>, KernelError> {
-        if log_key.profile() != self.profile() {
-            return Err(KernelError::ProfileMismatch {
-                expected: self.profile(),
-                found: log_key.profile().id().to_vec(),
-            });
-        }
-        let tree_size = self.tree().len();
-        let checkpoint = Checkpoint {
-            log_id: self.log_id().to_vec(),
-            tree_size,
-            root_hash: self.tree().root(tree_size)?,
-            time: self.clock_now(),
-            log_key_id: log_key.key_id(),
-        };
+        let checkpoint = self.snapshot_checkpoint(log_key)?;
         SignedRecord::sign(&checkpoint, log_key, self.profile())
     }
 

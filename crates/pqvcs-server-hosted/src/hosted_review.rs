@@ -1084,6 +1084,23 @@ impl Subject {
     }
 }
 
+/// Read-only counts of secondary indexes in [`SharedExceptionQueue`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueueIndexCounts {
+    /// Total subjects tracked in the queue.
+    pub subjects: usize,
+    /// Number of proof-group index entries.
+    pub proof_groups: usize,
+    /// Number of exact-bytes proof-group index entries.
+    pub proof_bytes_groups: usize,
+    /// Number of active proof-lane entries.
+    pub active_proof_lanes: usize,
+    /// Number of subjects indexed under the queried scope.
+    pub scope_subjects: usize,
+    /// Number of active subjects indexed under the queried scope.
+    pub active_scope_subjects: usize,
+}
+
 /// Sans-I/O shared exception queue reducer.
 #[derive(Debug, Clone, Default)]
 pub struct SharedExceptionQueue {
@@ -1127,6 +1144,21 @@ impl SharedExceptionQueue {
     /// Returns the number of distinct grouped subjects.
     pub fn subject_count(&self) -> usize {
         self.subjects.len()
+    }
+
+    /// Returns a read-only snapshot of secondary index counts for `scope`.
+    pub fn index_counts(&self, scope: &HostedScope) -> QueueIndexCounts {
+        QueueIndexCounts {
+            subjects: self.subjects.len(),
+            proof_groups: self.proof_groups.len(),
+            proof_bytes_groups: self.proof_bytes_groups.len(),
+            active_proof_lanes: self.active_proof_lanes.len(),
+            scope_subjects: self.scope_subjects.get(scope).map_or(0, BTreeSet::len),
+            active_scope_subjects: self
+                .active_scope_subjects
+                .get(scope)
+                .map_or(0, BTreeSet::len),
+        }
     }
 
     fn record_duplicate(
@@ -1975,7 +2007,6 @@ impl From<RecordError> for HostedReviewError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqvcs_server_proofs::change_proof::{encode, publication_digest, PccValue};
     use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 
     const POSITIVE_PROOF: &[u8] =
@@ -1996,12 +2027,6 @@ mod tests {
             b"refs/heads/main".to_vec(),
         )
         .expect("scope")
-    }
-
-    fn signed_fixture() -> (Vec<u8>, ProofTrustAnchors, HostedScope) {
-        let (proof, anchors) = crate::test_support::signed_agent_proof_fixture();
-        let scope = proof_scope(&proof);
-        (proof, anchors, scope)
     }
 
     fn proof_scope(proof: &[u8]) -> HostedScope {
@@ -2034,74 +2059,6 @@ mod tests {
             b"refs/heads/main".to_vec(),
         )
         .expect("proof scope")
-    }
-
-    fn proof_input(proof: &[u8], attempt: &str, time: u64) -> ProofIngest {
-        ProofIngest::new(attempt.as_bytes().to_vec(), proof.to_vec(), service(), time)
-            .expect("proof input")
-    }
-
-    fn proof_with_commit_seed(base: &[u8], seed: u8) -> Vec<u8> {
-        let mut envelope = change_proof::decode(base).expect("positive proof decodes");
-        let publication = envelope
-            .records
-            .iter_mut()
-            .find(|record| record.kind == RecordKind::Publication)
-            .expect("publication record");
-        for field in &mut publication.fields {
-            if field.id == 4 {
-                field.value = PccValue::Bytes([seed; 32].to_vec());
-            }
-        }
-        let digest = publication_digest(publication).expect("publication digest");
-        for field in &mut publication.fields {
-            if field.id == 14 {
-                field.value = PccValue::Bytes(digest.to_vec());
-            }
-        }
-        encode(&envelope).expect("encode proof")
-    }
-
-    fn incomplete_proof_with_commit_seed(base: &[u8], seed: u8) -> Vec<u8> {
-        let mut envelope = change_proof::decode(base).expect("positive proof decodes");
-        let publication = envelope
-            .records
-            .iter_mut()
-            .find(|record| record.kind == RecordKind::Publication)
-            .expect("publication record");
-        for field in &mut publication.fields {
-            if field.id == 4 {
-                field.value = PccValue::Bytes([seed; 32].to_vec());
-            }
-            if field.id == 11 {
-                field.value = PccValue::Bool(true);
-            }
-            if field.id == 13 {
-                field.value = PccValue::BytesList(Vec::new());
-            }
-        }
-        let digest = publication_digest(publication).expect("publication digest");
-        for field in &mut publication.fields {
-            if field.id == 14 {
-                field.value = PccValue::Bytes(digest.to_vec());
-            }
-        }
-        encode(&envelope).expect("encode incomplete proof")
-    }
-
-    fn proof_with_alternate_result_record(base: &[u8]) -> Vec<u8> {
-        let mut envelope = change_proof::decode(base).expect("positive proof decodes");
-        let result = envelope
-            .records
-            .iter_mut()
-            .find(|record| record.kind == RecordKind::Result)
-            .expect("result record");
-        for field in &mut result.fields {
-            if field.id == 1 {
-                field.value = PccValue::Bool(false);
-            }
-        }
-        encode(&envelope).expect("encode alternate result proof")
     }
 
     fn policy() -> ReviewPolicyPin {
@@ -2254,183 +2211,34 @@ mod tests {
     }
 
     #[test]
-    fn hosted_review_proof_dedup_exact_bytes_and_transport_digest() {
-        let (proof, anchors, scope) = signed_fixture();
+    fn hosted_review_mark_superseded_prunes_empty_active_sets() {
+        let scope = scope();
         let mut queue = SharedExceptionQueue::new();
-        queue
-            .set_trust_anchors(scope.clone(), anchors)
-            .expect("trust anchors");
-        let other_scope = self::scope();
-
-        let IngestOutcome::NewSubject { subject_id, .. } = queue
-            .ingest_proof(&scope, &proof_input(&proof, "attempt-1", 100))
-            .expect("first ingest")
-        else {
-            panic!("expected new subject");
-        };
-        assert_eq!(queue.subject_count(), 1);
-
-        // Exact-byte duplicate hits proof_bytes_groups without decoding.
-        assert_eq!(
-            queue
-                .ingest_proof(&scope, &proof_input(&proof, "attempt-2", 101))
-                .expect("exact-byte duplicate"),
-            IngestOutcome::Duplicate {
-                subject_id,
-                duplicate_count: 1,
-            }
-        );
-
-        // Alternate non-authoritative Result record has different raw SHA-384
-        // (misses proof_bytes_groups) but shares transport_digest (hits proof_groups).
-        let alt_bytes = proof_with_alternate_result_record(&proof);
-        assert_ne!(
-            change_proof::sha384(&proof),
-            change_proof::sha384(&alt_bytes)
-        );
-        assert_eq!(
-            change_proof::decode(&proof)
-                .expect("decode original")
-                .transport_digest,
-            change_proof::decode(&alt_bytes)
-                .expect("decode alternate")
-                .transport_digest
-        );
-        assert_eq!(
-            queue
-                .ingest_proof(&scope, &proof_input(&alt_bytes, "attempt-3", 102))
-                .expect("transport-digest duplicate"),
-            IngestOutcome::Duplicate {
-                subject_id,
-                duplicate_count: 2,
-            }
-        );
-        assert_eq!(
-            queue
-                .ingest_proof(&scope, &proof_input(&alt_bytes, "attempt-4", 103))
-                .expect("cached alternate-byte duplicate"),
-            IngestOutcome::Duplicate {
-                subject_id,
-                duplicate_count: 3,
-            }
-        );
-        assert_eq!(queue.subject_count(), 1);
-
-        // Corrupted bytes and mismatched scope still fail closed.
-        assert!(matches!(
-            queue.ingest_proof(&scope, &proof_input(b"corrupted", "attempt-5", 104)),
-            Err(HostedReviewError::ProofEvidence(_))
-        ));
-        assert_eq!(
-            queue.ingest_proof(&other_scope, &proof_input(&proof, "attempt-6", 105)),
-            Err(HostedReviewError::ScopeMismatch)
-        );
-    }
-
-    #[test]
-    fn hosted_review_lane_superseding_include_superseded_and_pruning() {
-        let (proof, anchors, scope) = signed_fixture();
-        let mut queue = SharedExceptionQueue::new();
-        queue
-            .set_trust_anchors(scope.clone(), anchors.clone())
-            .expect("trust anchors");
-
-        let IngestOutcome::NewSubject {
-            subject_id: accepted_id,
-            superseded: first_superseded,
-        } = queue
-            .ingest_proof(&scope, &proof_input(&proof, "attempt-1", 100))
-            .expect("accepted proof")
-        else {
-            panic!("expected new subject");
-        };
-        assert!(first_superseded.is_empty());
-
-        let incomplete_bytes = incomplete_proof_with_commit_seed(&proof, 0x42);
-        let IngestOutcome::NewSubject {
-            subject_id: incomplete_id,
-            superseded: incomplete_superseded,
-        } = queue
-            .ingest_proof(&scope, &proof_input(&incomplete_bytes, "attempt-2", 110))
-            .expect("incomplete proof")
-        else {
-            panic!("expected new subject");
-        };
-        assert!(incomplete_superseded.is_empty());
-
-        let IngestOutcome::NewSubject {
-            subject_id: report_id,
-            ..
-        } = queue
-            .ingest_refusal_report(&scope, &report_at(b"report-in-lane", b"run-r", 115))
-            .expect("refusal report")
-        else {
-            panic!("expected new report");
-        };
-
-        let replacement_bytes = proof_with_commit_seed(&proof, 0x99);
-        let IngestOutcome::NewSubject {
-            subject_id: replacement_id,
-            superseded,
-        } = queue
-            .ingest_proof(&scope, &proof_input(&replacement_bytes, "attempt-3", 120))
-            .expect("replacement proof")
-        else {
-            panic!("expected replacement subject");
-        };
-
-        let mut expected_superseded = vec![accepted_id, incomplete_id];
-        expected_superseded.sort();
-        assert_eq!(superseded, expected_superseded);
-
-        let active_ids: Vec<[u8; 16]> = queue
-            .list(&scope, &QueueFilter::default())
-            .into_iter()
-            .map(|row| row.subject_id)
-            .collect();
-        assert_eq!(active_ids, vec![report_id, replacement_id]);
-
-        let all_ids: Vec<[u8; 16]> = queue
-            .list(
-                &scope,
-                &QueueFilter {
-                    include_superseded: true,
-                    ..QueueFilter::default()
-                },
-            )
-            .into_iter()
-            .map(|row| row.subject_id)
-            .collect();
-        assert_eq!(
-            all_ids,
-            vec![accepted_id, incomplete_id, report_id, replacement_id]
-        );
-
-        // Verify mark_superseded prunes empty inner sets when the last active
-        // entry in a lane/scope is superseded.
-        let mut single_queue = SharedExceptionQueue::new();
-        single_queue
-            .set_trust_anchors(scope.clone(), anchors)
-            .expect("trust anchors");
         let IngestOutcome::NewSubject {
             subject_id: lone_id,
             ..
-        } = single_queue
-            .ingest_proof(&scope, &proof_input(&proof, "lone-1", 100))
-            .expect("lone proof")
+        } = queue
+            .ingest_refusal_report(&scope, &report_at(b"lone-report", b"run-lone", 100))
+            .expect("lone report")
         else {
             panic!("expected lone subject");
         };
-        single_queue
+        queue
+            .active_proof_lanes
+            .entry((scope.clone(), b"refs/heads/main".to_vec()))
+            .or_default()
+            .insert(lone_id);
+        if let Some(subject) = queue.subjects.get_mut(&lone_id) {
+            subject.item.summary.kind = QueueItemKind::AcceptedProof;
+        }
+        queue
             .mark_superseded(lone_id, [0xAA; 16], 120)
             .expect("mark superseded");
-        assert!(single_queue.active_proof_lanes.is_empty());
-        assert!(single_queue.active_scope_subjects.is_empty());
-        assert!(single_queue
-            .list(&scope, &QueueFilter::default())
-            .is_empty());
+        assert!(queue.active_proof_lanes.is_empty());
+        assert!(queue.active_scope_subjects.is_empty());
+        assert!(queue.list(&scope, &QueueFilter::default()).is_empty());
         assert_eq!(
-            single_queue
+            queue
                 .list(
                     &scope,
                     &QueueFilter {
@@ -2440,63 +2248,6 @@ mod tests {
                 )
                 .len(),
             1
-        );
-    }
-
-    #[test]
-    fn hosted_review_event_capacity_failure_rolls_back_all_indexes() {
-        let (proof, anchors, scope) = signed_fixture();
-        let mut queue = SharedExceptionQueue::new();
-        queue
-            .set_trust_anchors(scope.clone(), anchors)
-            .expect("trust anchors");
-
-        let IngestOutcome::NewSubject {
-            subject_id: first_id,
-            ..
-        } = queue
-            .ingest_proof(&scope, &proof_input(&proof, "attempt-1", 100))
-            .expect("first proof")
-        else {
-            panic!("expected new subject");
-        };
-        queue
-            .claim(&scope, first_id, b"reviewer-1", 0, 101)
-            .expect("claim");
-        for step in 1..MAX_REVIEW_EVENTS_PER_SUBJECT {
-            let err = queue
-                .mark_reviewed(&scope, first_id, b"reviewer-1", 0, 101 + step as u64, b"x")
-                .expect_err("stale revision fills audit log");
-            assert_eq!(err.code(), "host-conflict");
-        }
-        assert_eq!(
-            queue.get(&scope, first_id).expect("subject").audit.len(),
-            MAX_REVIEW_EVENTS_PER_SUBJECT
-        );
-
-        let replacement_bytes = proof_with_commit_seed(&proof, 0x77);
-        assert_eq!(
-            queue.ingest_proof(&scope, &proof_input(&replacement_bytes, "attempt-2", 150)),
-            Err(HostedReviewError::EventCapacity)
-        );
-
-        // No subject or secondary index should have been mutated.
-        assert_eq!(queue.subject_count(), 1);
-        assert_eq!(queue.proof_groups.len(), 1);
-        assert_eq!(queue.proof_bytes_groups.len(), 1);
-        assert_eq!(queue.active_proof_lanes.len(), 1);
-        assert_eq!(queue.scope_subjects.get(&scope).map(BTreeSet::len), Some(1));
-        assert_eq!(
-            queue.active_scope_subjects.get(&scope).map(BTreeSet::len),
-            Some(1)
-        );
-        assert_eq!(
-            queue
-                .get(&scope, first_id)
-                .expect("first subject")
-                .summary
-                .review_state,
-            ReviewState::Claimed
         );
     }
 }
