@@ -566,7 +566,6 @@ mod tests {
 
         #[cfg(unix)]
         {
-            use rustix::fs::{mkfifoat, Mode, CWD};
             use std::os::unix::fs::symlink;
 
             // Broken symlink is refused.
@@ -595,7 +594,7 @@ mod tests {
             fs::remove_file(&hook_path).unwrap();
 
             // FIFO is refused without blocking.
-            mkfifoat(CWD, &hook_path, Mode::RUSR | Mode::WUSR | Mode::XUSR).unwrap();
+            crate::mkfifo_for_test(&hook_path, "0700");
             let err = run_pre_save(&root, &cfg, false, SignerKind::Device).unwrap_err();
             assert!(
                 matches!(err, CliError::HookFailed { .. }),

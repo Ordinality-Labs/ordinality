@@ -10,9 +10,12 @@
 #   of the build; run.sh passes it only to `pqvcs-sign sign` and unsets it before
 #   reading `key_id` from the JSON output;
 # - every action is pinned to a full commit SHA;
-# - no actions/cache: a poisoned or stale cache entry (Cargo sources are compiled
-#   into the very binary that receives the signing key) is worse than the minutes
-#   a clean download costs, so every build starts from crates.io and the lockfile.
+# - no actions/cache by default: a poisoned or stale cache entry (Cargo sources
+#   are compiled into the very binary that receives the signing key) is worse
+#   than the minutes a clean download costs, so every build starts from
+#   crates.io and the lockfile unless the caller explicitly opts in with
+#   `cache: "true"`. Even when caching is enabled, `INPUT_KEY` and
+#   `PQVCS_SIGNING_KEY` remain unset during cache restore, build, and cache save.
 name: pqvcs-sign
 description: Sign files with post-quantum signatures (ML-DSA-87 + ECDSA P-384, or ML-DSA-87) and attach the .pqsig files to a release.
 
@@ -44,6 +47,9 @@ inputs:
   token:
     description: The token gh uses to attach files to the release.
     default: ${{ github.token }}
+  cache:
+    description: "Opt-in Cargo registry and `pqvcs-sign` target caching via SHA-pinned `actions/cache`. Defaults to false for clean uncached builds."
+    default: "false"
 
 outputs:
   key-id:
@@ -70,22 +76,81 @@ runs:
         INPUT_OVERWRITE: ${{ inputs.overwrite }}
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
+        INPUT_CACHE: ${{ inputs.cache }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
       run: '"$GITHUB_ACTION_PATH/run.sh" --validate-only'
+
+    - name: Resolve cache keys (opt-in)
+      id: cache_keys
+      if: inputs.cache == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        action_repo="$(cd "$GITHUB_ACTION_PATH/../.." && pwd)"
+        toolchain_hash="$(sha256sum "$action_repo/rust-toolchain.toml" | awk '{print $1}')"
+        cargo_lock_hash="$(sha256sum "$action_repo/Cargo.lock" | awk '{print $1}')"
+        source_hash="$(
+          cd "$action_repo"
+          LC_ALL=C find Cargo.toml crates -type f \( -name 'Cargo.toml' -o -name '*.rs' -o -name 'build.rs' \) \
+            | LC_ALL=C sort \
+            | xargs sha256sum \
+            | sha256sum \
+            | awk '{print $1}'
+        )"
+        {
+          echo "toolchain-hash=$toolchain_hash"
+          echo "cargo-lock-hash=$cargo_lock_hash"
+          echo "source-hash=$source_hash"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore pqvcs-sign build cache (opt-in)
+      id: build_cache
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ${{ runner.temp }}/pqvcs-sign-target
+        key: pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+        restore-keys: |
+          pqvcs-sign-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-
 
     - name: Build pqvcs-sign
       id: build
       shell: bash
+      env:
+        BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
       run: |
+        set -euo pipefail
+        target="$RUNNER_TEMP/pqvcs-sign-target"
+        bin="$target/release/pqvcs-sign"
+        if [[ "$BUILD_CACHE_HIT" == "true" && -x "$bin" ]]; then
+          echo "Restored cached pqvcs-sign binary from $bin"
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
         # rust-toolchain.toml in the action's checkout picks the pinned compiler.
         cd "$GITHUB_ACTION_PATH/../.."
         rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install
-        target="$RUNNER_TEMP/pqvcs-sign-target"
         # No signing key in the build's environment, even if the caller put
         # one in the job environment.
         env -u PQVCS_SIGNING_KEY -u INPUT_KEY \
           cargo build --release --locked -p pqvcs-sign --target-dir "$target"
-        echo "bin=$target/release/pqvcs-sign" >> "$GITHUB_OUTPUT"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+
+    - name: Save pqvcs-sign build cache (opt-in)
+      if: inputs.cache == 'true' && steps.build_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ${{ runner.temp }}/pqvcs-sign-target
+        key: ${{ steps.build_cache.outputs.cache-primary-key }}
 
     - name: Sign, verify and attach
       id: sign
@@ -99,6 +164,7 @@ runs:
         INPUT_OVERWRITE: ${{ inputs.overwrite }}
         INPUT_DRY_RUN: ${{ inputs.dry-run }}
         INPUT_OUTPUT_DIR: ${{ inputs.output-dir }}
+        INPUT_CACHE: ${{ inputs.cache }}
         RELEASE_TAG: ${{ github.event.release.tag_name }}
         GH_TOKEN: ${{ inputs.token }}
         PQVCS_SIGN_BIN: ${{ steps.build.outputs.bin }}

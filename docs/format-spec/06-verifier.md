@@ -231,6 +231,13 @@ server time is **after** `t`, and its Identity_Position is **not after** `r`.
 Paths and patterns are repo-relative byte strings split on `/` (0x2F)
 (Req. 11.5).
 
+- In a delegation scope's path pattern list (field 5b), a leading `!`
+  (`0x21`) marks a **deny pattern**; any pattern not starting with `!` is an
+  **allow pattern**.
+- For a deny pattern, matching runs on the remaining bytes after the leading
+  `!`. A lone `!` (empty pattern after stripping the prefix) matches nothing
+  (no non-empty repo-relative path). A `!` byte anywhere after the first byte
+  is not a prefix and matches itself literally.
 - A pattern segment that is exactly `**` matches zero or more whole path
   segments.
 - In any other pattern segment, `*` matches any run of bytes (possibly empty)
@@ -242,7 +249,9 @@ Paths and patterns are repo-relative byte strings split on `/` (0x2F)
 
 Examples, from the `seven-day-agent-grant` delegation: `src/**` matches
 `src/lib.rs`, `src/a/b.rs` and `src`; `docs/*.md` matches `docs/README.md`
-but not `docs/a/b.md` or `docs/readme.MD`.
+but not `docs/a/b.md` or `docs/readme.MD`. In `scoped-grant-with-deny`,
+`**` and `!secrets/**` allow `src/lib.rs` and `src/a!b.rs` while denying
+`secrets/api.key`, `secrets/nested/token.txt`, and `secrets`.
 
 ## 6.7 Delegation coverage
 
@@ -257,8 +266,10 @@ order (Req. 11.7, 11.8, 11.18):
    byte for byte (`NotCovered: workload`);
 5. at least one scope has the action's repository ID (`NotCovered: repository`);
 6. at least one of those scopes lists the action's type (`NotCovered: action type`);
-7. at least one of those scopes has, for **every** path in the action's
-   scope, a pattern that matches it (`NotCovered: paths`).
+7. at least one of those scopes covers **every** path in the action's scope,
+   where a scope covers a path only when at least one allow pattern (not
+   starting with `!`) matches it and **no** deny pattern (starting with `!`)
+   matches it, regardless of pattern order (`NotCovered: paths`).
 
 An action with no paths is covered by any scope that passes 5 and 6.
 

@@ -351,11 +351,10 @@ fn read_config_rejects_oversized_and_non_regular_files() {
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
         // FIFO does not block and fails closed.
-        mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&path, "0600");
         assert!(matches!(read_config(&repo), Err(CliError::GitData(_))));
         fs::remove_file(&path).unwrap();
 
@@ -449,15 +448,13 @@ fn colocate_refuses_symlinked_info_dir() {
 #[cfg(unix)]
 #[test]
 fn colocate_refuses_fifo_exclude_file() {
-    use rustix::fs::{mkfifoat, Mode, CWD};
-
     let (dir, _env) = isolated("colocate-fifo-exclude");
     let root = dir.path().join("repo");
     fs::create_dir_all(&root).unwrap();
     git_ok(&root, &["init", "--quiet"]);
     let exclude = root.join(".git").join("info").join("exclude");
     let _ = fs::remove_file(&exclude);
-    mkfifoat(CWD, &exclude, Mode::RUSR | Mode::WUSR).unwrap();
+    crate::mkfifo_for_test(&exclude, "0600");
     let repo = sor_repo(&root);
 
     let err = colocate(&repo).unwrap_err();
