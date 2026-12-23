@@ -9,15 +9,18 @@ use std::path::PathBuf;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::{reason, PathState, WcState};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::common::{self, checked, inspect_read_only_clean, OrdHarness};
-use crate::git_common::{git, init_git, isolate_git, RepoTemplate};
+#[cfg(feature = "fault-injection")]
+use crate::common::checked;
+use crate::common::git::{git_ok, ord_ok};
+use crate::common::{self, inspect_read_only_clean, load, OrdHarness};
+#[cfg(feature = "fault-injection")]
+use crate::git_common::isolate_git;
+use crate::git_common::{git, init_git, RepoTemplate};
 
 const EDIT: &str = "edit.txt";
 const REMOVE: &str = "remove.txt";
@@ -63,17 +66,6 @@ fn case_input() -> impl Strategy<Value = Case> {
             change_paths,
             pending,
         })
-}
-
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked(git(ord, args), "git", args)
-}
-
-fn ord_ok(ord: &OrdHarness, args: &[&str]) {
-    let mut command = ord.command(args);
-    isolate_git(&mut command, ord);
-    command.env_remove("ORD_GIT");
-    checked(command.output().unwrap(), "ord", args);
 }
 
 fn colocated(ord: &OrdHarness) {
@@ -225,10 +217,6 @@ fn rematerialize(ord: &OrdHarness, base: &Files) {
     let record = state.records.get_mut(UNMATERIALIZED.as_bytes()).unwrap();
     record.state = PathState::Normal(record.state.entry().unwrap());
     state.save(&repo).unwrap();
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn read_tree(repo: &Repo, tree_id: &ObjectId, prefix: &str, files: &mut Files) {

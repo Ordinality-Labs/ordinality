@@ -5,26 +5,11 @@
 use std::fs;
 use std::process::Output;
 
-use crate::common::git::{git_ok, ok, ord_command};
-use crate::common::OrdHarness;
+use crate::common::git::{git_ok, git_text as git_stdout, ok, ord_command};
+use crate::common::{stderr, stdout, OrdHarness};
 
 fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
     ord_command(ord, args).output().unwrap()
-}
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
-}
-
-fn git_stdout(ord: &OrdHarness, args: &[&str]) -> String {
-    String::from_utf8(git_ok(ord, args))
-        .unwrap()
-        .trim()
-        .to_owned()
 }
 
 #[test]

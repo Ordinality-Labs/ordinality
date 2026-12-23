@@ -3,7 +3,6 @@
 //! `verify`, and `ord verify --trusted-only`.
 
 use std::fs;
-use std::process::Output;
 
 use pqvcs_cli::keys::{ensure_signer_file, signer_path, Signer};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -13,15 +12,7 @@ use pqvcs_kernel::history::{ChangeId, EntryKind};
 use pqvcs_kernel::record::{op_type, PublicKeyFile};
 
 use crate::common::fixture::{Built, By, Hist, Item};
-use crate::common::{ok_output as ok, OrdHarness};
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn stderr(out: &Output) -> String {
-    String::from_utf8(out.stderr.clone()).unwrap()
-}
+use crate::common::{ok_output as ok, stderr, stdout, OrdHarness};
 
 #[test]
 fn export_and_trust_across_two_devices_installs_signer_and_lists_json() {

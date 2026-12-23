@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, Metadata};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::keys::Signer;
@@ -12,7 +12,7 @@ use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::portable::Problem;
 use pqvcs_cli::wc::scan::*;
 use pqvcs_cli::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
-use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
+use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitLink, ObjectFormat};
@@ -26,7 +26,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::common::lib_fixture::{
-    fixture, init, isolate_git_env, EnvGuard, Fixture, GitTestDir, OpsTestDir as TestDir,
+    blob, init, isolate_git_env, root, setup, snap_report as snap, write, EnvGuard, Fixture,
+    GitTestDir, OpsTestDir as TestDir,
 };
 
 const MAX_EXCLUDE_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -45,12 +46,6 @@ fn flatten(
 ) -> Result<(), CliError> {
     crate::common::lib_fixture::flatten_tree(store, tree, b"", out);
     Ok(())
-}
-
-fn setup() -> Fixture {
-    let mut f = fixture();
-    init(&mut f);
-    f
 }
 
 fn logical_units(path: &Path) -> usize {
@@ -75,16 +70,6 @@ fn setup_long_root() -> Fixture {
     };
     init(&mut f);
     f
-}
-
-fn root(f: &Fixture) -> PathBuf {
-    f.repo.root().to_path_buf()
-}
-
-fn write(f: &Fixture, path: &str, bytes: &[u8]) {
-    let p = root(f).join(path);
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, bytes).unwrap();
 }
 
 /// Whether writing `path` creates a directory entry a scan can see. Some
@@ -113,10 +98,6 @@ fn visible_file_supported(path: &str) -> bool {
         );
     }
     visible
-}
-
-fn snap(f: &mut Fixture) -> SnapshotReport {
-    snap_with(f, &[])
 }
 
 fn snap_with(f: &mut Fixture, include: &[&str]) -> SnapshotReport {
@@ -189,16 +170,6 @@ fn set_tree(f: &mut Fixture, entries: &[(&str, Entry)]) {
         None,
     )
     .unwrap();
-}
-
-fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
-    store_file(
-        f.repo.store(),
-        HashAlgorithm::Sha384,
-        bytes,
-        &ChunkerParams::default(),
-    )
-    .unwrap()
 }
 
 fn state(f: &Fixture) -> WcState {

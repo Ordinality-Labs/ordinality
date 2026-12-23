@@ -11,7 +11,6 @@ use pqvcs_cli::git::objects::parse_tree;
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{
     git_object_id, parse_commit_body, ForeignEntry, GitCommitRecord, GitId, GitLink, GitObjectType,
     GitSyncRecord, HeadState, ObjectFormat, Origin,
@@ -19,18 +18,13 @@ use pqvcs_kernel::git::{
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, View};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
-use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::common::git::{git_stdin, ok, GitProbe};
-use crate::common::{self, checked, OrdHarness, Rng};
+use crate::common::git::{git_ok, git_stdin, ok, GitProbe};
+use crate::common::{self, checked, load, OrdHarness, Rng};
 use crate::git_common::{git, init_git, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
-
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked(git(ord, args), "git", args)
-}
 
 fn git_text(ord: &OrdHarness, args: &[&str]) -> String {
     String::from_utf8(git_ok(ord, args).trim_ascii_end().to_vec()).unwrap()
@@ -430,10 +424,6 @@ fn oracle(ord: &OrdHarness, freeze: &Freeze) -> Oracle {
     let graph = commit_graph(ord, freeze);
     let objects = object_oracle(ord, &graph);
     Oracle { graph, objects }
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn with_index<T>(ord: &OrdHarness, inspect: impl FnOnce(&Repo, &OpIndex) -> T) -> T {
