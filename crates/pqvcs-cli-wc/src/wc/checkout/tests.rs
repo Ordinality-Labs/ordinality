@@ -2679,9 +2679,10 @@ fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
         "racy files must be read in both Step 3 and Step 4: {c1:?}"
     );
 
-    // Part 2: once ctime is strictly older than FAST_PATH_MARGIN_NS (2s),
+    // Part 2: once observed_ns is strictly past ctime + FAST_PATH_MARGIN_NS (2s),
     // Step 4 verifies the fstat fingerprint via statat and reuses Step 3.
-    std::thread::sleep(Duration::from_millis(2200));
+    let _clock =
+        checkout_probe::set_now_ns_offset(crate::wc::state::FAST_PATH_MARGIN_NS + 1_000_000_000);
     let mut map_v3 = current_flat(&f);
     for p in paths {
         map_v3 = with(map_v3, p, Some(file(&f, b"v3-data")));
@@ -2702,7 +2703,6 @@ fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
 
     // Part 3: even outside the racy-clean window, a same-size same-mtime
     // rewrite at BeforeReplace updates ctime, forcing a re-read and rescue.
-    std::thread::sleep(Duration::from_millis(2200));
     let mut map_v4 = current_flat(&f);
     for p in paths {
         map_v4 = with(map_v4, p, Some(file(&f, b"v4-data")));
@@ -2710,15 +2710,26 @@ fn non_racy_recheck_reuses_step3_read_while_racy_and_edited_files_reread() {
     let to_v4 = tree_of(&f, &map_v4);
     let target = root(&f).join("a/b/c/f1.txt");
     fault::set(move |p| {
+        use std::os::unix::fs::MetadataExt;
         if *p == Point::BeforeReplace(b"a/b/c/f1.txt".to_vec()) {
-            let time = fs::metadata(&target).unwrap().modified().unwrap();
+            let before = fs::metadata(&target).unwrap();
+            let time = before.modified().unwrap();
+            let before_ctime = (before.ctime(), before.ctime_nsec());
             fs::write(&target, b"late-ed").unwrap();
-            File::options()
-                .write(true)
-                .open(&target)
-                .unwrap()
-                .set_modified(time)
-                .unwrap();
+            let file = File::options().write(true).open(&target).unwrap();
+            file.set_modified(time).unwrap();
+            // On Linux filesystems with coarse kernel timestamp ticks (1–4 ms),
+            // Part 2 and Part 3 can execute in the same tick; re-apply
+            // set_modified until the real filesystem ctime advances.
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            while std::time::Instant::now() < deadline {
+                let after = fs::metadata(&target).unwrap();
+                if (after.ctime(), after.ctime_nsec()) != before_ctime {
+                    break;
+                }
+                std::thread::yield_now();
+                file.set_modified(time).unwrap();
+            }
         }
         false
     });
