@@ -9,7 +9,10 @@ independent review, authorize external admission, or freeze the 1.0 wire unit.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
 import re
@@ -1663,6 +1666,29 @@ def _resolve_replay_ord(ord_bin: str | None = None) -> tuple[Path, str]:
     return binary, sha384_file(binary)
 
 
+_REPLAY_HELPER_CACHE: tuple[Path, Any] | None = None
+
+
+def _run_replay_helper(argv: list[str]) -> None:
+    global _REPLAY_HELPER_CACHE
+    if _REPLAY_HELPER_CACHE is None or _REPLAY_HELPER_CACHE[0] != REPLAY_HELPER_PATH:
+        spec = importlib.util.spec_from_file_location("protected_journey_evidence", REPLAY_HELPER_PATH)
+        if spec is None or spec.loader is None:
+            fail(ERR_PREREQUISITE, "replay protected-evidence helper could not be loaded", "$.commands.replay")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _REPLAY_HELPER_CACHE = (REPLAY_HELPER_PATH, module)
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = _REPLAY_HELPER_CACHE[1].main(argv)
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+    if rc != 0:
+        detail = err.getvalue().strip()[-500:] or out.getvalue().strip()[-500:]
+        fail(ERR_PREREQUISITE, f"replay protected-evidence generation failed{f': {detail}' if detail else ''}", "$.commands.replay")
+
+
 def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary: Path) -> Path:
     case = parent / f"{name}-work"
     export = parent / name
@@ -1687,51 +1713,22 @@ def _prepare_replay_export(parent: Path, name: str, self_contained: bool, binary
     git_evidence = case / "git-evidence.bin"
     git_evidence.write_bytes(_publication_receipt(source_proof))
     artifact = case / "artifact"
-    helper_command = [
-        sys.executable,
-        REPLAY_HELPER_PATH,
-        "--v1-proof",
-        source_proof,
-        "--git-evidence",
-        git_evidence,
-        "--output-dir",
-        artifact,
-        "--epoch",
-        "0",
-        "--tree-size",
-        "1",
-        "--evaluation-time",
-        str(REPLAY_EVALUATION_TIME_MS),
-    ]
-    if self_contained:
-        helper_command.append("--self-contained")
-    else:
-        helper_command += ["--object-source", work / ".ord" / "objects" / "sha384"]
-    _run_replay_process(helper_command, case, "replay protected-evidence generation", timeout=120, env=env)
+    _run_replay_helper([
+        "--v1-proof", str(source_proof), "--git-evidence", str(git_evidence), "--output-dir", str(artifact),
+        "--epoch", "0", "--tree-size", "1", "--evaluation-time", str(REPLAY_EVALUATION_TIME_MS),
+        *(["--self-contained"] if self_contained else ["--object-source", str(work / ".ord" / "objects" / "sha384")]),
+    ])
     trust_anchors = artifact / "trust-anchors.bin"
     if not trust_anchors.is_file():
         fail(ERR_PREREQUISITE, "replay protected evidence lacks trust-anchors.bin", "$.commands.replay.exports.trustAnchors")
     protected = case / "protected.ocp"
     protect_command = [
-        binary,
-        "proof",
-        "protect",
-        source_proof,
-        "--descriptor",
-        artifact / "descriptor.bin",
-        "--reconciliation",
-        artifact / "reconciliation.bin",
-        "--repo",
-        work,
-        "--witness-trust-anchors",
-        trust_anchors,
-        "--evaluation-time",
-        str(REPLAY_EVALUATION_TIME_MS),
-        "--output",
-        protected,
+        binary, "proof", "protect", source_proof,
+        "--descriptor", artifact / "descriptor.bin", "--reconciliation", artifact / "reconciliation.bin",
+        "--repo", work, "--witness-trust-anchors", trust_anchors,
+        "--evaluation-time", str(REPLAY_EVALUATION_TIME_MS), "--output", protected,
+        *([] if self_contained else ["--object-root", artifact / "objects"]),
     ]
-    if not self_contained:
-        protect_command += ["--object-root", artifact / "objects"]
     _run_replay_process(protect_command, case, "replay protected proof composition", timeout=120, env=env)
     export.mkdir()
     shutil.copy2(protected, export / "change.ocp")
