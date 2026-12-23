@@ -6,17 +6,13 @@
 
 mod tests {
     use std::fs;
-    use std::process::{Command, Output, Stdio};
+    use std::process::{Command, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
 
     use crate::cli_git_colocate::{git_ok, ok, ord_command};
-    use crate::common::OrdHarness;
+    use crate::common::{stderr, OrdHarness};
     use crate::git_common::{git, init_git};
-
-    fn stderr(out: &Output) -> String {
-        String::from_utf8_lossy(&out.stderr).into_owned()
-    }
 
     fn save(ord: &OrdHarness, path: &str, bytes: &[u8], message: &str) {
         fs::write(ord.work().join(path), bytes).unwrap();

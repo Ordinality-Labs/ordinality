@@ -77,9 +77,9 @@ Run that command, or upload the file by hand.
 
 `pqvcs-sign key` shows the Key_ID and profile the tool would sign with.
 
-**Where the laptop key lives.** In `$XDG_DATA_HOME/pqvcs-sign/signing-key`, or `~/.local/share/pqvcs-sign/signing-key` when `XDG_DATA_HOME` is unset, on Linux (the supported Unix platform). In `%LOCALAPPDATA%\pqvcs-sign\signing-key` on Windows. Set `PQVCS_SIGN_KEY_DIR` to use another directory. macOS is unsupported and untested in this preview.
+**Where the laptop key lives.** In `$XDG_DATA_HOME/pqvcs-sign/signing-key`, or `~/.local/share/pqvcs-sign/signing-key` when `XDG_DATA_HOME` is unset, on Linux and macOS (Unix). In `%LOCALAPPDATA%\pqvcs-sign\signing-key` on Windows. Set `PQVCS_SIGN_KEY_DIR` to use another directory.
 
-- On Linux (the supported Unix platform), the directory is created with mode 0700 and the file with mode 0600. The tool refuses to use the key if either is readable or writable by anyone else, or is owned by a different user than your home directory.
+- On Linux and macOS (Unix), the directory is created with mode 0700 and the file with mode 0600. The tool refuses to use the key if either is readable or writable by anyone else, or is owned by a different user than your home directory.
 - On Windows the file inherits the access rules of `%LOCALAPPDATA%` (normally you, SYSTEM and Administrators). The tool sets no access rules of its own there.
 - The tool never replaces, renames or deletes the key file. If it is damaged, the tool says so and stops. If no release was ever signed with that key, delete the file and run again; otherwise restore it from a backup.
 - A key's profile is fixed when the key is created. To sign with the other profile, make a key file with `pqvcs-sign keygen --out <file> --profile strict` and pass it with `--key-file <file>`.
@@ -229,7 +229,7 @@ A successful `verify` means: the holder of the pinned key signed a statement tha
 - **No revocation, no recovery.** A stolen key keeps producing valid signatures until users stop pinning its Key_ID. A lost key can't be recovered; the project must publish a new Key_ID.
 - **File bytes only.** A signature says nothing about how a file was built (it is not build provenance), and nothing about the repository's Git history.
 - **Compliance.** Neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. The strict profile (ML-DSA-87 alone) is also out of line with BSI and ANSSI guidance, which asks for hybrid signatures. No FIPS-validated build or cryptographic certification is offered.
-- **Supported platforms and tested runners.** CI tests `pqvcs-sign` on Linux and Windows only, and tests the GitHub Action on Linux runners only. macOS is not a supported platform in this preview.
+- **Supported platforms and tested runners.** CI tests `pqvcs-sign` on Linux, Apple Silicon macOS (`macos-15`), and Windows, and tests the GitHub Action on Linux runners only. Intel macOS (`x86_64-apple-darwin`) and prebuilt release binaries are not yet supported in this preview.
 - **Windows key file.** On Windows the laptop key file inherits the access rules of `%LOCALAPPDATA%`; the tool sets none of its own.
 
 ## Planned: recording signatures in a transparency log

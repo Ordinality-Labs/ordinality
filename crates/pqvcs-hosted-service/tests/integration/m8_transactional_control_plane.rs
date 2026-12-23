@@ -28,10 +28,8 @@ use pqvcs_server_ops::hosted_operations::{AuditAction, AuditEvent, AuditOutcome}
 use pqvcs_server_proofs::change_proof::{canonical_policy_digest, sha384};
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
 
-use crate::support;
-
-use support::control_plane_harness::{preview, wire};
-use support::test_store;
+use crate::support::control_plane_harness::{preview, wire};
+use crate::support::test_store;
 
 fn unavailable() -> StorageFailure {
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable))

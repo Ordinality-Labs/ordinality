@@ -2222,11 +2222,10 @@ fn parse_marker_rejects_oversized_and_non_regular_files() {
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
         // FIFO does not block and fails closed.
-        mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&path, "0600");
         assert!(matches!(
             parse_marker(&f.repo, pqvcs_kernel::git::ObjectFormat::Sha1),
             Err(CliError::GitData(_))

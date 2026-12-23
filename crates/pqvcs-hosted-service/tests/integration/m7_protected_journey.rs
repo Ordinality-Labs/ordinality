@@ -44,13 +44,11 @@ use pqvcs_wire::hosted_enrollment::{
     RetentionTerms, TransferChoices, TransferKind,
 };
 
-use crate::support;
-
-use support::control_plane_harness::{
+use crate::support::control_plane_harness::{
     exchange_with_timeout, start as start_control, FileStore, Server as ControlServer,
 };
-use support::ord_harness::{binary, git as git_test, Sor};
-use support::real_proof::load_repo_trust_anchors;
+use crate::support::ord_harness::{binary, git as git_test, Sor};
+use crate::support::real_proof::load_repo_trust_anchors;
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     let digest = digest::digest(&digest::SHA256, bytes);

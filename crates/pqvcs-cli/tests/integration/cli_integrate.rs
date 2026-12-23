@@ -18,7 +18,10 @@ use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
 use crate::common::fixture::Hist;
-use crate::common::{write_work, OrdHarness};
+use crate::common::{
+    current_view, inspect_read_only, load_change as load_change_from_repo, read_work, text,
+    write_work, OrdHarness,
+};
 use crate::git_common::init_git;
 
 fn init_repo(ord: &OrdHarness) {
@@ -33,24 +36,12 @@ fn save_repo(ord: &OrdHarness, message: &str) {
     hist.close();
 }
 
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn read_work(ord: &OrdHarness, name: &str) -> Vec<u8> {
-    fs::read(ord.work().join(name)).unwrap()
-}
-
 fn load_view(ord: &OrdHarness) -> View {
-    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
-    let id = idx.current_view().unwrap();
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
+    inspect_read_only(ord, current_view)
 }
 
 fn load_change(ord: &OrdHarness, id: &ObjectId) -> Change {
-    let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-    Change::decode(&repo.store().get(id).unwrap()).unwrap()
+    inspect_read_only(ord, |repo, _| load_change_from_repo(repo, id))
 }
 
 fn set_branch_and_wc(

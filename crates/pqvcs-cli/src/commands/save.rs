@@ -141,7 +141,7 @@ fn save_with_terminal(
     let mut idx = super::open_index_write(&repo)?;
     let signer = current_signer(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
-    let (proof_path, report, mut bridge) = match &signer {
+    let (agent_proof, report, mut bridge) = match &signer {
         crate::keys::Signer::Agent { .. } => {
             let bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
             let intent = message.as_deref().unwrap_or("").as_bytes();
@@ -163,9 +163,9 @@ fn save_with_terminal(
                 proof::ProofSnapshotError::Cli(error) => error,
                 error => CliError::Proof(error.to_string()),
             })?;
-            let proof_path = create_agent_proof(&repo, &signer, key_store, &captured.snapshot)?;
+            let agent_proof = create_agent_proof(&repo, &signer, key_store, &captured.snapshot)?;
             let report = crate::wc::scan::record_scan(&repo, &mut idx, &signer, captured.scan)?;
-            (Some(proof_path), report, bridge)
+            (Some(agent_proof), report, bridge)
         }
         crate::keys::Signer::Device(_) => {
             let (report, bridge) = super::prepare(&repo, &mut idx, &signer, key_store, &include)?;
@@ -196,7 +196,7 @@ fn save_with_terminal(
 
     let diff = diff_trees(&repo, parent_tree.as_ref(), &current.tree)?;
     let description = message.as_deref().unwrap_or("").as_bytes().to_vec();
-    let recorded = record_save_commit(
+    let recorded = record_save_commit_inner(
         &repo,
         &mut idx,
         &signer,
@@ -204,8 +204,10 @@ fn save_with_terminal(
         &view.working_copy,
         &current,
         &description,
+        agent_proof.as_ref().map(|proof| proof.payload.as_slice()),
     )?;
     let op = recorded.op;
+    let proof_path = agent_proof.map(|proof| proof.path);
 
     let short_id: String = current
         .id
@@ -313,14 +315,22 @@ fn save_editor_template(diff: &TreeDiffSummary) -> String {
     out
 }
 
-/// Creates the exact device warrant and delegated action attachment for one
-/// agent save, then stores both signed records in the ordinary object store.
+/// Validated device-signed warrant payload prepared for batched persistence
+/// alongside the saved revision.
+struct PreparedAgentProof {
+    payload: Vec<u8>,
+    path: PathBuf,
+}
+
+/// Creates and validates the exact device warrant and delegated action
+/// attachment for one agent save; the caller persists `payload` inside the
+/// save object batch before recording `op_type::SAVE`.
 fn create_agent_proof(
     repo: &Repo,
     signer: &crate::keys::Signer,
     key_store: &KeyStore,
     snapshot: &proof::ProofSnapshot,
-) -> Result<PathBuf, CliError> {
+) -> Result<PreparedAgentProof, CliError> {
     let crate::keys::Signer::Agent {
         key: agent_key,
         delegation,
@@ -441,10 +451,10 @@ fn create_agent_proof(
         },
     )
     .map_err(|error| CliError::Proof(error.to_string()))?;
-    // Store the validated device-signed ACW before the save records its
-    // reference in the agent authorization evidence.
-    repo.store().put(&signed_warrant.payload)?;
-    Ok(repo.store().object_path(&warrant_object))
+    Ok(PreparedAgentProof {
+        payload: signed_warrant.payload,
+        path: repo.store().object_path(&warrant_object),
+    })
 }
 
 /// Result of recording a save commit shared by `ord save` and `ord proof create`.
@@ -457,7 +467,8 @@ pub struct RecordedSave {
 }
 
 /// Records the described save change, advances the resolved attached branch
-/// (or `main`), and appends `op_type::SAVE`.
+/// (or `main`), flushes staged objects in a single batch, and appends
+/// `op_type::SAVE`.
 pub fn record_save_commit(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -467,7 +478,31 @@ pub fn record_save_commit(
     current: &Change,
     description: &[u8],
 ) -> Result<RecordedSave, CliError> {
+    record_save_commit_inner(
+        repo,
+        idx,
+        signer,
+        view,
+        base_revision,
+        current,
+        description,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_save_commit_inner(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &crate::keys::Signer,
+    view: &View,
+    base_revision: &ObjectId,
+    current: &Change,
+    description: &[u8],
+    warrant_payload: Option<&[u8]>,
+) -> Result<RecordedSave, CliError> {
     let now = SystemClock.now();
+    let attached = attached_sync_point_branch(repo, idx)?;
     let described_change = Change {
         id: current.id,
         parents: current.parents.clone(),
@@ -476,8 +511,25 @@ pub fn record_save_commit(
         description: description.to_vec(),
         time: now,
     };
-    let described = repo.store().put(&described_change.encode()?)?;
-    record_saved_revision(repo, idx, signer, view, &described, &described_change, now)
+    let (described, next, next_view) = repo.with_store_batch(|batch| {
+        if let Some(payload) = warrant_payload {
+            batch.put(payload)?;
+        }
+        let described = batch.put(&described_change.encode()?)?;
+        let (next, next_view) =
+            stage_saved_revision(batch, view, &described, &described_change, &attached, now)?;
+        Ok((described, next, next_view))
+    })?;
+    let op = record(
+        repo,
+        idx,
+        signer,
+        op_type::SAVE,
+        &next_view,
+        &[described, next],
+        None,
+    )?;
+    Ok(RecordedSave { op, now })
 }
 
 /// Advances the resolved attached branch (or `main`) to an already-persisted
@@ -492,26 +544,9 @@ pub(super) fn record_saved_revision(
     now: u64,
 ) -> Result<RecordedSave, CliError> {
     let attached = attached_sync_point_branch(repo, idx)?;
-    let batch = repo.store().batch();
-    let next_change = Change {
-        id: ChangeId::random()?,
-        parents: vec![saved_revision.clone()],
-        predecessors: Vec::new(),
-        tree: saved_change.tree.clone(),
-        description: Vec::new(),
-        time: now,
-    };
-    let next = batch.put(&next_change.encode()?)?;
-
-    let branch = branch_to_move(view, saved_change.parents.first(), &attached);
-    let mut branches = view.branches().to_vec();
-    if let Some(branch) = branch {
-        branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
-        branches.push((branch, saved_revision.clone()));
-    }
-    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
-    batch.put(&next_view.encode()?)?;
-    batch.finish()?;
+    let (next, next_view) = repo.with_store_batch(|batch| {
+        stage_saved_revision(batch, view, saved_revision, saved_change, &attached, now)
+    })?;
     let op = record(
         repo,
         idx,
@@ -522,6 +557,35 @@ pub(super) fn record_saved_revision(
         None,
     )?;
     Ok(RecordedSave { op, now })
+}
+
+fn stage_saved_revision(
+    store: &dyn ObjectStore,
+    view: &View,
+    saved_revision: &ObjectId,
+    saved_change: &Change,
+    attached: &SyncPointBranch,
+    now: u64,
+) -> Result<(ObjectId, View), CliError> {
+    let next_change = Change {
+        id: ChangeId::random()?,
+        parents: vec![saved_revision.clone()],
+        predecessors: Vec::new(),
+        tree: saved_change.tree.clone(),
+        description: Vec::new(),
+        time: now,
+    };
+    let next = store.put(&next_change.encode()?)?;
+
+    let branch = branch_to_move(view, saved_change.parents.first(), attached);
+    let mut branches = view.branches().to_vec();
+    if let Some(branch) = branch {
+        branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
+        branches.push((branch, saved_revision.clone()));
+    }
+    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
+    store.put(&next_view.encode()?)?;
+    Ok((next, next_view))
 }
 
 /// Branch resolution state from a colocated Git sync point.
