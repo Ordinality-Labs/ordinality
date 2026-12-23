@@ -56,8 +56,10 @@ EXPECTED_PORT_CONTRACTS = {
 PORT_SOURCE_REQUIREMENTS = {
     "storage-fs-floor": {
         "definitionPins": {
-            "crates/pqvcs-server-core/src/storage.rs": ["pub trait StorageFs"],
-            "crates/pqvcs-server-core/src/floor_custody.rs": ["pub trait FloorStorageFs"],
+            "crates/pqvcs-server-foundation/src/storage.rs": [
+                "pub trait StorageFs",
+                "pub trait FloorStorageFs",
+            ],
         },
         "implementationPins": {
             "crates/pqvcs-hosted-store/src/lib.rs": [
@@ -70,7 +72,7 @@ PORT_SOURCE_REQUIREMENTS = {
     },
     "hosted-archive-store": {
         "definitionPins": {
-            "crates/pqvcs-server-core/src/hosted_archive.rs": ["pub trait HostedArchiveStore"],
+            "crates/pqvcs-server-foundation/src/storage.rs": ["pub trait HostedArchiveStore"],
         },
         "implementationPins": {
             "crates/pqvcs-hosted-store/src/lib.rs": ["impl HostedArchiveStore for PgHostedStore"],
@@ -105,14 +107,14 @@ PORT_SOURCE_REQUIREMENTS = {
         "definitionPins": {},
         "implementationPins": {},
         "absentSymbols": {
-            "crates/pqvcs-server-core/src/seams.rs": ["pub trait ServiceClock"],
-            "crates/pqvcs-server-core/src/hosted_terms.rs": ["pub trait TermsSource"],
+            "crates/pqvcs-server-foundation/src/seams.rs": ["pub trait ServiceClock"],
+            "crates/pqvcs-server-ops/src/hosted_terms.rs": ["pub trait TermsSource"],
         },
     },
     "recovery-store-operations-sink": {
         "definitionPins": {
             "crates/pqvcs-hosted-store/src/recovery.rs": ["pub trait RecoveryStore"],
-            "crates/pqvcs-server-core/src/hosted_operations.rs": ["pub trait OperationsSink"],
+            "crates/pqvcs-server-ops/src/hosted_operations.rs": ["pub trait OperationsSink"],
         },
         "implementationPins": {
             "crates/pqvcs-hosted-store/src/recovery.rs": ["impl RecoveryStore for PgHostedStore"],
@@ -564,7 +566,11 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
     metadata_all = _cargo_metadata(str(root), True)
 
     cli_toml = load_toml(root / "crates/pqvcs-cli/Cargo.toml")
-    expect_equal(cli_toml["features"].get("default"), ["mldsa-context"], "pqvcs-cli default feature declaration")
+    expect_equal(
+        cli_toml["features"].get("default"),
+        ["mldsa-context", "pqvcs-kernel/default", "pqvcs-keystore/default"],
+        "pqvcs-cli default feature declaration",
+    )
     expect_equal(cli_toml["features"].get("hosted-client"), ["dep:pqvcs-hosted-net"], "pqvcs-cli hosted-client feature declaration")
     hosted_dependency = cli_toml["dependencies"].get("pqvcs-hosted-net")
     require(isinstance(hosted_dependency, dict), "pqvcs-cli hosted-net dependency missing")
@@ -622,7 +628,7 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
     runtime = sim_proof.get("runtimeAdapterRefusal")
     require(isinstance(runtime, dict), "noSimulator.runtimeAdapterRefusal must be an object")
     validate_file_pin(root, runtime.get("pin"), "noSimulator.runtimeAdapterRefusal.pin")
-    expect_equal(runtime.get("path"), "crates/pqvcs-server-core/src/seams.rs", "runtimeAdapterRefusal.path")
+    expect_equal(runtime.get("path"), "crates/pqvcs-server-foundation/src/seams.rs", "runtimeAdapterRefusal.path")
     expect_equal(runtime.get("adapterKind"), "AdapterKind::Simulation", "runtimeAdapterRefusal.adapterKind")
     expect_equal(runtime.get("productionGuard"), "ensure_adapter_profile", "runtimeAdapterRefusal.productionGuard")
     expect_equal(runtime.get("error"), "ERR_SIMULATION_ADAPTER_IN_PRODUCTION", "runtimeAdapterRefusal.error")

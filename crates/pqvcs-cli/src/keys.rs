@@ -8,12 +8,12 @@
 //!   17.5).
 //! - **Agent runs.** With both [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] set,
 //!   the signer is the Agent_Key, accepted only when the run's Delegation in
-//!   `.sor/runs/<Run_ID hex>/delegation` verifies under a device key in
-//!   `.sor/signers/`, is for this run, a local workload and this Repository,
+//!   `.ord/runs/<Run_ID hex>/delegation` verifies under a device key in
+//!   `.ord/signers/`, is for this run, a local workload and this Repository,
 //!   names this key, and covers the current time (Requirements 13.6, 13.7;
 //!   M1 Requirement 11.18). Exactly one of the two set is
 //!   [`CliError::AgentEnv`].
-//! - **Signer files.** [`ensure_signer_file`] writes `.sor/signers/<Key_ID
+//! - **Signer files.** [`ensure_signer_file`] writes `.ord/signers/<Key_ID
 //!   hex>` before a signer's first Operation (Requirements 5.9, 7.8).
 //!
 //! Key text is read into a `Zeroizing` buffer, and no error, notice or
@@ -152,15 +152,14 @@ pub fn device_signer(
     let profile = repo.config().profile;
     let alg = device_algorithm(profile);
     let entry = device_entry_name(alg);
-    let (secret, created) = store.load_or_create(entry, profile)?;
-    if secret.alg() != alg {
+    let (key, created) = store.load_or_create_key_pair(entry, profile)?;
+    if key.alg() != alg {
         // The entry name fixes the binding; a key bound otherwise is not this entry's.
         return Err(KeyStoreError::Damaged {
             entry: entry.to_owned(),
         }
         .into());
     }
-    let key = secret.key_pair()?;
     if created == Created::New {
         // Best effort: a closed stderr must not stop the command.
         let _ = writeln!(
@@ -181,10 +180,10 @@ pub fn existing_device_signer(repo: &Repo, store: &KeyStore) -> Result<Option<Si
     let profile = repo.config().profile;
     let alg = device_algorithm(profile);
     let entry = device_entry_name(alg);
-    let Some(secret) = store.load(entry)? else {
+    let Some(key) = store.load_key_pair(entry)? else {
         return Ok(None);
     };
-    if secret.alg() != alg {
+    if key.alg() != alg {
         // The entry name fixes the binding; a key bound otherwise is not this entry's.
         return Err(KeyStoreError::Damaged {
             entry: entry.to_owned(),
@@ -192,7 +191,6 @@ pub fn existing_device_signer(repo: &Repo, store: &KeyStore) -> Result<Option<Si
         .into());
     }
     store.confirm_durability(entry)?;
-    let key = secret.key_pair()?;
     Ok(Some(Signer::Device(key)))
 }
 
@@ -208,9 +206,8 @@ fn agent_signer(
     ))?;
     // The kernel's messages never echo key text, but none is needed here.
     let bad_key = |_| CliError::AgentEnv("ORD_AGENT_KEY is not a valid secret key");
-    let key = SecretKey::from_text(&key_text)
-        .and_then(|secret| secret.key_pair())
-        .map_err(bad_key)?;
+    let (secret, key) = SecretKey::from_text_with_key_pair(&key_text).map_err(bad_key)?;
+    drop(secret);
     drop(key_text);
 
     let config = repo.config();
@@ -268,12 +265,12 @@ fn parse_run(value: &OsString) -> Option<[u8; 16]> {
     Some(run)
 }
 
-/// `.sor/signers/<Key_ID hex>`.
+/// `.ord/signers/<Key_ID hex>`.
 pub fn signer_path(repo: &Repo, id: &KeyId) -> PathBuf {
     repo.dir().join("signers").join(hex::encode(id.as_bytes()))
 }
 
-/// `.sor/runs/<Run_ID hex>/delegation`.
+/// `.ord/runs/<Run_ID hex>/delegation`.
 pub fn delegation_path(repo: &Repo, run: &[u8; 16]) -> PathBuf {
     repo.dir()
         .join("runs")

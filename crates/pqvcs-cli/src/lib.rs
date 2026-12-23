@@ -21,10 +21,12 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+mod cli;
 pub mod commands;
 pub mod display;
 pub(crate) mod env;
 pub mod error;
+pub(crate) mod executable;
 pub mod git;
 pub(crate) mod helpers;
 pub mod hooks;
@@ -34,10 +36,13 @@ pub mod ops;
 pub mod prefs;
 pub mod proof;
 pub mod protected_compose;
+pub(crate) mod rehearse;
 pub mod repo;
 pub mod revset;
 pub(crate) mod temp_name;
-#[cfg(any(test, feature = "test-utils"))]
+pub mod term;
+pub mod trust;
+#[cfg(any(test, debug_assertions))]
 pub mod test_env {
     //! Thread-local environment overrides for isolated tests.
 
@@ -49,4 +54,15 @@ pub mod wc;
 #[cfg(windows)]
 mod windows_owner;
 
+pub use cli::run_binary;
 pub use error::CliError;
+
+#[cfg(all(test, unix))]
+pub(crate) fn mkfifo_for_test(path: &std::path::Path, mode: &str) {
+    let status = std::process::Command::new("mkfifo")
+        .args(["-m", mode])
+        .arg(path)
+        .status()
+        .expect("invoke mkfifo");
+    assert!(status.success(), "mkfifo failed for {}", path.display());
+}

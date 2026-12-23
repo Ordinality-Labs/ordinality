@@ -1,0 +1,293 @@
+//! Integration tests for zero-dependency ANSI styling, unique prefix
+//! highlighting, relative timestamps, and pager/BrokenPipe safety.
+
+use std::fs;
+use std::process::Stdio;
+
+use crate::common::{stderr, stdout, OrdHarness};
+
+/// Strips ANSI CSI SGR sequences (`\x1b[...m`) so styled output can be compared
+/// against plain output for byte-exact text equivalence.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn setup_repo(name: &str) -> OrdHarness {
+    let ord = OrdHarness::new(name);
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    fs::write(ord.work().join("hello.txt"), b"alpha\nbeta\ngamma\n").unwrap();
+    let save1 = ord.run(["save", "-m", "first change"]);
+    assert_eq!(save1.status.code(), Some(0), "{}", stderr(&save1));
+
+    fs::write(
+        ord.work().join("hello.txt"),
+        b"alpha\nbeta updated\ngamma\n",
+    )
+    .unwrap();
+    let save2 = ord.run(["save", "-m", "second change"]);
+    assert_eq!(save2.status.code(), Some(0), "{}", stderr(&save2));
+
+    // Leave a working-copy modification for `ord status`.
+    fs::write(
+        ord.work().join("hello.txt"),
+        b"alpha\nbeta updated\ngamma\ndelta\n",
+    )
+    .unwrap();
+    ord
+}
+
+#[test]
+fn color_always_emits_ansi_and_never_or_no_color_emits_zero_escapes() {
+    let ord = setup_repo("presentation-color");
+
+    // Record an agent run so `agent list` and `agent show` have output (cross-platform).
+    let bin = crate::common::binary();
+    let bin_str = bin.to_str().unwrap();
+    let agent = ord.run(["agent", "--", bin_str, "version"]);
+    assert_eq!(agent.status.code(), Some(0), "{}", stderr(&agent));
+
+    let list_plain = ord.run(["--color=never", "agent", "list"]);
+    assert_eq!(list_plain.status.code(), Some(0), "{}", stderr(&list_plain));
+    let run_prefix = stdout(&list_plain)
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned();
+
+    let commands: Vec<Vec<&str>> = vec![
+        vec!["log"],
+        vec!["log", "--no-graph"],
+        vec!["log", "--ops"],
+        vec!["status"],
+        vec!["blame", "hello.txt"],
+        vec!["file", "search", "alpha"],
+        vec!["verify"],
+        vec!["who"],
+        vec!["who", "hello.txt"],
+        vec!["agent", "list"],
+        vec!["agent", "show", &run_prefix],
+    ];
+
+    for cmd_args in commands {
+        let mut always_args = vec!["--color=always", "--time=utc"];
+        always_args.extend(&cmd_args);
+        let colored = ord.run(&always_args);
+        assert_eq!(
+            colored.status.code(),
+            Some(0),
+            "colored {:?} failed: {}",
+            cmd_args,
+            stderr(&colored)
+        );
+        assert!(
+            colored.stdout.contains(&0x1b),
+            "expected ANSI escapes in `{:?}`: {:?}",
+            cmd_args,
+            stdout(&colored)
+        );
+
+        let mut never_args = vec!["--color=never", "--time=utc"];
+        never_args.extend(&cmd_args);
+        let plain = ord.run(&never_args);
+        assert_eq!(
+            plain.status.code(),
+            Some(0),
+            "plain {:?} failed: {}",
+            cmd_args,
+            stderr(&plain)
+        );
+        assert!(
+            !plain.stdout.contains(&0x1b),
+            "unexpected ANSI escape in `--color=never {:?}`",
+            cmd_args
+        );
+
+        // Stripping ANSI from colored output must match plain output byte-for-byte.
+        assert_eq!(
+            strip_ansi(&stdout(&colored)),
+            stdout(&plain),
+            "ANSI-stripped text diverged for `{:?}`",
+            cmd_args
+        );
+
+        // NO_COLOR=1 with auto color must emit zero 0x1b bytes even with CLICOLOR_FORCE=1.
+        let mut no_color_cmd = ord.command(&cmd_args);
+        no_color_cmd
+            .env("NO_COLOR", "1")
+            .env("CLICOLOR_FORCE", "1")
+            .env("TERM", "xterm-256color");
+        let no_color = no_color_cmd.output().unwrap();
+        assert_eq!(no_color.status.code(), Some(0));
+        assert!(
+            !no_color.stdout.contains(&0x1b),
+            "unexpected ANSI escape under NO_COLOR=1 for `{:?}`",
+            cmd_args
+        );
+    }
+}
+
+#[test]
+fn unique_prefix_highlighting_splits_change_and_revision_ids() {
+    let ord = setup_repo("presentation-prefixes");
+
+    let log_out = ord.run(["--color=always", "--time=utc", "log"]);
+    assert_eq!(log_out.status.code(), Some(0), "{}", stderr(&log_out));
+    let log_text = stdout(&log_out);
+    // Bold magenta unique prefix followed by dim suffix for Change_IDs.
+    assert!(log_text.contains("\x1b[1;35m"), "{log_text:?}");
+    assert!(log_text.contains("\x1b[0m\x1b[2m"), "{log_text:?}");
+    // Bold blue unique prefix for Revisions.
+    assert!(log_text.contains("\x1b[1;34m"), "{log_text:?}");
+
+    let status_out = ord.run(["--color=always", "status"]);
+    assert_eq!(status_out.status.code(), Some(0), "{}", stderr(&status_out));
+    let status_text = stdout(&status_out);
+    assert!(status_text.contains("\x1b[1;35m"), "{status_text:?}");
+    assert!(status_text.contains("\x1b[1;34m"), "{status_text:?}");
+    assert!(status_text.contains("\x1b[0m\x1b[2m"), "{status_text:?}");
+}
+
+#[test]
+fn relative_and_utc_time_flags_format_timestamps_appropriately() {
+    let ord = setup_repo("presentation-time");
+
+    let rel = ord.run(["--color=never", "--time=relative", "log"]);
+    assert_eq!(rel.status.code(), Some(0), "{}", stderr(&rel));
+    let rel_text = stdout(&rel);
+    assert!(
+        rel_text.contains("just now"),
+        "expected relative timestamp in `ord log --time=relative`: {rel_text}"
+    );
+    assert!(
+        !rel_text.contains("T") || !rel_text.contains("Z "),
+        "unexpected UTC timestamp in relative log: {rel_text}"
+    );
+
+    let utc = ord.run(["--color=never", "--time=utc", "log"]);
+    assert_eq!(utc.status.code(), Some(0), "{}", stderr(&utc));
+    let utc_text = stdout(&utc);
+    assert!(
+        utc_text.contains("Z "),
+        "expected UTC RFC 3339 timestamp in `ord log --time=utc`: {utc_text}"
+    );
+}
+
+#[test]
+fn json_output_is_byte_identical_under_color_always_clicolor_force_and_pager() {
+    let ord = setup_repo("presentation-json");
+
+    let json_commands: Vec<Vec<&str>> = vec![
+        vec!["version", "--json"],
+        vec!["verify", "--json"],
+        vec!["file", "annotate", "--json", "hello.txt"],
+        vec!["file", "search", "--json", "alpha"],
+        vec!["agent", "list", "--json"],
+    ];
+
+    for cmd_args in json_commands {
+        let plain = ord.run(&cmd_args);
+        assert_eq!(
+            plain.status.code(),
+            Some(0),
+            "plain json {:?} failed: {}",
+            cmd_args,
+            stderr(&plain)
+        );
+
+        let mut forced_args = vec!["--color=always", "--time=relative"];
+        forced_args.extend(&cmd_args);
+        let mut forced_cmd = ord.command(&forced_args);
+        forced_cmd
+            .env("CLICOLOR_FORCE", "1")
+            .env("TERM", "xterm-256color")
+            .env("PAGER", "cat")
+            .env("ORD_PAGER", "/nonexistent-pager-should-never-run")
+            .env_remove("NO_COLOR");
+        let forced = forced_cmd.output().unwrap();
+        assert_eq!(forced.status.code(), Some(0));
+        assert_eq!(
+            forced.stdout, plain.stdout,
+            "JSON stdout changed for {:?}",
+            cmd_args
+        );
+        assert_eq!(
+            forced.stderr, plain.stderr,
+            "JSON stderr changed for {:?}",
+            cmd_args
+        );
+        assert!(!forced.stdout.contains(&0x1b));
+        assert!(!forced.stderr.contains(&0x1b));
+    }
+}
+
+#[test]
+fn untrusted_escape_bytes_are_escaped_before_ansi_wrapping() {
+    let ord = setup_repo("presentation-escape");
+
+    // Save a change with raw ESC control bytes in its description.
+    let save = ord.run(["save", "-m", "bad\x1b[31mred"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    let log_out = ord.run(["--color=always", "log"]);
+    assert_eq!(log_out.status.code(), Some(0), "{}", stderr(&log_out));
+    let text = stdout(&log_out);
+    assert!(
+        text.contains("bad\\x1b[31mred"),
+        "expected escaped description in colored log: {text:?}"
+    );
+    assert!(
+        !text.contains("bad\x1b[31mred"),
+        "raw untrusted escape sequence leaked into colored log: {text:?}"
+    );
+}
+
+#[test]
+fn broken_pipe_and_unavailable_pager_exit_cleanly() {
+    let ord = setup_repo("presentation-pipe");
+
+    // Unavailable PAGER with --no-pager or piped stdout still succeeds cleanly.
+    let mut unavailable_pager = ord.command(["log"]);
+    unavailable_pager
+        .env("ORD_PAGER", "/nonexistent-ord-pager")
+        .env("PAGER", "/nonexistent-pager");
+    let out = unavailable_pager.output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(!out.stdout.is_empty());
+
+    // Closing the read end of stdout before the child finishes must exit cleanly (no BrokenPipe panic).
+    let mut child = ord
+        .command(["log", "--color=never"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "expected clean exit on BrokenPipe, stderr: {}",
+        stderr(&output)
+    );
+    assert!(
+        !stderr(&output).contains("panic"),
+        "unexpected panic on BrokenPipe: {}",
+        stderr(&output)
+    );
+}

@@ -16,7 +16,9 @@
 
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::history::{Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree};
+use pqvcs_kernel::history::{
+    Conflict, ConflictOrigin, ConflictSide, EntryKind, MultiConflict, Tree,
+};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -107,14 +109,20 @@ pub fn contains_markers(bytes: &[u8]) -> bool {
     const ALL_SETS: [MarkerSet; 3] = [UNDO_RUN_MARKERS, MERGE_MARKERS, REBASE_MARKERS];
     text.lines().any(|line| {
         let line_bytes = line.as_bytes();
-        ALL_SETS.iter().any(|set| {
-            [set.current, set.base, set.other, set.end]
-                .iter()
-                .any(|marker| {
-                    let trimmed = marker.strip_suffix(b"\n").unwrap_or(marker);
-                    line_bytes == trimmed
-                })
-        })
+        let is_stacked_multi = (line_bytes.starts_with(b"<<<<<<< conflict (")
+            && line_bytes.ends_with(b" sides)"))
+            || line_bytes == b">>>>>>> conflict ends"
+            || line_bytes.starts_with(b"+++++++ side ")
+            || line_bytes.starts_with(b"------- base ");
+        is_stacked_multi
+            || ALL_SETS.iter().any(|set| {
+                [set.current, set.base, set.other, set.end]
+                    .iter()
+                    .any(|marker| {
+                        let trimmed = marker.strip_suffix(b"\n").unwrap_or(marker);
+                        line_bytes == trimmed
+                    })
+            })
     })
 }
 
@@ -184,8 +192,9 @@ pub fn render_sides_for_origin(
     }
     let markers = markers_for_origin(origin);
     if let (Side::Bytes(cur), Side::Bytes(b), Side::Bytes(oth)) = (current, base, other) {
-        if let MergeOutcome::Conflict(rendered) =
-            merge::merge_text_with_markers(cur, b, oth, markers)
+        if let MergeOutcome::Conflict {
+            bytes: rendered, ..
+        } = merge::merge_text_with_markers(cur, b, oth, markers)
         {
             return Some(rendered);
         }
@@ -220,15 +229,76 @@ fn render_whole_file(
 /// The content of the conflict file for `conflict`, reading its sides from
 /// `store` (Requirement 9.10). `None` when no file is written.
 pub fn render(store: &dyn ObjectStore, conflict: &Conflict) -> Result<Option<Vec<u8>>, CliError> {
-    let current = Side::load(store, &conflict.current)?;
-    let base = Side::load(store, &conflict.base)?;
-    let other = Side::load(store, &conflict.other)?;
-    Ok(render_sides_for_origin(
-        conflict.origin,
-        &current,
-        &base,
-        &other,
-    ))
+    render_multi(store, &MultiConflict::from_v1(conflict))
+}
+
+/// Renders a 3-term or multi-sided [`MultiConflict`].
+///
+/// - For 3-term conflicts (`adds.len() == 2 && bases.len() == 1`), delegates to
+///   [`render_sides_for_origin`] for standard hunk-level diff3 rendering.
+/// - For multi-sided conflicts (`adds.len() > 2`), emits stacked diff3 markers
+///   when every present side is valid UTF-8 text without NUL bytes, and falls
+///   back to the first added side's raw bytes (or `None` when absent/opaque)
+///   for binary or directory conflicts.
+pub fn render_multi(
+    store: &dyn ObjectStore,
+    conflict: &MultiConflict,
+) -> Result<Option<Vec<u8>>, CliError> {
+    let loaded_bases = conflict
+        .bases
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let loaded_adds = conflict
+        .adds
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    if let ([base], [current, other]) = (loaded_bases.as_slice(), loaded_adds.as_slice()) {
+        return Ok(render_sides_for_origin(
+            conflict.origin,
+            current,
+            base,
+            other,
+        ));
+    }
+
+    let all_text = loaded_bases.iter().all(Side::is_text) && loaded_adds.iter().all(Side::is_text);
+    if !all_text {
+        return Ok(match loaded_adds.first() {
+            Some(Side::Bytes(b)) => Some(b.clone()),
+            _ => None,
+        });
+    }
+
+    Ok(Some(render_stacked_multi(&loaded_bases, &loaded_adds)))
+}
+
+fn render_stacked_multi(bases: &[Side], adds: &[Side]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(format!("<<<<<<< conflict ({} sides)\n", adds.len()).as_bytes());
+    for (idx, add) in adds.iter().enumerate() {
+        let side_num = idx.saturating_add(1);
+        out.extend_from_slice(format!("+++++++ side {side_num}\n").as_bytes());
+        if let Side::Bytes(b) = add {
+            out.extend_from_slice(b);
+            if !b.is_empty() && !b.ends_with(b"\n") {
+                out.push(b'\n');
+            }
+        }
+        if let Some(base) = bases.get(idx) {
+            out.extend_from_slice(format!("------- base {side_num}\n").as_bytes());
+            if let Side::Bytes(b) = base {
+                out.extend_from_slice(b);
+                if !b.is_empty() && !b.ends_with(b"\n") {
+                    out.push(b'\n');
+                }
+            }
+        }
+    }
+    out.extend_from_slice(b">>>>>>> conflict ends\n");
+    out
 }
 
 /// High-level classification of a [`Conflict`] for inspection and user guidance.
@@ -283,19 +353,33 @@ impl SideSummary {
     }
 }
 
-/// Summary of a [`Conflict`], its kind, and all three sides.
+/// Summary of a [`Conflict`] or [`MultiConflict`], its kind, and its sides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictSummary {
     /// Why this conflict was recorded.
     pub origin: ConflictOrigin,
     /// High-level conflict type.
     pub kind: ConflictKind,
-    /// The `current` / `ours` side.
+    /// Number of conflicting hunks for text conflicts, or `None` for non-text conflicts.
+    pub hunk_count: Option<usize>,
+    /// The `current` / `ours` side (`adds[0]`).
     pub current: SideSummary,
-    /// The `after` / `base` side (`conflict.base`).
+    /// The `after` / `base` side (`bases[0]`).
     pub after: SideSummary,
-    /// The `before` / `theirs` side (`conflict.other`).
+    /// The `before` / `theirs` side (`adds[1]`).
     pub before: SideSummary,
+    /// All base (removed) terms in order.
+    pub bases: Vec<SideSummary>,
+    /// All added (positive) terms in order.
+    pub adds: Vec<SideSummary>,
+}
+
+impl ConflictSummary {
+    /// Returns `true` when this summary describes a multi-sided conflict with
+    /// more than two added sides.
+    pub fn is_multi_sided(&self) -> bool {
+        self.adds.len() > 2
+    }
 }
 
 fn entry_kind_name(kind: Option<EntryKind>) -> &'static str {
@@ -310,28 +394,30 @@ fn entry_kind_name(kind: Option<EntryKind>) -> &'static str {
     }
 }
 
-fn classify_loaded(conflict: &Conflict, current: &Side, base: &Side, other: &Side) -> ConflictKind {
-    if [
-        conflict.current.kind,
-        conflict.base.kind,
-        conflict.other.kind,
-    ]
-    .into_iter()
-    .any(|kind| kind == Some(EntryKind::Directory))
+fn classify_loaded_multi(
+    conflict: &MultiConflict,
+    loaded_bases: &[Side],
+    loaded_adds: &[Side],
+) -> ConflictKind {
+    if conflict
+        .bases
+        .iter()
+        .chain(conflict.adds.iter())
+        .any(|s| s.kind == Some(EntryKind::Directory))
     {
         return ConflictKind::Directory;
     }
-    let all_absent = matches!(
-        (current, base, other),
-        (Side::Absent, Side::Absent, Side::Absent)
-    );
+    let all_absent = loaded_bases
+        .iter()
+        .chain(loaded_adds.iter())
+        .all(|s| matches!(s, Side::Absent));
     if all_absent {
         return ConflictKind::Absent;
     }
-    if current.is_text() && base.is_text() && other.is_text() {
+    if loaded_bases.iter().all(Side::is_text) && loaded_adds.iter().all(Side::is_text) {
         return ConflictKind::Text;
     }
-    if matches!(current, Side::Absent) {
+    if !matches!(loaded_adds.first(), Some(Side::Bytes(_))) {
         return ConflictKind::Absent;
     }
     ConflictKind::Binary
@@ -363,10 +449,47 @@ fn summarize_side(
 
 /// Classifies `conflict` into text, binary, directory, or absent.
 pub fn classify(store: &dyn ObjectStore, conflict: &Conflict) -> Result<ConflictKind, CliError> {
-    let current = Side::load(store, &conflict.current)?;
-    let base = Side::load(store, &conflict.base)?;
-    let other = Side::load(store, &conflict.other)?;
-    Ok(classify_loaded(conflict, &current, &base, &other))
+    classify_multi(store, &MultiConflict::from_v1(conflict))
+}
+
+/// Classifies a 3-term or multi-sided [`MultiConflict`].
+pub fn classify_multi(
+    store: &dyn ObjectStore,
+    conflict: &MultiConflict,
+) -> Result<ConflictKind, CliError> {
+    let loaded_bases = conflict
+        .bases
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let loaded_adds = conflict
+        .adds
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(classify_loaded_multi(conflict, &loaded_bases, &loaded_adds))
+}
+
+fn compute_hunk_count(
+    kind: ConflictKind,
+    origin: ConflictOrigin,
+    current: &Side,
+    base: &Side,
+    other: &Side,
+) -> Option<usize> {
+    if !kind.is_text() {
+        return None;
+    }
+    if let (Side::Bytes(cur), Side::Bytes(b), Side::Bytes(oth)) = (current, base, other) {
+        let markers = markers_for_origin(origin);
+        return match merge::merge_text_with_markers(cur, b, oth, markers) {
+            MergeOutcome::Conflict { hunks, .. } => Some(hunks),
+            // Whole-file fallback (for example, a file-mode mismatch with identical text).
+            MergeOutcome::Clean(_) => Some(1),
+        };
+    }
+    // Absent side in a text conflict renders as a single whole-file conflict block.
+    Some(1)
 }
 
 /// Summarizes `conflict` for `ord resolve --list` and `ord status`.
@@ -374,192 +497,253 @@ pub fn summarize(
     store: &dyn ObjectStore,
     conflict: &Conflict,
 ) -> Result<ConflictSummary, CliError> {
-    let current_loaded = Side::load(store, &conflict.current)?;
-    let base_loaded = Side::load(store, &conflict.base)?;
-    let other_loaded = Side::load(store, &conflict.other)?;
-    let kind = classify_loaded(conflict, &current_loaded, &base_loaded, &other_loaded);
+    summarize_multi(store, &MultiConflict::from_v1(conflict))
+}
+
+/// Summarizes a 3-term or multi-sided [`MultiConflict`] for `ord resolve --list`
+/// and `ord status`.
+pub fn summarize_multi(
+    store: &dyn ObjectStore,
+    conflict: &MultiConflict,
+) -> Result<ConflictSummary, CliError> {
+    let loaded_bases = conflict
+        .bases
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let loaded_adds = conflict
+        .adds
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let kind = classify_loaded_multi(conflict, &loaded_bases, &loaded_adds);
+    let hunk_count = if !kind.is_text() {
+        None
+    } else if conflict.is_multi_sided() {
+        Some(1)
+    } else {
+        compute_hunk_count(
+            kind,
+            conflict.origin,
+            loaded_adds.first().unwrap_or(&Side::Absent),
+            loaded_bases.first().unwrap_or(&Side::Absent),
+            loaded_adds.get(1).unwrap_or(&Side::Absent),
+        )
+    };
+    let bases = conflict
+        .bases
+        .iter()
+        .zip(loaded_bases.iter())
+        .map(|(side, loaded)| summarize_side(store, side, loaded))
+        .collect::<Result<Vec<_>, _>>()?;
+    let adds = conflict
+        .adds
+        .iter()
+        .zip(loaded_adds.iter())
+        .map(|(side, loaded)| summarize_side(store, side, loaded))
+        .collect::<Result<Vec<_>, _>>()?;
+    let absent_summary = SideSummary {
+        kind_name: "absent",
+        detail: None,
+    };
+    let current = adds
+        .first()
+        .cloned()
+        .unwrap_or_else(|| absent_summary.clone());
+    let after = bases
+        .first()
+        .cloned()
+        .unwrap_or_else(|| absent_summary.clone());
+    let before = adds.get(1).cloned().unwrap_or(absent_summary);
     Ok(ConflictSummary {
         origin: conflict.origin,
         kind,
-        current: summarize_side(store, &conflict.current, &current_loaded)?,
-        after: summarize_side(store, &conflict.base, &base_loaded)?,
-        before: summarize_side(store, &conflict.other, &other_loaded)?,
+        hunk_count,
+        current,
+        after,
+        before,
+        bases,
+        adds,
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-    use pqvcs_kernel::hash::HashAlgorithm;
-    use pqvcs_kernel::history::ConflictOrigin;
-    use pqvcs_kernel::store::MemoryStore;
-
-    use super::*;
-
-    fn bytes(s: &[u8]) -> Side {
-        Side::Bytes(s.to_vec())
-    }
-
-    #[test]
-    fn text_sides_get_markers_with_every_side() {
-        let got = render_sides(&bytes(b"mine\n"), &bytes(b"agent"), &bytes(b"old\n")).unwrap();
-        let want = b"<<<<<<< current\nmine\n||||||| after agent run\nagent\n=======\nold\n>>>>>>> before agent run\n";
-        assert_eq!(got, want.to_vec());
-    }
-
-    #[test]
-    fn overlapping_multiline_text_emits_hunk_markers_only() {
-        let cur = bytes(b"header\nline 2\nuser edit\nfooter\n");
-        let base = bytes(b"header\nline 2\nagent edit\nfooter\n");
-        let oth = bytes(b"header\nline 2\nbefore edit\nfooter\n");
-        let got = render_sides(&cur, &base, &oth).unwrap();
-        let want = b"header\nline 2\n\
-<<<<<<< current\n\
-user edit\n\
-||||||| after agent run\n\
-agent edit\n\
-=======\n\
-before edit\n\
->>>>>>> before agent run\n\
-footer\n";
-        assert_eq!(got, want.to_vec());
-        // Deterministic across repeated calls.
-        assert_eq!(render_sides(&cur, &base, &oth).unwrap(), want.to_vec());
-    }
-
-    #[test]
-    fn absent_sides_are_empty_sections() {
-        let got = render_sides(&Side::Absent, &bytes(b"b\n"), &Side::Absent).unwrap();
-        let want =
-            b"<<<<<<< current\n||||||| after agent run\nb\n=======\n>>>>>>> before agent run\n";
-        assert_eq!(got, want.to_vec());
-        // An empty side adds no line either.
-        let got = render_sides(&bytes(b""), &Side::Absent, &bytes(b"x")).unwrap();
-        assert!(got.starts_with(b"<<<<<<< current\n||||||| after agent run\n=======\nx\n"));
-    }
-
-    #[test]
-    fn binary_writes_the_current_side_or_nothing() {
-        let bin = bytes(b"a\0b");
-        assert_eq!(
-            render_sides(&bytes(b"cur"), &Side::Absent, &bin),
-            Some(b"cur".to_vec())
-        );
-        assert_eq!(
-            render_sides(&bin, &bytes(b"x"), &bytes(b"y")),
-            Some(b"a\0b".to_vec())
-        );
-        assert_eq!(render_sides(&Side::Absent, &Side::Absent, &bin), None);
-        // Invalid UTF-8 is binary too.
-        assert_eq!(
-            render_sides(&bytes(b"cur"), &bytes(b"\xff"), &Side::Absent),
-            Some(b"cur".to_vec())
-        );
-        // A directory side has no text, and as the current side writes nothing.
-        assert_eq!(
-            render_sides(&Side::Opaque, &bytes(b"x"), &bytes(b"y")),
-            None
-        );
-        assert_eq!(
-            render_sides(&bytes(b"c"), &Side::Opaque, &bytes(b"y")),
-            Some(b"c".to_vec())
-        );
-    }
-
-    #[test]
-    fn render_reads_sides_from_the_store() {
-        let alg = HashAlgorithm::Sha384;
-        let store = MemoryStore::new(alg);
-        let put = |b: &[u8]| store_file(&store, alg, b, &ChunkerParams::default()).unwrap();
-        let conflict = Conflict {
-            origin: ConflictOrigin::UndoRun,
-            base: ConflictSide::entry(EntryKind::File, put(b"base\n")),
-            current: ConflictSide::entry(EntryKind::Executable, put(b"cur\n")),
-            other: ConflictSide::absent(),
-        };
-        let got = render(&store, &conflict).unwrap().unwrap();
-        assert!(got.starts_with(b"<<<<<<< current\ncur\n||||||| after agent run\nbase\n"));
-    }
-
-    #[test]
-    fn summarize_classifies_text_binary_directory_and_absent_conflicts() {
-        let alg = HashAlgorithm::Sha384;
-        let store = MemoryStore::new(alg);
-        let put = |b: &[u8]| store_file(&store, alg, b, &ChunkerParams::default()).unwrap();
-        let dir_tree = Tree::new(vec![pqvcs_kernel::history::TreeEntry {
-            name: b"a.txt".to_vec(),
-            kind: EntryKind::File,
-            target: put(b"hi"),
-        }])
-        .unwrap();
-        let dir_id = store.put(&dir_tree.encode().unwrap()).unwrap();
-
-        let text_conflict = Conflict {
-            origin: ConflictOrigin::UndoRun,
-            current: ConflictSide::entry(EntryKind::File, put(b"cur")),
-            base: ConflictSide::entry(EntryKind::File, put(b"after")),
-            other: ConflictSide::entry(EntryKind::Symlink, put(b"target")),
-        };
-        let text_sum = summarize(&store, &text_conflict).unwrap();
-        assert_eq!(text_sum.kind, ConflictKind::Text);
-        assert_eq!(text_sum.current.render_detailed(), "file (3 bytes)");
-        assert_eq!(text_sum.after.render_detailed(), "file (5 bytes)");
-        assert_eq!(text_sum.before.render_detailed(), "symlink (6 bytes)");
-
-        let binary_conflict = Conflict {
-            origin: ConflictOrigin::UndoRun,
-            current: ConflictSide::entry(EntryKind::File, put(b"\x00\x01")),
-            base: ConflictSide::entry(EntryKind::File, put(b"\x00\x02\x03")),
-            other: ConflictSide::absent(),
-        };
-        let bin_sum = summarize(&store, &binary_conflict).unwrap();
-        assert_eq!(bin_sum.kind, ConflictKind::Binary);
-        assert_eq!(bin_sum.current.render_detailed(), "file (2 bytes)");
-        assert_eq!(bin_sum.after.render_detailed(), "file (3 bytes)");
-        assert_eq!(bin_sum.before.render_detailed(), "absent");
-
-        let absent_conflict = Conflict {
-            origin: ConflictOrigin::UndoRun,
-            current: ConflictSide::absent(),
-            base: ConflictSide::entry(EntryKind::File, put(b"\x00")),
-            other: ConflictSide::entry(EntryKind::File, put(b"\xff")),
-        };
-        let absent_sum = summarize(&store, &absent_conflict).unwrap();
-        assert_eq!(absent_sum.kind, ConflictKind::Absent);
-        assert_eq!(absent_sum.current.render_detailed(), "absent");
-
-        let dir_conflict = Conflict {
-            origin: ConflictOrigin::UndoRun,
-            current: ConflictSide::entry(EntryKind::Directory, dir_id),
-            base: ConflictSide::absent(),
-            other: ConflictSide::entry(EntryKind::File, put(b"x")),
-        };
-        let dir_sum = summarize(&store, &dir_conflict).unwrap();
-        assert_eq!(dir_sum.kind, ConflictKind::Directory);
-        assert_eq!(dir_sum.current.render_detailed(), "directory (1 entry)");
-        assert_eq!(dir_sum.after.render_detailed(), "absent");
-        assert_eq!(dir_sum.before.render_detailed(), "file (1 byte)");
-    }
-
-    #[test]
-    fn contains_markers_detects_text_markers_and_skips_binary() {
-        let rendered = render_sides(&bytes(b"mine\n"), &bytes(b"agent\n"), &bytes(b"old\n"))
-            .expect("text conflict renders");
-        assert!(contains_markers(&rendered));
-
-        // Individual leftover markers (including CRLF and EOF without trailing newline).
-        assert!(contains_markers(b"hello\n<<<<<<< current\nworld\n"));
-        assert!(contains_markers(b"hello\r\n||||||| after agent run\r\n"));
-        assert!(contains_markers(b"hello\n=======\nworld\n"));
-        assert!(contains_markers(b"hello\n>>>>>>> before agent run"));
-
-        // Clean text and near-miss lines do not trigger.
-        assert!(!contains_markers(b"resolved content\n"));
-        assert!(!contains_markers(b"========\nheading\n"));
-        assert!(!contains_markers(b"<<<<<<< current extra\n"));
-
-        // Binary files (NUL byte or invalid UTF-8) are never inspected as text.
-        assert!(!contains_markers(b"\x00<<<<<<< current\n=======\n"));
-        assert!(!contains_markers(b"\xff\n<<<<<<< current\n"));
-    }
+/// Renders a bounded inline preview of `conflict` for `ord resolve --show` and
+/// the interactive conflict wizard.
+///
+/// For text conflicts, emits only the diff3 conflict hunks plus up to
+/// `context_lines` of surrounding context lines, collapsing omitted unchanged
+/// spans with `...`. For binary, directory, or absent conflicts, emits a clear
+/// non-text summary of all sides.
+pub fn render_preview(
+    store: &dyn ObjectStore,
+    conflict: &Conflict,
+    context_lines: usize,
+) -> Result<String, CliError> {
+    render_preview_multi(store, &MultiConflict::from_v1(conflict), context_lines)
 }
+
+/// Renders a bounded inline preview of a 3-term or multi-sided [`MultiConflict`]
+/// for `ord resolve --show` and the interactive conflict wizard.
+pub fn render_preview_multi(
+    store: &dyn ObjectStore,
+    conflict: &MultiConflict,
+    context_lines: usize,
+) -> Result<String, CliError> {
+    let loaded_bases = conflict
+        .bases
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let loaded_adds = conflict
+        .adds
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let kind = classify_loaded_multi(conflict, &loaded_bases, &loaded_adds);
+
+    if kind.is_text() {
+        if let ([base], [current, other]) = (loaded_bases.as_slice(), loaded_adds.as_slice()) {
+            let markers = markers_for_origin(conflict.origin);
+            let rendered =
+                render_sides_for_origin(conflict.origin, current, base, other).unwrap_or_default();
+            return Ok(format_bounded_diff3(&rendered, markers, context_lines));
+        }
+        let rendered = render_stacked_multi(&loaded_bases, &loaded_adds);
+        return Ok(String::from_utf8_lossy(&rendered).into_owned());
+    }
+
+    if conflict.is_multi_sided() {
+        let mut out = format!(
+            "({} conflict, {} sides: inline text preview unavailable)\n",
+            kind.as_str(),
+            conflict.adds.len(),
+        );
+        for (idx, (side, loaded)) in conflict.adds.iter().zip(loaded_adds.iter()).enumerate() {
+            let sum = summarize_side(store, side, loaded)?;
+            let prefix = format!("side {}:", idx.saturating_add(1));
+            out.push_str(&format!("  {prefix:<8} {}\n", sum.render_detailed()));
+        }
+        for (idx, (side, loaded)) in conflict.bases.iter().zip(loaded_bases.iter()).enumerate() {
+            let sum = summarize_side(store, side, loaded)?;
+            let prefix = format!("base {}:", idx.saturating_add(1));
+            out.push_str(&format!("  {prefix:<8} {}\n", sum.render_detailed()));
+        }
+        return Ok(out);
+    }
+
+    let absent_side = ConflictSide::absent();
+    let current_side = conflict.adds.first().unwrap_or(&absent_side);
+    let base_side = conflict.bases.first().unwrap_or(&absent_side);
+    let other_side = conflict.adds.get(1).unwrap_or(&absent_side);
+    let current_sum = summarize_side(
+        store,
+        current_side,
+        loaded_adds.first().unwrap_or(&Side::Absent),
+    )?;
+    let base_sum = summarize_side(
+        store,
+        base_side,
+        loaded_bases.first().unwrap_or(&Side::Absent),
+    )?;
+    let other_sum = summarize_side(
+        store,
+        other_side,
+        loaded_adds.get(1).unwrap_or(&Side::Absent),
+    )?;
+    let (cur_label, base_label, oth_label) = side_labels(conflict.origin);
+    let cur_prefix = format!("{cur_label}:");
+    let base_prefix = format!("{base_label}:");
+    let oth_prefix = format!("{oth_label}:");
+    Ok(format!(
+        "({} conflict: inline text preview unavailable)\n  {cur_prefix:<8} {}\n  {base_prefix:<8} {}\n  {oth_prefix:<8} {}\n",
+        kind.as_str(),
+        current_sum.render_detailed(),
+        base_sum.render_detailed(),
+        other_sum.render_detailed(),
+    ))
+}
+
+/// Extracts bounded diff3 conflict windows with up to `context_lines` of
+/// context before and after each conflict block.
+pub fn format_bounded_diff3(rendered: &[u8], markers: MarkerSet, context_lines: usize) -> String {
+    let lines = merge::split_lines(rendered);
+    if lines.is_empty() {
+        return String::new();
+    }
+
+    let open_marker = markers
+        .current
+        .strip_suffix(b"\n")
+        .unwrap_or(markers.current);
+    let close_marker = markers.end.strip_suffix(b"\n").unwrap_or(markers.end);
+
+    let mut windows: Vec<(usize, usize)> = Vec::new();
+    let mut block_start: Option<usize> = None;
+
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = strip_crlf(line);
+        if block_start.is_none() && trimmed == open_marker {
+            block_start = Some(idx);
+        } else if let Some(start) = block_start {
+            if trimmed == close_marker {
+                let win_start = start.saturating_sub(context_lines);
+                let win_end = idx
+                    .saturating_add(context_lines)
+                    .saturating_add(1)
+                    .min(lines.len());
+                push_merged_window(&mut windows, win_start, win_end);
+                block_start = None;
+            }
+        }
+    }
+    if let Some(start) = block_start {
+        let win_start = start.saturating_sub(context_lines);
+        push_merged_window(&mut windows, win_start, lines.len());
+    }
+
+    if windows.is_empty() {
+        let limit = lines
+            .len()
+            .min(context_lines.saturating_mul(2).saturating_add(10));
+        windows.push((0, limit));
+    }
+
+    let mut out = String::new();
+    let mut prev_end = 0usize;
+    for (win_start, win_end) in windows {
+        if win_start > prev_end {
+            out.push_str("...\n");
+        }
+        if let Some(slice) = lines.get(win_start..win_end) {
+            for line in slice {
+                out.push_str(&String::from_utf8_lossy(line));
+                if !line.ends_with(b"\n") {
+                    out.push('\n');
+                }
+            }
+        }
+        prev_end = win_end;
+    }
+    if prev_end < lines.len() {
+        out.push_str("...\n");
+    }
+    out
+}
+
+fn strip_crlf(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+fn push_merged_window(windows: &mut Vec<(usize, usize)>, start: usize, end: usize) {
+    if let Some((_, last_end)) = windows.last_mut() {
+        if start <= *last_end {
+            *last_end = (*last_end).max(end);
+            return;
+        }
+    }
+    windows.push((start, end));
+}
+
+#[cfg(test)]
+mod tests;

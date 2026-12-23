@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -60,242 +60,19 @@ pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     }
 }
 
-/// A temporary index file inside `.git/`, removed on drop.
-struct TempIndex {
-    path: PathBuf,
-}
-
-impl TempIndex {
-    fn new(git_dir: &Path) -> Self {
-        let seq = TEMP_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = git_dir.join(format!("ord-index.{}.{seq}.tmp", std::process::id()));
-        Self { path }
-    }
-}
-
-impl Drop for TempIndex {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-        let mut lock = self.path.as_os_str().to_os_string();
-        lock.push(".lock");
-        let _ = fs::remove_file(PathBuf::from(lock));
-    }
-}
-
-/// The first bytes of a Bridge-owned `.git/index.lock`. Git index data starts
-/// with `DIRC`, so this text prefix cannot be mistaken for a lock Git itself
-/// was writing when it died.
-const INDEX_LOCK_OWNER_MAGIC: &[u8] = b"ord-index-lock/v1\n";
-
-/// A Bridge-owned `.git/index.lock` held only as a mutual-exclusion marker.
-///
-/// Unlike Git's own use of the path, the replacement index is never written
-/// into this file. Keeping the owner record stable means an interrupted
-/// Bridge update is distinguishable from a foreign Git lock after the process
-/// is gone. Callers hold the repository write lock, so a live Ordinality
-/// process cannot own a lock seen by a later command in the same repository.
-fn is_lock_acquire_contention(error: &io::Error) -> bool {
-    #[cfg(windows)]
-    let windows_in_use = matches!(error.raw_os_error(), Some(32 | 33));
-    #[cfg(not(windows))]
-    let windows_in_use = false;
-    error.kind() == io::ErrorKind::AlreadyExists || windows_in_use
-}
-
-struct OwnedIndexLock {
-    path: Option<PathBuf>,
-}
-
-impl OwnedIndexLock {
-    /// Acquires `.git/index.lock`; `None` when a lock already exists. The
-    /// owner record is written and flushed in a unique temporary file and
-    /// atomically hard-linked into place, so the lock never appears empty or
-    /// partially identified on filesystems with hard links. Other filesystems
-    /// fall back to `create_new` plus an immediate write.
-    fn acquire(git_dir: &Path) -> Result<Option<Self>, CliError> {
-        let lock = lock_path(git_dir);
-        let seq = TEMP_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = git_dir.join(format!("ord-index-lock.{}.{seq}.tmp", std::process::id()));
-        let text = format!(
-            "{}pid = {}\nsequence = {seq}\n",
-            String::from_utf8_lossy(INDEX_LOCK_OWNER_MAGIC),
-            std::process::id()
-        );
-        let write_file = |path: &Path| {
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
-                .and_then(|mut file| {
-                    file.write_all(text.as_bytes())
-                        .and_then(|()| file.sync_all())
-                })
-        };
-        if let Err(error) = write_file(&temp) {
-            let _ = fs::remove_file(&temp);
-            return Err(io_err(&temp, error));
-        }
-        match fs::hard_link(&temp, &lock) {
-            Ok(()) => {
-                let _ = fs::remove_file(&temp);
-                return Ok(Some(Self { path: Some(lock) }));
-            }
-            Err(error) if is_lock_acquire_contention(&error) => {
-                let _ = fs::remove_file(&temp);
-                return Ok(None);
-            }
-            Err(_) => {
-                let _ = fs::remove_file(&temp);
-            }
-        }
-        match write_file(&lock) {
-            Ok(()) => Ok(Some(Self { path: Some(lock) })),
-            Err(error) if is_lock_acquire_contention(&error) => Ok(None),
-            Err(error) => Err(io_err(&lock, error)),
-        }
-    }
-
-    /// Removes the lock. The caller flushes `.git` once after this removal
-    /// and the index rename together.
-    fn remove(mut self) -> Result<(), CliError> {
-        if let Some(path) = self.path.take() {
-            match fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(io_err(&path, error)),
-            }
-        }
-        Ok(())
-    }
-}
-
-impl Drop for OwnedIndexLock {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
-/// Whether `path` is a lock written by this implementation. Only the stable
-/// prefix is tested: even a torn fallback write that preserves the prefix is
-/// Bridge-owned, while a Git index temp file starts with `DIRC`.
-fn is_owned_index_lock(path: &Path) -> Result<bool, CliError> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_file() => {}
-        Ok(_) => return Ok(false),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        #[cfg(windows)]
-        Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => return Ok(false),
-        Err(error) => return Err(io_err(path, error)),
-    }
-    let mut file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        #[cfg(windows)]
-        Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => return Ok(false),
-        Err(error) => return Err(io_err(path, error)),
-    };
-    let mut bytes = vec![0; INDEX_LOCK_OWNER_MAGIC.len()];
-    match file.read_exact(&mut bytes) {
-        Ok(()) => Ok(bytes == INDEX_LOCK_OWNER_MAGIC),
-        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
-        #[cfg(windows)]
-        Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => Ok(false),
-        Err(error) => Err(io_err(path, error)),
-    }
-}
-
-/// Whether a `.git` entry is a temporary file name this module creates (or a
-/// leftover legacy `sor-index*` temporary file from an earlier preview binary):
-/// exactly `ord-index.<pid>.<seq>.tmp` / `sor-index.<pid>.<seq>.tmp`, Git's
-/// `<that>.lock` beside it, or `ord-index-lock.<pid>.<seq>.tmp` /
-/// `sor-index-lock.<pid>.<seq>.tmp`, where `<pid>` and `<seq>` are decimal.
-/// Anything else, such as a user's alternate `GIT_INDEX_FILE` that merely
-/// shares the prefix and suffix, is not Bridge-owned and is left alone.
-fn is_index_temp_name(name: &str) -> bool {
-    fn pid_seq_tmp(rest: &str) -> bool {
-        let Some(core) = rest.strip_suffix(".tmp") else {
-            return false;
-        };
-        let is_decimal = |part: Option<&str>| {
-            part.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
-        };
-        let mut parts = core.split('.');
-        is_decimal(parts.next()) && is_decimal(parts.next()) && parts.next().is_none()
-    }
-    if let Some(rest) = name
-        .strip_prefix("ord-index.")
-        .or_else(|| name.strip_prefix("sor-index."))
-    {
-        return pid_seq_tmp(rest.strip_suffix(".lock").unwrap_or(rest));
-    }
-    if let Some(rest) = name
-        .strip_prefix("ord-index-lock.")
-        .or_else(|| name.strip_prefix("sor-index-lock."))
-    {
-        return pid_seq_tmp(rest);
-    }
-    false
-}
-
-/// Removes Bridge-owned index locks and temporary index files left by a
-/// crashed or killed process. Foreign locks and lock contents are left alone:
-/// they may belong to Git itself, and deleting them could corrupt a live or
-/// independently recoverable Git operation.
-///
-/// This is safe for bridge artifacts because callers reach it only while
-/// holding the repository write lock; no other Ordinality command can be in
-/// the middle of an index update for this repository. Returns whether anything
-/// was removed.
-fn recover_interrupted_index_update(git_dir: &Path) -> Result<bool, CliError> {
-    let mut recovered = false;
-    let lock = lock_path(git_dir);
-    if is_owned_index_lock(&lock)? {
-        match fs::remove_file(&lock) {
-            Ok(()) => recovered = true,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_err(&lock, error)),
-        }
-    }
-
-    let entries = fs::read_dir(git_dir).map_err(|error| io_err(git_dir, error))?;
-    for entry in entries {
-        let entry = entry.map_err(|error| io_err(git_dir, error))?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if !is_index_temp_name(name) {
-            continue;
-        }
-        let path = entry.path();
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(io_err(&path, error)),
-        };
-        if metadata.is_dir() {
-            continue;
-        }
-        match fs::remove_file(&path) {
-            Ok(()) => recovered = true,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_err(&path, error)),
-        }
-    }
-    if recovered {
-        flush_dir(git_dir)?;
-    }
-    Ok(recovered)
-}
+mod lock;
+#[cfg(test)]
+use lock::{is_index_temp_name, INDEX_LOCK_OWNER_MAGIC};
+use lock::{
+    is_lock_contention, lock_path, recover_interrupted_index_update, OwnedIndexLock, TempIndex,
+};
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
-/// `.sor/git/skip-worktree`, NUL-separated sorted paths.
+/// `.ord/git/skip-worktree`, NUL-separated sorted paths.
 pub const SKIP_WORKTREE_FILE: &str = "skip-worktree";
 
 /// The state file remembering which index bytes the Bridge last installed and
-/// the Git tree those bytes represent: `.sor/git/last-index-state`.
+/// the Git tree those bytes represent: `.ord/git/last-index-state`.
 const LAST_INDEX_STATE_FILE: &str = "last-index-state";
 
 /// Reports the name of the Git operation in progress, if there is one.
@@ -326,6 +103,39 @@ pub fn in_progress(git_dir: &Path) -> Result<Option<&'static str>, CliError> {
         }
     }
     Ok(None)
+}
+
+/// Tracks per-export index preflight checks so adjacent steps within one
+/// export do not repeat `recover_interrupted_index_update` or unlocked
+/// `in_progress` scans.
+#[derive(Debug, Default)]
+pub(crate) struct IndexSession {
+    recovered: bool,
+    in_progress_checked: bool,
+}
+
+impl IndexSession {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn invalidate_in_progress(&mut self) {
+        self.in_progress_checked = false;
+    }
+
+    fn ensure_ready(&mut self, git_dir: &Path) -> Result<Option<&'static str>, CliError> {
+        if !self.recovered {
+            recover_interrupted_index_update(git_dir)?;
+            self.recovered = true;
+        }
+        if !self.in_progress_checked {
+            if let Some(operation) = in_progress(git_dir)? {
+                return Ok(Some(operation));
+            }
+            self.in_progress_checked = true;
+        }
+        Ok(None)
+    }
 }
 
 /// The outcome of [`capture_staged_once`].
@@ -375,6 +185,15 @@ pub fn capture_staged_once(
     working_copy_tree: Option<&GitId>,
 ) -> Result<CaptureOutcome, CliError> {
     capture_staged_with(git, old_head_tree, working_copy_tree, &[])
+}
+
+pub(crate) fn capture_staged_once_in_session(
+    session: &mut IndexSession,
+    git: &Git,
+    old_head_tree: Option<&GitId>,
+    working_copy_tree: Option<&GitId>,
+) -> Result<CaptureOutcome, CliError> {
+    capture_staged_with_session(session, git, old_head_tree, working_copy_tree, &[])
 }
 
 /// What an index reset replaces the index with.
@@ -445,6 +264,25 @@ pub fn reset_to_head(
     reset_with(git, cfg, target, expected, ResetPlan::Fresh, target_tree)
 }
 
+pub(crate) fn reset_to_head_in_session(
+    session: &mut IndexSession,
+    git: &Git,
+    cfg: &GitConfig,
+    target: &ResetTarget,
+    expected: &IndexSnapshot,
+    target_tree: Option<&GitId>,
+) -> Result<ResetOutcome, CliError> {
+    reset_with_session(
+        session,
+        git,
+        cfg,
+        target,
+        expected,
+        ResetPlan::Fresh,
+        target_tree,
+    )
+}
+
 /// Retries a pending index reset, preserving the sparse paths captured before
 /// the first attempt, only if `.git/index` still matches `expected` under
 /// `.git/index.lock` (Requirement 8.9).
@@ -456,6 +294,25 @@ pub fn retry_pending_reset(
     target_tree: Option<&GitId>,
 ) -> Result<ResetOutcome, CliError> {
     reset_with(
+        git,
+        cfg,
+        &pending.target,
+        expected,
+        ResetPlan::Resume(&pending.sparse),
+        target_tree,
+    )
+}
+
+pub(crate) fn retry_pending_reset_in_session(
+    session: &mut IndexSession,
+    git: &Git,
+    cfg: &GitConfig,
+    pending: &PendingReset,
+    expected: &IndexSnapshot,
+    target_tree: Option<&GitId>,
+) -> Result<ResetOutcome, CliError> {
+    reset_with_session(
+        session,
         git,
         cfg,
         &pending.target,
@@ -493,7 +350,7 @@ pub enum MarkOutcome {
 /// earlier that are now normal in `unmark` (both computed from WC_State and
 /// [`bridge_marked`]). `mark` wins when a path is in both lists.
 ///
-/// The Bridge remembers exactly what it marked in `.sor/git/skip-worktree`
+/// The Bridge remembers exactly what it marked in `.ord/git/skip-worktree`
 /// (NUL-separated sorted paths), because the index itself cannot tell a
 /// Bridge mark from a sparse-checkout mark: clearing a sparse mark would
 /// make `git status` show the path as deleted. Paths not in the index are
@@ -507,8 +364,18 @@ pub fn mark_skip_worktree(
     mark_with(git, repo, mark, unmark, &INDEX_LOCK_BACKOFF_MS)
 }
 
+pub(crate) fn mark_skip_worktree_in_session(
+    session: &mut IndexSession,
+    git: &Git,
+    repo: &Repo,
+    mark: &[Vec<u8>],
+    unmark: &[Vec<u8>],
+) -> Result<MarkOutcome, CliError> {
+    mark_with_session(session, git, repo, mark, unmark, &INDEX_LOCK_BACKOFF_MS)
+}
+
 /// The paths the Bridge has marked skip-worktree, remembered in
-/// `.sor/git/skip-worktree`.
+/// `.ord/git/skip-worktree`.
 ///
 /// The caller subtracts the paths that are still Unmaterialized or Pending
 /// in WC_State to compute the `unmark` list of [`mark_skip_worktree`], and
@@ -579,8 +446,24 @@ fn capture_staged_with(
     working_copy_tree: Option<&GitId>,
     schedule: &[u64],
 ) -> Result<CaptureOutcome, CliError> {
-    recover_interrupted_index_update(git.git_dir())?;
-    if let Some(operation) = in_progress(git.git_dir())? {
+    let mut session = IndexSession::new();
+    capture_staged_with_session(
+        &mut session,
+        git,
+        old_head_tree,
+        working_copy_tree,
+        schedule,
+    )
+}
+
+fn capture_staged_with_session(
+    session: &mut IndexSession,
+    git: &Git,
+    old_head_tree: Option<&GitId>,
+    working_copy_tree: Option<&GitId>,
+    schedule: &[u64],
+) -> Result<CaptureOutcome, CliError> {
+    if let Some(operation) = session.ensure_ready(git.git_dir())? {
         return Ok(CaptureOutcome::InProgress(operation));
     }
     let outcome = retry_loop(git.git_dir(), schedule, || {
@@ -641,8 +524,20 @@ fn reset_with(
     plan: ResetPlan<'_>,
     target_tree: Option<&GitId>,
 ) -> Result<ResetOutcome, CliError> {
-    recover_interrupted_index_update(git.git_dir())?;
-    if let Some(operation) = in_progress(git.git_dir())? {
+    let mut session = IndexSession::new();
+    reset_with_session(&mut session, git, cfg, target, expected, plan, target_tree)
+}
+
+fn reset_with_session(
+    session: &mut IndexSession,
+    git: &Git,
+    cfg: &GitConfig,
+    target: &ResetTarget,
+    expected: &IndexSnapshot,
+    plan: ResetPlan<'_>,
+    target_tree: Option<&GitId>,
+) -> Result<ResetOutcome, CliError> {
+    if let Some(operation) = session.ensure_ready(git.git_dir())? {
         return Ok(ResetOutcome::InProgress(operation));
     }
     let mut sparse = match (plan, target) {
@@ -694,23 +589,44 @@ fn reset_with(
             &input,
         )?;
     }
-    git.run_in(
-        git.work_tree(),
-        &temp.path,
-        &[
-            OsStr::new("update-index"),
-            OsStr::new("-q"),
-            OsStr::new("--refresh"),
-        ],
-        b"",
-    )?;
-    let replacement = fs::read(&temp.path).map_err(|e| io_err(&temp.path, e))?;
-    fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&temp.path)
-        .and_then(|file| file.sync_all())
-        .map_err(|e| io_err(&temp.path, e))?;
+    let mut replacement = fs::read(&temp.path).map_err(|e| io_err(&temp.path, e))?;
+    match refresh::refresh_zeroed_entries(git, cfg, &mut replacement) {
+        refresh::TargetedRefresh::Unchanged => {
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&temp.path)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| io_err(&temp.path, e))?;
+        }
+        refresh::TargetedRefresh::Updated => {
+            fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&temp.path)
+                .and_then(|mut file| file.write_all(&replacement).and_then(|()| file.sync_all()))
+                .map_err(|e| io_err(&temp.path, e))?;
+        }
+        refresh::TargetedRefresh::FallbackToGit => {
+            git.run_in(
+                git.work_tree(),
+                &temp.path,
+                &[
+                    OsStr::new("update-index"),
+                    OsStr::new("-q"),
+                    OsStr::new("--refresh"),
+                ],
+                b"",
+            )?;
+            replacement = fs::read(&temp.path).map_err(|e| io_err(&temp.path, e))?;
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&temp.path)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| io_err(&temp.path, e))?;
+        }
+    }
     fault::hit(fault::Point::IndexReplacementStaged)?;
 
     let Some(lock) = OwnedIndexLock::acquire(git.git_dir())? else {
@@ -754,7 +670,7 @@ fn reset_with(
 
 /// Whether Git replacement refs might affect a replacement-aware command in
 /// this repository. Errs on the side of `true` whenever it cannot tell.
-fn replacement_refs_may_apply(git: &Git, cfg: &GitConfig) -> bool {
+pub(crate) fn replacement_refs_may_apply(git: &Git, cfg: &GitConfig) -> bool {
     if !matches!(cfg.ref_storage, RefStorage::Files) {
         return true;
     }
@@ -796,8 +712,19 @@ fn mark_with(
     unmark: &[Vec<u8>],
     schedule: &[u64],
 ) -> Result<MarkOutcome, CliError> {
-    recover_interrupted_index_update(git.git_dir())?;
-    if let Some(operation) = in_progress(git.git_dir())? {
+    let mut session = IndexSession::new();
+    mark_with_session(&mut session, git, repo, mark, unmark, schedule)
+}
+
+fn mark_with_session(
+    session: &mut IndexSession,
+    git: &Git,
+    repo: &Repo,
+    mark: &[Vec<u8>],
+    unmark: &[Vec<u8>],
+    schedule: &[u64],
+) -> Result<MarkOutcome, CliError> {
+    if let Some(operation) = session.ensure_ready(git.git_dir())? {
         return Ok(MarkOutcome::InProgress(operation));
     }
     // Paths not in the index make `git update-index` fail; drop them first.
@@ -825,6 +752,9 @@ fn mark_with(
 
     let state_file = state_path(repo);
     let remembered = read_marked(&state_file)?;
+    if mark.is_empty() && unmark.is_empty() {
+        return Ok(MarkOutcome::Applied);
+    }
     let mut before_update = remembered.clone();
     for path in &mark {
         before_update.insert(path.clone());
@@ -914,23 +844,9 @@ fn retry_loop<T>(
 }
 
 /// Whether a failed Git command failed because of `.git/index.lock`.
-fn is_lock_contention(git_dir: &Path, error: &CliError) -> bool {
-    if lock_path(git_dir).try_exists().unwrap_or(false) {
-        return true;
-    }
-    match error {
-        CliError::Git { stderr, .. } => stderr.contains("index.lock"),
-        _ => false,
-    }
-}
-
-fn lock_path(git_dir: &Path) -> PathBuf {
-    git_dir.join("index.lock")
-}
-
 fn last_index_state_path(git: &Git) -> PathBuf {
     git.work_tree()
-        .join(".sor")
+        .join(".ord")
         .join("git")
         .join(LAST_INDEX_STATE_FILE)
 }
@@ -1080,6 +996,8 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
         source,
     }
 }
+
+mod refresh;
 
 #[cfg(test)]
 mod tests;

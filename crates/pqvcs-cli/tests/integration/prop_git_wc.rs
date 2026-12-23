@@ -32,7 +32,7 @@ use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
-use crate::common::{checked, TestDir};
+use crate::common::{checked, load, TestDir};
 use crate::git_common::git_executable;
 
 const CASES: u32 = 100;
@@ -197,10 +197,6 @@ fn case_input() -> impl Strategy<Value = Case> {
 
 fn store<T: Canonical>(repo: &Repo, object: &T) -> ObjectId {
     repo.store().put(&object.encode().unwrap()).unwrap()
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn flatten_into(repo: &Repo, tree: &ObjectId, prefix: &[u8], out: &mut BTreeMap<Vec<u8>, Entry>) {
@@ -428,7 +424,7 @@ fn child_commit(work: &Path, mode: DropMode) {
     git(work, &["commit", "--quiet", "-m", "move HEAD"]);
 }
 
-/// A fixture whose `.git` and `.sor` already hold the base import and the
+/// A fixture whose `.git` and `.ord` already hold the base import and the
 /// objects the two deterministic child imports will construct. Copying it is
 /// cheap; building it once keeps the required 100 cases inside the lane's
 /// runtime budget without reducing the case count.
@@ -443,7 +439,7 @@ fn probe_child_objects(clean: &Path, probe: &Path, key_dir: &Path, mode: DropMod
     let (repo, mut idx, signer) = open_ord(probe, key_dir);
     child_commit(probe, mode);
     import::import(&repo, &mut idx, &signer).unwrap();
-    copy_missing(&probe.join(".sor/objects"), &clean.join(".sor/objects"));
+    copy_missing(&probe.join(".ord/objects"), &clean.join(".ord/objects"));
     copy_missing(&probe.join(".git/objects"), &clean.join(".git/objects"));
 }
 
@@ -561,6 +557,7 @@ fn seed_wc_state(repo: &Repo, flat: &BTreeMap<Vec<u8>, Entry>) {
                 state: path_state,
                 size: 0,
                 mtime_ns: 0,
+                fingerprint: None,
             },
         );
     }
@@ -590,6 +587,7 @@ fn seed_wc_state(repo: &Repo, flat: &BTreeMap<Vec<u8>, Entry>) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.save(repo).unwrap();

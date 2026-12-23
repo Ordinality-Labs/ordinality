@@ -303,14 +303,12 @@ mod tests {
         symlink(&regular, &link_to_regular).unwrap();
 
         let fifo = dir.path().join("fifo");
-        rustix::fs::mknodat(
-            rustix::fs::CWD,
-            &fifo,
-            rustix::fs::FileType::Fifo,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-            0,
-        )
-        .unwrap();
+        let status = std::process::Command::new("mkfifo")
+            .args(["-m", "0600"])
+            .arg(&fifo)
+            .status()
+            .expect("invoke mkfifo");
+        assert!(status.success(), "mkfifo failed for {}", fifo.display());
         let link_to_fifo = dir.path().join("link-fifo");
         symlink(&fifo, &link_to_fifo).unwrap();
         let link_to_dev = dir.path().join("link-dev");

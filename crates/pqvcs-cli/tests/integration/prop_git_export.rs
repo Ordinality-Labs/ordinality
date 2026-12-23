@@ -8,7 +8,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 
-use pqvcs_cli::git::objects::{tree_body, GitTreeEntry, LooseWriter};
+use pqvcs_cli::git::objects::{parse_tree, tree_body, GitTreeEntry, LooseWriter};
 use pqvcs_cli::keys::device_signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
@@ -28,9 +28,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 use proptest::prelude::*;
 
-use crate::common::git::{ord_ok, sync_records};
-use crate::common::{self, checked_args, OrdHarness};
-use crate::git_common::git;
+use crate::common::git::{git_ok, ord_ok, sync_records};
+use crate::common::{self, load, OrdHarness};
+use crate::git_common::{cat_file_batch, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 const MAIN: &str = "refs/heads/main";
@@ -38,18 +38,10 @@ const TOPIC: &str = "refs/heads/topic";
 const IDENTITY: &str = "Export Test <export@ord.invalid>";
 const STORY: &str = "story.txt";
 const ATTRIBUTES: &[u8] = b"/story.txt text eol=lf\n";
-const FOREIGN_PATH: &str = "SOR~17";
+const FOREIGN_PATH: &str = "ORD~17";
 
 type Refs = BTreeMap<String, GitId>;
 type GitEntries = BTreeMap<String, (u32, GitId)>;
-
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked_args(git(ord, args), args)
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
-}
 
 fn put(repo: &Repo, object: &impl Canonical) -> ObjectId {
     repo.store().put(&object.encode().unwrap()).unwrap()
@@ -128,6 +120,7 @@ fn mode_fixture(repo: &Repo) -> ObjectId {
     put(repo, &fixture_revision(3, tree))
 }
 
+#[derive(Clone)]
 struct Observed {
     revision: ObjectId,
     foreign: ForeignEntry,
@@ -162,7 +155,7 @@ fn seed_history(ord: &OrdHarness, writer: &LooseWriter) -> Observed {
     let tree_id = writer.write(GitObjectType::Tree, &tree).unwrap();
     let body = format!(
         "tree {}\nauthor {IDENTITY} 1700000000 +0000\ncommitter {IDENTITY} 1700000000 +0000\n\
-         sor-change {}\n\n{}",
+         ord-change {}\n\n{}",
         git_hex(&tree_id),
         first.id.render(),
         std::str::from_utf8(&first.description).unwrap(),
@@ -252,7 +245,7 @@ fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
     let sentinel = writer
         .write(GitObjectType::Blob, b"keep this ref\n")
         .unwrap();
-    let protected: Refs = ["refs/tags/fixture", "refs/sor/parked/topic/not-a-number"]
+    let protected: Refs = ["refs/tags/fixture", "refs/ord/parked/topic/not-a-number"]
         .into_iter()
         .map(|name| {
             fixture_ref(ord, name, &sentinel);
@@ -261,10 +254,10 @@ fn setup(ord: &OrdHarness, seeded: bool) -> (Refs, Option<Observed>) {
         .collect();
     let observed = seeded.then(|| seed_history(ord, &writer));
 
-    git_ok(ord, &["init", "--bare", "-q", "--template=", ".sor/.git"]);
+    git_ok(ord, &["init", "--bare", "-q", "--template=", ".ord/.git"]);
     fs::create_dir_all(dot_git.join("info")).unwrap();
-    fs::write(dot_git.join("info/exclude"), b"/.sor/\n*.local\n").unwrap();
-    let bridge = ord.work().join(".sor/git");
+    fs::write(dot_git.join("info/exclude"), b"/.ord/\n*.local\n").unwrap();
+    let bridge = ord.work().join(".ord/git");
     fs::create_dir_all(bridge.join("no-hooks")).unwrap();
     fs::write(bridge.join("config"), b"format = 1\nobject_format = sha1\n").unwrap();
     (protected, observed)
@@ -335,19 +328,22 @@ fn ord_tree(repo: &Repo, tree_id: &ObjectId, prefix: &str, result: &mut OrdTree)
     }
 }
 
-fn git_tree(ord: &OrdHarness, id: &GitId) -> GitEntries {
-    let listing = git_ok(ord, &["ls-tree", "-r", "-t", "-z", &git_hex(id)]);
-    std::str::from_utf8(&listing)
-        .unwrap()
-        .split_terminator('\0')
-        .map(|row| {
-            let (meta, path) = row.split_once('\t').unwrap();
-            let mut fields = meta.split(' ');
-            let mode = u32::from_str_radix(fields.next().unwrap(), 8).unwrap();
-            let target = oid(fields.nth(1).unwrap());
-            (path.to_owned(), (mode, target))
-        })
-        .collect()
+fn git_tree(trees: &HashMap<GitId, Vec<u8>>, tree_id: &GitId, prefix: &str, out: &mut GitEntries) {
+    let body = trees
+        .get(tree_id)
+        .unwrap_or_else(|| panic!("missing Git tree object {}", git_hex(tree_id)));
+    for entry in parse_tree(FORMAT, body).unwrap() {
+        let name = std::str::from_utf8(&entry.name).unwrap();
+        let path = format!("{prefix}{name}");
+        let mode = u32::try_from(entry.mode).unwrap();
+        assert!(
+            out.insert(path.clone(), (mode, entry.id.clone())).is_none(),
+            "duplicate Git tree path {path}",
+        );
+        if mode == 0o040000 {
+            git_tree(trees, &entry.id, &format!("{path}/"), out);
+        }
+    }
 }
 
 struct Verified {
@@ -359,9 +355,9 @@ struct Verified {
 }
 
 fn verify_commit(
-    ord: &OrdHarness,
     repo: &Repo,
     commits: &HashMap<ObjectId, Verified>,
+    trees: &HashMap<GitId, Vec<u8>>,
     observed: Option<&Observed>,
     record: &GitCommitRecord,
 ) -> Verified {
@@ -395,7 +391,7 @@ fn verify_commit(
         let expected = format!("{role} {IDENTITY} {seconds} +0000");
         assert_eq!(lines.next(), Some(expected.as_str()));
     }
-    let header = format!("sor-change {}", revision.id.render());
+    let header = format!("ord-change {}", revision.id.render());
     assert_eq!(lines.next(), Some(header.as_str()));
     assert_eq!(lines.next(), None);
     assert_eq!(message.as_bytes(), revision.description.as_slice());
@@ -413,7 +409,8 @@ fn verify_commit(
             .insert(path, (entry.mode, entry.id.clone()))
             .is_none());
     }
-    let mut actual = git_tree(ord, &record.id);
+    let mut actual = GitEntries::new();
+    git_tree(trees, &root, "", &mut actual);
     let dirs = expected
         .dirs
         .into_iter()
@@ -458,7 +455,7 @@ fn ref_name(name: &[u8]) -> String {
     let name = std::str::from_utf8(name).unwrap();
     if let Some(parked) = name.strip_prefix("parked:") {
         let (branch, number) = parked.rsplit_once(':').unwrap();
-        format!("refs/sor/parked/{branch}/{number}")
+        format!("refs/ord/parked/{branch}/{number}")
     } else {
         format!("refs/heads/{name}")
     }
@@ -519,7 +516,7 @@ fn working_files(root: &Path, prefix: &str, files: &mut BTreeMap<String, GitId>)
         let entry = entry.unwrap();
         let name = entry.file_name();
         let name = name.to_str().unwrap();
-        if prefix.is_empty() && matches!(name, ".git" | ".sor") {
+        if prefix.is_empty() && matches!(name, ".git" | ".ord") {
             continue;
         }
         let path = format!("{prefix}{name}");
@@ -611,7 +608,7 @@ fn check_status(ord: &OrdHarness, parent: Option<&Verified>) {
     );
 }
 
-fn actual_commits(ord: &OrdHarness) -> HashSet<GitId> {
+fn object_catalog(ord: &OrdHarness) -> (HashSet<GitId>, Vec<String>) {
     let catalog = git_ok(
         ord,
         &[
@@ -620,11 +617,16 @@ fn actual_commits(ord: &OrdHarness) -> HashSet<GitId> {
             "--batch-check=%(objecttype) %(objectname)",
         ],
     );
-    std::str::from_utf8(&catalog)
-        .unwrap()
-        .lines()
-        .filter_map(|row| row.strip_prefix("commit ").map(oid))
-        .collect()
+    let mut commits = HashSet::new();
+    let mut trees = Vec::new();
+    for row in std::str::from_utf8(&catalog).unwrap().lines() {
+        if let Some(id) = row.strip_prefix("commit ") {
+            commits.insert(oid(id));
+        } else if let Some(id) = row.strip_prefix("tree ") {
+            trees.push(id.to_owned());
+        }
+    }
+    (commits, trees)
 }
 
 struct Oracle<'a> {
@@ -633,10 +635,11 @@ struct Oracle<'a> {
     observed: Option<Observed>,
     head: HeadState,
     verified: HashMap<ObjectId, Verified>,
+    trees: HashMap<GitId, Vec<u8>>,
 }
 
 impl Oracle<'_> {
-    fn check(&mut self, step: &str) -> Option<ObjectId> {
+    fn check_fsck(&self) {
         // These repositories never get a commit-graph or multi-pack index, so
         // skip the two verify processes fsck would start for them.
         git_ok(
@@ -650,6 +653,9 @@ impl Oracle<'_> {
                 "--strict",
             ],
         );
+    }
+
+    fn check(&mut self, step: &str) -> Option<ObjectId> {
         let repo = Repo::open(&self.ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         let view: View = load(&repo, index.current_view().unwrap());
@@ -658,6 +664,7 @@ impl Oracle<'_> {
 
         let mut recorded = HashSet::new();
         let mut ids = HashSet::new();
+        let mut unverified = Vec::new();
         let mut last_sync = None;
         for sync in sync_records(&repo, &index) {
             for id in &sync.commits {
@@ -681,14 +688,7 @@ impl Oracle<'_> {
                         exportable.contains(&commit.revision),
                         "non-exportable revision"
                     );
-                    let verified = verify_commit(
-                        self.ord,
-                        &repo,
-                        &self.verified,
-                        self.observed.as_ref(),
-                        &commit,
-                    );
-                    self.verified.insert(commit.revision, verified);
+                    unverified.push(commit);
                 }
             }
             last_sync = Some(sync);
@@ -697,11 +697,35 @@ impl Oracle<'_> {
             exportable.is_subset(&recorded),
             "{step}: exportable revision missing"
         );
+        let (commits, tree_ids) = object_catalog(self.ord);
         assert_eq!(
-            actual_commits(self.ord),
-            ids,
+            commits, ids,
             "{step}: Git contains missing or unrecorded commits, including dangling ones",
         );
+
+        if !unverified.is_empty() {
+            let missing_trees: Vec<String> = tree_ids
+                .into_iter()
+                .filter(|hex| !self.trees.contains_key(&oid(hex)))
+                .collect();
+            for (hex, (kind, body)) in cat_file_batch(self.ord, &missing_trees).unwrap() {
+                assert_eq!(
+                    kind, "tree",
+                    "{step}: unexpected object type for tree {hex}"
+                );
+                self.trees.insert(oid(&hex), body);
+            }
+            for commit in unverified {
+                let verified = verify_commit(
+                    &repo,
+                    &self.verified,
+                    &self.trees,
+                    self.observed.as_ref(),
+                    &commit,
+                );
+                self.verified.insert(commit.revision, verified);
+            }
+        }
 
         let managed: Refs = view
             .branches()
@@ -803,8 +827,58 @@ fn edit(ord: &OrdHarness, position: usize, input: u64) {
     .unwrap();
 }
 
-/// Runs one seeded case in `ord`, a fresh environment.
-fn run_case(seed: u64, ord: OrdHarness) {
+struct ExportTemplates {
+    unseeded: (RepoTemplate, Refs),
+    seeded: (RepoTemplate, Refs, Observed),
+}
+
+impl ExportTemplates {
+    fn new() -> Self {
+        let mut unseeded_protected = None;
+        let unseeded_repo = RepoTemplate::new("git-export-template-unseeded", |ord| {
+            let (protected, observed) = setup(ord, false);
+            assert!(observed.is_none());
+            unseeded_protected = Some(protected);
+        });
+        let mut seeded_state = None;
+        let seeded_repo =
+            RepoTemplate::sharing_keys("git-export-template-seeded", unseeded_repo.ord(), |ord| {
+                let (protected, observed) = setup(ord, true);
+                seeded_state = Some((protected, observed.expect("seeded template state")));
+            });
+        let (seeded_protected, seeded_observed) = seeded_state.expect("seeded template state");
+        Self {
+            unseeded: (
+                unseeded_repo,
+                unseeded_protected.expect("unseeded template state"),
+            ),
+            seeded: (seeded_repo, seeded_protected, seeded_observed),
+        }
+    }
+
+    fn instantiate(&self, seeded: bool) -> (OrdHarness, Refs, Option<Observed>) {
+        if seeded {
+            let (template, protected, observed) = &self.seeded;
+            (
+                template.instantiate("git-export"),
+                protected.clone(),
+                Some(observed.clone()),
+            )
+        } else {
+            let (template, protected) = &self.unseeded;
+            (template.instantiate("git-export"), protected.clone(), None)
+        }
+    }
+}
+
+/// Runs one seeded case in `ord` using pre-initialized setup state.
+fn run_case_with_setup(
+    seed: u64,
+    ord: OrdHarness,
+    seeded: bool,
+    protected: Refs,
+    observed: Option<Observed>,
+) {
     use Step::{Move, Restore, Save};
     const ORDERS: [[Step; 3]; 6] = [
         [Save, Restore, Move],
@@ -814,8 +888,6 @@ fn run_case(seed: u64, ord: OrdHarness) {
         [Move, Save, Restore],
         [Move, Restore, Save],
     ];
-    let seeded = seed.rotate_right(8).is_multiple_of(4);
-    let (protected, observed) = setup(&ord, seeded);
     let head = if seeded {
         HeadState::Attached(TOPIC.as_bytes().to_vec())
     } else {
@@ -827,6 +899,7 @@ fn run_case(seed: u64, ord: OrdHarness) {
         observed,
         head,
         verified: HashMap::new(),
+        trees: HashMap::new(),
     };
 
     ord_ok(&ord, &["restore", "--from", "@"]);
@@ -871,11 +944,16 @@ fn run_case(seed: u64, ord: OrdHarness) {
         }
         oracle.check(&format!("seed {seed:#018x}, step {position}: {step:?}"));
     }
+    oracle.check_fsck();
 }
 
 #[test]
 fn crlf_only_edit_after_save_and_restore_is_clean() {
-    run_case(8_475_185_118_070_501_896, OrdHarness::new("git-export"));
+    let seed: u64 = 8_475_185_118_070_501_896;
+    let seeded = seed.rotate_right(8).is_multiple_of(4);
+    let ord = OrdHarness::new("git-export");
+    let (protected, observed) = setup(&ord, seeded);
+    run_case_with_setup(seed, ord, seeded, protected, observed);
 }
 
 const EXPORT_SHARD_SEEDS: [u64; 8] = [
@@ -905,13 +983,15 @@ fn exported_history_is_what_git_expects_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = OrdHarness::key_holder("git-export-keys");
+    let templates = ExportTemplates::new();
     common::run_property_shard(
         count,
         EXPORT_SHARD_SEEDS[shard],
         || any::<u64>().no_shrink(),
         |&seed| {
-            run_case(seed, OrdHarness::sharing_keys("git-export", &keys));
+            let seeded = seed.rotate_right(8).is_multiple_of(4);
+            let (ord, protected, observed) = templates.instantiate(seeded);
+            run_case_with_setup(seed, ord, seeded, protected, observed);
             Ok(())
         },
     )

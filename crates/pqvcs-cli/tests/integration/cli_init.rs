@@ -11,17 +11,13 @@ use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::git::{git, init_git, isolate_git};
-use crate::common::OrdHarness;
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
+use crate::common::{text, OrdHarness};
 
 fn assert_no_init_leftovers(ord: &OrdHarness) {
     let leftovers: Vec<_> = fs::read_dir(ord.work())
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
-        .filter(|name| name.to_string_lossy().starts_with(".sor-init-"))
+        .filter(|name| name.to_string_lossy().starts_with(".ord-init-"))
         .collect();
     assert!(leftovers.is_empty(), "{leftovers:?}");
 }
@@ -33,13 +29,24 @@ fn init_builds_the_layout_init_operation_and_first_snapshot() {
 
     let out = ord.run(["init", "--no-git"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        concat!(
-            "initialized ord repository\n",
-            "git colocation: off (skipped with --no-git)\n",
-            "next: ord status, ord save -m \"<message>\", ord verify\n",
-        )
+    let out_text = text(&out.stdout);
+    assert!(
+        out_text.starts_with("initialized ord repository at "),
+        "{out_text}"
+    );
+    assert!(
+        out_text.contains("git colocation: off (skipped with --no-git)\n"),
+        "{out_text}"
+    );
+    assert!(
+        out_text.contains("signing profile: default\n"),
+        "{out_text}"
+    );
+    assert!(out_text.contains("device key: "), "{out_text}");
+    assert!(out_text.contains("tracked files: 1\n"), "{out_text}");
+    assert!(
+        out_text.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
+        "{out_text}"
     );
     assert!(
         text(&out.stderr).contains("Created device key "),
@@ -47,7 +54,7 @@ fn init_builds_the_layout_init_operation_and_first_snapshot() {
         text(&out.stderr)
     );
 
-    let config = fs::read_to_string(ord.work().join(".sor/config")).unwrap();
+    let config = fs::read_to_string(ord.work().join(".ord/config")).unwrap();
     for line in [
         "format = 1",
         "hash = sha384",
@@ -66,14 +73,14 @@ fn init_builds_the_layout_init_operation_and_first_snapshot() {
         .bytes()
         .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
     assert_no_init_leftovers(&ord);
-    for path in [".sor/oplog", ".sor/lock", ".sor/wc-state"] {
+    for path in [".ord/oplog", ".ord/lock", ".ord/wc-state"] {
         assert!(ord.work().join(path).is_file(), "{path}");
     }
-    for path in [".sor/objects", ".sor/signers", ".sor/runs"] {
+    for path in [".ord/objects", ".ord/signers", ".ord/runs"] {
         assert!(ord.work().join(path).is_dir(), "{path}");
     }
     assert_eq!(
-        fs::read_dir(ord.work().join(".sor/signers"))
+        fs::read_dir(ord.work().join(".ord/signers"))
             .unwrap()
             .count(),
         1
@@ -86,7 +93,7 @@ fn init_builds_the_layout_init_operation_and_first_snapshot() {
 
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     assert_eq!(repo.config().repository.len(), 16);
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let types: Vec<u64> = idx.ops().iter().map(|op| op.op_type).collect();
     assert_eq!(types, vec![op_type::INIT, op_type::SNAPSHOT]);
     let init = idx.ops().first().unwrap();
@@ -109,7 +116,10 @@ fn init_strict_sha512_writes_those_config_values() {
     let ord = OrdHarness::new("init-strict-sha512");
     let out = ord.run(["init", "--no-git", "--strict", "--sha512"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let config = fs::read_to_string(ord.work().join(".sor/config")).unwrap();
+    let out_text = text(&out.stdout);
+    assert!(out_text.contains("signing profile: strict\n"), "{out_text}");
+    assert!(out_text.contains("tracked files: 0\n"), "{out_text}");
+    let config = fs::read_to_string(ord.work().join(".ord/config")).unwrap();
     assert!(config.contains("hash = sha512"), "{config}");
     assert!(config.contains("profile = strict"), "{config}");
 
@@ -129,8 +139,8 @@ fn init_in_an_existing_repository_refuses_and_changes_nothing() {
     let ord = OrdHarness::new("init-twice");
     let first = ord.run(["init", "--no-git"]);
     assert_eq!(first.status.code(), Some(0), "{}", text(&first.stderr));
-    let config_path = ord.work().join(".sor/config");
-    let oplog_path = ord.work().join(".sor/oplog");
+    let config_path = ord.work().join(".ord/config");
+    let oplog_path = ord.work().join(".ord/oplog");
     let config_before = fs::read(&config_path).unwrap();
     let oplog_before = fs::read(&oplog_path).unwrap();
     let root_entries_before = fs::read_dir(ord.work()).unwrap().count();
@@ -159,7 +169,7 @@ fn a_key_failure_leaves_no_sor_or_temporary_directory() {
 
     let out = ord.run(["init", "--no-git"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(!ord.work().join(".sor").exists());
+    assert!(!ord.work().join(".ord").exists());
     assert_no_init_leftovers(&ord);
     assert_eq!(fs::read(ord.key_dir()).unwrap(), b"not a directory");
 }
@@ -167,8 +177,8 @@ fn a_key_failure_leaves_no_sor_or_temporary_directory() {
 #[test]
 fn init_refuses_a_sor_dir_that_is_not_a_repository() {
     let ord = OrdHarness::new("init-existing-dir");
-    fs::create_dir(ord.work().join(".sor")).unwrap();
-    fs::write(ord.work().join(".sor/keep"), b"keep").unwrap();
+    fs::create_dir(ord.work().join(".ord")).unwrap();
+    fs::write(ord.work().join(".ord/keep"), b"keep").unwrap();
 
     let out = ord.run(["init", "--no-git"]);
     assert_eq!(out.status.code(), Some(1));
@@ -177,7 +187,7 @@ fn init_refuses_a_sor_dir_that_is_not_a_repository() {
         "{}",
         text(&out.stderr)
     );
-    assert_eq!(fs::read(ord.work().join(".sor/keep")).unwrap(), b"keep");
+    assert_eq!(fs::read(ord.work().join(".ord/keep")).unwrap(), b"keep");
     assert_eq!(
         fs::read_dir(ord.key_dir()).unwrap().count(),
         0,
@@ -201,7 +211,7 @@ fn init_refuses_when_key_store_is_inside_working_copy() {
         let stderr = text(&out.stderr);
         assert!(stderr.contains("PQVCS_KEY_DIR"), "{stderr}");
         assert!(stderr.contains("inside working copy"), "{stderr}");
-        assert!(!ord.work().join(".sor").exists());
+        assert!(!ord.work().join(".ord").exists());
         assert!(
             !inside.exists(),
             "no key directory created inside working copy"
@@ -230,20 +240,23 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
     isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        concat!(
-            "initialized ord repository\n",
-            "git colocation: active\n",
-            "next: ord status, ord save -m \"<message>\", ord verify\n",
-        )
+    let out_text = text(&out.stdout);
+    assert!(
+        out_text.starts_with("initialized ord repository at "),
+        "{out_text}"
     );
-    assert!(ord.work().join(".sor").is_dir());
-    assert!(ord.work().join(".sor/git/config").is_file());
+    assert!(out_text.contains("git colocation: active\n"), "{out_text}");
+    assert!(out_text.contains("tracked files: 1\n"), "{out_text}");
+    assert!(
+        out_text.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
+        "{out_text}"
+    );
+    assert!(ord.work().join(".ord").is_dir());
+    assert!(ord.work().join(".ord/git/config").is_file());
     assert_no_init_leftovers(&ord);
 
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-    let (idx, _) = OpIndex::open(&repo).unwrap();
+    let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     let types: Vec<u64> = idx.ops().iter().map(|op| op.op_type).collect();
     let import_position = types
         .iter()
@@ -276,13 +289,21 @@ fn init_colocated_reports_active_status_and_next_steps() {
     isolate_git(&mut command, &ord);
     let out = command.output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    assert_eq!(
-        text(&out.stdout),
-        concat!(
-            "initialized ord repository\n",
-            "git colocation: active\n",
-            "next: ord status, ord save -m \"<message>\", ord verify\n",
-        )
+    let out_text = text(&out.stdout);
+    assert!(
+        out_text.starts_with("initialized ord repository at "),
+        "{out_text}"
     );
-    assert!(ord.work().join(".sor/git/config").is_file());
+    assert!(out_text.contains("git colocation: active\n"), "{out_text}");
+    assert!(
+        out_text.contains("signing profile: default\n"),
+        "{out_text}"
+    );
+    assert!(out_text.contains("device key: "), "{out_text}");
+    assert!(out_text.contains("tracked files: 0\n"), "{out_text}");
+    assert!(
+        out_text.contains("next: ord status, ord save -m \"<message>\", ord verify\n"),
+        "{out_text}"
+    );
+    assert!(ord.work().join(".ord/git/config").is_file());
 }

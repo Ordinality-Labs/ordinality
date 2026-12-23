@@ -143,6 +143,7 @@ fn build_tree_round_trips_through_flatten() {
 struct CountingStore<'a> {
     inner: &'a dyn ObjectStore,
     gets: std::cell::RefCell<Vec<ObjectId>>,
+    puts: std::cell::RefCell<Vec<ObjectId>>,
 }
 
 impl<'a> CountingStore<'a> {
@@ -150,17 +151,24 @@ impl<'a> CountingStore<'a> {
         Self {
             inner,
             gets: std::cell::RefCell::new(Vec::new()),
+            puts: std::cell::RefCell::new(Vec::new()),
         }
     }
 
     fn read_ids(&self) -> Vec<ObjectId> {
         self.gets.borrow().clone()
     }
+
+    fn put_ids(&self) -> Vec<ObjectId> {
+        self.puts.borrow().clone()
+    }
 }
 
 impl ObjectStore for CountingStore<'_> {
     fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-        self.inner.put(encoded)
+        let id = self.inner.put(encoded)?;
+        self.puts.borrow_mut().push(id.clone());
+        Ok(id)
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
@@ -509,6 +517,437 @@ fn diff_trees_enforces_depth_limit() {
     ));
 }
 
+fn collect_tree_structure(
+    store: &dyn ObjectStore,
+    root_id: &ObjectId,
+    prefix: &[u8],
+    out: &mut BTreeMap<Vec<u8>, ObjectId>,
+) {
+    out.insert(prefix.to_vec(), root_id.clone());
+    let tree = Tree::decode(&store.get(root_id).unwrap()).unwrap();
+    for entry in tree.entries() {
+        if entry.kind == EntryKind::Directory
+            && Tree::decode(&store.get(&entry.target).unwrap()).is_ok()
+        {
+            let child_prefix = join(prefix, &entry.name);
+            collect_tree_structure(store, &entry.target, &child_prefix, out);
+        }
+    }
+}
+
+#[test]
+fn patch_tree_matches_build_tree_across_all_mutation_shapes() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob = |tag: &[u8]| {
+        let obj = pqvcs_kernel::object::Blob {
+            content: tag.to_vec(),
+        };
+        store.put(&obj.encode().unwrap()).unwrap()
+    };
+    let empty_dir = put_tree(&store, Vec::new());
+    let non_tree_blob = blob(b"opaque-non-tree");
+
+    let mut old_flat = BTreeMap::new();
+    old_flat.insert(
+        b"a".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob(b"file-a"),
+        },
+    );
+    old_flat.insert(
+        b"a-foo".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob(b"a-foo-v1"),
+        },
+    );
+    old_flat.insert(
+        b"dir_to_file/c1.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob(b"c1"),
+        },
+    );
+    old_flat.insert(
+        b"dir_to_file/nested/c2.txt".to_vec(),
+        Entry {
+            kind: EntryKind::Executable,
+            target: blob(b"c2"),
+        },
+    );
+    old_flat.insert(
+        b"empty_keep".to_vec(),
+        Entry {
+            kind: EntryKind::Directory,
+            target: empty_dir.clone(),
+        },
+    );
+    old_flat.insert(
+        b"opaque_dir".to_vec(),
+        Entry {
+            kind: EntryKind::Directory,
+            target: non_tree_blob.clone(),
+        },
+    );
+    old_flat.insert(
+        b"prune/deep/only.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob(b"only"),
+        },
+    );
+    old_flat.insert(
+        b"keep_parent/empty_child".to_vec(),
+        Entry {
+            kind: EntryKind::Directory,
+            target: empty_dir.clone(),
+        },
+    );
+    old_flat.insert(
+        b"keep_parent/gone.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob(b"gone"),
+        },
+    );
+    old_flat.insert(
+        b"submod".to_vec(),
+        Entry {
+            kind: EntryKind::Submodule,
+            target: blob(b"submod-v1"),
+        },
+    );
+    old_flat.insert(
+        b"conflict".to_vec(),
+        Entry {
+            kind: EntryKind::Conflict,
+            target: blob(b"conflict-v1"),
+        },
+    );
+    old_flat.insert(
+        b"unchanged/x/y.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob(b"stay"),
+        },
+    );
+
+    let old_root = build_tree(&store, &old_flat).unwrap();
+
+    let mut new_flat = old_flat.clone();
+    // File-to-directory swap with intervening "a-foo" in ASCII byte order.
+    new_flat.remove(b"a".as_slice());
+    new_flat.insert(
+        b"a/b.txt".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob(b"a-b"),
+        },
+    );
+    new_flat.insert(
+        b"a-foo".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob(b"a-foo-v2"),
+        },
+    );
+    // Directory-to-file swap.
+    new_flat.remove(b"dir_to_file/c1.txt".as_slice());
+    new_flat.remove(b"dir_to_file/nested/c2.txt".as_slice());
+    new_flat.insert(
+        b"dir_to_file".to_vec(),
+        Entry {
+            kind: EntryKind::Symlink,
+            target: blob(b"now-symlink"),
+        },
+    );
+    // Nested delete that empties "prune/deep" and "prune".
+    new_flat.remove(b"prune/deep/only.txt".as_slice());
+    // Delete file next to opaque empty dir: parent stays because empty_child remains.
+    new_flat.remove(b"keep_parent/gone.txt".as_slice());
+    // Add new opaque empty directory, update submodule and conflict.
+    new_flat.insert(
+        b"new_empty".to_vec(),
+        Entry {
+            kind: EntryKind::Directory,
+            target: empty_dir,
+        },
+    );
+    new_flat.insert(
+        b"submod".to_vec(),
+        Entry {
+            kind: EntryKind::Submodule,
+            target: blob(b"submod-v2"),
+        },
+    );
+    new_flat.insert(
+        b"conflict".to_vec(),
+        Entry {
+            kind: EntryKind::File,
+            target: blob(b"resolved"),
+        },
+    );
+
+    let mut delta = BTreeMap::new();
+    for (k, v) in &old_flat {
+        match new_flat.get(k) {
+            None => {
+                delta.insert(k.clone(), None);
+            }
+            Some(nv) if nv != v => {
+                delta.insert(k.clone(), Some(nv.clone()));
+            }
+            _ => {}
+        }
+    }
+    for (k, nv) in &new_flat {
+        if !old_flat.contains_key(k) {
+            delta.insert(k.clone(), Some(nv.clone()));
+        }
+    }
+
+    let expected_root = build_tree(&store, &new_flat).unwrap();
+    let mut cache = TreeCache::new(&store);
+    let patched_root = cache.patch_tree(&store, &old_root, &delta).unwrap();
+    assert_eq!(patched_root, expected_root);
+
+    let mut expected_structure = BTreeMap::new();
+    let mut patched_structure = BTreeMap::new();
+    collect_tree_structure(&store, &expected_root, b"", &mut expected_structure);
+    collect_tree_structure(&store, &patched_root, b"", &mut patched_structure);
+    assert_eq!(patched_structure, expected_structure);
+
+    // Deleting every remaining entry yields the canonical empty root tree.
+    let delete_all: BTreeMap<Vec<u8>, Option<Entry>> =
+        new_flat.keys().map(|k| (k.clone(), None)).collect();
+    let empty_patched = cache
+        .patch_tree(&store, &patched_root, &delete_all)
+        .unwrap();
+    let empty_built = build_tree(&store, &BTreeMap::new()).unwrap();
+    assert_eq!(empty_patched, empty_built);
+}
+
+#[test]
+fn patch_tree_single_file_writes_only_ancestor_trees() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let blob = |tag: &[u8]| {
+        let obj = pqvcs_kernel::object::Blob {
+            content: tag.to_vec(),
+        };
+        store.put(&obj.encode().unwrap()).unwrap()
+    };
+    let mut flat = BTreeMap::new();
+    for d1 in 0..5u8 {
+        for d2 in 0..4u8 {
+            for f in 0..3u8 {
+                let path = format!("d{d1}/s{d2}/f{f}.txt").into_bytes();
+                flat.insert(
+                    path,
+                    Entry {
+                        kind: EntryKind::File,
+                        target: blob(&[d1, d2, f]),
+                    },
+                );
+            }
+        }
+    }
+    let old_root = build_tree(&store, &flat).unwrap();
+    let target_path = b"d2/s1/f0.txt".to_vec();
+    let updated = Entry {
+        kind: EntryKind::File,
+        target: blob(b"edited"),
+    };
+    flat.insert(target_path.clone(), updated.clone());
+    let expected_root = build_tree(&store, &flat).unwrap();
+
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    let mut delta = BTreeMap::new();
+    delta.insert(target_path, Some(updated));
+    let patched_root = cache.patch_tree(&counting, &old_root, &delta).unwrap();
+    assert_eq!(patched_root, expected_root);
+    // Only root + d2 + d2/s1 = 3 trees should be encoded and stored.
+    assert_eq!(
+        counting.put_ids().len(),
+        3,
+        "expected only 3 ancestor tree puts, got {}",
+        counting.put_ids().len()
+    );
+}
+
+#[test]
+fn patch_tree_and_validate_cached_enforce_dag_budgets_identically() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let leaf_target = ObjectId::of_encoded(HashAlgorithm::Sha384, b"leaf");
+    let empty_root = put_tree(&store, Vec::new());
+
+    // 1. DAG exceeding MAX_ENTRIES (binary doubling 2^20 > 1_000_000).
+    let mut cur = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"x".to_vec(),
+            kind: EntryKind::File,
+            target: leaf_target.clone(),
+        }],
+    );
+    for _ in 0..20 {
+        cur = put_tree(
+            &store,
+            vec![
+                TreeEntry {
+                    name: b"a".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: cur.clone(),
+                },
+                TreeEntry {
+                    name: b"b".to_vec(),
+                    kind: EntryKind::Directory,
+                    target: cur,
+                },
+            ],
+        );
+    }
+    let mut delta = BTreeMap::new();
+    delta.insert(
+        b"dag".to_vec(),
+        Some(Entry {
+            kind: EntryKind::Directory,
+            target: cur.clone(),
+        }),
+    );
+    let mut cache = TreeCache::new(&store);
+    let patch_err = cache.patch_tree(&store, &empty_root, &delta).unwrap_err();
+    let val_cached_err =
+        validate_ord_tree_budget_cached(&mut TreeCache::new(&store), &cur, b"").unwrap_err();
+    let cur_tree = Tree::decode(&store.get(&cur).unwrap()).unwrap();
+    let validate_err = validate(&store, &cur_tree).unwrap_err();
+    for err in [patch_err, val_cached_err, validate_err] {
+        assert!(
+            matches!(
+                err,
+                CliError::Kernel(KernelError::Decode(DecodeError::InvalidValue {
+                    field: "working-copy tree entry limit",
+                }))
+            ),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    // 2. DAG exceeding MAX_PATH_BYTES while staying under MAX_ENTRIES.
+    // 512-byte directory names doubled 18 times -> ~262k entries, > 128 MiB path bytes.
+    let long_a = vec![b'a'; 200];
+    let long_b = vec![b'b'; 200];
+    let mut wide = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: vec![b'f'; 200],
+            kind: EntryKind::File,
+            target: leaf_target.clone(),
+        }],
+    );
+    for _ in 0..17 {
+        wide = put_tree(
+            &store,
+            vec![
+                TreeEntry {
+                    name: long_a.clone(),
+                    kind: EntryKind::Directory,
+                    target: wide.clone(),
+                },
+                TreeEntry {
+                    name: long_b.clone(),
+                    kind: EntryKind::Directory,
+                    target: wide,
+                },
+            ],
+        );
+    }
+    let mut wide_delta = BTreeMap::new();
+    wide_delta.insert(
+        b"wide".to_vec(),
+        Some(Entry {
+            kind: EntryKind::Directory,
+            target: wide.clone(),
+        }),
+    );
+    let patch_path_err = TreeCache::new(&store)
+        .patch_tree(&store, &empty_root, &wide_delta)
+        .unwrap_err();
+    let val_path_err =
+        validate_ord_tree_budget_cached(&mut TreeCache::new(&store), &wide, b"").unwrap_err();
+    for err in [patch_path_err, val_path_err] {
+        assert!(
+            matches!(
+                err,
+                CliError::Kernel(KernelError::Decode(DecodeError::InvalidValue {
+                    field: "working-copy tree path byte limit",
+                }))
+            ),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    // 3. Tree exceeding MAX_DEPTH.
+    let mut deep_path = Vec::new();
+    for i in 0..MAX_DEPTH {
+        if i > 0 {
+            deep_path.push(b'/');
+        }
+        deep_path.push(b'd');
+    }
+    deep_path.extend_from_slice(b"/leaf");
+    let mut deep_delta = BTreeMap::new();
+    deep_delta.insert(
+        deep_path,
+        Some(Entry {
+            kind: EntryKind::File,
+            target: leaf_target,
+        }),
+    );
+    let deep_err = TreeCache::new(&store)
+        .patch_tree(&store, &empty_root, &deep_delta)
+        .unwrap_err();
+    assert!(matches!(
+        deep_err,
+        CliError::Kernel(KernelError::Decode(DecodeError::InvalidValue {
+            field: "working-copy tree depth limit",
+        }))
+    ));
+
+    // 4. validate_ord_tree_budget_cached reads each unique Tree in a valid DAG once.
+    let leaf_tree = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"file".to_vec(),
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"f"),
+        }],
+    );
+    let shared_root = put_tree(
+        &store,
+        vec![
+            TreeEntry {
+                name: b"d1".to_vec(),
+                kind: EntryKind::Directory,
+                target: leaf_tree.clone(),
+            },
+            TreeEntry {
+                name: b"d2".to_vec(),
+                kind: EntryKind::Directory,
+                target: leaf_tree.clone(),
+            },
+        ],
+    );
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::new(&counting);
+    validate_ord_tree_budget_cached(&mut cache, &shared_root, b"").unwrap();
+    let reads = counting.read_ids();
+    assert_eq!(reads.len(), 2);
+    assert!(reads.contains(&shared_root));
+    assert!(reads.contains(&leaf_tree));
+}
+
 #[test]
 fn diff_trees_omit_matches_flatten_oracle_and_skips_unchanged() {
     let store = MemoryStore::new(HashAlgorithm::Sha384);
@@ -741,4 +1180,224 @@ fn splice_matches_build_tree_and_only_reads_and_writes_ancestors() {
     let mut expected_complex = BTreeMap::new();
     expected_complex.insert(b"a/nested.txt".to_vec(), mk_entry(b"nested"));
     assert_eq!(patched, build_tree(&store, &expected_complex).unwrap());
+}
+
+#[test]
+fn diff_from_empty_with_omit_matches_flatten_omit() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let empty_dir = put_tree(&store, Vec::new());
+    let sub_dir = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"nested.txt".to_vec(),
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"nested"),
+        }],
+    );
+    let root = put_tree(
+        &store,
+        vec![
+            TreeEntry {
+                name: b"a.txt".to_vec(),
+                kind: EntryKind::File,
+                target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"a"),
+            },
+            TreeEntry {
+                name: b"empty_dir".to_vec(),
+                kind: EntryKind::Directory,
+                target: empty_dir,
+            },
+            TreeEntry {
+                name: b"sub".to_vec(),
+                kind: EntryKind::Directory,
+                target: sub_dir,
+            },
+        ],
+    );
+
+    let mut expected_flat = BTreeMap::new();
+    flatten(
+        &store,
+        &Tree::decode(&store.get(&root).unwrap()).unwrap(),
+        &mut expected_flat,
+        None,
+        EmptyDirs::Omit,
+    )
+    .unwrap();
+    let expected: BTreeMap<Vec<u8>, TreeDiffEntry> = expected_flat
+        .into_iter()
+        .map(|(path, entry)| {
+            (
+                path,
+                TreeDiffEntry {
+                    old: None,
+                    new: Some(entry),
+                },
+            )
+        })
+        .collect();
+
+    let mut cache = TreeCache::new(&store);
+    let actual = cache.diff_from_empty_with(&root, EmptyDirs::Omit).unwrap();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn tree_cache_with_max_entries_evicts_least_recently_used() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let t1 = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"one.txt".to_vec(),
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"one"),
+        }],
+    );
+    let t2 = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"two.txt".to_vec(),
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"two"),
+        }],
+    );
+    let t3 = put_tree(
+        &store,
+        vec![TreeEntry {
+            name: b"three.txt".to_vec(),
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"three"),
+        }],
+    );
+
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::with_max_entries(&counting, 2);
+
+    cache.load(&t1).unwrap();
+    cache.load(&t2).unwrap();
+    assert_eq!(cache.trees.len(), 2);
+    assert_eq!(counting.read_ids().len(), 2);
+
+    // Touch t1 so t2 becomes least recently used.
+    cache.load(&t1).unwrap();
+    assert_eq!(counting.read_ids().len(), 2);
+
+    // Loading t3 must evict t2 while keeping t1 cached.
+    cache.load(&t3).unwrap();
+    assert_eq!(cache.trees.len(), 2);
+    assert_eq!(counting.read_ids().len(), 3);
+
+    // t1 is still a cache hit; t2 requires a fresh store read.
+    cache.load(&t1).unwrap();
+    assert_eq!(counting.read_ids().len(), 3);
+    cache.load(&t2).unwrap();
+    assert_eq!(counting.read_ids().len(), 4);
+    assert_eq!(cache.trees.len(), 2);
+}
+
+#[test]
+fn inspect_object_caches_blobs_within_budget_and_skips_oversized_or_manifest() {
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::object::Blob;
+
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let b1 = store
+        .put(
+            &Blob {
+                content: b"12345678".to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let b2 = store
+        .put(
+            &Blob {
+                content: b"abcdefgh".to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let b_over_budget = store
+        .put(
+            &Blob {
+                content: b"overflow".to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let b_over_single = store
+        .put(
+            &Blob {
+                content: b"twelve-bytes".to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let manifest_id = store_file(
+        &store,
+        HashAlgorithm::Sha384,
+        &vec![b'x'; 1_200_000],
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::with_blob_budget(&counting, 16, 10);
+
+    // Inspect b1 twice: read once from store, cached in blobs (8 bytes).
+    assert!(matches!(
+        cache.inspect_object(&b1).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert!(matches!(
+        cache.inspect_object(&b1).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert_eq!(cache.blob_bytes(), 8);
+    assert_eq!(cache.get_blob(&b1).as_deref(), Some(b"12345678".as_slice()));
+
+    // Inspect b2: fits remaining 8 bytes (total 16 == budget).
+    assert!(matches!(
+        cache.inspect_object(&b2).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert_eq!(cache.blob_bytes(), 16);
+
+    // Inspect b_over_budget and b_over_single: skipped without exceeding budget.
+    assert!(matches!(
+        cache.inspect_object(&b_over_budget).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert!(matches!(
+        cache.inspect_object(&b_over_single).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert!(cache.get_blob(&b_over_budget).is_none());
+    assert!(cache.get_blob(&b_over_single).is_none());
+    assert_eq!(cache.blob_bytes(), 16);
+    assert_eq!(cache.peak_blob_bytes(), 16);
+
+    // FileManifest is inspected as FileManifest and never cached in blobs.
+    assert!(matches!(
+        cache.inspect_object(&manifest_id).unwrap(),
+        CachedObject::Other(Some(ObjectKind::FileManifest))
+    ));
+    assert!(cache.get_blob(&manifest_id).is_none());
+
+    // Exactly one store.get per unique object inspected.
+    assert_eq!(counting.read_ids().len(), 5);
+
+    // take_blob removes entry and releases bytes; retain_blobs prunes the rest.
+    assert_eq!(
+        cache.take_blob(&b1).as_deref(),
+        Some(b"12345678".as_slice())
+    );
+    assert!(cache.get_blob(&b1).is_none());
+    assert_eq!(cache.blob_bytes(), 8);
+    cache.retain_blobs(|_| false);
+    assert_eq!(cache.blob_bytes(), 0);
 }

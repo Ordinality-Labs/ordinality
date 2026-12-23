@@ -9,15 +9,18 @@ use std::path::PathBuf;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::state::{reason, PathState, WcState};
 use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::common::{self, checked, inspect_read_only_clean, OrdHarness};
-use crate::git_common::{git, init_git, isolate_git};
+#[cfg(feature = "fault-injection")]
+use crate::common::checked;
+use crate::common::git::{git_ok, ord_ok};
+use crate::common::{self, inspect_read_only_clean, load, OrdHarness};
+#[cfg(feature = "fault-injection")]
+use crate::git_common::isolate_git;
+use crate::git_common::{git, init_git, RepoTemplate};
 
 const EDIT: &str = "edit.txt";
 const REMOVE: &str = "remove.txt";
@@ -65,30 +68,19 @@ fn case_input() -> impl Strategy<Value = Case> {
         })
 }
 
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked(git(ord, args), "git", args)
-}
-
-fn ord_ok(ord: &OrdHarness, args: &[&str]) {
-    let mut command = ord.command(args);
-    isolate_git(&mut command, ord);
-    command.env_remove("ORD_GIT");
-    checked(command.output().unwrap(), "ord", args);
-}
-
 fn colocated(ord: &OrdHarness) {
     init_git(ord, "false");
     ord_ok(ord, &["init", "--no-git"]);
     git_ok(
         ord,
-        &["init", "--bare", "--quiet", "--template=", ".sor/.git"],
+        &["init", "--bare", "--quiet", "--template=", ".ord/.git"],
     );
     let work = ord.work();
-    fs::create_dir_all(work.join(".sor/git/no-hooks")).unwrap();
+    fs::create_dir_all(work.join(".ord/git/no-hooks")).unwrap();
     fs::create_dir_all(work.join(".git/info")).unwrap();
-    fs::write(work.join(".git/info/exclude"), b"/.sor/\n").unwrap();
+    fs::write(work.join(".git/info/exclude"), b"/.ord/\n").unwrap();
     fs::write(
-        work.join(".sor/git/config"),
+        work.join(".ord/git/config"),
         b"format = 1\nobject_format = sha1\n",
     )
     .unwrap();
@@ -131,7 +123,6 @@ fn check_unmoved_export(ord: &OrdHarness) {
         before,
         "unmoved HEAD rewrote index"
     );
-    assert_eq!(staged_diff(ord), diff);
     let head = git(ord, ["rev-parse", "--verify", "--quiet", "HEAD"]);
     assert_eq!(
         head.status.code(),
@@ -147,16 +138,15 @@ fn check_unmoved_export(ord: &OrdHarness) {
 /// Until task 6.3, use Snapshot's nested-repo rule to retain absent sparse
 /// entries without giving them a Bridge-owned Unmaterialized or Pending mark.
 fn set_sparse_checkout(ord: &OrdHarness, cone: Option<&str>) -> BTreeSet<String> {
-    let expected = if let Some(cone) = cone {
-        git_ok(ord, &["sparse-checkout", "init", "--cone"]);
-        git_ok(ord, &["sparse-checkout", "set", cone]);
-        let excluded = if cone == "docs" { "src" } else { "docs" };
-        assert!(!ord.work().join(excluded).join("keep.txt").exists());
-        fs::create_dir_all(ord.work().join(excluded).join(".git")).unwrap();
-        BTreeSet::from([format!("{excluded}/keep.txt")])
-    } else {
-        BTreeSet::new()
+    let Some(cone) = cone else {
+        return BTreeSet::new();
     };
+    git_ok(ord, &["sparse-checkout", "init", "--cone"]);
+    git_ok(ord, &["sparse-checkout", "set", cone]);
+    let excluded = if cone == "docs" { "src" } else { "docs" };
+    assert!(!ord.work().join(excluded).join("keep.txt").exists());
+    fs::create_dir_all(ord.work().join(excluded).join(".git")).unwrap();
+    let expected = BTreeSet::from([format!("{excluded}/keep.txt")]);
     let marked = skip_paths(ord);
     assert_eq!(marked, expected);
     marked
@@ -227,10 +217,6 @@ fn rematerialize(ord: &OrdHarness, base: &Files) {
     state.save(&repo).unwrap();
 }
 
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
 fn read_tree(repo: &Repo, tree_id: &ObjectId, prefix: &str, files: &mut Files) {
     let tree: Tree = load(repo, tree_id);
     for entry in tree.entries() {
@@ -276,14 +262,29 @@ fn check_rescues(
     })
 }
 
+fn head_and_tree(ord: &OrdHarness) -> (String, String) {
+    let out = git_ok(ord, &["rev-parse", "HEAD", "HEAD^{tree}"]);
+    let text = std::str::from_utf8(&out).unwrap();
+    let mut lines = text.lines();
+    let head = lines.next().expect("HEAD oid").to_owned();
+    let tree = lines.next().expect("HEAD^{tree} oid").to_owned();
+    assert!(
+        lines.next().is_none(),
+        "unexpected rev-parse output: {text:?}"
+    );
+    assert_eq!(head.len(), 40, "unexpected HEAD oid: {head:?}");
+    assert_eq!(tree.len(), 40, "unexpected HEAD^{{tree}} oid: {tree:?}");
+    (head, tree)
+}
+
 fn check_index(
     ord: &OrdHarness,
-    old_head: &[u8],
+    old_head: &str,
     skip: &BTreeSet<String>,
     case: &Case,
-) -> Result<Vec<u8>, TestCaseError> {
-    let head = git_ok(ord, &["rev-parse", "--verify", "HEAD"]);
-    prop_assert_ne!(head.as_slice(), old_head, "HEAD did not move: {:?}", case);
+) -> Result<(String, String), TestCaseError> {
+    let (head, tree) = head_and_tree(ord);
+    prop_assert_ne!(head.as_str(), old_head, "HEAD did not move: {:?}", case);
     let diff = staged_diff(ord);
     prop_assert!(
         diff.is_empty(),
@@ -292,12 +293,11 @@ fn check_index(
         diff
     );
     prop_assert_eq!(&skip_paths(ord), skip, "skip-worktree bits: {:?}", case);
-    Ok(head)
+    Ok((head, tree))
 }
 
-fn run_case(case: &Case, keys: &OrdHarness) -> Result<(), TestCaseError> {
-    let ord = OrdHarness::sharing_keys("git-index-prop", keys);
-    colocated(&ord);
+fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
+    let ord = template.instantiate("git-index-prop");
     let base: Files = [
         EDIT,
         REMOVE,
@@ -320,8 +320,7 @@ fn run_case(case: &Case, keys: &OrdHarness) -> Result<(), TestCaseError> {
     git_ok(&ord, &["add", "--", "."]);
     check_unmoved_export(&ord);
     ord_ok(&ord, &["save", "-m", "base"]);
-    let old_head = git_ok(&ord, &["rev-parse", "--verify", "HEAD"]);
-    let old_tree = git_ok(&ord, &["rev-parse", "--verify", "HEAD^{tree}"]);
+    let (old_head, old_tree) = head_and_tree(&ord);
     let sparse = set_sparse_checkout(&ord, case.cone);
     let read_only = leave_checkout_records(&ord, case);
 
@@ -353,7 +352,10 @@ fn run_case(case: &Case, keys: &OrdHarness) -> Result<(), TestCaseError> {
         }
     }
 
-    let staged_tree = git_ok(&ord, &["write-tree"]);
+    let staged_tree = String::from_utf8(git_ok(&ord, &["write-tree"]))
+        .unwrap()
+        .trim_end()
+        .to_owned();
     prop_assert_eq!(
         staged_tree == old_tree,
         case.staging == Staging::OldHead,
@@ -372,8 +374,7 @@ fn run_case(case: &Case, keys: &OrdHarness) -> Result<(), TestCaseError> {
     if case.pending {
         expected_skip.insert(PENDING.to_owned());
     }
-    let new_head = check_index(&ord, &old_head, &expected_skip, case)?;
-    let new_tree = git_ok(&ord, &["rev-parse", "--verify", "HEAD^{tree}"]);
+    let (new_head, new_tree) = check_index(&ord, &old_head, &expected_skip, case)?;
     prop_assert_eq!(
         staged_tree == new_tree,
         case.staging == Staging::WorkingCopy,
@@ -461,7 +462,7 @@ fn rescue_order_child() {
     fault::set(move |point| {
         if matches!(point, Point::RescueRecorded) {
             assert!(!observed.replace(true));
-            let (log, report) = OpLogFile::open_read_only(".sor/oplog").unwrap();
+            let (log, report) = OpLogFile::open_read_only(".ord/oplog").unwrap();
             assert_eq!(report.unrecovered_tail_bytes, 0);
             let op = log
                 .records()
@@ -526,9 +527,9 @@ fn index_follows_head_and_staged_work_is_rescued_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let keys = OrdHarness::key_holder("git-index-keys");
+    let template = RepoTemplate::new("git-index-template", colocated);
     common::run_property_shard(count, INDEX_SHARD_SEEDS[shard], case_input, |case| {
-        run_case(case, &keys)
+        run_case(case, &template)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }

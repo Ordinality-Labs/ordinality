@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
+autotests = false
 
 [lib]
 doctest = false
@@ -36,21 +37,45 @@ pqvcs-server-sim = { path = "../pqvcs-server-sim", default-features = false }
 rcgen.workspace = true
 
 [[bin]]
+name = "pqvcs-hosted-service"
+path = "src/main.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "pqvcs-m8-production-service"
 path = "src/bin/pqvcs_m8_production_service.rs"
+test = false
+bench = false
 
 [[bin]]
 name = "pqvcs-m8-production-adapter"
 path = "src/bin/pqvcs_m8_production_adapter.rs"
+test = false
+bench = false
 
 [[bin]]
 name = "backup_custody"
 path = "src/bin/backup_custody.rs"
+test = false
+bench = false
 
 [[bin]]
 name = "telemetry_server"
 path = "src/bin/telemetry_server.rs"
+test = false
+bench = false
 
 [[bin]]
 name = "witness_operator"
 path = "src/bin/witness_operator.rs"
+test = false
+bench = false
+
+[[test]]
+name = "hosted_integration"
+path = "tests/integration/hosted_integration.rs"
+
+[[test]]
+name = "m8_functional_acceptance"
+path = "tests/m8_functional_acceptance.rs"

@@ -4,15 +4,7 @@
 use std::fs;
 use std::path::Path;
 
-use crate::common::{OrdHarness, TestDir};
-
-fn stdout(output: &std::process::Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &std::process::Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
+use crate::common::{stderr, stdout, OrdHarness, TestDir};
 
 fn assert_no_pref_temps(dir: &Path) {
     if !dir.is_dir() {
@@ -132,7 +124,7 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
             .code(),
         Some(0)
     );
-    assert_no_pref_temps(&sor.work().join(".sor"));
+    assert_no_pref_temps(&sor.work().join(".ord"));
 
     // Effective `merge.tool` comes from local scope; `log.template` from global scope.
     let get_tool = sor.run(["config", "get", "merge.tool", "--json"]);
@@ -182,8 +174,8 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
     let bad_scope = sor.run(["config", "set", "--global", "max_new_file_size", "0"]);
     assert_eq!(bad_scope.status.code(), Some(1));
 
-    // `.sor/config` remains strict and untouched by preferences writes.
-    let disk_cfg = fs::read(sor.work().join(".sor/config")).unwrap();
+    // `.ord/config` remains strict and untouched by preferences writes.
+    let disk_cfg = fs::read(sor.work().join(".ord/config")).unwrap();
     let parsed = pqvcs_cli::repo::Config::parse(&disk_cfg).unwrap();
     assert_eq!(parsed.format, 1);
 }

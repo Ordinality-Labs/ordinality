@@ -4,7 +4,7 @@
 //!
 //! 1. Open the Operation_Log with the Requirement 4 tail rules; a recovered
 //!    tail is a warning, not a failure.
-//! 2. Load every `.sor/signers/*` file; its Key_ID must equal its name.
+//! 2. Load every `.ord/signers/*` file; its Key_ID must equal its name.
 //! 3. Device signers: M1's `verify_local_ops` over each signer's Operations.
 //! 4. Agent signers: the run's Delegation verifies under a device key from
 //!    step 2 and lasts at most 7 days, and each Operation names it, its run
@@ -25,9 +25,9 @@
 //! Operation is signed by the listed keys. It doesn't prove that a listed
 //! device key is yours; compare it with `ord who`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -36,15 +36,23 @@ use pqvcs_kernel::crypto::{KeyId, PublicKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitId;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::identity::verify_delegation;
+use pqvcs_kernel::history::{Change, Tree, View};
+use pqvcs_kernel::identity::{delegation_covers, verify_delegation};
 use pqvcs_kernel::log::{OpLogFile, ReadReport};
 use pqvcs_kernel::record::{
-    op_id, op_type, DelegationRecord, LocalOperationRecord, PublicKeyFile, SignedRecord,
-    StoredRecord,
+    op_id, op_type, ActionRecord, ActionScope, ActionType, DelegationRecord, LocalOperationRecord,
+    PublicKeyFile, SignedRecord, StoredRecord,
 };
+use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::verify::Verifier;
-use pqvcs_kernel::KernelError;
+use pqvcs_kernel::{DelegationError, KernelError};
+use pqvcs_keystore::KeyStore;
 
+use super::agent::uncovered_paths;
+use super::log::print as print_stdout;
+pub use super::verify_output::{
+    render, render_styled, summary_json, tail_warning, ObjectKindCounts,
+};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -52,8 +60,10 @@ use crate::git::colocate;
 use crate::git::mapping::Mapping;
 use crate::git::validate;
 use crate::helpers::read_bounded;
-use crate::json::{self, Json};
+use crate::json;
 use crate::repo::{LockMode, Repo};
+use crate::trust::TrustStore;
+use crate::wc::tree::TreeCache;
 
 /// Largest signer file read. A composite public key file is about 2.7 KB.
 const MAX_SIGNER_FILE_LEN: u64 = 16 * 1024;
@@ -63,7 +73,7 @@ const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 /// What kind of key a listed signer is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignerKind {
-    /// A Device_Key, from `.sor/signers/`.
+    /// A Device_Key, from `.ord/signers/`.
     Device,
     /// An Agent_Key, from the Delegation of this Run_ID.
     Agent {
@@ -79,6 +89,12 @@ pub struct VerifiedSigner {
     pub key_id: KeyId,
     /// Device or agent run.
     pub kind: SignerKind,
+    /// The authorizing device Key_ID for an agent run, or `None` for a device signer.
+    pub delegator: Option<KeyId>,
+    /// Local human-readable label, if assigned.
+    pub label: Option<String>,
+    /// Whether this device signer (or, for an agent, its delegator) is locally trusted.
+    pub trusted: bool,
 }
 
 /// What a passing `ord verify` checked (Requirement 16.7).
@@ -90,6 +106,8 @@ pub struct Summary {
     pub signers: Vec<VerifiedSigner>,
     /// Distinct objects checked.
     pub objects: u64,
+    /// Per-kind counts for decoded objects.
+    pub object_counts: ObjectKindCounts,
     /// Of those, objects of a kind this build can't read, checked for their
     /// hash only (E11).
     pub not_decoded: u64,
@@ -103,117 +121,86 @@ pub struct VerifyArgs {
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
+    /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
+    #[arg(long = "trusted-only")]
+    pub trusted_only: bool,
 }
 
 /// Checks the repository around the resolved context directory under the read
 /// lock, without a Snapshot, and prints the summary (Requirement 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let summary = verify_repo(&repo)?;
+    let show_progress = !args.json && io::stderr().is_terminal();
+    let summary = verify_repo_with_progress(&repo, &mut |step| {
+        if show_progress {
+            eprintln!("ord: {step}");
+        }
+    })?;
     if let Some(warning) = tail_warning(&summary.report) {
         eprintln!("ord: warning: {warning}");
     }
+    if args.trusted_only {
+        enforce_trusted_only(&summary)?;
+    }
     if args.json {
-        print!("{}", json::success("verify", summary_json(&summary)));
+        print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
-        print!("{}", render(&summary));
+        print_stdout(&render_styled(&summary, ctx.presentation().style()))?;
     }
     Ok(())
 }
 
-/// The stable JSON representation of a successful verification.
-pub fn summary_json(summary: &Summary) -> Json {
-    let signers = summary
-        .signers
-        .iter()
-        .map(|signer| {
-            let key_id = hex::encode(signer.key_id.as_bytes());
-            match &signer.kind {
-                SignerKind::Device => Json::Object(vec![
-                    ("key_id", Json::text(key_id)),
-                    ("kind", Json::text("device")),
-                ]),
-                SignerKind::Agent { run } => Json::Object(vec![
-                    ("key_id", Json::text(key_id)),
-                    ("kind", Json::text("agent")),
-                    ("run", Json::text(hex::encode(run))),
-                ]),
-            }
-        })
-        .collect();
-    Json::Object(vec![
-        ("operations", Json::Number(summary.operations)),
-        ("signers", Json::Array(signers)),
-        ("objects", Json::Number(summary.objects)),
-        ("unknown_kind_objects", Json::Number(summary.not_decoded)),
-        (
-            "operation_log",
-            Json::Object(vec![
-                (
-                    "unrecovered_tail_bytes",
-                    Json::Number(summary.report.unrecovered_tail_bytes),
-                ),
-                (
-                    "unrecovered_tail_offset",
-                    Json::Number(summary.report.unrecovered_tail_offset),
-                ),
-            ]),
-        ),
-    ])
-}
-
-/// The warning for an unrecovered Operation_Log tail, if there was one.
-pub fn tail_warning(report: &ReadReport) -> Option<String> {
-    (report.unrecovered_tail_bytes > 0).then(|| {
-        format!(
-            "the operation log ends in an unfinished operation of {} bytes at offset {}; it was not verified and is left for the next writing command to recover",
-            report.unrecovered_tail_bytes, report.unrecovered_tail_offset
-        )
-    })
-}
-
-/// The success output: the counts line, then one line per signer.
-pub fn render(summary: &Summary) -> String {
-    let mut out = format!(
-        "verified {} operations by {} signers; {} objects\n",
-        summary.operations,
-        summary.signers.len(),
-        summary.objects
-    );
-    if summary.not_decoded > 0 {
-        out.push_str(&format!(
-            "{} objects of unknown kinds checked for their hash only\n",
-            summary.not_decoded
-        ));
-    }
-    for s in &summary.signers {
-        let id = hex::encode(s.key_id.as_bytes());
-        match &s.kind {
-            SignerKind::Device => out.push_str(&format!("  {id} device\n")),
-            SignerKind::Agent { run } => {
-                out.push_str(&format!("  {id} agent run {}\n", hex::encode(run)));
-            }
+fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
+    let mut seen = HashSet::new();
+    let mut untrusted = Vec::new();
+    for signer in &summary.signers {
+        if signer.trusted {
+            continue;
+        }
+        let id = match signer.kind {
+            SignerKind::Device => signer.key_id,
+            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
+        };
+        if seen.insert(id) {
+            untrusted.push(hex::encode(id.as_bytes()));
         }
     }
-    out
+    if !untrusted.is_empty() {
+        return Err(CliError::UntrustedSigner { key_ids: untrusted });
+    }
+    Ok(())
 }
-
 /// Runs the seven checks on `repo`. [`CliError::Verify`] names the first
 /// failing Operation and the reason; other errors are I/O failures that
 /// stopped the check.
 pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
+    verify_repo_with_progress(repo, &mut |_| {})
+}
+
+fn verify_repo_with_progress(
+    repo: &Repo,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Summary, CliError> {
     let mut v = Verify::new(repo);
     // Step 1.
+    progress("verifying operation log...");
     let (ops, report, corrupted) = v.open_log()?;
     // Step 2.
+    progress("loading signers...");
     let keys = v.load_signers(&ops, corrupted)?;
     // Steps 3 and 4.
-    let signers = v.check_signatures(&ops, &keys)?;
+    progress("verifying signatures...");
+    let (mut signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
     // Step 5.
+    progress("verifying view chain...");
     v.check_chain(&ops);
     // Step 6.
+    progress("verifying objects...");
     let walk = v.check_objects(&ops)?;
+    // Agent delegation path-scope checks after objects are verified.
+    v.check_agent_scopes(&ops, &agent_delegations)?;
     // The M3 bridge checks, after M2's object checks.
+    progress("verifying git bridge...");
     v.check_bridge(&ops, &walk)?;
     // Step 7.
     if let Some((position, reason)) = v.first {
@@ -222,10 +209,25 @@ pub fn verify_repo(repo: &Repo) -> Result<Summary, CliError> {
             reason,
         });
     }
+    let global_store = KeyStore::device_default().ok();
+    let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
+    for signer in &mut signers {
+        let trust_key = match signer.kind {
+            SignerKind::Device => signer.key_id,
+            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
+        };
+        signer.trusted = trust.is_trusted(&trust_key);
+        signer.label = trust
+            .label(&signer.key_id)
+            .or_else(|| signer.delegator.and_then(|d| trust.label(&d)))
+            .map(str::to_owned);
+    }
+    let object_counts = ObjectKindCounts::from_kinds(walk.seen.values().map(|obj| obj.kind));
     Ok(Summary {
         operations: to_u64(ops.len()),
         signers,
         objects: to_u64(walk.seen.len()),
+        object_counts,
         not_decoded: walk.not_decoded,
         report,
     })
@@ -422,7 +424,7 @@ impl<'a> Verify<'a> {
         &mut self,
         ops: &[Op],
         keys: &SignerKeys,
-    ) -> Result<Vec<VerifiedSigner>, CliError> {
+    ) -> Result<(Vec<VerifiedSigner>, HashMap<KeyId, DelegationRecord>), CliError> {
         let mut order: Vec<KeyId> = Vec::new();
         let mut groups: HashMap<KeyId, Vec<usize>> = HashMap::new();
         for (position, op) in ops.iter().enumerate() {
@@ -446,6 +448,7 @@ impl<'a> Verify<'a> {
             .map(|(k, _)| *k)
             .collect();
         let mut signers = Vec::with_capacity(order.len());
+        let mut agent_delegations = HashMap::new();
         for signer in order {
             let Some(group) = groups.get(&signer) else {
                 continue;
@@ -455,9 +458,13 @@ impl<'a> Verify<'a> {
                 continue;
             };
             let shown = hex::encode(signer.as_bytes());
-            let (key, kind) = if first_op.is_agent() {
+            let (key, kind, delegator) = if first_op.is_agent() {
                 match self.agent_key(ops, group, keys, &agent_signers)? {
-                    Some((key, run)) => (key, SignerKind::Agent { run }),
+                    Some((key, run, delegation)) => {
+                        let delegator = delegation.delegator;
+                        agent_delegations.insert(signer, delegation);
+                        (key, SignerKind::Agent { run }, Some(delegator))
+                    }
                     None => continue,
                 }
             } else {
@@ -472,7 +479,7 @@ impl<'a> Verify<'a> {
                     }
                 }
                 match keys.keys.get(&signer) {
-                    Some(key) => (key.clone(), SignerKind::Device),
+                    Some(key) => (key.clone(), SignerKind::Device, None),
                     None => {
                         self.fail(first, format!("no signer file for key {shown}"));
                         continue;
@@ -483,9 +490,12 @@ impl<'a> Verify<'a> {
             signers.push(VerifiedSigner {
                 key_id: signer,
                 kind,
+                delegator,
+                label: None,
+                trusted: false,
             });
         }
-        Ok(signers)
+        Ok((signers, agent_delegations))
     }
 
     /// M1's `verify_local_ops` over one signer's Operations, with any
@@ -533,15 +543,15 @@ impl<'a> Verify<'a> {
     }
 
     /// Step 4 for one agent signer: its Delegation, checked, and the checks
-    /// of each Operation against it. Returns the agent key and the Run_ID,
-    /// or `None` when the signer already failed.
+    /// of each Operation against it. Returns the agent key, the Run_ID, and the
+    /// verified [`DelegationRecord`], or `None` when the signer already failed.
     fn agent_key(
         &mut self,
         ops: &[Op],
         group: &[usize],
         keys: &SignerKeys,
         agent_signers: &HashSet<KeyId>,
-    ) -> Result<Option<(PublicKey, Vec<u8>)>, CliError> {
+    ) -> Result<Option<(PublicKey, Vec<u8>, DelegationRecord)>, CliError> {
         let Some((first, first_op)) = group.first().and_then(|&p| ops.get(p).map(|op| (p, op)))
         else {
             return Ok(None);
@@ -659,7 +669,107 @@ impl<'a> Verify<'a> {
                 break;
             }
         }
-        Ok(Some((key, run)))
+        Ok(Some((key, run, record)))
+    }
+
+    /// Checks every agent-signed Operation's changed paths against its signed
+    /// delegation's allow and deny patterns via [`delegation_covers`].
+    fn check_agent_scopes(
+        &mut self,
+        ops: &[Op],
+        agent_delegations: &HashMap<KeyId, DelegationRecord>,
+    ) -> Result<(), CliError> {
+        if agent_delegations.is_empty() {
+            return Ok(());
+        }
+        let store = self.repo.store();
+        let config = self.repo.config();
+        let empty_tree = ObjectId::of_encoded(config.hash, &Tree::empty().encode()?);
+        let mut tree_cache = TreeCache::new(store);
+        let mut view_trees: HashMap<ObjectId, ObjectId> = HashMap::new();
+
+        for (p, op) in ops.iter().enumerate().take(self.limit(ops.len())) {
+            if !op.is_agent() {
+                continue;
+            }
+            let Some(delegation) = agent_delegations.get(&op.rec.signer) else {
+                continue;
+            };
+            let (Some(input_view), Some(output_view)) =
+                (op.rec.inputs.first(), op.rec.outputs.first())
+            else {
+                continue;
+            };
+            let Some(before_tree) = view_working_copy_tree(store, input_view, &mut view_trees)?
+            else {
+                continue;
+            };
+            let Some(after_tree) = view_working_copy_tree(store, output_view, &mut view_trees)?
+            else {
+                continue;
+            };
+            let mut changed = BTreeSet::new();
+            tree_cache.diff_paths_into(&before_tree, &after_tree, &mut changed)?;
+
+            if op.rec.operation_type == op_type::SAVE {
+                if let Some(saved_id) = op.rec.outputs.get(1) {
+                    if let Ok(saved) = decode_stored::<Change>(store, saved_id)? {
+                        let parent_tree = match saved.parents.first() {
+                            Some(parent_id) => match decode_stored::<Change>(store, parent_id)? {
+                                Ok(parent) => parent.tree,
+                                Err(_) => continue,
+                            },
+                            None => empty_tree.clone(),
+                        };
+                        tree_cache.diff_paths_into(&parent_tree, &saved.tree, &mut changed)?;
+                    }
+                }
+            }
+
+            let paths: Vec<Vec<u8>> = changed.into_iter().collect();
+            let action = ActionRecord {
+                action_type: ActionType::Land,
+                actor: op.rec.signer,
+                device: delegation.workload.clone(),
+                delegation: op.rec.delegation.clone(),
+                agent_run: op.rec.agent_run.clone(),
+                scope: ActionScope {
+                    repository: config.repository.to_vec(),
+                    paths: paths.clone(),
+                },
+                base: None,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                intent: None,
+                client_time: op.rec.client_time,
+            };
+            match delegation_covers(delegation, &action, op.rec.client_time) {
+                Ok(()) => {}
+                Err(DelegationError::NotCovered { reason: "paths" }) => {
+                    let offending: Vec<String> =
+                        uncovered_paths(delegation, &config.repository, ActionType::Land, &paths)
+                            .iter()
+                            .map(|path| escape(path))
+                            .collect();
+                    self.fail(
+                        p,
+                        format!(
+                            "agent operation touches path(s) outside its delegation scope: {}",
+                            offending.join(", ")
+                        ),
+                    );
+                    return Ok(());
+                }
+                Err(err) => {
+                    self.fail(
+                        p,
+                        format!("agent operation is not covered by its delegation: {err}"),
+                    );
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Step 5: the View chain, second inputs and agent runs (Requirement
@@ -852,7 +962,7 @@ impl<'a> Verify<'a> {
                             self.fail(k, format!("missing object {}", commit.revision.render()));
                             return Ok(());
                         };
-                        let validated = match validate::validate_commit_record(
+                        if let Err(violation) = validate::validate_commit_record(
                             commit_id,
                             commit,
                             &mut expected_format,
@@ -860,17 +970,7 @@ impl<'a> Verify<'a> {
                             change,
                             &mapping,
                             &claims,
-                        ) {
-                            Ok(validated) => validated,
-                            Err(violation) => {
-                                self.fail(k, violation.to_string());
-                                return Ok(());
-                            }
-                        };
-                        if let Err(violation) = validate::validate_parent_order(
-                            &validated.non_boundary_parents,
-                            &sync_git_ids,
-                            &mapping,
+                            Some(&sync_git_ids),
                         ) {
                             self.fail(k, violation.to_string());
                             return Ok(());
@@ -901,6 +1001,7 @@ impl<'a> Verify<'a> {
                         change,
                         &mapping,
                         &claims,
+                        None,
                     ) {
                         self.fail(k, violation.to_string());
                         return Ok(());
@@ -927,6 +1028,42 @@ impl<'a> Verify<'a> {
     }
 }
 
+/// Decodes one stored object, turning content or decode failures into verify
+/// reasons and only filesystem failures into I/O errors.
+fn decode_stored<T: Canonical>(
+    store: &FsStore,
+    id: &ObjectId,
+) -> Result<Result<T, String>, CliError> {
+    let shown = id.render();
+    let bytes = match store.get(id) {
+        Ok(bytes) => bytes,
+        Err(KernelError::NotFound(_)) => return Ok(Err(format!("missing object {shown}"))),
+        Err(KernelError::Integrity(_)) => {
+            return Ok(Err(format!("object {shown} doesn't hash to its ID")))
+        }
+        Err(KernelError::Io(e)) => return Err(io_err(&store.object_path(id), e)),
+        Err(e) => return Err(e.into()),
+    };
+    Ok(T::decode(&bytes).map_err(|e| format!("object {shown} doesn't decode: {e}")))
+}
+
+fn view_working_copy_tree(
+    store: &FsStore,
+    view_id: &ObjectId,
+    cache: &mut HashMap<ObjectId, ObjectId>,
+) -> Result<Option<ObjectId>, CliError> {
+    if let Some(tree_id) = cache.get(view_id) {
+        return Ok(Some(tree_id.clone()));
+    }
+    let Ok(view) = decode_stored::<View>(store, view_id)? else {
+        return Ok(None);
+    };
+    let Ok(change) = decode_stored::<Change>(store, &view.working_copy)? else {
+        return Ok(None);
+    };
+    cache.insert(view_id.clone(), change.tree.clone());
+    Ok(Some(change.tree))
+}
 /// The type's inputs, outputs and signer kind (design.md, Data Models,
 /// "Operation"). Init is first and only first.
 fn shape(op: &Op, position: usize) -> Result<(), String> {
@@ -993,7 +1130,6 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     Ok(())
 }
 
-#[path = "verify_walk.rs"]
 mod walk;
 use walk::{Expect, Walk};
 
@@ -1016,5 +1152,4 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "verify_tests.rs"]
 mod tests;

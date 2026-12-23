@@ -19,36 +19,20 @@ use std::thread;
 use pqvcs_cli::git::mapping;
 use pqvcs_cli::repo::Repo;
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
-use crate::common::{checked, inspect_read_only_clean, join, write_work, OrdHarness, Rng};
-use crate::git_common::{git, init_git, isolate_git};
+use crate::common::fixture::{copy_dir_linking_objects, disk_files as read_disk_files, DiskSkip};
+use crate::common::git::{git_ok, ord_ok};
+use crate::common::{inspect_read_only_clean, join, load, write_work, OrdHarness, Rng};
+use crate::git_common::{git, init_git};
 use crate::reference::undo_model::{FileState, OpKind, UndoModel};
 
 const A: &str = "a.txt";
 const B: &str = "dir/b.txt";
 const PATHS: [&str; 2] = [A, B];
 const MAIN: &str = "refs/heads/main";
-
-fn args(args: &[&str]) -> Vec<String> {
-    args.iter().map(ToString::to_string).collect()
-}
-
-fn git_ok(ord: &OrdHarness, argv: &[&str]) -> Vec<u8> {
-    checked(git(ord, argv), "git", &args(argv))
-}
-
-fn ord_ok(ord: &OrdHarness, argv: &[&str]) {
-    let mut command = ord.command(argv);
-    isolate_git(&mut command, ord);
-    command.env_remove("ORD_GIT");
-    checked(command.output().unwrap(), "ord", &args(argv));
-}
 
 fn remove_work(ord: &OrdHarness, path: &str) {
     match fs::remove_file(ord.work().join(path)) {
@@ -58,25 +42,8 @@ fn remove_work(ord: &OrdHarness, path: &str) {
     }
 }
 
-fn copy_dir(from: &Path, to: &Path) {
-    fs::create_dir_all(to).unwrap();
-    for entry in fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_dir(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), &target).unwrap();
-        }
-    }
-}
-
 fn disk_files(root: &Path) -> FileState {
     read_disk_files(root, DiskSkip::RootSorAndGit)
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn files_in_view(repo: &Repo, view_id: &ObjectId) -> FileState {
@@ -102,7 +69,7 @@ fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], out: &mut FileSt
 }
 
 fn object_inventory(root: &Path) -> BTreeMap<String, Vec<u8>> {
-    let objects = root.join(".sor").join("objects");
+    let objects = root.join(".ord").join("objects");
     let mut out = BTreeMap::new();
     if objects.exists() {
         collect_objects(&objects, &objects, &mut out);
@@ -208,10 +175,8 @@ fn build_template() -> OrdHarness {
 }
 
 fn clone_template(template: &OrdHarness, seed: u64) -> OrdHarness {
-    let ord = OrdHarness::new(&format!("git-undo-case-{seed:016x}"));
-    copy_dir(&template.work(), &ord.work());
-    copy_dir(&template.key_dir(), &ord.key_dir());
-    copy_dir(&template.sign_key_dir(), &ord.sign_key_dir());
+    let ord = OrdHarness::sharing_keys(&format!("git-undo-case-{seed:016x}"), template);
+    copy_dir_linking_objects(&template.work(), &ord.work());
     ord
 }
 

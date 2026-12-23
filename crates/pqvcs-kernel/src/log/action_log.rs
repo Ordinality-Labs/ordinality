@@ -56,10 +56,16 @@
 //! tree and, for identity logs, the key-state model. Signatures are not
 //! re-verified; that is the Verifier's job. A stored entry that fails any of
 //! these checks is [`KernelError::Corrupt`] with its index.
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+mod waiter;
+use waiter::{
+    notify_next_leader, CompletedAppend, ExclusiveOutcome, ExclusiveWaiter, FollowerHandle,
+    LeaderGuard, NextLeader, PendingAppend, QueueState, VerifiedAppend, Waiter, WaiterOutcome,
+};
 
 use super::authorize::{
     authorize_decoded_delegation, authorize_decoded_direct_action, check_profile,
@@ -75,7 +81,7 @@ use crate::error::{DelegationError, KernelError};
 use crate::hash::HashAlgorithm;
 use crate::identity::{delegation_covers, KeyState, KeyStateModel, RecoveryPolicy};
 use crate::merkle::MerkleTree;
-use crate::record::{ActionRecord, SignedRecord};
+use crate::record::SignedRecord;
 
 /// Where an action log finds signing keys and their state.
 pub trait KeyResolver {
@@ -332,6 +338,7 @@ impl<S: LogStorage> ActionLog<S> {
                     DecodedRepoEntry::Action { header, record } => match &record.delegation {
                         None => {
                             if let Err(e) = authorize_decoded_direct_action(
+                                &header,
                                 &record,
                                 profile,
                                 payload,
@@ -388,8 +395,9 @@ impl<S: LogStorage> ActionLog<S> {
                             }
                         }
                     },
-                    DecodedRepoEntry::Delegation { record, .. } => {
+                    DecodedRepoEntry::Delegation { header, record } => {
                         match authorize_decoded_delegation(
+                            &header,
                             record,
                             profile,
                             payload,
@@ -567,61 +575,6 @@ fn clone_kernel_error(err: &KernelError) -> KernelError {
     }
 }
 
-struct VerifiedAppend {
-    payload: Vec<u8>,
-    signature: Signature,
-    entry_id: Vec<u8>,
-    sig_hash: Vec<u8>,
-    identity_position: u64,
-    delegated_action: Option<(ActionRecord, Arc<VerifiedDelegation>)>,
-    verified_delegation: Option<Arc<VerifiedDelegation>>,
-}
-
-type CompletedAppend = (Option<u64>, Result<ServerEnvelope, KernelError>);
-
-#[derive(Default)]
-struct QueueState {
-    leader_active: bool,
-    poisoned: bool,
-    next_id: u64,
-    pending: VecDeque<(u64, VerifiedAppend)>,
-    results: HashMap<u64, Result<ServerEnvelope, KernelError>>,
-}
-
-struct LeaderGuard<'a> {
-    queue: &'a Mutex<QueueState>,
-    cv: &'a Condvar,
-    active: bool,
-}
-
-impl<'a> LeaderGuard<'a> {
-    fn new(queue: &'a Mutex<QueueState>, cv: &'a Condvar) -> Self {
-        Self {
-            queue,
-            cv,
-            active: true,
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.active = false;
-    }
-}
-
-impl Drop for LeaderGuard<'_> {
-    fn drop(&mut self) {
-        if self.active {
-            let mut q = match self.queue.lock() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            q.leader_active = false;
-            q.poisoned = true;
-            self.cv.notify_all();
-        }
-    }
-}
-
 enum BatchItemOutcome {
     AlreadyCommittedError(KernelError),
     IntraBatchDuplicate {
@@ -658,7 +611,6 @@ pub struct ConcurrentActionLog<S: LogStorage> {
     log: Mutex<ActionLog<S>>,
     delegation_cache: RwLock<DelegationCache>,
     queue: Mutex<QueueState>,
-    queue_cv: Condvar,
 }
 
 impl<S: LogStorage> fmt::Debug for ConcurrentActionLog<S> {
@@ -686,7 +638,6 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             log: Mutex::new(log),
             delegation_cache,
             queue: Mutex::new(QueueState::default()),
-            queue_cv: Condvar::new(),
         }
     }
 
@@ -715,6 +666,7 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             DecodedRepoEntry::Action { header, record } => match &record.delegation {
                 None => {
                     authorize_decoded_direct_action(
+                        &header,
                         &record,
                         self.profile,
                         payload,
@@ -748,8 +700,9 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
                     (Some((record, del)), None)
                 }
             },
-            DecodedRepoEntry::Delegation { record, .. } => {
+            DecodedRepoEntry::Delegation { header, record } => {
                 let verified = Arc::new(authorize_decoded_delegation(
+                    &header,
                     record,
                     self.profile,
                     payload,
@@ -776,10 +729,20 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         })
     }
 
-    /// Closes a batch over the current durable prefix, serialized cleanly with
-    /// in-flight group commits.
+    /// Closes a batch over the current durable prefix, signing the checkpoint
+    /// outside the log lock so concurrent writers are not stalled during signing.
     pub fn close_batch(&self, log_key: &KeyPair) -> Result<SignedRecord<Checkpoint>, KernelError> {
-        self.with_exclusive_log(|log| log.close_batch(log_key))
+        if log_key.profile() != self.profile {
+            return Err(KernelError::ProfileMismatch {
+                expected: self.profile,
+                found: log_key.profile().id().to_vec(),
+            });
+        }
+        let checkpoint = {
+            let log = self.lock_log()?;
+            log.snapshot_checkpoint(log_key)?
+        };
+        SignedRecord::sign(&checkpoint, log_key, self.profile)
     }
 
     /// Unwraps and returns the inner [`ActionLog`].
@@ -845,6 +808,18 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         self.log.lock().map_err(|_| lock_poisoned())
     }
 
+    fn finish_leadership(
+        &self,
+        guard: &mut LeaderGuard<'_>,
+        prefer_exclusive: bool,
+    ) -> Result<NextLeader, KernelError> {
+        let mut q = self.lock_queue()?;
+        let next = q.select_next_leader(prefer_exclusive);
+        guard.disarm();
+        drop(q);
+        Ok(next)
+    }
+
     fn read_delegation_cache(&self) -> Result<RwLockReadGuard<'_, DelegationCache>, KernelError> {
         self.delegation_cache.read().map_err(|_| lock_poisoned())
     }
@@ -857,110 +832,124 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         &self,
         f: impl FnOnce(&mut ActionLog<S>) -> Result<R, KernelError>,
     ) -> Result<R, KernelError> {
-        let mut q = self.lock_queue()?;
-        while q.leader_active {
+        let waiter = {
+            let mut q = self.lock_queue()?;
             if q.poisoned {
                 return Err(lock_poisoned());
             }
-            q = self.queue_cv.wait(q).map_err(|_| lock_poisoned())?;
-        }
-        if q.poisoned {
-            return Err(lock_poisoned());
-        }
-        q.leader_active = true;
-        drop(q);
+            if !q.leader_active && q.pending.is_empty() && q.exclusive_waiters.is_empty() {
+                q.leader_active = true;
+                None
+            } else {
+                let w = Arc::new(ExclusiveWaiter::new());
+                q.exclusive_waiters.push_back(Arc::clone(&w));
+                Some(w)
+            }
+        };
 
-        let mut guard = LeaderGuard::new(&self.queue, &self.queue_cv);
+        if let Some(w) = waiter {
+            match w.wait() {
+                ExclusiveOutcome::Granted => {}
+                ExclusiveOutcome::Poisoned => return Err(lock_poisoned()),
+            }
+        }
+
+        let mut guard = LeaderGuard::new(&self.queue);
         let result = {
             let mut log = self.lock_log()?;
             f(&mut log)
         };
 
-        let mut q = self.lock_queue()?;
-        q.leader_active = false;
-        guard.disarm();
-        self.queue_cv.notify_all();
-        drop(q);
+        let next = self.finish_leadership(&mut guard, false)?;
+        notify_next_leader(next);
         result
     }
 
     fn submit_verified(&self, item: VerifiedAppend) -> Result<ServerEnvelope, KernelError> {
-        let mut q = self.lock_queue()?;
-        if q.poisoned {
-            return Err(lock_poisoned());
-        }
-
-        // Fast path: uncontended caller becomes leader immediately without
-        // waiting on a condvar or waking another thread.
-        if !q.leader_active && q.pending.is_empty() {
-            q.leader_active = true;
-            drop(q);
-
-            let mut guard = LeaderGuard::new(&self.queue, &self.queue_cv);
-            let completed = self.commit_batch(vec![(None, item)])?;
-
+        let queued = {
             let mut q = self.lock_queue()?;
-            q.leader_active = false;
-            guard.disarm();
-            self.queue_cv.notify_all();
-            drop(q);
-
-            return completed.into_iter().next().map_or_else(
-                || Err(KernelError::InvalidParams("missing leader commit result")),
-                |(_, res)| res,
-            );
-        }
-
-        let my_id = q.next_id;
-        q.next_id = q.next_id.wrapping_add(1);
-        q.pending.push_back((my_id, item));
-
-        loop {
-            if let Some(res) = q.results.remove(&my_id) {
-                return res;
-            }
             if q.poisoned {
                 return Err(lock_poisoned());
             }
-            if !q.leader_active {
+
+            // Fast path: uncontended caller becomes leader immediately without
+            // allocating a waiter or waking another thread.
+            if !q.leader_active && q.pending.is_empty() && q.exclusive_waiters.is_empty() {
                 q.leader_active = true;
-                let count = q.pending.len().min(self.max_batch_size);
-                let mut batch = Vec::with_capacity(count);
-                for _ in 0..count {
-                    if let Some((id, pending)) = q.pending.pop_front() {
-                        batch.push((Some(id), pending));
-                    }
-                }
-                drop(q);
-
-                let mut guard = LeaderGuard::new(&self.queue, &self.queue_cv);
-                let completed = self.commit_batch(batch)?;
-
-                q = self.lock_queue()?;
-                let mut my_result = None;
-                for (id, res) in completed {
-                    if id == Some(my_id) {
-                        my_result = Some(res);
-                    } else if let Some(follower_id) = id {
-                        q.results.insert(follower_id, res);
-                    }
-                }
-                q.leader_active = false;
-                guard.disarm();
-                self.queue_cv.notify_all();
-
-                if let Some(res) = my_result {
-                    return res;
-                }
-                continue;
+                Err(item)
+            } else {
+                let w = Arc::new(Waiter::new());
+                q.pending.push_back(PendingAppend {
+                    waiter: Arc::clone(&w),
+                    item,
+                });
+                Ok(w)
             }
-            q = self.queue_cv.wait(q).map_err(|_| lock_poisoned())?;
+        };
+
+        let item = match queued {
+            Ok(w) => return self.await_queued_append(w),
+            Err(item) => item,
+        };
+
+        let mut guard = LeaderGuard::new(&self.queue);
+        let completed = self.commit_batch(vec![(None, item)])?;
+
+        let next = self.finish_leadership(&mut guard, true)?;
+        notify_next_leader(next);
+
+        completed.into_iter().next().map_or_else(
+            || Err(KernelError::InvalidParams("missing leader commit result")),
+            |(_, res)| res,
+        )
+    }
+
+    fn await_queued_append(&self, my_waiter: Arc<Waiter>) -> Result<ServerEnvelope, KernelError> {
+        match my_waiter.wait() {
+            WaiterOutcome::Completed(res) => res,
+            WaiterOutcome::Poisoned => Err(lock_poisoned()),
+            WaiterOutcome::PromoteToLeader => {
+                let mut guard = LeaderGuard::new(&self.queue);
+                let batch = {
+                    let mut q = self.lock_queue()?;
+                    if q.poisoned {
+                        return Err(lock_poisoned());
+                    }
+                    let count = q.pending.len().min(self.max_batch_size);
+                    let mut batch = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        if let Some(entry) = q.pending.pop_front() {
+                            if Arc::ptr_eq(&entry.waiter, &my_waiter) {
+                                batch.push((None, entry.item));
+                            } else {
+                                batch.push((Some(FollowerHandle::new(entry.waiter)), entry.item));
+                            }
+                        }
+                    }
+                    batch
+                };
+
+                let completed = self.commit_batch(batch)?;
+                let next = self.finish_leadership(&mut guard, true)?;
+                notify_next_leader(next);
+
+                let mut my_result = None;
+                for (follower, res) in completed {
+                    match follower {
+                        None => my_result = Some(res),
+                        Some(handle) => handle.complete(res),
+                    }
+                }
+                my_result.unwrap_or(Err(KernelError::InvalidParams(
+                    "missing leader commit result",
+                )))
+            }
         }
     }
 
     fn commit_batch(
         &self,
-        batch: Vec<(Option<u64>, VerifiedAppend)>,
+        batch: Vec<(Option<FollowerHandle>, VerifiedAppend)>,
     ) -> Result<Vec<CompletedAppend>, KernelError> {
         let mut log = self.lock_log()?;
         let mut next_index = log.storage.len();
@@ -968,7 +957,8 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
         let mut batch_envelopes: HashMap<Vec<u8>, ServerEnvelope> =
             HashMap::with_capacity(batch.len());
         let mut to_persist: Vec<StoredEntry> = Vec::with_capacity(batch.len());
-        let mut outcomes: Vec<(Option<u64>, BatchItemOutcome)> = Vec::with_capacity(batch.len());
+        let mut outcomes: Vec<(Option<FollowerHandle>, BatchItemOutcome)> =
+            Vec::with_capacity(batch.len());
 
         for (id, item) in batch {
             if let Some(&existing_index) = log.state.entry_ids.get(&item.entry_id) {

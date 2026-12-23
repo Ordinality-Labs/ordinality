@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
-use pqvcs_cli::keys::{device_signer, publish_delegation, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
+use pqvcs_cli::keys::{device_signer, Signer, AGENT_KEY_VAR, AGENT_RUN_VAR};
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
@@ -20,14 +20,15 @@ use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
-use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{
     disk_files as read_disk_files, tree_in_view as read_tree_in_view, DiskSkip,
 };
 use crate::common::{
-    self, inspect_read_only, key_store, run_ok, with_write_repo, write_work, OrdHarness, Rng,
+    self, agent_signer_with_key, inspect_read_only, key_store, load_view, run_ok, with_write_repo,
+    write_work, OrdHarness, Rng,
 };
 use crate::reference::undo_run_model::{
     Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
@@ -64,40 +65,14 @@ fn init_repo(ord: &OrdHarness) {
     assert!(report.op.is_none());
 }
 
-fn load_view(repo: &Repo, id: &ObjectId) -> View {
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn agent_for(repo: &Repo, device: &Signer, run: [u8; 16]) -> (Signer, SecretKey) {
-    let Signer::Device(device_key) = device else {
-        panic!("the fixture signer is the device key");
-    };
-    let (key, secret) = KeyPair::generate_exportable(repo.config().profile).unwrap();
-    let now = SystemClock.now();
-    let delegation = DelegationRecord {
-        delegator: device_key.key_id(),
-        agent_public_key: key.public().clone(),
-        workload: b"local:undo-run-property".to_vec(),
-        agent_run: run.to_vec(),
-        scopes: vec![DelegationScope {
-            repository: repo.config().repository.to_vec(),
-            patterns: vec![b"**".to_vec()],
-            actions: vec![ActionType::Land],
-        }],
-        not_before: now,
-        expiry: now + 3_600_000,
-    };
-    let delegation = SignedRecord::sign(&delegation, device_key, repo.config().profile).unwrap();
-    publish_delegation(repo, &run, &delegation, device_key.public()).unwrap();
-    let delegation_id = delegation.entry_id(repo.config().hash);
-    (
-        Signer::Agent {
-            key,
-            delegation,
-            delegation_id,
-            run,
-        },
-        secret,
+fn agent_for(repo: &Repo, device: &Signer, agent_secret: &SecretKey, run: [u8; 16]) -> Signer {
+    agent_signer_with_key(
+        repo,
+        device,
+        agent_secret.key_pair().unwrap(),
+        run,
+        b"local:undo-run-property",
+        true,
     )
 }
 
@@ -151,7 +126,7 @@ pub(crate) fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
 }
 
 fn object_inventory(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let objects = root.join(".sor").join("objects");
+    let objects = root.join(".ord").join("objects");
     let mut out = BTreeMap::new();
     collect_objects(&objects, &mut out);
     out
@@ -395,9 +370,9 @@ impl Scenario {
     }
 }
 
-fn run_case(case: u64) {
+fn run_case(case: u64, holder: &OrdHarness, agent_secret: &SecretKey, agent_secret_text: &str) {
     let scenario = Scenario::generate(case);
-    let ord = OrdHarness::new(&format!("prop-undo-run-{case}"));
+    let ord = OrdHarness::sharing_keys(&format!("prop-undo-run-{case}"), holder);
     init_repo(&ord);
     let initial = sync_model(&ord, &FileState::new(), "init");
     let [init] = initial.as_slice() else {
@@ -409,10 +384,10 @@ fn run_case(case: u64) {
 
     let run = u128::from(case).to_le_bytes();
     let run_hex = hex::encode(run);
-    let (agent, secret, active) = with_write_repo(&ord, |repo, idx, device| {
+    let (agent, active) = with_write_repo(&ord, |repo, idx, device| {
         edit_work(&ord, &FileState::new(), &scenario.before);
         assert!(scan::snapshot(repo, idx, device).unwrap().is_some());
-        let (agent, secret) = agent_for(repo, device, run);
+        let agent = agent_for(repo, device, agent_secret, run);
         let active = OpenOptions::new()
             .read(true)
             .write(true)
@@ -423,7 +398,7 @@ fn run_case(case: u64) {
         record_boundary(repo, idx, &agent, op_type::RUN_START);
         edit_work(&ord, &scenario.before, &scenario.first_agent);
         assert!(scan::snapshot(repo, idx, &agent).unwrap().is_some());
-        (agent, secret, active)
+        (agent, active)
     });
     let agent_key = agent.key().key_id();
     let agent_run = Some(run.as_slice());
@@ -450,17 +425,14 @@ fn run_case(case: u64) {
     assert_op(snapshot, op_type::SNAPSHOT, device_key, None, None, 1);
 
     edit_work(&ord, &scenario.device, &scenario.saved);
-    let secret_text = secret.to_text().unwrap();
     run_ok(
         ord.command(["save", "--allow-empty", "-m", "undo run property"])
             .env(AGENT_RUN_VAR, &run_hex)
-            .env(AGENT_KEY_VAR, secret_text.as_str())
+            .env(AGENT_KEY_VAR, agent_secret_text)
             .output()
             .unwrap(),
         "agent-signed ord save",
     );
-    drop(secret_text);
-    drop(secret);
     model.record(OpKind::Agent, &scenario.saved);
     let saved = sync_model(&ord, &scenario.saved, "agent save");
     let [snapshot, save] = appended(&interleaved, &saved) else {
@@ -519,7 +491,7 @@ fn run_case(case: u64) {
     edit_work(&ord, &scenario.after, &scenario.later);
     let expected = model.undo(&scenario.later);
     let objects = object_inventory(&ord.work());
-    let log_path = ord.work().join(".sor/oplog");
+    let log_path = ord.work().join(".ord/oplog");
     let log_before = fs::read(&log_path).unwrap();
     run_ok(
         ord.run(["undo", "--run", &run_hex, "--yes"]),
@@ -583,11 +555,17 @@ const UNDO_RUN_SHARD_OFFSET: usize = 4;
 fn undo_by_agent_run_reverts_exactly_the_run_shard(shard: usize) {
     let cases =
         common::shard_indices_with_offset(common::cases(100), shard, 8, UNDO_RUN_SHARD_OFFSET);
+    if cases.is_empty() {
+        return;
+    }
+    let holder = OrdHarness::key_holder(&format!("prop-undo-run-keys-s{shard}"));
+    let (_, agent_secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let agent_secret_text = agent_secret.to_text().unwrap();
     common::run_parallel(
         &cases,
         |case| format!("undo-by-run property case seed {case} failed"),
         |&case| {
-            run_case(case);
+            run_case(case, &holder, &agent_secret, agent_secret_text.as_str());
             Ok(())
         },
     )

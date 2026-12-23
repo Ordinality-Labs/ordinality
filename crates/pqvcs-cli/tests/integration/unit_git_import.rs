@@ -18,8 +18,9 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::lib_fixture::{
-    apply_to_command, fake_git, fixture, init, isolate_git_env, real_git, EnvGuard, Fixture,
+    apply_to_command, fake_git, fixture, init, isolate_git_env, real_git, root, EnvGuard, Fixture,
 };
+use crate::common::trimmed_text as text;
 
 fn store<T: Canonical>(repo: &Repo, value: &T) -> Result<ObjectId, CliError> {
     let bytes = value.encode()?;
@@ -82,10 +83,6 @@ fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     out.stdout
 }
 
-fn root(f: &Fixture) -> std::path::PathBuf {
-    f._dir.0.clone()
-}
-
 fn commit_empty(f: &Fixture, message: &str) -> String {
     let root = root(f);
     git(
@@ -100,10 +97,6 @@ fn commit_empty(f: &Fixture, message: &str) -> String {
         ],
     );
     text(&git(&root, &["rev-parse", "HEAD"]))
-}
-
-fn text(bytes: &[u8]) -> String {
-    std::str::from_utf8(bytes).unwrap().trim().to_string()
 }
 
 fn import_now(f: &mut Fixture) {
@@ -466,7 +459,7 @@ fn head_move_keeps_foreign_only_directories_in_the_working_copy_tree() {
             "update-index",
             "--add",
             "--cacheinfo",
-            &format!("100644,{blob},docs/sor~1/data"),
+            &format!("100644,{blob},docs/ord~1/data"),
         ],
     );
     commit_empty(&f, "foreign-only directory");
@@ -550,7 +543,7 @@ fn reused_directories_keep_the_parents_foreign_entries() {
     ));
     for (oid, path) in [
         (readme.as_str(), "docs/readme"),
-        (data.as_str(), "docs/sor~1/data"),
+        (data.as_str(), "docs/ord~1/data"),
     ] {
         git(
             &root,
@@ -571,7 +564,7 @@ fn reused_directories_keep_the_parents_foreign_entries() {
         .iter()
         .map(|entry| entry.path.clone())
         .collect();
-    assert_eq!(docs_alias, vec![b"docs/sor~1".to_vec()]);
+    assert_eq!(docs_alias, vec![b"docs/ord~1".to_vec()]);
 
     fs::write(root.join("top"), b"top").unwrap();
     git(&root, &["add", "top"]);
@@ -587,7 +580,7 @@ fn reused_directories_keep_the_parents_foreign_entries() {
         assert_eq!(record.foreign_entries(), base.foreign_entries());
     }
 
-    git(&root, &["rm", "-q", "--cached", "-r", "docs/sor~1"]);
+    git(&root, &["rm", "-q", "--cached", "-r", "docs/ord~1"]);
     commit_empty(&f, "remove the alias");
     import_now(&mut f);
     let record: GitCommitRecord = object(&f, latest_sync(&f).commits.last().unwrap());
@@ -649,7 +642,7 @@ fn change_id_comes_from_the_working_copy_then_a_valid_header_wins() {
     let tree = text(&git(&root, &["rev-parse", "HEAD^{tree}"]));
     let parent = text(&git(&root, &["rev-parse", "HEAD"]));
     let body = format!(
-        "tree {tree}\nparent {parent}\nauthor A <a@example> 100 +0000\ncommitter C <c@example> 100 +0000\nsor-change {}\n\nheader wins\n",
+        "tree {tree}\nparent {parent}\nauthor A <a@example> 100 +0000\ncommitter C <c@example> 100 +0000\nord-change {}\n\nheader wins\n",
         "z".repeat(32)
     );
     let commit = text(&git_stdin(
@@ -689,6 +682,7 @@ fn wc_state_special_records_survive_only_entries_the_new_tree_shares() {
                 },
                 size: 1,
                 mtime_ns: 1,
+                fingerprint: None,
             },
         );
     }
@@ -761,7 +755,7 @@ fn drift_parks_the_git_side_and_export_names_it() {
     let mapping = pqvcs_cli::git::mapping::load(&f.repo, &f.idx).unwrap();
     pqvcs_cli::git::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
     assert_eq!(
-        text(&git(&root, &["rev-parse", "refs/sor/parked/main/1"])),
+        text(&git(&root, &["rev-parse", "refs/ord/parked/main/1"])),
         git_side
     );
     assert_eq!(
@@ -789,7 +783,7 @@ fn deleting_the_only_park_does_not_hide_drift_to_its_commit() {
             &root,
             &[
                 "update-ref",
-                &format!("refs/sor/parked/main/{n}"),
+                &format!("refs/ord/parked/main/{n}"),
                 &git_side,
             ],
         );
@@ -798,7 +792,7 @@ fn deleting_the_only_park_does_not_hide_drift_to_its_commit() {
     let mapping = pqvcs_cli::git::mapping::load(&f.repo, &f.idx).unwrap();
     pqvcs_cli::git::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
     assert_eq!(
-        text(&git(&root, &["rev-parse", "refs/sor/parked/main/1"])),
+        text(&git(&root, &["rev-parse", "refs/ord/parked/main/1"])),
         git_side
     );
 
@@ -807,7 +801,7 @@ fn deleting_the_only_park_does_not_hide_drift_to_its_commit() {
     for n in 1..=64 {
         git(
             &root,
-            &["update-ref", "-d", &format!("refs/sor/parked/main/{n}")],
+            &["update-ref", "-d", &format!("refs/ord/parked/main/{n}")],
         );
     }
     import_now(&mut f);
@@ -842,7 +836,7 @@ fn deleting_a_parked_ref_removes_only_its_branch() {
     let mapping = pqvcs_cli::git::mapping::load(&f.repo, &f.idx).unwrap();
     pqvcs_cli::git::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
 
-    git(&root, &["update-ref", "-d", "refs/sor/parked/main/1"]);
+    git(&root, &["update-ref", "-d", "refs/ord/parked/main/1"]);
     import_now(&mut f);
 
     assert!(current_view(&f)

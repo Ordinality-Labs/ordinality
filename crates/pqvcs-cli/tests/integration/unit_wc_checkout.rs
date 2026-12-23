@@ -2,27 +2,28 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use pqvcs_cli::ops::record;
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::checkout::*;
 use pqvcs_cli::wc::portable::{NameFolding, Normalization};
-use pqvcs_cli::wc::scan::snapshot_with;
 use pqvcs_cli::wc::state::{Entry, PathState, WcState};
-use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
+use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitLink, ObjectFormat};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{
-    Change, ChangeId, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, View,
+    Change, Conflict, ConflictOrigin, ConflictSide, EntryKind, Tree, View,
 };
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::lib_fixture::{fixture, flatten_tree, init, Fixture};
+use crate::common::lib_fixture::{
+    blob, current_tree, file_entry as file, flatten_tree, go, read, root, setup,
+    snap_changed as snap, write, Fixture,
+};
 
 fn put_path(map: &mut BTreeMap<Vec<u8>, Entry>, path: Vec<u8>, entry: Entry) {
     let below: Vec<Vec<u8>> = map
@@ -41,15 +42,6 @@ fn put_path(map: &mut BTreeMap<Vec<u8>, Entry>, path: Vec<u8>, entry: Entry) {
     map.insert(path, entry);
 }
 
-fn working_copy_tree(
-    store: &dyn ObjectStore,
-    view_id: &ObjectId,
-) -> Result<ObjectId, pqvcs_cli::CliError> {
-    let view = View::decode(&store.get(view_id)?).unwrap();
-    let change = Change::decode(&store.get(&view.working_copy)?).unwrap();
-    Ok(change.tree)
-}
-
 fn load_flat(
     store: &dyn ObjectStore,
     tree_id: &ObjectId,
@@ -58,22 +50,6 @@ fn load_flat(
     let mut flat = BTreeMap::new();
     flatten_tree(store, &tree, b"", &mut flat);
     Ok((tree, flat))
-}
-
-fn setup() -> Fixture {
-    let mut f = fixture();
-    init(&mut f);
-    f
-}
-
-fn root(f: &Fixture) -> PathBuf {
-    f.repo.root().to_path_buf()
-}
-
-fn write(f: &Fixture, path: &str, bytes: &[u8]) {
-    let p = root(f).join(path);
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, bytes).unwrap();
 }
 
 fn write_with_stale_mtime(f: &Fixture, path: &str, bytes: &[u8]) {
@@ -102,39 +78,6 @@ fn rewrite_same_len_keeping_mtime(f: &Fixture, path: &str, bytes: &[u8]) {
         .unwrap();
 }
 
-fn read(f: &Fixture, path: &str) -> Option<Vec<u8>> {
-    fs::read(root(f).join(path)).ok()
-}
-
-/// Snapshots and returns whether it recorded an Operation.
-fn snap(f: &mut Fixture) -> bool {
-    snapshot_with(&f.repo, &mut f.idx, &f.device, &[])
-        .unwrap()
-        .op
-        .is_some()
-}
-
-fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
-    store_file(
-        f.repo.store(),
-        f.repo.config().hash,
-        bytes,
-        &ChunkerParams::default(),
-    )
-    .unwrap()
-}
-
-fn file(f: &Fixture, bytes: &[u8]) -> Entry {
-    Entry {
-        kind: EntryKind::File,
-        target: blob(f, bytes),
-    }
-}
-
-fn current_tree(f: &Fixture) -> ObjectId {
-    working_copy_tree(f.repo.store(), f.idx.current_view().unwrap()).unwrap()
-}
-
 fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
     load_flat(f.repo.store(), &current_tree(f)).unwrap().1
 }
@@ -155,56 +98,6 @@ fn with(
         }
     }
     map
-}
-
-/// What a restore command does before Checkout: the marker, then a
-/// restore Operation whose Working_Copy_Change has the Tree `to`.
-fn record_restore(f: &mut Fixture, to: &ObjectId) -> ObjectId {
-    let from = current_tree(f);
-    begin(&f.repo, &from, to).unwrap();
-    let store = f.repo.store();
-    let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![view.working_copy.clone()],
-        tree: to.clone(),
-        description: vec![],
-        time: 0,
-    };
-    let rev = store.put(&change.encode().unwrap()).unwrap();
-    let v = View::new(rev.clone(), vec![]).unwrap();
-    record(
-        &f.repo,
-        &mut f.idx,
-        &f.device,
-        op_type::RESTORE,
-        &v,
-        &[rev],
-        None,
-    )
-    .unwrap();
-    from
-}
-
-fn go(f: &mut Fixture, to: &ObjectId) -> CheckoutReport {
-    let from = record_restore(f, to);
-    let report = checkout(&f.repo, &mut f.idx, &f.device, &from, to).unwrap();
-    assert!(!marker_path(&f.repo).exists());
-    assert_no_temp_files(&root(f));
-    report
-}
-
-fn assert_no_temp_files(dir: &Path) {
-    for e in fs::read_dir(dir).unwrap() {
-        let e = e.unwrap();
-        let name = e.file_name().to_string_lossy().into_owned();
-        assert!(!name.contains(".sor-tmp-"), "temporary file left: {name}");
-        let ft = e.file_type().unwrap();
-        if ft.is_dir() && !ft.is_symlink() && name != ".sor" {
-            assert_no_temp_files(&e.path());
-        }
-    }
 }
 
 /// The content of `path` in the Revision `rev`'s Tree.
@@ -267,7 +160,7 @@ fn with_folding(f: Fixture, folding: NameFolding) -> Fixture {
     } = f;
     let root_path = repo.root().to_path_buf();
     drop(repo);
-    let config_path = root_path.join(".sor/config");
+    let config_path = root_path.join(".ord/config");
     let text = fs::read_to_string(&config_path).unwrap();
     let text: String = text
         .lines()
@@ -306,7 +199,7 @@ fn dir_entries(dir: impl AsRef<Path>) -> Vec<String> {
         .unwrap()
         .filter_map(|e| {
             let name = e.unwrap().file_name().to_string_lossy().into_owned();
-            (name != ".sor").then_some(name)
+            (name != ".ord").then_some(name)
         })
         .collect();
     out.sort();

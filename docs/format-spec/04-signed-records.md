@@ -207,7 +207,7 @@ Each scope:
 | # | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
 | 5a | repository ID | `bytes` | none |
-| 5b | path patterns | `list<bytes>` | none ([6.6](06-verifier.md#66-path-patterns)) |
+| 5b | path patterns | `list<bytes>` | none; entries are allow patterns or `!`-prefixed (`0x21`) deny patterns ([6.6](06-verifier.md#66-path-patterns), [6.7](06-verifier.md#67-delegation-coverage)) |
 | 5c | permitted action types | `list<u64>` | each 1 to 10 |
 
 After the fields are read, the agent key's profile (from its algorithm ID)
@@ -373,7 +373,7 @@ one by payload hash. Fields after the header:
 
 | # | Field | Encoding | Decoder checks |
 | --- | --- | --- | --- |
-| 1 | operation type | `u64` | none. M1 fixes the field; M2 and M3 define the operation codes in [docs/m2/format.md](../m2/format.md) and `crates/pqvcs-kernel/src/record/localop.rs`. |
+| 1 | operation type | `u64` | none. M1 fixes the field; [docs/m2/format.md](../m2/format.md) and [docs/m3/format.md](../m3/format.md) document operation codes 1 through 16, matching `crates/pqvcs-kernel/src/record/localop.rs`. |
 | 2 | repository ID | `bytes` | none |
 | 3 | signer Key_ID | `bytes` | exactly 48. A device key, or an agent key for an agent run. |
 | 4 | delegation Entry_ID | `bytes`, empty = absent | Absent for people. |

@@ -11,6 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
+# Resolve bash through PATH: on Windows a bare "bash" resolves to System32 (WSL), which cannot read C:/ paths.
+BASH = shutil.which("bash") or "bash"
 GRAPH_HELPER = ROOT / "scripts" / "ci-scope-graph.py"
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CODEQL_WORKFLOW = ROOT / ".github" / "workflows" / "codeql.yml"
@@ -50,12 +52,15 @@ def expected_check_outputs(
     *,
     linux_rust: bool | None = None,
     windows_rust: bool | None = None,
+    cache_pruning: bool = False,
+    sign_action: bool | None = None,
     fault: bool | None = None,
     no_default: bool | None = None,
     e5: bool | None = None,
 ) -> dict[str, str]:
     linux_rust = rust if linux_rust is None else linux_rust
     windows_rust = rust if windows_rust is None else windows_rust
+    sign_action = actions if sign_action is None else sign_action
     if not rust:
         fault = False if fault is None else fault
         no_default = False if no_default is None else no_default
@@ -77,6 +82,7 @@ def expected_check_outputs(
         lane
         for lane, enabled in (
             ("NoDefaultTests", no_default),
+            ("FaultTests", fault),
             ("E5", e5),
         )
         if enabled
@@ -86,6 +92,8 @@ def expected_check_outputs(
         "linux_rust": "true" if linux_rust else "false",
         "windows_rust": "true" if windows_rust else "false",
         "actions": "true" if actions else "false",
+        "cache_pruning": "true" if cache_pruning else "false",
+        "sign_action": "true" if sign_action else "false",
         "fault": "true" if fault else "false",
         "no_default": "true" if no_default else "false",
         "e5": "true" if e5 else "false",
@@ -133,7 +141,7 @@ class CiScopeTest(unittest.TestCase):
         mode: str | None = None,
         include_metadata: bool = False,
     ) -> dict[str, str]:
-        cmd = ["bash", str(SCRIPT)]
+        cmd = [BASH, SCRIPT.as_posix()]
         if mode is not None:
             cmd.extend(["--mode", mode])
         cmd.append("--classify-stdin")
@@ -150,7 +158,7 @@ class CiScopeTest(unittest.TestCase):
         return {
             key: value
             for key, value in parsed.items()
-            if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab"}
+            if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action"}
         }
 
     def run_gha_mode(
@@ -166,7 +174,7 @@ class CiScopeTest(unittest.TestCase):
         env["GITHUB_OUTPUT"] = str(output_file)
         env.update(env_overrides)
         result = subprocess.run(
-            ["bash", str(SCRIPT), "--mode", mode],
+            [BASH, SCRIPT.as_posix(), "--mode", mode],
             cwd=cwd,
             env=env,
             capture_output=True,
@@ -188,6 +196,8 @@ class CiScopeTest(unittest.TestCase):
                 "actions",
                 "action_pins",
                 "automation",
+                "cache_pruning",
+                "sign_action",
                 "fault",
                 "no_default",
                 "e5",
@@ -230,6 +240,8 @@ class CiScopeTest(unittest.TestCase):
             "action_pins": "true",
             "automation": "true",
             "m8_lab": "true",
+            "cache_pruning": "true",
+            "sign_action": "true",
         }
         for mode in ("check", "codeql"):
             with self.subTest(mode=mode):
@@ -248,6 +260,8 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "false",
+                "sign_action": "false",
             },
         )
 
@@ -263,14 +277,16 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "false",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "false",
+                "sign_action": "false",
             },
         )
 
     def test_classify_stdin_scripts_in_codeql_and_check_modes(self) -> None:
-        for path, expected_check_rust, expected_linux, expected_windows, expected_automation in (
-            ("scripts/check.ps1", "true", "false", "true", "true"),
-            ("scripts/check.sh", "true", "true", "false", "true"),
-            ("scripts/ci-scope.sh", "false", "false", "false", "true"),
+        for path, expected_check_rust, expected_linux, expected_windows, expected_automation, expected_cache_pruning in (
+            ("scripts/check.ps1", "true", "false", "true", "true", "true"),
+            ("scripts/check.sh", "true", "true", "false", "true", "true"),
+            ("scripts/ci-scope.sh", "false", "false", "false", "true", "false"),
         ):
             with self.subTest(path=path):
                 self.assertEqual(
@@ -284,6 +300,8 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": expected_automation,
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
+                        "sign_action": "false",
                     },
                 )
                 self.assertEqual(
@@ -297,6 +315,8 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": expected_automation,
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
+                        "sign_action": "false",
                     },
                 )
 
@@ -316,6 +336,8 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": "false",
                         "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
                     },
                 )
 
@@ -331,6 +353,8 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "true",
+                "sign_action": "true",
             },
         )
         self.assertEqual(
@@ -344,6 +368,8 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "true",
+                "sign_action": "true",
             },
         )
         self.assertEqual(
@@ -357,6 +383,8 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "false",
                 "m8_lab": "false",
+                "cache_pruning": "false",
+                "sign_action": "true",
             },
         )
         self.assertEqual(
@@ -370,8 +398,63 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "false",
                 "automation": "false",
                 "m8_lab": "false",
+                "cache_pruning": "false",
+                "sign_action": "false",
             },
         )
+        self.assertEqual(
+            self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="check"),
+            {
+                "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
+                "deps": "false",
+                "actions": "false",
+                "action_pins": "false",
+                "automation": "false",
+                "m8_lab": "false",
+                "cache_pruning": "false",
+                "sign_action": "false",
+            },
+        )
+        for conformance_path in (
+            "docs/m4/wire_table_data.py",
+            "docs/m5/test_proof_fixtures.py",
+            "docs/m6/test_local_baseline.py",
+            "docs/m7/wire-vectors/manifest.json",
+            "docs/m8/compatibility-manifest.json",
+        ):
+            with self.subTest(path=conformance_path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{conformance_path}\n", mode="check"),
+                    {
+                        "rust": "true",
+                        "linux_rust": "true",
+                        "windows_rust": "true",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                        "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
+                    },
+                )
+                self.assertEqual(
+                    self.run_classify_stdin(f"{conformance_path}\n", mode="codeql"),
+                    {
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                        "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
+                    },
+                )
 
     def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
         for path, expected_automation in (
@@ -399,10 +482,9 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(out["automation"], "true")
                 self.assertEqual(out["m8_lab"], "false")
 
-        for path, expected_check_rust in (
-            ("scripts/prune-gha-target-caches.py", "false"),
-            ("scripts/prune-target-cache.py", "true"),
-            ("scripts/restore-git-mtime.py", "false"),
+        for path, expected_check_rust, expected_cache_pruning in (
+            ("scripts/prune-gha-target-caches.py", "false", "true"),
+            ("scripts/prune-target-cache.py", "true", "true"),
         ):
             with self.subTest(cache_or_mtime_script=path):
                 self.assertEqual(
@@ -416,6 +498,8 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": "true",
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
+                        "sign_action": "false",
                     },
                 )
                 self.assertEqual(
@@ -429,22 +513,26 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": "true",
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
+                        "sign_action": "false",
                     },
                 )
 
         self.assertEqual(
             self.run_classify_stdin(
-                "scripts/restore-git-mtime.py\nREADME.md\n", mode="check"
+                "scripts/prune-target-cache.py\nREADME.md\n", mode="check"
             ),
             {
-                "rust": "false",
-                "linux_rust": "false",
-                "windows_rust": "false",
+                "rust": "true",
+                "linux_rust": "true",
+                "windows_rust": "true",
                 "deps": "false",
                 "actions": "false",
                 "action_pins": "false",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "true",
+                "sign_action": "false",
             },
         )
 
@@ -483,6 +571,8 @@ class CiScopeTest(unittest.TestCase):
                             "action_pins": "false",
                             "automation": "false",
                             "m8_lab": "true",
+                            "cache_pruning": "false",
+                            "sign_action": "false",
                         },
                     )
 
@@ -506,6 +596,8 @@ class CiScopeTest(unittest.TestCase):
                             "action_pins": "false",
                             "automation": "true",
                             "m8_lab": "false",
+                            "cache_pruning": "false",
+                            "sign_action": "false",
                         },
                     )
 
@@ -522,6 +614,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -532,6 +626,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -545,6 +641,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -555,6 +653,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -568,6 +668,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "true",
+                    "sign_action": "true",
                 },
                 {
                     "rust": "false",
@@ -578,6 +680,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "true",
+                    "sign_action": "true",
                 },
             ),
             (
@@ -591,6 +695,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -601,6 +707,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -614,6 +722,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -624,6 +734,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -637,6 +749,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "true",
@@ -647,6 +761,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -660,6 +776,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -670,6 +788,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -683,6 +803,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -693,6 +815,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -706,6 +830,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "false",
@@ -716,6 +842,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "true",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
             ),
             (
@@ -729,6 +857,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
                 {
                     "rust": "true",
@@ -739,6 +869,8 @@ class CiScopeTest(unittest.TestCase):
                     "action_pins": "false",
                     "automation": "true",
                     "m8_lab": "false",
+                    "cache_pruning": "false",
+                    "sign_action": "false",
                 },
             ),
         )
@@ -767,29 +899,30 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "true",
                 "automation": "false",
                 "m8_lab": "false",
+                "cache_pruning": "false",
+                "sign_action": "false",
             },
         )
 
     def test_classify_stdin_excluded_non_rust_paths_in_check_mode(self) -> None:
         excluded_cases = (
-            (".githooks/pre-commit", "false", "false", "true"),
-            (".githooks/pre-push", "false", "false", "true"),
-            (".github/dependabot.yml", "false", "false", "false"),
-            (".github/hooks/example.sh", "false", "false", "false"),
-            (".github/codeql/codeql-config.yml", "false", "false", "true"),
-            (".gitleaks.toml", "false", "false", "false"),
-            ("sidecars/sentry-telemetry/src/main.rs", "false", "false", "false"),
-            ("sidecars/sentry-telemetry/Cargo.toml", "true", "false", "false"),
-            ("scripts/check-action-pins.py", "false", "true", "true"),
-            ("scripts/diff-pe-summary.py", "false", "false", "true"),
-            ("scripts/install-hooks.ps1", "false", "false", "false"),
-            ("scripts/install-hooks.sh", "false", "false", "false"),
-            ("scripts/privacy-guard.py", "false", "false", "true"),
-            ("scripts/prune-gha-target-caches.py", "false", "false", "true"),
-            ("scripts/restore-git-mtime.py", "false", "false", "true"),
-            ("scripts/update-third-party-notice.py", "false", "false", "false"),
+            (".githooks/pre-commit", "false", "false", "true", "false"),
+            (".githooks/pre-push", "false", "false", "true", "false"),
+            (".github/dependabot.yml", "false", "false", "false", "false"),
+            (".github/hooks/example.sh", "false", "false", "false", "false"),
+            (".github/codeql/codeql-config.yml", "false", "false", "true", "false"),
+            (".gitleaks.toml", "false", "false", "false", "false"),
+            ("sidecars/sentry-telemetry/src/main.rs", "false", "false", "false", "false"),
+            ("sidecars/sentry-telemetry/Cargo.toml", "true", "false", "false", "false"),
+            ("scripts/check-action-pins.py", "false", "true", "true", "false"),
+            ("scripts/diff-pe-summary.py", "false", "false", "true", "false"),
+            ("scripts/install-hooks.ps1", "false", "false", "false", "false"),
+            ("scripts/install-hooks.sh", "false", "false", "false", "false"),
+            ("scripts/privacy-guard.py", "false", "false", "true", "false"),
+            ("scripts/prune-gha-target-caches.py", "false", "false", "true", "true"),
+            ("scripts/update-third-party-notice.py", "false", "false", "false", "false"),
         )
-        for path, expected_deps, expected_pins, expected_automation in excluded_cases:
+        for path, expected_deps, expected_pins, expected_automation, expected_cache_pruning in excluded_cases:
             with self.subTest(path=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="check"),
@@ -802,6 +935,8 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": expected_pins,
                         "automation": expected_automation,
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
+                        "sign_action": "false",
                     },
                 )
 
@@ -818,11 +953,11 @@ class CiScopeTest(unittest.TestCase):
 
     def test_classify_stdin_os_scoped_scripts_and_mixed_diffs(self) -> None:
         linux_only_paths = (
-            ("scripts/check.sh", "true"),
-            ("scripts/cargo-env.sh", "true"),
-            ("scripts/sccache-probe.sh", "false"),
+            ("scripts/check.sh", "true", "true"),
+            ("scripts/cargo-env.sh", "true", "false"),
+            ("scripts/sccache-probe.sh", "false", "false"),
         )
-        for path, expected_automation in linux_only_paths:
+        for path, expected_automation, expected_cache_pruning in linux_only_paths:
             with self.subTest(linux_only=path):
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="check"),
@@ -835,6 +970,8 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": expected_automation,
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
+                        "sign_action": "false",
                     },
                 )
 
@@ -849,6 +986,8 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "false",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "true",
+                "sign_action": "false",
             },
         )
 
@@ -866,13 +1005,15 @@ class CiScopeTest(unittest.TestCase):
                 "action_pins": "false",
                 "automation": "true",
                 "m8_lab": "false",
+                "cache_pruning": "true",
+                "sign_action": "false",
             },
         )
 
         # Shared runtime scripts and unknown files fail open to both OSes.
-        for path, expected_automation in (
-            ("scripts/prune-target-cache.py", "true"),
-            ("scripts/unclassified-new-helper.sh", "false"),
+        for path, expected_automation, expected_cache_pruning in (
+            ("scripts/prune-target-cache.py", "true", "true"),
+            ("scripts/unclassified-new-helper.sh", "false", "false"),
         ):
             with self.subTest(both_os=path):
                 self.assertEqual(
@@ -886,6 +1027,8 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": expected_automation,
                         "m8_lab": "false",
+                        "cache_pruning": expected_cache_pruning,
+                        "sign_action": "false",
                     },
                 )
 
@@ -956,6 +1099,8 @@ class CiScopeTest(unittest.TestCase):
                         "action_pins": "false",
                         "automation": "false",
                         "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
                     },
                 )
 
@@ -1109,7 +1254,7 @@ class CiScopeTest(unittest.TestCase):
             path.stem for path in automation_dir.glob("test_*.py") if path.is_file()
         )
         self.assertEqual(discovered, expected_discovered)
-        self.assertGreaterEqual(len(discovered), 16)
+        self.assertGreaterEqual(len(discovered), 15)
 
         targeted_cases = (
             (
@@ -1130,14 +1275,15 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
             ([".githooks/pre-commit"], ["test_githooks"]),
             (["scripts/cargo-env.sh"], ["test_githooks"]),
+            (["scripts/check.sh"], ["test_sparse_registry_config"]),
+            (["scripts/check.ps1"], ["test_check_ps1", "test_sparse_registry_config"]),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
             (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet"]),
             (["scripts/file-size-ratchet-baseline.json"], ["test_file_size_ratchet"]),
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
-            (["scripts/prune-target-cache.py"], ["test_prune_target_cache"]),
+            (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_prune_target_cache"]),
             (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
-            (["scripts/restore-git-mtime.py"], ["test_restore_git_mtime"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
             (["scripts/automation/pr_brief.py"], ["test_preflight"]),
             (["scripts/automation/review_check.py"], ["test_preflight"]),
@@ -1281,6 +1427,33 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(out["rust"], "true")
                 self.assertEqual(out["actions"], "false")
 
+    def test_classify_stdin_sign_action_paths(self) -> None:
+        for path in (
+            "actions/sign/action.yml",
+            "actions/sign/run.sh",
+            "actions/sign/README.md",
+            "crates/pqvcs-sign/src/main.rs",
+            "crates/pqvcs-sign/Cargo.toml",
+            "Cargo.toml",
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            ".github/workflows/check.yml",
+        ):
+            with self.subTest(sign_action_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["sign_action"], "true")
+
+        for path in (
+            "README.md",
+            "docs/onramp/README.md",
+            "crates/pqvcs-kernel/src/lib.rs",
+            ".github/workflows/gitleaks.yml",
+            "scripts/ci-scope.sh",
+        ):
+            with self.subTest(non_sign_action_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["sign_action"], "false")
+
     def test_schedule_and_workflow_dispatch_fail_open(self) -> None:
         repo, head = self.init_repo()
         for mode in ("check", "codeql"):
@@ -1296,13 +1469,15 @@ class CiScopeTest(unittest.TestCase):
                         mode=mode,
                     )
                     expected = (
-                        expected_check_outputs(True, True)
+                        expected_check_outputs(True, True, cache_pruning=True)
                         if mode == "check"
                         else {
                             "rust": "true",
                             "linux_rust": "true",
                             "windows_rust": "true",
                             "actions": "true",
+                            "cache_pruning": "true",
+                            "sign_action": "true",
                         }
                     )
                     self.assertEqual(out, expected)
@@ -1331,6 +1506,8 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "false",
                 "windows_rust": "false",
                 "actions": "false",
+                "cache_pruning": "false",
+                "sign_action": "false",
             },
         )
 
@@ -1351,6 +1528,8 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "true",
+                "cache_pruning": "true",
+                "sign_action": "true",
             },
         )
 
@@ -1371,6 +1550,8 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "true",
+                "cache_pruning": "true",
+                "sign_action": "true",
             },
         )
 
@@ -1391,6 +1572,8 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "true",
+                "cache_pruning": "true",
+                "sign_action": "true",
             },
         )
 
@@ -1419,6 +1602,8 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "false",
                 "windows_rust": "false",
                 "actions": "true",
+                "cache_pruning": "true",
+                "sign_action": "true",
             },
         )
 
@@ -1451,6 +1636,8 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "false",
                 "windows_rust": "false",
                 "actions": "true",
+                "cache_pruning": "true",
+                "sign_action": "true",
             },
         )
 
@@ -1464,6 +1651,8 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "false",
+                "cache_pruning": "false",
+                "sign_action": "false",
             },
         )
 
@@ -1480,6 +1669,8 @@ class CiScopeTest(unittest.TestCase):
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "true",
+                "cache_pruning": "true",
+                "sign_action": "true",
             },
         )
 
@@ -1516,7 +1707,7 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(forced, expected_check_outputs(True, True))
+        self.assertEqual(forced, expected_check_outputs(True, True, cache_pruning=True))
 
         # All-zero BASE_SHA fails open in check mode.
         zero_base = self.run_gha_mode(
@@ -1529,7 +1720,7 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(zero_base, expected_check_outputs(True, True))
+        self.assertEqual(zero_base, expected_check_outputs(True, True, cache_pruning=True))
 
     def test_check_mode_push_rust_and_check_workflow_edits(self) -> None:
         repo, base = self.init_repo()
@@ -1569,7 +1760,7 @@ class CiScopeTest(unittest.TestCase):
             },
             mode="check",
         )
-        self.assertEqual(wf_out, expected_check_outputs(True, True))
+        self.assertEqual(wf_out, expected_check_outputs(True, True, cache_pruning=True))
 
     def test_check_mode_gha_os_scoped_and_excluded_paths(self) -> None:
         repo, base = self.init_repo()
@@ -1609,7 +1800,9 @@ class CiScopeTest(unittest.TestCase):
                 },
                 mode="check",
             ),
-            expected_check_outputs(True, False, linux_rust=False, windows_rust=True),
+            expected_check_outputs(
+                True, False, linux_rust=False, windows_rust=True, cache_pruning=True
+            ),
         )
 
         # Linux-only script triggers only linux_rust.
@@ -1627,7 +1820,9 @@ class CiScopeTest(unittest.TestCase):
                 },
                 mode="check",
             ),
-            expected_check_outputs(True, False, linux_rust=True, windows_rust=False),
+            expected_check_outputs(
+                True, False, linux_rust=True, windows_rust=False, cache_pruning=True
+            ),
         )
 
         # Cumulative diff across both scripts sets both OS flags.
@@ -1641,7 +1836,9 @@ class CiScopeTest(unittest.TestCase):
                 },
                 mode="check",
             ),
-            expected_check_outputs(True, False, linux_rust=True, windows_rust=True),
+            expected_check_outputs(
+                True, False, linux_rust=True, windows_rust=True, cache_pruning=True
+            ),
         )
 
     def test_check_mode_gha_policy_only_changes_trigger_rust_for_linux_static(self) -> None:
@@ -1877,6 +2074,8 @@ elif "files" in payload:
                         "linux_rust": "true",
                         "windows_rust": "true",
                         "actions": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
                     }
                 )
                 self.assertEqual(out, expected)
@@ -1957,6 +2156,8 @@ elif "files" in payload:
                 "linux_rust": "true",
                 "windows_rust": "true",
                 "actions": "true",
+                "cache_pruning": "true",
+                "sign_action": "true",
             },
         )
 
@@ -2071,6 +2272,8 @@ elif "files" in payload:
                         "linux_rust": "false",
                         "windows_rust": "false",
                         "actions": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
                     }
                 )
                 self.assertEqual(clean_docs, expected_clean)
@@ -2148,7 +2351,7 @@ elif "files" in payload:
             with self.subTest(case=label):
                 config_path.write_text(json.dumps(cfg), encoding="utf-8")
                 out = self.run_gha_mode(repo, base_env, mode="check")
-                self.assertEqual(out, expected_check_outputs(True, True))
+                self.assertEqual(out, expected_check_outputs(True, True, cache_pruning=True))
 
         # Shallow checkout where compare API reports status == "ahead" with docs-only files skips.
         config_path.write_text(
@@ -2225,8 +2428,8 @@ elif "files" in payload:
         named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
         self.assertEqual(
             len(named),
-            4,
-            f"expected four Windows compile jobs to pass -ActiveUnitsFile, got: {invocations}",
+            3,
+            f"expected three Windows compile jobs to pass -ActiveUnitsFile, got: {invocations}",
         )
         for line in named:
             self.assertIn(
@@ -2237,7 +2440,6 @@ elif "files" in payload:
 
         compile_jobs = (
             "windows_build",
-            "windows_fault_build",
             "windows_static",
             "windows_secondary",
         )
@@ -2286,7 +2488,7 @@ elif "files" in payload:
             "run: scripts/ci-scope.sh",
         )
 
-        for job_name in ("linux_scope", "windows_scope"):
+        for job_name in ("scope",):
             with self.subTest(job=job_name):
                 job_match = re.search(
                     rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
@@ -2342,52 +2544,56 @@ elif "files" in payload:
             assert match is not None
             return match.group(1)
 
+        scope_block = job_block("scope")
         self.assertIn(
             "linux_rust: ${{ steps.scope.outputs.linux_rust }}",
-            job_block("linux_scope"),
+            scope_block,
         )
         self.assertIn(
             "windows_rust: ${{ steps.scope.outputs.windows_rust }}",
-            job_block("windows_scope"),
+            scope_block,
         )
 
         for job_name in ("linux_build", "linux_static", "linux_secondary", "linux_shard"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
-                    "if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true'",
+                    "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
                     job_block(job_name),
                 )
 
         for job_name in (
             "windows_build",
-            "windows_fault_build",
             "windows_static",
             "windows_secondary",
-            "windows_fault",
             "windows_shard",
         ):
             with self.subTest(windows_job=job_name):
                 self.assertIn(
-                    "if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true'",
+                    "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'",
                     job_block(job_name),
                 )
 
         linux_gate = job_block("linux")
         self.assertIn(
-            "LINUX_SCOPE_LINUX_RUST: ${{ needs.linux_scope.outputs.linux_rust }}",
+            "SCOPE_LINUX_RUST: ${{ needs.scope.outputs.linux_rust }}",
             linux_gate,
         )
-        self.assertNotIn("needs.linux_scope.outputs.rust", linux_gate)
+        self.assertNotIn("needs.scope.outputs.rust", linux_gate)
 
         windows_gate = job_block("windows")
         self.assertIn(
-            "WINDOWS_SCOPE_WINDOWS_RUST: ${{ needs.windows_scope.outputs.windows_rust }}",
+            "SCOPE_WINDOWS_RUST: ${{ needs.scope.outputs.windows_rust }}",
             windows_gate,
         )
-        self.assertNotIn("needs.windows_scope.outputs.rust", windows_gate)
+        self.assertNotIn("needs.scope.outputs.rust", windows_gate)
 
-    def test_check_workflow_runs_linux_automation_in_parallel_with_linux_scope(self) -> None:
+    def test_check_workflow_runs_linux_automation_in_parallel_with_scope(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        self.assertIsNone(
+            re.search(r"^  (linux_scope|windows_scope):\n", workflow_text, flags=re.MULTILINE),
+            "check.yml should not define duplicate linux_scope or windows_scope jobs",
+        )
 
         def job_body(job_name: str) -> str:
             match = re.search(
@@ -2399,7 +2605,7 @@ elif "files" in payload:
             assert match is not None
             return match.group(1)
 
-        scope_body = job_body("linux_scope")
+        scope_body = job_body("scope")
         for omitted_step in (
             "Test worker helpers",
             "Test M8 lab harness",
@@ -2408,7 +2614,7 @@ elif "files" in payload:
             self.assertNotIn(
                 omitted_step,
                 scope_body,
-                f"linux_scope must not run {omitted_step!r}",
+                f"scope must not run {omitted_step!r}",
             )
         self.assertIn("fetch-depth: 1", scope_body)
         self.assertNotIn(
@@ -2427,7 +2633,7 @@ elif "files" in payload:
         )
         self.assertIsNone(
             re.search(r"^    needs:", auto_body, flags=re.MULTILINE),
-            "linux_automation must not declare needs so it runs in parallel with linux_scope",
+            "linux_automation must not declare needs so it runs in parallel with scope",
         )
         self.assertIn(
             "fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}",
@@ -2460,10 +2666,17 @@ elif "files" in payload:
         self.assertIsNotNone(needs_match, "missing needs list in linux job")
         assert needs_match is not None
         needs_jobs = [item.strip() for item in needs_match.group(1).split(",")]
+        self.assertIn("scope", needs_jobs)
         self.assertIn("linux_automation", needs_jobs)
         self.assertIn(
             "LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}",
             {line.strip() for line in linux_body.splitlines()},
+        )
+
+        windows_body = job_body("windows")
+        self.assertIn(
+            "needs: [scope, windows_build, windows_static, windows_secondary, windows_shard]",
+            windows_body,
         )
 
         gate_run_match = re.search(
@@ -2483,14 +2696,18 @@ elif "files" in payload:
             (
                 "draft_pr_skips_automation_and_rust",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "true",
-                    "LINUX_SCOPE_LINUX_RUST": "",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "true",
+                    "SCOPE_LINUX_RUST": "",
+                    "SCOPE_ACTIONS": "",
+                    "SCOPE_SIGN_ACTION": "",
                     "LINUX_AUTOMATION_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -2498,29 +2715,113 @@ elif "files" in payload:
             (
                 "non_rust_ready_pr_passes_when_automation_succeeds",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
             ),
             (
+                "non_rust_sign_action_pr_passes_when_sign_action_succeeds",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "true",
+                    "SCOPE_SIGN_ACTION": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "success",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "success",
+                },
+                0,
+                "verify=false",
+            ),
+            (
+                "non_rust_sign_action_pr_fails_when_sign_action_skipped",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "true",
+                    "SCOPE_SIGN_ACTION": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "success",
+                },
+                1,
+                None,
+            ),
+            (
+                "non_rust_actions_pr_fails_when_verify_proof_action_skipped",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "true",
+                    "SCOPE_SIGN_ACTION": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "success",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
+                "non_rust_sign_action_pr_fails_when_sign_action_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "failure",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
                 "non_rust_ready_pr_fails_when_automation_fails",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "failure",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2528,14 +2829,18 @@ elif "files" in payload:
             (
                 "non_rust_ready_pr_fails_when_automation_cancelled",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "cancelled",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2543,52 +2848,110 @@ elif "files" in payload:
             (
                 "non_rust_ready_pr_fails_when_automation_skipped",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
                     "LINUX_AUTOMATION_RESULT": "skipped",
                     "LINUX_BUILD_RESULT": "skipped",
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
             ),
             (
-                "rust_ready_pr_passes_when_all_succeed",
+                "rust_ready_pr_passes_when_all_succeed_and_sign_action_skipped",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_FAULT": "true",
-                    "LINUX_SCOPE_NO_DEFAULT": "true",
-                    "LINUX_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
+                    "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
             ),
             (
+                "rust_and_sign_action_pr_passes_when_all_succeed",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "true",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
+                    "SCOPE_E5": "true",
+                    "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "success",
+                    "LINUX_STATIC_RESULT": "success",
+                    "LINUX_SECONDARY_RESULT": "success",
+                    "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "success",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                0,
+                "verify=true",
+            ),
+            (
+                "rust_and_sign_action_pr_fails_when_sign_action_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "true",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
+                    "SCOPE_E5": "true",
+                    "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "success",
+                    "LINUX_STATIC_RESULT": "success",
+                    "LINUX_SECONDARY_RESULT": "success",
+                    "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "failure",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                },
+                1,
+                None,
+            ),
+            (
                 "rust_ready_pr_fails_when_automation_fails",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_FAULT": "true",
-                    "LINUX_SCOPE_NO_DEFAULT": "true",
-                    "LINUX_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
+                    "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection","E5"]',
                     "LINUX_AUTOMATION_RESULT": "failure",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2604,7 +2967,7 @@ elif "files" in payload:
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(
-                        ["bash", "-e", "-c", gate_script],
+                        [BASH, "-e", "-c", gate_script],
                         env=env,
                         text=True,
                         capture_output=True,
@@ -2620,6 +2983,74 @@ elif "files" in payload:
                         self.assertEqual(output_text, "")
                     else:
                         self.assertEqual(output_text, expected_verify)
+
+    def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        scope_body = job_body("scope")
+        self.assertIn("actions: ${{ steps.scope.outputs.actions }}", scope_body)
+        self.assertIn("sign_action: ${{ steps.scope.outputs.sign_action }}", scope_body)
+
+        sign_body = job_body("linux_sign_action")
+        sign_lines = {line.strip() for line in sign_body.splitlines()}
+        self.assertIn("runs-on: ubuntu-latest", sign_lines)
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.actions == 'true' || needs.scope.outputs.sign_action == 'true')",
+            sign_lines,
+        )
+        self.assertNotIn("contents: write", sign_body)
+        self.assertIn("uses: ./actions/setup-rust-toolchain", sign_lines)
+        self.assertIn("uses: ./actions/sign", sign_lines)
+        self.assertIn("upload: none", sign_lines)
+        self.assertIn('echo "::add-mask::$key"', sign_body)
+        self.assertIn(
+            'cargo run --locked -q -p pqvcs-sign -- keygen --profile default --out "$key_file"',
+            sign_body,
+        )
+
+        linux_body = job_body("linux")
+        needs_match = re.search(r"^    needs:\s*\[([^\]]+)\]", linux_body, flags=re.MULTILINE)
+        self.assertIsNotNone(needs_match, "missing needs list in linux job")
+        assert needs_match is not None
+        needs_jobs = [item.strip() for item in needs_match.group(1).split(",")]
+        self.assertIn("linux_sign_action", needs_jobs)
+        self.assertIn("linux_verify_proof_action", needs_jobs)
+
+    def test_check_workflow_linux_verify_proof_action_smoke_job(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        verify_body = job_body("linux_verify_proof_action")
+        verify_lines = {line.strip() for line in verify_body.splitlines()}
+        self.assertIn("runs-on: ubuntu-latest", verify_lines)
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.actions == 'true'",
+            verify_lines,
+        )
+        self.assertNotIn("contents: write", verify_body)
+        self.assertIn("uses: ./actions/setup-rust-toolchain", verify_lines)
+        self.assertIn("uses: ./actions/verify-proof", verify_lines)
+        self.assertIn("pqvcs/proof-verify-result/v1", verify_body)
+        self.assertIn("pqvcs/proof-refusal/v1", verify_body)
 
     def test_codeql_workflow_scope_job_passes_push_env_inputs(self) -> None:
         workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")
@@ -2719,6 +3150,153 @@ elif "files" in payload:
         ):
             self.assertIn(expected, config_lines)
 
+    def test_classify_stdin_cache_pruning_scope(self) -> None:
+        trigger_paths = (
+            ".github/workflows/check.yml",
+            "scripts/check.ps1",
+            "scripts/check.sh",
+            "scripts/prune-target-cache.py",
+            "scripts/prune-gha-target-caches.py",
+        )
+        for path in trigger_paths:
+            with self.subTest(trigger_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["cache_pruning"], "true")
+
+        non_trigger_paths = (
+            "crates/pqvcs-kernel/src/lib.rs",
+            "crates/pqvcs-cli/src/main.rs",
+            "docs/architecture.md",
+            "scripts/ci-scope.sh",
+            "scripts/restore-git-mtime.py",
+            ".github/workflows/codeql.yml",
+        )
+        for path in non_trigger_paths:
+            with self.subTest(non_trigger_path=path):
+                out = self.run_classify_stdin(f"{path}\n", mode="check")
+                self.assertEqual(out["cache_pruning"], "false")
+
+        # Empty input fails open to cache_pruning=true.
+        self.assertEqual(self.run_classify_stdin("", mode="check")["cache_pruning"], "true")
+
+    def test_check_workflow_scoped_cache_pruning_dry_run_contract(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def get_job_body(job_name: str) -> str:
+            job_match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+            assert job_match is not None
+            return job_match.group(1)
+
+        # Scope job must expose cache_pruning.
+        scope_body = get_job_body("scope")
+        self.assertIn(
+            "cache_pruning: ${{ steps.scope.outputs.cache_pruning }}",
+            scope_body,
+            "scope must expose cache_pruning output",
+        )
+
+        # All six compile jobs must run Prepare & Prune on PRs with cache_pruning == 'true'
+        # in --dry-run mode, while keeping Save target cache strictly main-push-only.
+        compile_jobs = (
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "windows_build",
+            "windows_static",
+            "windows_secondary",
+        )
+        for job_name in compile_jobs:
+            with self.subTest(compile_job=job_name):
+                body = get_job_body(job_name)
+                pr_clause = (
+                    "(github.event_name == 'pull_request' && "
+                    "needs.scope.outputs.cache_pruning == 'true')"
+                )
+
+                prep_match = re.search(
+                    r"^      - name: Prepare target cache pruning\n(.*?)(?=^      - |\Z)",
+                    body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(prep_match, f"{job_name} missing Prepare target cache pruning")
+                assert prep_match is not None
+                self.assertIn(pr_clause, prep_match.group(1))
+                self.assertIn("--prepare", prep_match.group(1))
+                if job_name.startswith("windows_"):
+                    self.assertIn("CARGO_ACTIVE_UNITS_FILE=", prep_match.group(1))
+
+                prune_match = re.search(
+                    r"^      - name: Prune stale target artifacts\n(.*?)(?=^      - |\Z)",
+                    body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(prune_match, f"{job_name} missing Prune stale target artifacts")
+                assert prune_match is not None
+                self.assertIn(pr_clause, prune_match.group(1))
+                self.assertIn("--dry-run", prune_match.group(1))
+
+                save_match = re.search(
+                    r"^      - name: Save target cache\n(.*?)(?=^      - |\Z)",
+                    body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(save_match, f"{job_name} missing Save target cache")
+                assert save_match is not None
+                save_if = next(
+                    (
+                        line.strip()
+                        for line in save_match.group(1).splitlines()
+                        if line.strip().startswith("if:")
+                    ),
+                    "",
+                )
+                self.assertEqual(
+                    save_if,
+                    "if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true'",
+                )
+
+        # Read-only PR dry-run cache pruning job must not request actions: write.
+        dry_run_body = get_job_body("prune_target_caches_dry_run")
+        self.assertIn(
+            "if: github.event_name == 'pull_request' && needs.scope.outputs.skip != 'true' && needs.scope.outputs.cache_pruning == 'true'",
+            dry_run_body,
+        )
+        perm_match = re.search(
+            r"^    permissions:\n(.*?)(?=^    [A-Za-z0-9_-]+:|\Z)",
+            dry_run_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(perm_match)
+        assert perm_match is not None
+        perm_lines = {
+            line.strip() for line in perm_match.group(1).splitlines() if line.strip()
+        }
+        self.assertEqual(
+            perm_lines,
+            {"actions: read", "contents: read", "pull-requests: read"},
+        )
+        self.assertNotIn("actions: write", dry_run_body)
+        self.assertIn(
+            "python3 scripts/prune-gha-target-caches.py --ref refs/heads/main --keep 1 --dry-run",
+            dry_run_body,
+        )
+
+        # Live prune_target_caches job must remain push-to-main only.
+        live_prune_body = get_job_body("prune_target_caches")
+        self.assertIn(
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            live_prune_body,
+        )
+
+        # Linux aggregator must depend on and enforce prune_target_caches_dry_run.
+        linux_body = get_job_body("linux")
+        self.assertIn("prune_target_caches_dry_run", linux_body)
+
     def init_workspace_repo(self) -> tuple[Path, str]:
         repo, _ = self.init_repo()
         shutil.copy2(ROOT.joinpath("Cargo.toml"), repo / "Cargo.toml")
@@ -2778,6 +3356,7 @@ elif "files" in payload:
                     expected_check_outputs(
                         True,
                         False,
+                        sign_action=any(p.startswith("crates/pqvcs-sign/") for p in rel_paths),
                         fault=exp_fault,
                         no_default=exp_no_default,
                         e5=exp_e5,
@@ -2822,6 +3401,7 @@ elif "files" in payload:
                     expected_check_outputs(
                         True,
                         False,
+                        sign_action=False,
                         fault=False,
                         no_default=False,
                         e5=True,
@@ -2831,20 +3411,20 @@ elif "files" in payload:
     def test_check_mode_pr_fail_closed_triggers_and_graph_errors(self) -> None:
         repo, base = self.init_workspace_repo()
         fail_closed_cases = (
-            ("root_cargo_toml", "Cargo.toml", False, True, True),
-            ("cargo_lock", "Cargo.lock", False, True, True),
-            ("rust_toolchain", "rust-toolchain.toml", False, True, True),
-            ("cargo_config", ".cargo/config.toml", False, True, True),
-            ("deny_toml", "deny.toml", False, True, True),
-            ("supply_chain", "supply-chain/approved-graph.toml", False, True, True),
-            ("check_sh", "scripts/check.sh", False, True, False),
-            ("check_ps1", "scripts/check.ps1", False, False, True),
-            ("check_workflow", ".github/workflows/check.yml", True, True, True),
-            ("sidecar_other", "sidecars/other/src/main.rs", False, True, True),
-            ("unknown_crate_dir", "crates/pqvcs-unknown/src/lib.rs", False, True, True),
-            ("unknown_top_level", "new-top-level/file.txt", False, True, True),
+            ("root_cargo_toml", "Cargo.toml", False, True, True, False),
+            ("cargo_lock", "Cargo.lock", False, True, True, False),
+            ("rust_toolchain", "rust-toolchain.toml", False, True, True, False),
+            ("cargo_config", ".cargo/config.toml", False, True, True, False),
+            ("deny_toml", "deny.toml", False, True, True, False),
+            ("supply_chain", "supply-chain/approved-graph.toml", False, True, True, False),
+            ("check_sh", "scripts/check.sh", False, True, False, True),
+            ("check_ps1", "scripts/check.ps1", False, False, True, True),
+            ("check_workflow", ".github/workflows/check.yml", True, True, True, True),
+            ("sidecar_other", "sidecars/other/src/main.rs", False, True, True, False),
+            ("unknown_crate_dir", "crates/pqvcs-unknown/src/lib.rs", False, True, True, False),
+            ("unknown_top_level", "new-top-level/file.txt", False, True, True, False),
         )
-        for idx, (label, rel_path, exp_actions, exp_linux_rust, exp_windows_rust) in enumerate(fail_closed_cases):
+        for idx, (label, rel_path, exp_actions, exp_linux_rust, exp_windows_rust, exp_cache_pruning) in enumerate(fail_closed_cases):
             with self.subTest(case=label):
                 git(repo, "checkout", "-B", f"fc-{idx}", base)
                 target = repo / rel_path
@@ -2873,6 +3453,13 @@ elif "files" in payload:
                         exp_actions,
                         linux_rust=exp_linux_rust,
                         windows_rust=exp_windows_rust,
+                        cache_pruning=exp_cache_pruning,
+                        sign_action=rel_path in {
+                            "Cargo.toml",
+                            "Cargo.lock",
+                            "rust-toolchain.toml",
+                            ".github/workflows/check.yml",
+                        },
                         fault=True,
                         no_default=True,
                         e5=True,
@@ -2960,7 +3547,10 @@ elif "files" in payload:
                     },
                     mode="check",
                 )
-                self.assertEqual(out, expected_check_outputs(True, True, fault=True, no_default=True, e5=True))
+                self.assertEqual(
+                    out,
+                    expected_check_outputs(True, True, cache_pruning=True, fault=True, no_default=True, e5=True),
+                )
 
     def test_check_workflow_secondary_lane_gating_and_gate_contracts(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -2975,49 +3565,37 @@ elif "files" in payload:
             assert match is not None
             return match.group(1)
 
-        linux_scope = job_body("linux_scope")
+        scope_body = job_body("scope")
         for expected in (
             "fault: ${{ steps.scope.outputs.fault }}",
             "no_default: ${{ steps.scope.outputs.no_default }}",
             "e5: ${{ steps.scope.outputs.e5 }}",
             "linux_secondary_lanes: ${{ steps.scope.outputs.linux_secondary_lanes }}",
-        ):
-            self.assertIn(expected, linux_scope)
-
-        windows_scope = job_body("windows_scope")
-        for expected in (
-            "fault: ${{ steps.scope.outputs.fault }}",
-            "no_default: ${{ steps.scope.outputs.no_default }}",
-            "e5: ${{ steps.scope.outputs.e5 }}",
             "windows_secondary_lanes: ${{ steps.scope.outputs.windows_secondary_lanes }}",
         ):
-            self.assertIn(expected, windows_scope)
+            self.assertIn(expected, scope_body)
 
         linux_secondary = job_body("linux_secondary")
         self.assertIn(
-            "if: needs.linux_scope.outputs.skip != 'true' && needs.linux_scope.outputs.linux_rust == 'true' && (needs.linux_scope.outputs.fault == 'true' || needs.linux_scope.outputs.no_default == 'true' || needs.linux_scope.outputs.e5 == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
             linux_secondary,
         )
         self.assertIn(
-            "lane: ${{ fromJSON(needs.linux_scope.outputs.linux_secondary_lanes || '[]') }}",
+            "lane: ${{ fromJSON(needs.scope.outputs.linux_secondary_lanes || '[]') }}",
             linux_secondary,
         )
 
         windows_secondary = job_body("windows_secondary")
         self.assertIn(
-            "if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && (needs.windows_scope.outputs.no_default == 'true' || needs.windows_scope.outputs.e5 == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
             windows_secondary,
         )
         self.assertIn(
-            "lane: ${{ fromJSON(needs.windows_scope.outputs.windows_secondary_lanes || '[]') }}",
+            "lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}",
             windows_secondary,
         )
-
-        for job_name in ("windows_fault_build", "windows_fault"):
-            self.assertIn(
-                "if: needs.windows_scope.outputs.skip != 'true' && needs.windows_scope.outputs.windows_rust == 'true' && needs.windows_scope.outputs.fault == 'true'",
-                job_body(job_name),
-            )
+        for removed_job in ("windows_fault_build", "windows_fault"):
+            self.assertNotIn(f"\n  {removed_job}:\n", workflow_text)
 
         # Exercise check (linux) gate script with per-lane combinations.
         linux_gate_match = re.search(
@@ -3036,18 +3614,22 @@ elif "files" in payload:
             (
                 "all_secondary_disabled_and_skipped_passes_without_verify",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_FAULT": "false",
-                    "LINUX_SCOPE_NO_DEFAULT": "false",
-                    "LINUX_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": "[]",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -3055,18 +3637,22 @@ elif "files" in payload:
             (
                 "e5_only_succeeds_without_four_lane_verify",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_FAULT": "false",
-                    "LINUX_SCOPE_NO_DEFAULT": "false",
-                    "LINUX_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["E5"]',
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -3074,18 +3660,22 @@ elif "files" in payload:
             (
                 "e5_enabled_but_secondary_skipped_fails",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_FAULT": "false",
-                    "LINUX_SCOPE_NO_DEFAULT": "false",
-                    "LINUX_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "true",
                     "LINUX_SECONDARY_LANES": '["E5"]',
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -3093,18 +3683,22 @@ elif "files" in payload:
             (
                 "fault_and_no_default_enabled_verifies_evidence",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_FAULT": "true",
-                    "LINUX_SCOPE_NO_DEFAULT": "true",
-                    "LINUX_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "true",
+                    "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection"]',
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
@@ -3112,18 +3706,22 @@ elif "files" in payload:
             (
                 "missing_scope_flags_fail_closed",
                 {
-                    "LINUX_SCOPE_RESULT": "success",
-                    "LINUX_SCOPE_SKIP": "false",
-                    "LINUX_SCOPE_LINUX_RUST": "true",
-                    "LINUX_SCOPE_FAULT": "",
-                    "LINUX_SCOPE_NO_DEFAULT": "",
-                    "LINUX_SCOPE_E5": "",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_ACTIONS": "false",
+                    "SCOPE_SIGN_ACTION": "false",
+                    "SCOPE_FAULT": "",
+                    "SCOPE_NO_DEFAULT": "",
+                    "SCOPE_E5": "",
                     "LINUX_SECONDARY_LANES": "",
                     "LINUX_AUTOMATION_RESULT": "success",
                     "LINUX_BUILD_RESULT": "success",
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -3139,7 +3737,7 @@ elif "files" in payload:
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(
-                        ["bash", "-e", "-c", linux_gate_script],
+                        [BASH, "-e", "-c", linux_gate_script],
                         env=env,
                         text=True,
                         capture_output=True,
@@ -3173,37 +3771,33 @@ elif "files" in payload:
             (
                 "all_secondary_disabled_and_skipped_passes",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 0,
             ),
             (
-                "e5_only_with_fault_skipped_passes",
+                "e5_only_with_fault_disabled_passes",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "true",
                     "WINDOWS_SECONDARY_LANES": '["E5"]',
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "success",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 0,
@@ -3211,56 +3805,67 @@ elif "files" in payload:
             (
                 "e5_enabled_but_windows_secondary_skipped_fails",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "true",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "true",
                     "WINDOWS_SECONDARY_LANES": '["E5"]',
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 1,
             ),
             (
-                "fault_enabled_but_fault_jobs_skipped_fails",
+                "fault_only_enabled_and_windows_secondary_succeeded_passes",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "true",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "true",
-                    "WINDOWS_SCOPE_E5": "true",
-                    "WINDOWS_SECONDARY_LANES": '["NoDefaultTests","E5"]',
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": '["FaultTests"]',
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "success",
-                    "WINDOWS_FAULT_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "success",
+                },
+                0,
+            ),
+            (
+                "fault_only_enabled_but_windows_secondary_skipped_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": '["FaultTests"]',
+                    "WINDOWS_BUILD_RESULT": "success",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 1,
             ),
             (
-                "fault_disabled_but_fault_job_failed_fails",
+                "all_secondary_disabled_but_windows_secondary_failed_fails",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
-                    "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "failure",
+                    "WINDOWS_SECONDARY_RESULT": "failure",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 1,
@@ -3268,20 +3873,18 @@ elif "files" in payload:
             (
                 "pr_without_full_ci_allows_skipped_windows_shard",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "EVENT_NAME": "pull_request",
                     "FULL_CI": "false",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "skipped",
                 },
                 0,
@@ -3289,20 +3892,18 @@ elif "files" in payload:
             (
                 "push_with_skipped_windows_shard_fails",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "false",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "false",
-                    "WINDOWS_SCOPE_E5": "false",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "false",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "EVENT_NAME": "push",
                     "FULL_CI": "false",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "skipped",
                 },
                 1,
@@ -3310,18 +3911,16 @@ elif "files" in payload:
             (
                 "missing_scope_flags_fail_closed",
                 {
-                    "WINDOWS_SCOPE_RESULT": "success",
-                    "WINDOWS_SCOPE_SKIP": "false",
-                    "WINDOWS_SCOPE_WINDOWS_RUST": "true",
-                    "WINDOWS_SCOPE_FAULT": "",
-                    "WINDOWS_SCOPE_NO_DEFAULT": "",
-                    "WINDOWS_SCOPE_E5": "",
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "",
+                    "SCOPE_NO_DEFAULT": "",
+                    "SCOPE_E5": "",
                     "WINDOWS_SECONDARY_LANES": "",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 1,
@@ -3333,7 +3932,7 @@ elif "files" in payload:
                 env = os.environ.copy()
                 env.update(env_overrides)
                 proc = subprocess.run(
-                    ["bash", "-e", "-c", windows_gate_script],
+                    [BASH, "-e", "-c", windows_gate_script],
                     env=env,
                     text=True,
                     capture_output=True,
@@ -3344,6 +3943,161 @@ elif "files" in payload:
                     expected_rc,
                     f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
                 )
+
+
+    def test_static_jobs_check_preinstalled_cargo_deny_before_cache(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        for job_name in ("linux_static", "windows_static"):
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                job_body = job_match.group(1)
+
+                preinstalled_pos = job_body.find("- name: Check preinstalled cargo-deny")
+                cache_pos = job_body.find("- name: Cache cargo-deny")
+                install_pos = job_body.find("- name: Install cargo-deny")
+                self.assertGreater(preinstalled_pos, -1)
+                self.assertGreater(cache_pos, preinstalled_pos)
+                self.assertGreater(install_pos, cache_pos)
+
+                cache_step = re.search(
+                    r"^      - name: Cache cargo-deny\n(.*?)(?=^      - |\Z)",
+                    job_body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(cache_step)
+                assert cache_step is not None
+                cache_lines = {line.strip() for line in cache_step.group(1).splitlines()}
+                self.assertIn("id: cargo_deny_cache", cache_lines)
+                self.assertIn(
+                    "if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'",
+                    cache_lines,
+                )
+
+                install_step = re.search(
+                    r"^      - name: Install cargo-deny\n(.*?)(?=^      - |\Z)",
+                    job_body,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(install_step)
+                assert install_step is not None
+                install_lines = {line.strip() for line in install_step.group(1).splitlines()}
+                self.assertIn(
+                    "if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'",
+                    install_lines,
+                )
+
+    def test_macos_rust_scope_and_workflow_contract(self) -> None:
+        cases = (
+            ("crates/pqvcs-cli/src/main.rs\n", "true"),
+            ("Cargo.toml\n", "true"),
+            ("Cargo.lock\n", "true"),
+            ("scripts/check.sh\n", "true"),
+            ("scripts/cargo-env.sh\n", "true"),
+            (".github/workflows/check.yml\n", "true"),
+            ("actions/setup-rust-toolchain/action.yml\n", "true"),
+            ("scripts/check.ps1\n", "false"),
+            ("scripts/sccache-probe.sh\n", "false"),
+            ("README.md\n", "false"),
+            ("docs/onramp/README.md\n", "false"),
+            ("", "true"),
+        )
+        for paths, expected_macos_rust in cases:
+            with self.subTest(paths=paths.strip() or "<empty>"):
+                out = self.run_classify_stdin(paths, mode="check", include_metadata=True)
+                self.assertEqual(out["macos_rust"], expected_macos_rust)
+
+        # In GHA check mode, deps=true (e.g. deny.toml) promotes macos_rust=true.
+        repo, base_sha = self.init_repo()
+        (repo / "deny.toml").write_text("# test\n", encoding="utf-8")
+        git(repo, "add", "deny.toml")
+        git(repo, "commit", "-m", "touch deny.toml")
+        head_sha = git(repo, "rev-parse", "HEAD")
+        gha_out = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": base_sha,
+                "HEAD_SHA": head_sha,
+            },
+            mode="check",
+            include_metadata=True,
+        )
+        self.assertEqual(gha_out["macos_rust"], "true")
+
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        scope_match = re.search(
+            r"^  scope:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(scope_match)
+        assert scope_match is not None
+        self.assertIn(
+            "macos_rust: ${{ steps.scope.outputs.macos_rust }}",
+            scope_match.group(1),
+        )
+
+        macos_match = re.search(
+            r"^  macos:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+            workflow_text,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(macos_match, "missing macos job in check.yml")
+        assert macos_match is not None
+        macos_body = macos_match.group(1)
+        self.assertIn("runs-on: macos-15", macos_body)
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'",
+            macos_body,
+        )
+        self.assertNotIn("mold", macos_body)
+        self.assertIn("--no-default-features", macos_body)
+        self.assertIn("--features fault-injection", macos_body)
+
+        toolchain_action = (
+            ROOT / "actions" / "setup-rust-toolchain" / "action.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("aarch64-apple-darwin", toolchain_action)
+        self.assertIn("x86_64-apple-darwin", toolchain_action)
+
+    def test_compile_jobs_disable_debuginfo(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        compile_jobs = (
+            "linux_build",
+            "linux_static",
+            "linux_secondary",
+            "windows_build",
+            "windows_static",
+            "windows_secondary",
+            "macos",
+        )
+        for job_name in compile_jobs:
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                job_body = job_match.group(1)
+
+                env_match = re.search(
+                    r"^    env:\n((?:      [^\n]*\n)*)",
+                    job_body,
+                    flags=re.MULTILINE,
+                )
+                self.assertIsNotNone(env_match, f"missing env block in job {job_name}")
+                assert env_match is not None
+                env_lines = {line.strip() for line in env_match.group(1).splitlines()}
+                self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
+                self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
 
 
 if __name__ == "__main__":

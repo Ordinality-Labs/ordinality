@@ -27,7 +27,7 @@ trap 'rm -rf "$tmp"' EXIT
 # The Stand_In_Gh, taken from the one copy in the CLI tests' helpers.
 mkdir -p "$tmp/stand-in/bin"
 sed -n '/^pub const STAND_IN_GH_SCRIPT: &str = r#"/,/^"#;$/p' \
-    crates/pqvcs-sign/tests/common/mod.rs | sed '1s/.*r#"//; $d' > "$tmp/stand-in/bin/gh-real"
+    crates/pqvcs-sign/src/test_utils.rs | sed '1s/.*r#"//; $d' > "$tmp/stand-in/bin/gh-real"
 cat > "$tmp/stand-in/bin/gh" <<'EOF'
 #!/bin/sh
 "$(dirname "$0")/gh-real" "$@"
@@ -55,7 +55,11 @@ if [ "${1-}" = release ] && [ "${2-}" = upload ]; then
             exit 1
         fi
         basename -- "$file" >> "$STAND_IN_GH_RECORD.upload-asset-names"
-        sha256sum -- "$file" | awk '{print $1}' >> "$STAND_IN_GH_RECORD.upload-sha256"
+        if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum -- "$file" | awk '{print $1}' >> "$STAND_IN_GH_RECORD.upload-sha256"
+        else
+            shasum -a 256 -- "$file" | awk '{print $1}' >> "$STAND_IN_GH_RECORD.upload-sha256"
+        fi
     done
 fi
 exit 0
@@ -66,6 +70,16 @@ if [ "$(PATH="$test_path" command -v gh)" != "$tmp/stand-in/bin/gh" ]; then
     echo "onramp-action-test: gh does not resolve to the Stand_In_Gh; refusing to run" >&2
     exit 1
 fi
+
+bash_bin="${BASH:-bash}"
+
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum -- "$1" | awk '{print $1}'
+    else
+        shasum -a 256 -- "$1" | awk '{print $1}'
+    fi
+}
 
 passed=0
 check() {
@@ -134,7 +148,7 @@ run_action() {
         INPUT_OUTPUT_DIR= \
         RELEASE_TAG= \
         "$@" \
-        bash "$root/actions/sign/run.sh"
+        "$bash_bin" "$root/actions/sign/run.sh"
 }
 
 run_validate_only() {
@@ -162,7 +176,7 @@ run_validate_only() {
         INPUT_OUTPUT_DIR= \
         RELEASE_TAG= \
         "$@" \
-        bash "$root/actions/sign/run.sh" --validate-only
+        "$bash_bin" "$root/actions/sign/run.sh" --validate-only
 }
 
 # The recorded gh calls, one per line: arguments, then the env line.
@@ -203,7 +217,7 @@ run_deferred_upload_notice() {
     cmd="$(sed -n 's/^::notice::.*attach them with: //p' "$log" | tail -n 1)"
     [ -n "$cmd" ] || return 1
     : > "$deferred_record"
-    (cd "$ws" && STAND_IN_GH_RECORD="$deferred_record" PATH="$test_path" bash -c "$cmd") > /dev/null 2>&1
+    (cd "$ws" && STAND_IN_GH_RECORD="$deferred_record" PATH="$test_path" "$bash_bin" -c "$cmd") > /dev/null 2>&1
 }
 deferred_notice_has_no_runner_temp() {
     local notice
@@ -305,7 +319,7 @@ group_hash_mark() {
     echo "hash" > "$ws/dist/app#1.zip"
     run_action INPUT_FILES='dist/app#1.zip' INPUT_OUTPUT_DIR='out#sigs' > "$log" 2>&1 || { cat "$log"; exit 1; }
     local expected
-    expected="$(sha256sum -- "$ws/out#sigs/app#1.zip.pqsig" | awk '{print $1}')"
+    expected="$(sha256_file "$ws/out#sigs/app#1.zip.pqsig")"
     check "the upload reads the # signature bytes" test "$(cat "$record.upload-sha256")" = "$expected"
     check "a # path uses an unambiguous path with the basename as label" bash -c '[[ "$1" == *"/app%231.zip.pqsig#app#1.zip.pqsig"* ]]' _ "$(calls)"
 }
@@ -467,7 +481,14 @@ declare -A pid_to_idx=()
 group_rc=()
 reap_one() {
     local done_pid="" rc=0 idx
-    wait -n -p done_pid || rc=$?
+    if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+        wait -n -p done_pid || rc=$?
+    else
+        for done_pid in "${!pid_to_idx[@]}"; do
+            break
+        done
+        wait "$done_pid" || rc=$?
+    fi
     idx="${pid_to_idx[$done_pid]}"
     group_rc[idx]="$rc"
     unset 'pid_to_idx[$done_pid]'
