@@ -1799,11 +1799,22 @@ if not fail_closed:
         $originalReplayBin = $env:ORD_M8_REPLAY_BIN
         try {
             if (-not $hadReplayBin -or [string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) {
-                $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Get-Location).Path "target" }
-                $ordCandidate = Join-Path (Join-Path $targetDir "debug") "ord.exe"
-                if (Test-Path -LiteralPath $ordCandidate -PathType Leaf) {
-                    $env:ORD_M8_REPLAY_BIN = $ordCandidate
+                $targetDir = if ($env:CARGO_TARGET_DIR) {
+                    if ([IO.Path]::IsPathRooted($env:CARGO_TARGET_DIR)) { $env:CARGO_TARGET_DIR } else { [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $env:CARGO_TARGET_DIR)) }
+                } else {
+                    Join-Path (Get-Location).Path "target"
                 }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                    Record-CargoJsonUnits "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-cli --bin ord }
+                } else {
+                    Step "cargo build (pqvcs-cli)" { cargo build @cargoWrapperArgs --locked -q -p pqvcs-cli --bin ord }
+                }
+                $ordExeName = if ($IsLinux -or $IsMacOS) { "ord" } else { "ord.exe" }
+                $ordCandidate = Join-Path (Join-Path $targetDir "debug") $ordExeName
+                if (-not (Test-Path -LiteralPath $ordCandidate -PathType Leaf)) {
+                    throw "Expected ord binary at $ordCandidate after cargo build -p pqvcs-cli --bin ord."
+                }
+                $env:ORD_M8_REPLAY_BIN = $ordCandidate
             }
             Step "conformance suites (docs/m8 binary)" { & $pythonCommand -m unittest docs/m8/test_qualification_cases.py }
         } finally {

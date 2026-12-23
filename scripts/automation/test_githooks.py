@@ -1777,7 +1777,7 @@ class GitHooksTest(unittest.TestCase):
 
         prev_sha = base_sha
         for rel_path, content, expects_automation in (
-            ("scripts/m8-check.py", "# m8 check update\n", False),
+            ("scripts/m8_matrix.py", "# m8 matrix update\n", False),
             (".gitleaks.toml", "# gitleaks config\n", False),
             (".githooks/pre-commit", (ROOT / ".githooks" / "pre-commit").read_text(encoding="utf-8") + "# note\n", True),
         ):

@@ -61,6 +61,14 @@ FAIL_CLOSED_PATTERNS = (
     "sidecars/*",
 )
 
+# Binary replay inputs exercised by the E5 lane (docs/m8/test_qualification_cases.py).
+E5_BINARY_REPLAY_PATTERNS = (
+    "docs/m8/test_qualification_cases.py",
+    "docs/m7/protected_journey_evidence.py",
+    "scripts/m8-check.py",
+    "scripts/m8_replay.py",
+)
+
 # Non-Rust documentation/automation paths that do not trigger fail-closed
 # secondary-lane expansion when paired with a scoped crate change.
 NON_RUST_ALLOWLIST_PATTERNS = (
@@ -346,6 +354,10 @@ def classify_secondary_lanes(repo_root: Path, paths: list[str]) -> dict[str, boo
     for path in cleaned:
         if _matches_any(path, FAIL_CLOSED_PATTERNS):
             return {"fault": True, "no_default": True, "e5": True}
+
+        if _matches_any(path, E5_BINARY_REPLAY_PATTERNS):
+            lanes["e5"] = True
+            continue
 
         if _matches_any(path, NON_RUST_ALLOWLIST_PATTERNS):
             continue
