@@ -1,23 +1,24 @@
 //! AT-C02/AT-C12 operations-automation coverage (M4 task 6.12).
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::closure_backup::ClosureBackupStore;
-use pqvcs_server_core::config::Profile;
-use pqvcs_server_core::offline_bundle::{
-    read_offline_capsule, stream_encode_capsule, OfflineBundleBudget, OfflineBundleChunkSink,
-    OfflineBundleInput, OfflineBundleSectionInput, SliceBundleBytes,
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::rec_codec::TypedId;
+use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_hosted::closure_backup::ClosureBackupStore;
+use pqvcs_server_hosted::closure_backup::{
+    BackupInstallOutcome, ClosureBackupError, RestoreOutcome,
 };
-use pqvcs_server_core::operations_automation::{
+use pqvcs_server_ops::operations_automation::{
     BackoffSleeper, CertainFloor, ExportDryRunReport, ExportOperation, ExportPreflightReport,
     FloorEvidence, OperationKind, OperationsAutomation, OperationsAutomationError,
     OperationsAutomationLimits, OperationsBackoffPolicy, OperationsFloorProbe,
     OperationsProbeError, RestoreDryRunReport, RestoreOperation, RestorePreflightReport,
     UncertainFloor,
 };
-use pqvcs_server_core::rec_codec::TypedId;
-use pqvcs_server_core::{
-    BackupInstallOutcome, ClosureBackupError, RestoreOutcome, StorageFailure, StorageFs,
-    StoragePath,
+use pqvcs_server_proofs::offline_bundle::{
+    read_offline_capsule, stream_encode_capsule, OfflineBundleBudget, OfflineBundleChunkSink,
+    OfflineBundleInput, OfflineBundleSectionInput, SliceBundleBytes,
 };
 use pqvcs_server_sim::SimStorageFs;
 
@@ -39,7 +40,7 @@ fn sha384(parts: &[&[u8]]) -> [u8; 48] {
 }
 
 fn restore_plan_digest(
-    preflight: &pqvcs_server_core::closure_backup::RestorePreflight,
+    preflight: &pqvcs_server_hosted::closure_backup::RestorePreflight,
 ) -> [u8; 48] {
     let generation = preflight.generation.to_be_bytes();
     let objects = (preflight.object_count as u64).to_be_bytes();
@@ -122,7 +123,7 @@ impl RealRestoreOperation {
         }
     }
 
-    fn input(&self) -> pqvcs_server_core::ClosureVerificationInput<'_> {
+    fn input(&self) -> pqvcs_server_hosted::closure_backup::ClosureVerificationInput<'_> {
         verification_input(&self.fixture, &ACCEPT_MARKERS, &self.receipts, &[])
     }
 
@@ -132,7 +133,7 @@ impl RealRestoreOperation {
 
     fn report(
         &self,
-        preflight: pqvcs_server_core::closure_backup::RestorePreflight,
+        preflight: pqvcs_server_hosted::closure_backup::RestorePreflight,
     ) -> RestorePreflightReport {
         RestorePreflightReport {
             manifest_validated: true,
@@ -476,7 +477,7 @@ fn export_bytes() -> Vec<u8> {
     sink.0
 }
 
-fn read_export_index(bytes: &[u8]) -> pqvcs_server_core::offline_bundle::OfflineCapsuleIndex {
+fn read_export_index(bytes: &[u8]) -> pqvcs_server_proofs::offline_bundle::OfflineCapsuleIndex {
     let mut readable = SliceBundleBytes::new(bytes);
     read_offline_capsule(
         &mut readable,
@@ -518,7 +519,7 @@ impl FileExportOperation {
             manifest_validated: true,
             closure_complete: true,
             strict_sections_complete: true,
-            pinned_hwm: pqvcs_server_core::group_boundary::Tuple {
+            pinned_hwm: pqvcs_server_ops::group_boundary::Tuple {
                 count: 7,
                 end: 700,
                 root: vec![0x51; 48],

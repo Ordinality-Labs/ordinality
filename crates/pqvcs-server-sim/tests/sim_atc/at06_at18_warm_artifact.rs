@@ -3,62 +3,62 @@
 
 use std::collections::BTreeSet;
 
-use pqvcs_server_core::artifact_export::{ArtifactExportScope, ArtifactExportSelector};
-use pqvcs_server_core::artifact_ingest::TAG as ARTIFACT_TAG;
-use pqvcs_server_core::artifact_ingest::{
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::config::ProfileSet;
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Ctx};
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::wire::{SignedHeader, ALG_COMPOSITE_RFC};
+use pqvcs_server_hosted::artifact_export::{ArtifactExportScope, ArtifactExportSelector};
+use pqvcs_server_hosted::artifact_ingest::TAG as ARTIFACT_TAG;
+use pqvcs_server_hosted::artifact_ingest::{
     decode_statement, role9_signing_input, ArtifactDestination, ArtifactSignatureVerifier,
 };
-use pqvcs_server_core::artifact_warm::{
+use pqvcs_server_hosted::artifact_warm::{
     verify_warm_artifact_evidence, WarmArtifactAuditInput, WarmArtifactAuditReport,
     WarmArtifactDependency, WarmArtifactError, WarmArtifactEvidence,
 };
-use pqvcs_server_core::authority_event::Body;
-use pqvcs_server_core::authority_event::{
+use pqvcs_server_identity::authority_event::Body;
+use pqvcs_server_identity::authority_event::{
     AuthorityEvent, EventType, Genesis, ProjectionBody, RootPackage,
 };
-use pqvcs_server_core::bootstrap_validator::ValidatedBootstrap;
-use pqvcs_server_core::capsule::{Id, SubjectKind};
-use pqvcs_server_core::certificate_lifecycle::{
+use pqvcs_server_identity::certificate_lifecycle::{
     typed_key_ids, CertificateLifecycle, RootPin, RootQLedger,
 };
-use pqvcs_server_core::checkpoint_v2::{CheckpointKind, CheckpointV2};
-use pqvcs_server_core::cold_trust::VerifiedColdTrust;
-use pqvcs_server_core::config::Profile;
-use pqvcs_server_core::config::ProfileSet;
-use pqvcs_server_core::endorsement::Package;
-use pqvcs_server_core::endorsement::Role;
-use pqvcs_server_core::external_pin::PinFile;
-use pqvcs_server_core::genesis_container::GenesisContainer;
-use pqvcs_server_core::id::Digest48;
-use pqvcs_server_core::locator::parse_canonical;
-use pqvcs_server_core::locator::Locator;
-use pqvcs_server_core::manifest_subject_replay::{ArtifactPromotionFacts, ReplayedSubject};
-use pqvcs_server_core::native_role_paths::{
-    NativeHeadRole, TrustedNativeHead, VerifiedNativeHead, VerifiedNativeRolePaths,
-};
-use pqvcs_server_core::note_time::{
-    PublicationNoteRole, VerifiedNoteTime, VerifiedPublicationNote,
-};
-use pqvcs_server_core::offline_bundle::{OfflineBundleBudget, OfflineBundleInput};
-use pqvcs_server_core::projected_carrier::CarrierKind;
-use pqvcs_server_core::proof_checkpoints::ProofCheckpointBudget;
-use pqvcs_server_core::proof_checkpoints::{ProofCheckpointDependency, ProofCheckpointPin};
-use pqvcs_server_core::proof_composition::ProofCompositionRequirements;
-use pqvcs_server_core::proof_composition::{ProofCompletion, ProofComposition, ProofSubjectPin};
-use pqvcs_server_core::proof_preimage::{DependencyCensus, ProofPreimageDictionary};
-use pqvcs_server_core::proof_preimage::{NativeHasher, PreimageForm, PreimageItem};
-use pqvcs_server_core::publication_roles::{VerifiedPublicationLeaf, VerifiedPublicationRoles};
-use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Ctx};
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::repo_binding::{HashAlgorithm, PayloadId, RepoBinding};
-use pqvcs_server_core::signer_roster::{Operator, Roster};
-use pqvcs_server_core::suffix_preimages::{PolicySnapshot, VerifiedHistory, WarmStart};
-use pqvcs_server_core::verify::{
+use pqvcs_server_identity::checkpoint_v2::{CheckpointKind, CheckpointV2};
+use pqvcs_server_identity::endorsement::Package;
+use pqvcs_server_identity::endorsement::Role;
+use pqvcs_server_identity::repo_binding::{HashAlgorithm, PayloadId, RepoBinding};
+use pqvcs_server_identity::verify::{
     ApprovalAssurance, AuthorizationStatus, FreshnessStatus, IntegrityStatus, LegacyUnbound,
     OrderStatus, RedactionStatus, StrictWitnessStatus, TimeTier, VerifierStatus,
     WitnessQuorumStatus,
 };
-use pqvcs_server_core::wire::{SignedHeader, ALG_COMPOSITE_RFC};
+use pqvcs_server_ops::locator::parse_canonical;
+use pqvcs_server_ops::locator::Locator;
+use pqvcs_server_proofs::bootstrap_validator::ValidatedBootstrap;
+use pqvcs_server_proofs::cold_trust::VerifiedColdTrust;
+use pqvcs_server_proofs::external_pin::PinFile;
+use pqvcs_server_proofs::genesis_container::GenesisContainer;
+use pqvcs_server_proofs::manifest_subject_replay::{ArtifactPromotionFacts, ReplayedSubject};
+use pqvcs_server_proofs::native_role_paths::{
+    NativeHeadRole, TrustedNativeHead, VerifiedNativeHead, VerifiedNativeRolePaths,
+};
+use pqvcs_server_proofs::note_time::{
+    PublicationNoteRole, VerifiedNoteTime, VerifiedPublicationNote,
+};
+use pqvcs_server_proofs::offline_bundle::{OfflineBundleBudget, OfflineBundleInput};
+use pqvcs_server_proofs::projected_carrier::CarrierKind;
+use pqvcs_server_proofs::proof_checkpoints::ProofCheckpointBudget;
+use pqvcs_server_proofs::proof_checkpoints::{ProofCheckpointDependency, ProofCheckpointPin};
+use pqvcs_server_proofs::proof_composition::ProofCompositionRequirements;
+use pqvcs_server_proofs::proof_composition::{ProofCompletion, ProofComposition, ProofSubjectPin};
+use pqvcs_server_proofs::proof_preimage::{DependencyCensus, ProofPreimageDictionary};
+use pqvcs_server_proofs::proof_preimage::{NativeHasher, PreimageForm, PreimageItem};
+use pqvcs_server_proofs::publication_roles::{VerifiedPublicationLeaf, VerifiedPublicationRoles};
+use pqvcs_server_proofs::suffix_preimages::{PolicySnapshot, VerifiedHistory, WarmStart};
+use pqvcs_wire::capsule::{Id, SubjectKind};
+use pqvcs_wire::signer_roster::{Operator, Roster};
 use std::collections::BTreeMap;
 
 const DOMAIN: [u8; 16] = [1; 16];
@@ -171,7 +171,7 @@ impl NativeHasher for TestHasher {
 
 fn statement(key: &Key, artifact: &TypedId) -> Vec<u8> {
     let mut out = ARTIFACT_TAG.to_vec();
-    put_b(&mut out, pqvcs_server_core::wire::PROFILE_STRICT_ID).unwrap();
+    put_b(&mut out, pqvcs_server_foundation::wire::PROFILE_STRICT_ID).unwrap();
     put_b(&mut out, ALG).unwrap();
     put_n(&mut out, 1).unwrap();
     put_b(&mut out, &key.signer).unwrap();
@@ -202,9 +202,9 @@ fn package(role: Role, signer: [u8; 48], signature: Vec<u8>) -> Package {
     }
 }
 
-fn encode_envelope(envelope: &pqvcs_server_core::envelope_v2::EnvelopeV2) -> Vec<u8> {
+fn encode_envelope(envelope: &pqvcs_server_ops::envelope_v2::EnvelopeV2) -> Vec<u8> {
     [
-        pqvcs_server_core::envelope_v2::TAG.to_vec(),
+        pqvcs_server_ops::envelope_v2::TAG.to_vec(),
         u64be(envelope.index),
         b32(&envelope.prev_entry_hash),
         b32(&envelope.entry_id),
@@ -249,7 +249,7 @@ fn pin_file() -> PinFile {
     PinFile {
         domain: DOMAIN,
         genesis: typed(0x10),
-        root_profile: pqvcs_server_core::wire::PROFILE_DEFAULT_ID.to_vec(),
+        root_profile: pqvcs_server_foundation::wire::PROFILE_DEFAULT_ID.to_vec(),
         root_alg,
         root_public,
         root_id,
@@ -284,14 +284,14 @@ fn roster() -> Roster {
     }
 }
 
-fn authority_roster() -> pqvcs_server_core::authority_event::Roster {
-    pqvcs_server_core::authority_event::Roster {
+fn authority_roster() -> pqvcs_server_identity::authority_event::Roster {
+    pqvcs_server_identity::authority_event::Roster {
         publication_log: [6; 16],
         origin: ORIGIN.to_vec(),
         epoch: 0,
         f: 0,
         q: 1,
-        operators: vec![pqvcs_server_core::authority_event::Operator {
+        operators: vec![pqvcs_server_identity::authority_event::Operator {
             id: [7; 16],
             note_verifier_keys: vec![b"note-key".to_vec()],
             strict_typed_pk: Vec::new(),
@@ -312,7 +312,7 @@ fn cold_trust() -> VerifiedColdTrust {
         root_key_bytes: root_public.clone(),
         root_key_id: root_id,
         region_tag: b"test-region".to_vec(),
-        recovery: pqvcs_server_core::authority_event::RecoveryPolicy {
+        recovery: pqvcs_server_identity::authority_event::RecoveryPolicy {
             mode: 1,
             threshold: 0,
             admin_required_at_enroll: 0,
@@ -354,7 +354,7 @@ fn cold_trust() -> VerifiedColdTrust {
         legacy_proofs: Vec::new(),
     };
     let first_binding = RepoBinding {
-        ctx: pqvcs_server_core::repo_binding::Ctx {
+        ctx: pqvcs_server_identity::repo_binding::Ctx {
             domain: DOMAIN,
             journal: JOURNAL,
             repo: REPO,
@@ -489,8 +489,8 @@ fn history() -> VerifiedHistory {
     }
 }
 
-fn parsed_note(tree_size: u64, fill: u8) -> pqvcs_server_core::note_time::ParsedPublicationNote {
-    pqvcs_server_core::note_time::ParsedPublicationNote {
+fn parsed_note(tree_size: u64, fill: u8) -> pqvcs_server_proofs::note_time::ParsedPublicationNote {
+    pqvcs_server_proofs::note_time::ParsedPublicationNote {
         note_text: vec![fill; 4],
         digest32: [fill; 32],
         origin: ORIGIN.to_vec(),
@@ -673,7 +673,7 @@ pub(crate) fn fixture() -> Fixture {
     let decoded = decode_statement(&payload, &ProfileSet::all()).expect("statement");
     let role9_input = role9_signing_input(&destination, &decoded, &payload).expect("role9 input");
     let role1_sig = Key::sign(&payload);
-    let envelope = pqvcs_server_core::envelope_v2::EnvelopeV2 {
+    let envelope = pqvcs_server_ops::envelope_v2::EnvelopeV2 {
         index: INDEX,
         prev_entry_hash: vec![0; 48],
         entry_id: subject_id.digest.clone(),
@@ -841,7 +841,7 @@ pub(crate) fn run(f: &Fixture) -> Result<WarmArtifactAuditReport, WarmArtifactEr
     let selector = selector(f);
     let sections = (1..=12u64)
         .map(
-            |kind| pqvcs_server_core::offline_bundle::OfflineBundleSectionInput {
+            |kind| pqvcs_server_proofs::offline_bundle::OfflineBundleSectionInput {
                 kind,
                 items: if kind == 6 {
                     vec![f.preimage_item.as_slice()]
@@ -1024,7 +1024,7 @@ fn cold_or_incomplete_evidence_never_exposes_successor() {
 #[test]
 fn mismatched_envelope_digest_or_destination_native_hash_is_refused() {
     let mut f = fixture();
-    let pqvcs_server_core::authority_event::Body::Projection(pb) =
+    let pqvcs_server_identity::authority_event::Body::Projection(pb) =
         &mut f.replayed.journal_event.body
     else {
         panic!("artifact projection")

@@ -492,8 +492,8 @@ impl Scan<'_> {
     /// missing, so the files it would keep out could come in, and the caller
     /// keeps the whole working copy as it was instead, as for an unreadable
     /// `.gitignore`.
-    fn add_excludes(&mut self, root: &Path, sor_dir: &Path) -> bool {
-        let Some(files) = git_excludes(root, sor_dir) else {
+    fn add_excludes(&mut self, root: &Path, ord_dir: &Path) -> bool {
+        let Some(files) = git_excludes(root, ord_dir) else {
             return true;
         };
         for (source, path) in &files {

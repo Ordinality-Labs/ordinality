@@ -3,25 +3,26 @@
 //! The hashes and signatures here are non-cryptographic test adapters. They
 //! exercise exact comparison and boundary dispatch only; they are not evidence.
 
-use pqvcs_server_core::endorsement::{Package, Role};
-use pqvcs_server_core::group_boundary::{Descriptor, StorageRole, Tuple};
-use pqvcs_server_core::id::Digest48;
-use pqvcs_server_core::land_receipt::{LandReceiptV1, ReceiptPin};
-use pqvcs_server_core::merkle_projection::LeafCut;
-use pqvcs_server_core::native_role_paths::{HistoricalInclusionNeed, HistoricalPathNeed};
-use pqvcs_server_core::object_role_closure::MarkerSignatureVerifier;
-use pqvcs_server_core::object_role_closure::{MarkerProofFacts, ObjectClosurePins};
-use pqvcs_server_core::proof_preimage::{
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_foundation::rec_codec::{put_id_list, HashAlg, TypedId};
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_hosted::closure_backup::{
+    BackupPaths, BoundaryMark, ClosureVerificationInput, CommittedPin, ReceiptSignatureVerifier,
+    RedactionFence, VerifiedCommittedFacts,
+};
+use pqvcs_server_identity::endorsement::{Package, Role};
+use pqvcs_server_ops::group_boundary::{Descriptor, StorageRole, Tuple};
+use pqvcs_server_ops::land_receipt::{LandReceiptV1, ReceiptPin};
+use pqvcs_server_ops::redacted::{CapsuleItem, CapsuleVariant};
+use pqvcs_server_proofs::merkle_projection::LeafCut;
+use pqvcs_server_proofs::native_role_paths::{HistoricalInclusionNeed, HistoricalPathNeed};
+use pqvcs_server_proofs::object_role_closure::MarkerSignatureVerifier;
+use pqvcs_server_proofs::object_role_closure::{MarkerProofFacts, ObjectClosurePins};
+use pqvcs_server_proofs::proof_preimage::{
     encode_section12_body, encode_section6_body, ClosurePayload, DependencyCensus, NativeHasher,
     PreimageForm, PreimageItem,
 };
-use pqvcs_server_core::rec_codec::{put_id_list, HashAlg, TypedId};
-use pqvcs_server_core::redacted::{CapsuleItem, CapsuleVariant};
-use pqvcs_server_core::{
-    BackupPaths, BoundaryMark, ClosureVerificationInput, CommittedPin, ReceiptSignatureVerifier,
-    RedactionFence, StoragePath, VerifiedCommittedFacts,
-};
-use pqvcs_server_core::{Profile, ProfileSet};
 
 pub const DOMAIN: [u8; 16] = [1; 16];
 pub const JOURNAL_LOG: [u8; 16] = [2; 16];
@@ -524,8 +525,11 @@ pub fn verification_input<'a>(
 }
 
 pub fn fixture_bundle(fixture: &ClosureFixture) -> TypedId {
-    let encoded = pqvcs_server_core::encode_backup_bundle(&fixture.pin, &fixture.capsule_bytes)
-        .expect("fixture backup bundle");
+    let encoded = pqvcs_server_hosted::closure_backup::encode_backup_bundle(
+        &fixture.pin,
+        &fixture.capsule_bytes,
+    )
+    .expect("fixture backup bundle");
     TypedId {
         alg: HashAlg::Sha384,
         digest: fake_hash(HashAlg::Sha384, &encoded),

@@ -1,16 +1,17 @@
 //! Shared delivery-group, journal frame, and request-intent fixtures for `pqvcs-server-sim` tests.
 
 use crate::SimFs;
-use pqvcs_server_core::delivery_predicate::VerifiedFinalityCursor;
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::group_boundary::{crc32c, Descriptor, StorageRole, Tuple};
-use pqvcs_server_core::group_install::{
+use pqvcs_server_admission::delivery_predicate::VerifiedFinalityCursor;
+use pqvcs_server_admission::group_install::{
     GroupInstallInput, GroupInstaller, GroupPaths, JournalRootVerifier, MerkleFrontier,
     Rfc9162FrontierVerifier,
 };
-use pqvcs_server_core::log_bootstrap::{LogBootstrap, LogBootstrapPaths};
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::{RequestIntent, RequestScope, RequestToken, StoragePath};
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_governance::request_index::{RequestIntent, RequestScope, RequestToken};
+use pqvcs_server_ops::envelope_v2::NativeHash;
+use pqvcs_server_ops::group_boundary::{crc32c, Descriptor, StorageRole, Tuple};
+use pqvcs_server_ops::log_bootstrap::{LogBootstrap, LogBootstrapPaths};
 
 use super::helpers::root_of;
 
@@ -154,18 +155,18 @@ macro_rules! delegate_recover_preseal {
     (none) => {
         fn recover_preseal(
             &mut self,
-            _request_id: pqvcs_server_core::SignRequestId,
-            _payload: &pqvcs_server_core::PresealPayload,
-        ) -> Result<Option<pqvcs_server_core::VerifiedPackage>, pqvcs_server_core::SignFailure> {
+            _request_id: pqvcs_server_foundation::id::SignRequestId,
+            _payload: &pqvcs_server_governance::preseal::PresealPayload,
+        ) -> Result<Option<pqvcs_server_identity::sign::VerifiedPackage>, pqvcs_server_error::error::SignFailure> {
             Ok(None)
         }
     };
     ($self:ident . $field:ident) => {
         fn recover_preseal(
             &mut $self,
-            request_id: pqvcs_server_core::SignRequestId,
-            payload: &pqvcs_server_core::PresealPayload,
-        ) -> Result<Option<pqvcs_server_core::VerifiedPackage>, pqvcs_server_core::SignFailure> {
+            request_id: pqvcs_server_foundation::id::SignRequestId,
+            payload: &pqvcs_server_governance::preseal::PresealPayload,
+        ) -> Result<Option<pqvcs_server_identity::sign::VerifiedPackage>, pqvcs_server_error::error::SignFailure> {
             Ok($self.$field.get(&(request_id, payload.digest())).cloned())
         }
     };

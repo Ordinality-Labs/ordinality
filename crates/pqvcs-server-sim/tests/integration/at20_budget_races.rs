@@ -1,7 +1,8 @@
-use pqvcs_server_core::{
+use pqvcs_server_foundation::storage::StoragePath;
+use pqvcs_server_ops::quota::{
     CasObjectMeasurement, GroupCharge, ProofIoCharge, QuotaError, QuotaGenerationDimension,
     QuotaLedger, QuotaScope, ReservationId, ReservationStatus, RetainedBytes,
-    RetentionVerification, StoragePath,
+    RetentionVerification,
 };
 use pqvcs_server_sim::SimFs;
 
@@ -53,7 +54,7 @@ fn reserve(
     ledger: &mut QuotaLedger<SimFs>,
     id: u64,
     scope: &QuotaScope,
-) -> pqvcs_server_core::Reservation {
+) -> pqvcs_server_ops::quota::Reservation {
     ledger
         .reserve(
             ReservationId::from_u64(id),

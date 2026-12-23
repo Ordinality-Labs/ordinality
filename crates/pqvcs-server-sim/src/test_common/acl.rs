@@ -1,9 +1,9 @@
 //! Shared concealment-ACL and object-transfer policy fixtures for `pqvcs-server-sim` tests.
 
-use pqvcs_server_core::identity_replay::{ReplayedKey, PURPOSE_LAND};
-use pqvcs_server_core::identity_v2::PRINCIPAL_HUMAN;
-use pqvcs_server_core::policy::{Policy, Rule, Voter};
-use pqvcs_server_core::ConcealedScope;
+use pqvcs_server_concealment::concealment_acl::ConcealedScope;
+use pqvcs_server_identity::identity_replay::{ReplayedKey, PURPOSE_LAND};
+use pqvcs_server_identity::identity_v2::PRINCIPAL_HUMAN;
+use pqvcs_wire::policy::{Policy, Rule, Voter};
 
 pub fn typed_pk(seed: u8) -> Vec<u8> {
     let mut out = Vec::new();

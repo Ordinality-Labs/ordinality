@@ -1710,7 +1710,7 @@ if not fail_closed:
         $review = (& $pythonCommand scripts/automation/review_check.py | Out-String).Trim()
         if ($review) {
             Write-Host $review
-            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-core -p pqvcs-server-sim --lib --test integration -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
+            Step-TestRun "worker: M4 binding, retry and durability regressions" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs -p pqvcs-server-proofs -p pqvcs-server-sim --lib --test integration -E 'test(/^proof_composition::tests::(at18_mutant_|mismatched_subject_pin_)/) | test(/^(at07_witness_quorum|at02_independent_stop_observation)::/)' }
         }
         Write-Host "Worker checks passed (targeted tests only; full CI still required)." -ForegroundColor Green
         exit 0
@@ -1929,7 +1929,6 @@ if not fail_closed:
             $e5ExcludeArgs = @(
                 "--exclude", "pqvcs-server-admission",
                 "--exclude", "pqvcs-server-concealment",
-                "--exclude", "pqvcs-server-core",
                 "--exclude", "pqvcs-server-foundation",
                 "--exclude", "pqvcs-server-governance",
                 "--exclude", "pqvcs-server-hosted",
@@ -1966,7 +1965,7 @@ if not fail_closed:
             Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                 Record-CargoJsonUnits "record active Cargo units (E5 adapter)" { cargo build @cargoWrapperArgs --locked --message-format=json -p pqvcs-e5-test-adapter }
-                Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-core -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted -p pqvcs-server-identity -p pqvcs-server-ops -p pqvcs-server-proofs -p pqvcs-server-qualification @featureArgs }
+                Record-CargoJsonUnits "record active Cargo units (E5)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted -p pqvcs-server-identity -p pqvcs-server-ops -p pqvcs-server-proofs -p pqvcs-server-qualification @featureArgs }
             }
         }
         if (Test-StepEnabled "DocTests") {
@@ -2091,7 +2090,6 @@ if not fail_closed:
                 $e5ExcludeArgs = @(
                     "--exclude", "pqvcs-server-admission",
                     "--exclude", "pqvcs-server-concealment",
-                    "--exclude", "pqvcs-server-core",
                     "--exclude", "pqvcs-server-foundation",
                     "--exclude", "pqvcs-server-governance",
                     "--exclude", "pqvcs-server-hosted",
@@ -2142,7 +2140,6 @@ if not fail_closed:
             $e5ExcludeArgs = @(
                 "--exclude", "pqvcs-server-admission",
                 "--exclude", "pqvcs-server-concealment",
-                "--exclude", "pqvcs-server-core",
                 "--exclude", "pqvcs-server-foundation",
                 "--exclude", "pqvcs-server-governance",
                 "--exclude", "pqvcs-server-hosted",

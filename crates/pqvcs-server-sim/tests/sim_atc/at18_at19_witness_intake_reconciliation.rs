@@ -5,11 +5,11 @@
 
 use std::collections::BTreeSet;
 
-use pqvcs_server_core::publication_pair::PublicationClockPins;
-use pqvcs_server_core::rec_codec::HashAlg;
-use pqvcs_server_core::storage::{PublishMode, StorageFs, StoragePath};
-use pqvcs_server_core::time::TimeIntervalMs;
-use pqvcs_server_core::witness_intake_reconciliation::{
+use pqvcs_server_foundation::rec_codec::HashAlg;
+use pqvcs_server_foundation::storage::{PublishMode, StorageFs, StoragePath};
+use pqvcs_server_foundation::time::TimeIntervalMs;
+use pqvcs_server_proofs::publication_pair::PublicationClockPins;
+use pqvcs_server_proofs::witness_intake_reconciliation::{
     IntakeObligation, MonitorCheckQuorum, ObligationCoverage, PairClockObservation,
     ProtectedWriteRefusal, QuorumLinkStatus, ReconciliationError, ReconciliationMutationOutcome,
     ReconciliationPaths, WitnessGossip, WitnessGossipOutcome, WitnessIntakeReconciliation,

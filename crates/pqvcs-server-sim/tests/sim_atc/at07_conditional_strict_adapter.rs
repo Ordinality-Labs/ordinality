@@ -1,25 +1,25 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use pqvcs_server_core::conditional_strict_adapter::{
+use pqvcs_server_error::error::{BackendError, BackendErrorKind};
+use pqvcs_server_error::error::{RefusalReason, SignFailure};
+use pqvcs_server_foundation::id::{Digest48, SignRequestId};
+use pqvcs_server_foundation::seams::{AdapterKind, SeamAdapter};
+use pqvcs_server_hosted::conditional_strict_adapter::{
     strict_hss_root_key_id, CkmHssBackend, CkmHssDispatchError, CkmHssSignRequest,
     CkmHssSignResponse, ConditionalStrictAdapter, Pkcs11CkmHssParameters, StrictAdapterError,
 };
-use pqvcs_server_core::error::{BackendError, BackendErrorKind};
-use pqvcs_server_core::root_operation_recovery::{
+use pqvcs_server_hosted::root_operation_recovery::{
     LeafBurnEvidence, RootBurnEvidenceVerifier, RootOperationPolicy,
 };
-use pqvcs_server_core::seams::{AdapterKind, SeamAdapter};
-use pqvcs_server_core::strict_cert_fixtures::{
-    decode_vector, DecodedStrictHssVector, StrictHssVector, VECTOR_Q0, VECTOR_Q32767,
-};
-use pqvcs_server_core::strict_readiness::{
+use pqvcs_server_hosted::strict_readiness::{
     admit_strict_production_signing, StrictHsmMechanism, StrictProductionEvidence,
     StrictProductionPermit, StrictProductionQualification, StrictProductionQualificationVerifier,
     StrictQualificationApproval, StrictSigningPath,
 };
-use pqvcs_server_core::{
-    Digest48, RefusalReason, Remaining, RootSignerV2, SignFailure, SignPurpose, SignRequestId,
+use pqvcs_server_identity::sign::{Remaining, RootSignerV2, SignPurpose};
+use pqvcs_server_identity::strict_cert_fixtures::{
+    decode_vector, DecodedStrictHssVector, StrictHssVector, VECTOR_Q0, VECTOR_Q32767,
 };
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
@@ -569,7 +569,7 @@ fn at07_head_sync_failure_recovers_live_without_duplicate_dispatch() {
         storage.inject_failure_after(
             SimStorageOperation::SyncDir,
             successful_syncs,
-            pqvcs_server_core::StorageFailure::Cancelled,
+            pqvcs_server_error::error::StorageFailure::Cancelled,
         );
         let (mut adapter, _) = open_with_storage(Mode::Sign, &VECTOR_Q0, storage);
         let id = SignRequestId::from_u64(725);

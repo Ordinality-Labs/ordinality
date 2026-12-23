@@ -2,17 +2,24 @@ use crate::common::FoldHasher;
 // Feature: m4-server-core, Property AT-04: signed request authentication binds canonical method, route, body, TLS session, principal and epoch before dispatch.
 // Feature: m4-server-core, Property AT-C08: volatile challenge loss at restart refuses replay without lookup while durable nonce redemption survives restart.
 
-use pqvcs_server_core::http_request::{
+use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_foundation::seams::Entropy;
+use pqvcs_server_foundation::storage::{
+    BoundedStorageFs, PublishMode, StorageBounds, StorageFs, StoragePath, DEFAULT_MAX_OBJECT_BYTES,
+    MAX_STORAGE_PATH_BYTES,
+};
+use pqvcs_server_governance::request_auth::{
+    ChallengeBinding, RequestAuth, RequestAuthError, RequestAuthInput, RequestSignatureVerifier,
+    SessionBinding, REQUEST_AUTH_TOKEN_PAYLOAD_MISMATCH_STATUS, REQUEST_AUTH_UNAUTHORIZED_STATUS,
+    REQUEST_AUTH_UNAVAILABLE_STATUS,
+};
+use pqvcs_server_identity::certificate_lifecycle::SignatureVerificationRefusal;
+use pqvcs_server_identity::http_request::{
     BodyId, Ctx, HashAlgorithm, HttpRequest, Method, SignatureAlgorithm, SignedHeader,
 };
-use pqvcs_server_core::{
-    BackendError, BackendErrorKind, BoundedStorageFs, ChallengeBinding, Digest48, Entropy,
-    ObjectHasher, Profile, ProfileSet, PublishMode, RequestAuth, RequestAuthError,
-    RequestAuthInput, RequestSignatureVerifier, SessionBinding, SignatureVerificationRefusal,
-    StorageBounds, StorageFailure, StorageFs, StoragePath, DEFAULT_MAX_OBJECT_BYTES,
-    MAX_STORAGE_PATH_BYTES, REQUEST_AUTH_TOKEN_PAYLOAD_MISMATCH_STATUS,
-    REQUEST_AUTH_UNAUTHORIZED_STATUS, REQUEST_AUTH_UNAVAILABLE_STATUS,
-};
+use pqvcs_server_ops::cas::ObjectHasher;
 use pqvcs_server_sim::{SimEntropy, SimFs, SimStorageOperation};
 
 /// Shared ownership of one simulated filesystem lets independent issuer

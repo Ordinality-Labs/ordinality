@@ -7,23 +7,24 @@
 //! test is platform-independent on Linux and Windows.
 
 use aws_lc_rs::digest;
-use pqvcs_server_core::config::Profile;
-use pqvcs_server_core::offline_bundle::{
-    read_offline_capsule, stream_encode_capsule, OfflineBundleBudget, OfflineBundleChunkSink,
-    OfflineBundleError, OfflineBundleInput, OfflineBundleSectionInput, SliceBundleBytes,
+use pqvcs_server_error::error::StorageFailure;
+use pqvcs_server_foundation::config::Profile;
+use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_hosted::operations_guide::{
+    qualify_operations_guide, FloorPreservation, OperationsGuideCase, OperationsGuideCaseFact,
+    OperationsGuideExecution, OperationsGuideObservation,
+    OPERATIONS_GUIDE_EXECUTION_SCHEMA_VERSION, OPERATIONS_GUIDE_SCHEMA_VERSION,
 };
-use pqvcs_server_core::operations_automation::{
+use pqvcs_server_ops::operations_automation::{
     BackoffSleeper, CertainFloor, ExportDryRunReport, ExportOperation, ExportPreflightReport,
     FloorEvidence, OperationKind, OperationsAutomation, OperationsAutomationError,
     OperationsAutomationLimits, OperationsBackoffPolicy, OperationsFloorProbe,
     OperationsProbeError,
 };
-use pqvcs_server_core::operations_guide::{
-    qualify_operations_guide, FloorPreservation, OperationsGuideCase, OperationsGuideCaseFact,
-    OperationsGuideExecution, OperationsGuideObservation,
-    OPERATIONS_GUIDE_EXECUTION_SCHEMA_VERSION, OPERATIONS_GUIDE_SCHEMA_VERSION,
+use pqvcs_server_proofs::offline_bundle::{
+    read_offline_capsule, stream_encode_capsule, OfflineBundleBudget, OfflineBundleChunkSink,
+    OfflineBundleError, OfflineBundleInput, OfflineBundleSectionInput, SliceBundleBytes,
 };
-use pqvcs_server_core::{StorageFailure, StorageFs, StoragePath};
 use pqvcs_server_sim::{SimFs, SimStorageFs};
 
 use crate::at06_at18_warm_artifact::{fixture as warm_fixture, run as verify_warm_fixture};
@@ -153,7 +154,8 @@ fn execute_witness_outage() -> OperationsGuideObservation {
         .cover_obligation(&coverage(&head))
         .expect("exact obligation coverage");
 
-    let fresh = pqvcs_server_core::time::TimeIntervalMs::new(1_010, 1_020).expect("fresh interval");
+    let fresh =
+        pqvcs_server_foundation::time::TimeIntervalMs::new(1_010, 1_020).expect("fresh interval");
     let allowed = client.evaluate_protected_write(fresh);
     assert!(allowed.write_allowed());
     let intersection = allowed
@@ -163,7 +165,7 @@ fn execute_witness_outage() -> OperationsGuideObservation {
     let before = sha384(&state_bytes(&mut client));
     let counts_before = client.storage_mut().counts();
     let outage =
-        pqvcs_server_core::time::TimeIntervalMs::new(1_201, 1_220).expect("outage interval");
+        pqvcs_server_foundation::time::TimeIntervalMs::new(1_201, 1_220).expect("outage interval");
     let refused = client.evaluate_protected_write(outage);
     let historical = client.verify_historical(&head.head);
     let after = sha384(&state_bytes(&mut client));
@@ -233,7 +235,7 @@ fn archive_material() -> (
     )
 }
 
-fn archive_index(bytes: &[u8]) -> pqvcs_server_core::offline_bundle::OfflineCapsuleIndex {
+fn archive_index(bytes: &[u8]) -> pqvcs_server_proofs::offline_bundle::OfflineCapsuleIndex {
     let mut readable = SliceBundleBytes::new(bytes);
     read_offline_capsule(
         &mut readable,
@@ -278,7 +280,7 @@ impl ArchiveExportOperation {
             manifest_validated: true,
             closure_complete: true,
             strict_sections_complete: true,
-            pinned_hwm: pqvcs_server_core::group_boundary::Tuple {
+            pinned_hwm: pqvcs_server_ops::group_boundary::Tuple {
                 count: 7,
                 end: 700,
                 root: vec![0x51; 48],
@@ -455,7 +457,7 @@ fn execute_archive_walkthrough() -> OperationsGuideObservation {
     fixture.replayed.artifact_object = substituted;
     let swapped = verify_warm_fixture(&fixture).expect_err("artifact substitution refusal");
     let (swapped_code, swapped_field) = match swapped {
-        pqvcs_server_core::artifact_warm::WarmArtifactError::InvalidEvidence { field } => {
+        pqvcs_server_hosted::artifact_warm::WarmArtifactError::InvalidEvidence { field } => {
             (swapped.code(), field)
         }
         other => panic!("unexpected substitution error {other:?}"),
@@ -495,7 +497,7 @@ fn execute_archive_walkthrough() -> OperationsGuideObservation {
     };
 
     OperationsGuideObservation::ArchiveWalkthrough(Box::new(
-        pqvcs_server_core::operations_guide::ArchiveWalkthroughFacts {
+        pqvcs_server_hosted::operations_guide::ArchiveWalkthroughFacts {
             byte_len: encoded_len,
             section_count: u64::try_from(index.sections.len()).expect("section count"),
             preimage_items: u64::try_from(index.section(6).expect("section 6").items.len())

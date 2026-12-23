@@ -1,14 +1,14 @@
 use crate::common::prepare::{fixture, input, position, sha384, tuple, Sha384};
-use pqvcs_server_core::trace_oracle::{
+use pqvcs_server_admission::trace_oracle::{
     AdmissionGate, AdvancementBasis, Disclosure, DisclosureKind, ExactBytesPin,
     FinalityObservation, HwmObservation, NetworkDeliveryOutcome, NetworkObservation,
     OracleAttemptState, PrepareObservation, PromiseObservation, SerializedPrestate,
     StatusProjection, TraceAttemptKey, TraceEvent, TraceOracle, TraceOracleErrorKind,
     UsagePrestateDimension,
 };
-use pqvcs_server_core::{
-    Digest48, PreconditionDimension, PreparePrestate, PrepareScheduler, RequestScope, RequestToken,
-};
+use pqvcs_server_foundation::id::Digest48;
+use pqvcs_server_governance::request_index::{RequestScope, RequestToken};
+use pqvcs_server_hosted::prepare::{PreconditionDimension, PreparePrestate, PrepareScheduler};
 use pqvcs_server_sim::SimStorageFs;
 
 const DOMAIN: [u8; 16] = [0xd0; 16];
@@ -19,13 +19,13 @@ struct OracleFixture {
     pre0: SerializedPrestate,
     pre1: SerializedPrestate,
     pre2: SerializedPrestate,
-    conditional: pqvcs_server_core::ConditionalCasInputs,
+    conditional: pqvcs_server_hosted::prepare::ConditionalCasInputs,
     candidate_digest: Vec<u8>,
     receipt: ExactBytesPin,
     proof: ExactBytesPin,
     pending: ExactBytesPin,
-    new_hwm: pqvcs_server_core::group_boundary::Tuple,
-    final_head: pqvcs_server_core::HeadPosition,
+    new_hwm: pqvcs_server_ops::group_boundary::Tuple,
+    final_head: pqvcs_server_hosted::prepare::HeadPosition,
 }
 
 fn pin(bytes: &[u8]) -> ExactBytesPin {
@@ -56,7 +56,7 @@ fn oracle_fixture_with_usage(
     journal1.head = final_head.clone();
     journal1.hwm = new_hwm.clone();
     journal1.head_metadata.generation += 1;
-    journal1.head_metadata.fence = pqvcs_server_core::FenceToken::new(6);
+    journal1.head_metadata.fence = pqvcs_server_foundation::storage::FenceToken::new(6);
     let scope = RequestScope::new(DOMAIN, [0x42; 16], [0x43; 16]);
     OracleFixture {
         key: TraceAttemptKey::new(scope, RequestToken::from_u64(token)),

@@ -1,7 +1,8 @@
-use pqvcs_server_core::{
+use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_ops::unpublished_work::{
     FiniteResource, HeadroomCharge, LaneResource, ObligationId, ObligationKind, ResolutionOutcome,
-    StorageFs, StoragePath, UnpublishedWorkError, UnpublishedWorkLedger, UnpublishedWorkLimits,
-    WorkCharge, WorkLane, HARD_MAX_JOURNAL_EVENTS,
+    UnpublishedWorkError, UnpublishedWorkLedger, UnpublishedWorkLimits, WorkCharge, WorkLane,
+    HARD_MAX_JOURNAL_EVENTS,
 };
 use pqvcs_server_sim::SimFs;
 use std::collections::BTreeMap;
@@ -686,7 +687,7 @@ fn at20_negative_corrupt_nonprefix_and_oversized_ledgers_fail_closed() {
 
 #[test]
 fn at20_negative_storage_failure_propagates_without_partial_state() {
-    use pqvcs_server_core::{BackendError, BackendErrorKind, StorageFailure};
+    use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
     use pqvcs_server_sim::SimStorageOperation;
 
     let ledger = open_latched();
@@ -731,7 +732,7 @@ fn at20_negative_storage_failure_propagates_without_partial_state() {
 
 #[test]
 fn at20_negative_failed_directory_sync_cannot_recover_a_signable_reservation() {
-    use pqvcs_server_core::{BackendError, BackendErrorKind, StorageFailure};
+    use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
     use pqvcs_server_sim::SimStorageOperation;
 
     let mut fs = open_latched().into_storage();
@@ -958,7 +959,7 @@ fn at20_positive_recovery_uses_bounded_list_prefix_and_reads_only_existing_event
 
 #[test]
 fn at20_negative_recovery_rejects_unexpected_filenames_and_list_prefix_faults() {
-    use pqvcs_server_core::{BackendError, BackendErrorKind, StorageFailure};
+    use pqvcs_server_error::error::{BackendError, BackendErrorKind, StorageFailure};
     use pqvcs_server_sim::SimStorageOperation;
 
     // Unexpected filename under unpublished/ledger/.

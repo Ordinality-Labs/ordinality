@@ -1,21 +1,21 @@
 //! Deterministic real-process history-matrix scenario shared by helper and verifier tests.
 
-use pqvcs_server_core::envelope_v2::NativeHash;
-use pqvcs_server_core::prepare::{HeadPosition, IfMatch};
-use pqvcs_server_core::real_process_recorder::{
+use pqvcs_server_admission::real_process_recorder::{
     InvocationCapture, InvocationOperation, OperationClass, PostRecoveryReadCapture,
     PostRecoveryReadKind, RealProcessIdentity, RealProcessRecorder, RealProcessRecorderErrorKind,
     RealProcessRecorderLimits, RealProcessRecorderPaths, RealProcessRequestId, RealProcessRole,
     ResponseCapture, ResponseObservation, ResponseOutcomeClass, RestartCapture, RestartCause,
 };
-use pqvcs_server_core::rec_codec::{HashAlg, TypedId};
-use pqvcs_server_core::request_index::RequestToken;
-use pqvcs_server_core::storage::{StorageFs, StoragePath};
-use pqvcs_server_core::windows_history_matrix::{
+use pqvcs_server_admission::windows_history_matrix::{
     windows_matrix_fixture_digest, windows_matrix_run_id, WindowsHistoryMatrixCase,
     WINDOWS_MATRIX_CLIENT_VERSION, WINDOWS_MATRIX_PROFILE, WINDOWS_MATRIX_RECORDER_VERSION,
     WINDOWS_MATRIX_RUN_SEED, WINDOWS_MATRIX_SERVER_VERSION,
 };
+use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};
+use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
+use pqvcs_server_governance::request_index::RequestToken;
+use pqvcs_server_hosted::prepare::{HeadPosition, IfMatch};
+use pqvcs_server_ops::envelope_v2::NativeHash;
 
 fn typed_id(fill: u8) -> TypedId {
     TypedId {
@@ -132,8 +132,8 @@ pub fn matrix_limits(case: WindowsHistoryMatrixCase) -> RealProcessRecorderLimit
 /// Deterministic metadata for one case, honestly labeled with the executing host.
 pub fn matrix_metadata(
     case: WindowsHistoryMatrixCase,
-) -> pqvcs_server_core::real_process_recorder::RealProcessRunMetadata {
-    pqvcs_server_core::real_process_recorder::RealProcessRunMetadata {
+) -> pqvcs_server_admission::real_process_recorder::RealProcessRunMetadata {
+    pqvcs_server_admission::real_process_recorder::RealProcessRunMetadata {
         run_id: windows_matrix_run_id(case),
         profile: WINDOWS_MATRIX_PROFILE.to_vec(),
         run_seed: WINDOWS_MATRIX_RUN_SEED.to_vec(),

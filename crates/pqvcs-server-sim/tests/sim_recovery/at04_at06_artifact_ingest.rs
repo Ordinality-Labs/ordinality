@@ -1,16 +1,16 @@
 //! AT-04/AT-06 artifact ingest: scoped same-key promotion and evidence-only fallback.
 
 use aws_lc_rs::signature::{UnparsedPublicKey, ML_DSA_87};
-use pqvcs_server_core::artifact_ingest::{
+use pqvcs_server_foundation::config::{Profile, ProfileSet};
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64, Ctx, HashAlg};
+use pqvcs_server_hosted::artifact_ingest::{
     admit_artifact_ingest, decode_statement, pop_input, role9_signing_input, ArtifactDestination,
     ArtifactIngestInput, ArtifactIngestVerdict, ArtifactSignatureVerifier, EvidenceOnlyReason,
     IngestErrorKind, POP_CONTEXT, PURPOSE_ARTIFACT, TAG,
 };
-use pqvcs_server_core::endorsement::{Package, Role};
-use pqvcs_server_core::enrollment_pins::{EnrollmentKeyFacts, EnrollmentRoster};
-use pqvcs_server_core::lineage_stop::LineageStatus;
-use pqvcs_server_core::rec_codec::{put_b, put_n, put_u64, Ctx, HashAlg};
-use pqvcs_server_core::{Profile, ProfileSet};
+use pqvcs_server_hosted::enrollment_pins::{EnrollmentKeyFacts, EnrollmentRoster};
+use pqvcs_server_identity::endorsement::{Package, Role};
+use pqvcs_server_identity::lineage_stop::LineageStatus;
 
 const ALG: &[u8] = b"ML-DSA-87";
 

@@ -33,7 +33,7 @@ class IntegrationPortRegistrationPositiveTests(unittest.TestCase):
         ipr.validate_manifest(self.manifest, REPO)
 
     def test_integrator_inventory_counts_and_boundary_are_explicit(self) -> None:
-        self.assertEqual(36, len(self.manifest["ownership"]["ownedFiles"]))
+        self.assertEqual(35, len(self.manifest["ownership"]["ownedFiles"]))
         self.assertEqual(6, len(self.manifest["integrationPorts"]))
         self.assertEqual(2, len(self.manifest["dependencyQualification"]["cryptoProviders"]))
         self.assertEqual(2, len(self.manifest["dependencyQualification"]["transport"]["directDependencies"]))
@@ -149,7 +149,7 @@ class IntegrationPortRegistrationNegativeTests(unittest.TestCase):
         manifest = self.mutated()
         manifest["ownership"]["ownedFiles"] = [
             pin for pin in manifest["ownership"]["ownedFiles"]
-            if pin["path"] != "crates/pqvcs-server-core/Cargo.toml"
+            if pin["path"] != "crates/pqvcs-server-proofs/Cargo.toml"
         ]
         self.assert_registration_error(manifest, "does not pin every workspace manifest")
 
