@@ -25,6 +25,9 @@ from validate_artifact_schemas import (  # noqa: E402
 
 INVENTORY_SCHEMA = HERE / "schemas" / "rehearsal-inventory-v1.schema.json"
 TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "types.rs"
+REHEARSAL_SCHEMA = HERE / "schemas" / "rehearsal-v1.schema.json"
+PAIRS_TYPES_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "pairs_types.rs"
+PATHS_RS = REPO_ROOT / "crates" / "pqvcs-cli" / "src" / "rehearse" / "paths.rs"
 
 
 def inventory(candidates: list[dict], total: int | None = None) -> dict:
@@ -138,6 +141,89 @@ class InventorySchema(unittest.TestCase):
         states = self.schema["$defs"]["candidate"]["properties"]["state"]["enum"]
         sources = self.schema["$defs"]["candidate"]["properties"]["source"]["enum"]
         self.assertEqual(sorted(labels), sorted(states + sources))
+
+
+def rehearsal(candidates: list[dict], pairs: list[dict], complete: bool = True) -> dict:
+    return {
+        "schema": "ordinality.cli.v1",
+        "command": "rehearse pairs",
+        "ok": True,
+        "data": {
+            "schema": "pqvcs/rehearsal/v1",
+            "stage": "pairs",
+            "base": {"head": "a" * 40, "tree": "sha384:" + "b" * 96},
+            "complete": complete,
+            "incomplete_reason": None if complete else "the overlay reached its cap",
+            "overlay_cap_bytes": 1 << 30,
+            "candidates": candidates,
+            "pairs": pairs,
+            "totals": {"candidates": len(candidates), "pairs": len(pairs), "clean_disjoint": 0,
+                       "clean_overlap": 0, "conflict": 0, "error": 0},
+        },
+    }
+
+
+def candidate(index: int = 0) -> dict:
+    return {"index": index, "source": "git-ref", "name": f"refs/heads/f{index}", "head": "c" * 40,
+            "availability": "available", "state": "rehearsed", "reason": None, "conflicts": []}
+
+
+def pair(cls: str = "clean-overlap") -> dict:
+    conflicts = [{"path": "a.txt", "kind": "content"}] if cls == "conflict" else []
+    return {"a": 0, "b": 1, "class": cls, "shared_paths": ["a.txt"], "conflicts": conflicts,
+            "error": None}
+
+
+class RehearsalSchema(unittest.TestCase):
+    def setUp(self) -> None:
+        self.schema = load_json_strict(REHEARSAL_SCHEMA)
+
+    def errors(self, instance: dict) -> list[str]:
+        return validate_instance(instance, self.schema)
+
+    def test_schema_is_valid_draft_2020_12(self) -> None:
+        self.assertEqual(validate_metaschema(self.schema, source="rehearsal"), [])
+
+    def test_valid_results_pass(self) -> None:
+        for cls in ("clean-disjoint", "clean-overlap", "conflict", "error"):
+            with self.subTest(cls=cls):
+                self.assertEqual(self.errors(rehearsal([candidate(0), candidate(1)], [pair(cls)])), [])
+        self.assertEqual(self.errors(rehearsal([candidate()], [], complete=False)), [])
+
+    def test_incomplete_needs_a_reason_and_complete_has_none(self) -> None:
+        bad = rehearsal([candidate()], [])
+        bad["data"]["incomplete_reason"] = "x"
+        self.assertTrue(self.errors(bad))
+        bad = rehearsal([candidate()], [], complete=False)
+        bad["data"]["incomplete_reason"] = None
+        self.assertTrue(self.errors(bad))
+
+    def test_unknown_class_state_and_fields_are_refused(self) -> None:
+        self.assertTrue(self.errors(rehearsal([candidate()], [{**pair(), "class": "clean"}])))
+        self.assertTrue(self.errors(rehearsal([{**candidate(), "state": "available"}], [])))
+        self.assertTrue(self.errors(rehearsal([candidate()], [{**pair(), "extra": 1}])))
+
+    def test_version_and_envelope_are_pinned(self) -> None:
+        for path, value in ((("data", "schema"), "pqvcs/rehearsal/v2"),
+                            (("data", "stage"), "groups"),
+                            (("command",), "rehearse"), (("ok",), False)):
+            with self.subTest(path=path):
+                instance = copy.deepcopy(rehearsal([candidate()], []))
+                target = instance
+                for key in path[:-1]:
+                    target = target[key]
+                target[path[-1]] = value
+                self.assertTrue(self.errors(instance))
+
+    def test_schema_enums_match_the_rust_labels(self) -> None:
+        defs = self.schema["$defs"]
+        types = PAIRS_TYPES_RS.read_text(encoding="utf-8")
+        labels = re.findall(r'Self::\w+ => "([a-z-]+)"', types)
+        enums = defs["candidate"]["properties"]["state"]["enum"] + defs["pair"]["properties"]["class"]["enum"]
+        self.assertEqual(sorted(labels), sorted(enums))
+        kinds = re.findall(r'=> "([a-z-]+)"', PATHS_RS.read_text(encoding="utf-8"))
+        kinds += ["other"]
+        self.assertEqual(sorted(set(kinds)), sorted(defs["conflict"]["properties"]["kind"]["enum"]))
 
 
 if __name__ == "__main__":

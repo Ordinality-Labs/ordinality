@@ -25,8 +25,8 @@ const IMPORTABLE_MODES: [u64; 6] = [
 /// The Git side of a colocated repository, ready to answer probes.
 #[derive(Debug)]
 pub(crate) struct GitCtx {
-    git: Git,
-    format: ObjectFormat,
+    pub(super) git: Git,
+    pub(super) format: ObjectFormat,
     head: Option<String>,
     shallow: HashSet<GitId>,
 }
@@ -55,19 +55,19 @@ pub(crate) enum Resolved {
     Failed(String),
 }
 
-fn run(git: &Git, args: &[&str]) -> Result<Vec<u8>, CliError> {
+pub(super) fn run(git: &Git, args: &[&str]) -> Result<Vec<u8>, CliError> {
     let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
     git.run(&args, b"")
 }
 
-fn exit_status(error: &CliError) -> Option<i32> {
+pub(super) fn exit_status(error: &CliError) -> Option<i32> {
     match error {
         CliError::Git { status, .. } => *status,
         _ => None,
     }
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(super) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_owned()
 }
 

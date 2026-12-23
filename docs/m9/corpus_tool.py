@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """M9 replay and benchmark corpus tool (SCRUM-329, requirement R9).
 
 Subcommands:
@@ -23,6 +23,7 @@ import itertools
 import json
 import os
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -667,15 +668,107 @@ class OracleAdapter:
         return "clean" if merge_clean(repo, base, a, b) else "conflict"
 
 
+def find_ord():
+    """The `ord` binary: $ORD_BIN, a cargo target directory, then PATH."""
+    if os.environ.get("ORD_BIN"):
+        return os.environ["ORD_BIN"]
+    exe = "ord.exe" if os.name == "nt" else "ord"
+    for target in (os.environ.get("CARGO_TARGET_DIR"), str(HERE.parent.parent / "target")):
+        for profile in ("debug", "release"):
+            if target and (Path(target) / profile / exe).exists():
+                return str(Path(target) / profile / exe)
+    return shutil.which("ord")
+
+
+class RehearsalWorkspace:
+    """A throwaway colocated ord repository that reads Git objects from
+    `object_dirs` through alternates. `ord rehearse pairs` only reads, so one
+    workspace serves every pair of a corpus."""
+
+    def __init__(self, ord_bin, object_dirs):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.ord = ord_bin
+        run([ord_bin, "init"], cwd=self.root)
+        info = self.root / ".git" / "objects" / "info"
+        info.mkdir(parents=True, exist_ok=True)
+        (info / "alternates").write_bytes(
+            "".join(f"{Path(d).resolve().as_posix()}\n" for d in object_dirs).encode())
+
+    def pairs(self, base, heads) -> dict:
+        args = [self.ord, "rehearse", "pairs", "--json", "--base", base]
+        for head in heads:
+            args += ["--candidate", head]
+        p = run(args, cwd=self.root, check=False)
+        if p.returncode:
+            raise RuntimeError(f"ord rehearse pairs failed: {p.stderr.decode(errors='replace')}")
+        return json.loads(p.stdout)["data"]
+
+
+def pair_rows(data, heads) -> dict:
+    """{(head_a, head_b): pair row} for the explicit candidates, plus their states."""
+    explicit = {c["head"]: c for c in data["candidates"] if c["source"] == "explicit"}
+    by_index = {c["index"]: c["head"] for c in explicit.values()}
+    rows = {}
+    for p in data["pairs"]:
+        if p["a"] in by_index and p["b"] in by_index:
+            rows[(by_index[p["a"]], by_index[p["b"]])] = p
+    return explicit, rows
+
+
 class RehearsalAdapter:
-    """Placeholder. SCRUM-325 replaces this with the `ord` rehearsal engine."""
+    """The `ord rehearse pairs` engine (SCRUM-325). Needs a built `ord`; without
+    one every pair is `unavailable`. A pair with no single pinned base (a
+    criss-cross merge) is also `unavailable`: rehearsal pins one base."""
     name = "rehearsal"
 
-    def pair(self, repo, base, a, b):
-        return "unavailable"
+    def __init__(self):
+        self.ord = find_ord()
+        self.spaces = {}
+        self.detail = {}
 
+    def pair(self, repo, base, a, b):
+        if self.ord is None or base is None:
+            return "unavailable"
+        key = str(repo)
+        if key not in self.spaces:
+            self.spaces[key] = RehearsalWorkspace(self.ord, [Path(repo) / "objects"])
+        explicit, rows = pair_rows(self.spaces[key].pairs(base, [a, b]), [a, b])
+        row = rows.get((a, b)) or rows.get((b, a))
+        self.detail = {}
+        if row is not None:
+            self.detail = {"paths": row["shared_paths"], "conflicts": row["conflicts"]}
+        if row is None:
+            states = {explicit[h]["state"] for h in (a, b) if h in explicit}
+            return "conflict" if "conflicts-with-base" in states else "unavailable"
+        return "clean" if row["class"].startswith("clean") else "conflict"
 
 ADAPTERS = {c.name: c for c in (OracleAdapter, RehearsalAdapter)}
+
+
+# Cases where the rehearsal engine and `git merge-tree` give different classes
+# for a reason that is understood, not a defect to fix here (design 2.2: ord's
+# merger records some cases differently from Git). The replay reports each one
+# with the path ord saw and this reason, and fails on any other disagreement.
+KNOWN_DISAGREEMENTS = {
+    "rename-vs-edit": "ord's merge has no rename detection: the edit on the old path meets a delete",
+    "rename-rename-divergent": "ord's merge has no rename detection: both new paths are plain additions",
+    "mode-vs-edit": "ord conflicts on a mode change against a content edit; Git merges them",
+    "criss-cross": "no single pinned base exists, and rehearsal pins one base",
+}
+
+
+# What the rehearsal engine finds on the Trail, pinned. It differs from the
+# published `git merge-tree` totals for two understood reasons:
+#  - 17 pairs conflict in ord and merge cleanly in Git: 16 on
+#    crates/pqvcs-hosted-service/src/lib.rs (ord's text merger conflicts where
+#    Git merges the edits) and 1 modify/delete on m8_adapter/protected.rs;
+#  - 1 more pair shares a path: Git's `diff --name-only` lists a renamed file
+#    by its new path only, ord sees the delete and the add (PR 523 and 497,
+#    m8_adapter/protected.rs).
+TRAIL_REHEARSAL_PIN = {"pairs": 780, "pairs_sharing_path": 73,
+                       "pairs_conflicting": 46, "pairs_clean_overlap": 27}
+TRAIL_REHEARSAL_DISAGREEMENTS = 17
 
 
 def replay_synthetic(man, repo, adapter) -> list:
@@ -685,13 +778,68 @@ def replay_synthetic(man, repo, adapter) -> list:
             continue
         h = c["heads"]
         got = adapter.pair(repo, c["base"], h["ours"], h["theirs"])
-        out.append({"case": c["name"], "expected": c["observed"]["pair"], "got": got})
+        row = {"case": c["name"], "expected": c["observed"]["pair"], "got": got}
+        if getattr(adapter, "detail", None):
+            row["detail"] = adapter.detail
+        if row["expected"] != got and adapter.name == "rehearsal":
+            row["known"] = KNOWN_DISAGREEMENTS.get(c["name"])
+        out.append(row)
     return out
+
+
+def unexpected(rows) -> list:
+    return [r for r in rows if r["expected"] != r["got"] and not r.get("known")]
+
+
+def replay_trail(man, repo, ord_bin) -> dict:
+    """Rehearse all recovered Trail heads in one run and compare with the
+    published totals and with `git merge-tree` pair by pair."""
+    base = man["trail"]["base"]["oid"]
+    heads = {x["pr"]: x["head"]["oid"] for x in man["trail"]["prs"] if x["recovered"]}
+    common = (Path(repo) / git(repo, "rev-parse", "--git-common-dir").stdout.decode().strip()).resolve()
+    with tempfile.TemporaryDirectory() as d:
+        bare = Path(d) / "u.git"
+        run(["git", "init", "--bare", "-q", str(bare)])
+        (bare / "objects" / "info" / "alternates").write_bytes(
+            (common / "objects").as_posix().encode() + b"\n")
+        run(["git", "-C", str(bare), "bundle", "unbundle", str(CORPUS_DIR / "thin.bundle")])
+        ws = RehearsalWorkspace(ord_bin, [bare / "objects", common / "objects"])
+        data = ws.pairs(base, list(heads.values()))
+        explicit, rows = pair_rows(data, list(heads.values()))
+        pr_of = {v: k for k, v in heads.items()}
+        integ = {pr: integration_commit(bare, base, h) for pr, h in heads.items()}
+        found = {"pairs": len(rows),
+                 "pairs_sharing_path": sum(1 for r in rows.values() if r["shared_paths"]),
+                 "pairs_conflicting": sum(1 for r in rows.values() if r["class"] == "conflict"),
+                 "pairs_clean_overlap": sum(1 for r in rows.values() if r["class"] == "clean-overlap")}
+        disagreements = []
+        for (a, b), r in sorted(rows.items(), key=lambda kv: (pr_of[kv[0][0]], pr_of[kv[0][1]])):
+            git_clean = merge_clean(bare, base, integ[pr_of[a]], integ[pr_of[b]])
+            if git_clean != r["class"].startswith("clean"):
+                disagreements.append({
+                    "pair": [pr_of[a], pr_of[b]], "ord": r["class"],
+                    "git": "clean" if git_clean else "conflict",
+                    "paths": [x["path"] for x in r["conflicts"]] or r["shared_paths"],
+                    "kinds": [x["kind"] for x in r["conflicts"]],
+                    "reason": "ord and git merge-tree disagree on this pair; classes differ by merger behavior"})
+        states = sorted({c["state"] for c in explicit.values()})
+    published = {k: man["trail"]["reproduced_totals"][k] for k in found}
+    return {"adapter": "rehearsal", "corpus": "trail", "candidate_states": states,
+            "found": found, "published": published, "pinned": TRAIL_REHEARSAL_PIN,
+            "match": found == TRAIL_REHEARSAL_PIN
+            and len(disagreements) == TRAIL_REHEARSAL_DISAGREEMENTS,
+            "disagreements": disagreements, "complete": data["complete"]}
 
 
 def cmd_replay(a):
     man = load_manifest(a.manifest)
     adapter = ADAPTERS[a.adapter]()
+    if a.corpus == "trail":
+        if a.adapter != "rehearsal" or not adapter.ord:
+            raise SystemExit("--corpus trail needs --adapter rehearsal and a built ord (ORD_BIN)")
+        result = replay_trail(man, a.repo, adapter.ord)
+        print(json.dumps(result, indent=2))
+        return 0 if (result["match"] and result["complete"]) or a.allow_mismatch else 1
     with tempfile.TemporaryDirectory() as d:
         repo = Path(d) / "r.git"
         run(["git", "init", "--bare", "-q", str(repo)])
@@ -700,7 +848,7 @@ def cmd_replay(a):
     mism = [r for r in rows if r["expected"] != r["got"]]
     print(json.dumps({"adapter": adapter.name, "cases": len(rows), "mismatches": len(mism),
                       "rows": rows}, indent=2))
-    return 1 if mism and not a.allow_mismatch else 0
+    return 1 if unexpected(rows) and not a.allow_mismatch else 0
 
 
 def main(argv=None):
@@ -725,6 +873,8 @@ def main(argv=None):
     s = sub.add_parser("replay")
     s.add_argument("--manifest", default=str(MANIFEST))
     s.add_argument("--adapter", choices=sorted(ADAPTERS), default="git-merge-tree")
+    s.add_argument("--corpus", choices=["synthetic", "trail"], default="synthetic")
+    s.add_argument("--repo", default=str(HERE.parent.parent))
     s.add_argument("--allow-mismatch", action="store_true"); s.set_defaults(fn=cmd_replay)
     a = ap.parse_args(argv)
     return a.fn(a) or 0
