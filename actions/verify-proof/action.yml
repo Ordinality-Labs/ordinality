@@ -1,0 +1,183 @@
+# Verify Ordinality .ocp proof bundles offline with `ord proof verify`.
+# Builds `pqvcs-cli` (`ord`) from this repository's own source, caches the
+# pinned Rust toolchain and build outputs by default (proof verification uses
+# no signing secrets), and verifies every matching `.ocp` file offline.
+#
+# Security rules kept by this file:
+# - every input reaches shell scripts through env:, never inline interpolation;
+# - every external action is pinned to a full 40-character commit SHA;
+# - proof verification runs strictly offline without network access or
+#   repository write locks.
+name: Verify Ordinality proofs
+description: Build `ord` from source (with optional Cargo caching) and verify `.ocp` proof bundles offline with `ord proof verify`.
+
+inputs:
+  files:
+    description: Glob patterns or paths of `.ocp` proof bundles to verify, one per line, relative to the workspace. `**` is allowed.
+    required: true
+  repo:
+    description: Optional read-only repository path passed to `ord proof verify --repo`.
+    required: false
+    default: ""
+  object-roots:
+    description: Optional read-only content-addressed object roots, one per line, passed as repeatable `--object-root` flags.
+    required: false
+    default: ""
+  witness-trust-anchors:
+    description: Optional path to a pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
+    required: false
+    default: ""
+  evaluation-time:
+    description: Optional logical evaluation time in milliseconds for warrant predicates (`--evaluation-time`).
+    required: false
+    default: ""
+  json:
+    description: "true prints the raw `ord proof verify --json` output for each file to step logs; false prints a concise summary."
+    required: false
+    default: "false"
+  cache:
+    description: "true caches the pinned Rust toolchain, Cargo registry, and `pqvcs-cli` build outputs via SHA-pinned `actions/cache`."
+    required: false
+    default: "true"
+
+outputs:
+  status:
+    description: "Overall verification verdict: accepted, refused, incomplete, or error."
+    value: ${{ steps.verify.outputs.status }}
+  verified-count:
+    description: Number of proof bundles that passed offline verification.
+    value: ${{ steps.verify.outputs.verified-count }}
+  results-json:
+    description: JSON array of per-file verification results (file, status, exit_code, result, and optional error).
+    value: ${{ steps.verify.outputs.results-json }}
+
+runs:
+  using: composite
+  steps:
+    - name: Validate inputs
+      shell: bash
+      env:
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_OBJECT_ROOTS: ${{ inputs.object-roots }}
+        INPUT_WITNESS_TRUST_ANCHORS: ${{ inputs.witness-trust-anchors }}
+        INPUT_EVALUATION_TIME: ${{ inputs.evaluation-time }}
+        INPUT_JSON: ${{ inputs.json }}
+        INPUT_CACHE: ${{ inputs.cache }}
+      run: '"$GITHUB_ACTION_PATH/run.sh" --validate-only'
+
+    - name: Resolve cache keys and toolchain path
+      id: cache_keys
+      if: inputs.cache == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        action_repo="$(cd "$GITHUB_ACTION_PATH/../.." && pwd)"
+        rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+        channel="$(tr -d '\r' < "$action_repo/rust-toolchain.toml" | sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' | head -n 1)"
+        host="$(cd "${RUNNER_TEMP:-/tmp}" && rustc -vV 2>/dev/null | tr -d '\r' | sed -n 's/^host: //p' || true)"
+        if [[ -z "$host" ]]; then
+          host="x86_64-unknown-linux-gnu"
+        fi
+        toolchain_dir=""
+        if [[ -n "$channel" ]]; then
+          toolchain_dir="${rustup_home}/toolchains/${channel}-${host}"
+        fi
+        toolchain_hash="$(sha256sum "$action_repo/rust-toolchain.toml" | awk '{print $1}')"
+        cargo_lock_hash="$(sha256sum "$action_repo/Cargo.lock" | awk '{print $1}')"
+        source_hash="$(
+          cd "$action_repo"
+          LC_ALL=C find Cargo.toml crates -type f \( -name 'Cargo.toml' -o -name '*.rs' -o -name 'build.rs' \) \
+            | LC_ALL=C sort \
+            | xargs sha256sum \
+            | sha256sum \
+            | awk '{print $1}'
+        )"
+        {
+          echo "toolchain-dir=$toolchain_dir"
+          echo "toolchain-hash=$toolchain_hash"
+          echo "cargo-lock-hash=$cargo_lock_hash"
+          echo "source-hash=$source_hash"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Restore pinned Rust toolchain cache
+      id: toolchain_cache
+      if: inputs.cache == 'true' && steps.cache_keys.outputs.toolchain-dir != ''
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.cache_keys.outputs.toolchain-dir }}
+        key: ord-verify-proof-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}
+
+    - name: Restore pqvcs-cli build cache
+      id: build_cache
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ${{ runner.temp }}/ord-verify-proof-target
+        key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+        restore-keys: |
+          ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-
+
+    - name: Build ord (pqvcs-cli)
+      id: build
+      shell: bash
+      env:
+        BUILD_CACHE_HIT: ${{ steps.build_cache.outputs.cache-hit }}
+        TOOLCHAIN_CACHE_HIT: ${{ steps.toolchain_cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        target="$RUNNER_TEMP/ord-verify-proof-target"
+        bin="$target/release/ord"
+        if [[ "$BUILD_CACHE_HIT" == "true" && -x "$bin" ]]; then
+          echo "Restored cached ord binary from $bin"
+          echo "bin=$bin" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        # rust-toolchain.toml in the action's checkout picks the pinned compiler.
+        cd "$GITHUB_ACTION_PATH/../.."
+        if [[ "$TOOLCHAIN_CACHE_HIT" != "true" ]] || ! rustup show active-toolchain >/dev/null 2>&1; then
+          rustup toolchain install
+        fi
+        cargo build --release --locked -p pqvcs-cli --bin ord --target-dir "$target"
+        echo "bin=$bin" >> "$GITHUB_OUTPUT"
+
+    - name: Save pinned Rust toolchain cache
+      if: >-
+        inputs.cache == 'true' &&
+        steps.cache_keys.outputs.toolchain-dir != '' &&
+        steps.toolchain_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: ${{ steps.cache_keys.outputs.toolchain-dir }}
+        key: ${{ steps.toolchain_cache.outputs.cache-primary-key }}
+
+    - name: Save pqvcs-cli build cache
+      if: inputs.cache == 'true' && steps.build_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      continue-on-error: true
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          ${{ runner.temp }}/ord-verify-proof-target
+        key: ${{ steps.build_cache.outputs.cache-primary-key }}
+
+    - name: Verify proof bundles offline
+      id: verify
+      shell: bash
+      env:
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_OBJECT_ROOTS: ${{ inputs.object-roots }}
+        INPUT_WITNESS_TRUST_ANCHORS: ${{ inputs.witness-trust-anchors }}
+        INPUT_EVALUATION_TIME: ${{ inputs.evaluation-time }}
+        INPUT_JSON: ${{ inputs.json }}
+        INPUT_CACHE: ${{ inputs.cache }}
+        ORD_BIN: ${{ steps.build.outputs.bin }}
+      run: '"$GITHUB_ACTION_PATH/run.sh"'
