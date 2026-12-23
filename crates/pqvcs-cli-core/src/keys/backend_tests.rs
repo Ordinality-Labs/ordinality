@@ -14,7 +14,7 @@ impl TestDir {
     fn new() -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "sor-keys-test-{}-{n}-{}",
+            "ord-keys-test-{}-{n}-{}",
             std::process::id(),
             hex::encode(pqvcs_kernel::history::ChangeId::random().unwrap().0)
         ));

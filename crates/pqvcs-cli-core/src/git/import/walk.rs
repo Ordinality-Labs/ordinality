@@ -100,7 +100,7 @@ pub(super) fn object(
     }
 }
 
-fn sor_alias(name: &[u8]) -> bool {
+fn ord_alias(name: &[u8]) -> bool {
     let end = name
         .iter()
         .rposition(|&b| b != b' ' && b != b'.')
@@ -116,12 +116,12 @@ fn sor_alias(name: &[u8]) -> bool {
             .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
 }
 
-fn sor_alias_in_path(path: &[u8]) -> bool {
-    path.split(|&b| b == b'/').any(sor_alias)
+fn ord_alias_in_path(path: &[u8]) -> bool {
+    path.split(|&b| b == b'/').any(ord_alias)
 }
 
 pub(super) fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
-    sor_alias_in_path(path).then(|| {
+    ord_alias_in_path(path).then(|| {
         format!(
             "imported commit {} leaves Git path {} inside .ord as a foreign entry",
             hex::encode(commit.bytes()),
