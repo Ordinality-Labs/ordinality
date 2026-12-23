@@ -463,8 +463,35 @@ run_binary_conformance_suites() {
     step "conformance suites (docs/m8 binary)" run_m8_binary_conformance_suite
 }
 
+resolve_onramp_bash() {
+    local os candidate major
+    os="$(uname -s)"
+    case "$os" in
+        Linux)
+            printf '%s\n' "bash"
+            return 0
+            ;;
+        Darwin)
+            command -v jq >/dev/null 2>&1 || return 1
+            for candidate in "${BASH:-}" "$(command -v bash 2>/dev/null || true)" /opt/homebrew/bin/bash /usr/local/bin/bash; do
+                [[ -n "$candidate" && -x "$candidate" ]] || continue
+                major="$("$candidate" -c 'printf "%s\n" "${BASH_VERSINFO[0]:-0}"' 2>/dev/null || echo 0)"
+                if [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 4 )); then
+                    printf '%s\n' "$candidate"
+                    return 0
+                fi
+            done
+            return 1
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
 run_onramp_action_tests() {
-    if [[ "$(uname -s)" != Linux ]]; then
+    local onramp_bash
+    if ! onramp_bash="$(resolve_onramp_bash)"; then
         return 0
     fi
     local sign_bin="${PQVCS_SIGN_BIN:-}"
@@ -477,9 +504,9 @@ run_onramp_action_tests() {
     local default_log strict_log default_pid strict_pid default_rc=0 strict_rc=0
     default_log="$(mktemp)" || exit 1
     strict_log="$(mktemp)" || exit 1
-    env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh default >"$default_log" 2>&1 &
+    env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh default >"$default_log" 2>&1 &
     default_pid=$!
-    env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh strict >"$strict_log" 2>&1 &
+    env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh strict >"$strict_log" 2>&1 &
     strict_pid=$!
     wait "$default_pid" || default_rc=$?
     wait "$strict_pid" || strict_rc=$?
@@ -518,11 +545,13 @@ step_tests_rc() {
     total=0
     # Piped cargo output is normally plain already; strip CSI sequences anyway
     # so a caller-forced color mode cannot hide the passed-test count.
+    local esc
+    esc="$(printf '\033')"
     while IFS= read -r line; do
         if [[ "$line" =~ ([0-9]+)[[:space:]]+passed ]]; then
             total=$((total + BASH_REMATCH[1]))
         fi
-    done < <(sed -E 's/\x1B\[[0-9;?]*[A-Za-z]//g' "$log")
+    done < <(sed -E "s/${esc}\[[0-9;?]*[A-Za-z]//g" "$log")
     rm -f "$log"
 
     if [[ "$rc" -ne 0 ]]; then
@@ -669,7 +698,8 @@ if [[ -n "$ci_static" ]]; then
     fi
 
     onramp_launched=0
-    if [[ "$fg_rc" -eq 0 && "$(uname -s)" == Linux ]]; then
+    onramp_bash=""
+    if [[ "$fg_rc" -eq 0 ]] && onramp_bash="$(resolve_onramp_bash)"; then
         sign_bin="${PQVCS_SIGN_BIN:-}"
         if [[ -z "$sign_bin" ]]; then
             step_rc "cargo build (pqvcs-sign)" cargo build --locked -q -p pqvcs-sign || fg_rc=$?
@@ -677,11 +707,11 @@ if [[ -n "$ci_static" ]]; then
         fi
         if [[ "$fg_rc" -eq 0 ]]; then
             (
-                run_bg_step "$static_tmp/onramp_default" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh default
+                run_bg_step "$static_tmp/onramp_default" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh default
             ) &
             pid_onramp_default=$!
             (
-                run_bg_step "$static_tmp/onramp_strict" env PQVCS_SIGN_BIN="$sign_bin" bash scripts/onramp-action-test.sh strict
+                run_bg_step "$static_tmp/onramp_strict" env PQVCS_SIGN_BIN="$sign_bin" "$onramp_bash" scripts/onramp-action-test.sh strict
             ) &
             pid_onramp_strict=$!
             onramp_launched=1

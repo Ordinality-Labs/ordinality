@@ -601,7 +601,7 @@ class LegacyGoldenVectorTests(unittest.TestCase):
                     decoded = pr.decode_any(data)
                     self.assertEqual(decoded.record_type, record_type)
                     self.assertEqual(pr.encode_record(decoded), data)
-        self.assertEqual(count, 68)
+        self.assertEqual(count, 69)
 
     def test_rootdigest_v1_roundtrip(self) -> None:
         root = Path(__file__).resolve().parents[2] / "crates" / "pqvcs-kernel" / "vectors"
