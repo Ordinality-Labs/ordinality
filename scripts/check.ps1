@@ -454,9 +454,10 @@ try {
         ClippyDefault = "static"
         ClippyFaultHostedClient = "static"
         ClippyNoDefault = "static"
-        StandaloneFormat = "static"
+        WireTables = "static"
+        ConformanceStatic = "static"
+        ConformanceBinary = "lane:E5"
         CliDocsCoverage = "static"
-        M5Corpus = "static"
         M8Lab = "static"
         M9Corpus = "static"
         SnapshotTests = "static"
@@ -478,7 +479,7 @@ try {
             return ($name -in @("Format", "NoPathAttrs", "FileSizeRatchet", "BuildFirewall", "ClippyDefault", "ClippyFaultHostedClient", "ClippyNoDefault"))
         }
         if (-not $isCiMode) {
-            if ($Quick -and ($name -eq "StandaloneFormat" -or $name -eq "M5Corpus" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
+            if ($Quick -and ($name -eq "WireTables" -or $name -eq "ConformanceStatic" -or $name -eq "ConformanceBinary" -or $name -eq "M8Lab" -or $name -eq "SnapshotTests" -or $name -eq "SnapshotDrift" -or $name -eq "ArtifactSchemas" -or $name -eq "CheckFmtTests")) {
                 return $false
             }
             return $true
@@ -1112,17 +1113,52 @@ try {
         Write-Host "Worker checks passed (targeted tests only; full CI still required)." -ForegroundColor Green
         exit 0
     }
-    if (Test-StepEnabled "StandaloneFormat") {
-        $pythonCommand = Resolve-PythonCommand "the standalone format publication conformance tests"
-        Step "standalone format publication conformance" { & $pythonCommand -m unittest discover -s docs/m4 -p test_standalone_format.py }
+
+    function Invoke-BinaryConformanceSuites {
+        $pythonCommand = Resolve-PythonCommand "the binary-dependent M8 conformance tests"
+        $hadReplayBin = Test-Path Env:ORD_M8_REPLAY_BIN
+        $originalReplayBin = $env:ORD_M8_REPLAY_BIN
+        try {
+            if (-not $hadReplayBin -or [string]::IsNullOrEmpty($env:ORD_M8_REPLAY_BIN)) {
+                $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Get-Location).Path "target" }
+                $ordCandidate = Join-Path (Join-Path $targetDir "debug") "ord.exe"
+                if (Test-Path -LiteralPath $ordCandidate -PathType Leaf) {
+                    $env:ORD_M8_REPLAY_BIN = $ordCandidate
+                }
+            }
+            Step "conformance suites (docs/m8 binary)" { & $pythonCommand -m unittest docs/m8/test_qualification_cases.py }
+        } finally {
+            if ($hadReplayBin) {
+                $env:ORD_M8_REPLAY_BIN = $originalReplayBin
+            } else {
+                Remove-Item Env:ORD_M8_REPLAY_BIN -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    if (Test-StepEnabled "WireTables") {
+        $pythonCommand = Resolve-PythonCommand "the M4 and M7 wire table checks"
+        Step "M4 wire table check" { & $pythonCommand docs/m4/gen_wire_table.py --check }
+        Step "M7 wire table check" { & $pythonCommand docs/m7/gen_wire_table.py --check }
+    }
+    if (Test-StepEnabled "ConformanceStatic") {
+        $pythonCommand = Resolve-PythonCommand "the docs/m4..m8 static conformance suites"
+        foreach ($suiteDir in @("docs/m4", "docs/m5", "docs/m6", "docs/m7")) {
+            Step "conformance suites ($suiteDir)" { & $pythonCommand -m unittest discover -s $suiteDir -p 'test_*.py' }
+        }
+        $m8StaticSuites = @(
+            Get-ChildItem -LiteralPath "docs/m8" -File -Filter "test_*.py" |
+                Where-Object { $_.Name -ne "test_qualification_cases.py" } |
+                Sort-Object -Property Name |
+                ForEach-Object { "docs/m8/$($_.Name)" }
+        )
+        if ($m8StaticSuites.Count -eq 0) {
+            throw "No static conformance suites found in docs/m8."
+        }
+        Step "conformance suites (docs/m8 static)" { & $pythonCommand -m unittest @m8StaticSuites }
     }
     if (Test-StepEnabled "CliDocsCoverage") {
         $pythonCommand = Resolve-PythonCommand "the CLI user-guide documentation coverage check"
         Step "CLI user-guide documentation coverage" { & $pythonCommand scripts/check-cli-docs-coverage.py }
-    }
-    if (Test-StepEnabled "M5Corpus") {
-        $pythonCommand = Resolve-PythonCommand "the M5/M6 mutation, refusal, demo, and baseline corpus tests"
-        Step "M5/M6 mutation, refusal, demo, and baseline corpus" { & $pythonCommand -m unittest docs/m5/test_proof_fixtures.py docs/m5/test_verifier_contract.py docs/m5/test_demo_contract.py docs/m6/test_local_baseline.py docs/m7/test_m7_offline.py }
     }
     if (Test-StepEnabled "M8Lab") {
         $pythonCommand = Resolve-PythonCommand "the M8 lab harness unit tests"
@@ -1209,6 +1245,9 @@ try {
         }
         if (Test-StepEnabled "DocTests") {
             Step "cargo test --doc" { Invoke-DocTests }
+        }
+        if (Test-StepEnabled "ConformanceBinary") {
+            Invoke-BinaryConformanceSuites
         }
         if (Test-StepEnabled "NoDefaultTests") {
             Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim --lib --test integration --test backend_integration -E 'test(backend_)' }
@@ -1414,6 +1453,9 @@ try {
         if (Test-StepEnabled "HostedClientTests") {
             Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --lib --features hosted-client hosted_transport }
         }
+    }
+    if (-not $isCiMode -and (Test-StepEnabled "ConformanceBinary")) {
+        Invoke-BinaryConformanceSuites
     }
     if (Test-StepEnabled "CargoDeny") {
         if ($cargoWrapperArgs.Count -gt 0) {
