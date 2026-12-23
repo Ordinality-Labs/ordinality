@@ -335,7 +335,7 @@ fn write_working_copy(root: &Path, case: &RoundtripCase) -> LogicalTree {
 fn clear_working_copy(root: &Path) {
     for entry in fs::read_dir(root).unwrap() {
         let entry = entry.unwrap();
-        if entry.file_name() == OsStr::new(".sor") {
+        if entry.file_name() == OsStr::new(".ord") {
             continue;
         }
         let path = entry.path();
@@ -412,7 +412,7 @@ fn current_tree(f: &Fixture<'_>) -> ObjectId {
 }
 
 /// Records a restore-like fixture Operation whose Working_Copy_Change has the
-/// Tree `to`. The caller writes `.sor/checkout-pending` first when a Checkout
+/// Tree `to`. The caller writes `.ord/checkout-pending` first when a Checkout
 /// will run, exactly as the restore command does.
 fn record_tree_operation(f: &mut Fixture<'_>, to: &ObjectId) {
     let predecessor = current_view(f).working_copy;
@@ -752,19 +752,13 @@ const ROUNDTRIP_SHARD_SEEDS: [u64; 8] = [
     0x83b6_4a0d_c7e2_9158,
 ];
 
-const ROUNDTRIP_SHARD_OFFSET: usize = 0;
-
 fn shard_case_count(shard: usize) -> u32 {
-    u32::try_from(
-        crate::common::shard_indices_with_offset(
-            crate::common::cases(ROUNDTRIP_CASES),
-            shard,
-            ROUNDTRIP_SHARD_SEEDS.len(),
-            ROUNDTRIP_SHARD_OFFSET,
-        )
-        .len(),
+    crate::common::shard_case_count(
+        ROUNDTRIP_CASES,
+        shard,
+        ROUNDTRIP_SHARD_SEEDS.len(),
+        crate::common::shard_offset("prop_roundtrip"),
     )
-    .expect("shard case count fits in u32")
 }
 
 fn roundtrip_config(shard: usize) -> ProptestConfig {

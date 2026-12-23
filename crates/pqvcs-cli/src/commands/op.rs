@@ -2,7 +2,7 @@
 //!
 //! Every subcommand opens the repository with [`LockMode::Read`] and
 //! [`OpIndex::open_read_only`], never taking a working-copy snapshot or
-//! mutating `.sor/`.
+//! mutating `.ord/`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -16,10 +16,10 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::log::{
-    format_time, hex_prefix, open_index, prefix, print, render_git_operation, type_name,
-    warn_unreadable_key, Listing, OpsQuery, CHANGE_PREFIX, HEX_PREFIX,
+    format_time, hex_prefix, prefix, print, render_git_operation, type_name, warn_unreadable_key,
+    Listing, OpsQuery, CHANGE_PREFIX, HEX_PREFIX,
 };
-use super::RunContext;
+use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, Json};
@@ -148,7 +148,7 @@ struct PathChange {
 
 fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = open_index(&repo)?;
+    let idx = open_index_read_only(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
     let limit = args
         .count
@@ -157,7 +157,7 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.json {
         let mut items = Vec::new();
         for op in idx.ops().iter().rev().take(limit) {
-            items.push(op_metadata_json(&mut listing, op));
+            items.push(op_metadata_json(&mut listing, op)?);
         }
         return print(&json::success(
             "op log",
@@ -172,13 +172,13 @@ fn op_log(args: &OpLogArgs, ctx: &RunContext) -> Result<(), CliError> {
         since_ms: None,
         until_ms: None,
         reverse: false,
-    });
+    })?;
     print(&text)
 }
 
 fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = open_index(&repo)?;
+    let idx = open_index_read_only(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
 
     let target = resolve_op_or_latest(&idx, &args.op)?;
@@ -214,7 +214,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             ]));
         }
 
-        let mut fields = op_metadata_fields(&mut listing, &target);
+        let mut fields = op_metadata_fields(&mut listing, &target)?;
         fields.push(("created_revisions", Json::Array(created_json)));
         fields.push((
             "working_copy",
@@ -237,8 +237,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     let time = listing.time(&target);
     let signer = listing.signer(&target);
     let git_summary = listing
-        .git_operations
-        .get(&target.position)
+        .git_operation_info(&target)?
         .map(|info| render_git_operation(target.op_type, info));
 
     let mut out = String::new();
@@ -293,7 +292,7 @@ fn op_show(args: &OpShowArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = open_index(&repo)?;
+    let idx = open_index_read_only(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
 
     let from_op = resolve_op_or_latest(&idx, &args.from)?;
@@ -318,8 +317,8 @@ fn op_diff(args: &OpDiffArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     if args.json {
         let mut fields = vec![
-            ("from", op_metadata_json(&mut listing, &from_op)),
-            ("to", op_metadata_json(&mut listing, &to_op)),
+            ("from", op_metadata_json(&mut listing, &from_op)?),
+            ("to", op_metadata_json(&mut listing, &to_op)?),
             (
                 "working_copy",
                 Json::Object(vec![
@@ -531,11 +530,14 @@ fn write_path_changes(out: &mut String, changes: &[PathChange]) {
     }
 }
 
-fn op_metadata_json(listing: &mut Listing<'_>, op: &IndexedOp) -> Json {
-    Json::Object(op_metadata_fields(listing, op))
+fn op_metadata_json(listing: &mut Listing<'_>, op: &IndexedOp) -> Result<Json, CliError> {
+    Ok(Json::Object(op_metadata_fields(listing, op)?))
 }
 
-fn op_metadata_fields(listing: &mut Listing<'_>, op: &IndexedOp) -> Vec<(&'static str, Json)> {
+fn op_metadata_fields(
+    listing: &mut Listing<'_>,
+    op: &IndexedOp,
+) -> Result<Vec<(&'static str, Json)>, CliError> {
     let time = listing.time(op);
     let signer = listing.signer(op);
     let workload = op
@@ -544,8 +546,7 @@ fn op_metadata_fields(listing: &mut Listing<'_>, op: &IndexedOp) -> Vec<(&'stati
         .and_then(|run| listing.workload(op, run))
         .map(|w| escape(&w));
     let git_sync = listing
-        .git_operations
-        .get(&op.position)
+        .git_operation_info(op)?
         .map(|info| {
             Json::Object(vec![
                 (
@@ -565,7 +566,7 @@ fn op_metadata_fields(listing: &mut Listing<'_>, op: &IndexedOp) -> Vec<(&'stati
         })
         .unwrap_or(Json::Null);
 
-    vec![
+    Ok(vec![
         ("op_id", Json::text(op.op_id.render())),
         (
             "position",
@@ -604,7 +605,7 @@ fn op_metadata_fields(listing: &mut Listing<'_>, op: &IndexedOp) -> Vec<(&'stati
         ),
         ("undone", Json::Bool(op.undone)),
         ("git_sync", git_sync),
-    ]
+    ])
 }
 
 fn branch_deltas_json(deltas: &[BranchDelta]) -> Json {

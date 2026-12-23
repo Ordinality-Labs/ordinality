@@ -26,8 +26,13 @@ commands, and preview limitations.
   `ord hosted` configuration.
 - [Signing CLI user guide](onramp/README.md) — signing and verifying release
   files and CI artifacts with `pqvcs-sign`.
-- [GitHub Action source and usage](../actions/sign/README.md) — source-available
-  composite GitHub Action for signing release assets with `pqvcs-sign`.
+- [GitHub Action: `pqvcs-sign`](../actions/sign/README.md) — source-available
+  composite GitHub Action for signing release assets with `pqvcs-sign`
+  (starter workflow: [`examples/ci/sign-release.yml`](../examples/ci/sign-release.yml)).
+- [GitHub Action: `verify-proof`](../actions/verify-proof/README.md) —
+  source-available composite GitHub Action for verifying `.ocp` proof bundles
+  offline with `ord proof verify` (starter workflow:
+  [`examples/ci/verify-proofs.yml`](../examples/ci/verify-proofs.yml)).
 - [Five-minute proof demo and demand-test kit](m5/demand-test-kit.md) —
   automated demo walkthrough and plain-English talk track.
 - [Isolated Sentry telemetry sidecar](../sidecars/sentry-telemetry/README.md) —
@@ -78,6 +83,9 @@ automation and compatibility manifests.
 - `docs/m8/` — wire compatibility matrices, qualification case registries, and
   compatibility manifests ([overview](m8/README.md),
   [wire compatibility](m8/wire-compatibility.md)).
+- `docs/m9/` — draft integration rehearsal, workspace and switching-surface
+  specification ([requirements](m9/requirements.md), [design](m9/design.md),
+  [tasks](m9/tasks.md)).
 - `docs/agent-context/` — workspace architecture and contributor conventions
   ([architecture](agent-context/architecture.md),
   [conventions](agent-context/conventions.md)).

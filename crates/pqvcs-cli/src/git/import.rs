@@ -1,7 +1,8 @@
 //! Importing Git commits and managed refs before the working-copy snapshot.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::Write as _;
+use std::rc::Rc;
 
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -19,16 +20,16 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::attributes::Attributes;
+use super::attributes::{Attributes, AttributesLoader};
 use super::binary::Git;
-use super::config::{self, GitConfig, RefStorage};
+use super::config::{self, FoundGitConfig, GitConfig, RefStorage};
 use super::convert::{self, AttributeScratch, Smudged};
 use super::drift::{
     base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch,
     ref_for_tag, tag_for_ref, Parked, ParkedNumbering,
 };
 use super::mapping::Mapping;
-use super::objects::{parse_tree, CatFile};
+use super::objects::{parse_tree, CatFile, GitTreeEntry};
 use super::refs::{self, GitState};
 use super::{MAX_GIT_CONFIG_BYTES, MAX_SHALLOW_FILE_BYTES};
 use crate::display::escape;
@@ -36,8 +37,22 @@ use crate::keys::Signer;
 use crate::ops::{record, OpIndex};
 use crate::repo::Repo;
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{validate_ord_tree_budget, TreeBudget, TreeStats};
+use crate::wc::tree::{validate_ord_tree_budget_cached, TreeBudget, TreeCache};
 use crate::CliError;
+
+mod probe;
+mod tree_budget;
+mod tree_cache;
+
+#[cfg(test)]
+use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
+use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeCache, ProbeOutcome};
+#[cfg(test)]
+use tree_budget::take_tree_budget_reads;
+use tree_budget::{validate_git_tree_budget, TreeBudgetCache};
+#[cfg(test)]
+use tree_cache::take_parsed_git_tree_misses;
+use tree_cache::ParsedGitTreeCache;
 
 const IMPORT_LIMIT: usize = 10_000;
 const IMPORT_LIMIT_ENV: &str = "ORD_TEST_IMPORT_LIMIT";
@@ -46,66 +61,15 @@ fn print_warning(message: &str) {
     eprintln!("ord: warning: {message}");
 }
 
-enum FastFilesRead {
-    State(GitState),
-    Fallback {
-        git_dir: std::path::PathBuf,
-        format: ObjectFormat,
-    },
-    Skipped,
+mod fast_files;
+use fast_files::{fast_files_state_with_mapping, same_git_dir, FastFilesRead};
+
+fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
+    Ok(T::decode(&object_store.get(id)?).map_err(KernelError::from)?)
 }
 
-fn fast_files_state_with_mapping(
-    repo: &Repo,
-    format: pqvcs_kernel::git::ObjectFormat,
-    mapping: Option<&Mapping>,
-) -> FastFilesRead {
-    let git_dir = repo.root().join(".git");
-    if !git_dir.is_dir() {
-        return FastFilesRead::Skipped;
-    }
-    let Ok(BoundedFile::Bytes(config)) =
-        read_bounded(&git_dir.join("config"), MAX_GIT_CONFIG_BYTES)
-    else {
-        return FastFilesRead::Skipped;
-    };
-    let lower = config.to_ascii_lowercase();
-    if lower
-        .windows(b"refstorage".len())
-        .any(|w| w == b"refstorage")
-        && lower.windows(b"reftable".len()).any(|w| w == b"reftable")
-    {
-        return FastFilesRead::Skipped;
-    }
-    match refs::read_files_state_fast(&git_dir, format, mapping) {
-        Ok(Some(state)) => FastFilesRead::State(state),
-        Ok(None) => FastFilesRead::Fallback { git_dir, format },
-        Err(_) => FastFilesRead::Skipped,
-    }
-}
-
-#[cfg(test)]
-fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
-    match fast_files_state_with_mapping(repo, format, None) {
-        FastFilesRead::State(state) => Some(state),
-        FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
-    }
-}
-
-fn same_git_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
-    a == b
-        || std::fs::canonicalize(a)
-            .ok()
-            .zip(std::fs::canonicalize(b).ok())
-            .is_some_and(|(ca, cb)| ca == cb)
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> Result<T, CliError> {
-    Ok(T::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
-}
-
-fn store<T: Canonical>(repo: &Repo, object: &T) -> Result<ObjectId, CliError> {
-    Ok(repo.store().put(&object.encode()?)?)
+fn store<T: Canonical>(object_store: &dyn ObjectStore, object: &T) -> Result<ObjectId, CliError> {
+    Ok(object_store.put(&object.encode()?)?)
 }
 
 fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectId, CliError> {
@@ -135,6 +99,38 @@ fn sync_refs(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
     sync.refs().iter().cloned().collect()
 }
 
+fn sync_head_commit(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+    sync: &GitSyncRecord,
+    sync_override: Option<&GitSyncRecord>,
+) -> Result<Option<GitId>, CliError> {
+    let refs = sync_refs(sync);
+    if let Some(id) = head_commit(&sync.head, &refs) {
+        return Ok(Some(id));
+    }
+    if sync_override.is_none()
+        && matches!(&sync.head, HeadState::Attached(name) if !refs.contains_key(name))
+    {
+        if let Some(op) = idx
+            .ops()
+            .iter()
+            .rev()
+            .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        {
+            let view: View = load(repo.store(), &op.output_view)?;
+            let working: Change = load(repo.store(), &view.working_copy)?;
+            return Ok(working
+                .parents
+                .first()
+                .and_then(|rev| mapping.git_for_revision(rev))
+                .cloned());
+        }
+    }
+    Ok(None)
+}
+
 fn same_state(state: &GitState, sync: &GitSyncRecord) -> bool {
     state.head == sync.head
         && state.refs.len() == sync.refs().len()
@@ -143,6 +139,24 @@ fn same_state(state: &GitState, sync: &GitSyncRecord) -> bool {
             .iter()
             .zip(sync.refs())
             .all(|((name, id), (sync_name, sync_id))| name == sync_name && id == sync_id)
+}
+
+fn same_state_for_sync(
+    repo: &Repo,
+    idx: &OpIndex,
+    mapping: &Mapping,
+    state: &GitState,
+    sync: &GitSyncRecord,
+    sync_override: Option<&GitSyncRecord>,
+) -> Result<bool, CliError> {
+    if !same_state(state, sync) {
+        return Ok(false);
+    }
+    if state.head_commit.is_some() {
+        let old_head = sync_head_commit(repo, idx, mapping, sync, sync_override)?;
+        return Ok(old_head == state.head_commit);
+    }
+    Ok(true)
 }
 
 fn import_limit() -> usize {
@@ -165,6 +179,36 @@ fn read_commit(reader: &mut CatFile, id: &GitId) -> Result<Vec<u8>, CliError> {
         }
         Some(_) => Err(CliError::GitData("Git ref does not name a commit")),
         None => Err(CliError::GitData("Git commit is missing")),
+    }
+}
+
+/// The root tree of a commit when the commit and its root tree are present.
+/// Missing objects return `None`; malformed objects and type mismatches remain
+/// import errors. Descendant trees are checked lazily only when needed.
+fn available_commit_root_tree(
+    reader: &mut CatFile,
+    commit: &GitId,
+    tree_cache: &mut ParsedGitTreeCache,
+) -> Result<Option<GitId>, CliError> {
+    let Some((kind, body)) = reader.read(commit)? else {
+        return Ok(None);
+    };
+    if kind != GitObjectType::Commit {
+        return Err(CliError::GitData("Git ref does not name a commit"));
+    }
+    if git_object_id(commit.format(), GitObjectType::Commit, &body) != *commit {
+        return Err(CliError::GitData(
+            "Git commit body does not hash to its object ID",
+        ));
+    }
+    let tree = parse_commit_body(commit.format(), &body)
+        .map_err(KernelError::from)?
+        .tree;
+    #[cfg(test)]
+    record_checkout_move_git_tree_read();
+    match tree_cache.get_or_parse_optional(reader, commit.format(), &tree)? {
+        Some(_) => Ok(Some(tree)),
+        None => Ok(None),
     }
 }
 
@@ -233,7 +277,7 @@ fn available_commit_tree(reader: &mut CatFile, commit: &GitId) -> Result<Option<
 
 /// The commits Git's shallow file declares as history boundaries: Git treats
 /// them as roots although their bodies still name the omitted parents.
-fn shallow_commits(git: &Git, format: ObjectFormat) -> Result<HashSet<GitId>, CliError> {
+pub(crate) fn shallow_commits(git: &Git, format: ObjectFormat) -> Result<HashSet<GitId>, CliError> {
     let path = git.git_dir().join("shallow");
     let text = match read_bounded(&path, MAX_SHALLOW_FILE_BYTES) {
         Ok(BoundedFile::Bytes(text)) => text,
@@ -390,9 +434,9 @@ fn sor_alias(name: &[u8]) -> bool {
         Ok(s) => fold(s).into_bytes(),
         Err(_) => trimmed.to_ascii_uppercase(),
     };
-    folded == b".SOR"
+    folded == b".ORD"
         || folded
-            .strip_prefix(b"SOR~")
+            .strip_prefix(b"ORD~")
             .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
 }
 
@@ -403,135 +447,198 @@ fn sor_alias_in_path(path: &[u8]) -> bool {
 fn foreign_warning(path: &[u8], commit: &GitId) -> Option<String> {
     sor_alias_in_path(path).then(|| {
         format!(
-            "imported commit {} leaves Git path {} inside .sor as a foreign entry",
+            "imported commit {} leaves Git path {} inside .ord as a foreign entry",
             hex::encode(commit.bytes()),
             escape(path)
         )
     })
 }
 
-type TreeBudgetCache = HashMap<(GitId, bool), TreeStats>;
-
 #[cfg(test)]
 std::thread_local! {
-    static TREE_BUDGET_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IN_CHECKOUT_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CHECKOUT_MOVE_GIT_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CHECKOUT_MOVE_ORD_TREE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static FLATTEN_TREE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
-fn record_tree_budget_read() {
-    TREE_BUDGET_READS.with(|count| count.set(count.get().saturating_add(1)));
+fn record_checkout_move_git_tree_read_if_active() {
+    IN_CHECKOUT_MOVE.with(|active| {
+        if active.get() {
+            record_checkout_move_git_tree_read();
+        }
+    });
 }
 
 #[cfg(test)]
-fn take_tree_budget_reads() -> usize {
-    TREE_BUDGET_READS.with(|count| count.replace(0))
+fn record_checkout_move_git_tree_read() {
+    CHECKOUT_MOVE_GIT_TREE_READS.with(|count| count.set(count.get().saturating_add(1)));
 }
 
-fn validate_git_tree_budget(
+#[cfg(test)]
+fn take_checkout_move_git_tree_reads() -> usize {
+    CHECKOUT_MOVE_GIT_TREE_READS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+fn record_checkout_move_ord_tree_load() {
+    CHECKOUT_MOVE_ORD_TREE_LOADS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_checkout_move_ord_tree_loads() -> usize {
+    CHECKOUT_MOVE_ORD_TREE_LOADS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+fn record_flatten_tree_call() {
+    FLATTEN_TREE_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_flatten_tree_calls() -> usize {
+    FLATTEN_TREE_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+struct CheckoutMoveScope(bool);
+
+#[cfg(test)]
+impl CheckoutMoveScope {
+    fn enter() -> Self {
+        let prev = IN_CHECKOUT_MOVE.with(|active| active.replace(true));
+        Self(prev)
+    }
+}
+
+#[cfg(test)]
+impl Drop for CheckoutMoveScope {
+    fn drop(&mut self) {
+        IN_CHECKOUT_MOVE.with(|active| active.set(self.0));
+    }
+}
+
+fn is_supported_git_mode(mode: u64) -> bool {
+    matches!(
+        mode,
+        0o040000 | 0o100644 | 0o100664 | 0o100755 | 0o120000 | 0o160000
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_git_file(
+    repo: &Repo,
+    object_store: &dyn ObjectStore,
+    git: &Git,
+    cfg: &GitConfig,
+    attrs: &Attributes,
     reader: &mut CatFile,
-    format: ObjectFormat,
-    tree_id: &GitId,
-    prefix: &[u8],
-    skip_invalid_names: bool,
-    cache: &mut TreeBudgetCache,
-) -> Result<(), CliError> {
-    struct Frame {
-        id: GitId,
-        parent_name_len: Option<usize>,
-        depth: usize,
-        stats: TreeStats,
-        pending_dirs: Vec<(usize, GitId)>,
-    }
-
-    let initial_depth = if prefix.is_empty() {
-        0
+    scratch: &mut AttributeScratch,
+    path: &[u8],
+    entry_id: &GitId,
+) -> Result<ObjectId, CliError> {
+    let attrs_for_path = attrs.for_path(path)?;
+    let bytes = if convert::asks_git(&attrs_for_path) {
+        convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?
     } else {
-        prefix.split(|&b| b == b'/').count()
+        let blob = object(reader, entry_id, GitObjectType::Blob)?;
+        match convert::smudge(&attrs_for_path, cfg, &blob)? {
+            Smudged::Bytes(bytes) => bytes,
+            Smudged::AskGit => {
+                convert::smudge_with_attributes(git, scratch, attrs, path, entry_id)?
+            }
+        }
     };
-    if let Some(&stats) = cache.get(&(tree_id.clone(), skip_invalid_names)) {
-        stats.check_at(initial_depth, prefix.len())?;
-        return Ok(());
-    }
-    let budget = TreeBudget::default();
-    let enter = |reader: &mut CatFile,
-                 id: GitId,
-                 parent_name_len: Option<usize>,
-                 depth: usize|
-     -> Result<Frame, CliError> {
-        budget.check_depth(depth)?;
-        #[cfg(test)]
-        record_tree_budget_read();
-        let body = object(reader, &id, GitObjectType::Tree)?;
-        let entries = parse_tree(format, &body)?;
-        let mut stats = TreeStats::default();
-        let mut pending_dirs = Vec::new();
-        for entry in entries {
-            let valid = !skip_invalid_names || check_entry_name(&entry.name).is_ok();
-            if entry.mode == 0o040000 && valid {
-                pending_dirs.push((entry.name.len(), entry.id));
-            } else {
-                stats.add_entry(entry.name.len(), None)?;
-            }
-        }
-        pending_dirs.reverse();
-        Ok(Frame {
-            id,
-            parent_name_len,
-            depth,
-            stats,
-            pending_dirs,
-        })
-    };
-
-    let mut stack = vec![enter(reader, tree_id.clone(), None, initial_depth)?];
-    loop {
-        let mut next_child = None;
-        {
-            let Some(frame) = stack.last_mut() else {
-                return Ok(());
-            };
-            while let Some((name_len, child_id)) = frame.pending_dirs.pop() {
-                let child_depth = frame.depth.saturating_add(1);
-                budget.check_depth(child_depth)?;
-                if let Some(&child_stats) = cache.get(&(child_id.clone(), skip_invalid_names)) {
-                    child_stats.check_at(child_depth, 0)?;
-                    frame.stats.add_entry(name_len, Some(child_stats))?;
-                    continue;
-                }
-                next_child = Some((name_len, child_id, child_depth));
-                break;
-            }
-        }
-        if let Some((name_len, child_id, child_depth)) = next_child {
-            stack.push(enter(reader, child_id, Some(name_len), child_depth)?);
-            continue;
-        }
-        let Some(frame) = stack.pop() else {
-            return Ok(());
-        };
-        if let Some(parent) = stack.last_mut() {
-            cache.insert((frame.id, skip_invalid_names), frame.stats);
-            if let Some(name_len) = frame.parent_name_len {
-                parent.stats.add_entry(name_len, Some(frame.stats))?;
-            }
-        } else {
-            frame.stats.check_at(initial_depth, prefix.len())?;
-            cache.insert((frame.id, skip_invalid_names), frame.stats);
-            return Ok(());
-        }
-    }
+    Ok(store_file(
+        object_store,
+        repo.config().hash,
+        &bytes,
+        &ChunkerParams::default(),
+    )?)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn convert_git_leaf(
+    repo: &Repo,
+    object_store: &dyn ObjectStore,
+    git: &Git,
+    cfg: &GitConfig,
+    attrs: &Attributes,
+    reader: &mut CatFile,
+    scratch: &mut AttributeScratch,
+    path: &[u8],
+    entry: &super::objects::GitTreeEntry,
+) -> Result<TreeEntry, CliError> {
+    match entry.mode {
+        0o100644 | 0o100664 | 0o100755 => {
+            let kind = if entry.mode == 0o100755 {
+                EntryKind::Executable
+            } else {
+                EntryKind::File
+            };
+            Ok(TreeEntry {
+                name: entry.name.clone(),
+                kind,
+                target: convert_git_file(
+                    repo,
+                    object_store,
+                    git,
+                    cfg,
+                    attrs,
+                    reader,
+                    scratch,
+                    path,
+                    &entry.id,
+                )?,
+            })
+        }
+        0o120000 => {
+            let blob = object(reader, &entry.id, GitObjectType::Blob)?;
+            Ok(TreeEntry {
+                name: entry.name.clone(),
+                kind: EntryKind::Symlink,
+                target: store_blob(object_store, &blob)?,
+            })
+        }
+        0o160000 => {
+            let link = GitLink {
+                id: entry.id.clone(),
+            };
+            Ok(TreeEntry {
+                name: entry.name.clone(),
+                kind: EntryKind::Submodule,
+                target: store(object_store, &link)?,
+            })
+        }
+        _ => Err(CliError::GitData("unsupported mode in Git tree")),
+    }
+}
+enum AttrReuse<'a> {
+    /// Keep Git checkout semantics: reuse any entry whose raw Git `(mode, id)`
+    /// matches the previous tree, regardless of attribute changes.
+    #[cfg(test)]
+    Ignore,
+    /// Gate directory and file reuse on attribute equivalence and absence of
+    /// delegated conversion rules.
+    Check {
+        parent_attrs: Option<&'a Attributes>,
+        changed_dirs: &'a HashSet<Vec<u8>>,
+    },
+}
 struct Conversion<'a> {
     repo: &'a Repo,
+    store: &'a dyn ObjectStore,
     git: &'a Git,
     cfg: &'a GitConfig,
     attrs: &'a Attributes,
+    attr_reuse: AttrReuse<'a>,
     reader: &'a mut CatFile,
     budget_cache: &'a mut TreeBudgetCache,
+    tree_cache: &'a mut ParsedGitTreeCache,
     /// The first parent's foreign entries, carried into reused directories.
     inherited: &'a [ForeignEntry],
-    scratch: AttributeScratch,
+    scratch: &'a mut AttributeScratch,
     foreign: Vec<ForeignEntry>,
     warnings: Vec<String>,
 }
@@ -566,29 +673,22 @@ impl Conversion<'_> {
         }
     }
 
-    fn convert_file(
+    fn convert_leaf(
         &mut self,
         path: &[u8],
         entry: &super::objects::GitTreeEntry,
-    ) -> Result<ObjectId, CliError> {
-        let blob = object(self.reader, &entry.id, GitObjectType::Blob)?;
-        let attrs = self.attrs.for_path(path)?;
-        let bytes = match convert::smudge(&attrs, self.cfg, &blob)? {
-            Smudged::Bytes(bytes) => bytes,
-            Smudged::AskGit => convert::smudge_with_attributes(
-                self.git,
-                &mut self.scratch,
-                self.attrs,
-                path,
-                &entry.id,
-            )?,
-        };
-        Ok(store_file(
-            self.repo.store(),
-            self.repo.config().hash,
-            &bytes,
-            &ChunkerParams::default(),
-        )?)
+    ) -> Result<TreeEntry, CliError> {
+        convert_git_leaf(
+            self.repo,
+            self.store,
+            self.git,
+            self.cfg,
+            self.attrs,
+            self.reader,
+            self.scratch,
+            path,
+            entry,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -601,34 +701,40 @@ impl Conversion<'_> {
         depth: usize,
         parent_git: Option<&GitId>,
         parent_sor: Option<&ObjectId>,
+        ancestor_attr_changed: bool,
     ) -> Result<ConvertFrame, CliError> {
-        let body = object(self.reader, tree_id, GitObjectType::Tree)?;
-        let entries = parse_tree(self.cfg.object_format, &body)?;
+        let entries = self
+            .tree_cache
+            .get_or_parse(self.reader, self.cfg.object_format, tree_id)?;
         budget.enter_raw(
             depth,
             prefix.len(),
             entries.iter().map(|entry| entry.name.len()),
         )?;
-        let parent_git_body = parent_git
-            .map(|id| object(self.reader, id, GitObjectType::Tree))
-            .transpose()?;
-        let parent_git_entries = parent_git_body
-            .as_deref()
-            .map(|body| parse_tree(self.cfg.object_format, body))
+        let parent_git_entries = parent_git
+            .map(|id| {
+                self.tree_cache
+                    .get_or_parse(self.reader, self.cfg.object_format, id)
+            })
             .transpose()?
-            .unwrap_or_default()
-            .into_iter()
-            .map(|entry| (entry.name, (entry.mode, entry.id)))
-            .collect();
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|entry| (entry.name.clone(), (entry.mode, entry.id.clone())))
+                    .collect()
+            })
+            .unwrap_or_default();
         let parent_sor_tree = parent_sor
-            .map(|id| load::<Tree>(self.repo, id))
+            .map(|id| load::<Tree>(self.store, id))
             .transpose()?
             .unwrap_or_default();
         Ok(ConvertFrame {
             parent_name,
             prefix,
             depth,
-            entries: entries.into_iter(),
+            ancestor_attr_changed,
+            entries,
+            entry_index: 0,
             parent_git_entries,
             parent_sor_tree,
             converted: Vec::new(),
@@ -650,12 +756,18 @@ impl Conversion<'_> {
             prefix,
             true,
             self.budget_cache,
+            self.tree_cache,
         )?;
         let mut budget = TreeBudget::default();
         let initial_depth = if prefix.is_empty() {
             0
         } else {
             prefix.split(|&b| b == b'/').count()
+        };
+        let root_attr_changed = match self.attr_reuse {
+            #[cfg(test)]
+            AttrReuse::Ignore => false,
+            AttrReuse::Check { changed_dirs, .. } => changed_dirs.contains(prefix),
         };
         let root = self.enter_directory(
             &mut budget,
@@ -665,6 +777,7 @@ impl Conversion<'_> {
             initial_depth,
             parent_git,
             parent_sor,
+            root_attr_changed,
         )?;
         let mut stack = vec![root];
         loop {
@@ -673,15 +786,13 @@ impl Conversion<'_> {
                 let Some(frame) = stack.last_mut() else {
                     return Err(CliError::GitData("empty Git tree conversion stack"));
                 };
-                for entry in frame.entries.by_ref() {
+                while let Some(entry) = frame.entries.get(frame.entry_index) {
+                    frame.entry_index = frame.entry_index.saturating_add(1);
                     let path = join(&frame.prefix, &entry.name);
                     let valid = check_entry_name(&entry.name).is_ok();
-                    let supported = matches!(
-                        entry.mode,
-                        0o040000 | 0o100644 | 0o100664 | 0o100755 | 0o120000 | 0o160000
-                    );
+                    let supported = is_supported_git_mode(entry.mode);
                     if !valid || !supported {
-                        self.foreign(path, entry.mode, entry.id, commit);
+                        self.foreign(path, entry.mode, entry.id.clone(), commit);
                         continue;
                     }
                     let parent_entry = frame.parent_git_entries.get(&entry.name);
@@ -689,11 +800,40 @@ impl Conversion<'_> {
                     if parent_entry.is_some_and(|(mode, id)| *mode == entry.mode && *id == entry.id)
                     {
                         if let Some(parent_sor_entry) = parent_sor_entry {
-                            if entry.mode == 0o040000 {
-                                self.carry_foreign(&path, commit);
+                            let can_reuse = match self.attr_reuse {
+                                #[cfg(test)]
+                                AttrReuse::Ignore => true,
+                                AttrReuse::Check { parent_attrs, .. } => {
+                                    if entry.mode == 0o040000 {
+                                        !frame.ancestor_attr_changed
+                                            && !self.attrs.has_delegated_rules()
+                                    } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
+                                        if !frame.ancestor_attr_changed
+                                            && !self.attrs.has_delegated_rules()
+                                        {
+                                            true
+                                        } else {
+                                            let path_attrs = self.attrs.for_path(&path)?;
+                                            if convert::asks_git(&path_attrs) {
+                                                false
+                                            } else if let Some(parent_attrs) = parent_attrs {
+                                                parent_attrs.for_path(&path)? == path_attrs
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                    } else {
+                                        true
+                                    }
+                                }
+                            };
+                            if can_reuse {
+                                if entry.mode == 0o040000 {
+                                    self.carry_foreign(&path, commit);
+                                }
+                                frame.converted.push(parent_sor_entry.clone());
+                                continue;
                             }
-                            frame.converted.push(parent_sor_entry.clone());
-                            continue;
                         }
                     }
                     if entry.mode == 0o040000 {
@@ -703,53 +843,38 @@ impl Conversion<'_> {
                         let child_parent_sor = parent_sor_entry
                             .filter(|entry| entry.kind == EntryKind::Directory)
                             .map(|entry| entry.target.clone());
+                        let child_attr_changed = match self.attr_reuse {
+                            #[cfg(test)]
+                            AttrReuse::Ignore => false,
+                            AttrReuse::Check { changed_dirs, .. } => {
+                                frame.ancestor_attr_changed || changed_dirs.contains(&path)
+                            }
+                        };
                         next_child = Some((
-                            entry.name,
-                            entry.id,
+                            entry.name.clone(),
+                            entry.id.clone(),
                             path,
                             frame.depth.saturating_add(1),
                             child_parent_git,
                             child_parent_sor,
+                            child_attr_changed,
                         ));
                         break;
                     }
-                    let converted_entry = match entry.mode {
-                        0o100644 | 0o100664 | 0o100755 => {
-                            let kind = if entry.mode == 0o100755 {
-                                EntryKind::Executable
-                            } else {
-                                EntryKind::File
-                            };
-                            TreeEntry {
-                                name: entry.name.clone(),
-                                kind,
-                                target: self.convert_file(&path, &entry)?,
-                            }
-                        }
-                        0o120000 => {
-                            let blob = object(self.reader, &entry.id, GitObjectType::Blob)?;
-                            TreeEntry {
-                                name: entry.name.clone(),
-                                kind: EntryKind::Symlink,
-                                target: store_blob(self.repo.store(), &blob)?,
-                            }
-                        }
-                        0o160000 => {
-                            let link = GitLink {
-                                id: entry.id.clone(),
-                            };
-                            TreeEntry {
-                                name: entry.name.clone(),
-                                kind: EntryKind::Submodule,
-                                target: store(self.repo, &link)?,
-                            }
-                        }
-                        _ => return Err(CliError::GitData("unsupported mode in Git tree")),
-                    };
+                    let converted_entry = self.convert_leaf(&path, entry)?;
                     frame.converted.push(converted_entry);
                 }
             }
-            if let Some((name, id, path, depth, child_parent_git, child_parent_sor)) = next_child {
+            if let Some((
+                name,
+                id,
+                path,
+                depth,
+                child_parent_git,
+                child_parent_sor,
+                child_attr_changed,
+            )) = next_child
+            {
                 let child = self.enter_directory(
                     &mut budget,
                     Some(name),
@@ -758,6 +883,7 @@ impl Conversion<'_> {
                     depth,
                     child_parent_git.as_ref(),
                     child_parent_sor.as_ref(),
+                    child_attr_changed,
                 )?;
                 stack.push(child);
                 continue;
@@ -767,7 +893,7 @@ impl Conversion<'_> {
             };
             frame.converted.sort_by(|a, b| a.name.cmp(&b.name));
             let tree = Tree::new(frame.converted)?;
-            let target = store(self.repo, &tree)?;
+            let target = store(self.store, &tree)?;
             if let Some(parent) = stack.last_mut() {
                 let name = frame
                     .parent_name
@@ -788,7 +914,9 @@ struct ConvertFrame {
     parent_name: Option<Vec<u8>>,
     prefix: Vec<u8>,
     depth: usize,
-    entries: std::vec::IntoIter<super::objects::GitTreeEntry>,
+    ancestor_attr_changed: bool,
+    entries: Rc<[GitTreeEntry]>,
+    entry_index: usize,
     parent_git_entries: HashMap<Vec<u8>, (u64, GitId)>,
     parent_sor_tree: Tree,
     converted: Vec<TreeEntry>,
@@ -800,9 +928,11 @@ struct GitTreeShape {
     /// Directories whose representable Git entries are all foreign or absent.
     /// Conversion still puts such a directory in the ord Tree, so the checkout
     /// overlay has to carry it even though no leaf path names it.
+    #[cfg_attr(not(test), allow(dead_code))]
     empty_dirs: BTreeSet<Vec<u8>>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn flatten_git_tree(
     reader: &mut CatFile,
     format: ObjectFormat,
@@ -810,9 +940,18 @@ fn flatten_git_tree(
     prefix: &[u8],
     representable_path: bool,
     budget_cache: &mut TreeBudgetCache,
+    tree_cache: &mut ParsedGitTreeCache,
     out: &mut GitTreeShape,
 ) -> Result<(), CliError> {
-    validate_git_tree_budget(reader, format, tree, prefix, false, budget_cache)?;
+    validate_git_tree_budget(
+        reader,
+        format,
+        tree,
+        prefix,
+        false,
+        budget_cache,
+        tree_cache,
+    )?;
     let mut budget = TreeBudget::default();
     let initial_depth = if prefix.is_empty() {
         0
@@ -826,8 +965,7 @@ fn flatten_git_tree(
         representable_path,
     )];
     while let Some((tree_id, dir_prefix, depth, is_representable_path)) = work.pop() {
-        let body = object(reader, &tree_id, GitObjectType::Tree)?;
-        let entries = parse_tree(format, &body)?;
+        let entries = tree_cache.get_or_parse(reader, format, &tree_id)?;
         budget.enter_raw(
             depth,
             dir_prefix.len(),
@@ -835,7 +973,7 @@ fn flatten_git_tree(
         )?;
         let mut representable = false;
         let mut subdirs = Vec::new();
-        for entry in entries {
+        for entry in entries.iter() {
             let path = join(&dir_prefix, &entry.name);
             let name_valid = check_entry_name(&entry.name).is_ok();
             let supported = matches!(
@@ -847,13 +985,13 @@ fn flatten_git_tree(
             }
             if entry.mode == 0o040000 {
                 subdirs.push((
-                    entry.id,
+                    entry.id.clone(),
                     path,
                     depth.saturating_add(1),
                     is_representable_path && name_valid,
                 ));
             } else {
-                out.leaves.insert(path, (entry.mode, entry.id));
+                out.leaves.insert(path, (entry.mode, entry.id.clone()));
             }
         }
         if !representable && is_representable_path && !dir_prefix.is_empty() {
@@ -864,542 +1002,22 @@ fn flatten_git_tree(
     Ok(())
 }
 
-/// The entries a checkout overlay can hold flat: leaves plus empty-directory
-/// markers. Non-empty directories are implied by the paths below them.
-fn checkout_entries(repo: &Repo, tree: &ObjectId) -> Result<BTreeMap<Vec<u8>, Entry>, CliError> {
-    let root: Tree = load(repo, tree)?;
-    let mut out = BTreeMap::new();
-    crate::wc::tree::flatten(
-        repo.store(),
-        &root,
-        &mut out,
-        None,
-        crate::wc::tree::EmptyDirs::Keep,
-    )?;
-    Ok(out)
-}
+mod move_checkout;
 
-/// Whether `path` or a structural neighbor already has an entry in `entries`.
-fn entry_blocks_path(entries: &BTreeMap<Vec<u8>, Entry>, path: &[u8]) -> bool {
-    if entries.contains_key(path) {
-        return true;
-    }
-    let mut prefix = path.to_vec();
-    prefix.push(b'/');
-    if entries
-        .range(prefix.clone()..)
-        .next()
-        .is_some_and(|(candidate, _)| candidate.starts_with(&prefix))
-    {
-        return true;
-    }
-    path.iter().enumerate().any(|(index, byte)| {
-        *byte == b'/'
-            && path
-                .get(..index)
-                .is_some_and(|ancestor| entries.contains_key(ancestor))
-    })
-}
+mod checkout;
+use checkout::checkout_tree_for_unborn;
+use move_checkout::{checkout_tree_for_move, CheckoutMove};
 
-fn conflicts_with_target(path: &[u8], target_paths: &BTreeSet<Vec<u8>>) -> bool {
-    let mut prefix = path.to_vec();
-    prefix.push(b'/');
-    if target_paths
-        .range(prefix.clone()..)
-        .next()
-        .is_some_and(|candidate| candidate.starts_with(&prefix))
-    {
-        return true;
-    }
-    path.iter().enumerate().any(|(index, byte)| {
-        *byte == b'/'
-            && path
-                .get(..index)
-                .is_some_and(|ancestor| target_paths.contains(ancestor))
-    })
-}
+mod import_tree;
+use import_tree::*;
 
-struct CheckoutMove<'a> {
-    old_commit: Option<&'a GitId>,
-    new_commit: &'a GitId,
-    old_working_tree: &'a ObjectId,
-    fallback_tree: &'a ObjectId,
-}
-
-/// Builds the exact tree a Git checkout from `old_commit` to `new_commit`
-/// leaves behind. Passing the old Git tree and working-copy tree to the
-/// converter makes entries Git did not touch reuse the bytes they already had;
-/// only entries whose raw Git object or mode changed are converted afresh.
-/// Reusing either the whole target Revision or a whole fresh-checkout
-/// conversion is wrong when conversion changes bytes at the Git boundary,
-/// because checkout rewrites only changed entries.
-#[allow(clippy::too_many_arguments)]
-fn checkout_tree_for_move(
-    repo: &Repo,
-    git: &Git,
-    cfg: &GitConfig,
-    reader: &mut CatFile,
-    empty_tree: &ObjectId,
-    checkout: CheckoutMove<'_>,
-    probe_cache: &mut ProbeCache,
-    budget_cache: &mut TreeBudgetCache,
-) -> Result<ObjectId, CliError> {
-    let old_git_tree = match checkout.old_commit {
-        None => None,
-        Some(commit) => {
-            let Some(tree) = available_commit_tree(reader, commit)? else {
-                // Exact reconstruction needs the displaced tip's raw Git tree.
-                // Git may have pruned it before ord first saw the move. Keep
-                // the pre-overlay behavior for that degraded case rather than
-                // blocking every later sync; the following snapshot reconciles
-                // any line-ending differences it can observe.
-                return Ok(checkout.fallback_tree.clone());
-            };
-            Some(tree)
-        }
-    };
-    let body = object(reader, checkout.new_commit, GitObjectType::Commit)?;
-    let parsed =
-        parse_commit_body(checkout.new_commit.format(), &body).map_err(KernelError::from)?;
-    let probe = attribute_probe_tree(
-        repo,
-        reader,
-        cfg.object_format,
-        &parsed.tree,
-        old_git_tree.as_ref(),
-        Some(checkout.old_working_tree),
-        probe_cache,
-    )?;
-    let attr_tree = probe.unwrap_or_else(|| empty_tree.clone());
-    let attrs = Attributes::from_tree(repo, &attr_tree, cfg)?;
-    let mut conversion = Conversion {
-        repo,
-        git,
-        cfg,
-        attrs: &attrs,
-        reader,
-        budget_cache,
-        inherited: &[],
-        scratch: AttributeScratch::new(repo, cfg),
-        foreign: Vec::new(),
-        warnings: Vec::new(),
-    };
-    let converted = conversion.directory(
-        &parsed.tree,
-        b"",
-        old_git_tree.as_ref(),
-        Some(checkout.old_working_tree),
-        checkout.new_commit,
-    )?;
-    for warning in &conversion.warnings {
-        print_warning(warning);
-    }
-
-    let converted_flat = checkout_entries(repo, &converted)?;
-    let old_working_flat = checkout_entries(repo, checkout.old_working_tree)?;
-    let mut hybrid = old_working_flat.clone();
-    let mut old_shape = GitTreeShape::default();
-    if let Some(tree) = old_git_tree.as_ref() {
-        flatten_git_tree(
-            reader,
-            cfg.object_format,
-            tree,
-            b"",
-            true,
-            budget_cache,
-            &mut old_shape,
-        )?;
-    }
-    let mut new_shape = GitTreeShape::default();
-    flatten_git_tree(
-        reader,
-        cfg.object_format,
-        &parsed.tree,
-        b"",
-        true,
-        budget_cache,
-        &mut new_shape,
-    )?;
-
-    let mut paths = BTreeSet::new();
-    paths.extend(old_shape.leaves.keys().cloned());
-    paths.extend(new_shape.leaves.keys().cloned());
-    let mut updated_target_paths = BTreeSet::new();
-    for path in paths {
-        if old_shape.leaves.get(&path) == new_shape.leaves.get(&path) {
-            continue;
-        }
-        if new_shape.leaves.contains_key(&path) {
-            updated_target_paths.insert(path.clone());
-        }
-        if let Some(entry) = converted_flat.get(&path) {
-            hybrid.insert(path.clone(), entry.clone());
-        } else {
-            hybrid.remove(&path);
-        }
-    }
-
-    let local_only: Vec<Vec<u8>> = old_working_flat
-        .into_keys()
-        .filter(|path| !old_shape.leaves.contains_key(path) && !new_shape.leaves.contains_key(path))
-        .collect();
-    for path in local_only {
-        if conflicts_with_target(&path, &updated_target_paths) {
-            hybrid.remove(&path);
-        }
-    }
-
-    // Empty directories are target-state markers: they arise only where a Git
-    // tree directory has no representable ord entries (for example because
-    // every entry below it is foreign). Replace the old set with the target's
-    // set, but do not represent one as empty when local entries below it mean
-    // the checkout left it non-empty.
-    hybrid.retain(|_, entry| entry.kind != EntryKind::Directory);
-    for path in &new_shape.empty_dirs {
-        if entry_blocks_path(&hybrid, path) {
-            continue;
-        }
-        hybrid.insert(
-            path.clone(),
-            Entry {
-                kind: EntryKind::Directory,
-                target: empty_tree.clone(),
-            },
-        );
-    }
-
-    crate::wc::tree::build_tree(repo.store(), &hybrid)
-}
-
-type ProbeCache = HashMap<GitId, (Option<ObjectId>, TreeStats)>;
-
-#[cfg(test)]
-std::thread_local! {
-    static ATTRIBUTE_PROBE_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn record_attribute_probe_tree_read() {
-    ATTRIBUTE_PROBE_TREE_READS.with(|count| count.set(count.get().saturating_add(1)));
-}
-
-#[cfg(test)]
-fn take_attribute_probe_tree_reads() -> usize {
-    ATTRIBUTE_PROBE_TREE_READS.with(|count| count.replace(0))
-}
-
-struct PendingProbeDir {
-    name: Vec<u8>,
-    tree_id: GitId,
-    parent_git: Option<GitId>,
-    parent_sor: Option<ObjectId>,
-}
-
-struct ProbeFrame {
-    tree_id: GitId,
-    parent_name: Option<Vec<u8>>,
-    depth: usize,
-    prefix_len: usize,
-    stats: TreeStats,
-    pruned: bool,
-    converted: Vec<TreeEntry>,
-    pending_dirs: Vec<PendingProbeDir>,
-}
-
-#[allow(clippy::too_many_arguments)]
-fn enter_probe_frame(
-    repo: &Repo,
-    reader: &mut CatFile,
-    format: ObjectFormat,
-    budget: &mut TreeBudget,
-    tree_id: GitId,
-    parent_git: Option<&GitId>,
-    parent_sor: Option<&ObjectId>,
-    parent_name: Option<Vec<u8>>,
-    depth: usize,
-    prefix_len: usize,
-) -> Result<ProbeFrame, CliError> {
-    #[cfg(test)]
-    record_attribute_probe_tree_read();
-    let body = object(reader, &tree_id, GitObjectType::Tree)?;
-    let entries = parse_tree(format, &body)?;
-    budget.enter_raw(
-        depth,
-        prefix_len,
-        entries.iter().map(|entry| entry.name.len()),
-    )?;
-    let pruning_parent = parent_git.zip(parent_sor);
-    let has_subdir = entries
-        .iter()
-        .any(|entry| entry.mode == 0o040000 && check_entry_name(&entry.name).is_ok());
-    let parent_context = match (pruning_parent, has_subdir) {
-        (Some((parent_git_id, parent_sor_id)), true) => {
-            let parent_git_entries = if parent_git_id == &tree_id {
-                None
-            } else {
-                #[cfg(test)]
-                record_attribute_probe_tree_read();
-                let parent_body = object(reader, parent_git_id, GitObjectType::Tree)?;
-                Some(parse_tree(format, &parent_body)?)
-            };
-            let parent_sor_tree: Tree = load(repo, parent_sor_id)?;
-            Some((parent_git_entries, parent_sor_tree))
-        }
-        _ => None,
-    };
-    let parent_git_by_name: Option<HashMap<&[u8], (u64, &GitId)>> = parent_context
-        .as_ref()
-        .and_then(|(parent_entries, _)| parent_entries.as_ref())
-        .map(|parent_entries| {
-            parent_entries
-                .iter()
-                .map(|entry| (entry.name.as_slice(), (entry.mode, &entry.id)))
-                .collect()
-        });
-
-    let mut stats = TreeStats::default();
-    let mut pruned = false;
-    let mut converted = Vec::new();
-    let mut pending_dirs = Vec::new();
-    for entry in entries {
-        if check_entry_name(&entry.name).is_err() {
-            stats.add_entry(entry.name.len(), None)?;
-            continue;
-        }
-        match entry.mode {
-            0o040000 => {
-                let mut child_parent_git = None;
-                let mut child_parent_sor = None;
-                if let Some((_, parent_sor_tree)) = parent_context.as_ref() {
-                    let parent_sor_dir = parent_sor_tree
-                        .get(&entry.name)
-                        .filter(|sor_entry| sor_entry.kind == EntryKind::Directory)
-                        .map(|sor_entry| &sor_entry.target);
-                    let parent_git_entry = match parent_git_by_name.as_ref() {
-                        Some(by_name) => by_name.get(entry.name.as_slice()).copied(),
-                        None => Some((entry.mode, &entry.id)),
-                    };
-                    if parent_git_entry
-                        .is_some_and(|(mode, id)| mode == 0o040000 && *id == entry.id)
-                        && parent_sor_dir.is_some()
-                    {
-                        pruned = true;
-                        stats.add_entry(entry.name.len(), None)?;
-                        continue;
-                    }
-                    child_parent_git = parent_git_entry
-                        .filter(|(mode, _)| *mode == 0o040000)
-                        .map(|(_, id)| id.clone());
-                    child_parent_sor = parent_sor_dir.cloned();
-                }
-                pending_dirs.push(PendingProbeDir {
-                    name: entry.name,
-                    tree_id: entry.id,
-                    parent_git: child_parent_git,
-                    parent_sor: child_parent_sor,
-                });
-            }
-            0o100644 | 0o100664 | 0o100755 if entry.name == b".gitattributes" => {
-                stats.add_entry(entry.name.len(), None)?;
-                let blob = object(reader, &entry.id, GitObjectType::Blob)?;
-                let target = store_file(
-                    repo.store(),
-                    repo.config().hash,
-                    &blob,
-                    &ChunkerParams::default(),
-                )?;
-                converted.push(TreeEntry {
-                    name: entry.name,
-                    kind: if entry.mode == 0o100755 {
-                        EntryKind::Executable
-                    } else {
-                        EntryKind::File
-                    },
-                    target,
-                });
-            }
-            _ => {
-                stats.add_entry(entry.name.len(), None)?;
-            }
-        }
-    }
-    pending_dirs.reverse();
-    Ok(ProbeFrame {
-        tree_id,
-        parent_name,
-        depth,
-        prefix_len,
-        stats,
-        pruned,
-        converted,
-        pending_dirs,
-    })
-}
-
-/// Stores the incoming commit's `.gitattributes` files in a Tree of their
-/// directories, raw as Git stores them. This is only a probe for attribute
-/// rules: ordinary blobs are neither read nor smudged here; the real
-/// conversion below converts them under the incoming rules.
-///
-/// Subtrees unchanged relative to `(parent_git, parent_sor)` are skipped
-/// because `Conversion::directory` skips them and `.gitattributes` rules only
-/// apply to descendant paths. Full (unpruned) subtree probes are memoized by
-/// Git tree ID in `cache`.
-fn attribute_probe_tree(
-    repo: &Repo,
-    reader: &mut CatFile,
-    format: ObjectFormat,
-    tree_id: &GitId,
-    parent_git: Option<&GitId>,
-    parent_sor: Option<&ObjectId>,
-    cache: &mut ProbeCache,
-) -> Result<Option<ObjectId>, CliError> {
-    let pruning_parent = parent_git.zip(parent_sor);
-    if pruning_parent.is_none() {
-        if let Some((cached, stats)) = cache.get(tree_id) {
-            stats.check_at(0, 0)?;
-            return Ok(cached.clone());
-        }
-    } else if let Some((None, stats)) = cache.get(tree_id) {
-        stats.check_at(0, 0)?;
-        return Ok(None);
-    }
-
-    let mut budget = TreeBudget::default();
-    let root = enter_probe_frame(
-        repo,
-        reader,
-        format,
-        &mut budget,
-        tree_id.clone(),
-        parent_git,
-        parent_sor,
-        None,
-        0,
-        0,
-    )?;
-    let mut stack = vec![root];
-    loop {
-        let mut next_child = None;
-        {
-            let Some(frame) = stack.last_mut() else {
-                return Err(CliError::GitData("empty attribute probe stack"));
-            };
-            while let Some(child) = frame.pending_dirs.pop() {
-                let child_depth = frame.depth.saturating_add(1);
-                budget.check_depth(child_depth)?;
-                let child_pruning = child.parent_git.as_ref().zip(child.parent_sor.as_ref());
-                if child_pruning.is_none() {
-                    if let Some((cached, child_stats)) = cache.get(&child.tree_id) {
-                        frame
-                            .stats
-                            .add_entry(child.name.len(), Some(*child_stats))?;
-                        if let Some(target) = cached {
-                            frame.converted.push(TreeEntry {
-                                name: child.name,
-                                kind: EntryKind::Directory,
-                                target: target.clone(),
-                            });
-                        }
-                        continue;
-                    }
-                } else if let Some((None, child_stats)) = cache.get(&child.tree_id) {
-                    frame
-                        .stats
-                        .add_entry(child.name.len(), Some(*child_stats))?;
-                    continue;
-                }
-                let sep_prefix_len = frame
-                    .prefix_len
-                    .saturating_add(usize::from(frame.prefix_len > 0));
-                let child_prefix_len = sep_prefix_len.saturating_add(child.name.len());
-                next_child = Some((child, child_depth, child_prefix_len));
-                break;
-            }
-        }
-        if let Some((child, child_depth, child_prefix_len)) = next_child {
-            let child_frame = enter_probe_frame(
-                repo,
-                reader,
-                format,
-                &mut budget,
-                child.tree_id,
-                child.parent_git.as_ref(),
-                child.parent_sor.as_ref(),
-                Some(child.name),
-                child_depth,
-                child_prefix_len,
-            )?;
-            stack.push(child_frame);
-            continue;
-        }
-        let Some(mut frame) = stack.pop() else {
-            return Err(CliError::GitData("empty attribute probe stack"));
-        };
-        let result = if frame.converted.is_empty() {
-            None
-        } else {
-            frame.converted.sort_by(|a, b| a.name.cmp(&b.name));
-            let tree = Tree::new(frame.converted)?;
-            Some(store(repo, &tree)?)
-        };
-        if !frame.pruned {
-            cache.insert(frame.tree_id, (result.clone(), frame.stats));
-        }
-        if let Some(parent) = stack.last_mut() {
-            parent.pruned |= frame.pruned;
-            if let Some(name) = frame.parent_name {
-                parent.stats.add_entry(name.len(), Some(frame.stats))?;
-                if let Some(target) = result {
-                    parent.converted.push(TreeEntry {
-                        name,
-                        kind: EntryKind::Directory,
-                        target,
-                    });
-                }
-            }
-        } else {
-            frame.stats.check_at(0, 0)?;
-            return Ok(result);
-        }
-    }
-}
-
-fn flatten_tree(
-    repo: &Repo,
-    tree: &ObjectId,
-    prefix: &[u8],
-    out: &mut BTreeMap<Vec<u8>, Entry>,
-) -> Result<(), CliError> {
-    validate_ord_tree_budget(repo.store(), tree, prefix)?;
-    let mut budget = TreeBudget::default();
-    let mut work = vec![(tree.clone(), prefix.to_vec())];
-    while let Some((tree_id, dir_prefix)) = work.pop() {
-        let tree: Tree = load(repo, &tree_id)?;
-        budget.enter(&tree, &dir_prefix)?;
-        let mut subdirs = Vec::new();
-        for entry in tree.entries() {
-            let path = join(&dir_prefix, &entry.name);
-            out.insert(
-                path.clone(),
-                Entry {
-                    kind: entry.kind,
-                    target: entry.target.clone(),
-                },
-            );
-            if entry.kind == EntryKind::Directory {
-                subdirs.push((entry.target.clone(), path));
-            }
-        }
-        work.extend(subdirs.into_iter().rev());
-    }
-    Ok(())
-}
-
-fn latest_revisions(repo: &Repo, idx: &OpIndex) -> Result<HashMap<ChangeId, ObjectId>, CliError> {
+fn latest_revisions(
+    object_store: &dyn ObjectStore,
+    idx: &OpIndex,
+) -> Result<HashMap<ChangeId, ObjectId>, CliError> {
     let mut latest = HashMap::new();
     for revision in idx.revisions() {
-        let change: Change = load(repo, revision)?;
+        let change: Change = load(object_store, revision)?;
         latest.insert(change.id, revision.clone());
     }
     Ok(latest)
@@ -1407,7 +1025,7 @@ fn latest_revisions(repo: &Repo, idx: &OpIndex) -> Result<HashMap<ChangeId, Obje
 
 fn state_values(state: &GitState) -> Vec<GitId> {
     let mut values: Vec<GitId> = state.refs.values().cloned().collect();
-    if let Some(head) = head_commit(&state.head, &state.refs) {
+    if let Some(head) = state.head_commit().cloned() {
         values.push(head);
     }
     values.sort();
@@ -1431,7 +1049,7 @@ fn changed_values(state: &GitState, sync: Option<&GitSyncRecord>) -> Vec<GitId> 
         }
     }
     let old_head = head_commit(&sync.head, &old_refs);
-    let new_head = head_commit(&state.head, &state.refs);
+    let new_head = state.head_commit().cloned();
     if state.head != sync.head || new_head != old_head {
         values.extend(new_head);
     }
@@ -1454,7 +1072,11 @@ fn revision_for_git(
 /// Whether `target` is `start` itself or one of its first-class Revision
 /// ancestors. Predecessor links are snapshot history inside one Change, not
 /// commit ancestry, so they are not followed here.
-fn revision_reaches(repo: &Repo, start: &ObjectId, target: &ObjectId) -> Result<bool, CliError> {
+fn revision_reaches(
+    object_store: &dyn ObjectStore,
+    start: &ObjectId,
+    target: &ObjectId,
+) -> Result<bool, CliError> {
     let mut seen = HashSet::new();
     let mut work = vec![start.clone()];
     while let Some(id) = work.pop() {
@@ -1464,14 +1086,14 @@ fn revision_reaches(repo: &Repo, start: &ObjectId, target: &ObjectId) -> Result<
         if !seen.insert(id.clone()) {
             continue;
         }
-        let change: Change = load(repo, &id)?;
+        let change: Change = load(object_store, &id)?;
         work.extend(change.parents);
     }
     Ok(false)
 }
 
 fn parked_numbering(
-    repo: &Repo,
+    object_store: &dyn ObjectStore,
     idx: &OpIndex,
     state: &GitState,
     sync: Option<&GitSyncRecord>,
@@ -1495,7 +1117,7 @@ fn parked_numbering(
             if !seen.insert(view_id.clone()) {
                 continue;
             }
-            let historical: View = load(repo, view_id)?;
+            let historical: View = load(object_store, view_id)?;
             for (branch, _) in historical.branches() {
                 numbering.observe_branch(branch);
             }
@@ -1511,7 +1133,7 @@ type RefPlan = (
 );
 
 fn update_refs(
-    repo: &Repo,
+    object_store: &dyn ObjectStore,
     mapping: &Mapping,
     imported: &HashMap<GitId, ObjectId>,
     state: &GitState,
@@ -1620,7 +1242,7 @@ fn update_refs(
             .ok_or(CliError::GitData("imported Git ref has no Revision"))?;
         let reachable = match &c {
             Some(repository_revision) => {
-                revision_reaches(repo, repository_revision, &git_revision)?
+                revision_reaches(object_store, repository_revision, &git_revision)?
             }
             None => false,
         };
@@ -1633,7 +1255,7 @@ fn update_refs(
         let mut already_parked = false;
         for (existing, revision) in &branches {
             if base_for_parked_branch(existing) == Some(base.as_slice())
-                && revision_reaches(repo, revision, &git_revision)?
+                && revision_reaches(object_store, revision, &git_revision)?
             {
                 already_parked = true;
                 break;
@@ -1653,20 +1275,42 @@ fn update_refs(
     Ok((branches, tags, parked))
 }
 
-fn filter_wc_state(repo: &Repo, tree: &ObjectId) -> Result<(), CliError> {
-    let mut flat = BTreeMap::new();
-    flatten_tree(repo, tree, b"", &mut flat)?;
-    let mut state = WcState::load(repo)?;
-    state.records.retain(|path, record| {
-        let keep_special = match &record.state {
-            PathState::Unmaterialized { .. }
+fn is_special_path_state(state: &PathState) -> bool {
+    matches!(
+        state,
+        PathState::Unmaterialized { .. }
             | PathState::Pending { .. }
-            | PathState::ConflictWritten { .. } => flat.get(path) == record.state.entry().as_ref(),
-            PathState::Normal(_) | PathState::SymlinkAsFile { .. } => true,
-        };
-        keep_special
+            | PathState::ConflictWritten { .. }
+    )
+}
+
+fn filter_wc_state(
+    repo: &Repo,
+    object_store: &dyn ObjectStore,
+    tree: &ObjectId,
+) -> Result<(), CliError> {
+    let mut state = WcState::load(repo)?;
+    if !state
+        .records
+        .values()
+        .any(|record| is_special_path_state(&record.state))
+    {
+        return Ok(());
+    }
+    let mut flat = BTreeMap::new();
+    flatten_tree(object_store, tree, b"", &mut flat)?;
+    let before = state.records.len();
+    state.records.retain(|path, record| {
+        if is_special_path_state(&record.state) {
+            flat.get(path) == record.state.entry().as_ref()
+        } else {
+            true
+        }
     });
-    state.save(repo)
+    if state.records.len() != before {
+        state.save(repo)?;
+    }
+    Ok(())
 }
 
 /// Summary of commits and parked refs imported from colocated Git.
@@ -1674,7 +1318,7 @@ fn filter_wc_state(repo: &Repo, tree: &ObjectId) -> Result<(), CliError> {
 pub struct ImportSummary {
     /// Number of Git commits imported into the repository.
     pub commits: usize,
-    /// Parked Git refs created during import (for example, `refs/sor/parked/main/1`).
+    /// Parked Git refs created during import (for example, `refs/ord/parked/main/1`).
     pub parked_refs: Vec<Vec<u8>>,
 }
 
@@ -1698,8 +1342,10 @@ struct Prepared {
     parked: Vec<Parked>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_import(
     repo: &Repo,
+    object_store: &dyn ObjectStore,
     idx: &OpIndex,
     mapping: &Mapping,
     git: &Git,
@@ -1711,8 +1357,8 @@ fn prepare_import(
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "Git import needs a current view",
     ))?;
-    let old_view: View = load(repo, view_id)?;
-    let old_working: Change = load(repo, &old_view.working_copy)?;
+    let old_view: View = load(object_store, view_id)?;
+    let old_working: Change = load(object_store, &old_view.working_copy)?;
     let tips_only = sync.is_none();
     let values = changed_values(state, sync);
     let roots: Vec<GitId> = values
@@ -1731,12 +1377,15 @@ fn prepare_import(
         tips_only,
     )?;
 
-    let empty_tree = store(repo, &Tree::empty())?;
+    let empty_tree = store(object_store, &Tree::empty())?;
     let mut probe_cache: ProbeCache = HashMap::new();
     let mut budget_cache: TreeBudgetCache = HashMap::new();
+    let mut tree_cache = ParsedGitTreeCache::default();
+    let mut attrs_loader = AttributesLoader::new(repo, cfg);
+    let mut scratch = AttributeScratch::new(repo, cfg);
     let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
     let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
-    let mut latest = latest_revisions(repo, idx)?;
+    let mut latest = latest_revisions(object_store, idx)?;
     let mut commits = Vec::new();
     let mut revisions = Vec::new();
     let mut used_working_change = false;
@@ -1783,12 +1432,12 @@ fn prepare_import(
             .as_ref()
             .map(
                 |revision| -> Result<(Option<ObjectId>, Option<GitId>), CliError> {
-                    let change: Change = load(repo, revision)?;
+                    let change: Change = load(object_store, revision)?;
                     let body = if let Some(parent) = first_parent_git.as_ref() {
                         if let Some(body) = walk.bodies.get(parent) {
                             body.clone()
                         } else if let Some(record_id) = mapping.commit_record(parent) {
-                            let record: GitCommitRecord = load(repo, record_id)?;
+                            let record: GitCommitRecord = load(object_store, record_id)?;
                             record.body
                         } else {
                             Vec::new()
@@ -1815,7 +1464,7 @@ fn prepare_import(
                 if let Some(foreign) = imported_foreign.get(parent) {
                     foreign.clone()
                 } else if let Some(record_id) = mapping.commit_record(parent) {
-                    load::<GitCommitRecord>(repo, record_id)?
+                    load::<GitCommitRecord>(object_store, record_id)?
                         .foreign_entries()
                         .to_vec()
                 } else {
@@ -1824,26 +1473,65 @@ fn prepare_import(
             }
             _ => Vec::new(),
         };
-        let attrs_tree = attribute_probe_tree(
+        let probe = probe_attributes(
             repo,
+            object_store,
             &mut reader,
             cfg.object_format,
             &parsed.tree,
             parent_git_tree.as_ref(),
             parent_tree.as_ref(),
             &mut probe_cache,
-        )?
-        .unwrap_or_else(|| empty_tree.clone());
-        let attrs = Attributes::from_tree(repo, &attrs_tree, cfg)?;
+            &mut tree_cache,
+            true,
+        )?;
+        let attrs_tree = probe.tree.unwrap_or_else(|| empty_tree.clone());
+        let mut attrs = attrs_loader.load_in(object_store, &attrs_tree)?;
+        let parent_attrs =
+            if probe.pruned || !probe.changed_attr_dirs.is_empty() || attrs.has_delegated_rules() {
+                parent_tree
+                    .as_ref()
+                    .map(|tree| attrs_loader.load_in(object_store, tree))
+                    .transpose()?
+            } else {
+                None
+            };
+        if probe.pruned
+            && (attrs.has_delegated_rules()
+                || parent_attrs
+                    .as_deref()
+                    .is_some_and(Attributes::has_delegated_rules))
+        {
+            let full_probe = probe_attributes(
+                repo,
+                object_store,
+                &mut reader,
+                cfg.object_format,
+                &parsed.tree,
+                None,
+                None,
+                &mut probe_cache,
+                &mut tree_cache,
+                false,
+            )?;
+            let full_attrs_tree = full_probe.tree.unwrap_or_else(|| empty_tree.clone());
+            attrs = attrs_loader.load_in(object_store, &full_attrs_tree)?;
+        }
         let mut conversion = Conversion {
             repo,
+            store: object_store,
             git,
             cfg,
             attrs: &attrs,
+            attr_reuse: AttrReuse::Check {
+                parent_attrs: parent_attrs.as_deref(),
+                changed_dirs: &probe.changed_attr_dirs,
+            },
             reader: &mut reader,
             budget_cache: &mut budget_cache,
+            tree_cache: &mut tree_cache,
             inherited: &inherited,
-            scratch: AttributeScratch::new(repo, cfg),
+            scratch: &mut scratch,
             foreign: Vec::new(),
             warnings: Vec::new(),
         };
@@ -1858,11 +1546,11 @@ fn prepare_import(
             print_warning(warning);
         }
 
-        let takes_working_id = parsed.sor_change.is_none()
+        let takes_working_id = parsed.ord_change.is_none()
             && wc_first_git.is_some()
             && git_parents.first() == wc_first_git
             && !used_working_change;
-        let change_id = if let Some(id) = parsed.sor_change {
+        let change_id = if let Some(id) = parsed.ord_change {
             id
         } else if takes_working_id {
             old_working.id
@@ -1885,7 +1573,7 @@ fn prepare_import(
             description: parsed.message.to_vec(),
             time,
         };
-        let revision = store(repo, &change)?;
+        let revision = store(object_store, &change)?;
         let record = GitCommitRecord::with_boundary_parents(
             git_id.clone(),
             body.clone(),
@@ -1894,7 +1582,7 @@ fn prepare_import(
             conversion.foreign,
             boundary_parents,
         )?;
-        let record_id = store(repo, &record)?;
+        let record_id = store(object_store, &record)?;
         imported_foreign.insert(git_id.clone(), record.foreign_entries().to_vec());
         latest.insert(change_id, revision.clone());
         imported.insert(git_id.clone(), revision.clone());
@@ -1902,9 +1590,9 @@ fn prepare_import(
         revisions.push(revision);
     }
 
-    let mut numbering = parked_numbering(repo, idx, state, sync, &old_view)?;
+    let mut numbering = parked_numbering(object_store, idx, state, sync, &old_view)?;
     let (mut branches, tags, mut parked) = update_refs(
-        repo,
+        object_store,
         mapping,
         &imported,
         state,
@@ -1913,9 +1601,11 @@ fn prepare_import(
         &mut numbering,
     )?;
     let mut working_copy = old_view.working_copy.clone();
-    let old_refs = sync.map(sync_refs).unwrap_or_default();
-    let old_head = sync.and_then(|sync| head_commit(&sync.head, &old_refs));
-    let new_head = head_commit(&state.head, &state.refs);
+    let old_head = match sync {
+        Some(sync) => sync_head_commit(repo, idx, mapping, sync, sync_override)?,
+        None => None,
+    };
+    let new_head = state.head_commit().cloned();
     let repo_head_changed = if sync.is_none() && idx.ops().len() > 1 {
         true
     } else {
@@ -1933,9 +1623,10 @@ fn prepare_import(
                 .revision_for_git(head_git)
                 .or_else(|| imported.get(head_git))
                 .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
-            let parent_change: Change = load(repo, parent)?;
+            let parent_change: Change = load(object_store, parent)?;
             let tree = checkout_tree_for_move(
                 repo,
+                object_store,
                 git,
                 cfg,
                 &mut reader,
@@ -1948,9 +1639,12 @@ fn prepare_import(
                 },
                 &mut probe_cache,
                 &mut budget_cache,
+                &mut tree_cache,
+                &mut attrs_loader,
+                &mut scratch,
             )?;
             let revision = store(
-                repo,
+                object_store,
                 &Change {
                     id: ChangeId::random()?,
                     parents: vec![parent.clone()],
@@ -1961,7 +1655,31 @@ fn prepare_import(
                 },
             )?;
             working_copy = revision;
-            filter_wc_state(repo, &tree)?;
+            filter_wc_state(repo, object_store, &tree)?;
+        } else if matches!(state.head, HeadState::Unborn(_)) {
+            let tree = checkout_tree_for_unborn(
+                object_store,
+                cfg,
+                &mut reader,
+                old_head.as_ref(),
+                &old_working.tree,
+                &empty_tree,
+                &mut budget_cache,
+                &mut tree_cache,
+            )?;
+            let revision = store(
+                object_store,
+                &Change {
+                    id: ChangeId::random()?,
+                    parents: Vec::new(),
+                    predecessors: Vec::new(),
+                    tree: tree.clone(),
+                    description: Vec::new(),
+                    time: SystemClock.now(),
+                },
+            )?;
+            working_copy = revision;
+            filter_wc_state(repo, object_store, &tree)?;
         }
     } else if git_head_changed && repo_head_changed {
         if let Some(head_git) = &new_head {
@@ -1969,7 +1687,7 @@ fn prepare_import(
                 .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
             let mut branch_reaches = false;
             for branch_revision in branches.values() {
-                if revision_reaches(repo, branch_revision, &head_revision)? {
+                if revision_reaches(object_store, branch_revision, &head_revision)? {
                     branch_reaches = true;
                     break;
                 }
@@ -2000,7 +1718,7 @@ fn prepare_import(
 }
 
 fn print_parked(repo: &Repo, parked: &Parked) -> Result<(), CliError> {
-    let change: Change = load(repo, &parked.revision)?;
+    let change: Change = load(repo.store(), &parked.revision)?;
     let rendered = change.id.render();
     let prefix: String = rendered.chars().take(8).collect();
     let message = parked_message(
@@ -2016,66 +1734,98 @@ fn print_parked(repo: &Repo, parked: &Parked) -> Result<(), CliError> {
 fn copy_state(state: &GitState) -> GitState {
     GitState {
         head: state.head.clone(),
+        head_commit: state.head_commit.clone(),
         refs: state.refs.clone(),
         raw_tag_oids: state.raw_tag_oids.clone(),
+    }
+}
+
+fn resolve_fast_state(
+    git: &Git,
+    cfg: &GitConfig,
+    mapping: &Mapping,
+    fast_state: Option<(std::path::PathBuf, ObjectFormat, GitState)>,
+    fast_fallback: Option<(std::path::PathBuf, ObjectFormat)>,
+) -> Result<GitState, CliError> {
+    match fast_state {
+        Some((git_dir, format, state))
+            if matches!(cfg.ref_storage, RefStorage::Files)
+                && format == cfg.object_format
+                && same_git_dir(git.git_dir(), &git_dir) =>
+        {
+            Ok(state)
+        }
+        _ if matches!(cfg.ref_storage, RefStorage::Files)
+            && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
+                cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
+            }) =>
+        {
+            refs::read_state_fallback(git.git_dir(), cfg, git)
+        }
+        _ => refs::read_state_with_mapping(git.git_dir(), cfg, git, Some(mapping)),
     }
 }
 
 /// Reports whether colocated Git refs or `HEAD` have drifted from the last
 /// recorded sync point and would be imported by `commands::prepare`.
 ///
-/// Strictly read-only: never invokes mutating Git commands or writes to `.sor/`.
+/// Strictly read-only: never invokes mutating Git commands or writes to `.ord/`.
 /// Returns `Ok(false)` if the repository is not colocated or if Git is
 /// unavailable or refuses ownership.
 pub(crate) fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> {
     if !super::colocate::is_colocated(repo) {
         return Ok(false);
     }
+    super::colocate::validate_dot_git(repo.root())?;
     let mapping = super::mapping::load_read_only(repo, idx)?;
     let effective_sync = mapping.sync_point();
     let mut fast_fallback = None;
-    if let Some(sync) = effective_sync {
-        if let Some(bridge) = super::colocate::read_config(repo)? {
-            match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
-                FastFilesRead::State(state) => {
-                    if same_state(&state, sync) {
-                        return Ok(false);
-                    }
-                }
-                FastFilesRead::Fallback { git_dir, format } => {
-                    fast_fallback = Some((git_dir, format));
-                }
-                FastFilesRead::Skipped => {}
+    if let Some(bridge) = super::colocate::read_config(repo)? {
+        match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
+            FastFilesRead::State(state) => {
+                return Ok(state_is_stale(&state, effective_sync));
             }
+            FastFilesRead::Fallback { git_dir, format } => {
+                fast_fallback = Some((git_dir, format));
+            }
+            FastFilesRead::Skipped => {}
         }
     }
-    let git = match Git::find(repo.root()) {
-        Ok(git) => git,
-        Err(_) => return Ok(false),
-    };
-    let cfg = match config::read(&git, repo) {
-        Ok(cfg) => cfg,
-        Err(CliError::GitOwnershipRefused(_)) => return Ok(false),
+    let (git, cfg) = match config::find_and_read_read_only(repo) {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+        Ok(FoundGitConfig::Unavailable(_)) | Err(CliError::GitOwnershipRefused(_)) => {
+            return Ok(false);
+        }
         Err(error) => return Err(error),
     };
-    let state = if matches!(cfg.ref_storage, RefStorage::Files)
-        && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
-            cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
-        }) {
-        refs::read_state_fallback(git.git_dir(), &cfg, &git)?
-    } else {
-        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
-    };
-    if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
-        return Ok(false);
+    let state = resolve_fast_state(&git, &cfg, &mapping, None, fast_fallback)?;
+    if let Some(sync) = effective_sync {
+        if same_state_for_sync(repo, idx, &mapping, &state, sync, None)? {
+            return Ok(false);
+        }
     }
-    if effective_sync.is_none()
+    Ok(!(effective_sync.is_none()
         && state.refs.is_empty()
-        && matches!(state.head, HeadState::Unborn(_))
-    {
-        return Ok(false);
+        && matches!(state.head, HeadState::Unborn(_))))
+}
+
+fn state_is_stale(state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
+    if let Some(sync) = sync {
+        !same_state(state, sync)
+    } else {
+        !(state.refs.is_empty() && matches!(state.head, HeadState::Unborn(_)))
     }
-    Ok(true)
+}
+
+/// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
+/// recorded `GitSyncRecord` without mutating `.ord`, the working copy,
+/// or `.git`, and writes a warning to `stderr` when stale.
+pub(crate) fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
+    if matches!(has_pending_import(repo, idx), Ok(true)) {
+        print_warning(
+            "colocated Git state has moved since the last sync; run 'ord git sync' to update",
+        );
+    }
 }
 
 fn import_impl(
@@ -2089,82 +1839,77 @@ fn import_impl(
     if !super::colocate::is_colocated(repo) {
         return Ok(None);
     }
+    super::colocate::validate_dot_git(repo.root())?;
     let mapping = match ctx.as_deref_mut().and_then(|c| c.take_mapping(idx)) {
         Some(mapping) => mapping,
         None => super::mapping::load(repo, idx)?,
     };
     let effective_sync = baseline.or_else(|| mapping.sync_point());
+    let mut fast_state = None;
     let mut fast_fallback = None;
     if baseline.is_none() {
-        if let Some(sync) = effective_sync {
-            if let Some(bridge) = super::colocate::read_config(repo)? {
-                match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
-                    FastFilesRead::State(state) => {
-                        if same_state(&state, sync) {
-                            if let Some(ctx) = ctx.as_deref_mut() {
-                                ctx.set_mapping(idx, mapping);
-                                ctx.set_git_state(state.clone());
-                            }
-                            return Ok(Some((state, ImportSummary::default())));
+        if let Some(bridge) = super::colocate::read_config(repo)? {
+            match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
+                FastFilesRead::State(state) => {
+                    if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
+                        if let Some(ctx) = ctx.as_deref_mut() {
+                            ctx.set_mapping(idx, mapping);
+                            ctx.set_git_state(state.clone());
                         }
+                        return Ok(Some((state, ImportSummary::default())));
                     }
-                    FastFilesRead::Fallback { git_dir, format } => {
-                        fast_fallback = Some((git_dir, format));
-                    }
-                    FastFilesRead::Skipped => {}
+                    fast_state = Some((repo.root().join(".git"), bridge.object_format, state));
                 }
+                FastFilesRead::Fallback { git_dir, format } => {
+                    fast_fallback = Some((git_dir, format));
+                }
+                FastFilesRead::Skipped => {}
             }
         }
     }
-    let git = match ctx
-        .as_deref_mut()
-        .and_then(crate::commands::BridgeContext::take_git)
-    {
-        Some(git) => git,
-        None => match Git::find(repo.root()) {
-            Ok(git) => git,
-            Err(unavailable) => {
-                print_warning(&format!(
-                    "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",
-                    unavailable.0
-                ));
-                return Ok(None);
-            }
-        },
-    };
-    let cfg = match ctx
-        .as_deref_mut()
-        .and_then(crate::commands::BridgeContext::take_config)
-    {
-        Some(cfg) => cfg,
-        None => match config::read(&git, repo) {
-            Ok(cfg) => cfg,
-            Err(CliError::GitOwnershipRefused(message)) => {
-                print_warning(&format!(
-                    "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
-                    escape(message.trim().as_bytes())
-                ));
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        },
-    };
-    let state = if matches!(cfg.ref_storage, RefStorage::Files)
-        && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
-            cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
-        }) {
-        refs::read_state_fallback(git.git_dir(), &cfg, &git)?
-    } else {
-        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping))?
-    };
-    if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
-        if let Some(ctx) = ctx.as_deref_mut() {
-            ctx.set_mapping(idx, mapping);
-            ctx.set_git(git);
-            ctx.set_config(cfg);
-            ctx.set_git_state(state.clone());
+    let found = match (
+        ctx.as_deref_mut().and_then(|c| c.take_git()),
+        ctx.as_deref_mut().and_then(|c| c.take_config()),
+    ) {
+        (Some(git), Some(cfg)) => Ok(FoundGitConfig::Ready(git, Box::new(cfg))),
+        (Some(git), None) => {
+            config::read(&git, repo).map(|cfg| FoundGitConfig::Ready(git, Box::new(cfg)))
         }
-        return Ok(Some((state, ImportSummary::default())));
+        (None, Some(cfg)) => Ok(match Git::find(repo.root()) {
+            Ok(git) => FoundGitConfig::Ready(git, Box::new(cfg)),
+            Err(unavailable) => FoundGitConfig::Unavailable(unavailable),
+        }),
+        (None, None) => config::find_and_read(repo),
+    };
+    let (git, cfg) = match found {
+        Ok(FoundGitConfig::Ready(git, cfg)) => (git, *cfg),
+        Ok(FoundGitConfig::Unavailable(unavailable)) => {
+            print_warning(&format!(
+                "Git bridge is off for this command ({}); install or repair Git 2.34 or newer, then run 'ord git sync'",
+                unavailable.0
+            ));
+            return Ok(None);
+        }
+        Err(CliError::GitOwnershipRefused(message)) => {
+            print_warning(&format!(
+                "Git bridge is off for this command: Git refused the repository ({}); review safe.directory, then run 'ord git sync'",
+                escape(message.trim().as_bytes())
+            ));
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let state = resolve_fast_state(&git, &cfg, &mapping, fast_state, fast_fallback)?;
+    if let Some(sync) = effective_sync {
+        if same_state_for_sync(repo, idx, &mapping, &state, sync, baseline)? {
+            if let Some(ctx) = ctx.as_deref_mut() {
+                ctx.set_mapping(idx, mapping);
+                ctx.set_git(git);
+                ctx.set_config(cfg);
+                ctx.set_git_state(state.clone());
+            }
+            return Ok(Some((state, ImportSummary::default())));
+        }
     }
     if effective_sync.is_none()
         && state.refs.is_empty()
@@ -2179,7 +1924,8 @@ fn import_impl(
         return Ok(Some((state, ImportSummary::default())));
     }
     let observed = copy_state(&state);
-    let prepared = prepare_import(repo, idx, &mapping, &git, &cfg, &state, baseline)?;
+    let batch = repo.store().batch();
+    let prepared = prepare_import(repo, &batch, idx, &mapping, &git, &cfg, &state, baseline)?;
     let summary = ImportSummary {
         commits: prepared.commits.len(),
         parked_refs: prepared
@@ -2207,7 +1953,9 @@ fn import_impl(
         prepared.commits,
         prepared.revisions,
     )?;
-    let sync_id = store(repo, &sync)?;
+    let sync_id = store(&batch, &sync)?;
+    store(&batch, &prepared.view)?;
+    batch.finish()?;
     record(
         repo,
         idx,

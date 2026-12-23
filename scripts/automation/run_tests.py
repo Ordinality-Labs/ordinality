@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Zero-dependency stdlib parallel unittest runner for scripts/automation.
+"""Zero-dependency stdlib parallel, path-aware unittest runner for scripts/automation.
 
 Discovers unittest cases and executes balanced batches across worker processes
 using concurrent.futures.ProcessPoolExecutor. Only plain picklable values
 (strings, lists, dicts) cross process boundaries so both POSIX `fork` and
 cross-platform `spawn` start methods work identically.
 
+Supports `--paths-stdin` to run only the automation test modules owning a set
+of changed repo-relative paths (failing open to all discovered modules on
+unknown automation paths, `scripts/automation/run_tests.py`, or empty input).
+
 Usage:
-    python3 scripts/automation/run_tests.py [-j N] [-s DIR] [-p PATTERN] [-v]
+    python3 scripts/automation/run_tests.py [-j N] [-s DIR] [-p PATTERN] [--paths-stdin] [-v]
 """
 
 from __future__ import annotations
@@ -19,10 +23,122 @@ import multiprocessing
 import os
 import sys
 import time
+import traceback
 import unittest
 from collections import defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Sequence
+
+AUTOMATION_DIR = Path(__file__).resolve().parent
+
+EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
+    ".mergify.yml": ("test_required_checks",),
+    ".github/workflows/gitleaks.yml": (
+        "test_required_checks",
+        "test_workflow_concurrency",
+    ),
+    ".github/workflows/privacy-guard.yml": (
+        "test_required_checks",
+        "test_workflow_concurrency",
+    ),
+    ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
+    ".github/workflows/repro.yml": ("test_workflow_concurrency",),
+    ".github/workflows/bencher.yml": ("test_workflow_concurrency",),
+    "scripts/automation/ruleset_sync.py": ("test_required_checks",),
+    ".github/workflows/codeql.yml": ("test_ci_scope",),
+    ".github/codeql/codeql-config.yml": ("test_ci_scope",),
+    ".github/workflows/check.yml": (
+        "test_ci_scope",
+        "test_required_checks",
+        "test_workflow_concurrency",
+    ),
+    "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks"),
+    "scripts/ci-scope-graph.py": ("test_ci_scope",),
+    "scripts/cargo-env.sh": ("test_githooks",),
+    "scripts/check.sh": ("test_sparse_registry_config",),
+    "scripts/check.ps1": ("test_check_ps1", "test_sparse_registry_config"),
+    ".config/windows-shard-weights.json": ("test_check_ps1", "test_windows_shard_weights"),
+    "scripts/update-windows-shard-weights.py": ("test_windows_shard_weights",),
+    "scripts/check-action-pins.py": ("test_check_action_pins", "test_githooks"),
+    "scripts/check-cli-docs-coverage.py": ("test_cli_docs_coverage",),
+    "scripts/check-file-size-ratchet.py": ("test_file_size_ratchet",),
+    "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
+    "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
+    "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
+    "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
+    "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
+    "scripts/automation/pr_brief.py": ("test_preflight",),
+    "scripts/automation/review_check.py": ("test_preflight",),
+    "scripts/automation/repair_worker.py": ("test_repair_worker",),
+    "scripts/automation/installed_tool.py": ("test_repair_worker",),
+    "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
+}
+
+PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (".githooks/", ("test_githooks",)),
+    ("scripts/ci-runner/", ("test_ci_runner",)),
+)
+
+
+def normalize_repo_path(raw: str) -> str:
+    path = raw.strip().replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    return path
+
+
+def discover_test_modules(automation_dir: Path = AUTOMATION_DIR) -> list[str]:
+    return sorted(
+        path.stem
+        for path in automation_dir.glob("test_*.py")
+        if path.is_file()
+    )
+
+
+def select_modules_for_paths(
+    paths: Iterable[str],
+    discovered: Sequence[str] | None = None,
+) -> list[str]:
+    all_modules = sorted(discovered) if discovered is not None else discover_test_modules()
+    discovered_set = set(all_modules)
+    selected: set[str] = set()
+    saw_path = False
+
+    for raw in paths:
+        path = normalize_repo_path(raw)
+        if not path:
+            continue
+        saw_path = True
+
+        mapped: tuple[str, ...] | None = EXACT_PATH_MODULES.get(path)
+        if mapped is None:
+            for prefix, modules in PREFIX_PATH_MODULES:
+                if path.startswith(prefix):
+                    mapped = modules
+                    break
+
+        if mapped is None and path.startswith("scripts/automation/"):
+            rel = path[len("scripts/automation/") :]
+            if "/" not in rel and rel.startswith("test_") and rel.endswith(".py"):
+                stem = rel[:-3]
+                if stem in discovered_set:
+                    mapped = (stem,)
+                else:
+                    return all_modules
+            else:
+                # Unknown automation file (including scripts/automation/run_tests.py):
+                # fail open to the full suite.
+                return all_modules
+
+        if mapped is not None:
+            for module in mapped:
+                if module not in discovered_set:
+                    return all_modules
+                selected.add(module)
+
+    if not saw_path or not selected:
+        return all_modules
+    return sorted(selected)
 
 
 class _BatchResult(unittest.TestResult):
@@ -109,7 +225,7 @@ def _build_batches(test_ids: list[str], workers: int) -> list[list[str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    default_start = Path(__file__).resolve().parent
+    default_start = AUTOMATION_DIR
     default_jobs = max(1, min(os.cpu_count() or 1, 8))
 
     parser = argparse.ArgumentParser(
@@ -127,6 +243,14 @@ def main(argv: list[str] | None = None) -> int:
         "--pattern",
         default="test_*.py",
         help="Pattern to match test files (default: test_*.py).",
+    )
+    parser.add_argument(
+        "--paths-stdin",
+        action="store_true",
+        help=(
+            "Read newline-delimited repo-relative paths from stdin and run only "
+            "owning automation test modules (fails open on unknown/empty input)."
+        ),
     )
     parser.add_argument(
         "-j",
@@ -158,7 +282,33 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.monotonic()
 
     loader = unittest.TestLoader()
-    discovered = loader.discover(start_dir=start_dir_str, pattern=args.pattern)
+    total_run = 0
+    passed: list[str] = []
+    failures: list[tuple[str, str]] = []
+    errors: list[tuple[str, str]] = []
+    skipped: list[tuple[str, str]] = []
+    expected_failures: list[tuple[str, str]] = []
+    unexpected_successes: list[str] = []
+
+    if args.paths_stdin:
+        discovered_modules = discover_test_modules(start_dir)
+        try:
+            raw_stdin = sys.stdin.read()
+        except OSError:
+            selected_modules = discovered_modules
+        else:
+            selected_modules = select_modules_for_paths(
+                raw_stdin.splitlines(), discovered_modules
+            )
+        discovered = unittest.TestSuite()
+        for mod_name in selected_modules:
+            try:
+                discovered.addTest(loader.loadTestsFromName(mod_name))
+            except BaseException:
+                total_run += 1
+                errors.append((mod_name, traceback.format_exc()))
+    else:
+        discovered = loader.discover(start_dir=start_dir_str, pattern=args.pattern)
 
     test_ids: list[str] = []
     discovery_failures: list[unittest.TestCase] = []
@@ -167,14 +317,6 @@ def main(argv: list[str] | None = None) -> int:
             discovery_failures.append(case)
         else:
             test_ids.append(case.id())
-
-    total_run = 0
-    passed: list[str] = []
-    failures: list[tuple[str, str]] = []
-    errors: list[tuple[str, str]] = []
-    skipped: list[tuple[str, str]] = []
-    expected_failures: list[tuple[str, str]] = []
-    unexpected_successes: list[str] = []
 
     if discovery_failures:
         res = _BatchResult()

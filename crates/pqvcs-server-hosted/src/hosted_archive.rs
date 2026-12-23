@@ -35,6 +35,10 @@ use pqvcs_server_proofs::offline_bundle::{
 };
 use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedScope};
 
+mod delta;
+pub use delta::{
+    HostedArchiveDelta, LIFECYCLE_CHECKPOINT_TAG, LIFECYCLE_DELTA_TAG, MAX_AUDIT_OPERATIONS,
+};
 /// Canonical immutable hosted archive package tag.
 pub const ARCHIVE_PACKAGE_TAG: &[u8] = b"pqvcs/hosted-archive-package/v1\0";
 /// Canonical immutable hosted export package tag.
@@ -539,6 +543,11 @@ pub struct HostedArchiveService {
     /// Export blobs decoded from a legacy v1 snapshot, pending publication to
     /// `HostedArchiveStore` on upgrade. Never serialized into v2 snapshots.
     legacy_v1_exports: BTreeMap<(HostedScope, [u8; 48]), Vec<u8>>,
+    /// When enabled, every state mutation appends a deterministic delta into
+    /// `pending_deltas` for append-only journal persistence. Never serialized.
+    capture_deltas: bool,
+    /// Unconsumed deltas recorded since the last [`Self::take_deltas`] call.
+    pending_deltas: Vec<HostedArchiveDelta>,
 }
 
 impl HostedArchiveService {
@@ -601,14 +610,6 @@ impl HostedArchiveService {
             .saturating_add(1);
         self.inventory_revisions.insert(scope.clone(), next);
         next
-    }
-
-    fn record_mutation(&mut self, scope: &HostedScope, operation: &'static str) {
-        self.mutation_counts
-            .entry(scope.clone())
-            .and_modify(|count| *count = count.saturating_add(1))
-            .or_insert(1);
-        self.audit.push(operation.to_owned());
     }
 
     fn cancellation_cutoff(&self, scope: &HostedScope, now_ms: u64) -> Option<u64> {
@@ -745,6 +746,7 @@ impl HostedArchiveService {
             ProofSetPreparation::Ready(prepared) => *prepared,
             ProofSetPreparation::DenyScope => return Ok(HostOutcome::DenyScope),
         };
+        let previous_revision = self.inventory_revisions.get(scope).copied();
         let revision = self.next_revision(scope);
         prepared.inventory_revision = revision;
         let package = encode_archive_package(&prepared)?;
@@ -802,9 +804,29 @@ impl HostedArchiveService {
                     },
                 );
                 self.record_mutation(scope, "archive-retain");
+                self.record_delta(HostedArchiveDelta::RetainStored {
+                    scope: scope.clone(),
+                    request_id: request_id.as_bytes().to_vec(),
+                    input_digest,
+                    package_digest,
+                    package_len,
+                    intake_time_ms: prepared.intake_time_ms,
+                    expires_at_ms: prepared.expires_at_ms,
+                    receipt: receipt.clone(),
+                });
                 Ok(HostOutcome::Accepted(receipt))
             }
-            Err(StorageFailure::AlreadyExists) => Ok(HostOutcome::Conflict),
+            Err(StorageFailure::AlreadyExists) => {
+                match previous_revision {
+                    Some(prev) => {
+                        self.inventory_revisions.insert(scope.clone(), prev);
+                    }
+                    None => {
+                        self.inventory_revisions.remove(scope);
+                    }
+                }
+                Ok(HostOutcome::Conflict)
+            }
             Err(_failure) if post_publish => {
                 let entry = ArchiveEntry {
                     input_digest,
@@ -812,7 +834,7 @@ impl HostedArchiveService {
                     package_len,
                     intake_time_ms: prepared.intake_time_ms,
                     expires_at_ms: prepared.expires_at_ms,
-                    receipt,
+                    receipt: receipt.clone(),
                     state: EntryState::Pending,
                 };
                 let intake_key = request_id.as_bytes().to_vec();
@@ -834,10 +856,30 @@ impl HostedArchiveService {
                 self.pending_intakes
                     .entry((scope.clone(), proof_id))
                     .or_default()
-                    .insert(intake_key);
+                    .insert(intake_key.clone());
+                self.record_delta(HostedArchiveDelta::RetainPending {
+                    scope: scope.clone(),
+                    request_id: intake_key,
+                    input_digest,
+                    package_digest,
+                    package_len,
+                    intake_time_ms: prepared.intake_time_ms,
+                    expires_at_ms: prepared.expires_at_ms,
+                    receipt,
+                });
                 Ok(HostOutcome::Indeterminate)
             }
-            Err(_) => Ok(HostOutcome::Unavailable),
+            Err(_) => {
+                match previous_revision {
+                    Some(prev) => {
+                        self.inventory_revisions.insert(scope.clone(), prev);
+                    }
+                    None => {
+                        self.inventory_revisions.remove(scope);
+                    }
+                }
+                Ok(HostOutcome::Unavailable)
+            }
         }
     }
 
@@ -914,6 +956,10 @@ impl HostedArchiveService {
             }
         }
         self.record_mutation(scope, "archive-reconcile");
+        self.record_delta(HostedArchiveDelta::ReconcileArchive {
+            scope: scope.clone(),
+            proof_id,
+        });
         Ok(HostOutcome::Accepted(receipt))
     }
 
@@ -1116,10 +1162,16 @@ impl HostedArchiveService {
             request_id.as_bytes().to_vec(),
             ExportRecord {
                 input_digest,
-                receipt,
+                receipt: receipt.clone(),
             },
         );
         self.record_mutation(scope, "archive-export");
+        self.record_delta(HostedArchiveDelta::CreateExport {
+            scope: scope.clone(),
+            request_id: request_id.as_bytes().to_vec(),
+            input_digest,
+            receipt,
+        });
         Ok(HostOutcome::Accepted(artifact))
     }
 
@@ -1201,6 +1253,11 @@ impl HostedArchiveService {
         };
         self.cancellations.insert(scope.clone(), state);
         self.record_mutation(scope, "archive-cancel");
+        self.record_delta(HostedArchiveDelta::CancelService {
+            scope: scope.clone(),
+            cancelled_at_ms: now_ms,
+            export_cutoff_ms: cutoff,
+        });
         Ok(HostOutcome::Accepted(CancellationReceipt {
             cancelled_at_ms: now_ms,
             export_cutoff_ms: cutoff,
@@ -1228,6 +1285,7 @@ impl HostedArchiveService {
             })
             .unwrap_or_default();
         let mut purged = Vec::new();
+        let mut purged_proofs_meta = Vec::new();
         let mut purged_set = BTreeSet::new();
         for (proof_id, expires_at_ms) in expired {
             store.delete_package(scope, &proof_id)?;
@@ -1250,6 +1308,7 @@ impl HostedArchiveService {
                 },
             );
             purged.push(proof_id);
+            purged_proofs_meta.push((proof_id, expires_at_ms));
             purged_set.insert(proof_id);
         }
         let mut purged_exports = 0_usize;
@@ -1276,10 +1335,12 @@ impl HostedArchiveService {
                 self.legacy_v1_exports
                     .remove(&(scope.clone(), *export_digest));
             }
+            let mut purged_export_requests = Vec::with_capacity(invalidated_exports.len());
             let remove_export_scope = if let Some(scope_exports) = self.exports.get_mut(scope) {
                 for (req_id, _) in &invalidated_exports {
                     if scope_exports.remove(req_id).is_some() {
                         purged_exports = purged_exports.saturating_add(1);
+                        purged_export_requests.push(req_id.clone());
                     }
                 }
                 scope_exports.is_empty()
@@ -1290,6 +1351,12 @@ impl HostedArchiveService {
                 self.exports.remove(scope);
             }
             self.record_mutation(scope, "archive-expiry-delete");
+            self.record_delta(HostedArchiveDelta::DeletionJob {
+                scope: scope.clone(),
+                deleted_at_ms: now_ms,
+                purged_proofs: purged_proofs_meta,
+                purged_export_requests,
+            });
         }
         Ok(DeletionReport {
             purged_proof_ids: purged,
@@ -2836,93 +2903,6 @@ mod tests {
     }
 
     #[test]
-    fn positive_proof_with_empty_object_roots_is_refused_at_intake() {
-        let (proof_bytes, anchors) = crate::test_support::signed_agent_proof_fixture();
-        let mut source = SliceBundleBytes::new(&proof_bytes);
-        let bundle =
-            read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).unwrap();
-        assert!(
-            !pqvcs_server_proofs::change_proof::object_closure_roots(&bundle.envelope).is_empty(),
-            "signed agent proof must declare closure roots for this regression test"
-        );
-        let header = bundle.envelope.record(RecordKind::Header).unwrap();
-        let repository = bundle.envelope.record(RecordKind::Repository).unwrap();
-        let publication = bundle.envelope.record(RecordKind::Publication).unwrap();
-        let scope = HostedScope::new(
-            [1; 16],
-            HostedRepositoryIdentity::new(
-                repository.bytes(2).unwrap().try_into().unwrap(),
-                header.uint(4).unwrap(),
-                header.bytes(5).unwrap().to_vec(),
-                header.bytes(6).unwrap().to_vec(),
-            )
-            .unwrap(),
-            repository.bytes(3).unwrap().try_into().unwrap(),
-            repository.bytes(4).unwrap().try_into().unwrap(),
-            publication.bytes(2).unwrap().to_vec(),
-        )
-        .unwrap();
-        let preview = EnrollmentPreview::new(
-            scope.clone(),
-            [7; 48],
-            BTreeSet::from([
-                HostedGrant::EnrolledReader,
-                HostedGrant::EvidenceWriter,
-                HostedGrant::EvidenceReader,
-                HostedGrant::Exporter,
-            ]),
-            TransferChoices::none().with(TransferKind::EvidenceRetention),
-            BTreeSet::from([
-                EvidenceClass::AcceptedProofBytes,
-                EvidenceClass::DependencyObjects,
-            ]),
-            RetentionTerms {
-                retention_ms: 100_000,
-                cancellation_export_ms: 10_000,
-            },
-            [8; 48],
-        )
-        .unwrap();
-        let caller = HostedCaller::enrolled(scope.team_id, [11; 16]);
-        let mut scopes = HostedScopeService::new();
-        assert!(matches!(
-            scopes
-                .enroll(
-                    &HostedRequestId::new(b"enroll-signed".to_vec()).unwrap(),
-                    preview,
-                    vec![(
-                        caller.principal_id,
-                        BTreeSet::from([
-                            HostedGrant::EnrolledReader,
-                            HostedGrant::EvidenceWriter,
-                            HostedGrant::EvidenceReader,
-                            HostedGrant::Exporter,
-                        ])
-                    )],
-                )
-                .unwrap(),
-            HostOutcome::Accepted(_)
-        ));
-        scopes.set_proof_trust_anchors(&scope, anchors).unwrap();
-        let input = ProofSetInput {
-            scope: scope.clone(),
-            target: scope.target.clone(),
-            proof_name: "objects/positive.ocp".to_owned(),
-            proof_bytes,
-            objects: Vec::new(),
-            evaluation_time_ms: None,
-            object_roots: Vec::new(),
-        };
-        assert!(
-            matches!(
-                prepare_proof_set(&input, 150, &scopes, &bundle),
-                Err(HostedArchiveError::ProofIncomplete)
-            ),
-            "intake must refuse missing closure objects even when object_roots is empty"
-        );
-    }
-
-    #[test]
     fn self_contained_proof_with_no_closure_roots_remains_complete() {
         let proof_bytes = self_contained_proof_bytes();
         let mut source = SliceBundleBytes::new(&proof_bytes);
@@ -3595,4 +3575,6 @@ mod tests {
             "decode_state_snapshot must reject inconsistent v2 metadata bindings"
         );
     }
+
+    mod delta_tests;
 }

@@ -1,7 +1,7 @@
 //! `ord undo [--op X] [--force]` (Requirement 12). `ord undo --run` is in
 //! [`undo_run`](super::undo_run).
 
-use std::fmt::Write as _;
+use std::path::PathBuf;
 
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -15,8 +15,8 @@ use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
 use super::save::id_prefix;
-use crate::commands::{prepare, RunContext};
-use crate::display::escape;
+use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
+use crate::commands::{prepare, prepare_for_recovery, RunContext};
 use crate::error::CliError;
 use crate::helpers::load_view;
 use crate::keys::current_signer;
@@ -24,9 +24,6 @@ use crate::op_resolve::resolve_op;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
-use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::scan::scan_revision_with_store;
-use crate::wc::tree::TreeCache;
 
 /// Arguments of `ord undo`, shared with `ord undo --run`.
 #[derive(Debug, Args)]
@@ -40,19 +37,31 @@ pub struct UndoArgs {
     /// Apply an undo by agent run without asking.
     #[arg(long, requires = "run")]
     pub yes: bool,
-    /// Allow undo during a Git operation (reserved for the Git bridge).
+    /// Allow undo during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
     /// Show what undo would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Exclude these file or directory paths when undoing an agent run.
+    #[arg(
+        long = "exclude",
+        value_name = "PATH",
+        requires = "run",
+        conflicts_with = "op"
+    )]
+    pub exclude: Vec<PathBuf>,
+    /// Undo only these file or directory paths from the agent run.
+    #[arg(value_name = "PATH", requires = "run", conflicts_with = "op")]
+    pub paths: Vec<PathBuf>,
 }
 
 pub(crate) fn refuse_git_in_progress(repo: &Repo, force: bool) -> Result<(), CliError> {
     if force || !crate::git::colocate::is_colocated(repo) {
         return Ok(());
     }
-    if let Some(operation) = crate::git::index::in_progress(&repo.root().join(".git"))? {
+    let dot_git = crate::git::colocate::validate_dot_git(repo.root())?;
+    if let Some(operation) = crate::git::index::in_progress(&dot_git)? {
         return Err(CliError::GitInProgress(operation));
     }
     Ok(())
@@ -61,10 +70,14 @@ pub(crate) fn refuse_git_in_progress(repo: &Repo, force: bool) -> Result<(), Cli
 /// Emits read-only warnings on stderr when real `commands::prepare` would
 /// recover an interrupted checkout/export or import colocated Git ref drift
 /// before snapshotting.
-pub(crate) fn warn_dry_run_preflight(repo: &Repo, idx: &OpIndex) -> Result<(), CliError> {
+pub(crate) fn warn_dry_run_preflight(
+    repo: &Repo,
+    idx: &OpIndex,
+    command: &str,
+) -> Result<(), CliError> {
     if checkout::marker_path(repo).exists() {
         eprintln!(
-            "ord: warning: an interrupted checkout is pending; real 'ord undo' will recover it before snapshotting"
+            "ord: warning: an interrupted checkout is pending; real '{command}' will recover it before snapshotting"
         );
     }
     if crate::git::colocate::is_colocated(repo) {
@@ -75,16 +88,26 @@ pub(crate) fn warn_dry_run_preflight(repo: &Repo, idx: &OpIndex) -> Result<(), C
             .exists()
         {
             eprintln!(
-                "ord: warning: an interrupted Git export is pending; real 'ord undo' will recover it before snapshotting"
+                "ord: warning: an interrupted Git export is pending; real '{command}' will recover it before snapshotting"
             );
         }
         if crate::git::import::has_pending_import(repo, idx)? {
             eprintln!(
-                "ord: warning: colocated Git refs have changed since the last sync; real 'ord undo' will import them before snapshotting"
+                "ord: warning: colocated Git refs have changed since the last sync; real '{command}' will import them before snapshotting"
             );
         }
     }
     Ok(())
+}
+
+/// Which operation `apply_undo_operation` should target.
+pub(crate) enum UndoTargetKind<'a> {
+    /// Latest undoable operation (`ord undo`).
+    LatestUndo,
+    /// Explicit operation prefix (`ord undo --op <prefix>`).
+    OpPrefix(&'a str),
+    /// Latest active undo operation (`ord redo`).
+    Redo,
 }
 
 /// Undoes the latest Operation, or the one `--op` names.
@@ -92,26 +115,54 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return undo_dry_run(args, ctx);
     }
+    let kind = match args.op.as_deref() {
+        Some(prefix) => UndoTargetKind::OpPrefix(prefix),
+        None => UndoTargetKind::LatestUndo,
+    };
+    apply_undo_operation(kind, args.force, ctx)
+}
+
+/// Shared execution path for `ord undo`, `ord undo --op`, and `ord redo`.
+pub(crate) fn apply_undo_operation(
+    kind: UndoTargetKind<'_>,
+    force: bool,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-    refuse_git_in_progress(&repo, args.force)?;
-    let (mut idx, _) = OpIndex::open(&repo)?;
+    refuse_git_in_progress(&repo, force)?;
+    let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
 
-    // Every writing command starts with `prepare`.
-    let (report, _) = prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    // Every writing command starts with `prepare`; `ord undo` uses recovery
+    // preparation so an unexportable pending Git export cannot block recovery.
+    let (report, _) = match kind {
+        UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => {
+            prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?
+        }
+        UndoTargetKind::Redo => prepare(&repo, &mut idx, &signer, &key_store, &[])?,
+    };
     for warning in &report.warnings {
         eprintln!("ord: warning: {warning}");
     }
 
-    // `prepare` may have appended a Snapshot; a failure before the undo
+    // `prepare` may have appended a Snapshot; a failure before the undo/redo
     // itself is appended must still name it (Requirement 18.4).
     let (target, view, from, to) = (|| -> Result<_, CliError> {
-        let target = match &args.op {
-            Some(prefix) => resolve_op(&idx, prefix)?,
-            None => idx.undo_target().cloned().ok_or(CliError::NothingToUndo)?,
+        let (target, nothing_err) = match kind {
+            UndoTargetKind::OpPrefix(prefix) => {
+                (resolve_op(&idx, prefix)?, CliError::NothingToUndo)
+            }
+            UndoTargetKind::LatestUndo => (
+                idx.undo_target().cloned().ok_or(CliError::NothingToUndo)?,
+                CliError::NothingToUndo,
+            ),
+            UndoTargetKind::Redo => (
+                idx.redo_target().cloned().ok_or(CliError::NothingToRedo)?,
+                CliError::NothingToRedo,
+            ),
         };
-        let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
+        let before = target.input_view.clone().ok_or(nothing_err)?;
         let view = load_view(repo.store(), &before)?;
         let current = idx.current_view().cloned().ok_or(CliError::NothingToUndo)?;
         let current_view = load_view(repo.store(), &current)?;
@@ -140,127 +191,86 @@ pub fn undo(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 /// Read-only preview of `ord undo [--op <prefix>] --dry-run`. Opens under the
-/// shared lock and never mutates `.sor/oplog`, `.sor/objects`, `.sor/wc-state`,
+/// shared lock and never mutates `.ord/oplog`, `.ord/objects`, `.ord/wc-state`,
 /// or the working copy.
 fn undo_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    refuse_git_in_progress(&repo, args.force)?;
-    let idx = super::log::open_index(&repo)?;
-    warn_dry_run_preflight(&repo, &idx)?;
+    run_dry_run(ctx, args.force, "ord undo", |state| {
+        let (header, from_view, to_view) = match (&args.op, state.simulated_view.clone()) {
+            (None, Some(sim_view)) => {
+                let recorded_current = state
+                    .idx
+                    .current_view()
+                    .cloned()
+                    .ok_or(CliError::NothingToUndo)?;
+                let to_view = load_view(state.overlay, &recorded_current)?;
+                (
+                    "would undo unsaved working-copy changes (snapshot)".to_owned(),
+                    sim_view,
+                    to_view,
+                )
+            }
+            (Some(prefix), sim_view) => {
+                let target = resolve_op(state.idx, prefix)?;
+                let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
+                let to_view = load_view(state.overlay, &before)?;
+                let from_view = match sim_view {
+                    Some(view) => view,
+                    None => {
+                        let current = state
+                            .idx
+                            .current_view()
+                            .cloned()
+                            .ok_or(CliError::NothingToUndo)?;
+                        load_view(state.overlay, &current)?
+                    }
+                };
+                (
+                    format!(
+                        "would undo {} ({})",
+                        id_prefix(&target.op_id),
+                        super::log::type_name(target.op_type),
+                    ),
+                    from_view,
+                    to_view,
+                )
+            }
+            (None, None) => {
+                let target = state
+                    .idx
+                    .undo_target()
+                    .cloned()
+                    .ok_or(CliError::NothingToUndo)?;
+                let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
+                let to_view = load_view(state.overlay, &before)?;
+                let current = state
+                    .idx
+                    .current_view()
+                    .cloned()
+                    .ok_or(CliError::NothingToUndo)?;
+                let from_view = load_view(state.overlay, &current)?;
+                (
+                    format!(
+                        "would undo {} ({})",
+                        id_prefix(&target.op_id),
+                        super::log::type_name(target.op_type),
+                    ),
+                    from_view,
+                    to_view,
+                )
+            }
+        };
 
-    let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
-    let simulated_view = if idx.current_view().is_some() {
-        let scan = scan_revision_with_store(&repo, &idx, &[], &overlay)?;
-        for warning in &scan.report.warnings {
-            eprintln!("ord: warning: {warning}");
-        }
-        scan.changed.map(|(view, _)| view)
-    } else {
-        None
-    };
-
-    let (header, from_view, to_view) = match (&args.op, simulated_view) {
-        (None, Some(sim_view)) => {
-            let recorded_current = idx.current_view().cloned().ok_or(CliError::NothingToUndo)?;
-            let to_view = load_view(&overlay, &recorded_current)?;
-            (
-                "would undo unsaved working-copy changes (snapshot)".to_owned(),
-                sim_view,
-                to_view,
-            )
-        }
-        (Some(prefix), sim_view) => {
-            let target = resolve_op(&idx, prefix)?;
-            let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
-            let to_view = load_view(&overlay, &before)?;
-            let from_view = match sim_view {
-                Some(view) => view,
-                None => {
-                    let current = idx.current_view().cloned().ok_or(CliError::NothingToUndo)?;
-                    load_view(&overlay, &current)?
-                }
-            };
-            (
-                format!(
-                    "would undo {} ({})",
-                    id_prefix(&target.op_id),
-                    super::log::type_name(target.op_type),
-                ),
-                from_view,
-                to_view,
-            )
-        }
-        (None, None) => {
-            let target = idx.undo_target().cloned().ok_or(CliError::NothingToUndo)?;
-            let before = target.input_view.clone().ok_or(CliError::NothingToUndo)?;
-            let to_view = load_view(&overlay, &before)?;
-            let current = idx.current_view().cloned().ok_or(CliError::NothingToUndo)?;
-            let from_view = load_view(&overlay, &current)?;
-            (
-                format!(
-                    "would undo {} ({})",
-                    id_prefix(&target.op_id),
-                    super::log::type_name(target.op_type),
-                ),
-                from_view,
-                to_view,
-            )
-        }
-    };
-
-    let from = working_copy_tree(&overlay, &from_view)?;
-    let to = working_copy_tree(&overlay, &to_view)?;
-    let out = render_undo_dry_run(&overlay, &header, &from, &to)?;
-    super::log::print(&out)
+        let from = working_copy_tree(state.overlay, &from_view)?;
+        let to = working_copy_tree(state.overlay, &to_view)?;
+        let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
+        super::log::print(&out)
+    })
 }
 
-fn render_undo_dry_run(
+pub(crate) fn working_copy_tree(
     store: &dyn ObjectStore,
-    header: &str,
-    from: &ObjectId,
-    to: &ObjectId,
-) -> Result<String, CliError> {
-    let mut cache = TreeCache::new(store);
-    let diff = cache.diff_trees(from, to)?;
-
-    let mut out = String::new();
-    let _ = writeln!(out, "{header}");
-
-    let mut reverts = 0usize;
-    let mut removes = 0usize;
-    let mut restores = 0usize;
-    for (path, change) in &diff {
-        match (&change.old, &change.new) {
-            (Some(_), Some(_)) => {
-                reverts = reverts.saturating_add(1);
-                let _ = writeln!(out, "revert {}", escape(path));
-            }
-            (Some(_), None) => {
-                removes = removes.saturating_add(1);
-                let _ = writeln!(out, "remove {}", escape(path));
-            }
-            (None, Some(_)) => {
-                restores = restores.saturating_add(1);
-                let _ = writeln!(out, "restore {}", escape(path));
-            }
-            (None, None) => continue,
-        }
-    }
-
-    let total = reverts.saturating_add(removes).saturating_add(restores);
-    if total == 0 {
-        let _ = writeln!(out, "no working-copy path changes");
-    } else {
-        let _ = writeln!(
-            out,
-            "{total} {} to change: {reverts} revert, {removes} remove, {restores} restore",
-            if total == 1 { "path" } else { "paths" },
-        );
-    }
-    Ok(out)
-}
-
-fn working_copy_tree(store: &dyn ObjectStore, view: &View) -> Result<ObjectId, CliError> {
+    view: &View,
+) -> Result<ObjectId, CliError> {
     let bytes = store.get(&view.working_copy)?;
     let change = Change::decode(&bytes).map_err(KernelError::from)?;
     Ok(change.tree)
@@ -388,7 +398,7 @@ mod tests {
             gets: std::cell::RefCell::new(Vec::new()),
         };
         let rendered =
-            render_undo_dry_run(&counting, "would undo test", &from_root, &to_root).unwrap();
+            render_dry_run_preview(&counting, "would undo test", &from_root, &to_root).unwrap();
         assert_eq!(
             rendered,
             "would undo test\n\

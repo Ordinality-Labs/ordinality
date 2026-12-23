@@ -19,13 +19,32 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload};
-use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::fixture::{disk_files as read_disk_files, DiskSkip};
-use crate::common::{binary, checked, inspect_read_only_clean, run_ok, OrdHarness, Rng};
-use crate::git_common::{git, git_executable, init_git, isolate_git};
-use crate::prop_undo_run::tree_in_view;
-use crate::reference::undo_run_model::{FileState, OpKind, ResultTree, UndoRunModel};
+use crate::common::fixture::{
+    copy_dir_linking_objects, disk_files as read_disk_files, tree_in_view as read_tree_in_view,
+    DiskSkip,
+};
+use crate::common::git::git_ok;
+use crate::common::{binary, checked, inspect_read_only_clean, load, run_ok, OrdHarness, Rng};
+use crate::git_common::{git_executable, init_git, isolate_git};
+use crate::reference::undo_run_model::{
+    Conflict as ModelConflict, FileState, OpKind, ResultTree, Side, UndoRunModel,
+};
+
+fn tree_in_view(repo: &Repo, view_id: &ObjectId) -> ResultTree {
+    read_tree_in_view(
+        repo,
+        view_id,
+        Side::File,
+        Side::Directory,
+        |base, current, other| ModelConflict {
+            base,
+            current,
+            other,
+        },
+        |files, conflicts| ResultTree { files, conflicts },
+    )
+}
 
 const SHARED: &str = "shared.txt";
 const REVERT: &str = "revert.txt";
@@ -369,10 +388,6 @@ fn run_ord_ok(ord: &OrdHarness, args: &[&str], context: &str) {
     run_ok(ord_command(ord, args).output().unwrap(), context);
 }
 
-fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
-    checked(git(ord, args), "git", args)
-}
-
 fn write_work(ord: &OrdHarness, path: &str, bytes: &[u8]) {
     write_work_path(&ord.work(), path, bytes);
 }
@@ -400,46 +415,6 @@ fn build_template() -> Template {
 fn template() -> &'static Template {
     static TEMPLATE: LazyLock<Template> = LazyLock::new(build_template);
     &TEMPLATE
-}
-
-fn copy_contents(source: &Path, target: &Path) {
-    for entry in fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let source_path = entry.path();
-        let target_path = target.join(entry.file_name());
-        let file_type = entry.file_type().unwrap();
-        if file_type.is_dir() {
-            fs::create_dir_all(&target_path).unwrap();
-            copy_contents(&source_path, &target_path);
-        } else if file_type.is_file() {
-            fs::copy(&source_path, &target_path).unwrap();
-        } else {
-            panic!("unexpected non-file template entry: {source_path:?}");
-        }
-    }
-}
-
-#[cfg(unix)]
-fn make_private_key_copy(dir: &Path) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-    for entry in fs::read_dir(dir).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_file() {
-            fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o600)).unwrap();
-        }
-    }
-}
-
-#[cfg(not(unix))]
-fn make_private_key_copy(_dir: &Path) {}
-
-fn copy_template(template: &Template, ord: &OrdHarness) {
-    copy_contents(&template.ord.work(), &ord.work());
-    copy_contents(&template.ord.key_dir(), &ord.key_dir());
-    copy_contents(&template.ord.sign_key_dir(), &ord.sign_key_dir());
-    make_private_key_copy(&ord.key_dir());
-    make_private_key_copy(&ord.sign_key_dir());
 }
 
 fn agent_command(ord: &OrdHarness, plan: &Path) -> Command {
@@ -475,10 +450,6 @@ fn edit_work(ord: &OrdHarness, before: &FileState, after: &FileState) {
             write_work(ord, std::str::from_utf8(path).unwrap(), bytes);
         }
     }
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn indexed_ops(ord: &OrdHarness) -> Vec<IndexedOp> {
@@ -580,7 +551,7 @@ fn validate_agent_imports(
 }
 
 fn only_run_hex(ord: &OrdHarness) -> String {
-    let runs = ord.work().join(".sor").join("runs");
+    let runs = ord.work().join(".ord").join("runs");
     let names: Vec<String> = fs::read_dir(&runs)
         .unwrap()
         .map(|entry| {
@@ -613,8 +584,8 @@ fn validate_undo(ord: &OrdHarness, start: &IndexedOp, expected: &ResultTree) {
 
 fn run_case(case: u64, template: &Template) {
     let scenario = Scenario::generate(case);
-    let ord = OrdHarness::new(&format!("prop-git-agent-{case}"));
-    copy_template(template, &ord);
+    let ord = OrdHarness::sharing_keys(&format!("prop-git-agent-{case}"), &template.ord);
+    copy_dir_linking_objects(&template.ord.work(), &ord.work());
     let steps = plan_steps(case, &scenario);
     let plan = ord.dir().join("prop14-plan");
     write_plan(&plan, &steps);
@@ -682,14 +653,12 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-const AGENT_SHARD_OFFSET: usize = 0;
-
 fn agent_runs_cover_git_commits_shard(shard: usize) {
     let cases = crate::common::shard_indices_with_offset(
         crate::common::cases(100),
         shard,
         8,
-        AGENT_SHARD_OFFSET,
+        crate::common::shard_offset("prop_git_agent"),
     );
     if cases.is_empty() {
         return;

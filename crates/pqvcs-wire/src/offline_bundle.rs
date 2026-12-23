@@ -230,7 +230,7 @@ pub struct ChangeProofBundleIndex {
 }
 
 /// Default repository-relative directory for local proof artifacts.
-pub const LOCAL_PROOF_ARTIFACT_DIRECTORY: &[u8] = b".sor/proofs";
+pub const LOCAL_PROOF_ARTIFACT_DIRECTORY: &[u8] = b".ord/proofs";
 /// File suffix for a self-contained local change-proof artifact.
 pub const LOCAL_PROOF_ARTIFACT_SUFFIX: &[u8] = b".ocp";
 

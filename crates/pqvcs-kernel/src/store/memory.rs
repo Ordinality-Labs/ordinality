@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{PoisonError, RwLock};
 
-use super::{verified, ObjectStore};
+use super::{try_map_parallel, verified, verify_bytes, ObjectStore, PreparedObject};
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::object::check_object;
@@ -76,5 +76,75 @@ impl ObjectStore for MemoryStore {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .contains_key(id))
+    }
+
+    fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
+        match encoded {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.put(single)?]),
+            _ => {}
+        }
+        let ids = try_map_parallel(encoded, |bytes| {
+            check_object(bytes)?;
+            Ok(ObjectId::of_encoded(self.alg, bytes))
+        })?;
+        let mut objects = self.objects.write().unwrap_or_else(PoisonError::into_inner);
+        for (id, bytes) in ids.iter().zip(encoded.iter()) {
+            objects
+                .entry(id.clone())
+                .or_insert_with(|| (*bytes).to_vec());
+        }
+        Ok(ids)
+    }
+
+    fn put_prepared_batch(
+        &self,
+        objects: Vec<PreparedObject>,
+    ) -> Result<Vec<ObjectId>, KernelError> {
+        if objects.is_empty() {
+            return Ok(Vec::new());
+        }
+        for obj in &objects {
+            if obj.id().alg() != self.alg {
+                return Err(KernelError::InvalidParams(
+                    "the store's hash algorithm differs from the one requested",
+                ));
+            }
+        }
+        let mut ids = Vec::with_capacity(objects.len());
+        let mut store = self.objects.write().unwrap_or_else(PoisonError::into_inner);
+        for obj in objects {
+            let (id, bytes) = obj.into_parts();
+            store.entry(id.clone()).or_insert(bytes);
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
+        match ids {
+            [] => return Ok(Vec::new()),
+            [single] => return Ok(vec![self.get(single)?]),
+            _ => {}
+        }
+        let raw_bytes = {
+            let objects = self.objects.read().unwrap_or_else(PoisonError::into_inner);
+            let mut entries = Vec::with_capacity(ids.len());
+            for id in ids {
+                let bytes = objects
+                    .get(*id)
+                    .cloned()
+                    .ok_or_else(|| KernelError::NotFound((*id).clone()))?;
+                entries.push(bytes);
+            }
+            entries
+        };
+        let pairs: Vec<(&ObjectId, &[u8])> = ids
+            .iter()
+            .copied()
+            .zip(raw_bytes.iter().map(Vec::as_slice))
+            .collect();
+        try_map_parallel(&pairs, |(id, bytes)| verify_bytes(id, bytes))?;
+        Ok(raw_bytes)
     }
 }

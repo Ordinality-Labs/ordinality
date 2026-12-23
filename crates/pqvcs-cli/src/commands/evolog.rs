@@ -2,7 +2,7 @@
 //! traces how a Change evolved across rewrites by walking `Change.predecessors`.
 //!
 //! Opens the repository with [`LockMode::Read`] and [`OpIndex::open_read_only`],
-//! never taking a working-copy snapshot or mutating `.sor/`.
+//! never taking a working-copy snapshot or mutating `.ord/`.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
@@ -14,11 +14,11 @@ use pqvcs_kernel::history::Change;
 use pqvcs_kernel::record::op_type;
 
 use super::log::{
-    format_time, hex_prefix, open_index, prefix, print, type_name, warn_unreadable_key, Listing,
-    CHANGE_PREFIX, HEX_PREFIX,
+    format_time, hex_prefix, prefix, print, type_name, warn_unreadable_key, Listing, CHANGE_PREFIX,
+    HEX_PREFIX,
 };
 use super::log_graph::{self, GraphNode};
-use super::RunContext;
+use super::{open_index_read_only, RunContext};
 use crate::display::escape;
 use crate::error::CliError;
 use crate::json::{self, Json};
@@ -90,7 +90,7 @@ struct PathStat {
 /// Lists the predecessor evolution history of a Change read-only.
 pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let idx = open_index(&repo)?;
+    let idx = open_index_read_only(&repo)?;
     let mut listing = Listing::open(&repo, &idx, warn_unreadable_key)?;
 
     let rev_expr = args.revision.as_deref().unwrap_or("@");

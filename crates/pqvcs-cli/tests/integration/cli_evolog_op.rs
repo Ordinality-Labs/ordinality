@@ -40,7 +40,7 @@ fn ok(out: std::process::Output, context: &str) -> String {
 
 fn collect_object_files(root: &Path) -> BTreeSet<PathBuf> {
     let mut out = BTreeSet::new();
-    let objects_dir = root.join(".sor").join("objects");
+    let objects_dir = root.join(".ord").join("objects");
     if !objects_dir.exists() {
         return out;
     }
@@ -608,7 +608,7 @@ fn evolog_and_op_commands_are_strictly_read_only() {
     fs::write(sor.work().join("tracked.txt"), b"dirty uncommitted\n").unwrap();
     fs::write(sor.work().join("untracked.txt"), b"untracked\n").unwrap();
 
-    let oplog_path = sor.work().join(".sor").join("oplog");
+    let oplog_path = sor.work().join(".ord").join("oplog");
     let oplog_before = fs::read(&oplog_path).unwrap();
     let objects_before = collect_object_files(&sor.work());
     let init_prefix = hex::encode(inspect_ops(&sor)[0].op_id.digest())[..12].to_owned();
@@ -630,10 +630,10 @@ fn evolog_and_op_commands_are_strictly_read_only() {
 
     let oplog_after = fs::read(&oplog_path).unwrap();
     let objects_after = collect_object_files(&sor.work());
-    assert_eq!(oplog_after, oplog_before, ".sor/oplog must not be mutated");
+    assert_eq!(oplog_after, oplog_before, ".ord/oplog must not be mutated");
     assert_eq!(
         objects_after, objects_before,
-        ".sor/objects must not be mutated"
+        ".ord/objects must not be mutated"
     );
 }
 
@@ -712,7 +712,7 @@ fn op_show_and_op_diff_refuse_ambiguous_op_id_prefixes() {
     let target_op = inspect_ops(&sor).last().unwrap().op_id.clone();
     let prefix = hex::encode(target_op.digest())[..12].to_owned();
 
-    let log_path = sor.work().join(".sor").join("oplog");
+    let log_path = sor.work().join(".ord").join("oplog");
     let (mut log, _) = OpLogFile::open(&log_path).unwrap();
     let duplicate = log.records().last().unwrap().clone();
     log.append(&duplicate).unwrap();

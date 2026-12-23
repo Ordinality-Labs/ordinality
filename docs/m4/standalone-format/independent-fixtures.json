@@ -38,7 +38,7 @@
       "namespace-event"
     ],
     "vectorHashAlgorithm": "SHA-384(canonical-case-json)",
-    "wireTableSha256": "eacf7f10b847d69400ae4ccaf3a3ed56906da7a4f3dd644ef5f139a5ede5ca38"
+    "wireTableSha256": "800f9d243ba722cac06d7db2bbdc1d9d1f56241cb0b8acb0332f493917ab425a"
   },
   "decodePositiveRecordTypeCount": 35,
   "familyCounts": {
@@ -58,7 +58,7 @@
     "byteLength": 440797,
     "path": "docs/m4/df09-vectors/manifest.json",
     "schema": "m4-df09-verifier-manifest/v1",
-    "sha256": "b2515721cc3bde31e12fd1f4625d2e43dffaa35d9db78982933fbd9d0bba070f"
+    "sha256": "f77ab7f32b5d1213c9237ffac74ff7d0a584644ab8c29ae86deee09a65bf25d6"
   },
   "generator": {
     "implementation": "independent Python; no production Rust parser, encoder or replay code",

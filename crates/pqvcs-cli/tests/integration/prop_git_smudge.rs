@@ -1,7 +1,8 @@
 // Feature: m3-colocated-git, Property 6: Import writes what `git checkout` writes
 //!
 //! Uses real Git checkouts as the oracle for imported file bytes, and checks
-//! that unchanged Git entries reuse the parent Revision's Tree_Entry exactly.
+//! that unchanged Git entries reuse the parent Revision's Tree_Entry exactly
+//! when `.gitattributes` is unchanged and has no delegated conversion rules.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -13,16 +14,18 @@ use std::process::{Command, Output};
 use pqvcs_cli::ops::OpIndex;
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitId, ObjectFormat, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, Tree, TreeEntry};
-use pqvcs_kernel::store::ObjectStore;
 use proptest::prelude::*;
 
-use crate::common::git::{sync_records, AutoCrlfSpec, EolSpec};
-use crate::common::{self, checked_action, join, OrdHarness};
-use crate::git_common::{git_executable, init_git, isolate_git};
+use crate::common::fixture::copy_dir;
+use crate::common::git::{ord_command, sync_records, AutoCrlfSpec, EolSpec};
+use crate::common::{self, checked_action, join, load, trimmed_text as text, OrdHarness};
+use crate::git_common::{
+    append_git_config, format_git_filter_command, git_executable, init_git, init_git_on_branch,
+    isolate_git, test_git_shim, RepoTemplate,
+};
 
 const CASES: u32 = 100;
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
@@ -89,6 +92,13 @@ impl AttrKind {
 
     fn uses_filter(self) -> bool {
         matches!(self, Self::Filter | Self::FilterAuto)
+    }
+
+    fn has_delegated_rules(self) -> bool {
+        matches!(
+            self,
+            Self::Filter | Self::FilterAuto | Self::Ident | Self::Encoding
+        )
     }
 }
 
@@ -331,16 +341,8 @@ fn git_ok(ord: &OrdHarness, args: &[&str], action: &str) -> Vec<u8> {
     checked_action(git_work(ord, args), action)
 }
 
-fn ord_ok(ord: &OrdHarness, key_dir: &Path, args: &[&str], action: &str) {
-    let mut command = ord.command(args);
-    isolate_git(&mut command, ord);
-    command.env("PQVCS_KEY_DIR", key_dir);
-    command.env_remove("ORD_GIT");
-    checked_action(command.output().unwrap(), action);
-}
-
-fn text(bytes: &[u8]) -> String {
-    std::str::from_utf8(bytes).unwrap().trim().to_owned()
+fn ord_ok(ord: &OrdHarness, args: &[&str], action: &str) {
+    checked_action(ord_command(ord, args).output().unwrap(), action);
 }
 
 fn oid(hex_text: &str) -> GitId {
@@ -377,75 +379,54 @@ fn write_tree(ord: &OrdHarness, attrs: AttrKind, case: &Case, child: bool) {
     }
 }
 
-fn configure_repo(ord: &OrdHarness, case: &Case) {
-    init_git(ord, case.autocrlf.git());
-    for (args, action) in [
-        (
-            vec!["symbolic-ref", "HEAD", "refs/heads/main"],
-            "select main branch",
-        ),
-        (
-            vec!["config", "--local", "core.eol", case.core_eol.git()],
-            "set core.eol",
-        ),
-        (
-            vec!["config", "--local", "core.quotepath", "false"],
-            "set core.quotepath",
-        ),
-    ] {
-        git_ok(ord, &args, action);
-    }
+fn configure_repo(ord: &OrdHarness, case: &Case, filter_process: &str) {
+    let mut config = format!(
+        "\n[core]\n\tautocrlf = {}\n\teol = {}\n\tquotepath = false\n",
+        case.autocrlf.git(),
+        case.core_eol.git(),
+    );
     if case.base_attrs.uses_filter() || case.child_attrs.uses_filter() {
-        for args in [
-            vec!["config", "--local", "filter.proptest.clean", "tr a-z A-Z"],
-            vec!["config", "--local", "filter.proptest.smudge", "tr A-Z a-z"],
-            vec!["config", "--local", "filter.proptest.required", "true"],
-        ] {
-            git_ok(ord, &args, "configure proptest filter");
-        }
+        config.push_str(&format!(
+            "\n[filter \"proptest\"]\n\tprocess = {filter_process}\n\trequired = true\n"
+        ));
     }
+    append_git_config(ord, &config);
 }
 
 fn commit_tree(ord: &OrdHarness, message: &str) -> String {
     git_ok(ord, &["add", "--", "."], "git add generated tree");
     git_ok(
         ord,
-        &[
-            "-c",
-            "maintenance.auto=false",
-            "commit",
-            "-q",
-            "-m",
-            message,
-        ],
+        &["commit", "-q", "-m", message],
         "git commit generated tree",
     );
     text(&git_ok(ord, &["rev-parse", "HEAD"], "read committed HEAD"))
 }
 
-fn worktree_checkout(ord: &OrdHarness, name: &str, commit: &str) -> PathBuf {
+fn read_tree_checkout(ord: &OrdHarness, name: &str, commit: &str) -> PathBuf {
     let oracle = ord.dir().join(name);
-    let args = vec![
-        OsString::from("worktree"),
-        OsString::from("add"),
-        OsString::from("--quiet"),
-        OsString::from("--detach"),
-        oracle.as_os_str().to_os_string(),
+    fs::create_dir_all(&oracle).expect("create oracle checkout directory");
+    let index = ord.dir().join(format!("{name}.index"));
+    let mut git_dir = OsString::from("--git-dir=");
+    git_dir.push(ord.work().join(".git"));
+    let mut work_tree = OsString::from("--work-tree=");
+    work_tree.push(&oracle);
+    let mut command = Command::new(git_executable());
+    command.current_dir(&oracle).args([
+        git_dir,
+        work_tree,
+        OsString::from("read-tree"),
+        OsString::from("--reset"),
+        OsString::from("-u"),
         OsString::from(commit),
-    ];
-    checked_action(git_work(ord, args), "git worktree add oracle");
-    oracle
-}
-
-fn checkout_oracle(ord: &OrdHarness, oracle: &Path, commit: &str) {
+    ]);
+    isolate_git(&mut command, ord);
+    command.env("GIT_INDEX_FILE", &index);
     checked_action(
-        git_at(
-            ord,
-            oracle,
-            ["checkout", "--quiet", "--force", "--detach", commit],
-        ),
-        "git checkout oracle",
+        command.output().expect("run Git read-tree oracle checkout"),
+        "git read-tree oracle",
     );
+    oracle
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -503,10 +484,6 @@ fn oracle_files(root: &Path, entries: &GitEntries) -> OracleFiles {
             )
         })
         .collect()
-}
-
-fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn flatten_tree(repo: &Repo, tree_id: &ObjectId, prefix: &[u8], files: &mut OrdEntries) {
@@ -657,11 +634,13 @@ fn check_child_import(
     let child_flat = flat_tree(repo, &child_change);
     check_file_sets(&child_flat, child_entries, case, "child import")?;
 
+    let reuse_required =
+        case.base_attrs == case.child_attrs && !case.child_attrs.has_delegated_rules();
     for (path, child_entry) in child_entries {
         let unchanged = base_entries
             .get(path)
             .is_some_and(|base_entry| same_git_entry(base_entry, child_entry));
-        if unchanged {
+        if unchanged && reuse_required {
             let base_tree_entry = base_flat.get(path).unwrap_or_else(|| {
                 panic!("base imported tree lacks {}", String::from_utf8_lossy(path))
             });
@@ -699,25 +678,9 @@ fn check_child_import(
     Ok(())
 }
 
-fn copy_tree(source: &Path, target: &Path) {
-    fs::create_dir_all(target).unwrap();
-    for entry in fs::read_dir(source).unwrap() {
-        let entry = entry.unwrap();
-        let source_path = entry.path();
-        let target_path = target.join(entry.file_name());
-        let kind = entry.file_type().unwrap();
-        if kind.is_dir() {
-            copy_tree(&source_path, &target_path);
-        } else {
-            assert!(kind.is_file(), "unexpected non-file in {source_path:?}");
-            fs::copy(&source_path, &target_path).unwrap();
-        }
-    }
-}
-
 fn copy_initialized_repo(template: &Path, ord: &OrdHarness) {
-    let target = ord.work().join(".sor");
-    copy_tree(template, &target);
+    let target = ord.work().join(".ord");
+    copy_dir(template, &target);
     fs::remove_file(target.join("git/config-cache")).unwrap();
     let exclude = ord.work().join(".git/info/exclude");
     fs::create_dir_all(exclude.parent().unwrap()).unwrap();
@@ -725,34 +688,34 @@ fn copy_initialized_repo(template: &Path, ord: &OrdHarness) {
     if !lines.ends_with(b"\n") {
         lines.push(b'\n');
     }
-    lines.extend_from_slice(b"/.sor/\n");
+    lines.extend_from_slice(b"/.ord/\n");
     fs::write(exclude, lines).unwrap();
 }
 
-fn run_case(case: &Case, key_dir: &Path, template: &Path) -> Result<(), TestCaseError> {
-    let ord = OrdHarness::new("git-smudge-prop");
-    configure_repo(&ord, case);
+fn run_case(
+    case: &Case,
+    git_template: &RepoTemplate,
+    ord_template: &Path,
+    filter_process: &str,
+) -> Result<(), TestCaseError> {
+    let ord = git_template.instantiate("git-smudge-prop");
+    configure_repo(&ord, case, filter_process);
 
     write_tree(&ord, case.base_attrs, case, false);
     let base_hex = commit_tree(&ord, "base");
     let base_entries = git_entries(&ord, &base_hex);
-    let base_oracle_dir = worktree_checkout(&ord, "oracle-base", &base_hex);
+    let base_oracle_dir = read_tree_checkout(&ord, "oracle-base", &base_hex);
     let base_oracle = oracle_files(&base_oracle_dir, &base_entries);
 
-    copy_initialized_repo(template, &ord);
+    copy_initialized_repo(ord_template, &ord);
 
     write_tree(&ord, case.child_attrs, case, true);
     let child_hex = commit_tree(&ord, "child");
     let child_entries = git_entries(&ord, &child_hex);
-    checkout_oracle(&ord, &base_oracle_dir, &child_hex);
-    let child_oracle = oracle_files(&base_oracle_dir, &child_entries);
+    let child_oracle_dir = read_tree_checkout(&ord, "oracle-child", &child_hex);
+    let child_oracle = oracle_files(&child_oracle_dir, &child_entries);
 
-    ord_ok(
-        &ord,
-        key_dir,
-        &["status"],
-        "ord status imports child commit",
-    );
+    ord_ok(&ord, &["status"], "ord status imports child commit");
 
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     let (idx, report) = OpIndex::open_read_only(&repo).unwrap();
@@ -788,8 +751,6 @@ const SMUDGE_SHARD_SEEDS: [u64; 8] = [
     0x84b6_d029_f175_36ac,
 ];
 
-const SMUDGE_SHARD_OFFSET: usize = 6;
-
 /// Runs one deterministic shard of Property 6. Individual failing seeds can be
 /// replayed with `ORD_TEST_SEEDS=<seed>` via [`common::run_property_shard`].
 fn import_writes_what_git_checkout_writes_shard(shard: usize) {
@@ -798,7 +759,7 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
             common::cases(CASES),
             shard,
             SMUDGE_SHARD_SEEDS.len(),
-            SMUDGE_SHARD_OFFSET,
+            common::shard_offset("prop_git_smudge"),
         )
         .len(),
     )
@@ -806,19 +767,21 @@ fn import_writes_what_git_checkout_writes_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let key_holder = OrdHarness::new("git-smudge-keys");
-    let key_dir = key_holder.key_dir();
-    let template_repo = OrdHarness::new("git-smudge-template");
-    init_git(&template_repo, "false");
+    let filter_process = format_git_filter_command(&test_git_shim("filter_process"));
+    let ord_template_repo = OrdHarness::new("git-smudge-template");
+    init_git(&ord_template_repo, "false");
     ord_ok(
-        &template_repo,
-        &key_dir,
+        &ord_template_repo,
         &["init"],
         "initialize template repository",
     );
-    let template = template_repo.work().join(".sor");
+    let ord_template = ord_template_repo.work().join(".ord");
+    let git_template =
+        RepoTemplate::sharing_keys("git-smudge-git-template", &ord_template_repo, |ord| {
+            init_git_on_branch(ord, "main");
+        });
     common::run_property_shard(count, SMUDGE_SHARD_SEEDS[shard], case_input, |case| {
-        run_case(case, &key_dir, &template)
+        run_case(case, &git_template, &ord_template, &filter_process)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }

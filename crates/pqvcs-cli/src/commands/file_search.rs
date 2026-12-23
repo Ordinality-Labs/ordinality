@@ -11,7 +11,7 @@ const MAX_NFA_STATES: usize = 16_384;
 /// Maximum repetition count allowed in `{m,n}` quantifiers.
 const MAX_REPEAT: usize = 1_000;
 /// Number of leading bytes inspected for NUL bytes when classifying binary files.
-const BINARY_SNIFF_LEN: usize = 8_192;
+pub(crate) const BINARY_SNIFF_LEN: usize = 8_192;
 
 /// Returns `true` if `bytes` looks like binary data (contains a NUL byte in the
 /// leading [`BINARY_SNIFF_LEN`] bytes, matching Git's buffer heuristic).
@@ -90,10 +90,14 @@ fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
 enum Inst {
     /// Match a single character predicate and advance to `next`.
     Char { pred: CharPred, next: usize },
-    /// Zero-width assertion: start of line (`^`).
+    /// Zero-width assertion: start of line (`^`, `\A`).
     StartOfLine { next: usize },
-    /// Zero-width assertion: end of line (`$`).
+    /// Zero-width assertion: end of line (`$`, `\z`, `\Z`).
     EndOfLine { next: usize },
+    /// Zero-width assertion: ASCII word boundary (`\b`).
+    WordBoundary { next: usize },
+    /// Zero-width assertion: non-word boundary (`\B`).
+    NotWordBoundary { next: usize },
     /// Epsilon split to `a` and `b`.
     Split { a: usize, b: usize },
     /// Accepting match state.
@@ -163,12 +167,16 @@ impl ClassItem {
             }
             Self::Digit => c.is_ascii_digit(),
             Self::NotDigit => !c.is_ascii_digit(),
-            Self::Word => c.is_ascii_alphanumeric() || c == '_',
-            Self::NotWord => !(c.is_ascii_alphanumeric() || c == '_'),
+            Self::Word => is_word_char(c),
+            Self::NotWord => !is_word_char(c),
             Self::Space => c.is_ascii_whitespace(),
             Self::NotSpace => !c.is_ascii_whitespace(),
         }
     }
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
 }
 
 fn fold_char(c: char) -> char {
@@ -190,6 +198,8 @@ enum Expr {
     Pred(CharPred),
     StartOfLine,
     EndOfLine,
+    WordBoundary,
+    NotWordBoundary,
     Concat(Vec<Expr>),
     Alt(Vec<Expr>),
     Repeat {
@@ -310,6 +320,13 @@ impl Parser {
                 "trailing backslash in pattern".to_owned(),
             ));
         };
+        match c {
+            'b' => return Ok(Expr::WordBoundary),
+            'B' => return Ok(Expr::NotWordBoundary),
+            'A' => return Ok(Expr::StartOfLine),
+            'z' | 'Z' => return Ok(Expr::EndOfLine),
+            _ => {}
+        }
         let item = match c {
             'd' => Some(ClassItem::Digit),
             'D' => Some(ClassItem::NotDigit),
@@ -330,6 +347,11 @@ impl Parser {
             'n' => '\n',
             'r' => '\r',
             't' => '\t',
+            other if other.is_ascii_alphanumeric() => {
+                return Err(CliError::InvalidPattern(format!(
+                    "unsupported escape sequence '\\{other}'"
+                )));
+            }
             other => other,
         };
         Ok(Expr::Pred(CharPred::Literal {
@@ -418,6 +440,11 @@ impl Parser {
             'n' => ClassItem::Single('\n'),
             'r' => ClassItem::Single('\r'),
             't' => ClassItem::Single('\t'),
+            other if other.is_ascii_alphanumeric() => {
+                return Err(CliError::InvalidPattern(format!(
+                    "unsupported escape sequence '\\{other}' in character class"
+                )));
+            }
             other => ClassItem::Single(other),
         })
     }
@@ -553,6 +580,8 @@ impl Compiler {
             }),
             Expr::StartOfLine => self.emit(Inst::StartOfLine { next: after }),
             Expr::EndOfLine => self.emit(Inst::EndOfLine { next: after }),
+            Expr::WordBoundary => self.emit(Inst::WordBoundary { next: after }),
+            Expr::NotWordBoundary => self.emit(Inst::NotWordBoundary { next: after }),
             Expr::Concat(parts) => {
                 let mut next = after;
                 for part in parts.iter().rev() {
@@ -627,8 +656,16 @@ impl Nfa {
 
         // Unanchored search: a match may start at any character position `0..=chars.len()`.
         for pos in 0..=chars.len() {
-            let at_start = pos == 0;
-            let at_end = pos == chars.len();
+            let prev_is_word = pos
+                .checked_sub(1)
+                .and_then(|i| chars.get(i))
+                .is_some_and(|&c| is_word_char(c));
+            let curr_is_word = chars.get(pos).is_some_and(|&c| is_word_char(c));
+            let pos_ctx = PosContext {
+                at_start: pos == 0,
+                at_end: pos == chars.len(),
+                at_word_boundary: prev_is_word != curr_is_word,
+            };
             gen = gen.wrapping_add(1);
             if gen == 0 {
                 seen.fill(0);
@@ -640,7 +677,7 @@ impl Nfa {
             seeds.push(self.start);
             current.clear();
 
-            if self.epsilon_closure(&seeds, at_start, at_end, &mut current, &mut seen, gen) {
+            if self.epsilon_closure(&seeds, pos_ctx, &mut current, &mut seen, gen) {
                 return true;
             }
 
@@ -665,8 +702,7 @@ impl Nfa {
     fn epsilon_closure(
         &self,
         seeds: &[usize],
-        at_start: bool,
-        at_end: bool,
+        pos: PosContext,
         out: &mut Vec<usize>,
         seen: &mut [u64],
         gen: u64,
@@ -687,12 +723,22 @@ impl Nfa {
                     stack.push(*a);
                 }
                 Some(Inst::StartOfLine { next }) => {
-                    if at_start {
+                    if pos.at_start {
                         stack.push(*next);
                     }
                 }
                 Some(Inst::EndOfLine { next }) => {
-                    if at_end {
+                    if pos.at_end {
+                        stack.push(*next);
+                    }
+                }
+                Some(Inst::WordBoundary { next }) => {
+                    if pos.at_word_boundary {
+                        stack.push(*next);
+                    }
+                }
+                Some(Inst::NotWordBoundary { next }) => {
+                    if !pos.at_word_boundary {
                         stack.push(*next);
                     }
                 }
@@ -702,6 +748,13 @@ impl Nfa {
         }
         false
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PosContext {
+    at_start: bool,
+    at_end: bool,
+    at_word_boundary: bool,
 }
 
 #[cfg(test)]
@@ -755,5 +808,47 @@ mod tests {
         assert!(!is_binary_content(b"hello world\nsecond line\n"));
         assert!(is_binary_content(b"\x89PNG\r\n\x1a\n\x00\x00"));
         assert!(is_binary_content(b"text\x00more"));
+    }
+
+    #[test]
+    fn regex_supports_word_boundaries_and_string_anchors() {
+        let wb = PatternMatcher::compile(r"\bmain\b", false, false).unwrap();
+        assert!(wb.is_match(b"fn main() {}"));
+        assert!(wb.is_match(b"main"));
+        assert!(!wb.is_match(b"fn domain() {}"));
+        assert!(!wb.is_match(b"main_helper"));
+        assert!(!wb.is_match(b""));
+
+        let nwb = PatternMatcher::compile(r"\Bmain\b", false, false).unwrap();
+        assert!(nwb.is_match(b"fn domain() {}"));
+        assert!(!nwb.is_match(b"fn main() {}"));
+
+        let empty_nwb = PatternMatcher::compile(r"\B", false, false).unwrap();
+        assert!(empty_nwb.is_match(b""));
+        assert!(empty_nwb.is_match(b"---"));
+
+        let start_end = PatternMatcher::compile(r"\Afoo\z", false, false).unwrap();
+        assert!(start_end.is_match(b"foo"));
+        assert!(!start_end.is_match(b" foo"));
+        assert!(!start_end.is_match(b"foo "));
+
+        let upper_z = PatternMatcher::compile(r"\Abar\Z", false, false).unwrap();
+        assert!(upper_z.is_match(b"bar"));
+        assert!(!upper_z.is_match(b"bar!"));
+    }
+
+    #[test]
+    fn regex_rejects_unsupported_alphanumeric_escapes_but_allows_punctuation() {
+        for bad in [
+            r"\x41", r"\p{L}", r"\u0041", r"\1", r"[\x41]", r"[\b]", r"[\p]",
+        ] {
+            let err = PatternMatcher::compile(bad, false, false).unwrap_err();
+            assert_eq!(err.stable_kind(), "invalid_pattern", "pattern {bad}");
+        }
+
+        // Escaped regex metacharacters and punctuation remain literals.
+        let punct = PatternMatcher::compile(r"a\.b\(c\)\[\-\]\_\\", false, false).unwrap();
+        assert!(punct.is_match(br"a.b(c)[-]_\"));
+        assert!(!punct.is_match(br"axb(c)[-]_\"));
     }
 }
