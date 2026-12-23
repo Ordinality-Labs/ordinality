@@ -60,7 +60,12 @@ pub struct DiffArgs {
 /// Runs `ord diff` strictly read-only.
 pub fn diff(args: &DiffArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-    let filters = normalize_path_filters(repo.root(), ctx.work_dir(), &args.paths)?;
+    let filters = normalize_path_filters(
+        repo.root(),
+        ctx.work_dir(),
+        &args.paths,
+        repo.config().case_insensitive,
+    )?;
     let idx = open_index_read_only(&repo)?;
 
     let (from_rev, to_rev) = resolve_endpoints(&repo, &idx, args)?;

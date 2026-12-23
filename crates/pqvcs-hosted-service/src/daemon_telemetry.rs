@@ -6,7 +6,6 @@
 //! records; checkpoints are independently persisted and can be read without
 //! exposing event payloads, credentials, paths, tenant names or free-form text.
 
-use std::fs;
 use std::path::PathBuf;
 
 use aws_lc_rs::digest::{digest, SHA384};
@@ -561,24 +560,22 @@ impl TelemetryDaemon {
         Ok(out)
     }
 
-    fn status(&self) -> Result<Vec<u8>, TransportError> {
-        let spool = self.storage_dir.join("telemetry.spool");
-        let telemetry_bytes = fs::metadata(&spool)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
-        let mut scopes = 0u64;
-        let mut audit_events = 0u64;
-        if let Ok(entries) = fs::read_dir(self.storage_dir.join("audit")) {
-            for entry in entries.flatten() {
-                let head = entry.path().join("head");
-                if let Ok(bytes) = read_bounded(&head, 256) {
-                    if let Ok(head) = AuditHead::decode(&bytes) {
-                        scopes = scopes.saturating_add(1);
-                        audit_events = audit_events.saturating_add(head.count);
-                    }
+    fn status(&self, expected_scope: &[u8; 48]) -> Result<Vec<u8>, TransportError> {
+        let telemetry_bytes = 0u64;
+        let head_path = self.audit_head_path(expected_scope);
+        let (scopes, audit_events) = match head_path.try_exists() {
+            Ok(false) => (0u64, 0u64),
+            Ok(true) => {
+                let bytes = read_bounded(&head_path, 256)
+                    .map_err(|_| rejected("ERR_M7_AUDIT_UNAVAILABLE"))?;
+                let head = AuditHead::decode(&bytes)?;
+                if head.count == 0 {
+                    return Err(rejected("ERR_M7_AUDIT_CHAIN_MISMATCH_AFTER_COMMIT"));
                 }
+                (1u64, head.count)
             }
-        }
+            Err(_) => return Err(rejected("ERR_M7_AUDIT_UNAVAILABLE")),
+        };
         let mut out = Self::response(ACTION_READ_STATUS);
         put_u64(&mut out, telemetry_bytes);
         put_u64(&mut out, scopes);
@@ -601,7 +598,7 @@ impl TelemetryDaemon {
             ACTION_EMIT_OBSERVATION => self.emit_observation(&mut reader),
             ACTION_APPEND_AUDIT => self.append_audit(&mut reader, expected_scope),
             ACTION_CHECKPOINT_AUDIT => self.checkpoint_audit(&mut reader, expected_scope),
-            ACTION_READ_STATUS => self.status(),
+            ACTION_READ_STATUS => self.status(expected_scope),
             _ => Err(malformed("action")),
         }?;
         finish(&reader, payload.len())?;

@@ -1,11 +1,11 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
-use pqvcs_kernel::object::{check_object, ObjectKind};
+use pqvcs_kernel::object::{check_object, Blob, ObjectKind};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::{DecodeError, KernelError};
 
@@ -16,6 +16,9 @@ use crate::wc::state::Entry;
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_PATH_BYTES: usize = 128 << 20;
 const MAX_DEPTH: usize = 256;
+/// Default maximum number of decoded trees (and object-kind probes) retained
+/// in a single [`TreeCache`] instance before least-recently-used eviction.
+const DEFAULT_TREE_CACHE_CAPACITY: usize = 4_096;
 
 #[derive(Debug)]
 pub(crate) struct TreeBudget {
@@ -443,21 +446,212 @@ impl PatchNode {
     }
 }
 
+/// Pure-Rust, zero-panic amortized-O(1) entry-capped LRU map.
+struct BoundedLruMap<V> {
+    max_entries: usize,
+    tick: u64,
+    entries: HashMap<ObjectId, (V, u64)>,
+    order: VecDeque<(ObjectId, u64)>,
+}
+
+impl<V> BoundedLruMap<V> {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            max_entries,
+            tick: 0,
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
+    }
+
+    fn get(&mut self, id: &ObjectId) -> Option<&V> {
+        let tick = self.next_tick();
+        if let Some((_, last_used)) = self.entries.get_mut(id) {
+            *last_used = tick;
+            self.order.push_back((id.clone(), tick));
+            self.compact_order_if_needed();
+        }
+        self.entries.get(id).map(|(value, _)| value)
+    }
+
+    fn insert(&mut self, id: ObjectId, value: V) {
+        if self.max_entries == 0 {
+            return;
+        }
+        let tick = self.next_tick();
+        if let Some((slot, last_used)) = self.entries.get_mut(&id) {
+            *slot = value;
+            *last_used = tick;
+            self.order.push_back((id, tick));
+            self.compact_order_if_needed();
+            return;
+        }
+        while self.entries.len() >= self.max_entries {
+            if !self.evict_one() {
+                break;
+            }
+        }
+        self.order.push_back((id.clone(), tick));
+        self.entries.insert(id, (value, tick));
+        self.compact_order_if_needed();
+    }
+
+    fn evict_one(&mut self) -> bool {
+        while let Some((cand_id, cand_tick)) = self.order.pop_front() {
+            if self
+                .entries
+                .get(&cand_id)
+                .is_some_and(|(_, last_used)| *last_used == cand_tick)
+            {
+                self.entries.remove(&cand_id);
+                return true;
+            }
+        }
+        if let Some(oldest_id) = self
+            .entries
+            .iter()
+            .min_by_key(|(_, (_, last_used))| *last_used)
+            .map(|(k, _)| k.clone())
+        {
+            self.entries.remove(&oldest_id);
+            return true;
+        }
+        false
+    }
+
+    fn compact_order_if_needed(&mut self) {
+        let threshold = self.entries.len().saturating_mul(4).max(64);
+        if self.order.len() <= threshold {
+            return;
+        }
+        let mut live: Vec<(u64, ObjectId)> = self
+            .entries
+            .iter()
+            .map(|(id, (_, last_used))| (*last_used, id.clone()))
+            .collect();
+        live.sort_unstable_by_key(|(last_used, _)| *last_used);
+        self.order.clear();
+        for (last_used, id) in live {
+            self.order.push_back((id, last_used));
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// Default total decoded-blob byte budget retained by [`TreeCache`] for
+/// planning-to-staging handoff (32 MiB).
+pub(crate) const DEFAULT_BLOB_CACHE_BUDGET: usize = 32 * 1024 * 1024;
+
+/// Default maximum decoded size of a single [`Blob`] retained by [`TreeCache`]
+/// (1 MiB, matching the small-file chunking threshold).
+pub(crate) const DEFAULT_MAX_CACHED_BLOB_BYTES: usize = 1024 * 1024;
+
 /// Caches decoded [`Tree`] objects across structural diffs and path lookups so
-/// untouched subtrees are skipped in O(1) and shared ancestors are decoded once.
+/// untouched subtrees are skipped in O(1) and shared ancestors are decoded once,
+/// while bounding memory with least-recently-used eviction.
+/// Also retains a byte-budgeted cache of verified decoded [`Blob`] payloads
+/// inspected during checkout planning for Step 4 staging handoff.
 pub(crate) struct TreeCache<'a> {
     store: &'a dyn ObjectStore,
-    trees: HashMap<ObjectId, Option<Rc<Tree>>>,
-    kinds: HashMap<ObjectId, Option<ObjectKind>>,
+    trees: BoundedLruMap<Option<Rc<Tree>>>,
+    kinds: BoundedLruMap<Option<ObjectKind>>,
+    blobs: HashMap<ObjectId, Rc<[u8]>>,
+    blob_bytes: usize,
+    blob_budget: usize,
+    max_blob_bytes: usize,
+    #[cfg(test)]
+    peak_blob_bytes: usize,
 }
 
 impl<'a> TreeCache<'a> {
     pub(crate) fn new(store: &'a dyn ObjectStore) -> Self {
+        Self::with_blob_budget(
+            store,
+            DEFAULT_BLOB_CACHE_BUDGET,
+            DEFAULT_MAX_CACHED_BLOB_BYTES,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_max_entries(store: &'a dyn ObjectStore, max_entries: usize) -> Self {
         Self {
             store,
-            trees: HashMap::new(),
-            kinds: HashMap::new(),
+            trees: BoundedLruMap::new(max_entries),
+            kinds: BoundedLruMap::new(max_entries),
+            blobs: HashMap::new(),
+            blob_bytes: 0,
+            blob_budget: DEFAULT_BLOB_CACHE_BUDGET,
+            max_blob_bytes: DEFAULT_MAX_CACHED_BLOB_BYTES,
+            #[cfg(test)]
+            peak_blob_bytes: 0,
         }
+    }
+
+    pub(crate) fn with_blob_budget(
+        store: &'a dyn ObjectStore,
+        blob_budget: usize,
+        max_blob_bytes: usize,
+    ) -> Self {
+        Self {
+            store,
+            trees: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
+            kinds: BoundedLruMap::new(DEFAULT_TREE_CACHE_CAPACITY),
+            blobs: HashMap::new(),
+            blob_bytes: 0,
+            blob_budget,
+            max_blob_bytes,
+            #[cfg(test)]
+            peak_blob_bytes: 0,
+        }
+    }
+
+    /// Returns a cloned handle to a cached decoded [`Blob`] payload, if present.
+    pub(crate) fn get_blob(&self, id: &ObjectId) -> Option<Rc<[u8]>> {
+        self.blobs.get(id).cloned()
+    }
+
+    /// Removes and returns a cached decoded [`Blob`] payload, freeing its
+    /// accounted bytes from the handoff budget.
+    pub(crate) fn take_blob(&mut self, id: &ObjectId) -> Option<Rc<[u8]>> {
+        let bytes = self.blobs.remove(id)?;
+        self.blob_bytes = self.blob_bytes.saturating_sub(bytes.len());
+        Some(bytes)
+    }
+
+    /// Drops any cached [`Blob`] entries for which `keep` returns `false`,
+    /// releasing their accounted bytes immediately.
+    pub(crate) fn retain_blobs(&mut self, mut keep: impl FnMut(&ObjectId) -> bool) {
+        let mut kept_bytes = 0usize;
+        self.blobs.retain(|id, bytes| {
+            if keep(id) {
+                kept_bytes = kept_bytes.saturating_add(bytes.len());
+                true
+            } else {
+                false
+            }
+        });
+        self.blob_bytes = kept_bytes;
+    }
+
+    /// Current total decoded [`Blob`] bytes retained in the handoff cache.
+    #[cfg(test)]
+    pub(crate) fn blob_bytes(&self) -> usize {
+        self.blob_bytes
+    }
+
+    /// Peak total decoded [`Blob`] bytes observed in the handoff cache.
+    #[cfg(test)]
+    pub(crate) fn peak_blob_bytes(&self) -> usize {
+        self.peak_blob_bytes
     }
 
     /// Returns the underlying object store backing this cache.
@@ -524,6 +718,27 @@ impl<'a> TreeCache<'a> {
             Err(DecodeError::UnknownRecord { .. }) => None,
             Err(e) => return Err(KernelError::from(e).into()),
         };
+        if kind == Some(ObjectKind::Blob) && !self.blobs.contains_key(id) {
+            let header_len = Blob::TAG.name().len().saturating_add(5);
+            let est_len = bytes.len().saturating_sub(header_len);
+            if est_len <= self.max_blob_bytes
+                && self.blob_bytes.saturating_add(est_len) <= self.blob_budget
+            {
+                if let Ok(blob) = Blob::decode(&bytes) {
+                    let len = blob.content.len();
+                    if len <= self.max_blob_bytes
+                        && self.blob_bytes.saturating_add(len) <= self.blob_budget
+                    {
+                        self.blob_bytes = self.blob_bytes.saturating_add(len);
+                        #[cfg(test)]
+                        {
+                            self.peak_blob_bytes = self.peak_blob_bytes.max(self.blob_bytes);
+                        }
+                        self.blobs.insert(id.clone(), Rc::from(blob.content));
+                    }
+                }
+            }
+        }
         self.trees.insert(id.clone(), None);
         self.kinds.insert(id.clone(), kind);
         Ok(CachedObject::Other(kind))
@@ -587,42 +802,53 @@ impl<'a> TreeCache<'a> {
         new_root: &ObjectId,
         empty_dirs: EmptyDirs,
     ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
+        let Some(old_id) = old_root else {
+            return self.diff_from_empty_with(new_root, empty_dirs);
+        };
         let mut out = BTreeMap::new();
-        if old_root == Some(new_root) {
+        if old_id == new_root {
             return Ok(out);
         }
+        let old = self.load(old_id)?;
         let new = self.load(new_root)?;
         let budget = TreeBudget::default();
-        match old_root {
-            Some(old_id) => {
-                let old = self.load(old_id)?;
-                self.diff_trees_at(
-                    &old,
-                    &new,
-                    b"",
-                    0,
-                    empty_dirs,
-                    &budget,
-                    &mut |path, diff| {
-                        out.insert(path, diff);
-                    },
-                )?;
-            }
-            None => {
-                let empty = Tree::empty();
-                self.diff_trees_at(
-                    &empty,
-                    &new,
-                    b"",
-                    0,
-                    empty_dirs,
-                    &budget,
-                    &mut |path, diff| {
-                        out.insert(path, diff);
-                    },
-                )?;
-            }
-        }
+        self.diff_trees_at(
+            &old,
+            &new,
+            b"",
+            0,
+            empty_dirs,
+            &budget,
+            &mut |path, diff| {
+                out.insert(path, diff);
+            },
+        )?;
+        Ok(out)
+    }
+
+    /// Collects every leaf entry in `root` as an added [`TreeDiffEntry`]
+    /// (`old: None, new: Some(...)`) under the requested [`EmptyDirs`]
+    /// semantics. Used for diffing parentless root revisions against an empty
+    /// tree.
+    pub(crate) fn diff_from_empty_with(
+        &mut self,
+        root: &ObjectId,
+        empty_dirs: EmptyDirs,
+    ) -> Result<BTreeMap<Vec<u8>, TreeDiffEntry>, CliError> {
+        let mut out = BTreeMap::new();
+        let tree = self.load(root)?;
+        let budget = TreeBudget::default();
+        self.collect_tree_leaves(
+            &tree,
+            b"",
+            0,
+            true,
+            empty_dirs,
+            &budget,
+            &mut |path, diff| {
+                out.insert(path, diff);
+            },
+        )?;
         Ok(out)
     }
 

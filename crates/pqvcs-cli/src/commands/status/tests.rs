@@ -168,10 +168,9 @@ fn pending_index_update_rejects_oversized_and_non_regular_files() {
 
     #[cfg(unix)]
     {
-        use rustix::fs::{mkfifoat, Mode, CWD};
         use std::os::unix::fs::symlink;
 
-        mkfifoat(CWD, &path, Mode::RUSR | Mode::WUSR).unwrap();
+        crate::mkfifo_for_test(&path, "0600");
         assert!(matches!(
             pending_index_update(&f.repo),
             Err(CliError::GitData(_))

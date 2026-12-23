@@ -755,16 +755,12 @@ const ROUNDTRIP_SHARD_SEEDS: [u64; 8] = [
 const ROUNDTRIP_SHARD_OFFSET: usize = 0;
 
 fn shard_case_count(shard: usize) -> u32 {
-    u32::try_from(
-        crate::common::shard_indices_with_offset(
-            crate::common::cases(ROUNDTRIP_CASES),
-            shard,
-            ROUNDTRIP_SHARD_SEEDS.len(),
-            ROUNDTRIP_SHARD_OFFSET,
-        )
-        .len(),
+    crate::common::shard_case_count(
+        ROUNDTRIP_CASES,
+        shard,
+        ROUNDTRIP_SHARD_SEEDS.len(),
+        ROUNDTRIP_SHARD_OFFSET,
     )
-    .expect("shard case count fits in u32")
 }
 
 fn roundtrip_config(shard: usize) -> ProptestConfig {

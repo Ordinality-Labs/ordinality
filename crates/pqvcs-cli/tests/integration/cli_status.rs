@@ -20,11 +20,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::common::OrdHarness;
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
+use crate::common::{load_change, load_view, text, OrdHarness};
 
 fn init(ord: &OrdHarness) {
     let out = ord.run(["init", "--no-git"]);
@@ -39,14 +35,6 @@ fn device(ord: &OrdHarness, repo: &Repo) -> Signer {
     let store = KeyStore::file(ord.key_dir());
     let mut sink = io::sink();
     device_signer(repo, &store, &mut sink).unwrap()
-}
-
-fn load_view(repo: &Repo, id: &ObjectId) -> View {
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Change {
-    Change::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn current(repo: &Repo, idx: &OpIndex) -> (View, Change) {
@@ -172,6 +160,7 @@ fn inject_checkout_states(ord: &OrdHarness) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -184,6 +173,7 @@ fn inject_checkout_states(ord: &OrdHarness) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.records.insert(
@@ -195,6 +185,7 @@ fn inject_checkout_states(ord: &OrdHarness) {
             },
             size: 0,
             mtime_ns: 0,
+            fingerprint: None,
         },
     );
     state.save(&repo).unwrap();

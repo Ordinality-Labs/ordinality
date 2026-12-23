@@ -9,12 +9,10 @@
 use std::fmt::Write as _;
 
 use crate::wc::merge::split_lines;
+use crate::wc::myers::collect_matches;
 
 /// Default number of unchanged context lines around each unified diff hunk.
 pub(crate) const DEFAULT_CONTEXT_LINES: usize = 3;
-
-/// Maximum Myers edit distance before falling back to prefix/suffix matching.
-pub(crate) const MAX_EDIT_DISTANCE: usize = 4_096;
 
 /// Line-level unified diff and statistics for two UTF-8 text byte slices.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,183 +191,24 @@ fn push_diff_line(out: &mut String, prefix: char, line: &[u8]) {
 }
 
 /// Returns sorted `(parent_idx, child_idx)` pairs of matching lines between
-/// `parent` and `child`.
+/// `parent` and `child` using Myers' linear-space bidirectional algorithm.
 pub(crate) fn match_lines(parent: &[&[u8]], child: &[&[u8]]) -> Vec<(usize, usize)> {
-    let mut prefix_len = 0usize;
-    let min_len = parent.len().min(child.len());
-    while prefix_len < min_len {
-        if parent.get(prefix_len) == child.get(prefix_len) {
-            prefix_len = prefix_len.saturating_add(1);
-        } else {
-            break;
+    let mut runs = Vec::new();
+    collect_matches(parent, 0, parent.len(), child, 0, child.len(), &mut runs);
+
+    let total_matched: usize = runs
+        .iter()
+        .fold(0usize, |acc, &(_, _, len)| acc.saturating_add(len));
+    let mut matches = Vec::with_capacity(total_matched);
+    for (p_start, c_start, len) in runs {
+        for offset in 0..len {
+            matches.push((
+                p_start.saturating_add(offset),
+                c_start.saturating_add(offset),
+            ));
         }
     }
-
-    let mut suffix_len = 0usize;
-    let max_suffix = min_len.saturating_sub(prefix_len);
-    while suffix_len < max_suffix {
-        let p_idx = parent.len().saturating_sub(1).saturating_sub(suffix_len);
-        let c_idx = child.len().saturating_sub(1).saturating_sub(suffix_len);
-        if parent.get(p_idx) == child.get(c_idx) {
-            suffix_len = suffix_len.saturating_add(1);
-        } else {
-            break;
-        }
-    }
-
-    let mut matches = Vec::with_capacity(min_len);
-    for i in 0..prefix_len {
-        matches.push((i, i));
-    }
-
-    let p_end = parent.len().saturating_sub(suffix_len);
-    let c_end = child.len().saturating_sub(suffix_len);
-    let p_mid = parent.get(prefix_len..p_end).unwrap_or(&[]);
-    let c_mid = child.get(prefix_len..c_end).unwrap_or(&[]);
-
-    if !p_mid.is_empty() && !c_mid.is_empty() {
-        for (pi, ci) in myers_matches(p_mid, c_mid) {
-            matches.push((prefix_len.saturating_add(pi), prefix_len.saturating_add(ci)));
-        }
-    }
-
-    for i in 0..suffix_len {
-        matches.push((p_end.saturating_add(i), c_end.saturating_add(i)));
-    }
-
     matches
-}
-
-/// Computes matching `(a_idx, b_idx)` pairs for `a` and `b` using Myers' O(ND)
-/// algorithm. Returns an empty vec if the edit distance exceeds
-/// [`MAX_EDIT_DISTANCE`].
-fn myers_matches(a: &[&[u8]], b: &[&[u8]]) -> Vec<(usize, usize)> {
-    let n = a.len();
-    let m = b.len();
-    let max_d = n.saturating_add(m).min(MAX_EDIT_DISTANCE);
-    let offset = max_d;
-    let v_len = max_d.saturating_mul(2).saturating_add(1);
-    let mut v = vec![0usize; v_len];
-    let mut trace: Vec<Vec<usize>> = Vec::new();
-
-    let mut found_d: Option<usize> = None;
-    for d in 0..=max_d {
-        trace.push(v.clone());
-        let mut k_offset = 0usize;
-        while k_offset <= d.saturating_mul(2) {
-            // k = k_offset - d (in signed coordinates); index in v is offset + k = offset + k_offset - d.
-            let v_idx = offset.saturating_add(k_offset).saturating_sub(d);
-
-            let go_down = if k_offset == 0 {
-                true
-            } else if k_offset == d.saturating_mul(2) {
-                false
-            } else {
-                let left = v.get(v_idx.saturating_sub(1)).copied().unwrap_or(0);
-                let right = v.get(v_idx.saturating_add(1)).copied().unwrap_or(0);
-                left < right
-            };
-
-            let mut x = if go_down {
-                v.get(v_idx.saturating_add(1)).copied().unwrap_or(0)
-            } else {
-                v.get(v_idx.saturating_sub(1))
-                    .copied()
-                    .unwrap_or(0)
-                    .saturating_add(1)
-            };
-
-            // y = x - k = x + d - k_offset
-            let Some(mut y) = x.checked_add(d).and_then(|s| s.checked_sub(k_offset)) else {
-                k_offset = k_offset.saturating_add(2);
-                continue;
-            };
-
-            while x < n && y < m && a.get(x) == b.get(y) {
-                x = x.saturating_add(1);
-                y = y.saturating_add(1);
-            }
-
-            if let Some(slot) = v.get_mut(v_idx) {
-                *slot = x;
-            }
-
-            if x >= n && y >= m {
-                found_d = Some(d);
-                break;
-            }
-
-            k_offset = k_offset.saturating_add(2);
-        }
-        if found_d.is_some() {
-            break;
-        }
-    }
-
-    let Some(final_d) = found_d else {
-        return Vec::new();
-    };
-
-    // Backtrack from (n, m) through `trace` to collect diagonal (matching) steps.
-    let mut x = n;
-    let mut y = m;
-    let mut reversed_matches: Vec<(usize, usize)> = Vec::new();
-
-    for d in (1..=final_d).rev() {
-        let Some(prev_v) = trace.get(d) else {
-            break;
-        };
-        // k = x - y; v_idx = offset + x - y
-        let v_idx = offset.saturating_add(x).saturating_sub(y);
-        // k == -d  <=>  x + d == y
-        // k == +d  <=>  x == y + d
-        let at_neg_d = x.saturating_add(d) == y;
-        let at_pos_d = x == y.saturating_add(d);
-
-        let go_down = if at_neg_d {
-            true
-        } else if at_pos_d {
-            false
-        } else {
-            let left = prev_v.get(v_idx.saturating_sub(1)).copied().unwrap_or(0);
-            let right = prev_v.get(v_idx.saturating_add(1)).copied().unwrap_or(0);
-            left < right
-        };
-
-        let prev_x = if go_down {
-            prev_v.get(v_idx.saturating_add(1)).copied().unwrap_or(0)
-        } else {
-            prev_v.get(v_idx.saturating_sub(1)).copied().unwrap_or(0)
-        };
-        let prev_y = if go_down {
-            // prev_k = k + 1 => prev_y = prev_x - (k + 1) = prev_x + y - x - 1
-            prev_x.saturating_add(y).saturating_sub(x).saturating_sub(1)
-        } else {
-            // prev_k = k - 1 => prev_y = prev_x - (k - 1) = prev_x + y - x + 1
-            prev_x.saturating_add(y).saturating_add(1).saturating_sub(x)
-        };
-
-        // Diagonal steps after the edit step.
-        while x > prev_x && y > prev_y {
-            x = x.saturating_sub(1);
-            y = y.saturating_sub(1);
-            reversed_matches.push((x, y));
-        }
-
-        // The edit step itself (insert or delete).
-        x = prev_x;
-        y = prev_y;
-    }
-
-    // Remaining diagonal steps at d == 0.
-    while x > 0 && y > 0 {
-        x = x.saturating_sub(1);
-        y = y.saturating_sub(1);
-        reversed_matches.push((x, y));
-    }
-
-    reversed_matches.reverse();
-    reversed_matches
 }
 
 #[cfg(test)]
@@ -447,6 +286,31 @@ mod tests {
         assert_eq!(
             diff.hunks,
             "@@ -1,1 +1,1 @@\n-hello\n\\ No newline at end of file\n+world\n\\ No newline at end of file\n"
+        );
+    }
+
+    #[test]
+    fn large_disjoint_diff_and_max_edit_distance_fallback_preserve_prefix_and_suffix() {
+        let old_owned: Vec<String> = (0..2_500).map(|i| format!("old-{i}\n")).collect();
+        let new_owned: Vec<String> = (0..2_500).map(|i| format!("new-{i}\n")).collect();
+        let old_refs: Vec<&[u8]> = old_owned.iter().map(String::as_bytes).collect();
+        let new_refs: Vec<&[u8]> = new_owned.iter().map(String::as_bytes).collect();
+        assert_eq!(match_lines(&old_refs, &new_refs), Vec::new());
+
+        // Exceeds MAX_EDIT_DISTANCE in the middle; prefix and suffix still match.
+        let mut big_old: Vec<String> = vec!["head\n".to_owned()];
+        let mut big_new: Vec<String> = vec!["head\n".to_owned()];
+        for i in 0..4_200 {
+            big_old.push(format!("a-{i}\n"));
+            big_new.push(format!("b-{i}\n"));
+        }
+        big_old.push("tail\n".to_owned());
+        big_new.push("tail\n".to_owned());
+        let big_old_refs: Vec<&[u8]> = big_old.iter().map(String::as_bytes).collect();
+        let big_new_refs: Vec<&[u8]> = big_new.iter().map(String::as_bytes).collect();
+        assert_eq!(
+            match_lines(&big_old_refs, &big_new_refs),
+            vec![(0, 0), (4_201, 4_201)]
         );
     }
 }

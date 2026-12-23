@@ -88,21 +88,19 @@
             data-id="4092"
             data-actor="human"
             data-node="human:dan"
-            tabindex="0"
-            role="button"
-            aria-label="Inspect #4092 Human Checkpoint"
-            aria-current="false"
           >
-            <div class="card-top">
-              <div class="card-badges">
-                <span class="card-id">#4092</span>
-                <span class="card-kind-badge">Human Checkpoint</span>
-              </div>
-              <span class="card-time tabular-nums">2m ago</span>
-            </div>
-            <p class="card-summary">
-              <span class="actor-human">dan</span> saved <span class="summary-strong">"Fix session cookie expiry check"</span>
-            </p>
+            <button class="action-card-select" type="button" aria-pressed="false">
+              <span class="card-top">
+                <span class="card-badges">
+                  <span class="card-id">#4092</span>
+                  <span class="card-kind-badge">Human Checkpoint</span>
+                </span>
+                <span class="card-time tabular-nums">2m ago</span>
+              </span>
+              <span class="card-summary">
+                <span class="actor-human">dan</span> saved <span class="summary-strong">"Fix session cookie expiry check"</span>
+              </span>
+            </button>
           </article>
 
           <!-- Card #4091: Agent Run #8f2a (Selected by default) -->
@@ -111,21 +109,19 @@
             data-id="4091"
             data-actor="agent"
             data-node="agent:refactor-bot"
-            tabindex="0"
-            role="button"
-            aria-label="Inspect #4091 Agent Run #8f2a"
-            aria-current="true"
           >
-            <div class="card-top">
-              <div class="card-badges">
-                <span class="card-id">#4091</span>
-                <span class="card-kind-badge card-kind-agent" id="card-4091-badge">Agent Run #8f2a</span>
-              </div>
-              <span class="card-time tabular-nums">5m ago</span>
-            </div>
-            <p class="card-summary">
-              <span class="actor-agent">agent:refactor-bot</span> modified <span class="summary-mono">4 files in src/auth/</span>
-            </p>
+            <button class="action-card-select" type="button" aria-pressed="true">
+              <span class="card-top">
+                <span class="card-badges">
+                  <span class="card-id">#4091</span>
+                  <span class="card-kind-badge card-kind-agent" id="card-4091-badge">Agent Run #8f2a</span>
+                </span>
+                <span class="card-time tabular-nums">5m ago</span>
+              </span>
+              <span class="card-summary">
+                <span class="actor-agent">agent:refactor-bot</span> modified <span class="summary-mono">4 files in src/auth/</span>
+              </span>
+            </button>
 
             <!-- Direct-Manipulation Undo Controls & Inline Dry-Run Panel -->
             <div class="card-actions">
@@ -173,21 +169,19 @@
             data-id="4090"
             data-actor="human"
             data-node="root"
-            tabindex="0"
-            role="button"
-            aria-label="Inspect #4090 .git Bridge Synced"
-            aria-current="false"
           >
-            <div class="card-top">
-              <div class="card-badges">
-                <span class="card-id">#4090</span>
-                <span class="card-kind-badge">.git Bridge Synced</span>
-              </div>
-              <span class="card-time tabular-nums">14m ago</span>
-            </div>
-            <p class="card-summary card-summary-muted">
-              Imported existing Git history alongside <span class="summary-mono-ink">.git</span>
-            </p>
+            <button class="action-card-select" type="button" aria-pressed="false">
+              <span class="card-top">
+                <span class="card-badges">
+                  <span class="card-id">#4090</span>
+                  <span class="card-kind-badge">.git Bridge Synced</span>
+                </span>
+                <span class="card-time tabular-nums">14m ago</span>
+              </span>
+              <span class="card-summary card-summary-muted">
+                Imported existing Git history alongside <span class="summary-mono-ink">.git</span>
+              </span>
+            </button>
           </article>
         </div>
 
@@ -254,7 +248,7 @@
               <span class="diff-filename" id="diff-filename">src/auth/token.rs</span>
               <span class="diff-stats tabular-nums" id="diff-stats">+3 -2</span>
             </div>
-            <div class="diff-scroll" id="diff-lines"></div>
+            <div class="diff-scroll" id="diff-lines" tabindex="0" role="region" aria-label="File diff code"></div>
           </div>
 
           <!-- Compact Offline Verification Checklist Summary -->

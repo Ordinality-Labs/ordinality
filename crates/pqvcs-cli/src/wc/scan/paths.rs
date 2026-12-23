@@ -39,8 +39,8 @@ pub(super) fn diff_flat_entries(
 
 /// `path` as a warning names it: relative to the root when it is inside it,
 /// `/`-separated.
-pub(super) fn shown_path(root: &Path, path: &Path) -> Vec<u8> {
-    let rel = path.strip_prefix(root).unwrap_or(path);
+pub(super) fn shown_path(root: &Path, path: &Path, case_insensitive: bool) -> Vec<u8> {
+    let rel = crate::helpers::strip_repo_prefix(path, root, case_insensitive).unwrap_or(path);
     let mut bytes = rel.as_os_str().as_encoded_bytes().to_vec();
     if cfg!(windows) {
         for b in &mut bytes {
@@ -52,12 +52,24 @@ pub(super) fn shown_path(root: &Path, path: &Path) -> Vec<u8> {
     bytes
 }
 
+/// Folds each `/`-separated component of `path` using `folding`.
+pub(super) fn folded_path_key(folding: NameFolding, path: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(path.len());
+    for (i, comp) in path.split(|&b| b == b'/').enumerate() {
+        if i > 0 {
+            out.push(b'/');
+        }
+        out.extend_from_slice(&folding.key(comp));
+    }
+    out
+}
+
 /// Resolves one `include` path against actual on-disk directory entries for
-/// case-insensitive repositories: prefers an exact match per component and
-/// falls back to an unambiguous case-folded match. Leaves the path unchanged
-/// when no unambiguous match exists or when an intermediate component is not
-/// a real directory (never traverses symlinks).
-pub(super) fn resolve_include_path(root: &Path, path: &[u8]) -> Vec<u8> {
+/// volumes that fold names (case-insensitive or Unicode-normalizing): prefers
+/// an exact match per component and falls back to an unambiguous folded match.
+/// Leaves the path unchanged when no unambiguous match exists or when an
+/// intermediate component is not a real directory (never traverses symlinks).
+pub(super) fn resolve_include_path(root: &Path, path: &[u8], folding: NameFolding) -> Vec<u8> {
     if path.is_empty() {
         return Vec::new();
     }
@@ -74,10 +86,10 @@ pub(super) fn resolve_include_path(root: &Path, path: &[u8]) -> Vec<u8> {
         {
             (comp, os)
         } else {
-            let wanted = fold_key(comp);
+            let wanted = folding.key(comp);
             let mut folded = entries.iter().filter_map(|(name, os)| {
                 let name = name.as_deref()?;
-                (fold_key(name) == wanted).then_some((name, os))
+                (folding.key(name) == wanted).then_some((name, os))
             });
             let Some(first) = folded.next() else {
                 return path.to_vec();
@@ -174,4 +186,67 @@ pub(super) fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectI
     let mut e = Encoder::with_capacity(DomainTag::BLOB, cap);
     e.bytes(data);
     Ok(store.put(&e.finish()?)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shown_path_strips_repo_root_and_falls_back_outside_root() {
+        let f = crate::ops::test_support::fixture();
+        let base = f.repo.root();
+        let repo_root = base.join("ScanRepo");
+        std::fs::create_dir(&repo_root).unwrap();
+
+        let inside = repo_root.join(".git").join("info").join("exclude");
+        assert_eq!(shown_path(&repo_root, &inside, false), b".git/info/exclude");
+
+        let outside = base.join("ScanRepo-other").join("exclude");
+        assert_eq!(
+            shown_path(&repo_root, &outside, true),
+            outside
+                .as_os_str()
+                .as_encoded_bytes()
+                .iter()
+                .map(|&b| if cfg!(windows) && b == b'\\' { b'/' } else { b })
+                .collect::<Vec<u8>>()
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let alias = base.join("scanrepo");
+            if symlink(&repo_root, &alias).is_ok() {
+                let via_alias = alias.join(".git").join("info").join("exclude");
+                assert_eq!(
+                    shown_path(&repo_root, &via_alias, true),
+                    b".git/info/exclude"
+                );
+                assert_eq!(
+                    shown_path(&repo_root, &via_alias, false),
+                    via_alias.as_os_str().as_encoded_bytes()
+                );
+            }
+        }
+
+        #[cfg(windows)]
+        {
+            use std::path::PathBuf;
+
+            let canon = std::fs::canonicalize(&repo_root).unwrap();
+            let canon_str = canon.to_str().unwrap();
+            let plain_str = canon_str.strip_prefix(r"\\?\").unwrap_or(canon_str);
+            let plain_root = PathBuf::from(plain_str);
+            let verbatim_file = PathBuf::from(format!(r"\\?\{plain_str}"))
+                .join(".git")
+                .join("info")
+                .join("exclude");
+            assert_eq!(
+                shown_path(&plain_root, &verbatim_file, false),
+                b".git/info/exclude"
+            );
+        }
+    }
 }

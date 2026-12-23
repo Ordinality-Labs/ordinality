@@ -1,5 +1,5 @@
 use super::*;
-use crate::commands::file_diff::MAX_EDIT_DISTANCE;
+use crate::wc::myers::MAX_EDIT_DISTANCE;
 
 #[test]
 fn unified_hunk_splits_distant_edits_and_merges_close_edits() {

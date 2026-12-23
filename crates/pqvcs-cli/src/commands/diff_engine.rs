@@ -149,10 +149,18 @@ pub(crate) fn normalize_path_filters(
     root: &Path,
     cwd: &Path,
     paths: &[PathBuf],
+    case_insensitive: bool,
 ) -> Result<Vec<Vec<u8>>, CliError> {
     paths
         .iter()
-        .map(|p| Ok(join_names(&tree_path::repo_names(root, cwd, p)?)))
+        .map(|p| {
+            Ok(join_names(&tree_path::repo_names(
+                root,
+                cwd,
+                p,
+                case_insensitive,
+            )?))
+        })
         .collect()
 }
 
