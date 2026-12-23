@@ -23,11 +23,21 @@ runs:
         channel="$(tr -d '\r' < rust-toolchain.toml | sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' | head -n 1)"
         host="$(cd "${RUNNER_TEMP:-/tmp}" && rustc -vV 2>/dev/null | tr -d '\r' | sed -n 's/^host: //p' || true)"
         if [[ -z "$host" ]]; then
-          if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
-            host="x86_64-pc-windows-msvc"
-          else
-            host="x86_64-unknown-linux-gnu"
-          fi
+          case "${RUNNER_OS:-}" in
+            Windows)
+              host="x86_64-pc-windows-msvc"
+              ;;
+            macOS)
+              if [[ "${RUNNER_ARCH:-}" == "ARM64" ]] || [[ -z "${RUNNER_ARCH:-}" && "$(uname -m 2>/dev/null || true)" == "arm64" ]]; then
+                host="aarch64-apple-darwin"
+              else
+                host="x86_64-apple-darwin"
+              fi
+              ;;
+            *)
+              host="x86_64-unknown-linux-gnu"
+              ;;
+          esac
         fi
         if [[ -n "$channel" ]]; then
           toolchain_dir="${rustup_home}/toolchains/${channel}-${host}"
