@@ -8,6 +8,7 @@ use std::process::ExitCode;
 use clap::{ArgAction, Parser, Subcommand};
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
+use crate::commands::bisect::{self, BisectCommand};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
@@ -156,6 +157,9 @@ enum Command {
     /// Rehearse integrating several candidates without changing anything.
     #[command(subcommand)]
     Rehearse(RehearseCommand),
+    /// Automatically bisect revisions in an isolated temporary checkout.
+    #[command(subcommand)]
+    Bisect(BisectCommand),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,6 +289,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Tag(command) => tag::tag(command, &ctx),
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
+        Command::Bisect(command) => bisect::bisect(command, &ctx),
     }
 }
 
@@ -334,6 +339,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
             Some("rehearse inventory")
         }
         Command::Rehearse(RehearseCommand::Pairs(args)) if args.json => Some("rehearse pairs"),
+        Command::Bisect(BisectCommand::Run(args)) if args.json => Some("bisect run"),
         Command::Agent(args) => match &args.subcommand {
             Some(AgentCommand::List(list_args)) if list_args.json => Some("agent list"),
             Some(AgentCommand::Show(show_args)) if show_args.json => Some("agent show"),

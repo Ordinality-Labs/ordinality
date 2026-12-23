@@ -165,6 +165,9 @@ pub enum CliError {
     /// `ord rehearse` was given an argument it cannot use.
     #[error("{0}")]
     Rehearse(String),
+    /// `ord bisect` failed or was aborted.
+    #[error("{0}")]
+    Bisect(String),
     /// The agent environment variables are inconsistent.
     #[error("agent environment: {0}")]
     AgentEnv(&'static str),
@@ -323,6 +326,7 @@ impl CliError {
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::Rehearse(_) => "rehearse_error",
+            Self::Bisect(_) => "bisect_error",
             Self::AgentEnv(_) => "agent_environment",
             Self::DeadRunRecovery => "dead_run_recovery",
             Self::AgentWindow => "agent_window",

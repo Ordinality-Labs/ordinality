@@ -84,6 +84,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "blame",
     "tag",
     "rehearse",
+    "bisect",
     "help",
 ];
 
