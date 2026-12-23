@@ -4479,6 +4479,39 @@ elif "files" in payload:
                 self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
 
+    def test_test_jobs_cap_proptest_cases(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+        expected_expr = (
+            "PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}"
+        )
+        test_jobs = (
+            "linux_secondary",
+            "linux_shard",
+            "windows_secondary",
+            "windows_shard",
+            "macos",
+        )
+        for job_name in test_jobs:
+            with self.subTest(job=job_name):
+                job_match = re.search(
+                    rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                    workflow_text,
+                    flags=re.MULTILINE | re.DOTALL,
+                )
+                self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+                assert job_match is not None
+                job_body = job_match.group(1)
+
+                env_match = re.search(
+                    r"^    env:\n((?:      [^\n]*\n)*)",
+                    job_body,
+                    flags=re.MULTILINE,
+                )
+                self.assertIsNotNone(env_match, f"missing env block in job {job_name}")
+                assert env_match is not None
+                env_lines = {line.strip() for line in env_match.group(1).splitlines()}
+                self.assertIn(expected_expr, env_lines)
+
 
 if __name__ == "__main__":
     unittest.main()

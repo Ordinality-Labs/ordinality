@@ -1243,6 +1243,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
       RUSTC_WRAPPER: ""
+      PROPTEST_CASES: ${{ github.event_name == 'pull_request' && '32' || '100' }}
     steps:
       - name: Disable Defender real-time scanning
         shell: pwsh

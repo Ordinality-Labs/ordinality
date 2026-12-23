@@ -367,6 +367,130 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         self.assertTrue(any("fault-injection" in c for c in calls), calls)
         self.assertTrue(any("--no-default-features" in c for c in calls), calls)
 
+    def test_check_ps1_restores_sparse_registry_before_ci_lanes(self) -> None:
+        import re
+
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        is_ci_mode = re.search(
+            r'\$isCiMode\s*=\s*[^\n]*\$CiLane\s*-ne\s*""',
+            text,
+        )
+        self.assertIsNotNone(
+            is_ci_mode,
+            "scripts/check.ps1 must treat -CiLane as a CI mode",
+        )
+
+        restore_guard = re.search(
+            r"if \(\$isCiMode -or \$env:CI\) \{\s+Restore-SparseRegistryConfig\s+\}",
+            text,
+        )
+        self.assertIsNotNone(
+            restore_guard,
+            "scripts/check.ps1 must invoke Restore-SparseRegistryConfig for CI modes",
+        )
+        assert restore_guard is not None
+
+        ci_lane_branch = text.index('} elseif ($CiLane -ne "") {')
+        self.assertLess(
+            restore_guard.end(),
+            ci_lane_branch,
+            "Restore-SparseRegistryConfig must run before the -CiLane branch",
+        )
+        lane_body = text[ci_lane_branch:]
+        self.assertIn('if (Test-StepEnabled "E5") {', lane_body)
+        self.assertIn('if (Test-StepEnabled "NoDefaultTests") {', lane_body)
+
+    @unittest.skipUnless(
+        shutil.which("pwsh"),
+        "pwsh is required to execute scripts/check.ps1",
+    )
+    def test_ci_lanes_restore_sparse_registry_config_before_cargo(self) -> None:
+        bin_dir = self.tmp_root / "sparse_bin"
+        bin_dir.mkdir()
+        log_path = self.tmp_root / "sparse-cargo-invocations.jsonl"
+        cargo_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            config_path = Path(os.environ["STUB_EXPECTED_CONFIG"])
+            record = {
+                "args": args,
+                "config_exists": config_path.is_file(),
+                "config_text": config_path.read_text(encoding="utf-8") if config_path.is_file() else None,
+            }
+            with Path(os.environ["STUB_CARGO_LOG"]).open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(record) + "\\n")
+
+            if args and args[0] == "nextest":
+                print("Summary [ 0.010s] 1 test run: 1 passed, 0 skipped")
+                raise SystemExit(0)
+            if args and args[0] == "run" and "pqvcs-e5-test-adapter" in args:
+                # Stop after the first E5 cargo invocation; we only verify pre-Cargo restoration.
+                raise SystemExit(42)
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo", cargo_stub)
+        _write_stub_binary(bin_dir, "cargo-nextest", "raise SystemExit(0)\n")
+
+        expected_config = {
+            "dl": "https://static.crates.io/crates",
+            "api": "https://crates.io",
+        }
+        for lane, expect_zero in (("NoDefaultTests", True), ("E5", False)):
+            with self.subTest(lane=lane):
+                if log_path.exists():
+                    log_path.unlink()
+                cargo_home = self.tmp_root / f"cargo-home-{lane}"
+                index_dir = cargo_home / "registry" / "index" / "index.crates.io-1949cf8c6b5b557f"
+                (index_dir / ".cache").mkdir(parents=True)
+                config_path = index_dir / "config.json"
+                self.assertFalse(config_path.exists())
+
+                env = os.environ.copy()
+                env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+                env["STUB_CARGO_LOG"] = str(log_path)
+                env["STUB_EXPECTED_CONFIG"] = str(config_path)
+                env["CARGO_HOME"] = str(cargo_home)
+                env["RUSTC_WRAPPER"] = ""
+                env.pop("CI", None)
+
+                proc = subprocess.run(
+                    ["pwsh", "-NoProfile", "-File", str(CHECK_PS1), "-CiLane", lane],
+                    cwd=ROOT,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                if expect_zero:
+                    self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                else:
+                    self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+                self.assertTrue(config_path.is_file(), f"{lane} must restore {config_path}")
+                self.assertEqual(
+                    json.loads(config_path.read_text(encoding="utf-8")),
+                    expected_config,
+                )
+                invocations = [
+                    json.loads(line)
+                    for line in log_path.read_text(encoding="utf-8").splitlines()
+                    if line.strip()
+                ]
+                self.assertGreaterEqual(len(invocations), 1, proc.stdout + proc.stderr)
+                self.assertTrue(
+                    invocations[0]["config_exists"],
+                    f"Restore-SparseRegistryConfig must run before first cargo call in {lane}",
+                )
+                self.assertEqual(
+                    json.loads(invocations[0]["config_text"]),
+                    expected_config,
+                )
+
 
 def _parse_combined_default_filter(toml_text: str) -> set[tuple[str, str]]:
     """Extract (binary_id, test_name) pairs from [profile.ci-windows-shard-combined] default-filter."""
