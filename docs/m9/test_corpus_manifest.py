@@ -1,4 +1,4 @@
-﻿"""Tests for the M9 corpus manifest and generator (SCRUM-329, R9, AC-08).
+"""Tests for the M9 corpus manifest and generator (SCRUM-329, R9, AC-08).
 
 Run: python3 -m unittest discover -s docs/m9 -p 'test_corpus_manifest.py'
 """
@@ -136,6 +136,21 @@ class Refusals(unittest.TestCase):
 
 
 class SyntheticGenerator(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = Path(tempfile.mkdtemp())
+        cls._repo = cls._tmp / "r.git"
+        ct.run(["git", "init", "--bare", "-q", str(cls._repo)])
+        ct.populate_synthetic_repo(cls._repo)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls._tmp, ignore_errors=True)
+
+    @classmethod
+    def _replay(cls, adapter):
+        return ct.replay_synthetic(ct.load_manifest(), cls._repo, adapter)
+
     def test_two_runs_are_byte_identical(self):
         a = ct.canonical(ct.synthetic_manifest())
         b = ct.canonical(ct.synthetic_manifest())
@@ -148,19 +163,19 @@ class SyntheticGenerator(unittest.TestCase):
                 self.assertEqual(c["observed"]["pair"], c["intended"], c["name"])
 
     def test_oracle_adapter_replays_all_cases(self):
-        rows = _replay(ct.OracleAdapter())
+        rows = self._replay(ct.OracleAdapter())
         self.assertTrue(rows)
         self.assertTrue(all(r["expected"] == r["got"] for r in rows))
 
     def test_rehearsal_adapter_without_ord_reports_unavailable(self):
         adapter = ct.RehearsalAdapter()
         adapter.ord = None
-        rows = _replay(adapter)
+        rows = self._replay(adapter)
         self.assertTrue(all(r["got"] == "unavailable" for r in rows))
 
     @unittest.skipUnless(ct.find_ord(), "needs a built ord (ORD_BIN or CARGO_TARGET_DIR)")
     def test_rehearsal_adapter_matches_the_oracle_except_known_cases(self):
-        rows = _replay(ct.RehearsalAdapter())
+        rows = self._replay(ct.RehearsalAdapter())
         self.assertTrue(rows)
         self.assertEqual(ct.unexpected(rows), [])
         disagreed = {r["case"] for r in rows if r["expected"] != r["got"]}
@@ -180,14 +195,6 @@ class SyntheticGenerator(unittest.TestCase):
         self.assertEqual(result["candidate_states"], ["rehearsed"])
         self.assertEqual(result["found"]["pairs"], 780)
         self.assertTrue(result["match"], result["found"])
-
-
-def _replay(adapter):
-    with tempfile.TemporaryDirectory() as d:
-        repo = Path(d) / "r.git"
-        ct.run(["git", "init", "--bare", "-q", str(repo)])
-        ct.generate_synthetic(repo)
-        return ct.replay_synthetic(ct.load_manifest(), repo, adapter)
 
 
 if __name__ == "__main__":

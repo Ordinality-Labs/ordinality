@@ -17,6 +17,7 @@ It never reads a working tree, so output is byte-identical on every system.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import functools
 import hashlib
 import itertools
@@ -245,25 +246,98 @@ def cmd_snapshot(a):
 
 
 # ---------------------------------------------------------------- synthetic
+def _ident_timestamp(iso: str) -> str:
+    dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    return f"{int(dt.timestamp())} {dt.strftime('%z') or '+0000'}"
+
+
 class Builder:
-    """Writes Git objects with plumbing only, so ids are system-independent."""
+    """Writes Git objects with fast-import and plumbing, so ids are system-independent."""
 
     def __init__(self, repo: Path):
         self.repo = repo
+        self._next_mark = 0
+        self._commit_seq = 0
+        self._blobs: dict[bytes, str] = {}
+        self._stream: list[bytes] = []
+        self._deferred: list[tuple[str, list[tuple[str, str, str]], tuple[str, ...], str]] = []
+        self._deferred_tokens: set[str] = set()
+        self._author_line = (
+            f"author {IDENT['GIT_AUTHOR_NAME']} <{IDENT['GIT_AUTHOR_EMAIL']}> "
+            f"{_ident_timestamp(IDENT['GIT_AUTHOR_DATE'])}\n"
+        ).encode()
+        self._committer_line = (
+            f"committer {IDENT['GIT_COMMITTER_NAME']} <{IDENT['GIT_COMMITTER_EMAIL']}> "
+            f"{_ident_timestamp(IDENT['GIT_COMMITTER_DATE'])}\n"
+        ).encode()
+
+    def _alloc_mark(self) -> str:
+        self._next_mark += 1
+        return f":{self._next_mark}"
 
     def blob(self, data: bytes) -> str:
-        return git(self.repo, "hash-object", "-w", "--stdin",
-                   input_bytes=data).stdout.decode().strip()
+        mark = self._blobs.get(data)
+        if mark is not None:
+            return mark
+        mark = self._alloc_mark()
+        self._blobs[data] = mark
+        self._stream.append(f"blob\nmark {mark}\ndata {len(data)}\n".encode())
+        self._stream.append(data)
+        self._stream.append(b"\n")
+        return mark
 
-    def tree(self, entries: dict) -> str:
+    def tree(self, entries: dict) -> tuple[list[tuple[str, str, str]], bool]:
         """entries: path -> (mode, oid | bytes). Nested paths allowed."""
-        root: dict = {}
+        resolved: list[tuple[str, str, str]] = []
+        has_missing = False
         for path, (mode, val) in sorted(entries.items()):
+            if isinstance(val, bytes):
+                ref = self.blob(val)
+            else:
+                ref = val
+                if mode != "160000" and not ref.startswith(":"):
+                    has_missing = True
+            resolved.append((path, mode, ref))
+        return resolved, has_missing
+
+    def commit(self, tree: tuple[list[tuple[str, str, str]], bool], parents=(), msg="c") -> str:
+        entries, has_missing = tree
+        parent_tuple = tuple(parents)
+        mark = self._alloc_mark()
+        if has_missing or any(p in self._deferred_tokens for p in parent_tuple):
+            self._deferred.append((mark, entries, parent_tuple, msg))
+            self._deferred_tokens.add(mark)
+            return mark
+        self._commit_seq += 1
+        msg_bytes = msg.encode("utf-8")
+        if not msg_bytes.endswith(b"\n"):
+            msg_bytes += b"\n"
+        buf = [
+            f"commit refs/synthetic/c{self._commit_seq}\nmark {mark}\n".encode(),
+            self._author_line,
+            self._committer_line,
+            f"data {len(msg_bytes)}\n".encode(),
+            msg_bytes,
+        ]
+        if parent_tuple:
+            buf.append(f"from {parent_tuple[0]}\n".encode())
+            for p in parent_tuple[1:]:
+                buf.append(f"merge {p}\n".encode())
+        buf.append(b"deleteall\n")
+        for path, mode, ref in entries:
+            buf.append(f"M {mode} {ref} {path}\n".encode())
+        buf.append(b"\n")
+        self._stream.extend(buf)
+        return mark
+
+    def _write_missing_tree(self, entries: list[tuple[str, str, str]], marks: dict[str, str]) -> str:
+        root: dict = {}
+        for path, mode, ref in entries:
             node = root
             parts = path.split("/")
             for d in parts[:-1]:
                 node = node.setdefault(d, {})
-            node[parts[-1]] = (mode, val)
+            node[parts[-1]] = (mode, marks.get(ref, ref))
         return self._write(root)
 
     def _write(self, node: dict) -> str:
@@ -273,19 +347,36 @@ class Builder:
                 lines.append(f"040000 tree {self._write(v)}\t{name}")
                 continue
             mode, val = v
-            if isinstance(val, bytes):
-                val = self.blob(val)
             kind = "commit" if mode == "160000" else "blob"
             lines.append(f"{mode} {kind} {val}\t{name}")
         data = ("\n".join(lines) + "\n").encode() if lines else b""
         return git(self.repo, "mktree", "--missing",
                    input_bytes=data).stdout.decode().strip()
 
-    def commit(self, tree: str, parents=(), msg="c") -> str:
-        args = ["commit-tree", tree, "-m", msg]
-        for p in parents:
-            args += ["-p", p]
-        return git(self.repo, *args, env=IDENT).stdout.decode().strip()
+    def flush(self) -> dict[str, str]:
+        marks: dict[str, str] = {}
+        if self._stream:
+            marks_path = self.repo / "fast-import-marks"
+            try:
+                git(self.repo, "fast-import", "--quiet",
+                    f"--export-marks={marks_path}",
+                    input_bytes=b"".join(self._stream))
+                for line in marks_path.read_text(encoding="ascii").splitlines():
+                    if line:
+                        mark, oid = line.split(" ", 1)
+                        marks[mark] = oid
+            finally:
+                marks_path.unlink(missing_ok=True)
+            self._stream.clear()
+        for token, entries, parents, msg in self._deferred:
+            tree_oid = self._write_missing_tree(entries, marks)
+            args = ["commit-tree", tree_oid, "-m", msg]
+            for p in parents:
+                args += ["-p", marks.get(p, p)]
+            marks[token] = git(self.repo, *args, env=IDENT).stdout.decode().strip()
+        self._deferred.clear()
+        self._deferred_tokens.clear()
+        return marks
 
 
 F = "100644"
@@ -481,11 +572,22 @@ def b_commit(repo, tree, parents):
     return git(repo, *args, env=IDENT).stdout.decode().strip()
 
 
-def generate_synthetic(repo: Path) -> list:
-    git(repo, "init", "-q", "--bare") if not (repo / "HEAD").exists() else None
+def populate_synthetic_repo(repo: Path) -> list:
+    if not (repo / "HEAD").exists():
+        run(["git", "init", "--bare", "-q", str(repo)])
     b = Builder(repo)
     rng = random.Random(SEED)
     cases = synthetic_cases(b, rng)
+    marks = b.flush()
+    for c in cases:
+        if c["base"] is not None:
+            c["base"] = marks.get(c["base"], c["base"])
+        c["sides"] = {label: marks.get(oid, oid) for label, oid in c["sides"].items()}
+    return cases
+
+
+def generate_synthetic(repo: Path) -> list:
+    cases = populate_synthetic_repo(repo)
     out = []
     for c in cases:
         obs = classify(repo, c)
@@ -843,7 +945,7 @@ def cmd_replay(a):
     with tempfile.TemporaryDirectory() as d:
         repo = Path(d) / "r.git"
         run(["git", "init", "--bare", "-q", str(repo)])
-        generate_synthetic(repo)
+        populate_synthetic_repo(repo)
         rows = replay_synthetic(man, repo, adapter)
     mism = [r for r in rows if r["expected"] != r["got"]]
     print(json.dumps({"adapter": adapter.name, "cases": len(rows), "mismatches": len(mism),
