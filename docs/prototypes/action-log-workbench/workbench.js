@@ -217,7 +217,10 @@
     el.cards.forEach((card) => {
       const selected = card.dataset.id === state.selectedId;
       card.classList.toggle('is-selected', selected);
-      card.setAttribute('aria-current', String(selected));
+      const selectBtn = card.querySelector('.action-card-select');
+      if (selectBtn) {
+        selectBtn.setAttribute('aria-pressed', String(selected));
+      }
     });
   }
 
@@ -270,6 +273,7 @@
     const activeFile = action.files[state.fileIndex] || action.files[0];
     el.diffFilename.textContent = activeFile.path;
     el.diffStats.textContent = activeFile.stats;
+    el.diffLines.setAttribute('aria-label', `File diff code for ${activeFile.path}`);
     el.diffLines.innerHTML = '';
 
     activeFile.lines.forEach((line) => {
@@ -354,16 +358,13 @@
       el.proofRunStatus.classList.add('is-hidden');
       renderAll();
     };
+    const selectBtn = card.querySelector('.action-card-select');
+    if (selectBtn) {
+      selectBtn.addEventListener('click', selectCard);
+    }
     card.addEventListener('click', (event) => {
       if (event.target.closest('button')) return;
       selectCard();
-    });
-    card.addEventListener('keydown', (event) => {
-      if (event.target.closest('button')) return;
-      if (event.key === 'Enter' || event.key === ' ') {
-        event.preventDefault();
-        selectCard();
-      }
     });
   });
 

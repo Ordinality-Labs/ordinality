@@ -66,6 +66,12 @@ pub struct PushArgs {
     /// Set upstream tracking for pushed branches.
     #[arg(short = 'u', long)]
     pub set_upstream: bool,
+    /// Show the target remote, planned branches, and force mode without pushing.
+    #[arg(short = 'n', long)]
+    pub dry_run: bool,
+    /// Include the remote's trunk branch when pushing with `--stack`.
+    #[arg(long, requires = "stack")]
+    pub include_trunk: bool,
     /// Remote name to push to (defaults to the branch's configured remote or `origin`).
     pub remote: Option<String>,
     /// Optional refspecs to push (defaults to the current branch).
@@ -214,8 +220,14 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     for refspec in &args.refspecs {
         git_args.push(OsStr::new(refspec.as_str()));
     }
-    git.run(&git_args, b"")?;
+    // Release the repository write lock during remote network I/O so concurrent
+    // `ord` commands do not block until `LOCK_WAIT`.
+    drop(idx);
+    drop(repo);
+    git.run_interactive(&git_args)?;
 
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let mut idx = super::open_index_write(&repo)?;
     let mut post_bridge = super::BridgeContext::default();
     let imported = crate::git::sync::import_before_snapshot_with_context(
         &repo,
@@ -255,7 +267,7 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let use_force_with_lease;
     if args.stack {
         use_force_with_lease = true;
-        push_specs = collect_stack_branches(&repo, &idx, &git, &remote)?;
+        push_specs = collect_stack_branches(&repo, &idx, &git, &remote, args.include_trunk)?;
         if push_specs.is_empty() {
             return super::save::write_stdout("Git push: stack is already up to date.\n");
         }
@@ -274,6 +286,12 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
     }
 
+    if args.dry_run {
+        let output =
+            format_push_dry_run(&remote, &push_specs, use_force_with_lease, &export_summary);
+        return super::save::write_stdout(&output);
+    }
+
     let mut git_args: Vec<&OsStr> = vec![OsStr::new("push")];
     if use_force_with_lease {
         git_args.push(OsStr::new("--force-with-lease"));
@@ -285,8 +303,14 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     for spec in &push_specs {
         git_args.push(OsStr::new(spec.as_str()));
     }
-    git.run(&git_args, b"")?;
+    // Release the repository write lock during remote network I/O so concurrent
+    // `ord` commands do not block until `LOCK_WAIT`.
+    drop(idx);
+    drop(repo);
+    git.run_interactive(&git_args)?;
 
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let mut idx = super::open_index_write(&repo)?;
     let mut post_bridge = super::BridgeContext::default();
     let _post_import = crate::git::sync::import_before_snapshot_with_context(
         &repo,
@@ -359,11 +383,38 @@ fn resolve_push_remote(
     })
 }
 
+fn resolve_remote_trunk(git: &Git, remote: &str) -> Option<String> {
+    let head_ref = format!("refs/remotes/{remote}/HEAD");
+    let out = git
+        .run(
+            &[
+                OsStr::new("symbolic-ref"),
+                OsStr::new("--quiet"),
+                OsStr::new(head_ref.as_str()),
+            ],
+            b"",
+        )
+        .ok()?;
+    let full = std::str::from_utf8(&out).ok()?.trim();
+    let prefix = format!("refs/remotes/{remote}/");
+    full.strip_prefix(&prefix)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+}
+
+fn is_excluded_trunk(branch: &str, remote_trunk: Option<&str>) -> bool {
+    match remote_trunk {
+        Some(trunk) => branch == trunk,
+        None => matches!(branch, "main" | "master"),
+    }
+}
+
 fn collect_stack_branches(
     repo: &Repo,
     idx: &OpIndex,
     git: &Git,
     remote: &str,
+    include_trunk: bool,
 ) -> Result<Vec<String>, CliError> {
     let Some(view_id) = idx.current_view() else {
         return Ok(Vec::new());
@@ -371,6 +422,9 @@ fn collect_stack_branches(
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
     let wc = Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
     let reachable = crate::revset::ancestors_of(repo, wc.parents)?;
+    let remote_trunk = (!include_trunk)
+        .then(|| resolve_remote_trunk(git, remote))
+        .flatten();
 
     let mut branches = Vec::new();
     for (name_bytes, rev) in view.branches() {
@@ -383,6 +437,9 @@ fn collect_stack_branches(
         let Ok(branch) = std::str::from_utf8(name_bytes) else {
             continue;
         };
+        if !include_trunk && is_excluded_trunk(branch, remote_trunk.as_deref()) {
+            continue;
+        }
         let local_ref = format!("refs/heads/{branch}");
         let remote_ref = format!("refs/remotes/{remote}/{branch}");
         // Skip branches that are already equal to or behind their remote-tracking ref.
@@ -438,6 +495,36 @@ fn format_fetch_summary(imported: &ImportSummary) -> String {
             let _ = writeln!(out, "  {}", escape(git_ref));
         }
     }
+    out
+}
+
+fn format_push_dry_run(
+    remote: &str,
+    specs: &[String],
+    force_with_lease: bool,
+    export: &ExportSummary,
+) -> String {
+    let mut out = String::new();
+    if export.commits > 0 {
+        let _ = writeln!(
+            out,
+            "Exported {} {} to Git.",
+            export.commits,
+            commit_noun(export.commits)
+        );
+    }
+    let mode = if force_with_lease {
+        " (--force-with-lease)"
+    } else {
+        ""
+    };
+    let escaped_specs: Vec<String> = specs.iter().map(|s| escape(s.as_bytes())).collect();
+    let _ = writeln!(
+        out,
+        "Would push {} to {}{mode}.",
+        escaped_specs.join(", "),
+        escape(remote.as_bytes())
+    );
     out
 }
 
@@ -600,5 +687,35 @@ mod tests {
                 "  could not export parent\n",
             )
         );
+    }
+
+    #[test]
+    fn is_excluded_trunk_uses_remote_head_or_falls_back_to_main_and_master() {
+        assert!(is_excluded_trunk("main", None));
+        assert!(is_excluded_trunk("master", None));
+        assert!(!is_excluded_trunk("develop", None));
+        assert!(!is_excluded_trunk("feat-1", None));
+
+        assert!(is_excluded_trunk("develop", Some("develop")));
+        assert!(!is_excluded_trunk("main", Some("develop")));
+        assert!(!is_excluded_trunk("master", Some("develop")));
+    }
+
+    #[test]
+    fn format_push_dry_run_includes_remote_branches_and_force_mode() {
+        let specs = vec!["feat-1".to_owned(), "feat-2".to_owned()];
+        let out = format_push_dry_run("origin", &specs, true, &ExportSummary::default());
+        assert_eq!(
+            out,
+            "Would push feat-1, feat-2 to origin (--force-with-lease).\n"
+        );
+
+        let plain = format_push_dry_run(
+            "upstream",
+            &["feat-1".to_owned()],
+            false,
+            &ExportSummary::default(),
+        );
+        assert_eq!(plain, "Would push feat-1 to upstream.\n");
     }
 }

@@ -142,7 +142,14 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
     let paths: Vec<Vec<Vec<u8>>> = args
         .paths
         .iter()
-        .map(|path| tree_path::repo_names(repo.root(), ctx.work_dir(), path))
+        .map(|path| {
+            tree_path::repo_names(
+                repo.root(),
+                ctx.work_dir(),
+                path,
+                repo.config().case_insensitive,
+            )
+        })
         .collect::<Result<_, _>>()?;
     let now_ms = SystemClock.now();
     let since_ms = args

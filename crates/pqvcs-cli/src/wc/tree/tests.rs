@@ -1294,3 +1294,110 @@ fn tree_cache_with_max_entries_evicts_least_recently_used() {
     assert_eq!(counting.read_ids().len(), 4);
     assert_eq!(cache.trees.len(), 2);
 }
+
+#[test]
+fn inspect_object_caches_blobs_within_budget_and_skips_oversized_or_manifest() {
+    use pqvcs_kernel::chunk::{store_file, ChunkerParams};
+    use pqvcs_kernel::object::Blob;
+
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let b1 = store
+        .put(
+            &Blob {
+                content: b"12345678".to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let b2 = store
+        .put(
+            &Blob {
+                content: b"abcdefgh".to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let b_over_budget = store
+        .put(
+            &Blob {
+                content: b"overflow".to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let b_over_single = store
+        .put(
+            &Blob {
+                content: b"twelve-bytes".to_vec(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let manifest_id = store_file(
+        &store,
+        HashAlgorithm::Sha384,
+        &vec![b'x'; 1_200_000],
+        &ChunkerParams::default(),
+    )
+    .unwrap();
+
+    let counting = CountingStore::new(&store);
+    let mut cache = TreeCache::with_blob_budget(&counting, 16, 10);
+
+    // Inspect b1 twice: read once from store, cached in blobs (8 bytes).
+    assert!(matches!(
+        cache.inspect_object(&b1).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert!(matches!(
+        cache.inspect_object(&b1).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert_eq!(cache.blob_bytes(), 8);
+    assert_eq!(cache.get_blob(&b1).as_deref(), Some(b"12345678".as_slice()));
+
+    // Inspect b2: fits remaining 8 bytes (total 16 == budget).
+    assert!(matches!(
+        cache.inspect_object(&b2).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert_eq!(cache.blob_bytes(), 16);
+
+    // Inspect b_over_budget and b_over_single: skipped without exceeding budget.
+    assert!(matches!(
+        cache.inspect_object(&b_over_budget).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert!(matches!(
+        cache.inspect_object(&b_over_single).unwrap(),
+        CachedObject::Other(Some(ObjectKind::Blob))
+    ));
+    assert!(cache.get_blob(&b_over_budget).is_none());
+    assert!(cache.get_blob(&b_over_single).is_none());
+    assert_eq!(cache.blob_bytes(), 16);
+    assert_eq!(cache.peak_blob_bytes(), 16);
+
+    // FileManifest is inspected as FileManifest and never cached in blobs.
+    assert!(matches!(
+        cache.inspect_object(&manifest_id).unwrap(),
+        CachedObject::Other(Some(ObjectKind::FileManifest))
+    ));
+    assert!(cache.get_blob(&manifest_id).is_none());
+
+    // Exactly one store.get per unique object inspected.
+    assert_eq!(counting.read_ids().len(), 5);
+
+    // take_blob removes entry and releases bytes; retain_blobs prunes the rest.
+    assert_eq!(
+        cache.take_blob(&b1).as_deref(),
+        Some(b"12345678".as_slice())
+    );
+    assert!(cache.get_blob(&b1).is_none());
+    assert_eq!(cache.blob_bytes(), 8);
+    cache.retain_blobs(|_| false);
+    assert_eq!(cache.blob_bytes(), 0);
+}
