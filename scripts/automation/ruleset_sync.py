@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 from typing import Any
 
-DEFAULT_REPO = "danielrwhitaker/ordinality"
+DEFAULT_REPO = "Ordinality-Labs/ordinality"
 DEFAULT_RULESET_ID = 29454572
 DEFAULT_API_URL = "https://api.github.com"
 GITHUB_ACTIONS_INTEGRATION_ID = 15368

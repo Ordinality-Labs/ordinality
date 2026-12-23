@@ -2,7 +2,7 @@
 
 Signs release files and CI artifacts with post-quantum signatures, verifies every signature, and attaches the `.pqsig` files to the release. It builds `pqvcs-sign` from this repository's own source (`cargo build --release --locked`) and never downloads a binary. See the [user guide](../../docs/onramp/README.md) for what a signature proves and what it doesn't.
 
-**Availability.** Workflows in other repositories can reference `uses: danielrwhitaker/ordinality/actions/sign@<full commit SHA>` because this repository is public. A copy-pasteable starter workflow is in [`examples/ci/sign-release.yml`](../../examples/ci/sign-release.yml). This is a source-only early developer preview with no published release binaries, no release tags, and no GitHub Marketplace listings.
+**Availability.** Workflows in other repositories can reference `uses: Ordinality-Labs/ordinality/actions/sign@<full commit SHA>` because this repository is public. A copy-pasteable starter workflow is in [`examples/ci/sign-release.yml`](../../examples/ci/sign-release.yml). This is a source-only early developer preview with no published release binaries, no release tags, and no GitHub Marketplace listings.
 
 ## Setup
 
@@ -30,7 +30,7 @@ jobs:
         run: make dist
       - name: Sign them
         id: sign
-        uses: danielrwhitaker/ordinality/actions/sign@<full commit SHA>
+        uses: Ordinality-Labs/ordinality/actions/sign@<full commit SHA>
         with:
           files: |
             dist/*.tar.gz

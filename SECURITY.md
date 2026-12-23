@@ -16,7 +16,7 @@ says otherwise.
 
 Report vulnerabilities privately through GitHub Security Advisories:
 
-<https://github.com/danielrwhitaker/ordinality/security/advisories/new>
+<https://github.com/Ordinality-Labs/ordinality/security/advisories/new>
 
 Do **not** open a public issue, discussion, or pull request for a vulnerability.
 Please use the private advisory even when the proof of concept is incomplete; the

@@ -1,7 +1,7 @@
 # M6 requirements: Hosted operations for proof review
 
 **Status:** initial draft; implementation gated on M5 demand, not a launch decision.
-**Repository:** `danielrwhitaker/ordinality`
+**Repository:** `Ordinality-Labs/ordinality`
 **Scope:** one team reviewing agent changes in one existing Git repository at a
 time. See the [design](design.md) and [task DAG](tasks.md).
 
