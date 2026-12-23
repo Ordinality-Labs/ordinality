@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 /// A temporary directory, removed on drop (no `tempfile` crate is pinned).
 struct TestDir(PathBuf);
