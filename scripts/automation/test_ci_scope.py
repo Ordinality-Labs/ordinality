@@ -1334,8 +1334,22 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
             ([".githooks/pre-commit"], ["test_githooks"]),
             (["scripts/cargo-env.sh"], ["test_githooks"]),
-            (["scripts/check.sh"], ["test_githooks", "test_sparse_registry_config"]),
-            (["scripts/check.ps1"], ["test_check_ps1", "test_sparse_registry_config"]),
+            (
+                ["scripts/check.sh"],
+                [
+                    "test_check_static_workers",
+                    "test_githooks",
+                    "test_sparse_registry_config",
+                ],
+            ),
+            (
+                ["scripts/check.ps1"],
+                [
+                    "test_check_ps1",
+                    "test_check_static_workers",
+                    "test_sparse_registry_config",
+                ],
+            ),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
             (["scripts/check-file-size-ratchet.py"], ["test_file_size_ratchet"]),
