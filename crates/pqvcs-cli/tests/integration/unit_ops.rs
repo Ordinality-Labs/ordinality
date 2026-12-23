@@ -46,6 +46,7 @@ mod git_tests {
         )
         .unwrap();
         std::fs::remove_file(f.repo.store().object_path(&sync)).unwrap();
+        let _ = std::fs::remove_file(pqvcs_cli::ops_checkpoint::index_path(&f.repo));
         let error = OpIndex::open_read_only(&f.repo).unwrap_err();
         assert!(
             matches!(error, CliError::Kernel(KernelError::Corrupt { index: 1 })),
@@ -75,6 +76,7 @@ mod git_tests {
         let last = bytes.len() - 1;
         bytes[last] ^= 0xff;
         std::fs::write(&path, &bytes).unwrap();
+        let _ = std::fs::remove_file(pqvcs_cli::ops_checkpoint::index_path(&f.repo));
         let error = OpIndex::open_read_only(&f.repo).unwrap_err();
         assert!(
             matches!(error, CliError::Kernel(KernelError::Corrupt { index: 1 })),
@@ -106,7 +108,7 @@ mod git_tests {
                 "this operation type keeps the view unchanged"
             ))
         ));
-        assert_eq!(f.idx.records().len(), 1);
+        assert_eq!(f.idx.ops().len(), 1);
         assert_eq!(f.idx.current_view(), before.as_ref());
         assert!(!f.repo.store().contains(&changed_id).unwrap());
     }
@@ -132,8 +134,9 @@ mod git_tests {
             None,
         )
         .unwrap();
-        let op = f
-            .idx
+        let (raw_log, _) =
+            pqvcs_kernel::log::OpLogFile::open_read_only(f.repo.dir().join("oplog")).unwrap();
+        let op = raw_log
             .records()
             .last()
             .unwrap()

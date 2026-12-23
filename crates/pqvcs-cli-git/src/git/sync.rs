@@ -18,7 +18,7 @@ use pqvcs_kernel::git::{
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
-use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
@@ -1422,18 +1422,9 @@ fn import_interference_if_needed(
     super::import::import_with_baseline(repo, idx, signer, Some(&baseline))
 }
 
-fn export_operation_sync(idx: &OpIndex, position: usize) -> Option<ObjectId> {
-    idx.records()
-        .get(position)
-        .and_then(|stored| stored.to_signed::<LocalOperationRecord>().ok())
-        .and_then(|signed| signed.decode_record().ok())
-        .and_then(|operation| operation.outputs.get(1).cloned())
-}
-
 fn export_sync_already_recorded(idx: &OpIndex, sync_id: &ObjectId, cursor: usize) -> bool {
     idx.ops().iter().skip(cursor).any(|indexed| {
-        indexed.op_type == op_type::GIT_EXPORT
-            && export_operation_sync(idx, indexed.position).as_ref() == Some(sync_id)
+        indexed.op_type == op_type::GIT_EXPORT && indexed.git_sync_id.as_ref() == Some(sync_id)
     })
 }
 
@@ -2057,7 +2048,7 @@ fn operation_recorded_sync(idx: &OpIndex, marker: &Marker) -> Option<ObjectId> {
             .iter()
             .skip(cursor)
             .filter(|op| op.op_type == op_type::GIT_EXPORT)
-            .find_map(|op| export_operation_sync(idx, op.position));
+            .find_map(|op| op.git_sync_id.clone());
     }
     if marker.before_refs.is_some() {
         return None;

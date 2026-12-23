@@ -347,7 +347,8 @@ fn collect_reachable(
     Ok(seen)
 }
 
-/// Lists orphaned `wc-state.tmp-*` and `config.tmp-*` staging files directly inside `.ord/`.
+/// Lists orphaned `wc-state.tmp-*`, `config.tmp-*`, and `oplog.index.tmp-*`
+/// staging files directly inside `.ord/`.
 fn list_repo_dir_temp_files(repo_dir: &Path) -> Result<Vec<(PathBuf, u64)>, CliError> {
     let mut out = Vec::new();
     let entries = fs::read_dir(repo_dir).map_err(|source| CliError::Io {
@@ -363,7 +364,9 @@ fn list_repo_dir_temp_files(repo_dir: &Path) -> Result<Vec<(PathBuf, u64)>, CliE
         let Some(name_str) = name.to_str() else {
             continue;
         };
-        if (name_str.starts_with("wc-state.tmp-") || name_str.starts_with("config.tmp-"))
+        if (name_str.starts_with("wc-state.tmp-")
+            || name_str.starts_with("config.tmp-")
+            || name_str.starts_with("oplog.index.tmp-"))
             && entry
                 .file_type()
                 .map_err(|source| CliError::Io {

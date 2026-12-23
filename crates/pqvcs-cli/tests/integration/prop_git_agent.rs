@@ -15,10 +15,9 @@ use std::sync::LazyLock;
 
 use pqvcs_cli::ops::IndexedOp;
 use pqvcs_cli::repo::Repo;
-use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::record::{op_type, LocalOperationRecord, Payload};
+use pqvcs_kernel::record::op_type;
 
 use crate::common::fixture::{
     copy_dir_linking_objects, disk_files as read_disk_files, tree_in_view as read_tree_in_view,
@@ -509,13 +508,10 @@ fn validate_agent_imports(
             .collect();
         assert!(!imports.is_empty(), "the run recorded no Git import");
         let sync_ids: Vec<ObjectId> = idx
-            .records()
+            .git_sync_entries()
             .iter()
-            .filter_map(|stored| {
-                let payload = Payload::<LocalOperationRecord>::decode(&stored.payload).ok()?;
-                (payload.record.operation_type == op_type::GIT_IMPORT)
-                    .then(|| payload.record.outputs[1].clone())
-            })
+            .filter(|(kind, _)| *kind == op_type::GIT_IMPORT)
+            .map(|(_, sync_id)| sync_id.clone())
             .collect();
         assert_eq!(sync_ids.len(), imports.len());
         let mut recorded = Vec::new();

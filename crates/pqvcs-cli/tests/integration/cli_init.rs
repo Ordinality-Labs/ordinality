@@ -7,7 +7,7 @@ use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
 use pqvcs_kernel::history::{Change, Tree};
-use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::git::{git, init_git, isolate_git};
@@ -262,15 +262,7 @@ fn init_imports_existing_git_history_before_the_first_snapshot() {
         .iter()
         .position(|op| *op == op_type::GIT_IMPORT)
         .unwrap_or_else(|| panic!("no git import operation in {types:?}"));
-    let sync_id = idx.records()[import_position]
-        .to_signed::<LocalOperationRecord>()
-        .unwrap()
-        .decode_record()
-        .unwrap()
-        .outputs
-        .into_iter()
-        .nth(1)
-        .unwrap();
+    let sync_id = idx.ops()[import_position].git_sync_id.clone().unwrap();
     let sync = GitSyncRecord::decode(&repo.store().get(&sync_id).unwrap()).unwrap();
     assert_eq!(sync.commits.len(), 1);
     let record = GitCommitRecord::decode(&repo.store().get(&sync.commits[0]).unwrap()).unwrap();

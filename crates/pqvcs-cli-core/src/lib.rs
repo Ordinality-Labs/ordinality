@@ -25,6 +25,7 @@ pub mod executable;
 pub mod helpers;
 pub mod keys;
 pub mod ops;
+pub mod ops_checkpoint;
 pub mod prefs;
 pub mod protected_compose;
 pub mod repo;

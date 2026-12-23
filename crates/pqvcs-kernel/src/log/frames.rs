@@ -43,7 +43,7 @@ use crate::error::KernelError;
 use crate::regular_file;
 
 /// Bytes of the length prefix and of the CRC.
-const PREFIX_LEN: u64 = 4;
+pub(super) const PREFIX_LEN: u64 = 4;
 const CRC_LEN: u64 = 4;
 
 /// Bytes a frame adds to its body: the length prefix and the CRC.
@@ -107,7 +107,7 @@ pub(crate) struct AppendState {
 }
 
 impl AppendState {
-    fn refuse_if_uncertain(&self) -> Result<(), KernelError> {
+    pub(super) fn refuse_if_uncertain(&self) -> Result<(), KernelError> {
         if self.rollback_uncertain {
             Err(KernelError::AppendStateUncertain)
         } else {
@@ -115,7 +115,7 @@ impl AppendState {
         }
     }
 
-    fn mark_uncertain(&mut self) {
+    pub(super) fn mark_uncertain(&mut self) {
         self.rollback_uncertain = true;
     }
 }
@@ -161,14 +161,14 @@ pub(crate) fn frame_index(frames: &[Frame]) -> u64 {
 }
 
 /// The size of a whole frame whose body is `len` bytes long.
-fn frame_size(len: u32) -> u64 {
+pub(super) fn frame_size(len: u32) -> u64 {
     PREFIX_LEN
         .saturating_add(u64::from(len))
         .saturating_add(CRC_LEN)
 }
 
 /// Whether every byte from `pos` to the end of the file is zero.
-fn all_zero_from(reader: &mut BufReader<&File>, pos: u64) -> io::Result<bool> {
+pub(super) fn all_zero_from(reader: &mut BufReader<&File>, pos: u64) -> io::Result<bool> {
     reader.seek(SeekFrom::Start(pos))?;
     let mut buf = [0u8; 8192];
     loop {
@@ -413,7 +413,7 @@ fn hides_a_frame(tail: &[u8], body_prefix: &[u8]) -> bool {
 }
 
 /// Whether the strict rule accepts the tail from `start` to `file_len`.
-fn strict_tail_ok(
+pub(super) fn strict_tail_ok(
     file: &File,
     start: u64,
     file_len: u64,
@@ -470,7 +470,7 @@ fn scan_file<T>(
 }
 
 /// The report of a read-only scan that ended at `end` in a file of `file_len` bytes.
-fn read_report(end: u64, file_len: u64, corruption: Option<u64>) -> ReadReport {
+pub(super) fn read_report(end: u64, file_len: u64, corruption: Option<u64>) -> ReadReport {
     ReadReport {
         unrecovered_tail_bytes: if corruption.is_none() {
             file_len.saturating_sub(end)
@@ -522,7 +522,12 @@ fn copy_tail(file: &File, offset: u64, len: u64, out: &mut File) -> io::Result<(
 
 /// Copies the tail of `file` to a new sidecar and makes the copy durable.
 /// A half-written sidecar is removed again (best effort).
-fn save_tail(file: &File, log_path: &Path, offset: u64, len: u64) -> Result<PathBuf, KernelError> {
+pub(super) fn save_tail(
+    file: &File,
+    log_path: &Path,
+    offset: u64,
+    len: u64,
+) -> Result<PathBuf, KernelError> {
     let mut unix_ms = SystemClock.now();
     let mut attempts: u32 = 0;
     let (path, mut sidecar) = loop {
@@ -785,7 +790,7 @@ impl AppendIo for File {
 }
 
 /// Writes `frame` at `offset` and flushes it to stable storage.
-fn write_durably(file: &mut impl AppendIo, offset: u64, frame: &[u8]) -> io::Result<()> {
+pub(super) fn write_durably(file: &mut impl AppendIo, offset: u64, frame: &[u8]) -> io::Result<()> {
     file.seek_to(offset)?;
     file.write_frame(frame)?;
     file.sync_data()
@@ -794,7 +799,7 @@ fn write_durably(file: &mut impl AppendIo, offset: u64, frame: &[u8]) -> io::Res
 /// Restores the acknowledged prefix after a failed append. Both the
 /// truncation and its flush must succeed: without the first the tail is still
 /// visible, and without the second a power cut can still expose it.
-fn rollback_append(file: &mut impl AppendIo, start: u64) -> io::Result<()> {
+pub(super) fn rollback_append(file: &mut impl AppendIo, start: u64) -> io::Result<()> {
     file.truncate(start)?;
     file.sync_data()
 }

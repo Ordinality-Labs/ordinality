@@ -23,13 +23,14 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
-use pqvcs_kernel::log::{OpLogFile, OpenReport, ReadReport};
+use pqvcs_kernel::log::{OpLogAnchor, OpLogStream, OpenReport, ReadReport, StreamError};
 use pqvcs_kernel::record::{op_id, op_type, LocalOperationRecord, SignedRecord, StoredRecord};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::error::CliError;
 use crate::keys::{ensure_signer_file, Signer};
+use crate::ops_checkpoint;
 use crate::repo::{LockMode, Repo};
 
 /// One Operation as the index keeps it.
@@ -43,6 +44,10 @@ pub struct IndexedOp {
     pub signer: KeyId,
     /// The Operation type (Requirement 5.2).
     pub op_type: u64,
+    /// Client timestamp in milliseconds since the Unix epoch.
+    pub client_time: u64,
+    /// The Delegation ID, for Agent_Key Operations.
+    pub delegation: Option<Vec<u8>>,
     /// The agent run ID, for Agent_Key Operations.
     pub run: Option<Vec<u8>>,
     /// The View before, `None` for init.
@@ -53,37 +58,38 @@ pub struct IndexedOp {
     pub output_view: ObjectId,
     /// The Revisions it created.
     pub created: Vec<ObjectId>,
+    /// The `Git_Sync_Record` Object_ID, for `GIT_IMPORT` and `GIT_EXPORT` Operations.
+    pub git_sync_id: Option<ObjectId>,
     /// Whether it is already undone (Requirement 12.4).
     pub undone: bool,
 }
 
-/// The index built by replaying Operations, before the open log that owns
-/// their stored bytes is attached.
-#[derive(Debug, Default)]
-struct IndexData {
-    ops: Vec<IndexedOp>,
+/// The index built by replaying Operations, before the streaming log handle
+/// is attached.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct IndexData {
+    pub(crate) ops: Vec<IndexedOp>,
     /// Op_Log_Head_Hash per signer.
-    heads: HashMap<KeyId, Vec<u8>>,
+    pub(crate) heads: HashMap<KeyId, Vec<u8>>,
     /// Which Operation created each Revision.
-    revision_creator: HashMap<ObjectId, usize>,
+    pub(crate) revision_creator: HashMap<ObjectId, usize>,
     /// Every created Revision, in the order created.
-    revisions: Vec<ObjectId>,
+    pub(crate) revisions: Vec<ObjectId>,
     /// Git_Sync_Record outputs, in log order (including undone imports).
-    git_syncs: Vec<ObjectId>,
+    pub(crate) git_syncs: Vec<ObjectId>,
     /// `(operation_type, Git_Sync_Record Object_ID)` pairs, in log order.
-    git_sync_entries: Vec<(u64, ObjectId)>,
+    pub(crate) git_sync_entries: Vec<(u64, ObjectId)>,
     /// Position of each Op_ID.
-    positions: HashMap<ObjectId, usize>,
+    pub(crate) positions: HashMap<ObjectId, usize>,
     /// For each Operation, the undo Operations whose marks make it undone.
-    marked_by: Vec<Vec<usize>>,
+    pub(crate) marked_by: Vec<Vec<usize>>,
 }
 
-/// The replayed Operation_Log, and the open log that [`record`] appends to.
-///
-/// shortcut: O(n) per command, add a cached index if logs grow past ~100k operations.
+/// The replayed Operation_Log index and the lightweight streaming log handle
+/// that [`record`] appends to.
 #[derive(Debug)]
 pub struct OpIndex {
-    log: OpLogFile,
+    log: OpLogStream,
     index: IndexData,
     /// Process-local notice that export recovery just preserved Git-side
     /// interference. Never persisted; a crash or a new command clears it.
@@ -104,13 +110,13 @@ impl IndexData {
         let Some(output_view) = outputs.next() else {
             return;
         };
-        let created = if let Some((sync_id, sync)) = git_sync {
+        let (created, git_sync_id) = if let Some((sync_id, sync)) = git_sync {
             self.git_sync_entries
                 .push((op.operation_type, sync_id.clone()));
-            self.git_syncs.push(sync_id);
-            sync.revisions
+            self.git_syncs.push(sync_id.clone());
+            (sync.revisions, Some(sync_id))
         } else {
-            outputs.collect()
+            (outputs.collect(), None)
         };
         let mut inputs = op.inputs.into_iter();
         let (input_view, second_input) = if op.operation_type == op_type::INIT {
@@ -135,11 +141,14 @@ impl IndexData {
             op_id: id,
             signer: op.signer,
             op_type: op.operation_type,
+            client_time: op.client_time,
+            delegation: op.delegation,
             run: op.agent_run,
             input_view,
             second_input,
             output_view,
             created,
+            git_sync_id,
             undone: false,
         });
     }
@@ -183,10 +192,11 @@ impl IndexData {
 }
 
 impl OpIndex {
-    /// Opens `.ord/oplog` (the Requirement 4 recovery rules apply) and
-    /// replays it. A record whose payload doesn't decode, or that has no
-    /// output View, is [`KernelError::Corrupt`] at its position. Git sync
-    /// Operations must also name a decodable Git_Sync_Record.
+    /// Opens `.ord/oplog` (the Requirement 4 recovery rules apply), loads
+    /// `.ord/oplog.index` when its anchor matches, and stream-replays any
+    /// unindexed tail frames. A record whose payload doesn't decode, or that
+    /// has no output View, is [`KernelError::Corrupt`] at its position. Git
+    /// sync Operations must also name a decodable Git_Sync_Record.
     pub fn open(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
         if repo.lock_mode() != LockMode::Write {
             return Err(KernelError::InvalidParams(
@@ -194,22 +204,82 @@ impl OpIndex {
             )
             .into());
         }
-        let (log, report, operations) = OpLogFile::open_with_operations(repo.dir().join("oplog"))?;
-        Ok((Self::replay(repo, log, operations)?, report))
+        let checkpoint = ops_checkpoint::load(repo);
+        let (anchor_opt, mut index) = match checkpoint {
+            Some((anchor, data)) => (Some(anchor), data),
+            None => (None, IndexData::default()),
+        };
+        let mut replayed_tail = false;
+        let (log, report, anchor_used) = OpLogStream::open_streaming(
+            repo.dir().join("oplog"),
+            repo.config().hash,
+            anchor_opt.as_ref(),
+            |streamed| {
+                if streamed.index == 0 {
+                    index = IndexData::default();
+                }
+                replayed_tail = true;
+                apply_streamed_op(repo, &mut index, streamed)
+            },
+        )
+        .map_err(|e| match e {
+            StreamError::Kernel(k) => CliError::Kernel(k),
+            StreamError::Visitor(c) => c,
+        })?;
+        if !anchor_used && !replayed_tail {
+            index = IndexData::default();
+        }
+        let idx = Self {
+            log,
+            index,
+            git_recovery_interference: false,
+        };
+        if !anchor_used || replayed_tail {
+            let _ = ops_checkpoint::save(repo, &idx.anchor(), &idx.index);
+        }
+        Ok((idx, report))
     }
 
     /// Replays `.ord/oplog` without changing it, for readers holding the
-    /// shared lock: the same Operations [`open`](Self::open) would give, but a
-    /// torn tail is left in place and reported, a missing log is
-    /// [`CliError::Io`], and [`record`] on the result fails without writing.
+    /// shared lock: loads `.ord/oplog.index` when its anchor matches and
+    /// stream-replays any unindexed tail frames. Neither `.ord/oplog` nor
+    /// `.ord/oplog.index` is ever created, modified, or truncated.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
         let path = repo.dir().join("oplog");
-        let (log, report, operations) =
-            OpLogFile::open_read_only_with_operations(&path).map_err(|e| match e {
-                KernelError::Io(source) => CliError::Io { path, source },
-                other => other.into(),
-            })?;
-        Ok((Self::replay(repo, log, operations)?, report))
+        let checkpoint = ops_checkpoint::load(repo);
+        let (anchor_opt, mut index) = match checkpoint {
+            Some((anchor, data)) => (Some(anchor), data),
+            None => (None, IndexData::default()),
+        };
+        let mut replayed_any = false;
+        let (log, report, anchor_used) = OpLogStream::open_read_only_streaming(
+            &path,
+            repo.config().hash,
+            anchor_opt.as_ref(),
+            |streamed| {
+                if streamed.index == 0 {
+                    index = IndexData::default();
+                }
+                replayed_any = true;
+                apply_streamed_op(repo, &mut index, streamed)
+            },
+        )
+        .map_err(|e| match e {
+            StreamError::Kernel(KernelError::Io(source)) => CliError::Io { path, source },
+            StreamError::Kernel(k) => CliError::Kernel(k),
+            StreamError::Visitor(c) => c,
+        })?;
+        if !anchor_used && !replayed_any {
+            index = IndexData::default();
+        }
+        Ok((
+            Self {
+                log,
+                index,
+                git_recovery_interference: false,
+            },
+            report,
+        ))
     }
 
     /// Notes that export recovery preserved Git-side interference in this
@@ -223,37 +293,10 @@ impl OpIndex {
         std::mem::take(&mut self.git_recovery_interference)
     }
 
-    /// Builds the index from the already decoded Operations of `log`, then
-    /// attaches the log that owns their stored records.
-    fn replay(
-        repo: &Repo,
-        log: OpLogFile,
-        operations: Vec<LocalOperationRecord>,
-    ) -> Result<Self, CliError> {
-        let mut index = IndexData::default();
-        let alg = repo.config().hash;
-        for (position, (stored, op)) in log.records().iter().zip(operations).enumerate() {
-            let corrupt = || KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
-            };
-            if op.outputs.is_empty() {
-                return Err(corrupt().into());
-            }
-            let id = ObjectId::of_encoded(alg, &stored.payload);
-            let git_sync = read_git_sync(repo, &op).map_err(|e| match e {
-                KernelError::Decode(_)
-                | KernelError::NotFound(_)
-                | KernelError::Integrity(_)
-                | KernelError::InvalidParams(_) => corrupt(),
-                other => other,
-            })?;
-            index.apply(id, op, git_sync);
-        }
-        Ok(Self {
-            log,
-            index,
-            git_recovery_interference: false,
-        })
+    /// Current checkpoint validation anchor for `.ord/oplog`.
+    pub(crate) fn anchor(&self) -> OpLogAnchor {
+        self.log
+            .anchor(self.index.ops.last().map(|op| op.op_id.clone()))
     }
 
     /// Adds the next Operation to the index, using its decoded Git_Sync_Record
@@ -265,11 +308,6 @@ impl OpIndex {
         git_sync: Option<(ObjectId, GitSyncRecord)>,
     ) {
         self.index.apply(id, op, git_sync);
-    }
-
-    /// Every Operation's Stored_Record, in log order.
-    pub fn records(&self) -> &[StoredRecord] {
-        self.log.records()
     }
 
     /// Every Operation, in log order.
@@ -385,6 +423,29 @@ fn is_undoable_op(op: &IndexedOp) -> bool {
         op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
         _ => false,
     }
+}
+
+/// Validates and applies one streamed Operation_Log frame into `index`.
+fn apply_streamed_op(
+    repo: &Repo,
+    index: &mut IndexData,
+    streamed: pqvcs_kernel::log::StreamedOp,
+) -> Result<(), CliError> {
+    let corrupt = || KernelError::Corrupt {
+        index: streamed.index,
+    };
+    if streamed.record.outputs.is_empty() {
+        return Err(corrupt().into());
+    }
+    let git_sync = read_git_sync(repo, &streamed.record).map_err(|e| match e {
+        KernelError::Decode(_)
+        | KernelError::NotFound(_)
+        | KernelError::Integrity(_)
+        | KernelError::InvalidParams(_) => corrupt(),
+        other => other,
+    })?;
+    index.apply(streamed.op_id, streamed.record, git_sync);
+    Ok(())
 }
 
 /// Reads a Git sync output before applying the Operation or appending it.
@@ -697,6 +758,7 @@ pub fn record_batch(
         idx.apply(id.clone(), op, git_sync);
         ids.push(id);
     }
+    let _ = ops_checkpoint::save(repo, &idx.anchor(), &idx.index);
     Ok(ids)
 }
 
@@ -991,11 +1053,13 @@ pub mod test_support {
 
         // Verify SAVE.previous chains to op_id(SNAPSHOT).digest() and
         // SNAPSHOT.previous chains to op_id(INIT).digest().
-        let snap_record = f.idx.records()[1]
+        let (raw_log, _) =
+            pqvcs_kernel::log::OpLogFile::open_read_only(f.repo.dir().join("oplog")).unwrap();
+        let snap_record = raw_log.records()[1]
             .decode_signed_payload::<LocalOperationRecord>()
             .unwrap()
             .record;
-        let save_record = f.idx.records()[2]
+        let save_record = raw_log.records()[2]
             .decode_signed_payload::<LocalOperationRecord>()
             .unwrap()
             .record;

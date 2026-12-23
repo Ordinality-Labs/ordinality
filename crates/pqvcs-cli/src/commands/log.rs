@@ -36,7 +36,7 @@ use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::git::{parse_commit_body, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
-use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
+use pqvcs_kernel::record::{op_type, DelegationRecord, StoredRecord};
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
@@ -378,12 +378,6 @@ pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
     CliError::Io { path, source }
 }
 
-struct OperationDetails {
-    time: u64,
-    delegation: Option<Vec<u8>>,
-    outputs: Vec<ObjectId>,
-}
-
 struct ObservedIdentity {
     author: Vec<u8>,
     committer: Vec<u8>,
@@ -406,8 +400,7 @@ struct GitMetadata {
     pub(super) git_operations: HashMap<usize, GitOperationInfo>,
 }
 
-/// A repository opened for listing: the replayed Operation_Log, plus what
-/// the index doesn't keep (each Operation's time, Delegation and outputs).
+/// A repository opened for listing, backed by the indexed Operation_Log.
 pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     repo: &'a Repo,
     store: &'a S,
@@ -416,8 +409,6 @@ pub(crate) struct Listing<'a, S: ObjectStore = FsStore> {
     you: Option<KeyId>,
     /// Merged user-global and repo-local signer labels and trust state.
     trust: TrustStore,
-    /// Per Operation position: its client time, Delegation's Entry_ID and outputs.
-    details: Vec<OperationDetails>,
     /// Workload IDs by Run_ID, `None` when the run's Delegation can't vouch
     /// for one.
     workloads: HashMap<Vec<u8>, Option<Vec<u8>>>,
@@ -472,27 +463,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         find_you: impl FnOnce(&Repo) -> Option<KeyId>,
         presentation: Presentation,
     ) -> Result<Self, CliError> {
-        let mut details = Vec::with_capacity(idx.records().len());
-        for (position, stored) in idx.records().iter().enumerate() {
-            let corrupt = || KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
-            };
-            let record = stored
-                .to_signed::<LocalOperationRecord>()
-                .and_then(|signed| signed.decode_record())
-                .map_err(|_| corrupt())?;
-            let LocalOperationRecord {
-                client_time,
-                delegation,
-                outputs,
-                ..
-            } = record;
-            details.push(OperationDetails {
-                time: client_time,
-                delegation,
-                outputs,
-            });
-        }
         let trust = TrustStore::load_merged_or_warn(repo);
         Ok(Self {
             repo,
@@ -500,7 +470,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             idx,
             you: find_you(repo),
             trust,
-            details,
             workloads: HashMap::new(),
             git: None,
             presentation,
@@ -1078,15 +1047,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         format!("  {}", render_git_operation(op.op_type, info))
                     })
             } else {
-                let created: &[ObjectId] = if !op.created.is_empty() {
-                    op.created.as_slice()
-                } else {
-                    self.details
-                        .get(op.position)
-                        .and_then(|d| d.outputs.get(1..))
-                        .unwrap_or(&[])
-                };
-                render_local_operation(self.repo, &mut tree_cache, created)
+                render_local_operation(self.repo, &mut tree_cache, op.created.as_slice())
                     .map_or_else(String::new, |summary| format!("  {summary}"))
             };
             let op_hex = hex::encode(op.op_id.digest());
@@ -1357,18 +1318,17 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         if let Some(known) = self.workloads.get(run) {
             return known.clone();
         }
-        let named = self
-            .details
-            .get(op.position)
-            .and_then(|d| d.delegation.as_ref());
-        let found = named.and_then(|named| read_workload(self.repo, run, named));
+        let found = op
+            .delegation
+            .as_deref()
+            .and_then(|named| read_workload(self.repo, run, named));
         self.workloads.insert(run.to_vec(), found.clone());
         found
     }
 
     /// An Operation's client time.
     pub(crate) fn time(&self, op: &IndexedOp) -> u64 {
-        self.details.get(op.position).map_or(0, |d| d.time)
+        op.client_time
     }
 
     /// The current View, or `None` when the log is empty.

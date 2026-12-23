@@ -18,7 +18,6 @@ use pqvcs_cli::repo::Repo;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::{checked, checked_args, OrdHarness, TestDir};
@@ -194,23 +193,7 @@ pub fn git_ok(ord: &OrdHarness, args: &[&str]) -> Vec<u8> {
 }
 
 pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
-    index
-        .ops()
-        .iter()
-        .zip(index.records())
-        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        .map(|(_, stored)| {
-            stored
-                .to_signed::<LocalOperationRecord>()
-                .unwrap()
-                .decode_record()
-                .unwrap()
-                .outputs
-                .into_iter()
-                .nth(1)
-                .unwrap()
-        })
-        .collect()
+    index.git_syncs().to_vec()
 }
 
 pub struct GitProbe {
@@ -451,18 +434,9 @@ pub fn sync_records<'a>(
     index: &'a OpIndex,
 ) -> impl Iterator<Item = GitSyncRecord> + 'a {
     index
-        .ops()
+        .git_syncs()
         .iter()
-        .zip(index.records())
-        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        .map(move |(_, stored)| {
-            let op = stored
-                .to_signed::<LocalOperationRecord>()
-                .unwrap()
-                .decode_record()
-                .unwrap();
-            GitSyncRecord::decode(&repo.store().get(&op.outputs[1]).unwrap()).unwrap()
-        })
+        .map(move |sync_id| GitSyncRecord::decode(&repo.store().get(sync_id).unwrap()).unwrap())
 }
 
 #[derive(Clone, Copy, Debug)]

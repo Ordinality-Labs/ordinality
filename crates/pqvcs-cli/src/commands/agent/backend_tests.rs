@@ -367,7 +367,7 @@ fn append_raw_op(
     outputs: Vec<ObjectId>,
 ) -> ObjectId {
     use pqvcs_kernel::log::OpLogFile;
-    use pqvcs_kernel::record::{op_id, StoredRecord};
+    use pqvcs_kernel::record::{op_id, LocalOperationRecord, StoredRecord};
 
     let config = repo.config();
     let key = signer.key();

@@ -40,6 +40,7 @@ pub(crate) use pqvcs_cli_core::executable;
 pub(crate) use pqvcs_cli_core::helpers;
 pub use pqvcs_cli_core::keys;
 pub use pqvcs_cli_core::ops;
+pub use pqvcs_cli_core::ops_checkpoint;
 pub use pqvcs_cli_core::prefs;
 pub use pqvcs_cli_core::protected_compose;
 pub use pqvcs_cli_core::repo;

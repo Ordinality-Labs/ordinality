@@ -62,7 +62,7 @@ fn agent_operations_outside_the_delegation_window_are_refused() {
     // Expired, expiring by now, and not yet valid.
     for (not_before, expiry) in [(0, 1), (0, now), (u64::MAX - 1, u64::MAX)] {
         let agent = agent_within(&f, [6; 16], not_before, expiry);
-        let before = f.idx.records().len();
+        let before = f.idx.ops().len();
         let err = record(
             &f.repo,
             &mut f.idx,
@@ -74,7 +74,7 @@ fn agent_operations_outside_the_delegation_window_are_refused() {
         )
         .unwrap_err();
         assert!(matches!(err, CliError::AgentWindow), "{err}");
-        assert_eq!(f.idx.records().len(), before, "nothing appended");
+        assert_eq!(f.idx.ops().len(), before, "nothing appended");
         assert!(
             !pqvcs_cli::keys::signer_path(&f.repo, &agent.key().key_id()).exists(),
             "no signer file for a refused operation"
@@ -96,9 +96,19 @@ fn agent_operations_outside_the_delegation_window_are_refused() {
     assert!(op.client_time >= now);
 }
 
+/// Reads the raw Stored_Records from `.ord/oplog` on disk.
+fn oplog_records(f: &Fixture) -> Vec<pqvcs_kernel::record::StoredRecord> {
+    pqvcs_kernel::log::OpLogFile::open_read_only(f.repo.dir().join("oplog"))
+        .unwrap()
+        .0
+        .records()
+        .to_vec()
+}
+
 /// The last Operation as stored, decoded.
 fn last(f: &Fixture) -> (SignedRecord<LocalOperationRecord>, LocalOperationRecord) {
-    let stored = f.idx.records().last().unwrap();
+    let records = oplog_records(f);
+    let stored = records.last().unwrap();
     let signed = stored.to_signed::<LocalOperationRecord>().unwrap();
     let op = signed.decode_record().unwrap();
     (signed, op)
@@ -480,7 +490,7 @@ fn every_operation_type_has_the_data_models_inputs_and_outputs() {
 
 fn last_payload_of(f: &Fixture, id: &ObjectId) -> Vec<u8> {
     let p = f.idx.by_id(id).unwrap().position;
-    f.idx.records()[p].payload.clone()
+    oplog_records(f)[p].payload.clone()
 }
 
 #[test]
@@ -491,14 +501,15 @@ fn first_operation_of_a_signer_has_the_zero_hash_and_later_ones_chain() {
     assert_eq!(first.previous, f.repo.config().hash.zero());
     let (s1, _) = snapshot(&mut f, ChangeId::random().unwrap(), b"a");
     let (_, op) = last(&f);
-    let init_payload = &f.idx.records()[0].payload;
+    let records = oplog_records(&f);
+    let init_payload = &records[0].payload;
     assert_eq!(op.previous, f.repo.config().hash.digest(init_payload));
     // An Op_ID is the payload's hash, not the stored record's.
-    let stored = f.idx.records()[1].encode().unwrap();
+    let stored = records[1].encode().unwrap();
     assert_ne!(s1, ObjectId::of_encoded(f.repo.config().hash, &stored));
     assert_eq!(
         s1,
-        ObjectId::of_encoded(f.repo.config().hash, &f.idx.records()[1].payload)
+        ObjectId::of_encoded(f.repo.config().hash, &records[1].payload)
     );
 }
 
@@ -508,7 +519,7 @@ fn repository_ids_come_from_config() {
     init(&mut f);
     snapshot(&mut f, ChangeId::random().unwrap(), b"a");
     let config_id = f.repo.config().repository;
-    for stored in f.idx.records() {
+    for stored in oplog_records(&f) {
         let op = stored
             .to_signed::<LocalOperationRecord>()
             .unwrap()
@@ -645,7 +656,7 @@ fn run_closed_is_refused_for_an_ended_or_already_closed_run_or_a_non_start() {
     let r0 = init(&mut f);
     let v0 = view(&r0, None);
     let refused = |f: &mut Fixture, second: &ObjectId| {
-        let before = f.idx.records().len();
+        let before = f.idx.ops().len();
         let err = record(
             &f.repo,
             &mut f.idx,
@@ -660,7 +671,7 @@ fn run_closed_is_refused_for_an_ended_or_already_closed_run_or_a_non_start() {
             matches!(err, CliError::Kernel(KernelError::InvalidParams(m)) if m.contains("still open")),
             "{err}"
         );
-        assert_eq!(f.idx.records().len(), before, "nothing appended");
+        assert_eq!(f.idx.ops().len(), before, "nothing appended");
     };
 
     // A run that ended.
@@ -718,7 +729,7 @@ fn run_closed_is_refused_for_an_ended_or_already_closed_run_or_a_non_start() {
     let (snap, _) = snapshot(&mut f, ChangeId::random().unwrap(), b"s");
     let v = f.idx.current_view().cloned().unwrap();
     assert_ne!(v, view_id(&f, &v0));
-    let before = f.idx.records().len();
+    let before = f.idx.ops().len();
     let err = record(
         &f.repo,
         &mut f.idx,
@@ -733,7 +744,7 @@ fn run_closed_is_refused_for_an_ended_or_already_closed_run_or_a_non_start() {
         matches!(err, CliError::Kernel(KernelError::InvalidParams(_))),
         "{err}"
     );
-    assert_eq!(f.idx.records().len(), before);
+    assert_eq!(f.idx.ops().len(), before);
 
     // The same holds after replaying the log.
     let reopened = OpIndex::open(&f.repo).unwrap().0;
@@ -749,7 +760,7 @@ fn arguments_that_dont_fit_the_type_are_refused_and_nothing_is_written() {
     let agent = agent(&f);
     let (s, r1) = snapshot(&mut f, ChangeId::random().unwrap(), b"s");
     let v1 = view(&r1, None);
-    let before = f.idx.records().len();
+    let before = f.idx.ops().len();
     let unknown = ObjectId::of_encoded(f.repo.config().hash, b"nothing");
     // Signer, type, View, created Revisions, second input.
     type Case<'a> = (
@@ -787,7 +798,7 @@ fn arguments_that_dont_fit_the_type_are_refused_and_nothing_is_written() {
             ),
             "type {t}: {err}"
         );
-        assert_eq!(f.idx.records().len(), before, "type {t} wrote");
+        assert_eq!(f.idx.ops().len(), before, "type {t} wrote");
     }
 }
 

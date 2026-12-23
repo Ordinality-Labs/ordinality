@@ -25,9 +25,7 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, EntryKind, View};
 use pqvcs_kernel::object::{check_object, Blob, FileManifest, ObjectKind};
-use pqvcs_kernel::record::{
-    op_type, ActionType, DelegationRecord, DelegationScope, LocalOperationRecord, SignedRecord,
-};
+use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
@@ -998,11 +996,10 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         None
     };
-    let start_record = decode_record(&idx, start.position)?;
     let scope_patterns = start
         .run
         .as_deref()
-        .zip(start_record.delegation.as_deref())
+        .zip(start.delegation.as_deref())
         .and_then(|(run, named)| super::log::read_delegation_record(&repo, run, named))
         .map(|record| delegation_scope_patterns(&record, &repo.config().repository));
 
@@ -1322,7 +1319,7 @@ fn summarize_run(
 
 fn summarize_run_with_precomputed(
     repo: &Repo,
-    idx: &OpIndex,
+    _idx: &OpIndex,
     start: &IndexedOp,
     end: &IndexedOp,
     is_open: bool,
@@ -1334,20 +1331,15 @@ fn summarize_run_with_precomputed(
         .as_deref()
         .ok_or_else(|| corrupt(start.position))?;
     let status = classify_run_status_with_open(repo, start, end, is_open)?;
-    let start_record = decode_record(idx, start.position)?;
-    let workload = start_record
+    let workload = start
         .delegation
         .as_deref()
         .and_then(|named| super::log::read_workload(repo, run, named));
     let closed = matches!(status, RunStatus::Ended | RunStatus::Closed);
-    let ended_at = if closed {
-        Some(decode_record(idx, end.position)?.client_time)
-    } else {
-        None
-    };
+    let ended_at = closed.then_some(end.client_time);
     let duration_secs = ended_at.map(|end_time| {
         end_time
-            .saturating_sub(start_record.client_time)
+            .saturating_sub(start.client_time)
             .checked_div(1_000)
             .unwrap_or(0)
     });
@@ -1356,7 +1348,7 @@ fn summarize_run_with_precomputed(
         run_id: hex::encode(run),
         workload,
         status,
-        started_at: start_record.client_time,
+        started_at: start.client_time,
         ended_at,
         duration_secs,
         start_op: start.op_id.clone(),
@@ -1416,17 +1408,6 @@ fn classify_run_status_with_open(
         Err(TryLockError::WouldBlock) => Ok(RunStatus::Active),
         Err(TryLockError::Error(source)) => Err(io_err(&path, source)),
     }
-}
-
-fn decode_record(idx: &OpIndex, position: usize) -> Result<LocalOperationRecord, CliError> {
-    let stored = idx
-        .records()
-        .get(position)
-        .ok_or_else(|| corrupt(position))?;
-    let signed = stored
-        .to_signed::<LocalOperationRecord>()
-        .map_err(|_| corrupt(position))?;
-    signed.decode_record().map_err(|_| corrupt(position))
 }
 
 pub(crate) use crate::ops::{resolve_run, run_end};
@@ -1642,7 +1623,7 @@ fn run_timeline(
         .iter()
         .filter(|op| op_belongs_to_run(op, start, end))
     {
-        let time = decode_record(idx, op.position)?.client_time;
+        let time = op.client_time;
         let revision = op.created.first().cloned();
         let description = match revision.as_ref() {
             Some(rev) => store

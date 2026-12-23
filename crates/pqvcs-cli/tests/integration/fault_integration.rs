@@ -7,4 +7,5 @@ mod backend_prop_git_crash;
 #[allow(dead_code)]
 mod common;
 mod export_fault_env;
+mod ops_checkpoint_fault;
 mod prop_checkout_safety;

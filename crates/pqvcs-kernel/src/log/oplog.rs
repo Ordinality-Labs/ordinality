@@ -33,14 +33,14 @@ use crate::record::{LocalOperationRecord, StoredRecord};
 pub const MAX_OP_RECORD: usize = 64 * 1024;
 
 /// The longest tail the strict rule accepts: one maximum frame.
-const MAX_TAIL: u64 = (MAX_OP_RECORD as u64) + FRAME_OVERHEAD;
+pub(super) const MAX_TAIL: u64 = (MAX_OP_RECORD as u64) + FRAME_OVERHEAD;
 
 /// Canonical prefix of every `StoredRecord` frame body (`DomainTag::STORED_RECORD` + NUL).
 const STORED_RECORD_PREFIX: &[u8] = b"pqvcs/storedrecord/v1\0";
 
 /// Strict tail rule for the Operation_Log: at most one maximum frame and no
 /// hidden `StoredRecord` frame with a valid CRC32C.
-const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
+pub(super) const STRICT_TAIL_RULE: TailRule = TailRule::Strict {
     max_tail: MAX_TAIL,
     body_prefix: STORED_RECORD_PREFIX,
 };
@@ -85,7 +85,7 @@ impl OpLogPrefix {
 /// `body` as a Stored_Record and the well-formed Local_Operation_Record it
 /// holds, with the payload decoded once and the header algorithm checked
 /// against the signature's, or `None`.
-fn decode_operation_parts(body: &[u8]) -> Option<(StoredRecord, LocalOperationRecord)> {
+pub(super) fn decode_operation_parts(body: &[u8]) -> Option<(StoredRecord, LocalOperationRecord)> {
     let stored = StoredRecord::decode(body).ok()?;
     let payload = stored
         .decode_signed_payload::<LocalOperationRecord>()
@@ -95,7 +95,7 @@ fn decode_operation_parts(body: &[u8]) -> Option<(StoredRecord, LocalOperationRe
 
 /// `body` as a Stored_Record holding a well-formed Local_Operation_Record
 /// payload whose header algorithm is the signature's, or `None`.
-fn decode_operation(body: &[u8]) -> Option<StoredRecord> {
+pub(super) fn decode_operation(body: &[u8]) -> Option<StoredRecord> {
     decode_operation_parts(body).map(|(stored, _)| stored)
 }
 

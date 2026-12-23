@@ -8,7 +8,6 @@ mod tests {
     use pqvcs_kernel::encoding::Canonical;
     use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord, Origin};
     use pqvcs_kernel::hash::ObjectId;
-    use pqvcs_kernel::record::LocalOperationRecord;
     use pqvcs_kernel::store::ObjectStore;
 
     use crate::cli_git_colocate::{ok, ord_command};
@@ -35,13 +34,8 @@ mod tests {
     fn observed_commit(ord: &OrdHarness) -> (usize, ObjectId) {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
-        for (op, stored) in index.ops().iter().zip(index.records()) {
-            let record = stored
-                .to_signed::<LocalOperationRecord>()
-                .unwrap()
-                .decode_record()
-                .unwrap();
-            let Some(sync_id) = record.outputs.get(1) else {
+        for op in index.ops() {
+            let Some(sync_id) = op.git_sync_id.as_ref() else {
                 continue;
             };
             let Ok(sync) = GitSyncRecord::decode(&repo.store().get(sync_id).unwrap()) else {
@@ -125,15 +119,7 @@ mod tests {
         let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
         let (index, _) = OpIndex::open_read_only(&repo).unwrap();
         let mut found_boundary = false;
-        for stored in index.records() {
-            let record = stored
-                .to_signed::<LocalOperationRecord>()
-                .unwrap()
-                .decode_record()
-                .unwrap();
-            let Some(sync_id) = record.outputs.get(1) else {
-                continue;
-            };
+        for sync_id in index.git_syncs() {
             let Ok(sync) = GitSyncRecord::decode(&repo.store().get(sync_id).unwrap()) else {
                 continue;
             };

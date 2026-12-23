@@ -18,7 +18,7 @@ use pqvcs_kernel::git::{
 };
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, View};
-use pqvcs_kernel::record::{op_type, LocalOperationRecord};
+use pqvcs_kernel::record::op_type;
 use proptest::prelude::*;
 
 use crate::common::git::{git_ok, git_stdin, ok, GitProbe};
@@ -697,22 +697,13 @@ fn with_index<T>(ord: &OrdHarness, inspect: impl FnOnce(&Repo, &OpIndex) -> T) -
     inspect(&repo, &idx)
 }
 
-fn decoded_op(stored: &pqvcs_kernel::record::StoredRecord) -> LocalOperationRecord {
-    stored
-        .to_signed::<LocalOperationRecord>()
-        .unwrap()
-        .decode_record()
-        .unwrap()
-}
-
 fn syncs(repo: &Repo, idx: &OpIndex) -> Vec<(usize, u64, GitSyncRecord)> {
     idx.ops()
         .iter()
-        .zip(idx.records())
-        .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        .map(|(op, stored)| {
-            let raw = decoded_op(stored);
-            (op.position, op.op_type, load(repo, &raw.outputs[1]))
+        .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        .map(|op| {
+            let sync_id = op.git_sync_id.as_ref().unwrap();
+            (op.position, op.op_type, load(repo, sync_id))
         })
         .collect()
 }
@@ -768,8 +759,8 @@ struct ImportEvidence {
 
 fn import_evidence(ord: &OrdHarness, from: usize) -> ImportEvidence {
     with_index(ord, |repo, idx| {
-        let new: Vec<_> = idx.ops().iter().zip(idx.records()).skip(from).collect();
-        let op_types = new.iter().map(|(op, _)| op.op_type).collect::<Vec<_>>();
+        let new: Vec<_> = idx.ops().iter().skip(from).collect();
+        let op_types = new.iter().map(|op| op.op_type).collect::<Vec<_>>();
         assert!(
             op_types.iter().all(|kind| matches!(
                 *kind,
@@ -779,24 +770,22 @@ fn import_evidence(ord: &OrdHarness, from: usize) -> ImportEvidence {
         );
         let imports = new
             .iter()
-            .filter(|(op, _)| op.op_type == op_type::GIT_IMPORT)
+            .filter(|op| op.op_type == op_type::GIT_IMPORT)
             .collect::<Vec<_>>();
         assert_eq!(imports.len(), 1, "new operations: {op_types:?}");
         let exports = new
             .iter()
-            .filter(|(op, _)| op.op_type == op_type::GIT_EXPORT)
+            .filter(|op| op.op_type == op_type::GIT_EXPORT)
             .collect::<Vec<_>>();
         assert!(
             exports.len() <= 1,
             "more than one export followed the import: {op_types:?}"
         );
-        let raw = decoded_op(imports[0].1);
-        let sync: GitSyncRecord = load(repo, &raw.outputs[1]);
-        let export_sync = exports.first().map(|(_, stored)| {
-            let raw = decoded_op(stored);
-            load::<GitSyncRecord>(repo, &raw.outputs[1])
-        });
-        let view: View = load(repo, &raw.outputs[0]);
+        let sync: GitSyncRecord = load(repo, imports[0].git_sync_id.as_ref().unwrap());
+        let export_sync = exports
+            .first()
+            .map(|op| load::<GitSyncRecord>(repo, op.git_sync_id.as_ref().unwrap()));
+        let view: View = load(repo, &imports[0].output_view);
         let mut all_records = Vec::new();
         for (_, _, old_sync) in syncs(repo, idx) {
             for id in &old_sync.commits {

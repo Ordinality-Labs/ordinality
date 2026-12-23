@@ -21,16 +21,20 @@ mod checkpoint;
 mod envelope;
 mod file;
 mod frames;
+mod frames_stream;
 mod memory;
 mod oplog;
+mod oplog_stream;
 
 pub use action_log::{ActionLog, ConcurrentActionLog, KeyResolver, LogConfig, LogKind};
 pub use checkpoint::{verify_checkpoint, Checkpoint};
 pub use envelope::ServerEnvelope;
 pub use file::FileLogStorage;
 pub use frames::{OpenReport, ReadReport};
+pub use frames_stream::StreamError;
 pub use memory::MemoryLogStorage;
 pub use oplog::{OpLogFile, OpLogPrefix, MAX_OP_RECORD};
+pub use oplog_stream::{OpLogAnchor, OpLogStream, StreamedOp};
 
 use crate::crypto::{SigAlgorithm, Signature};
 use crate::encoding::{Canonical, Decoder, DomainTag, Encoder};
