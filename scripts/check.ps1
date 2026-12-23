@@ -1395,9 +1395,7 @@ try {
             Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
         } else {
             Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim --lib --test integration --test backend_integration backend_ }
-            Step-TestRun "cargo test (checkout crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration prop_checkout_safety }
-            Step-TestRun "cargo test (bridge crash safety)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration backend_prop_git_crash }
-            Step-TestRun "cargo test (export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration export_fault_env }
+            Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
         }
         if (Test-StepEnabled "HostedClientTests") {
             Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --lib --features hosted-client hosted_transport }
