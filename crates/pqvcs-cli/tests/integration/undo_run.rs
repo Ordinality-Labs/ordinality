@@ -6,21 +6,22 @@
 
 use std::fs::{self, File};
 
-use pqvcs_cli::keys::{publish_delegation, Signer};
+use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, IndexedOp, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, ConflictOrigin, EntryKind, Tree, View};
-use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
+use pqvcs_kernel::history::{Conflict, ConflictOrigin, EntryKind, Tree};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::ord_store_snapshot;
-use crate::common::{init_repo, inspect, with_write_repo, write_work, OrdHarness};
+use crate::common::{
+    agent_signer as build_agent_signer, current_view, init_repo, inspect, load_change, read_work,
+    with_write_repo, write_work, OrdHarness,
+};
 
 struct RunInfo {
     run: [u8; 16],
@@ -28,52 +29,9 @@ struct RunInfo {
     start: ObjectId,
 }
 
-fn load_view(repo: &Repo, id: &ObjectId) -> View {
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Change {
-    Change::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn current_view(repo: &Repo, idx: &OpIndex) -> View {
-    load_view(repo, idx.current_view().unwrap())
-}
-
-fn read_work(ord: &OrdHarness, name: &str) -> Vec<u8> {
-    fs::read(ord.work().join(name)).unwrap()
-}
-
 /// An Agent signer whose Delegation is stored exactly as `ord agent` stores it.
 fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16]) -> Signer {
-    let device_key = match device {
-        Signer::Device(key) => key,
-        Signer::Agent { .. } => panic!("fixture signer is not a device"),
-    };
-    let key = KeyPair::generate(repo.config().profile).unwrap();
-    let now = SystemClock.now();
-    let delegation = DelegationRecord {
-        delegator: device_key.key_id(),
-        agent_public_key: key.public().clone(),
-        workload: b"local:undo-run-test".to_vec(),
-        agent_run: run.to_vec(),
-        scopes: vec![DelegationScope {
-            repository: repo.config().repository.to_vec(),
-            patterns: vec![b"**".to_vec()],
-            actions: vec![ActionType::Land],
-        }],
-        not_before: now,
-        expiry: now + 3_600_000,
-    };
-    let delegation = SignedRecord::sign(&delegation, device_key, repo.config().profile).unwrap();
-    publish_delegation(repo, &run, &delegation, device_key.public()).unwrap();
-    let delegation_id = delegation.entry_id(repo.config().hash);
-    Signer::Agent {
-        key,
-        delegation,
-        delegation_id,
-        run,
-    }
+    build_agent_signer(repo, device, run, b"local:undo-run-test", true)
 }
 
 fn start_run(repo: &Repo, idx: &mut OpIndex, agent: &Signer) -> ObjectId {

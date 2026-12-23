@@ -11,11 +11,7 @@ use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::git::{git, init_git, isolate_git};
-use crate::common::OrdHarness;
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
+use crate::common::{text, OrdHarness};
 
 fn assert_no_init_leftovers(ord: &OrdHarness) {
     let leftovers: Vec<_> = fs::read_dir(ord.work())

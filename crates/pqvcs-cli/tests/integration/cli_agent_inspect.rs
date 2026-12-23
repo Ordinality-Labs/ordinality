@@ -13,41 +13,12 @@ use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
 use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::{init_repo, with_write_repo, OrdHarness};
-
-fn current_view(repo: &Repo, idx: &OpIndex) -> View {
-    let id = idx.current_view().unwrap();
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
+use crate::common::{
+    agent_signer as build_agent_signer, current_view, init_repo, with_write_repo, OrdHarness,
+};
 
 fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16], workload: &[u8]) -> Signer {
-    let Signer::Device(device_key) = device else {
-        panic!("fixture signer is not a device");
-    };
-    let key = KeyPair::generate(repo.config().profile).unwrap();
-    let now = SystemClock.now();
-    let delegation = DelegationRecord {
-        delegator: device_key.key_id(),
-        agent_public_key: key.public().clone(),
-        workload: workload.to_vec(),
-        agent_run: run.to_vec(),
-        scopes: vec![DelegationScope {
-            repository: repo.config().repository.to_vec(),
-            patterns: vec![b"**".to_vec()],
-            actions: vec![ActionType::Land],
-        }],
-        not_before: now,
-        expiry: now + 3_600_000,
-    };
-    let delegation = SignedRecord::sign(&delegation, device_key, repo.config().profile).unwrap();
-    publish_delegation(repo, &run, &delegation, device_key.public()).unwrap();
-    let delegation_id = delegation.entry_id(repo.config().hash);
-    Signer::Agent {
-        key,
-        delegation,
-        delegation_id,
-        run,
-    }
+    build_agent_signer(repo, device, run, workload, true)
 }
 
 fn create_active_file(ord: &OrdHarness, run: &[u8; 16], lock: bool) -> File {

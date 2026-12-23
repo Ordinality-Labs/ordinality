@@ -1,7 +1,6 @@
 //! CLI integration tests for `ord save` (Requirements 11.1 to 11.3, 8.11).
 
 use std::fs;
-use std::process::Output;
 
 use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
 use pqvcs_cli::commands::RunContext;
@@ -18,21 +17,9 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
 use crate::common::{
-    init_repo_with_snapshot as init_repo, inspect, ok_output as ok, set_case_insensitive,
-    write_work as write, OrdHarness,
+    current_view, init_repo_with_snapshot as init_repo, inspect, load as get, ok_output as ok,
+    op_types, set_case_insensitive, stdout, write_work as write, OrdHarness,
 };
-
-fn stdout(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
-}
-
-fn get<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
-    T::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn current_view(repo: &Repo, idx: &OpIndex) -> View {
-    get(repo, idx.current_view().unwrap())
-}
 
 fn current_change(repo: &Repo, idx: &OpIndex) -> Change {
     get(
@@ -42,12 +29,6 @@ fn current_change(repo: &Repo, idx: &OpIndex) -> Change {
             .unwrap()
             .clone(),
     )
-}
-
-fn op_types(ord: &OrdHarness) -> Vec<u64> {
-    inspect(ord, |_, idx| {
-        idx.ops().iter().map(|op| op.op_type).collect()
-    })
 }
 
 fn save_op_created(ord: &OrdHarness) -> Vec<ObjectId> {

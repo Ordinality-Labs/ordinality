@@ -12,16 +12,17 @@ use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
+use pqvcs_kernel::history::{Change, ChangeId, Tree};
 use pqvcs_kernel::log::OpLogFile;
-use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{ord_store_snapshot, Hist};
-use crate::common::{inspect, with_write_repo, OrdHarness};
+use crate::common::{
+    agent_signer, inspect, load_change, load_view, read_work, with_write_repo, OrdHarness,
+};
 
 struct InitFixture {
     init_op: ObjectId,
@@ -75,10 +76,6 @@ fn write_work(ord: &OrdHarness, name: &str, bytes: &[u8]) {
     fs::write(ord.work().join(name), bytes).unwrap();
 }
 
-fn read_work(ord: &OrdHarness, name: &str) -> Vec<u8> {
-    fs::read(ord.work().join(name)).unwrap()
-}
-
 fn run_undo(ord: &OrdHarness) {
     let out = ord.run(["undo"]);
     assert_eq!(
@@ -87,14 +84,6 @@ fn run_undo(ord: &OrdHarness) {
         "ord undo failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-}
-
-fn load_view(repo: &Repo, id: &ObjectId) -> View {
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Change {
-    Change::decode(&repo.store().get(id).unwrap()).unwrap()
 }
 
 fn root_target(repo: &Repo, view_id: &ObjectId, name: &[u8]) -> Option<ObjectId> {
@@ -123,33 +112,7 @@ fn object_path(ord: &OrdHarness, id: &ObjectId) -> PathBuf {
 }
 
 fn agent_for(repo: &Repo, device: &Signer, run: [u8; 16]) -> Signer {
-    let device_key = match device {
-        Signer::Device(key) => key,
-        Signer::Agent { .. } => panic!("the fixture signer is the device key"),
-    };
-    let key = KeyPair::generate(repo.config().profile).unwrap();
-    let now = SystemClock.now();
-    let delegation = DelegationRecord {
-        delegator: device_key.key_id(),
-        agent_public_key: key.public().clone(),
-        workload: b"local:undo-test".to_vec(),
-        agent_run: run.to_vec(),
-        scopes: vec![DelegationScope {
-            repository: repo.config().repository.to_vec(),
-            patterns: vec![b"**".to_vec()],
-            actions: vec![ActionType::Land],
-        }],
-        not_before: now,
-        expiry: now + 3_600_000,
-    };
-    let delegation = SignedRecord::sign(&delegation, device_key, repo.config().profile).unwrap();
-    let delegation_id = delegation.entry_id(repo.config().hash);
-    Signer::Agent {
-        key,
-        delegation,
-        delegation_id,
-        run,
-    }
+    agent_signer(repo, device, run, b"local:undo-test", false)
 }
 
 /// Adds rescue and run closed Operations that do not change the View.

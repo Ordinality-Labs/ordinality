@@ -19,7 +19,7 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use crate::common::fixture::{Built, By};
-use crate::common::{ok_output as ok, OrdHarness};
+use crate::common::{ok_output as ok, stdout as text, OrdHarness};
 
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
 
@@ -43,10 +43,6 @@ fn change8(id: ChangeId) -> String {
 
 fn key12(signer: &Signer) -> String {
     hex::encode(signer.key().key_id().as_bytes())[..12].to_owned()
-}
-
-fn text(out: &Output) -> String {
-    String::from_utf8(out.stdout.clone()).unwrap()
 }
 
 fn lines(out: &Output) -> Vec<String> {

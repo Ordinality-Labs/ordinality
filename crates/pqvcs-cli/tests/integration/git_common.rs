@@ -12,22 +12,14 @@ mod tests {
     use std::process::Output;
 
     use super::*;
-    use crate::common::OrdHarness;
+    use crate::common::{op_types, OrdHarness};
     use ::pqvcs_kernel::record::op_type;
-    use pqvcs_cli::ops::OpIndex;
-    use pqvcs_cli::repo::{LockMode, Repo};
     use std::fs;
 
     fn run_ord(ord: &OrdHarness, args: &[&str]) -> Output {
         let mut command = ord.command(args);
         isolate_git(&mut command, ord);
         command.output().unwrap()
-    }
-
-    fn op_types(ord: &OrdHarness) -> Vec<u64> {
-        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
-        let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
-        idx.ops().iter().map(|op| op.op_type).collect()
     }
 
     #[test]

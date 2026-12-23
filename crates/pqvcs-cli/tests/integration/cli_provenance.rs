@@ -1,75 +1,26 @@
 //! CLI integration tests for `ord provenance` and opt-in Git provenance trailers.
 
 use std::fs;
-use std::process::Output;
 
 use pqvcs_cli::commands::provenance::ADVISORY_NOTE;
-use pqvcs_cli::keys::{device_signer, publish_delegation, Signer};
+use pqvcs_cli::keys::{device_signer, Signer};
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::{LockMode, Repo};
 use pqvcs_cli::wc::scan;
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::KeyPair;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::history::{Change, ChangeId, View};
-use pqvcs_kernel::record::{op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord};
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
 use crate::cli_git_colocate::{git_ok, ok, ord_command};
-use crate::common::OrdHarness;
+use crate::common::{
+    agent_signer as build_agent_signer, current_view, key_store, stderr, stdout, OrdHarness,
+};
 use crate::git_common::init_git;
 
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
-fn key_store(sor: &OrdHarness) -> KeyStore {
-    let dir = sor.key_dir();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    }
-    KeyStore::file(dir)
-}
-
-fn current_view(repo: &Repo, idx: &OpIndex) -> View {
-    let id = idx.current_view().unwrap();
-    View::decode(&repo.store().get(id).unwrap()).unwrap()
-}
-
 fn agent_signer(repo: &Repo, device: &Signer, run: [u8; 16], workload: &[u8]) -> Signer {
-    let Signer::Device(device_key) = device else {
-        panic!("expected device signer");
-    };
-    let key = KeyPair::generate(repo.config().profile).unwrap();
-    let now = SystemClock.now();
-    let delegation = DelegationRecord {
-        delegator: device_key.key_id(),
-        agent_public_key: key.public().clone(),
-        workload: workload.to_vec(),
-        agent_run: run.to_vec(),
-        scopes: vec![DelegationScope {
-            repository: repo.config().repository.to_vec(),
-            patterns: vec![b"**".to_vec()],
-            actions: vec![ActionType::Land],
-        }],
-        not_before: now.saturating_sub(1_000),
-        expiry: now.saturating_add(3_600_000),
-    };
-    let signed = SignedRecord::sign(&delegation, device_key, repo.config().profile).unwrap();
-    publish_delegation(repo, &run, &signed, device_key.public()).unwrap();
-    Signer::Agent {
-        key,
-        delegation_id: signed.entry_id(repo.config().hash),
-        delegation: signed,
-        run,
-    }
+    build_agent_signer(repo, device, run, workload, true)
 }
 
 /// Records one saved agent revision modifying `file_name` with `content` and

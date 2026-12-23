@@ -292,35 +292,36 @@ pub(super) fn ensure_rescue(
 
     let mut reader = CatFile::start_without_replacements(git)?;
     let attrs = Attributes::from_git_tree(repo, &mut reader, staged_tree, cfg)?;
-    let batch = repo.store().batch();
-    let (tree, warnings) = {
-        let mut importer = RescueTreeImporter {
-            repo,
-            store: &batch,
-            git,
-            cfg,
-            attrs: &attrs,
-            reader: &mut reader,
-            scratch: AttributeScratch::new(repo, cfg),
-            warnings: Vec::new(),
+    let (warnings, revision) = repo.with_store_batch(|batch| {
+        let (tree, warnings) = {
+            let mut importer = RescueTreeImporter {
+                repo,
+                store: batch,
+                git,
+                cfg,
+                attrs: &attrs,
+                reader: &mut reader,
+                scratch: AttributeScratch::new(repo, cfg),
+                warnings: Vec::new(),
+            };
+            let tree = importer.tree(staged_tree, b"")?;
+            (tree, importer.warnings)
         };
-        let tree = importer.tree(staged_tree, b"")?;
-        (tree, importer.warnings)
-    };
+        let parent = rescue_parent(batch, idx, repo.workspace())?;
+        let change = Change {
+            id: ChangeId::random()?,
+            parents: vec![parent],
+            predecessors: vec![],
+            tree,
+            description: RESCUE_DESCRIPTION.to_vec(),
+            time: SystemClock.now(),
+        };
+        let revision = store_in(batch, &change)?;
+        Ok((warnings, revision))
+    })?;
     for warning in &warnings {
         print_warning(warning);
     }
-    let parent = rescue_parent(&batch, idx, repo.workspace())?;
-    let change = Change {
-        id: ChangeId::random()?,
-        parents: vec![parent],
-        predecessors: vec![],
-        tree,
-        description: RESCUE_DESCRIPTION.to_vec(),
-        time: SystemClock.now(),
-    };
-    let revision = store_in(&batch, &change)?;
-    batch.finish()?;
     marker.rescue = Some(MarkerRescue {
         revision: revision.clone(),
         staged_tree: Some(staged_tree.clone()),

@@ -51,16 +51,7 @@ const VERIFY_SHARD_SEEDS: [u64; 8] = [
 const VERIFY_SHARD_OFFSET: usize = 4;
 
 fn shard_case_count(shard: usize) -> u32 {
-    u32::try_from(
-        crate::common::shard_indices_with_offset(
-            crate::common::cases(CASES),
-            shard,
-            VERIFY_SHARD_SEEDS.len(),
-            VERIFY_SHARD_OFFSET,
-        )
-        .len(),
-    )
-    .expect("shard case count fits in u32")
+    crate::common::shard_case_count(CASES, shard, VERIFY_SHARD_SEEDS.len(), VERIFY_SHARD_OFFSET)
 }
 
 fn verify_config(shard: usize, test_name: &'static str) -> ProptestConfig {

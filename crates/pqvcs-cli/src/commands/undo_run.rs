@@ -716,86 +716,82 @@ fn confirm_in(
 /// after confirmation; before that the preview writes no objects and never
 /// flattens `current_change.tree`.
 fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
-    let mut target_flat = load_flat(repo.store(), &prepared.current_change.tree)?;
-    let mut has_non_text_conflict = false;
-    for plan in &prepared.plans {
-        match plan.action {
-            Action::Conflict => {
-                let conflict = Conflict {
-                    origin: ConflictOrigin::UndoRun,
-                    base: conflict_side(plan.after.as_ref())?,
-                    current: conflict_side(plan.current.as_ref())?,
-                    other: conflict_side(plan.before.as_ref())?,
-                };
-                if !crate::wc::conflict::classify(repo.store(), &conflict)?.is_text() {
-                    has_non_text_conflict = true;
+    repo.with_store_batch(|batch| {
+        let mut target_flat = load_flat(batch, &prepared.current_change.tree)?;
+        let mut has_non_text_conflict = false;
+        for plan in &prepared.plans {
+            match plan.action {
+                Action::Conflict => {
+                    let conflict = Conflict {
+                        origin: ConflictOrigin::UndoRun,
+                        base: conflict_side(plan.after.as_ref())?,
+                        current: conflict_side(plan.current.as_ref())?,
+                        other: conflict_side(plan.before.as_ref())?,
+                    };
+                    if !crate::wc::conflict::classify(batch, &conflict)?.is_text() {
+                        has_non_text_conflict = true;
+                    }
+                    let id = batch.put(&conflict.encode()?)?;
+                    apply_shape(
+                        &mut target_flat,
+                        &plan.path,
+                        Some(Entry {
+                            kind: EntryKind::Conflict,
+                            target: id,
+                        }),
+                    );
                 }
-                let id = repo.store().put(&conflict.encode()?)?;
-                apply_shape(
-                    &mut target_flat,
-                    &plan.path,
-                    Some(Entry {
-                        kind: EntryKind::Conflict,
-                        target: id,
-                    }),
-                );
-            }
-            Action::Merge => {
-                let bytes =
-                    plan.merged
-                        .as_deref()
-                        .ok_or(CliError::Kernel(KernelError::InvalidParams(
-                            "merge plan is missing merged content",
-                        )))?;
-                let kind = plan
-                    .current
-                    .as_ref()
-                    .map(|entry| entry.kind)
-                    .unwrap_or(EntryKind::File);
-                let id = store_file(
-                    repo.store(),
-                    repo.config().hash,
-                    bytes,
-                    &ChunkerParams::default(),
-                )?;
-                apply_shape(
-                    &mut target_flat,
-                    &plan.path,
-                    Some(Entry { kind, target: id }),
-                );
-            }
-            Action::Revert | Action::Remove | Action::Restore => {
-                apply_shape(&mut target_flat, &plan.path, plan.before.clone());
-            }
-            Action::Refuse => {
-                return Err(CliError::UndoRunExistingConflict {
-                    path: escape(&plan.path),
-                });
+                Action::Merge => {
+                    let bytes = plan.merged.as_deref().ok_or(CliError::Kernel(
+                        KernelError::InvalidParams("merge plan is missing merged content"),
+                    ))?;
+                    let kind = plan
+                        .current
+                        .as_ref()
+                        .map(|entry| entry.kind)
+                        .unwrap_or(EntryKind::File);
+                    let id =
+                        store_file(batch, repo.config().hash, bytes, &ChunkerParams::default())?;
+                    apply_shape(
+                        &mut target_flat,
+                        &plan.path,
+                        Some(Entry { kind, target: id }),
+                    );
+                }
+                Action::Revert | Action::Remove | Action::Restore => {
+                    apply_shape(&mut target_flat, &plan.path, plan.before.clone());
+                }
+                Action::Refuse => {
+                    return Err(CliError::UndoRunExistingConflict {
+                        path: escape(&plan.path),
+                    });
+                }
             }
         }
-    }
-    let tree = build_tree(repo.store(), &target_flat)?;
-    let wc_rev_id = prepared
-        .current_view
-        .working_copy(repo.workspace())?
-        .clone();
-    let revision_change = Change {
-        id: prepared.current_change.id,
-        parents: prepared.current_change.parents.clone(),
-        predecessors: vec![wc_rev_id],
-        tree: tree.clone(),
-        description: prepared.current_change.description.clone(),
-        time: SystemClock.now(),
-    };
-    let revision = repo.store().put(&revision_change.encode()?)?;
-    let view = prepared
-        .current_view
-        .with_workspace(repo.workspace().as_bytes().to_vec(), revision.clone())?;
-    Ok(Target {
-        tree,
-        revision,
-        view,
-        has_non_text_conflict,
+        let tree = build_tree(batch, &target_flat)?;
+        let wc_rev_id = prepared
+            .current_view
+            .working_copy(repo.workspace())?
+            .clone();
+        let revision_change = Change {
+            id: prepared.current_change.id,
+            parents: prepared.current_change.parents.clone(),
+            predecessors: vec![wc_rev_id],
+            tree: tree.clone(),
+            description: prepared.current_change.description.clone(),
+            time: SystemClock.now(),
+        };
+        let revision = batch.put(&revision_change.encode()?)?;
+        let view = prepared
+            .current_view
+            .with_workspace(repo.workspace().as_bytes().to_vec(), revision.clone())?;
+        batch.put(&view.encode()?)?;
+        Ok(Target {
+            tree,
+            revision,
+            view,
+            has_non_text_conflict,
+        })
     })
 }
 

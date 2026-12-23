@@ -75,6 +75,17 @@ pub fn tag(command: &TagCommand, ctx: &RunContext) -> Result<(), CliError> {
     }
 }
 
+fn tag_path_collides(a: &[u8], b: &[u8]) -> bool {
+    (a.starts_with(b) && a.get(b.len()) == Some(&b'/'))
+        || (b.starts_with(a) && b.get(a.len()) == Some(&b'/'))
+}
+
+fn find_tag_conflict<'a>(tags: &'a [(Vec<u8>, ObjectId)], candidate: &[u8]) -> Option<&'a [u8]> {
+    tags.iter()
+        .find(|(existing, _)| tag_path_collides(existing.as_slice(), candidate))
+        .map(|(existing, _)| existing.as_slice())
+}
+
 fn validate_tag_name(name: &str) -> Result<(), CliError> {
     let bytes = name.as_bytes();
     if bytes.is_empty() || bytes.first() == Some(&b'-') {
@@ -166,6 +177,14 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     let name_bytes = args.name.as_bytes();
+    if let Some(conflict) = find_tag_conflict(view.tags(), name_bytes) {
+        return Err(CliError::Tag(format!(
+            "cannot create tag '{}': conflicts with existing tag '{}'; delete '{}' or choose a different name",
+            escape(name_bytes),
+            escape(conflict),
+            escape(conflict),
+        )));
+    }
     if view.tag(name_bytes).is_some() && !args.force {
         return Err(CliError::Tag(format!(
             "tag '{}' already exists; pass --force to overwrite it",
@@ -208,7 +227,8 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
-    let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
+    let (report, mut bridge) =
+        super::prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
     let view_id = idx

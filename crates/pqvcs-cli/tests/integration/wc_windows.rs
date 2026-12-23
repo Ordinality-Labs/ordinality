@@ -7,135 +7,29 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-use crate::common::{join, TestDir};
-use pqvcs_cli::keys::Signer;
-use pqvcs_cli::ops::{record, OpIndex};
-use pqvcs_cli::repo::Repo;
+use crate::common::lib_fixture::{
+    blob, current_tree, file_entry as file, flatten_tree, go, read, record_restore, root,
+    setup_named as fixture, snap_report as snap, write, Fixture,
+};
+use crate::common::TestDir;
 use pqvcs_cli::wc::build_tree;
-use pqvcs_cli::wc::checkout::{self, CheckoutReport};
+use pqvcs_cli::wc::checkout;
 use pqvcs_cli::wc::portable::Problem;
-use pqvcs_cli::wc::scan::{snapshot_with, SnapshotReport, Warning};
+use pqvcs_cli::wc::scan::Warning;
 use pqvcs_cli::wc::state::{Entry, PathState, WcState};
-use pqvcs_kernel::chunk::{read_file, store_file, ChunkerParams};
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::{Canonical, DomainTag, Encoder};
-use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
-use pqvcs_kernel::record::op_type;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{EntryKind, Tree, TreeEntry};
 use pqvcs_kernel::store::ObjectStore;
-
-/// A repository fixture with its init Operation recorded, built only through
-/// the merged library API. `ord init` is task 9.1 and is deliberately unused.
-struct Fixture {
-    _dir: TestDir,
-    repo: Repo,
-    idx: OpIndex,
-    device: Signer,
-}
-
-fn fixture(name: &str) -> Fixture {
-    let dir = TestDir::new(name);
-    let root = dir.path().join("wc");
-    fs::create_dir(&root).unwrap();
-    let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let (mut idx, _) = OpIndex::open(&repo).unwrap();
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
-
-    let empty = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![],
-        tree: empty,
-        description: vec![],
-        time: 0,
-    };
-    let rev = repo.store().put(&change.encode().unwrap()).unwrap();
-    let view = View::new(rev.clone(), vec![]).unwrap();
-    record(
-        &repo,
-        &mut idx,
-        &device,
-        op_type::INIT,
-        &view,
-        std::slice::from_ref(&rev),
-        None,
-    )
-    .unwrap();
-    Fixture {
-        _dir: dir,
-        repo,
-        idx,
-        device,
-    }
-}
-
-fn root(f: &Fixture) -> PathBuf {
-    f.repo.root().to_path_buf()
-}
-
-fn write(f: &Fixture, path: &str, bytes: &[u8]) {
-    let path = root(f).join(path);
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, bytes).unwrap();
-}
-
-fn read(f: &Fixture, path: &str) -> Option<Vec<u8>> {
-    fs::read(root(f).join(path)).ok()
-}
-
-fn snap(f: &mut Fixture) -> SnapshotReport {
-    snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap()
-}
-
-fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
-    store_file(
-        f.repo.store(),
-        f.repo.config().hash,
-        bytes,
-        &ChunkerParams::default(),
-    )
-    .unwrap()
-}
-
-fn file(f: &Fixture, bytes: &[u8]) -> Entry {
-    Entry {
-        kind: EntryKind::File,
-        target: blob(f, bytes),
-    }
-}
 
 fn entry(f: &Fixture, kind: EntryKind, bytes: &[u8]) -> Entry {
     Entry {
         kind,
         target: blob(f, bytes),
-    }
-}
-
-fn flatten_tree(
-    store: &dyn ObjectStore,
-    tree: &Tree,
-    prefix: &[u8],
-    out: &mut BTreeMap<Vec<u8>, Entry>,
-) {
-    for e in tree.entries() {
-        let path = join(prefix, &e.name);
-        if e.kind == EntryKind::Directory {
-            if let Ok(sub) = Tree::decode(&store.get(&e.target).unwrap()) {
-                flatten_tree(store, &sub, &path, out);
-                continue;
-            }
-        }
-        out.insert(
-            path,
-            Entry {
-                kind: e.kind,
-                target: e.target.clone(),
-            },
-        );
     }
 }
 
@@ -171,53 +65,8 @@ fn put_path(map: &mut BTreeMap<Vec<u8>, Entry>, path: &str, entry: Entry) {
     map.insert(path, entry);
 }
 
-fn current_tree(f: &Fixture) -> ObjectId {
-    let store = f.repo.store();
-    let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-    Change::decode(&store.get(view.default_working_copy().unwrap()).unwrap())
-        .unwrap()
-        .tree
-}
-
 fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
     flat_tree(f.repo.store(), &current_tree(f))
-}
-
-/// What a restore command does before Checkout: the marker, then a restore
-/// Operation whose Working_Copy_Change has the target Tree.
-fn record_restore(f: &mut Fixture, to: &ObjectId) -> ObjectId {
-    let from = current_tree(f);
-    checkout::begin(&f.repo, &from, to).unwrap();
-    let store = f.repo.store();
-    let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![view.default_working_copy().unwrap().clone()],
-        tree: to.clone(),
-        description: vec![],
-        time: 0,
-    };
-    let rev = store.put(&change.encode().unwrap()).unwrap();
-    let view = View::new(rev.clone(), vec![]).unwrap();
-    record(
-        &f.repo,
-        &mut f.idx,
-        &f.device,
-        op_type::RESTORE,
-        &view,
-        std::slice::from_ref(&rev),
-        None,
-    )
-    .unwrap();
-    from
-}
-
-fn go(f: &mut Fixture, to: &ObjectId) -> CheckoutReport {
-    let from = record_restore(f, to);
-    let report = checkout::checkout(&f.repo, &mut f.idx, &f.device, &from, to).unwrap();
-    assert!(!checkout::marker_path(&f.repo).exists());
-    report
 }
 
 fn record_of(f: &Fixture, path: &str) -> Option<PathState> {

@@ -1,53 +1,12 @@
 use super::*;
-use crate::ops::test_support::{fixture, init, Fixture};
+use crate::ops::test_support::Fixture;
 use crate::wc::portable::Normalization;
-use crate::wc::scan::snapshot_with;
+use crate::wc::test_support::{
+    assert_no_temp_files, blob, current_tree, file, go, read, record_restore, root, setup,
+    snap_changed as snap, write,
+};
 use std::cell::Cell;
 use std::rc::Rc;
-
-fn setup() -> Fixture {
-    let mut f = fixture();
-    init(&mut f);
-    f
-}
-
-fn root(f: &Fixture) -> PathBuf {
-    f.repo.root().to_path_buf()
-}
-
-fn write(f: &Fixture, path: &str, bytes: &[u8]) {
-    let p = root(f).join(path);
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(p, bytes).unwrap();
-}
-
-fn read(f: &Fixture, path: &str) -> Option<Vec<u8>> {
-    fs::read(root(f).join(path)).ok()
-}
-
-/// Snapshots and returns whether it recorded an Operation.
-fn snap(f: &mut Fixture) -> bool {
-    snapshot_with(&f.repo, &mut f.idx, &f.device, &[])
-        .unwrap()
-        .op
-        .is_some()
-}
-
-fn file(f: &Fixture, bytes: &[u8]) -> Entry {
-    Entry {
-        kind: EntryKind::File,
-        target: blob(f, bytes),
-    }
-}
-
-fn current_tree(f: &Fixture) -> ObjectId {
-    working_copy_tree(
-        f.repo.store(),
-        f.idx.current_view().unwrap(),
-        f.repo.workspace(),
-    )
-    .unwrap()
-}
 
 fn current_flat(f: &Fixture) -> BTreeMap<Vec<u8>, Entry> {
     load_flat(f.repo.store(), &current_tree(f)).unwrap().1
@@ -69,56 +28,6 @@ fn with(
         }
     }
     map
-}
-
-/// What a restore command does before Checkout: the marker, then a
-/// restore Operation whose Working_Copy_Change has the Tree `to`.
-fn record_restore(f: &mut Fixture, to: &ObjectId) -> ObjectId {
-    let from = current_tree(f);
-    begin(&f.repo, &from, to).unwrap();
-    let store = f.repo.store();
-    let view = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap()).unwrap();
-    let change = Change {
-        id: ChangeId::random().unwrap(),
-        parents: vec![],
-        predecessors: vec![view.default_working_copy().unwrap().clone()],
-        tree: to.clone(),
-        description: vec![],
-        time: 0,
-    };
-    let rev = store.put(&change.encode().unwrap()).unwrap();
-    let v = View::new(rev.clone(), vec![]).unwrap();
-    record(
-        &f.repo,
-        &mut f.idx,
-        &f.device,
-        op_type::RESTORE,
-        &v,
-        &[rev],
-        None,
-    )
-    .unwrap();
-    from
-}
-
-fn go(f: &mut Fixture, to: &ObjectId) -> CheckoutReport {
-    let from = record_restore(f, to);
-    let report = checkout(&f.repo, &mut f.idx, &f.device, &from, to).unwrap();
-    assert!(!marker_path(&f.repo).exists());
-    assert_no_temp_files(&root(f));
-    report
-}
-
-fn assert_no_temp_files(dir: &Path) {
-    for e in fs::read_dir(dir).unwrap() {
-        let e = e.unwrap();
-        let name = e.file_name().to_string_lossy().into_owned();
-        assert!(!name.contains(".ord-tmp-"), "temporary file left: {name}");
-        let ft = e.file_type().unwrap();
-        if ft.is_dir() && !ft.is_symlink() && name != ".ord" {
-            assert_no_temp_files(&e.path());
-        }
-    }
 }
 
 /// The content of `path` in the Revision `rev`'s Tree.
@@ -456,16 +365,6 @@ fn set_listable(dir: &Path, listable: bool) {
     }
     #[cfg(not(any(unix, windows)))]
     let _ = (dir, listable);
-}
-
-fn blob(f: &Fixture, bytes: &[u8]) -> ObjectId {
-    store_file(
-        f.repo.store(),
-        f.repo.config().hash,
-        bytes,
-        &ChunkerParams::default(),
-    )
-    .unwrap()
 }
 
 #[cfg(unix)]

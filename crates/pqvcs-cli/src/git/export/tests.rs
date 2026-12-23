@@ -438,13 +438,13 @@ mod export {
         view: &View,
         revision: &ObjectId,
         tree: GitId,
-        parents: Vec<GitId>,
+        boundary_parents: Vec<GitId>,
         foreign: Vec<ForeignEntry>,
     ) -> GitId {
         let change: Change = load(&scratch.fixture.repo, revision).unwrap();
         let body = commit_body(&NewCommit {
             tree,
-            parents,
+            parents: boundary_parents.clone(),
             name: b"Original".to_vec(),
             email: b"original@ord.invalid".to_vec(),
             time_ms: 1000,
@@ -458,12 +458,13 @@ mod export {
             .writer()
             .write(GitObjectType::Commit, &body)
             .unwrap();
-        let record = GitCommitRecord::new(
+        let record = GitCommitRecord::with_boundary_parents(
             git.clone(),
             body,
             revision.clone(),
             Origin::Observed,
             foreign,
+            boundary_parents,
         )
         .unwrap();
         let record = store(&scratch.fixture.repo, &record).unwrap();

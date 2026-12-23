@@ -79,10 +79,7 @@ pub fn duplicate(args: &DuplicateArgs, ctx: &RunContext) -> Result<(), CliError>
 
     let plan = (|| -> Result<DuplicatePlan, CliError> {
         let view = load_current_view(repo.store(), &idx)?;
-        let batch = repo.store().batch();
-        let plan = compute_duplicate(&repo, &batch, &idx, &view, args, false)?;
-        batch.finish()?;
-        Ok(plan)
+        repo.with_store_batch(|batch| compute_duplicate(&repo, batch, &idx, &view, args, false))
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
