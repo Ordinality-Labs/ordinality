@@ -574,17 +574,34 @@ struct BlameNode {
 /// revision that introduced it.
 fn blame_dag<S: ObjectStore>(
     repo: &Repo,
-    listing: &Listing<'_, S>,
+    _listing: &Listing<'_, S>,
     target_rev: &ObjectId,
     names: &[Vec<u8>],
     target_range: Range<usize>,
 ) -> Result<Vec<Option<ObjectId>>, CliError> {
+    let attributed = blame_dag_with_lines(repo.store(), target_rev, names, target_range)?;
+    Ok(attributed
+        .into_iter()
+        .map(|entry| entry.map(|(rev, _)| rev))
+        .collect())
+}
+
+/// Walks the revision DAG in reverse topological order (children before parents)
+/// to attribute every line in `target_range` of `names` at `target_rev` to the
+/// `(origin_revision, origin_line_index)` that introduced it.
+pub(crate) fn blame_dag_with_lines(
+    store: &dyn ObjectStore,
+    target_rev: &ObjectId,
+    names: &[Vec<u8>],
+    target_range: Range<usize>,
+) -> Result<Vec<Option<(ObjectId, usize)>>, CliError> {
     let blame_len = target_range.end.saturating_sub(target_range.start);
     if blame_len == 0 {
         return Ok(Vec::new());
     }
 
     // Phase 1: discover reachable ancestor subgraph where `names` exists as a regular file.
+    let mut changes: HashMap<ObjectId, pqvcs_kernel::history::Change> = HashMap::new();
     let mut nodes: HashMap<ObjectId, BlameNode> = HashMap::new();
     let mut in_degree: HashMap<ObjectId, usize> = HashMap::new();
     let mut discover_queue: VecDeque<ObjectId> = VecDeque::new();
@@ -595,14 +612,17 @@ fn blame_dag<S: ObjectStore>(
     }
 
     while let Some(rev_id) = discover_queue.pop_front() {
-        let change = listing.change(&rev_id)?;
-        let Some((kind, blob_id)) = tree_path::lookup(repo, &change.tree, names)? else {
+        let change = load_change_cached(store, &mut changes, &rev_id)?;
+        let tree_id = change.tree.clone();
+        let direct_parents = change.parents.clone();
+        let Some((kind, blob_id)) = tree_path::lookup_in_store(store, &tree_id, names)? else {
             continue;
         };
         if !matches!(kind, EntryKind::File | EntryKind::Executable) {
             continue;
         }
-        let valid_parents = resolve_file_parents(repo, listing, &rev_id, &change.parents, names)?;
+        let valid_parents =
+            resolve_file_parents_in_store(store, &mut changes, &rev_id, &direct_parents, names)?;
         for parent_id in &valid_parents {
             let deg = in_degree.entry(parent_id.clone()).or_insert(0);
             *deg = deg.saturating_add(1);
@@ -628,7 +648,7 @@ fn blame_dag<S: ObjectStore>(
     }
     active.insert(target_rev.clone(), initial_lines);
 
-    let mut blame: Vec<Option<ObjectId>> = vec![None; blame_len];
+    let mut blame: Vec<Option<(ObjectId, usize)>> = vec![None; blame_len];
     let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
 
     let mut ready: VecDeque<ObjectId> = VecDeque::new();
@@ -677,7 +697,7 @@ fn blame_dag<S: ObjectStore>(
 
         // Diff against each parent in order; lines matching a parent pass to it.
         if !node.parents.is_empty() {
-            let child_bytes = blob_cache.get_or_load(repo.store(), &node.blob_id)?;
+            let child_bytes = blob_cache.get_or_load(store, &node.blob_id)?;
             if !is_binary_content(&child_bytes) {
                 let child_lines = split_lines(&child_bytes);
                 for parent_id in &node.parents {
@@ -687,7 +707,7 @@ fn blame_dag<S: ObjectStore>(
                     let Some(p_node) = nodes.get(parent_id) else {
                         continue;
                     };
-                    let parent_bytes = blob_cache.get_or_load(repo.store(), &p_node.blob_id)?;
+                    let parent_bytes = blob_cache.get_or_load(store, &p_node.blob_id)?;
                     if is_binary_content(&parent_bytes) {
                         continue;
                     }
@@ -709,10 +729,10 @@ fn blame_dag<S: ObjectStore>(
         }
 
         // Any lines still pending after checking all parents were introduced by `rev_id`.
-        for targets in pending.into_values() {
+        for (origin_line_idx, targets) in pending {
             for target_idx in targets {
                 if let Some(slot) = blame.get_mut(target_idx) {
-                    *slot = Some(rev_id.clone());
+                    *slot = Some((rev_id.clone(), origin_line_idx));
                 }
             }
         }
@@ -720,21 +740,35 @@ fn blame_dag<S: ObjectStore>(
 
     // Defensive fallback for damaged repositories with cycles: attribute any
     // remaining unblamed line to `target_rev`.
-    for slot in &mut blame {
+    for (idx, slot) in blame.iter_mut().enumerate() {
         if slot.is_none() {
-            *slot = Some(target_rev.clone());
+            *slot = Some((target_rev.clone(), target_range.start.saturating_add(idx)));
         }
     }
 
     Ok(blame)
 }
 
+fn load_change_cached<'a>(
+    store: &dyn ObjectStore,
+    cache: &'a mut HashMap<ObjectId, pqvcs_kernel::history::Change>,
+    id: &ObjectId,
+) -> Result<&'a pqvcs_kernel::history::Change, CliError> {
+    if !cache.contains_key(id) {
+        let change = load_change(store, id)?;
+        cache.insert(id.clone(), change);
+    }
+    cache
+        .get(id)
+        .ok_or_else(|| KernelError::NotFound(id.clone()).into())
+}
+
 /// Resolves the nearest ancestor revisions where `names` is a regular or
 /// executable file, bridging transparently through `EntryKind::Conflict`
 /// ancestors while deduplicating parent edges.
-fn resolve_file_parents<S: ObjectStore>(
-    repo: &Repo,
-    listing: &Listing<'_, S>,
+fn resolve_file_parents_in_store(
+    store: &dyn ObjectStore,
+    changes: &mut HashMap<ObjectId, pqvcs_kernel::history::Change>,
     child_rev: &ObjectId,
     direct_parents: &[ObjectId],
     names: &[Vec<u8>],
@@ -748,8 +782,10 @@ fn resolve_file_parents<S: ObjectStore>(
         if &cand_id == child_rev {
             continue;
         }
-        let cand_change = listing.change(&cand_id)?;
-        let Some((p_kind, _)) = tree_path::lookup(repo, &cand_change.tree, names)? else {
+        let cand_change = load_change_cached(store, changes, &cand_id)?;
+        let cand_tree = cand_change.tree.clone();
+        let cand_parents = cand_change.parents.clone();
+        let Some((p_kind, _)) = tree_path::lookup_in_store(store, &cand_tree, names)? else {
             continue;
         };
         match p_kind {
@@ -760,8 +796,8 @@ fn resolve_file_parents<S: ObjectStore>(
             }
             EntryKind::Conflict => {
                 if visited_conflicts.insert(cand_id) {
-                    for gp in &cand_change.parents {
-                        queue.push_back(gp.clone());
+                    for gp in cand_parents {
+                        queue.push_back(gp);
                     }
                 }
             }

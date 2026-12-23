@@ -46,9 +46,9 @@ impl BlobCache {
         self.tick
     }
 
-    pub(super) fn get_or_load<S: ObjectStore>(
+    pub(super) fn get_or_load(
         &mut self,
-        store: &S,
+        store: &dyn ObjectStore,
         id: &ObjectId,
     ) -> Result<Rc<Vec<u8>>, CliError> {
         if let Some(entry) = self.entries.get_mut(id) {

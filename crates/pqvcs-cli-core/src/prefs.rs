@@ -63,6 +63,7 @@ pub const BUILTIN_COMMANDS: &[&str] = &[
     "init",
     "status",
     "save",
+    "absorb",
     "rebase",
     "merge",
     "duplicate",

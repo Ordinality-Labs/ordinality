@@ -1,6 +1,7 @@
 //! One module per command (design.md, "CLI: commands"). Each command's
 //! arguments are defined next to it, so `main.rs` only dispatches.
 
+pub mod absorb;
 pub mod agent;
 pub mod config;
 pub(crate) mod dry_run;

@@ -1,5 +1,6 @@
 //! Git bridge, resolution, and proof integration tests for `pqvcs-cli`.
 
+mod cli_absorb;
 mod cli_git_colocate;
 mod cli_git_export;
 mod cli_git_import;

@@ -7,6 +7,7 @@ use std::process::ExitCode;
 
 use clap::{ArgAction, Parser, Subcommand};
 
+use crate::commands::absorb::{self, AbsorbArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
@@ -95,6 +96,8 @@ enum Command {
     Status(StatusArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// Deterministically fold working-copy fixups into their originating ancestor changes.
+    Absorb(AbsorbArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
     Rebase(RebaseArgs),
     /// Merge two or more revisions into a multi-parent change.
@@ -259,6 +262,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Init(a) => init::init(a, &ctx),
         Command::Status(a) => status::status(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
+        Command::Absorb(a) => absorb::absorb(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
@@ -291,6 +295,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Status(args) if args.json => Some("status"),
+        Command::Absorb(args) if args.json => Some("absorb"),
         Command::Evolog(args) if args.json => Some("evolog"),
         Command::Op(command) => match command {
             OpCommand::Log(args) if args.json => Some("op log"),

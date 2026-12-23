@@ -303,6 +303,7 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::MERGE => "merge",
         op_type::DUPLICATE => "duplicate",
         op_type::TAG => "tag",
+        op_type::ABSORB => "absorb",
         other => return format!("type {other}"),
     }
     .to_owned()
