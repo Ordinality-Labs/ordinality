@@ -11,7 +11,7 @@ import threading
 
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class QuietHandler(SimpleHTTPRequestHandler):
@@ -36,7 +36,12 @@ def run_verification(screenshots_dir: Path | None) -> None:
             page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-            page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
+            page.goto(f"http://127.0.0.1:{port}/action-log-workbench/index.html", wait_until="load")
+
+            has_a11y = page.evaluate(
+                "typeof window.OrdinalityA11y === 'object' && typeof window.OrdinalityA11y.preserveFocus === 'function'"
+            )
+            assert has_a11y, "Expected window.OrdinalityA11y.preserveFocus to load on action-log-workbench/index.html"
 
             # Verify zero horizontal overflow at 1280x800
             overflow = page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
@@ -87,6 +92,41 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert page.locator("#inspector-action-id").text_content() == "#4091"
             assert page.locator("#diff-filename").text_content() == "src/auth/token.rs"
             assert page.locator("#tab-btn-diffs").text_content() == "File Diffs (2)"
+
+            # 2a. Keyboard activation of .diff-file-btn preserves focus after innerHTML rebuild
+            second_diff_btn = page.locator("#diff-file-switcher .diff-file-btn").nth(1)
+            second_diff_btn.focus()
+            page.keyboard.press("Enter")
+            assert page.locator("#diff-filename").text_content() == "src/auth/session.rs"
+            active_after_enter = page.evaluate(
+                """() => ({
+                    tag: document.activeElement?.tagName,
+                    focusKey: document.activeElement?.getAttribute('data-focus-key'),
+                    ariaPressed: document.activeElement?.getAttribute('aria-pressed'),
+                })"""
+            )
+            assert active_after_enter == {
+                "tag": "BUTTON",
+                "focusKey": "diff-file:src/auth/session.rs",
+                "ariaPressed": "true",
+            }, f"Expected focus to stay on second .diff-file-btn after Enter, got {active_after_enter}"
+
+            first_diff_btn = page.locator("#diff-file-switcher .diff-file-btn").nth(0)
+            first_diff_btn.focus()
+            page.keyboard.press("Space")
+            assert page.locator("#diff-filename").text_content() == "src/auth/token.rs"
+            active_after_space = page.evaluate(
+                """() => ({
+                    tag: document.activeElement?.tagName,
+                    focusKey: document.activeElement?.getAttribute('data-focus-key'),
+                    ariaPressed: document.activeElement?.getAttribute('aria-pressed'),
+                })"""
+            )
+            assert active_after_space == {
+                "tag": "BUTTON",
+                "focusKey": "diff-file:src/auth/token.rs",
+                "ariaPressed": "true",
+            }, f"Expected focus to stay on first .diff-file-btn after Space, got {active_after_space}"
 
             # 2b. Verify #diff-lines is keyboard-focusable with region landmark, unclipped focus ring, and Arrow scrolling
             diff_lines = page.locator("#diff-lines")

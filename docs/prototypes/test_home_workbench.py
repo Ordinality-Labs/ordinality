@@ -42,6 +42,11 @@ def run_verification(screenshots_dir: Path | None) -> None:
 
             page.goto(f"http://127.0.0.1:{port}/Home.html", wait_until="load")
 
+            has_a11y = page.evaluate(
+                "typeof window.OrdinalityA11y === 'object' && typeof window.OrdinalityA11y.preserveFocus === 'function'"
+            )
+            assert has_a11y, "Expected window.OrdinalityA11y.preserveFocus to load on Home.html"
+
             # 1. Verify zero horizontal overflow at 1280x800 and two-tier geometry
             overflow = page.evaluate(
                 "document.documentElement.scrollWidth > document.documentElement.clientWidth"
@@ -193,6 +198,119 @@ def run_verification(screenshots_dir: Path | None) -> None:
             # Restore hunk so state is clean for subsequent checks
             page.locator("#btn-revert-hunk").click()
             assert page.locator("#hunk-status-badge").text_content() == "UNSTAGED"
+
+            # 3b. Keyboard focus retention across file tree and diff hunk re-renders
+            session_cb = page.locator("input[data-stage-checkbox='src/auth/session.rs']")
+            session_cb.focus()
+            page.keyboard.press("Space")
+            assert page.locator("#staged-counter").text_content() == "2/3 staged"
+            cb_focus = page.evaluate(
+                "() => ({ tag: document.activeElement?.tagName, key: document.activeElement?.getAttribute('data-focus-key') })"
+            )
+            assert cb_focus == {"tag": "INPUT", "key": "file-stage:src/auth/session.rs"}, (
+                f"Expected focus to remain on .stage-checkbox after Space toggle, got {cb_focus}"
+            )
+            page.keyboard.press("Space")
+            assert page.locator("#staged-counter").text_content() == "1/3 staged"
+            cb_focus_back = page.evaluate(
+                "() => ({ tag: document.activeElement?.tagName, key: document.activeElement?.getAttribute('data-focus-key') })"
+            )
+            assert cb_focus_back == {"tag": "INPUT", "key": "file-stage:src/auth/session.rs"}, (
+                f"Expected focus to remain on .stage-checkbox after second Space toggle, got {cb_focus_back}"
+            )
+
+            token_select_btn = page.locator(".file-select-btn[data-file='src/auth/token.rs']")
+            token_select_btn.focus()
+            page.keyboard.press("Enter")
+            assert page.locator("#active-file-label").text_content() == "src/auth/token.rs"
+            select_focus = page.evaluate(
+                "() => ({ tag: document.activeElement?.tagName, key: document.activeElement?.getAttribute('data-focus-key') })"
+            )
+            assert select_focus == {"tag": "BUTTON", "key": "file-select:src/auth/token.rs"}, (
+                f"Expected focus to remain on .file-select-btn after Enter, got {select_focus}"
+            )
+
+            # Focus #btn-stage-hunk and toggle via keyboard (Enter & Space)
+            page.locator("#btn-stage-hunk").focus()
+            page.keyboard.press("Enter")
+            stage_focus = page.evaluate(
+                "() => ({ id: document.activeElement?.id, key: document.activeElement?.getAttribute('data-focus-key') })"
+            )
+            assert stage_focus["id"] == "btn-stage-hunk", (
+                f"Expected focus to remain on #btn-stage-hunk after Enter, got {stage_focus}"
+            )
+            page.keyboard.press("Space")
+            stage_focus_back = page.evaluate(
+                "() => ({ id: document.activeElement?.id, key: document.activeElement?.getAttribute('data-focus-key') })"
+            )
+            assert stage_focus_back["id"] == "btn-stage-hunk", (
+                f"Expected focus to remain on #btn-stage-hunk after Space, got {stage_focus_back}"
+            )
+
+            # Focus #btn-revert-hunk and revert/restore via keyboard
+            page.locator("#btn-revert-hunk").focus()
+            page.keyboard.press("Enter")
+            assert page.locator("#hunk-status-badge").text_content() == "REVERTED"
+            assert page.locator("#btn-stage-hunk").is_disabled()
+            revert_focus = page.evaluate(
+                "() => ({ id: document.activeElement?.id, text: document.activeElement?.textContent })"
+            )
+            assert revert_focus == {"id": "btn-revert-hunk", "text": "Restore Hunk"}, (
+                f"Expected focus to remain on #btn-revert-hunk after Enter, got {revert_focus}"
+            )
+            page.keyboard.press("Space")
+            assert page.locator("#hunk-status-badge").text_content() == "UNSTAGED"
+            restore_focus = page.evaluate(
+                "() => ({ id: document.activeElement?.id, text: document.activeElement?.textContent })"
+            )
+            assert restore_focus == {"id": "btn-revert-hunk", "text": "Revert Hunk"}, (
+                f"Expected focus to remain on #btn-revert-hunk after restore Space, got {restore_focus}"
+            )
+
+            # Re-stage src/auth/token.rs hunk so subsequent ord save check sees 1/3 staged
+            page.locator("#btn-stage-hunk").focus()
+            page.keyboard.press("Enter")
+            assert page.locator("#staged-counter").text_content() == "1/3 staged"
+
+            # Verify preserveFocus fallback when focused #btn-stage-hunk becomes disabled during re-render
+            fallback_focus = page.evaluate(
+                """() => {
+                    const container = document.getElementById('diff-container');
+                    const stageBtn = document.getElementById('btn-stage-hunk');
+                    stageBtn.focus();
+                    const hunkKey = stageBtn.getAttribute('data-focus-key');
+                    const hunkId = hunkKey.slice('hunk-stage:'.length);
+                    window.OrdinalityA11y.preserveFocus(
+                        container,
+                        () => {
+                            const btn = document.getElementById('btn-stage-hunk');
+                            btn.disabled = true;
+                        },
+                        (focusKey, root) => {
+                            if (focusKey && focusKey.startsWith('hunk-stage:')) {
+                                const targetKey = 'hunk-revert:' + focusKey.slice('hunk-stage:'.length);
+                                return Array.from(root.querySelectorAll('[data-focus-key]')).find(
+                                    (el) => el.getAttribute('data-focus-key') === targetKey
+                                );
+                            }
+                            return '.btn-hunk:not(:disabled)';
+                        }
+                    );
+                    const result = {
+                        id: document.activeElement?.id,
+                        key: document.activeElement?.getAttribute('data-focus-key'),
+                        expectedKey: 'hunk-revert:' + hunkId,
+                    };
+                    document.getElementById('btn-stage-hunk').disabled = false;
+                    return result;
+                }"""
+            )
+            assert fallback_focus["id"] == "btn-revert-hunk", (
+                f"Expected disabled #btn-stage-hunk fallback to focus #btn-revert-hunk, got {fallback_focus}"
+            )
+            assert fallback_focus["key"] == fallback_focus["expectedKey"], (
+                f"Expected matching hunk-revert focus key, got {fallback_focus}"
+            )
 
             # 4. Clicking DAG nodes and scrubbing timeline synchronizes revision, file tree, and diff
             page.locator(".dag-node[data-id='#4092']").click()

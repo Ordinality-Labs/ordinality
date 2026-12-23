@@ -1,6 +1,10 @@
 (function () {
   'use strict';
 
+  const preserveFocus =
+    (window.OrdinalityA11y && window.OrdinalityA11y.preserveFocus) ||
+    ((_container, renderFn) => renderFn());
+
   const ACTIONS = {
     '4092': {
       id: '4092',
@@ -255,19 +259,26 @@
     el.tabBtnDiffs.textContent = `File Diffs (${action.files.length})`;
 
     // File switcher
-    el.diffFileSwitcher.innerHTML = '';
-    action.files.forEach((file, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `diff-file-btn${idx === state.fileIndex ? ' is-active' : ''}`;
-      btn.textContent = file.path;
-      btn.setAttribute('aria-pressed', String(idx === state.fileIndex));
-      btn.addEventListener('click', () => {
-        state.fileIndex = idx;
-        renderInspector();
-      });
-      el.diffFileSwitcher.appendChild(btn);
-    });
+    preserveFocus(
+      el.diffFileSwitcher,
+      () => {
+        el.diffFileSwitcher.innerHTML = '';
+        action.files.forEach((file, idx) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = `diff-file-btn${idx === state.fileIndex ? ' is-active' : ''}`;
+          btn.textContent = file.path;
+          btn.dataset.focusKey = `diff-file:${file.path}`;
+          btn.setAttribute('aria-pressed', String(idx === state.fileIndex));
+          btn.addEventListener('click', () => {
+            state.fileIndex = idx;
+            renderInspector();
+          });
+          el.diffFileSwitcher.appendChild(btn);
+        });
+      },
+      '.diff-file-btn'
+    );
 
     // Active diff
     const activeFile = action.files[state.fileIndex] || action.files[0];

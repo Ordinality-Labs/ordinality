@@ -235,6 +235,225 @@ def run_verification(screenshots_dir: Path | None) -> None:
                         timeout=3000,
                     )
 
+            # 1b. Verify window.OrdinalityA11y, queue focus retention, native row selectors, and Escape dismissal
+            has_a11y = page.evaluate(
+                """() => (
+                    typeof window.OrdinalityA11y === 'object' &&
+                    typeof window.OrdinalityA11y.preserveFocus === 'function' &&
+                    typeof window.OrdinalityA11y.wireDismissiblePanel === 'function'
+                )"""
+            )
+            assert has_a11y, "Expected window.OrdinalityA11y helpers to load on index.html"
+
+            # Conflict Resolver queue buttons retain focus across innerHTML re-render
+            second_conflict = page.locator("#conflict-queue-list .queue-item-btn").nth(1)
+            second_conflict_id = second_conflict.get_attribute("data-conflict-id")
+            second_conflict_path = second_conflict.locator(".queue-path").text_content()
+            second_conflict.focus()
+            page.keyboard.press("Enter")
+            assert page.locator("#resolver-file-path").text_content() == second_conflict_path
+            conflict_focus = page.evaluate(
+                "() => ({ tag: document.activeElement?.tagName, key: document.activeElement?.getAttribute('data-focus-key') })"
+            )
+            assert conflict_focus == {"tag": "BUTTON", "key": f"conflict-item:{second_conflict_id}"}, (
+                f"Expected focus to stay on conflict queue button after Enter, got {conflict_focus}"
+            )
+
+            first_conflict = page.locator("#conflict-queue-list .queue-item-btn").nth(0)
+            first_conflict.focus()
+            page.keyboard.press("Space")
+            assert page.locator("#resolver-file-path").text_content() == "src/auth/token.rs"
+            conflict_focus_back = page.evaluate(
+                "() => ({ tag: document.activeElement?.tagName, key: document.activeElement?.getAttribute('data-focus-key') })"
+            )
+            assert conflict_focus_back == {"tag": "BUTTON", "key": "conflict-item:token-rs"}, (
+                f"Expected focus to stay on first conflict queue button after Space, got {conflict_focus_back}"
+            )
+
+            # Offline Proofs queue buttons retain focus across innerHTML re-render
+            page.locator(".nav-tab[data-view='offline-proofs']").click()
+            second_proof = page.locator("#proof-bundles-list .queue-item-btn").nth(1)
+            second_proof_id = second_proof.get_attribute("data-proof-id")
+            second_proof.focus()
+            page.keyboard.press("Enter")
+            assert page.locator("#proof-detail-title").text_content() == second_proof_id
+            proof_focus = page.evaluate(
+                "() => ({ tag: document.activeElement?.tagName, key: document.activeElement?.getAttribute('data-focus-key') })"
+            )
+            assert proof_focus == {"tag": "BUTTON", "key": f"proof-item:{second_proof_id}"}, (
+                f"Expected focus to stay on proof queue button after Enter, got {proof_focus}"
+            )
+
+            # Git Bridge: native .row-select-btn keyboard selection and [data-row-action] focus retention
+            page.locator(".nav-tab[data-view='git-bridge']").click()
+            bridge_row_count = page.locator("#bridge-revisions-tbody tr").count()
+            bridge_btn_count = page.locator("#bridge-revisions-tbody .row-select-btn").count()
+            assert bridge_row_count == 3 and bridge_btn_count == bridge_row_count, (
+                f"Expected every Git Bridge row to have a .row-select-btn, got {bridge_btn_count}/{bridge_row_count}"
+            )
+
+            second_bridge_btn = page.locator("#bridge-revisions-tbody .row-select-btn").nth(1)
+            second_bridge_id = second_bridge_btn.get_attribute("data-change-id")
+            second_bridge_btn.focus()
+            page.keyboard.press("Enter")
+            assert second_bridge_id in (page.locator("#inspector-subtitle").text_content() or "")
+            bridge_row_focus = page.evaluate(
+                """() => ({
+                    tag: document.activeElement?.tagName,
+                    isRowBtn: document.activeElement?.classList.contains('row-select-btn'),
+                    key: document.activeElement?.getAttribute('data-focus-key'),
+                    ariaPressed: document.activeElement?.getAttribute('aria-pressed'),
+                })"""
+            )
+            assert bridge_row_focus == {
+                "tag": "BUTTON",
+                "isRowBtn": True,
+                "key": f"bridge-row:{second_bridge_id}",
+                "ariaPressed": "true",
+            }, f"Expected focus to remain on Git Bridge .row-select-btn after Enter, got {bridge_row_focus}"
+
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(
+                    path=str(screenshots_dir / "git-bridge-row-focus.png"),
+                    full_page=False,
+                )
+
+            third_bridge_btn = page.locator("#bridge-revisions-tbody .row-select-btn").nth(2)
+            third_bridge_id = third_bridge_btn.get_attribute("data-change-id")
+            third_bridge_btn.focus()
+            page.keyboard.press("Space")
+            assert third_bridge_id in (page.locator("#inspector-subtitle").text_content() or "")
+            bridge_row_focus_space = page.evaluate(
+                "() => ({ key: document.activeElement?.getAttribute('data-focus-key'), ariaPressed: document.activeElement?.getAttribute('aria-pressed') })"
+            )
+            assert bridge_row_focus_space == {
+                "key": f"bridge-row:{third_bridge_id}",
+                "ariaPressed": "true",
+            }, f"Expected focus to remain on Git Bridge .row-select-btn after Space, got {bridge_row_focus_space}"
+
+            # Git Bridge [data-row-action] buttons retain focus (including re-park -> preview-import)
+            preview_import_btn = page.locator("#bridge-revisions-tbody [data-row-action='preview-import']").first
+            preview_import_id = preview_import_btn.get_attribute("data-change-id")
+            preview_import_btn.focus()
+            page.keyboard.press("Enter")
+            preview_focus = page.evaluate(
+                "() => ({ tag: document.activeElement?.tagName, key: document.activeElement?.getAttribute('data-focus-key') })"
+            )
+            assert preview_focus == {
+                "tag": "BUTTON",
+                "key": f"bridge-primary-action:{preview_import_id}",
+            }, f"Expected focus to remain on preview-import button, got {preview_focus}"
+
+            repark_btn = page.locator("#bridge-revisions-tbody [data-row-action='re-park']").first
+            repark_id = repark_btn.get_attribute("data-change-id")
+            repark_btn.focus()
+            page.keyboard.press("Enter")
+            repark_focus = page.evaluate(
+                """() => ({
+                    tag: document.activeElement?.tagName,
+                    action: document.activeElement?.getAttribute('data-row-action'),
+                    key: document.activeElement?.getAttribute('data-focus-key'),
+                })"""
+            )
+            assert repark_focus == {
+                "tag": "BUTTON",
+                "action": "preview-import",
+                "key": f"bridge-primary-action:{repark_id}",
+            }, f"Expected focus to stay on replacement primary action after re-park, got {repark_focus}"
+
+            inspect_diff_btn = page.locator("#bridge-revisions-tbody [data-row-action='inspect-diff']").first
+            inspect_diff_id = inspect_diff_btn.get_attribute("data-change-id")
+            inspect_diff_btn.focus()
+            page.keyboard.press("Space")
+            assert page.locator("#inspector-preview-label").text_content() == "TREE DIFF INSPECTOR"
+            inspect_focus = page.evaluate(
+                "() => ({ tag: document.activeElement?.tagName, key: document.activeElement?.getAttribute('data-focus-key') })"
+            )
+            assert inspect_focus == {
+                "tag": "BUTTON",
+                "key": f"bridge-inspect-diff:{inspect_diff_id}",
+            }, f"Expected focus to stay on inspect-diff button, got {inspect_focus}"
+
+            # Action Log: native .row-select-btn keyboard selection and focus retention
+            page.locator(".nav-tab[data-view='action-log']").click()
+            log_row_count = page.locator("#action-log-tbody tr").count()
+            log_btn_count = page.locator("#action-log-tbody .row-select-btn").count()
+            assert log_row_count >= 3 and log_btn_count == log_row_count, (
+                f"Expected every Action Log row to have a .row-select-btn, got {log_btn_count}/{log_row_count}"
+            )
+
+            second_log_btn = page.locator("#action-log-tbody .row-select-btn").nth(1)
+            second_log_id = second_log_btn.get_attribute("data-op-id")
+            second_log_btn.focus()
+            page.keyboard.press("Enter")
+            assert page.locator("#log-detail-op").text_content() == second_log_id
+            log_row_focus = page.evaluate(
+                """() => ({
+                    tag: document.activeElement?.tagName,
+                    isRowBtn: document.activeElement?.classList.contains('row-select-btn'),
+                    key: document.activeElement?.getAttribute('data-focus-key'),
+                    ariaPressed: document.activeElement?.getAttribute('aria-pressed'),
+                })"""
+            )
+            assert log_row_focus == {
+                "tag": "BUTTON",
+                "isRowBtn": True,
+                "key": f"log-row:{second_log_id}",
+                "ariaPressed": "true",
+            }, f"Expected focus to remain on Action Log .row-select-btn after Enter, got {log_row_focus}"
+
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(
+                    path=str(screenshots_dir / "action-log-row-focus.png"),
+                    full_page=False,
+                )
+
+            third_log_btn = page.locator("#action-log-tbody .row-select-btn").nth(2)
+            third_log_id = third_log_btn.get_attribute("data-op-id")
+            third_log_btn.focus()
+            page.keyboard.press("Space")
+            assert page.locator("#log-detail-op").text_content() == third_log_id
+            log_row_focus_space = page.evaluate(
+                "() => ({ key: document.activeElement?.getAttribute('data-focus-key'), ariaPressed: document.activeElement?.getAttribute('aria-pressed') })"
+            )
+            assert log_row_focus_space == {
+                "key": f"log-row:{third_log_id}",
+                "ariaPressed": "true",
+            }, f"Expected focus to remain on Action Log .row-select-btn after Space, got {log_row_focus_space}"
+
+            # Dismissible panels (#cli-drawer and #settings-popover): Escape and Close return focus to triggers
+            page.locator("#toggle-cli-btn").click()
+            assert page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+            assert page.locator("#toggle-cli-btn").get_attribute("aria-expanded") == "true"
+            page.locator("#close-cli-btn").focus()
+            page.keyboard.press("Escape")
+            assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+            assert page.locator("#toggle-cli-btn").get_attribute("aria-expanded") == "false"
+            assert page.evaluate("document.activeElement?.id") == "toggle-cli-btn"
+
+            page.locator("#toggle-cli-btn").click()
+            page.locator("#close-cli-btn").click()
+            assert not page.locator("#cli-drawer").evaluate("el => el.classList.contains('is-open')")
+            assert page.locator("#toggle-cli-btn").get_attribute("aria-expanded") == "false"
+            assert page.evaluate("document.activeElement?.id") == "toggle-cli-btn"
+
+            page.locator("#toggle-settings-btn").click()
+            assert page.locator("#settings-popover").evaluate("el => el.classList.contains('is-open')")
+            assert page.locator("#toggle-settings-btn").get_attribute("aria-expanded") == "true"
+            page.locator("#reset-fixtures-btn").focus()
+            page.keyboard.press("Escape")
+            assert not page.locator("#settings-popover").evaluate("el => el.classList.contains('is-open')")
+            assert page.locator("#toggle-settings-btn").get_attribute("aria-expanded") == "false"
+            assert page.evaluate("document.activeElement?.id") == "toggle-settings-btn"
+
+            page.locator("#toggle-settings-btn").click()
+            page.locator("#close-settings-btn").click()
+            assert not page.locator("#settings-popover").evaluate("el => el.classList.contains('is-open')")
+            assert page.locator("#toggle-settings-btn").get_attribute("aria-expanded") == "false"
+            assert page.evaluate("document.activeElement?.id") == "toggle-settings-btn"
+
             # 2. Run keyboard audit across all 5 prototype pages (100% pass rate)
             audit_results = []
             for rel_path in PROTOTYPE_PAGES:
