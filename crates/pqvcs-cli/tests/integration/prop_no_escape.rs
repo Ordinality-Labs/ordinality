@@ -816,6 +816,7 @@ fn assert_sor_not_written(f: &Fixture) {
         "lock",
         "objects",
         "oplog",
+        "oplog.index",
         "runs",
         "signers",
         "wc-state",
