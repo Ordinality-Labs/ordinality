@@ -401,6 +401,59 @@ class CiScopeTest(unittest.TestCase):
                 "sign_action": "false",
             },
         )
+        self.assertEqual(
+            self.run_classify_stdin("docs/architecture.md\nREADME.md\n", mode="check"),
+            {
+                "rust": "false",
+                "linux_rust": "false",
+                "windows_rust": "false",
+                "deps": "false",
+                "actions": "false",
+                "action_pins": "false",
+                "automation": "false",
+                "m8_lab": "false",
+                "cache_pruning": "false",
+                "sign_action": "false",
+            },
+        )
+        for conformance_path in (
+            "docs/m4/wire_table_data.py",
+            "docs/m5/test_proof_fixtures.py",
+            "docs/m6/test_local_baseline.py",
+            "docs/m7/wire-vectors/manifest.json",
+            "docs/m8/compatibility-manifest.json",
+        ):
+            with self.subTest(path=conformance_path):
+                self.assertEqual(
+                    self.run_classify_stdin(f"{conformance_path}\n", mode="check"),
+                    {
+                        "rust": "true",
+                        "linux_rust": "true",
+                        "windows_rust": "true",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                        "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
+                    },
+                )
+                self.assertEqual(
+                    self.run_classify_stdin(f"{conformance_path}\n", mode="codeql"),
+                    {
+                        "rust": "false",
+                        "linux_rust": "false",
+                        "windows_rust": "false",
+                        "deps": "false",
+                        "actions": "false",
+                        "action_pins": "false",
+                        "automation": "false",
+                        "m8_lab": "false",
+                        "cache_pruning": "false",
+                        "sign_action": "false",
+                    },
+                )
 
     def test_classify_stdin_action_pins_and_automation_paths(self) -> None:
         for path, expected_automation in (

@@ -3283,6 +3283,7 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 
 mod dir_cache;
 mod fs_ops;
+mod parents;
 mod sync;
 
 use self::dir_cache::*;

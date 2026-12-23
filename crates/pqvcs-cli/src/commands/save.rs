@@ -449,16 +449,17 @@ fn create_agent_proof(
 }
 
 /// Result of recording a save commit shared by `ord save` and `ord proof create`.
-pub(super) struct RecordedSave {
+#[derive(Debug)]
+pub struct RecordedSave {
     /// The recorded `op_type::SAVE` operation ID.
-    pub(super) op: ObjectId,
+    pub op: ObjectId,
     /// The logical timestamp used for the saved change.
-    pub(super) now: u64,
+    pub now: u64,
 }
 
 /// Records the described save change, advances the resolved attached branch
 /// (or `main`), and appends `op_type::SAVE`.
-pub(super) fn record_save_commit(
+pub fn record_save_commit(
     repo: &Repo,
     idx: &mut OpIndex,
     signer: &crate::keys::Signer,

@@ -191,7 +191,7 @@ classify_paths() {
             esac
         else
             case "$path" in
-                .github/workflows/check.yml)
+                .github/workflows/check.yml|docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*)
                     linux_rust=true
                     windows_rust=true
                     path_rust=true
