@@ -23,6 +23,7 @@
 
 mod cli;
 pub mod commands;
+pub(crate) mod diff_search;
 pub mod json;
 pub(crate) mod op_resolve;
 pub mod proof;

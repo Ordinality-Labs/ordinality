@@ -335,3 +335,35 @@ fn git_provenance_trailers_default_off_and_opt_in_round_trip() {
     assert_eq!(unset.status.code(), Some(0), "{}", stderr(&unset));
     assert_eq!(stdout(&unset), "git_provenance_trailers = false\n");
 }
+
+#[test]
+fn provenance_supports_diff_contains_revset() {
+    let sor = OrdHarness::new("provenance-diff-contains");
+    let _ = key_store(&sor);
+    let init = sor.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    fs::write(sor.work().join("safe.rs"), b"pub fn safe() {}\n").unwrap();
+    let save_safe = sor.run(["save", "-m", "human safe commit"]);
+    assert_eq!(save_safe.status.code(), Some(0), "{}", stderr(&save_safe));
+
+    let run = [0x88; 16];
+    let _agent_key_hex = record_agent_save(
+        &sor,
+        run,
+        b"local:unsafe-auditor",
+        "driver.rs",
+        b"pub fn raw() { unsafe { /* audited */ } }\n",
+        b"agent unsafe edit",
+    );
+
+    let out = sor.run([
+        "provenance",
+        r#"agent() & diff_contains("unsafe\\s*\\{", "driver.rs")"#,
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let report = stdout(&out);
+    assert!(report.contains("agent unsafe edit"), "{report}");
+    assert!(report.contains("local:unsafe-auditor"), "{report}");
+    assert!(!report.contains("human safe commit"), "{report}");
+}
