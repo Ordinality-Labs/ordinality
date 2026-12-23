@@ -320,14 +320,23 @@ fn collect_status(
         })
         .collect();
     let lfs_missing = if matches!(git, Some(GitObservation::Active { .. })) {
-        lfs::missing_objects(repo.store(), &repo.root().join(".git"), &current_entries)?
-            .into_iter()
-            .map(|item| LfsMissingItem {
-                oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
-                size: item.pointer.size,
-                path: item.path,
-            })
-            .collect()
+        let attrs = match lazy_attrs.as_mut() {
+            Some(lazy) => lazy.get(&mut cache)?.map(|(attrs, _)| attrs),
+            None => None,
+        };
+        lfs::missing_objects_with_attributes(
+            repo.store(),
+            &repo.root().join(".git"),
+            &current_entries,
+            attrs,
+        )?
+        .into_iter()
+        .map(|item| LfsMissingItem {
+            oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
+            size: item.pointer.size,
+            path: item.path,
+        })
+        .collect()
     } else {
         Vec::new()
     };

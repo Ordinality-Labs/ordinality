@@ -528,6 +528,25 @@ impl Attributes {
             || self.macros.values().flatten().any(activates_delegated)
     }
 
+    /// Reports whether any loaded rule or macro assigns `filter=lfs`.
+    pub fn has_lfs_filter(&self) -> bool {
+        let assigns_lfs = |assignment: &Assignment| {
+            assignment.name.as_slice() == b"filter"
+                && matches!(&assignment.value, Value::String(value) if value.as_slice() == b"lfs")
+        };
+        self.info
+            .iter()
+            .flat_map(|rule| &rule.assignments)
+            .any(assigns_lfs)
+            || self
+                .files
+                .values()
+                .flatten()
+                .flat_map(|rule| &rule.assignments)
+                .any(assigns_lfs)
+            || self.macros.values().flatten().any(assigns_lfs)
+    }
+
     /// Resolves attributes independently, from highest to lowest precedence.
     pub fn for_path(&self, path: &[u8]) -> Result<PathAttrs, CliError> {
         let normalized = matcher_bytes(path, self.ignore_case);

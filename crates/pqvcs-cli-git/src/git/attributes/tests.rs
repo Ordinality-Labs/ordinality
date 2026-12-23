@@ -491,3 +491,59 @@ fn from_tree_in_reads_staged_uncommitted_batch_objects() {
     let committed = Attributes::from_tree(&repo, &root_id, &cfg).unwrap();
     assert_eq!(committed.for_path(b"sub/note.txt").unwrap(), attrs);
 }
+
+#[test]
+fn has_lfs_filter_detects_gitattributes_info_global_and_macros() {
+    // Non-LFS rules, unset/reset, bare filter, and other filters return false.
+    let mut plain = Attributes::new(false);
+    plain.add_file(
+        b"",
+        b"*.txt text eol=lf\n*.a -filter\n*.b !filter\n*.c filter\n*.d filter=custom\n[attr]other filter=custom\n",
+    );
+    assert!(!plain.has_lfs_filter());
+
+    // Root and nested .gitattributes.
+    let mut root_file = Attributes::new(false);
+    root_file.add_file(b"", b"*.bin filter=lfs diff=lfs merge=lfs -text\n");
+    assert!(root_file.has_lfs_filter());
+
+    let mut nested_file = Attributes::new(false);
+    nested_file.add_file(b"assets", b"*.psd filter=lfs\n");
+    assert!(nested_file.has_lfs_filter());
+
+    // [attr] macro assigning filter=lfs.
+    let mut macro_rule = Attributes::new(false);
+    macro_rule.add_file(b"", b"[attr]large filter=lfs -text\n*.bin large\n");
+    assert!(macro_rule.has_lfs_filter());
+
+    // .git/info/attributes loaded through from_tree.
+    let dir_info = TestDir::new();
+    let repo_info = Repo::init(&dir_info.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let empty_tree = tree(&repo_info, vec![]);
+    let cfg_info = config(AutoCrlf::False, Eol::Native);
+    assert!(!Attributes::from_tree(&repo_info, &empty_tree, &cfg_info)
+        .unwrap()
+        .has_lfs_filter());
+    fs::create_dir_all(dir_info.0.join(".git/info")).unwrap();
+    fs::write(
+        dir_info.0.join(".git/info/attributes"),
+        b"*.bin filter=lfs\n",
+    )
+    .unwrap();
+    assert!(Attributes::from_tree(&repo_info, &empty_tree, &cfg_info)
+        .unwrap()
+        .has_lfs_filter());
+
+    // core.attributesFile loaded through from_tree.
+    let dir_global = TestDir::new();
+    let repo_global = Repo::init(&dir_global.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let empty_tree_global = tree(&repo_global, vec![]);
+    fs::write(dir_global.0.join("global-attrs"), b"*.bin filter=lfs\n").unwrap();
+    let mut cfg_global = config(AutoCrlf::False, Eol::Native);
+    cfg_global.attributes_file = Some("global-attrs".into());
+    assert!(
+        Attributes::from_tree(&repo_global, &empty_tree_global, &cfg_global)
+            .unwrap()
+            .has_lfs_filter()
+    );
+}
