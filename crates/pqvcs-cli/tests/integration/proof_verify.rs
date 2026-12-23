@@ -1045,3 +1045,121 @@ fn object_root_ignores_many_unrelated_objects() {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("\"accepted\":true"));
 }
+
+#[test]
+fn proof_create_multi_file_persists_all_objects_via_batch() {
+    let ord = crate::common::OrdHarness::new("proof-create-batch-persist");
+    let init = ord.run(["init", "--no-git"]);
+    assert!(
+        init.status.success(),
+        "ord init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+
+    for idx in 0..20usize {
+        let dir = ord.work().join(format!("dir_{:02}", idx / 5));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("file_{idx:02}.txt")),
+            format!("batched overlay payload {idx}\n"),
+        )
+        .unwrap();
+    }
+
+    let create = ord.run(["proof", "create", "--json", "-m", "batched multi-file"]);
+    assert!(
+        create.status.success(),
+        "proof create: stdout={} stderr={}",
+        String::from_utf8_lossy(&create.stdout),
+        String::from_utf8_lossy(&create.stderr)
+    );
+
+    let relative_proof = proof_path(&create.stdout);
+    let proof_file = ord.work().join(&relative_proof);
+    let proof_bytes = fs::read(&proof_file).unwrap();
+    let mut source = SliceBundleBytes::new(&proof_bytes);
+    let bundle = read_change_proof_bundle(&mut source, &OfflineBundleBudget::default()).unwrap();
+
+    // Every object referenced by the proof must exist durably in .ord/objects
+    // with matching SHA-384 digest, and no staged temp files may remain.
+    let required: BTreeSet<[u8; 48]> = missing_dependencies(&bundle.envelope, &BTreeSet::new())
+        .into_iter()
+        .filter_map(|item| match item {
+            MissingDependency::Object { object_id, .. } => object_id.as_slice().try_into().ok(),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        required.len() >= 20,
+        "expected at least 20 persisted objects, found {}",
+        required.len()
+    );
+    for object_id in &required {
+        let hex = hex_bytes(object_id);
+        let store_path = ord
+            .work()
+            .join(".ord/objects/sha384")
+            .join(&hex[..2])
+            .join(&hex[2..]);
+        let bytes = fs::read(&store_path).unwrap_or_else(|error| {
+            panic!("missing persisted object {}: {error}", store_path.display())
+        });
+        assert_eq!(sha384(&bytes), *object_id);
+    }
+    let objects_root = ord.work().join(".ord/objects");
+    for (path, _) in snapshot(&objects_root) {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        assert!(
+            !name.starts_with(".tmp-"),
+            "leftover temporary staging file: {}",
+            path.display()
+        );
+    }
+
+    let verified = ord.run(["proof", "verify", &relative_proof, "--json"]);
+    assert!(
+        verified.status.success(),
+        "proof verify failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&verified.stdout),
+        String::from_utf8_lossy(&verified.stderr)
+    );
+    assert!(String::from_utf8_lossy(&verified.stdout).contains("\"accepted\":true"));
+
+    // On Linux when strace is available, verify that a multi-file `ord proof create`
+    // triggers batched `syncfs` barriers via `FsStoreBatch::finish` rather than
+    // falling back to per-object `write_atomically` (which never calls `syncfs`).
+    #[cfg(target_os = "linux")]
+    if std::process::Command::new("strace")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
+        for idx in 0..10usize {
+            let dir = ord.work().join(format!("dir_{:02}", idx / 5));
+            fs::write(
+                dir.join(format!("file_{idx:02}.txt")),
+                format!("batched strace check {idx}\n"),
+            )
+            .unwrap();
+        }
+        let mut cmd = std::process::Command::new("strace");
+        cmd.args(["-e", "trace=syncfs", "--"])
+            .arg(binary())
+            .args(["proof", "create", "--json", "-m", "strace syncfs check"])
+            .current_dir(ord.work())
+            .env("PQVCS_KEY_DIR", ord.key_dir())
+            .env("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir())
+            .env("ORD_CONFIG_HOME", ord.dir().join("config-home"))
+            .env_remove("ORD_AGENT_RUN")
+            .env_remove("ORD_AGENT_KEY");
+        let traced = cmd.output().expect("run strace ord proof create");
+        let stderr = String::from_utf8_lossy(&traced.stderr);
+        if traced.status.success() {
+            let syncfs_calls = stderr.matches("syncfs(").count();
+            assert!(
+                syncfs_calls >= 2,
+                "expected >= 2 batched syncfs calls from FsStoreBatch::finish, got {syncfs_calls}:\n{stderr}"
+            );
+        }
+    }
+}
