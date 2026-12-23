@@ -26,8 +26,13 @@ commands, and preview limitations.
   `ord hosted` configuration.
 - [Signing CLI user guide](onramp/README.md) — signing and verifying release
   files and CI artifacts with `pqvcs-sign`.
-- [GitHub Action source and usage](../actions/sign/README.md) — source-available
-  composite GitHub Action for signing release assets with `pqvcs-sign`.
+- [GitHub Action: `pqvcs-sign`](../actions/sign/README.md) — source-available
+  composite GitHub Action for signing release assets with `pqvcs-sign`
+  (starter workflow: [`examples/ci/sign-release.yml`](../examples/ci/sign-release.yml)).
+- [GitHub Action: `verify-proof`](../actions/verify-proof/README.md) —
+  source-available composite GitHub Action for verifying `.ocp` proof bundles
+  offline with `ord proof verify` (starter workflow:
+  [`examples/ci/verify-proofs.yml`](../examples/ci/verify-proofs.yml)).
 - [Five-minute proof demo and demand-test kit](m5/demand-test-kit.md) —
   automated demo walkthrough and plain-English talk track.
 - [Isolated Sentry telemetry sidecar](../sidecars/sentry-telemetry/README.md) —

@@ -227,6 +227,7 @@ fn put_record(f: &Fixture, path: &str, state: PathState) {
             state,
             size: meta.as_ref().map_or(0, Metadata::len),
             mtime_ns: meta.as_ref().map_or(0, mtime_ns),
+            fingerprint: None,
         },
     );
     s.save(&f.repo).unwrap();
@@ -554,6 +555,7 @@ fn fast_path_reuses_the_record_only_two_seconds_after_the_mtime() {
                 }),
                 size: meta.len(),
                 mtime_ns: mtime_ns(&meta),
+                fingerprint: None,
             },
         );
         s

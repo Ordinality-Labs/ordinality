@@ -689,6 +689,7 @@ fn wc_state_special_records_survive_only_entries_the_new_tree_shares() {
                 },
                 size: 1,
                 mtime_ns: 1,
+                fingerprint: None,
             },
         );
     }
