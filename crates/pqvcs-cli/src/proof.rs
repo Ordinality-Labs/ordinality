@@ -991,15 +991,13 @@ pub fn capture_git_publication(
             .map(|(git_id, rev_id)| (git_id.clone(), rev_id.clone()))
             .collect();
 
+        let mismatch = |field| publication_refusal(RefusalCode::PccPublicationMismatch, field);
         let mut matching_records = 0usize;
         for (record_id, record) in sync.commits.iter().zip(&decoded_records) {
             if record.id == *commit {
                 matching_records = matching_records.saturating_add(1);
                 if record.body != body {
-                    return Err(publication_refusal(
-                        RefusalCode::PccPublicationMismatch,
-                        "publication.mappingRecord",
-                    ));
+                    return Err(mismatch("publication.mappingRecord"));
                 }
                 let validated = validate::validate_commit_record(
                     record_id,
@@ -1013,46 +1011,29 @@ pub fn capture_git_publication(
                 )
                 .map_err(|violation| match violation {
                     BridgeViolation::FormatMismatch { .. } => ProofSnapshotError::GitFormatMismatch,
-                    BridgeViolation::BodyHashMismatch { .. } => publication_refusal(
-                        RefusalCode::PccPublicationMismatch,
-                        "publication.afterGitCommit",
-                    ),
+                    BridgeViolation::BodyHashMismatch { .. } => {
+                        mismatch("publication.afterGitCommit")
+                    }
                     BridgeViolation::MissingChangeHeader { .. }
-                    | BridgeViolation::ChangeHeaderMismatch { .. } => publication_refusal(
-                        RefusalCode::PccPublicationMismatch,
-                        "publication.ordinalHead",
-                    ),
-                    _ => publication_refusal(
-                        RefusalCode::PccPublicationMismatch,
-                        "publication.mappingRecord",
-                    ),
+                    | BridgeViolation::ChangeHeaderMismatch { .. } => {
+                        mismatch("publication.ordinalHead")
+                    }
+                    _ => mismatch("publication.mappingRecord"),
                 })?;
                 if validated.change_header != Some(ordinal_change.id) {
-                    return Err(publication_refusal(
-                        RefusalCode::PccPublicationMismatch,
-                        "publication.ordinalHead",
-                    ));
+                    return Err(mismatch("publication.ordinalHead"));
                 }
                 if validated.parents.first() != before_commit.as_ref() {
-                    return Err(publication_refusal(
-                        RefusalCode::PccPublicationMismatch,
-                        "publication.beforeGitHead",
-                    ));
+                    return Err(mismatch("publication.beforeGitHead"));
                 }
                 if record.revision != ordinal_id {
-                    return Err(publication_refusal(
-                        RefusalCode::PccPublicationMismatch,
-                        "publication.mappingRecord",
-                    ));
+                    return Err(mismatch("publication.mappingRecord"));
                 }
                 git_tree = validated.tree.bytes().to_vec();
             }
         }
         if matching_records != 1 {
-            return Err(publication_refusal(
-                RefusalCode::PccPublicationMismatch,
-                "publication.mappingRecord",
-            ));
+            return Err(mismatch("publication.mappingRecord"));
         }
         let mapping = mapping::load(repo, &reread_idx)?;
         let mapped = mapping.revision_for_git(commit).ok_or_else(|| {
