@@ -128,6 +128,7 @@ fi
 # Preserve GIT_INDEX_FILE (and other hook Git env) so partial commits
 # (`git commit <path>`, `git add -p`) scan the exact staged index.
 step "privacy and hygiene guard" "$python_bin" scripts/privacy-guard.py --staged
+step "naming hygiene guard" "$python_bin" scripts/naming-guard.py --staged
 
 if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ]; then
     printf '==> [pre-commit] no Rust, dependency, workflow, automation, or M8 lab files changed; skipping remaining checks\n'
