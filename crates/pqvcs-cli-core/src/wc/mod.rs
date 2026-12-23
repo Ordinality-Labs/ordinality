@@ -14,6 +14,7 @@ pub mod state;
 /// Cached Merkle tree flattening, diffing, and splicing helpers.
 pub mod tree;
 mod tree_empty_diff;
+mod tree_inspect;
 pub mod tree_merge;
 
 /// Builds a hierarchical [`Tree`](pqvcs_kernel::history::Tree) from a flat
