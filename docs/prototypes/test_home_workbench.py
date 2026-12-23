@@ -76,6 +76,50 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
                 page.screenshot(path=str(screenshots_dir / "home-workbench-default.png"), full_page=False)
 
+            # 1b. Keyboard Tab navigation reaches every topbar control with a 2px #2151DA focus ring
+            expected_topbar = [
+                ("a.wordmark", "Ordinality wordmark link"),
+                ("#repo-selector", "Repository selector"),
+                ("#command-palette-input", "Command palette input"),
+                ("#command-run-btn", "Command run button"),
+            ]
+            for selector, label in expected_topbar:
+                page.keyboard.press("Tab")
+                focus_info = page.evaluate(
+                    """(sel) => {
+                        const active = document.activeElement;
+                        if (!active) return null;
+                        const style = window.getComputedStyle(active);
+                        return {
+                            matches: active.matches(sel),
+                            tag: active.tagName,
+                            id: active.id,
+                            outlineStyle: style.outlineStyle,
+                            outlineWidth: style.outlineWidth,
+                            outlineColor: style.outlineColor,
+                            outlineOffset: style.outlineOffset,
+                        };
+                    }""",
+                    selector,
+                )
+                assert focus_info is not None and focus_info["matches"], (
+                    f"Expected Tab to focus {label} ({selector}), got {focus_info}"
+                )
+                assert focus_info["outlineStyle"] == "solid", (
+                    f"Expected solid focus ring on {label} ({selector}), got {focus_info}"
+                )
+                assert focus_info["outlineWidth"] == "2px", (
+                    f"Expected 2px focus ring on {label} ({selector}), got {focus_info}"
+                )
+                assert focus_info["outlineColor"] == "rgb(33, 81, 218)", (
+                    f"Expected #2151DA focus ring on {label} ({selector}), got {focus_info}"
+                )
+                if screenshots_dir is not None and selector == "#command-palette-input":
+                    page.screenshot(
+                        path=str(screenshots_dir / "home-workbench-topbar-focus.png"),
+                        full_page=False,
+                    )
+
             # 2. Checking a file checkbox updates staged count and JSON output
             session_cb = page.locator("input[data-stage-checkbox='src/auth/session.rs']")
             session_cb.check()
