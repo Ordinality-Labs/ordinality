@@ -39,7 +39,7 @@ use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use crate::display::escape;
+use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::prefs::{LayeredPreferences, MAX_REVSET_ALIAS_DEPTH};
@@ -1760,8 +1760,8 @@ impl<C: RevsetContext> Evaluator<'_, C> {
                 let mut matched = HashSet::new();
                 for id in universe {
                     let change = load_change_cached(self.store, &id, self.changes)?;
-                    let escaped = escape(&change.description);
-                    if escaped.to_lowercase().contains(&needle) {
+                    let text = utf8_or_escape(&change.description);
+                    if text.to_lowercase().contains(&needle) {
                         matched.insert(id);
                     }
                 }

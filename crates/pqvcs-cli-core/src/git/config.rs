@@ -12,7 +12,7 @@ use pqvcs_kernel::regular_file::{read_bounded, BoundedFile};
 
 use super::binary::{Git, Unavailable};
 use super::MAX_GIT_CONFIG_BYTES;
-use crate::display::escape;
+use crate::display::escape_ascii;
 use crate::repo::Repo;
 use crate::CliError;
 
@@ -757,8 +757,8 @@ fn write_cache(path: &Path, cache: &Cache) -> Result<(), CliError> {
         .map_err(|e| io_err(path, e))
 }
 
-/// Renders the cache. Arbitrary bytes use `display::escape`, so the text is
-/// printable ASCII even when a path or identity is not.
+/// Renders the cache. Arbitrary bytes use `display::escape_ascii`, so the text
+/// is printable ASCII even when a path or identity is not.
 fn render_cache(cache: &Cache) -> String {
     let mut out = String::new();
     line(&mut out, "format", "2");
@@ -834,7 +834,7 @@ fn render_cache(cache: &Cache) -> String {
         line(
             &mut out,
             "filter",
-            &format!("{}={}", escape(key), escape(command)),
+            &format!("{}={}", escape_ascii(key), escape_ascii(command)),
         );
     }
     line(&mut out, "home", &render_option_bytes(&cache.home));
@@ -882,7 +882,7 @@ fn bool_text(value: bool) -> &'static str {
 /// Renders optional raw bytes without ambiguity for an empty or `-` value.
 fn render_option_bytes(value: &Option<Vec<u8>>) -> String {
     match value {
-        Some(bytes) => format!("some {}", escape(bytes)),
+        Some(bytes) => format!("some {}", escape_ascii(bytes)),
         None => "none".to_owned(),
     }
 }
@@ -890,7 +890,7 @@ fn render_option_bytes(value: &Option<Vec<u8>>) -> String {
 /// Renders an optional path byte-wise.
 fn render_option_path(value: &Option<PathBuf>) -> String {
     match value {
-        Some(path) => format!("some {}", escape(path.as_os_str().as_encoded_bytes())),
+        Some(path) => format!("some {}", escape_ascii(path.as_os_str().as_encoded_bytes())),
         None => "none".to_owned(),
     }
 }
@@ -901,7 +901,7 @@ fn render_file_key(file: &FileKey) -> String {
         "{} {} {}",
         file.size,
         file.mtime_ns,
-        escape(file.path.as_os_str().as_encoded_bytes())
+        escape_ascii(file.path.as_os_str().as_encoded_bytes())
     )
 }
 
@@ -912,7 +912,7 @@ fn render_candidate(candidate: &CandidateFile) -> String {
         Some(key) => format!("present {}", render_file_key(key)),
         None => format!(
             "absent {}",
-            escape(candidate.path.as_os_str().as_encoded_bytes())
+            escape_ascii(candidate.path.as_os_str().as_encoded_bytes())
         ),
     }
 }
@@ -1150,7 +1150,7 @@ fn parse_filter_entry(value: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     Some((key, cmd))
 }
 
-/// Decodes the exact escaping produced by `display::escape`.
+/// Decodes the exact escaping produced by `display::escape_ascii`.
 fn unescape(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut input = bytes.iter().copied();

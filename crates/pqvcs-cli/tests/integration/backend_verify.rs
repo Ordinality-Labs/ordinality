@@ -339,7 +339,19 @@ fn verify_ignores_boundary_git_parents_the_mapping_does_not_hold() {
     let (_sor, mut h) = history("verify-git-boundary-parent");
     let boundary = GitId::new(FORMAT, &vec![9; FORMAT.digest_len()]).unwrap();
     let rev = revision(&h, 1, &[]);
-    let (_git, record) = store_commit(&h, &rev, &[boundary], "boundary child");
+    let body = commit_body(std::slice::from_ref(&boundary), "boundary child");
+    let git = git_object_id(FORMAT, GitObjectType::Commit, &body);
+    let record = h.put(
+        &GitCommitRecord::with_boundary_parents(
+            git,
+            body,
+            rev.clone(),
+            Origin::Observed,
+            vec![],
+            vec![boundary],
+        )
+        .unwrap(),
+    );
 
     import(&mut h, &[record], &[rev]);
 
@@ -809,6 +821,80 @@ fn verify_allows_boundary_parent_child_first_and_rejects_bogus_boundary_parent()
     assert_eq!(position, 1);
     assert!(
         reason.contains("boundary parent not present in its commit body"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn verify_and_mapping_replay_reject_unmapped_non_boundary_parents() {
+    // 1. Forged commit with a sole unmapped non-boundary parent fails in both ord verify and mapping replay.
+    let (_sor, mut h) = history("verify-git-unmapped-non-boundary");
+    let unmapped = GitId::new(FORMAT, &vec![0x77; FORMAT.digest_len()]).unwrap();
+    let rev = revision(&h, 1, &[]);
+    let (_git, record) = store_commit(&h, &rev, std::slice::from_ref(&unmapped), "forged child");
+
+    import(&mut h, &[record], &[rev]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("aren't the revision's parents in order"),
+        "{reason}"
+    );
+    let err = pqvcs_cli::git::mapping::load(h.repo(), h.idx()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CliError::GitData(
+                "a Git commit record has mapped parents that do not match its revision"
+            )
+        ),
+        "unexpected mapping replay error: {err:?}"
+    );
+
+    // 2. Forged commit combining a valid mapped parent with an extra unmapped non-boundary parent
+    // fails in both ord verify and mapping replay.
+    let (_sor, mut h) = history("verify-git-mixed-unmapped-non-boundary");
+    let base_rev = revision(&h, 1, &[]);
+    let (base_git, base_record) = store_commit(&h, &base_rev, &[], "base");
+    import(&mut h, &[base_record], std::slice::from_ref(&base_rev));
+
+    let child_rev = revision(&h, 2, &[base_rev]);
+    let (_child_git, child_record) = store_commit(
+        &h,
+        &child_rev,
+        &[base_git, unmapped.clone()],
+        "mixed forged child",
+    );
+    import(&mut h, &[child_record], &[child_rev]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 2);
+    assert!(
+        reason.contains("aren't the revision's parents in order"),
+        "{reason}"
+    );
+    let err = pqvcs_cli::git::mapping::load(h.repo(), h.idx()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CliError::GitData(
+                "a Git commit record has mapped parents that do not match its revision"
+            )
+        ),
+        "unexpected mapping replay error: {err:?}"
+    );
+
+    // 3. Out-of-sync reachable commit with an unmapped non-boundary parent also fails ord verify.
+    let (_sor, mut h) = history("verify-git-out-of-sync-unmapped");
+    let rev = revision(&h, 1, &[]);
+    let (_git, record) = store_commit(&h, &rev, &[unmapped], "out-of-sync forged");
+    h.snapshot(&[(b"record".to_vec(), Item::Target(record))]);
+
+    let (position, reason) = bridge_verify_failure(&h);
+    assert_eq!(position, 1);
+    assert!(
+        reason.contains("aren't the revision's parents in order"),
         "{reason}"
     );
 }
