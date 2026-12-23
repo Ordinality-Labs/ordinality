@@ -1255,3 +1255,104 @@ fn list_packs_and_remove_packs_invalidate_cache_after_consolidation() {
     assert_eq!(store.get(&id2).unwrap(), b2);
     assert_eq!(store.pack_cache().open_handle_count(), 1);
 }
+
+#[test]
+fn pack_index_snapshot_reuses_cache_and_invalidates_after_pack_objects() {
+    let dir = TestDir::new("fs-pack-snapshot");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let b1 = encoded_blob(b"snapshot-pack-one");
+    let b2 = encoded_blob(b"snapshot-pack-two");
+    let id1 = store.put(&b1).unwrap();
+    let id2 = store.put(&b2).unwrap();
+
+    let snap0 = store.pack_index_snapshot().unwrap();
+    assert!(!snap0.contains(&id1).unwrap());
+    assert!(!snap0.contains(&id2).unwrap());
+    assert_eq!(store.pack_cache().index_load_count(), 0);
+
+    store.pack_objects(std::slice::from_ref(&id1)).unwrap();
+    let snap1 = store.pack_index_snapshot().unwrap();
+    assert!(snap1.contains(&id1).unwrap());
+    assert!(!snap1.contains(&id2).unwrap());
+    assert_eq!(store.pack_cache().index_load_count(), 1);
+
+    // Subsequent snapshot and batch writes reuse the cached index without reloading.
+    let batch = store.batch();
+    let id1_again = batch.put(&b1).unwrap();
+    assert_eq!(id1_again, id1);
+    batch.finish().unwrap();
+    assert_eq!(store.pack_cache().index_load_count(), 1);
+
+    // Packing a second object invalidates the cache so a new snapshot sees both.
+    store.pack_objects(std::slice::from_ref(&id2)).unwrap();
+    let snap2 = store.pack_index_snapshot().unwrap();
+    assert!(snap2.contains(&id1).unwrap());
+    assert!(snap2.contains(&id2).unwrap());
+    assert_eq!(store.pack_cache().index_load_count(), 2);
+}
+
+#[test]
+fn in_place_corrupt_cached_index_is_detected_by_fs_store() {
+    let dir = TestDir::new("fs-inplace-corrupt-idx");
+    let store = FsStore::new(dir.path(), HashAlgorithm::Sha384);
+
+    let b1 = encoded_blob(b"warm-cached-idx-target");
+    let id1 = store.put(&b1).unwrap();
+    let summary = store.pack_objects(std::slice::from_ref(&id1)).unwrap();
+    store
+        .remove_loose_objects(std::slice::from_ref(&id1))
+        .unwrap();
+
+    // Warm the cache first.
+    assert!(store.pack_contains(&id1).unwrap());
+    assert_eq!(store.pack_cache().index_load_count(), 1);
+
+    // Corrupt the cached .idx file in place (append a byte so length changes
+    // without touching the parent directory's entry list).
+    let mut idx_bytes = fs::read(&summary.idx_path).unwrap();
+    idx_bytes.push(0xFF);
+    fs::write(&summary.idx_path, &idx_bytes).unwrap();
+
+    assert!(matches!(
+        store.pack_contains(&id1),
+        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+    ));
+    assert!(matches!(
+        store.pack_index_snapshot(),
+        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+    ));
+    assert!(matches!(
+        store.get(&id1),
+        Err(KernelError::Io(ref e)) if e.kind() == io::ErrorKind::InvalidData
+    ));
+}
+
+#[test]
+fn pack_objects_produces_byte_identical_pack_and_index_with_parallel_io() {
+    let dir_a = TestDir::new("fs-pack-det-a");
+    let dir_b = TestDir::new("fs-pack-det-b");
+    let store_a = FsStore::new(dir_a.path(), HashAlgorithm::Sha384);
+    let store_b = FsStore::new(dir_b.path(), HashAlgorithm::Sha384);
+
+    let objects: Vec<Vec<u8>> = (0..48)
+        .map(|i| encoded_blob(format!("parallel-pack-item-{i}-{}", "z".repeat(i * 16)).as_bytes()))
+        .collect();
+    let refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+    let ids_a = store_a.put_batch(&refs).unwrap();
+    let mut ids_b = store_b.put_batch(&refs).unwrap();
+    ids_b.reverse();
+
+    let sum_a = store_a.pack_objects(&ids_a).unwrap();
+    let sum_b = store_b.pack_objects(&ids_b).unwrap();
+
+    assert_eq!(sum_a.pack_path.file_name(), sum_b.pack_path.file_name());
+    assert_eq!(
+        fs::read(&sum_a.pack_path).unwrap(),
+        fs::read(&sum_b.pack_path).unwrap()
+    );
+    assert_eq!(
+        fs::read(&sum_a.idx_path).unwrap(),
+        fs::read(&sum_b.idx_path).unwrap()
+    );
+}

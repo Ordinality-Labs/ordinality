@@ -12,6 +12,7 @@ mod pack_cache;
 pub use fs::{CleanupStats, FsStore, FsStoreBatch, PackFileInfo};
 pub use memory::MemoryStore;
 pub use pack::PackSummary;
+pub use pack_cache::PackIndexSnapshot;
 
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};

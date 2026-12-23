@@ -13,7 +13,12 @@ pub(super) fn index_retry_delay_ms(default_ms: u64, var: Option<&str>) -> u64 {
 #[cfg(not(test))]
 pub(super) fn wait_for_index_retry(ms: u64) {
     #[cfg(debug_assertions)]
-    let ms = index_retry_delay_ms(ms, std::env::var(INDEX_RETRY_DELAY_ENV).ok().as_deref());
+    let ms = index_retry_delay_ms(
+        ms,
+        pqvcs_cli_core::env::var(INDEX_RETRY_DELAY_ENV)
+            .ok()
+            .as_deref(),
+    );
     if ms > 0 {
         std::thread::sleep(std::time::Duration::from_millis(ms));
     }

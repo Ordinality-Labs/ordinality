@@ -370,7 +370,7 @@ fn open_refuses_an_unknown_config_value_without_waiting_for_the_lock() {
 fn a_second_writer_gives_up_with_locked_and_readers_share() {
     let dir = TestDir::new();
     let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let wait = Duration::from_millis(250);
+    let wait = Duration::from_millis(30);
     let started = Instant::now();
     assert!(matches!(
         Repo::open_with(&dir.0, LockMode::Write, wait),
@@ -398,10 +398,18 @@ fn a_waiting_writer_gets_the_lock_when_the_holder_lets_go() {
     let dir = TestDir::new();
     let holder = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let root = dir.0.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
     let waiter = std::thread::spawn(move || {
+        let mut tx = Some(tx);
+        let _hook = lock_would_block_hook::install(move || {
+            if let Some(tx) = tx.take() {
+                let _ = tx.send(());
+            }
+        });
         Repo::open_with(&root, LockMode::Write, Duration::from_secs(20)).map(|_| ())
     });
-    std::thread::sleep(Duration::from_millis(300));
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("waiter should hit WouldBlock while holder holds the lock");
     drop(holder);
     waiter.join().unwrap().unwrap();
 }

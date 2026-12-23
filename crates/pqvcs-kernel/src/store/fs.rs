@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::pack::{self, PackSummary};
-use super::pack_cache::PackCache;
+use super::pack_cache::{PackCache, PackIndexSnapshot};
 use super::{try_map_parallel, verified, ObjectStore, PreparedObject};
 use crate::atomic_rename;
 use crate::error::KernelError;
@@ -148,6 +148,12 @@ impl FsStore {
     /// Returns whether `id` is stored in any published packfile.
     pub fn pack_contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
         self.pack_cache.contains(id)
+    }
+
+    /// Returns a validated in-memory snapshot of all published pack indexes
+    /// for repeated membership checks without per-object filesystem metadata calls.
+    pub fn pack_index_snapshot(&self) -> Result<PackIndexSnapshot, KernelError> {
+        self.pack_cache.snapshot()
     }
 
     #[cfg(test)]
@@ -467,6 +473,7 @@ struct BatchState {
     known_dirs: HashSet<PathBuf>,
     touched_dirs: HashSet<PathBuf>,
     created_parents: HashSet<PathBuf>,
+    pack_snapshot: Option<PackIndexSnapshot>,
 }
 
 /// A batched writer for [`FsStore`] that defers durability barriers until
@@ -691,8 +698,13 @@ impl FsStoreBatch<'_> {
         if dir_existed && target.try_exists()? {
             return Ok(id);
         }
-        if self.store.pack_contains(&id)? {
-            return Ok(id);
+        if state.pack_snapshot.is_none() {
+            state.pack_snapshot = Some(self.store.pack_index_snapshot()?);
+        }
+        if let Some(snapshot) = state.pack_snapshot.as_ref() {
+            if snapshot.contains(&id)? {
+                return Ok(id);
+            }
         }
 
         let (temp, mut file) = create_temp(&dir)?;
@@ -1292,9 +1304,10 @@ impl ObjectStore for FsStore {
             let path = self.object_path(&id);
             Ok((id, path))
         })?;
+        let pack_snapshot = self.pack_index_snapshot()?;
         let mut ids = Vec::with_capacity(prepared.len());
         for ((id, path), bytes) in prepared.into_iter().zip(encoded.iter()) {
-            if !path.try_exists()? && !self.pack_contains(&id)? {
+            if !path.try_exists()? && !pack_snapshot.contains(&id)? {
                 write_atomically(&path, bytes)?;
             }
             ids.push(id);
@@ -1317,11 +1330,12 @@ impl ObjectStore for FsStore {
             }
             check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
         }
+        let pack_snapshot = self.pack_index_snapshot()?;
         let mut ids = Vec::with_capacity(objects.len());
         for obj in objects {
             let (id, bytes) = obj.into_parts();
             let path = self.object_path(&id);
-            if !path.try_exists()? && !self.pack_contains(&id)? {
+            if !path.try_exists()? && !pack_snapshot.contains(&id)? {
                 write_atomically(&path, &bytes)?;
             }
             ids.push(id);

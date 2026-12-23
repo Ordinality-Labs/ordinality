@@ -26,8 +26,47 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PROTOTYPE_DIR = Path(__file__).resolve().parent
-ASSET_FILES = ("index.html", "styles.css", "fixtures.js", "app.js", "README.md")
+ASSET_FILES = ("index.html", "styles.css", "tokens.css", "fixtures.js", "app.js", "live-announcer.js", "README.md")
 HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
+LIVE_ANNOUNCER_PAGES = ("Home.html", "HowItWorks.html", "TryIt.html", "index.html")
+
+WCAG_AA_MIN_CONTRAST = 4.5
+
+CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
+    ("--ink", "--panel", WCAG_AA_MIN_CONTRAST),
+    ("--ink", "--canvas", WCAG_AA_MIN_CONTRAST),
+    ("--ink-secondary", "--panel", WCAG_AA_MIN_CONTRAST),
+    ("--ink-muted", "--panel", WCAG_AA_MIN_CONTRAST),
+    ("--ink-muted", "--canvas", WCAG_AA_MIN_CONTRAST),
+    ("--ink-muted", "--surface-low", WCAG_AA_MIN_CONTRAST),
+    ("--ink-subtle", "--panel", WCAG_AA_MIN_CONTRAST),
+    ("--ink-subtle", "--canvas", WCAG_AA_MIN_CONTRAST),
+    ("--ink-subtle", "--surface", WCAG_AA_MIN_CONTRAST),
+    ("--ink-subtle", "--surface-low", WCAG_AA_MIN_CONTRAST),
+    ("--line-num", "--panel", WCAG_AA_MIN_CONTRAST),
+    ("--line-num", "--canvas", WCAG_AA_MIN_CONTRAST),
+    ("--add-num", "--add-bg", WCAG_AA_MIN_CONTRAST),
+    ("--add-num", "--canvas", WCAG_AA_MIN_CONTRAST),
+    ("--add-num", "--panel", WCAG_AA_MIN_CONTRAST),
+    ("--del-num", "--del-bg", WCAG_AA_MIN_CONTRAST),
+    ("--del-num", "--canvas", WCAG_AA_MIN_CONTRAST),
+    ("--del-num", "--panel", WCAG_AA_MIN_CONTRAST),
+    ("--add-fg", "--add-bg", WCAG_AA_MIN_CONTRAST),
+    ("--del-fg", "--del-bg", WCAG_AA_MIN_CONTRAST),
+    ("--ok", "--ok-tint", WCAG_AA_MIN_CONTRAST),
+    ("--cobalt", "--panel", WCAG_AA_MIN_CONTRAST),
+    ("--cobalt", "--cobalt-tint", WCAG_AA_MIN_CONTRAST),
+    ("--accent", "--accent-tint", WCAG_AA_MIN_CONTRAST),
+    ("--accent", "--accent-fixed", WCAG_AA_MIN_CONTRAST),
+    ("--warn", "--warn-tint", WCAG_AA_MIN_CONTRAST),
+    ("--warn", "--warn-fixed", WCAG_AA_MIN_CONTRAST),
+)
+
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_ROOT_BLOCK_RE = re.compile(r":root\s*\{([^}]*)\}", re.DOTALL)
+_CUSTOM_PROP_RE = re.compile(r"(--[a-zA-Z0-9-]+)\s*:\s*([^;]+);")
+_VAR_REF_RE = re.compile(r"^var\(\s*(--[a-zA-Z0-9-]+)\s*\)$")
+_HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 CANNED_SWAP_PATTERNS = (
     ("canned_sim_tab", re.compile(r"(?<![a-zA-Z0-9-])sim-tab(?![a-zA-Z0-9-])")),
@@ -235,6 +274,130 @@ def audit_home_workbench(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, objec
     }
 
 
+def parse_root_tokens(css_text: str) -> dict[str, str]:
+    """Extract custom properties declared inside `:root { ... }` blocks."""
+    cleaned = _CSS_COMMENT_RE.sub("", css_text)
+    tokens: dict[str, str] = {}
+    for block in _ROOT_BLOCK_RE.findall(cleaned):
+        for name, value in _CUSTOM_PROP_RE.findall(block):
+            tokens[name.strip()] = value.strip()
+    return tokens
+
+
+def resolve_token_hex(
+    token_name: str,
+    tokens: dict[str, str],
+    _seen: set[str] | None = None,
+) -> str | None:
+    """Resolve a CSS custom property (following `var(--alias)` chains) to `#RRGGBB`."""
+    seen = set() if _seen is None else set(_seen)
+    if token_name in seen or token_name not in tokens:
+        return None
+    seen.add(token_name)
+    raw = tokens[token_name].strip()
+    var_match = _VAR_REF_RE.match(raw)
+    if var_match:
+        return resolve_token_hex(var_match.group(1), tokens, seen)
+    hex_match = _HEX_COLOR_RE.match(raw)
+    if not hex_match:
+        return None
+    digits = hex_match.group(1)
+    if len(digits) == 3:
+        digits = "".join(ch * 2 for ch in digits)
+    return f"#{digits.upper()}"
+
+
+def relative_luminance(hex_color: str) -> float:
+    """Compute WCAG 2.2 relative luminance for a `#RRGGBB` sRGB color."""
+    digits = hex_color.lstrip("#")
+    r, g, b = (int(digits[i : i + 2], 16) / 255.0 for i in (0, 2, 4))
+
+    def linearize(channel: float) -> float:
+        return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
+
+
+def contrast_ratio(fg_hex: str, bg_hex: str) -> float:
+    """Compute WCAG 2.2 contrast ratio between two `#RRGGBB` colors."""
+    l1 = relative_luminance(fg_hex)
+    l2 = relative_luminance(bg_hex)
+    lighter, darker = (l1, l2) if l1 >= l2 else (l2, l1)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def audit_token_contrast(
+    tokens_path: Path = PROTOTYPE_DIR / "tokens.css",
+    pairs: tuple[tuple[str, str, float], ...] = CONTRAST_TOKEN_PAIRS,
+) -> dict[str, object]:
+    """Verify WCAG 2.2 contrast ratios for registered `:root` token pairs."""
+    if not tokens_path.exists():
+        return {
+            "passed": False,
+            "checked_count": 0,
+            "error_count": 1,
+            "errors": [f"missing required tokens file: {tokens_path.name}"],
+            "pairs": [],
+        }
+
+    tokens = parse_root_tokens(tokens_path.read_text(encoding="utf-8"))
+    errors: list[str] = []
+    checked_pairs: list[dict[str, object]] = []
+
+    for fg_token, bg_token, min_ratio in pairs:
+        fg_hex = resolve_token_hex(fg_token, tokens)
+        bg_hex = resolve_token_hex(bg_token, tokens)
+        if fg_hex is None or bg_hex is None:
+            missing = []
+            if fg_hex is None:
+                missing.append(fg_token)
+            if bg_hex is None:
+                missing.append(bg_token)
+            errors.append(
+                f"{tokens_path.name}: unresolved hex color for token(s) {', '.join(missing)} "
+                f"in pair ({fg_token} on {bg_token})"
+            )
+            checked_pairs.append(
+                {
+                    "fg": fg_token,
+                    "bg": bg_token,
+                    "fg_hex": fg_hex,
+                    "bg_hex": bg_hex,
+                    "ratio": None,
+                    "min_ratio": min_ratio,
+                    "passed": False,
+                }
+            )
+            continue
+
+        ratio = contrast_ratio(fg_hex, bg_hex)
+        pair_passed = ratio >= min_ratio
+        if not pair_passed:
+            errors.append(
+                f"{tokens_path.name}: contrast {ratio:.2f}:1 < {min_ratio:.1f}:1 for "
+                f"{fg_token} ({fg_hex}) on {bg_token} ({bg_hex})"
+            )
+        checked_pairs.append(
+            {
+                "fg": fg_token,
+                "bg": bg_token,
+                "fg_hex": fg_hex,
+                "bg_hex": bg_hex,
+                "ratio": round(ratio, 2),
+                "min_ratio": min_ratio,
+                "passed": pair_passed,
+            }
+        )
+
+    return {
+        "passed": len(errors) == 0,
+        "checked_count": len(checked_pairs),
+        "error_count": len(errors),
+        "errors": errors,
+        "pairs": checked_pairs,
+    }
+
+
 def audit() -> dict[str, object]:
     legacy_hits: list[dict[str, object]] = []
     honesty_hits: list[dict[str, object]] = []
@@ -254,7 +417,7 @@ def audit() -> dict[str, object]:
             for rule, pattern in HONESTY_PATTERNS:
                 if pattern.search(line):
                     honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
-            if rel_name in ("index.html", "styles.css"):
+            if rel_name in ("index.html", "styles.css", "tokens.css"):
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
@@ -275,7 +438,43 @@ def audit() -> dict[str, object]:
         if required_token not in html_text:
             a11y_errors.append(f"missing accessibility/semantic token in index.html: {required_token}")
 
+    sync_feedback_match = re.search(r'<[^>]*\bid="sync-rail-feedback"[^>]*>', html_text)
+    if not sync_feedback_match:
+        a11y_errors.append("missing #sync-rail-feedback element in index.html")
+    else:
+        sync_tag = sync_feedback_match.group(0)
+        if 'role="status"' not in sync_tag or 'aria-live="polite"' not in sync_tag:
+            a11y_errors.append(
+                'index.html #sync-rail-feedback must include role="status" and aria-live="polite"'
+            )
+
+    announcer_path = PROTOTYPE_DIR / "live-announcer.js"
+    if announcer_path.exists():
+        announcer_text = announcer_path.read_text(encoding="utf-8")
+        for token in (
+            "OrdLiveAnnouncer",
+            "announceStatus",
+            "announceAlert",
+            "'status'",
+            "'polite'",
+            "'alert'",
+            "'assertive'",
+            "aria-atomic",
+        ):
+            if token not in announcer_text:
+                a11y_errors.append(f"live-announcer.js missing required live-region token: {token}")
+
+    for page_name in LIVE_ANNOUNCER_PAGES:
+        page_path = PROTOTYPE_DIR / page_name
+        if not page_path.exists():
+            a11y_errors.append(f"missing prototype page for live-announcer check: {page_name}")
+            continue
+        page_text = page_path.read_text(encoding="utf-8")
+        if "live-announcer.js" not in page_text:
+            a11y_errors.append(f"{page_name} must load live-announcer.js")
+
     home_report = audit_home_workbench(PROTOTYPE_DIR)
+    contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
 
     passed = (
         len(legacy_hits) == 0
@@ -284,6 +483,7 @@ def audit() -> dict[str, object]:
         and len(missing_views) == 0
         and len(a11y_errors) == 0
         and bool(home_report["passed"])
+        and bool(contrast_report["passed"])
     )
 
     return {
@@ -296,6 +496,7 @@ def audit() -> dict[str, object]:
             "missing": missing_views,
         },
         "home_workbench": home_report,
+        "token_contrast": contrast_report,
         "legacy_naming_count": len(legacy_hits),
         "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits),
@@ -304,6 +505,8 @@ def audit() -> dict[str, object]:
         "decorative_clutter_hits": clutter_hits,
         "a11y_error_count": len(a11y_errors),
         "a11y_errors": a11y_errors,
+        "contrast_error_count": contrast_report["error_count"],
+        "contrast_errors": contrast_report["errors"],
     }
 
 
@@ -357,7 +560,8 @@ def main(argv: list[str] | None = None) -> int:
             f"legacy={report['legacy_naming_count']}, "
             f"honesty={report['honesty_violation_count']}, "
             f"clutter={report['decorative_clutter_count']}, "
-            f"a11y={report['a11y_error_count']}"
+            f"a11y={report['a11y_error_count']}, "
+            f"contrast={report['contrast_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 
