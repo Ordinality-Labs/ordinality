@@ -302,7 +302,8 @@ try {
         if (Test-Path (Join-Path $gitBin "git.exe")) { $env:PATH = "$gitBin;$env:PATH" }
     }
 
-    if (-not $originalLinker) {
+    $isPrebuiltArchiveRun = ($ArchiveFile -ne "" -and -not $CiBuild)
+    if (-not $originalLinker -and -not $isPrebuiltArchiveRun) {
         $linkerPath = $null
         if (Get-Command lld-link -CommandType Application -ErrorAction SilentlyContinue) {
             $linkerPath = "lld-link"
@@ -1066,6 +1067,8 @@ try {
                     $packageName = if ($suite.'package-name') { [string]$suite.'package-name' } else { "" }
                     $binaryId = if ($suite.'binary-id') { [string]$suite.'binary-id' } else { [string]$suiteProp.Name }
                     $isCliPackage = ($packageName -eq "pqvcs-cli" -or ([string]::IsNullOrEmpty($packageName) -and ($binaryId -eq "pqvcs-cli" -or $binaryId.StartsWith("pqvcs-cli::"))))
+                    $isBuildFirewall = ($packageName -eq "pqvcs-build-firewall" -or $binaryId -eq "pqvcs-build-firewall" -or $binaryId.StartsWith("pqvcs-build-firewall::"))
+                    $isServerSim = ($packageName -eq "pqvcs-server-sim" -or $binaryId -eq "pqvcs-server-sim" -or $binaryId.StartsWith("pqvcs-server-sim::"))
 
                     foreach ($tcProp in $suite.testcases.PSObject.Properties) {
                         $tc = $tcProp.Value
@@ -1074,6 +1077,7 @@ try {
                         }
                         $testName = [string]$tcProp.Name
                         $weightMs = Get-WindowsShardTestWeightMs -binaryId $binaryId -packageName $packageName -testName $testName -weights $weights
+                        $isToolchainPinned = ($isBuildFirewall -or ($isServerSim -and ($testName -match '(^|::)(m6_export|m6_journey|m6_pilot)(::|_|$)')))
 
                         if ($shardCount -eq 8 -and $isCliPackage -and ($testName -cmatch '^(backend_)?prop_.*::.*_shard_([0-7])$')) {
                             $pinnedShard = [int]$Matches[2] + 1
@@ -1086,6 +1090,16 @@ try {
                             }
                             $shardBuckets[$pinnedShard].Add($entry)
                             $shardLoads[$pinnedShard] += $weightMs
+                        } elseif ($isToolchainPinned) {
+                            $entry = [PSCustomObject]@{
+                                BinaryId = $binaryId
+                                PackageName = $packageName
+                                TestName = $testName
+                                WeightMs = $weightMs
+                                Pinned = $true
+                            }
+                            $shardBuckets[1].Add($entry)
+                            $shardLoads[1] += $weightMs
                         } else {
                             $hashInput = [System.Text.Encoding]::UTF8.GetBytes("${binaryId}::${testName}")
                             $hashBytes = $sha256.ComputeHash($hashInput)
@@ -2019,7 +2033,7 @@ if not fail_closed:
                 $workspaceRoot = (Get-Location).Path
                 try {
                     $env:ORD_TEST_WORKERS = "1"
-                    Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
+                    Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
                 } finally {
                     if ($hadOrdTestWorkers) {
                         $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -2060,7 +2074,7 @@ if not fail_closed:
                 $cargoMetadataPath = Join-Path $extractedNextestDir "cargo-metadata.json"
                 $binariesMetadataPath = Join-Path $extractedNextestDir "binaries-metadata.json"
                 if ($CiShardCount -eq 8) {
-                    $listJson = (cargo nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json | Out-String)
+                    $listJson = (cargo-nextest nextest list --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard --message-format json | Out-String)
                     if ($LASTEXITCODE -ne 0) {
                         Write-Host "FAILED: cargo nextest list (archive)$nextestShardSuffix" -ForegroundColor Red
                         exit $LASTEXITCODE
@@ -2070,6 +2084,9 @@ if not fail_closed:
                     $estSpreadSecs = [Math]::Round($partition.EstimatedSpreadMs / 1000.0, 2)
                     Write-Host "==> shard $CiShard/$CiShardCount bin-packed: $($partition.AssignedTests.Count) tests (est. ${estLoadSecs}s; spread est. ${estSpreadSecs}s across $CiShardCount shards)" -ForegroundColor Cyan
                     $preflight = Get-ShardPreflightRequirements -AssignedTests $partition.AssignedTests
+                    if ($CiShard -ne 1 -and ($preflight.NeedsOfflineMetadata -or $preflight.NeedsM7OfflineProbe)) {
+                        throw "Shard $CiShard/$CiShardCount unexpectedly received toolchain- or offline-probe-dependent tests (NeedsOfflineMetadata=$($preflight.NeedsOfflineMetadata), NeedsM7OfflineProbe=$($preflight.NeedsM7OfflineProbe)); those tests must be pinned to shard 1."
+                    }
                     if ($hasPrecomputedFirewallGraph) {
                         Write-Host "==> using precomputed firewall graph; skipping offline cargo metadata check" -ForegroundColor Cyan
                     } elseif ($preflight.NeedsOfflineMetadata) {
@@ -2086,7 +2103,7 @@ if not fail_closed:
                     New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     try {
                         $env:ORD_TEST_WORKERS = "1"
-                        Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
+                        Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --cargo-metadata $cargoMetadataPath --binaries-metadata $binariesMetadataPath --target-dir-remap $extractedTargetDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
                     } finally {
                         if ($hadOrdTestWorkers) {
                             $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
@@ -2097,7 +2114,7 @@ if not fail_closed:
                 } else {
                     try {
                         $env:ORD_TEST_WORKERS = "1"
-                        Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestShardPartitionArgs }
+                        Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestShardPartitionArgs }
                     } finally {
                         if ($hadOrdTestWorkers) {
                             $env:ORD_TEST_WORKERS = $originalOrdTestWorkers
