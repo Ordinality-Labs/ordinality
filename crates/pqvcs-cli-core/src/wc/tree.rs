@@ -2255,5 +2255,8 @@ pub fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
     p
 }
 
+mod status_walk;
+pub use status_walk::StatusTreeSummary;
+
 #[cfg(test)]
 mod tests;

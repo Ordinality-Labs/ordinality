@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
-use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
 use pqvcs_kernel::hash::ObjectId;
@@ -23,7 +23,6 @@ use crate::error::CliError;
 use crate::git::attributes::Attributes;
 use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
-use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
 use crate::git::{colocate, index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
@@ -32,10 +31,9 @@ use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
 use crate::term::{Style, CHANGE_PREFIX, HEX_PREFIX, MIN_UNIQUE_PREFIX};
 use crate::wc::conflict;
-use crate::wc::portable::portability_warnings;
 use crate::wc::scan::{self, Warning};
 use crate::wc::state::{Entry, PathState, WcState};
-use crate::wc::tree::{EmptyDirs, TreeCache, TreeDiffEntry};
+use crate::wc::tree::{TreeCache, TreeDiffEntry};
 
 /// Arguments of `ord status`.
 #[derive(Debug, Default, Args)]
@@ -215,15 +213,53 @@ fn collect_status(
         None => (None, None),
     };
     let mut cache = TreeCache::new(repo.store());
-    let mut current_entries = BTreeMap::new();
-    cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
     let git = observe_git(repo, idx, bridge)?;
     let mut lazy_attrs = match &git {
-        Some(GitObservation::Active { config, .. }) => {
-            Some(LazyStatusAttributes::new(repo, &change.tree, config))
-        }
+        Some(GitObservation::Active {
+            config, git_dir, ..
+        }) => Some(LazyStatusAttributes::new(
+            repo,
+            git_dir,
+            &change.tree,
+            config,
+        )),
         _ => None,
     };
+    let lfs_active = match lazy_attrs.as_mut() {
+        Some(lazy) => lazy
+            .get(&mut cache)?
+            .is_some_and(|(attrs, _)| attrs.has_lfs_filter_rules()),
+        None => false,
+    };
+    let lfs_attrs = if lfs_active {
+        lazy_attrs
+            .as_ref()
+            .and_then(|lazy| lazy.loaded.as_ref().and_then(|opt| opt.as_ref()))
+    } else {
+        None
+    };
+    let mut lfs_candidates: Vec<(Vec<u8>, Entry)> = Vec::new();
+    let tree_summary = cache.walk_status_tree(
+        &change.tree,
+        repo.root(),
+        parent_tree_id.is_none(),
+        |path, entry| {
+            if let Some(attrs) = lfs_attrs {
+                if matches!(entry.kind, EntryKind::File | EntryKind::Executable)
+                    && attrs.for_path(path).ok().and_then(|a| a.filter).as_deref() == Some(b"lfs")
+                {
+                    lfs_candidates.push((
+                        path.to_vec(),
+                        Entry {
+                            kind: entry.kind,
+                            target: entry.target.clone(),
+                        },
+                    ));
+                }
+            }
+        },
+    )?;
+    lfs_candidates.sort_by(|(a, _), (b, _)| a.as_slice().cmp(b.as_slice()));
     let loaded_state;
     let state = match bridge.wc_state() {
         Some(state) => state,
@@ -238,25 +274,23 @@ fn collect_status(
             let diff = cache.diff_trees(parent_id, &change.tree)?;
             changed_paths_from_diff(repo, &mut cache, diff, lazy_attrs.as_mut())?
         }
-        None => current_entries
-            .keys()
+        None => tree_summary
+            .all_paths
+            .into_iter()
             .map(|path| PathChange {
-                path: path.clone(),
+                path,
                 kind: PathChangeKind::Added,
             })
             .collect(),
     };
     let mut conflicts = Vec::new();
-    for (path, entry) in current_entries
-        .iter()
-        .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
-    {
-        let conflict = MultiConflict::decode_any(&repo.store().get(&entry.target)?)
-            .map_err(KernelError::from)?;
+    for (path, target) in tree_summary.conflicts {
+        let conflict =
+            MultiConflict::decode_any(&repo.store().get(&target)?).map_err(KernelError::from)?;
         let summary = conflict::summarize_multi(repo.store(), &conflict)?;
         let (current_label, base_label, other_label) = conflict::side_labels(summary.origin);
         conflicts.push(ConflictItem {
-            path: path.clone(),
+            path,
             kind: summary.kind.as_str(),
             origin: conflict::origin_label(summary.origin),
             is_multi_sided: summary.is_multi_sided(),
@@ -270,11 +304,11 @@ fn collect_status(
             other_kind: summary.before.kind_name,
         });
     }
-    let tree_paths: Vec<&[u8]> = current_entries.keys().map(Vec::as_slice).collect();
-    let portability = portability_warnings(repo.root(), &tree_paths)
+    let portability = tree_summary
+        .portability
         .into_iter()
         .map(|(path, problem)| PortabilityItem {
-            path: path.to_vec(),
+            path,
             reason: problem.reason(),
         })
         .collect();
@@ -309,25 +343,42 @@ fn collect_status(
             bytes: *bytes,
         })
         .collect();
-    let submodules = submodule::report(repo.store(), repo.root(), &current_entries)?
-        .into_iter()
-        .filter(|state| {
-            !matches!(&state.worktree, submodule::SubmoduleWorktree::At(head) if *head == state.recorded)
-        })
-        .map(|state| SubmoduleItem {
-            description: state.describe(),
-            path: state.path,
-        })
-        .collect();
-    let lfs_missing = if matches!(git, Some(GitObservation::Active { .. })) {
-        lfs::missing_objects(repo.store(), &repo.root().join(".git"), &current_entries)?
+    let submodules = if tree_summary.submodules.is_empty() {
+        Vec::new()
+    } else {
+        submodule::report(repo.store(), repo.root(), &tree_summary.submodules)?
+            .into_iter()
+            .filter(|state| {
+                !matches!(&state.worktree, submodule::SubmoduleWorktree::At(head) if *head == state.recorded)
+            })
+            .map(|state| SubmoduleItem {
+                description: state.describe(),
+                path: state.path,
+            })
+            .collect()
+    };
+    let lfs_missing = if lfs_active && !lfs_candidates.is_empty() {
+        match (
+            &git,
+            lazy_attrs
+                .as_ref()
+                .and_then(|lazy| lazy.loaded.as_ref().and_then(|opt| opt.as_ref())),
+        ) {
+            (Some(GitObservation::Active { git_dir, .. }), Some(attrs)) => lfs::missing_objects(
+                repo.store(),
+                git_dir,
+                attrs,
+                lfs_candidates.iter().map(|(p, e)| (p.as_slice(), e)),
+            )?
             .into_iter()
             .map(|item| LfsMissingItem {
                 oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
                 size: item.pointer.size,
                 path: item.path,
             })
-            .collect()
+            .collect(),
+            _ => Vec::new(),
+        }
     } else {
         Vec::new()
     };
@@ -357,15 +408,17 @@ fn collect_status(
 /// clean working copies and non-line-ending edits avoid full tree walks.
 struct LazyStatusAttributes<'a> {
     repo: &'a Repo,
+    git_dir: &'a Path,
     tree: &'a ObjectId,
     config: &'a GitConfig,
     loaded: Option<Option<Attributes>>,
 }
 
 impl<'a> LazyStatusAttributes<'a> {
-    fn new(repo: &'a Repo, tree: &'a ObjectId, config: &'a GitConfig) -> Self {
+    fn new(repo: &'a Repo, git_dir: &'a Path, tree: &'a ObjectId, config: &'a GitConfig) -> Self {
         Self {
             repo,
+            git_dir,
             tree,
             config,
             loaded: None,
@@ -377,7 +430,13 @@ impl<'a> LazyStatusAttributes<'a> {
         cache: &mut TreeCache<'_>,
     ) -> Result<Option<(&Attributes, &GitConfig)>, CliError> {
         if self.loaded.is_none() {
-            self.loaded = Some(status_attributes(self.repo, cache, self.tree, self.config)?);
+            self.loaded = Some(status_attributes(
+                self.repo,
+                self.git_dir,
+                cache,
+                self.tree,
+                self.config,
+            )?);
         }
         Ok(self
             .loaded
@@ -393,11 +452,12 @@ impl<'a> LazyStatusAttributes<'a> {
 /// line-endings label instead of failing.
 fn status_attributes(
     repo: &Repo,
+    git_dir: &Path,
     cache: &mut TreeCache<'_>,
     tree: &ObjectId,
     config: &GitConfig,
 ) -> Result<Option<Attributes>, CliError> {
-    match Attributes::from_tree_cached(repo, cache, tree, config) {
+    match Attributes::from_tree_cached_with_git_dir(repo, git_dir, cache, tree, config) {
         Ok(attrs) => Ok(Some(attrs)),
         Err(CliError::Io { .. }) => Ok(None),
         Err(other) => Err(other),
@@ -418,10 +478,12 @@ struct UpstreamStatus {
 enum GitObservation {
     /// The Bridge can read Git.
     Active {
+        /// Resolved Git directory (`Git::git_dir`), supporting linked worktrees.
+        git_dir: PathBuf,
         /// Git's effective configuration.
         config: Box<GitConfig>,
         /// `HEAD` and the managed refs as Git has them now.
-        state: GitState,
+        state: Box<GitState>,
         /// Ahead/behind counts against the configured upstream ref, if any.
         upstream: Option<UpstreamStatus>,
         /// The Git operation in progress, if one blocks `HEAD` and the index.
@@ -512,11 +574,13 @@ fn observe_git(
         bridge.set_bridge_marked(bridge_marked.clone());
     }
     let pending_index = pending_index_update(repo)?;
+    let git_dir = git.git_dir().to_path_buf();
     bridge.set_git(git);
     bridge.set_config(config.clone());
     Ok(Some(GitObservation::Active {
+        git_dir,
         config: Box::new(config),
-        state,
+        state: Box::new(state),
         upstream,
         operation,
         sparse,
@@ -896,7 +960,7 @@ fn classify_path_change(
             to: new.kind,
         }),
         (Some(old), Some(new)) if old.target != new.target => Some(PathChangeKind::Modified {
-            line_endings: line_endings(repo, cache, path, old, new, git)?,
+            line_endings: line_endings::line_endings(repo, cache, path, old, new, git)?,
         }),
         _ => None,
     })
@@ -955,74 +1019,6 @@ fn changed_paths(
         }
     }
     Ok(out)
-}
-
-fn line_endings(
-    repo: &Repo,
-    cache: &mut TreeCache<'_>,
-    path: &[u8],
-    old: &Entry,
-    new: &Entry,
-    git: Option<&mut LazyStatusAttributes<'_>>,
-) -> Result<LineEndings, CliError> {
-    let file_kind = |kind| matches!(kind, EntryKind::File | EntryKind::Executable);
-    if !file_kind(old.kind) || !file_kind(new.kind) {
-        return Ok(LineEndings::No);
-    }
-    let Ok(before) = read_file(repo.store(), &old.target) else {
-        return Ok(LineEndings::No);
-    };
-    let Ok(after) = read_file(repo.store(), &new.target) else {
-        return Ok(LineEndings::No);
-    };
-    if before == after || normalize_crlf(&before) != normalize_crlf(&after) {
-        return Ok(LineEndings::No);
-    }
-    if let Some(lazy) = git {
-        if let Some((attrs, config)) = lazy.get(cache)? {
-            if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
-                return Ok(LineEndings::GitIgnoresOnly);
-            }
-        }
-    }
-    Ok(LineEndings::Only)
-}
-
-/// Whether Git's clean conversion makes the before and after blobs equal.
-/// `None` means Git itself would have to run a filter, so no such claim is made.
-fn clean_removes_difference(
-    attrs: &Attributes,
-    config: &GitConfig,
-    path: &[u8],
-    before: &[u8],
-    after: &[u8],
-) -> Option<bool> {
-    let path_attrs = attrs.for_path(path).ok()?;
-    let Cleaned::Bytes(before_clean) =
-        convert::clean(&path_attrs, config, before, Some(&[])).ok()?
-    else {
-        return None;
-    };
-    let parent = convert::needs_parent(&path_attrs, config, after).then_some(before);
-    let Cleaned::Bytes(after_clean) = convert::clean(&path_attrs, config, after, parent).ok()?
-    else {
-        return None;
-    };
-    Some(before_clean == after_clean)
-}
-
-fn normalize_crlf(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut input = bytes.iter().copied().peekable();
-    while let Some(byte) = input.next() {
-        if byte == b'\r' && input.peek() == Some(&b'\n') {
-            input.next();
-            out.push(b'\n');
-        } else {
-            out.push(byte);
-        }
-    }
-    out
 }
 
 fn kind_name(kind: EntryKind) -> &'static str {
@@ -1084,6 +1080,7 @@ fn line(out: &mut String, text: &str) {
     out.push('\n');
 }
 
+mod line_endings;
 mod status_json;
 mod status_render;
 #[cfg(test)]

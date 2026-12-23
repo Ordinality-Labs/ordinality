@@ -406,9 +406,15 @@ fn path_too_long(root: &Path, path: &[u8]) -> bool {
         .is_some_and(|joined| os_path_units(&joined) > MAX_PATH_CHARS)
 }
 
+/// Precomputes the UTF-16 code-unit length of `root` plus its join separator
+/// for repeated [`path_too_long_with_base`] checks.
+pub fn root_base_units(root: &Path) -> usize {
+    os_path_units(&root.join("x")).saturating_sub(1)
+}
+
 /// Fast path for [`path_too_long`] using the precomputed UTF-16 unit length of
-/// `root` plus any join separator (`os_path_units(&root.join("x")) - 1`).
-fn path_too_long_with_base(root: &Path, base_units: usize, path: &[u8]) -> bool {
+/// `root` plus any join separator (`root_base_units(root)`).
+pub fn path_too_long_with_base(root: &Path, base_units: usize, path: &[u8]) -> bool {
     if path.is_empty()
         || path.starts_with(b"/")
         || (cfg!(windows) && (path.starts_with(b"\\") || path.get(1) == Some(&b':')))

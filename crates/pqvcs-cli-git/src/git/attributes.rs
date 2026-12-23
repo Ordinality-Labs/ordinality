@@ -387,11 +387,26 @@ impl Attributes {
         tree: &ObjectId,
         cfg: &GitConfig,
     ) -> Result<Self, CliError> {
-        Self::from_tree_cached_with_blobs(repo, cache, repo.store(), tree, cfg)
+        Self::from_tree_cached_with_git_dir(repo, &repo.root().join(".git"), cache, tree, cfg)
+    }
+
+    /// Loads rules from the tree and Git's attribute files using the resolved
+    /// `git_dir` (supporting linked worktrees where `.git` is a file), reusing
+    /// `cache` so each unique [`Tree`](pqvcs_kernel::history::Tree) is decoded
+    /// at most once.
+    pub fn from_tree_cached_with_git_dir(
+        repo: &Repo,
+        git_dir: &Path,
+        cache: &mut TreeCache<'_>,
+        tree: &ObjectId,
+        cfg: &GitConfig,
+    ) -> Result<Self, CliError> {
+        Self::from_tree_cached_with_blobs(repo, git_dir, cache, repo.store(), tree, cfg)
     }
 
     fn from_tree_cached_with_blobs(
         repo: &Repo,
+        git_dir: &Path,
         cache: &mut TreeCache<'_>,
         blob_store: &dyn ObjectStore,
         tree: &ObjectId,
@@ -422,7 +437,7 @@ impl Attributes {
             }
         }
         attrs.info = attrs.parse(
-            &read_optional(&repo.root().join(".git/info/attributes"), false)?,
+            &read_optional(&git_dir.join("info/attributes"), false)?,
             true,
         );
         Ok(attrs)
@@ -526,6 +541,25 @@ impl Attributes {
                 .flat_map(|rule| &rule.assignments)
                 .any(activates_delegated)
             || self.macros.values().flatten().any(activates_delegated)
+    }
+
+    /// Reports whether any loaded rule or macro can activate `filter=lfs`.
+    pub fn has_lfs_filter_rules(&self) -> bool {
+        let activates_lfs = |assignment: &Assignment| {
+            assignment.name.as_slice() == b"filter"
+                && matches!(&assignment.value, Value::String(value) if value == b"lfs")
+        };
+        self.info
+            .iter()
+            .flat_map(|rule| &rule.assignments)
+            .any(activates_lfs)
+            || self
+                .files
+                .values()
+                .flatten()
+                .flat_map(|rule| &rule.assignments)
+                .any(activates_lfs)
+            || self.macros.values().flatten().any(activates_lfs)
     }
 
     /// Resolves attributes independently, from highest to lowest precedence.
