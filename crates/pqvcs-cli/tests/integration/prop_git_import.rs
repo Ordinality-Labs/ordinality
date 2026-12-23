@@ -24,7 +24,7 @@ use proptest::prelude::*;
 
 use crate::common::git::{git_stdin, ok, GitProbe};
 use crate::common::{self, checked, OrdHarness, Rng};
-use crate::git_common::{git, init_git, RepoTemplate};
+use crate::git_common::{cat_file_batch_all, git, init_git, RepoTemplate};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
@@ -301,7 +301,7 @@ fn object_catalog(ord: &OrdHarness) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn freeze(ord: &OrdHarness) -> Freeze {
+fn freeze_refs_and_head(ord: &OrdHarness) -> (BTreeMap<String, String>, String) {
     let refs = git_ok(ord, &["for-each-ref", "--format=%(refname) %(objectname)"]);
     let refs = String::from_utf8(refs)
         .unwrap()
@@ -315,6 +315,11 @@ fn freeze(ord: &OrdHarness) -> Freeze {
         .unwrap()
         .trim_end()
         .to_owned();
+    (refs, head)
+}
+
+fn freeze(ord: &OrdHarness) -> Freeze {
+    let (refs, head) = freeze_refs_and_head(ord);
     Freeze {
         objects: object_catalog(ord),
         refs,
@@ -322,40 +327,33 @@ fn freeze(ord: &OrdHarness) -> Freeze {
     }
 }
 
-fn cat_file_batch(ord: &OrdHarness, ids: &BTreeSet<String>) -> HashMap<String, (String, Vec<u8>)> {
-    if ids.is_empty() {
-        return HashMap::new();
+fn freeze_with_objects(ord: &OrdHarness) -> (Freeze, HashMap<String, (String, Vec<u8>)>) {
+    let (refs, head) = freeze_refs_and_head(ord);
+    let full_objects = cat_file_batch_all(ord).unwrap();
+    let objects = full_objects
+        .iter()
+        .map(|(id, (kind, _))| (id.clone(), kind.clone()))
+        .collect();
+    (
+        Freeze {
+            objects,
+            refs,
+            head,
+        },
+        full_objects,
+    )
+}
+
+fn resolve_head(freeze: &Freeze) -> String {
+    if let Some(name) = freeze.head.strip_prefix("ref: ") {
+        freeze
+            .refs
+            .get(name)
+            .unwrap_or_else(|| panic!("HEAD points to unborn ref {name}"))
+            .clone()
+    } else {
+        freeze.head.clone()
     }
-    let mut input = Vec::new();
-    for id in ids {
-        input.extend_from_slice(id.as_bytes());
-        input.push(b'\n');
-    }
-    let output = git_stdin(ord, ["cat-file", "--batch"], &input);
-    let output = checked(output, "git", &["cat-file", "--batch"]);
-    let mut cursor = 0usize;
-    let mut out = HashMap::new();
-    for id in ids {
-        let end = output[cursor..]
-            .iter()
-            .position(|b| *b == b'\n')
-            .map(|p| cursor + p)
-            .expect("cat-file header line");
-        let header = std::str::from_utf8(&output[cursor..end]).unwrap();
-        cursor = end + 1;
-        let mut parts = header.split(' ');
-        assert_eq!(parts.next(), Some(id.as_str()));
-        let kind = parts.next().expect("cat-file object type").to_owned();
-        assert_ne!(kind, "missing", "Git object {id} is missing");
-        let size: usize = parts.next().expect("cat-file object size").parse().unwrap();
-        let body = output[cursor..cursor + size].to_vec();
-        cursor += size;
-        assert_eq!(output[cursor], b'\n');
-        cursor += 1;
-        out.insert(id.clone(), (kind, body));
-    }
-    assert_eq!(cursor, output.len(), "unexpected cat-file output tail");
-    out
 }
 
 fn git_id(hex: &str) -> GitId {
@@ -373,7 +371,7 @@ struct Oracle {
 
 fn commit_graph(ord: &OrdHarness, freeze: &Freeze) -> BTreeMap<String, Vec<String>> {
     let mut tips: BTreeSet<String> = freeze.refs.values().cloned().collect();
-    tips.insert(git_text(ord, &["rev-parse", "--verify", "HEAD"]));
+    tips.insert(resolve_head(freeze));
     let mut args = vec!["rev-list", "--parents"];
     let tip_refs: Vec<&str> = tips.iter().map(String::as_str).collect();
     args.extend(tip_refs);
@@ -389,47 +387,6 @@ fn commit_graph(ord: &OrdHarness, freeze: &Freeze) -> BTreeMap<String, Vec<Strin
         }
     }
     graph
-}
-
-fn object_oracle(
-    ord: &OrdHarness,
-    graph: &BTreeMap<String, Vec<String>>,
-) -> HashMap<String, (String, Vec<u8>)> {
-    let mut pending: BTreeSet<String> = graph.keys().cloned().collect();
-    let mut objects = HashMap::new();
-    while !pending.is_empty() {
-        let batch = cat_file_batch(ord, &pending);
-        pending = BTreeSet::new();
-        for (id, (kind, body)) in &batch {
-            match kind.as_str() {
-                "commit" => {
-                    let parsed = parse_commit_body(FORMAT, body).unwrap();
-                    pending.insert(hex_id(&parsed.tree));
-                }
-                "tree" => {
-                    for entry in parse_tree(FORMAT, body).unwrap() {
-                        if entry.mode != 0o160000 {
-                            pending.insert(hex_id(&entry.id));
-                        }
-                    }
-                }
-                _ => {}
-            }
-            assert!(
-                !objects.contains_key(id),
-                "duplicate cat-file answer for {id}"
-            );
-        }
-        objects.extend(batch);
-        pending.retain(|id| !objects.contains_key(id));
-    }
-    objects
-}
-
-fn oracle(ord: &OrdHarness, freeze: &Freeze) -> Oracle {
-    let graph = commit_graph(ord, freeze);
-    let objects = object_oracle(ord, &graph);
-    Oracle { graph, objects }
 }
 
 fn load<T: Canonical>(repo: &Repo, id: &ObjectId) -> T {
@@ -781,7 +738,7 @@ fn validate_import(
         evidence.view.branches().iter().cloned().collect();
     prop_assert_eq!(actual_branches, expected_branches);
 
-    let head_commit = git_text(ord, &["rev-parse", "--verify", "HEAD"]);
+    let head_commit = resolve_head(freeze_before);
     let head_revision = by_git.get(&git_id(&head_commit)).unwrap();
     with_index(ord, |repo, _| {
         let working: Change = load(repo, &evidence.view.working_copy);
@@ -909,8 +866,11 @@ fn run_case(seed: u64, template: &RepoTemplate) -> Result<(), TestCaseError> {
 
     let setup_tip = head_hex(&ord);
     generate_history(&ord, seed, base, setup_tip);
-    let freeze_before = freeze(&ord);
-    let oracle = oracle(&ord, &freeze_before);
+    let (freeze_before, objects) = freeze_with_objects(&ord);
+    let oracle = Oracle {
+        graph: commit_graph(&ord, &freeze_before),
+        objects,
+    };
     let before = before_state(&ord);
 
     run_ord(&probe, &ord, &["status"]);

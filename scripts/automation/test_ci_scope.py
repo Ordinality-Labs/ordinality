@@ -82,6 +82,7 @@ def expected_check_outputs(
         lane
         for lane, enabled in (
             ("NoDefaultTests", no_default),
+            ("FaultTests", fault),
             ("E5", e5),
         )
         if enabled
@@ -2431,8 +2432,8 @@ elif "files" in payload:
         named = [line.strip() for line in invocations if "-ActiveUnitsFile" in line]
         self.assertEqual(
             len(named),
-            4,
-            f"expected four Windows compile jobs to pass -ActiveUnitsFile, got: {invocations}",
+            3,
+            f"expected three Windows compile jobs to pass -ActiveUnitsFile, got: {invocations}",
         )
         for line in named:
             self.assertIn(
@@ -2443,7 +2444,6 @@ elif "files" in payload:
 
         compile_jobs = (
             "windows_build",
-            "windows_fault_build",
             "windows_static",
             "windows_secondary",
         )
@@ -2575,9 +2575,7 @@ elif "files" in payload:
 
         for job_name in (
             "windows_build",
-            "windows_fault_build",
             "windows_secondary",
-            "windows_fault",
             "windows_shard",
         ):
             with self.subTest(windows_job=job_name):
@@ -2700,7 +2698,7 @@ elif "files" in payload:
 
         windows_body = job_body("windows")
         self.assertIn(
-            "needs: [scope, windows_build, windows_fault_build, windows_static, windows_secondary, windows_fault, windows_shard]",
+            "needs: [scope, windows_build, windows_static, windows_secondary, windows_shard]",
             windows_body,
         )
 
@@ -2732,6 +2730,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -2750,6 +2749,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -2768,6 +2768,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "success",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "success",
                 },
                 0,
                 "verify=false",
@@ -2786,6 +2787,26 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "success",
+                },
+                1,
+                None,
+            ),
+            (
+                "non_rust_actions_pr_fails_when_verify_proof_action_skipped",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_LINUX_RUST": "false",
+                    "SCOPE_ACTIONS": "true",
+                    "SCOPE_SIGN_ACTION": "true",
+                    "LINUX_AUTOMATION_RESULT": "success",
+                    "LINUX_BUILD_RESULT": "skipped",
+                    "LINUX_STATIC_RESULT": "skipped",
+                    "LINUX_SECONDARY_RESULT": "skipped",
+                    "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_SIGN_ACTION_RESULT": "success",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2804,6 +2825,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "failure",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2822,6 +2844,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2840,6 +2863,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2858,6 +2882,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2880,6 +2905,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
@@ -2902,6 +2928,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "success",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
@@ -2924,6 +2951,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "failure",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -2946,6 +2974,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -3018,6 +3047,33 @@ elif "files" in payload:
         assert needs_match is not None
         needs_jobs = [item.strip() for item in needs_match.group(1).split(",")]
         self.assertIn("linux_sign_action", needs_jobs)
+        self.assertIn("linux_verify_proof_action", needs_jobs)
+
+    def test_check_workflow_linux_verify_proof_action_smoke_job(self) -> None:
+        workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        verify_body = job_body("linux_verify_proof_action")
+        verify_lines = {line.strip() for line in verify_body.splitlines()}
+        self.assertIn("runs-on: ubuntu-latest", verify_lines)
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.actions == 'true'",
+            verify_lines,
+        )
+        self.assertNotIn("contents: write", verify_body)
+        self.assertIn("uses: ./actions/setup-rust-toolchain", verify_lines)
+        self.assertIn("uses: ./actions/verify-proof", verify_lines)
+        self.assertIn("pqvcs/proof-verify-result/v1", verify_body)
+        self.assertIn("pqvcs/proof-refusal/v1", verify_body)
 
     def test_codeql_workflow_scope_job_passes_push_env_inputs(self) -> None:
         workflow_text = CODEQL_WORKFLOW.read_text(encoding="utf-8")
@@ -3167,14 +3223,13 @@ elif "files" in payload:
             "scope must expose cache_pruning output",
         )
 
-        # All seven compile jobs must run Prepare & Prune on PRs with cache_pruning == 'true'
+        # All six compile jobs must run Prepare & Prune on PRs with cache_pruning == 'true'
         # in --dry-run mode, while keeping Save target cache strictly main-push-only.
         compile_jobs = (
             "linux_build",
             "linux_static",
             "linux_secondary",
             "windows_build",
-            "windows_fault_build",
             "windows_static",
             "windows_secondary",
         )
@@ -3555,19 +3610,15 @@ elif "files" in payload:
 
         windows_secondary = job_body("windows_secondary")
         self.assertIn(
-            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (needs.scope.outputs.fault == 'true' || needs.scope.outputs.no_default == 'true' || needs.scope.outputs.e5 == 'true')",
             windows_secondary,
         )
         self.assertIn(
             "lane: ${{ fromJSON(needs.scope.outputs.windows_secondary_lanes || '[]') }}",
             windows_secondary,
         )
-
-        for job_name in ("windows_fault_build", "windows_fault"):
-            self.assertIn(
-                "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.fault == 'true'",
-                job_body(job_name),
-            )
+        for removed_job in ("windows_fault_build", "windows_fault"):
+            self.assertNotIn(f"\n  {removed_job}:\n", workflow_text)
 
         # Exercise check (linux) gate script with per-lane combinations.
         linux_gate_match = re.search(
@@ -3601,6 +3652,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -3623,6 +3675,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -3645,6 +3698,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -3667,6 +3721,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "success",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
@@ -3689,6 +3744,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -3712,6 +3768,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=false",
@@ -3735,6 +3792,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -3758,6 +3816,7 @@ elif "files" in payload:
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
+                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 1,
                 None,
@@ -3815,16 +3874,14 @@ elif "files" in payload:
                     "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 0,
             ),
             (
-                "e5_only_with_fault_skipped_passes",
+                "e5_only_with_fault_disabled_passes",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -3834,10 +3891,8 @@ elif "files" in payload:
                     "SCOPE_E5": "true",
                     "WINDOWS_SECONDARY_LANES": '["E5"]',
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "success",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 0,
@@ -3853,35 +3908,48 @@ elif "files" in payload:
                     "SCOPE_E5": "true",
                     "WINDOWS_SECONDARY_LANES": '["E5"]',
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 1,
             ),
             (
-                "fault_enabled_but_fault_jobs_skipped_fails",
+                "fault_only_enabled_and_windows_secondary_succeeded_passes",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
                     "SCOPE_WINDOWS_RUST": "true",
                     "SCOPE_FAULT": "true",
-                    "SCOPE_NO_DEFAULT": "true",
-                    "SCOPE_E5": "true",
-                    "WINDOWS_SECONDARY_LANES": '["NoDefaultTests","E5"]',
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": '["FaultTests"]',
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "success",
-                    "WINDOWS_FAULT_RESULT": "skipped",
+                    "WINDOWS_SHARD_RESULT": "success",
+                },
+                0,
+            ),
+            (
+                "fault_only_enabled_but_windows_secondary_skipped_fails",
+                {
+                    "SCOPE_RESULT": "success",
+                    "SCOPE_SKIP": "false",
+                    "SCOPE_WINDOWS_RUST": "true",
+                    "SCOPE_FAULT": "true",
+                    "SCOPE_NO_DEFAULT": "false",
+                    "SCOPE_E5": "false",
+                    "WINDOWS_SECONDARY_LANES": '["FaultTests"]',
+                    "WINDOWS_BUILD_RESULT": "success",
+                    "WINDOWS_STATIC_RESULT": "success",
+                    "WINDOWS_SECONDARY_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 1,
             ),
             (
-                "fault_disabled_but_fault_job_failed_fails",
+                "all_secondary_disabled_but_windows_secondary_failed_fails",
                 {
                     "SCOPE_RESULT": "success",
                     "SCOPE_SKIP": "false",
@@ -3891,10 +3959,8 @@ elif "files" in payload:
                     "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
-                    "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "failure",
+                    "WINDOWS_SECONDARY_RESULT": "failure",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 1,
@@ -3912,10 +3978,8 @@ elif "files" in payload:
                     "EVENT_NAME": "pull_request",
                     "FULL_CI": "false",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "skipped",
                 },
                 0,
@@ -3933,10 +3997,8 @@ elif "files" in payload:
                     "EVENT_NAME": "push",
                     "FULL_CI": "false",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "skipped",
                 },
                 1,
@@ -3952,10 +4014,8 @@ elif "files" in payload:
                     "SCOPE_E5": "",
                     "WINDOWS_SECONDARY_LANES": "",
                     "WINDOWS_BUILD_RESULT": "success",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "success",
                 },
                 1,
@@ -3972,10 +4032,8 @@ elif "files" in payload:
                     "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "skipped",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "success",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "skipped",
                 },
                 0,
@@ -3992,10 +4050,8 @@ elif "files" in payload:
                     "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "skipped",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "skipped",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "skipped",
                 },
                 1,
@@ -4012,10 +4068,8 @@ elif "files" in payload:
                     "SCOPE_E5": "false",
                     "WINDOWS_SECONDARY_LANES": "[]",
                     "WINDOWS_BUILD_RESULT": "skipped",
-                    "WINDOWS_FAULT_BUILD_RESULT": "skipped",
                     "WINDOWS_STATIC_RESULT": "failure",
                     "WINDOWS_SECONDARY_RESULT": "skipped",
-                    "WINDOWS_FAULT_RESULT": "skipped",
                     "WINDOWS_SHARD_RESULT": "skipped",
                 },
                 1,
@@ -4270,7 +4324,6 @@ elif "files" in payload:
             "linux_static",
             "linux_secondary",
             "windows_build",
-            "windows_fault_build",
             "windows_static",
             "windows_secondary",
         )
