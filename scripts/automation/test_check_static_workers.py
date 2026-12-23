@@ -302,6 +302,12 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         shutil.which("pwsh"),
         "pwsh is required to execute scripts/check.ps1",
     )
+    @unittest.skipIf(
+        os.name == "nt",
+        "check.ps1 runs target\\debug\\pqvcs-build-firewall.exe by absolute path on Windows, "
+        "and a test cannot fake a real .exe without a compiler (a .cmd shim is not found). "
+        "Linux CI runs this test through pwsh.",
+    )
     def test_check_ps1_ci_static_propagates_worker_failure_after_flush(self) -> None:
         repo, bin_dir, target_dir, py_log = self._prepare_synthetic_repo()
         check_ps1_copy = repo / "scripts" / "check.ps1"

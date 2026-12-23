@@ -7,12 +7,15 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import stat
+import subprocess
 import sys
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT_PATH = REPO_ROOT / "scripts" / "prune_nextest_archive.py"
@@ -334,7 +337,13 @@ class PruneNextestArchiveTests(unittest.TestCase):
             bin_dir = tmp_path / "bin"
             bin_dir.mkdir()
             args_log = tmp_path / "zstd_args.log"
-            fake_zstd = bin_dir / "zstd"
+            # Windows cannot run an extensionless script: use a .cmd shim around a .py stub.
+            fake_zstd = bin_dir / ("zstd_stub.py" if os.name == "nt" else "zstd")
+            if os.name == "nt":
+                (bin_dir / "zstd.cmd").write_text(
+                    f'@echo off\r\n"{sys.executable}" "%~dp0zstd_stub.py" %*\r\n',
+                    encoding="utf-8",
+                )
             fake_zstd.write_text(
                 "#!/usr/bin/env python3\n"
                 "import sys\n"
@@ -358,10 +367,19 @@ class PruneNextestArchiveTests(unittest.TestCase):
 
             old_path = os.environ.get("PATH", "")
             os.environ["PATH"] = f"{bin_dir}{os.pathsep}{old_path}"
+            real_popen = subprocess.Popen
+
+            def popen_resolving_zstd(cmd, *args, **kwargs):
+                # CreateProcess does not apply PATHEXT, so a bare "zstd" never finds zstd.cmd.
+                if os.name == "nt" and cmd[0] == "zstd":
+                    cmd = [shutil.which("zstd"), *cmd[1:]]
+                return real_popen(cmd, *args, **kwargs)
+
             try:
-                rc = MOD.main(
-                    ["--archive", str(archive_path), "--repo-root", str(REPO_ROOT)]
-                )
+                with mock.patch.object(subprocess, "Popen", popen_resolving_zstd):
+                    rc = MOD.main(
+                        ["--archive", str(archive_path), "--repo-root", str(REPO_ROOT)]
+                    )
             finally:
                 os.environ["PATH"] = old_path
 
