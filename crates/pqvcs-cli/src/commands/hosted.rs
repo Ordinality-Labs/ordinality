@@ -1160,7 +1160,7 @@ mod tests {
 
     impl TempDir {
         fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
+            let path = crate::test_tmp::temp_root().join(format!(
                 "pqvcs-cli-hosted-test-{name}-{}-{}",
                 std::process::id(),
                 hex::encode(ChangeId::random().unwrap().0)

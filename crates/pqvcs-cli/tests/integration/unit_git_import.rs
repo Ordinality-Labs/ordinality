@@ -713,7 +713,8 @@ fn equal_observed_state_records_nothing_and_does_not_start_git() {
         "@echo off\r\necho started>>\"{}\"\r\nexit /b 1\r\n",
         marker.display()
     );
-    let fake = fake_git(&root(&f), "git-no-start", &unix, &windows);
+    let bin_dir = crate::common::lib_fixture::GitTestDir::new_executable("import-no-start");
+    let fake = fake_git(bin_dir.path(), "git-no-start", &unix, &windows);
     env.set("ORD_GIT", &fake);
     import_now(&mut f);
     assert_eq!(f.idx.ops().len(), operations);
