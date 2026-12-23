@@ -327,8 +327,8 @@
     "path": "crates/pqvcs-test-git-shim/Cargo.toml",
     "role": "workspace-member-manifest",
     "required": true,
-    "bytes": 369,
-    "sha384": "sha384:10b24dc723f2b1d2ad30934967e328bbbb4054b7b8259b4f21d639f9280cfc56ad21036c03049dfdaededa4d016618b2",
+    "bytes": 460,
+    "sha384": "sha384:68de419e8b8ef0e8c1ddca3b568ffb4d878c95e57ee73abf96dbc3ec8a85e9f15c813d77ab49b19325769e815b75e03d",
     "notes": "integrator-owned manifest for pqvcs-test-git-shim"
    }
   ]
