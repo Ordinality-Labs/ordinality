@@ -187,6 +187,7 @@ The vector files under `crates/pqvcs-kernel/vectors/` share one text format:
 | `root/log-key-cert.txt` | Log_Key_Certificates and the root digest |
 | `onramp/*.txt` | Artifact_Statements, Signature_Files and Secret_Key containers |
 | `history/tree.txt`, `history/change.txt`, `history/conflict.txt` | M2 Tree, Change and Conflict encodings |
+| `history/conflict-v2.txt` | MultiConflict v2 encodings (`pqvcs/conflict/v2`) |
 | `history/view.txt`, `history/view-v2.txt` | View v1 and tagged View v2 encodings |
 | `history/stored-record.txt`, `history/public-key.txt`, `history/operations.txt` | M2 Stored_Record, Public_Key_File and local operation chains |
 | `history/wc-state.txt` | WC_State local working-copy cache encodings (`pqvcs/wcstate/v1`) |
