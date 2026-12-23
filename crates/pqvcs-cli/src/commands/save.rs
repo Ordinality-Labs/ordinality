@@ -1,10 +1,10 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
 //! 11.3).
 
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use clap::Args;
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -27,12 +27,12 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_view, strip_repo_prefix};
 use crate::keys::current_signer;
-use crate::ops::{record, OpIndex};
+use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::scan::SnapshotReport;
-use crate::wc::tree::{flatten, EmptyDirs};
+use crate::wc::tree::{EmptyDirs, TreeCache};
 
 const CHANGE_PREFIX_CHARS: usize = 8;
 
@@ -77,16 +77,8 @@ fn save_with_terminal(
     key_store: &KeyStore,
     is_terminal: bool,
 ) -> Result<(), CliError> {
-    let (repo_root, config, colocated, signer) = {
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-        let signer = current_signer(&repo, key_store, SystemClock.now())?;
-        (
-            repo.root().to_path_buf(),
-            repo.config().clone(),
-            crate::git::colocate::is_colocated(&repo),
-            signer,
-        )
-    };
+    let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let signer = current_signer(&repo, key_store, SystemClock.now())?;
     let signer_kind = match &signer {
         crate::keys::Signer::Device(_) => crate::hooks::SignerKind::Device,
         crate::keys::Signer::Agent { .. } => crate::hooks::SignerKind::Agent,
@@ -97,14 +89,20 @@ fn save_with_terminal(
         }
         eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
     } else {
-        crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+        let colocated = crate::git::colocate::is_colocated(&repo);
+        if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
+            let repo_root = repo.root().to_path_buf();
+            let config = repo.config().clone();
+            // Drop `repo` and its write lock before running any hook subprocess.
+            drop(repo);
+            crate::hooks::run_pre_save(&repo_root, &config, colocated, signer_kind)?;
+            repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        }
     }
 
     let message = if args.message.is_none() && is_terminal {
         let template = {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
             let mut idx = super::open_index_write(&repo)?;
-            let signer = current_signer(&repo, key_store, SystemClock.now())?;
             let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
             let (report, _) = super::prepare(&repo, &mut idx, &signer, key_store, &include)?;
             print_snapshot_warnings(&report);
@@ -121,34 +119,49 @@ fn save_with_terminal(
                 Some(parent) => Some(load_change(repo.store(), parent)?.tree),
                 None => None,
             };
+            let empty_tree = empty_tree_id(&repo)?;
             let unchanged = match &parent_tree {
                 Some(tree) => current.tree == *tree,
-                None => current.tree == empty_tree_id(&repo)?,
+                None => current.tree == empty_tree,
             };
             if unchanged && !args.allow_empty {
                 return Err(CliError::NothingToSave);
             }
-            let diff = diff_trees(&repo, parent_tree.as_ref(), &current.tree)?;
+            let diff = diff_trees(
+                repo.store(),
+                parent_tree.as_ref(),
+                &current.tree,
+                &empty_tree,
+            )?;
             save_editor_template(&diff)
         };
         // `repo` and its write lock are dropped before spawning the editor.
-        Some(editor::prompt_message(&template)?)
+        drop(repo);
+        let prompted = editor::prompt_message(&template)?;
+        repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        Some(prompted)
     } else {
         args.message.clone()
     };
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = current_signer(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
-    let (proof_path, report, mut bridge) = match &signer {
+    let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
+    let batch = repo.store().batch();
+    let scan = crate::wc::scan::scan_revision_with_store_and_context(
+        &repo,
+        &idx,
+        &include,
+        &batch,
+        Some(&mut bridge),
+    )?;
+    let proof_path = match &signer {
         crate::keys::Signer::Agent { .. } => {
-            let bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
             let intent = message.as_deref().unwrap_or("").as_bytes();
-            let captured = proof::capture_working_copy(
+            let snapshot = proof::capture_scan_with_store(
                 &repo,
                 &idx,
-                &include,
+                &scan,
                 CaptureInput {
                     authority: AuthorityScope {
                         authority_domain: repo.config().repository,
@@ -158,54 +171,89 @@ fn save_with_terminal(
                     signer: &signer,
                     intent,
                 },
+                &batch,
             )
             .map_err(|error| match error {
                 proof::ProofSnapshotError::Cli(error) => error,
                 error => CliError::Proof(error.to_string()),
             })?;
-            let proof_path = create_agent_proof(&repo, &signer, key_store, &captured.snapshot)?;
-            let report = crate::wc::scan::record_scan(&repo, &mut idx, &signer, captured.scan)?;
-            (Some(proof_path), report, bridge)
+            Some(create_agent_proof(
+                &repo, &batch, &signer, key_store, &snapshot,
+            )?)
         }
-        crate::keys::Signer::Device(_) => {
-            let (report, bridge) = super::prepare(&repo, &mut idx, &signer, key_store, &include)?;
-            (None, report, bridge)
+        crate::keys::Signer::Device(_) => None,
+    };
+    print_snapshot_warnings(&scan.report);
+
+    let (view, working_copy_rev, current) = match &scan.changed {
+        Some((snap_view, snap_rev)) => (
+            snap_view.clone(),
+            snap_rev.clone(),
+            load_change(&batch, snap_rev)?,
+        ),
+        None => {
+            let view_id = idx
+                .current_view()
+                .cloned()
+                .ok_or(KernelError::InvalidParams(
+                    "save needs the init operation first",
+                ))?;
+            let view = load_view(repo.store(), &view_id)?;
+            let working_copy_rev = view.working_copy.clone();
+            let current = load_change(repo.store(), &working_copy_rev)?;
+            (view, working_copy_rev, current)
         }
     };
-    print_snapshot_warnings(&report);
-
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "save needs the init operation first",
-        ))?;
-    let view = load_view(repo.store(), &view_id)?;
-    let current = load_change(repo.store(), &view.working_copy)?;
     let parent_tree = match current.parents.first() {
-        Some(parent) => Some(load_change(repo.store(), parent)?.tree),
+        Some(parent) => Some(load_change(&batch, parent)?.tree),
         None => None,
     };
+    let empty_tree = empty_tree_id(&repo)?;
     let unchanged = match &parent_tree {
         Some(tree) => current.tree == *tree,
-        None => current.tree == empty_tree_id(&repo)?,
+        None => current.tree == empty_tree,
     };
     if unchanged && !args.allow_empty {
+        drop(batch);
         return Err(CliError::NothingToSave);
     }
 
-    let diff = diff_trees(&repo, parent_tree.as_ref(), &current.tree)?;
+    let diff = diff_trees(&batch, parent_tree.as_ref(), &current.tree, &empty_tree)?;
     let description = message.as_deref().unwrap_or("").as_bytes().to_vec();
-    let recorded = record_save_commit(
+    let now = SystemClock.now();
+    let (described, next, next_view) = stage_save_objects_in_batch(
         &repo,
-        &mut idx,
-        &signer,
+        &idx,
+        &batch,
         &view,
-        &view.working_copy,
+        &working_copy_rev,
         &current,
         &description,
+        now,
     )?;
-    let op = recorded.op;
+    batch.finish()?;
+
+    let save_created = [described, next];
+    let mut pending_ops = Vec::with_capacity(2);
+    if let Some((ref snap_view, ref snap_rev)) = scan.changed {
+        pending_ops.push(PendingOp {
+            op_type: op_type::SNAPSHOT,
+            view: snap_view,
+            created: std::slice::from_ref(snap_rev),
+            second_input: None,
+        });
+    }
+    pending_ops.push(PendingOp {
+        op_type: op_type::SAVE,
+        view: &next_view,
+        created: &save_created,
+        second_input: None,
+    });
+    let op_ids = record_batch(&repo, &mut idx, &signer, &pending_ops)?;
+    let op = op_ids
+        .last()
+        .cloned()
+        .ok_or(KernelError::InvalidParams("save recorded no operation"))?;
 
     let short_id: String = current
         .id
@@ -228,7 +276,15 @@ fn save_with_terminal(
         text.push_str(&path.display().to_string());
     }
     text.push('\n');
-    write_stdout(&text)
+    let persist_wc_state = || -> Result<(), CliError> {
+        if scan.changed.is_some() || scan.save_state {
+            scan.state.save(&repo)?;
+        }
+        bridge.set_wc_state(scan.state);
+        Ok(())
+    };
+    persist_wc_state()
+        .and_then(|()| write_stdout(&text))
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -243,45 +299,29 @@ struct TreeDiffSummary {
 }
 
 fn diff_trees(
-    repo: &Repo,
+    store: &dyn ObjectStore,
     parent_tree_id: Option<&ObjectId>,
     current_tree_id: &ObjectId,
+    empty_tree_id: &ObjectId,
 ) -> Result<TreeDiffSummary, CliError> {
-    let parent_tree = match parent_tree_id {
-        Some(id) => load_tree(repo, id)?,
-        None => Tree::empty(),
+    let mut cache = TreeCache::new(store);
+    let old_root = match parent_tree_id {
+        Some(id) => id,
+        None => {
+            cache.insert(empty_tree_id.clone(), Rc::new(Tree::empty()));
+            empty_tree_id
+        }
     };
-    let current_tree = load_tree(repo, current_tree_id)?;
-    let mut parent_entries = BTreeMap::new();
-    flatten(
-        repo.store(),
-        &parent_tree,
-        &mut parent_entries,
-        None,
-        EmptyDirs::Omit,
-    )?;
-    let mut current_entries = BTreeMap::new();
-    flatten(
-        repo.store(),
-        &current_tree,
-        &mut current_entries,
-        None,
-        EmptyDirs::Omit,
-    )?;
-
+    let diff = cache.diff_trees_with(old_root, current_tree_id, EmptyDirs::Omit)?;
     let mut added = Vec::new();
     let mut modified = Vec::new();
     let mut deleted = Vec::new();
-    for (path, cur_entry) in &current_entries {
-        match parent_entries.get(path) {
-            None => added.push(path.clone()),
-            Some(prev_entry) if prev_entry != cur_entry => modified.push(path.clone()),
-            Some(_) => {}
-        }
-    }
-    for path in parent_entries.keys() {
-        if !current_entries.contains_key(path) {
-            deleted.push(path.clone());
+    for (path, entry) in diff {
+        match (entry.old, entry.new) {
+            (None, Some(_)) => added.push(path),
+            (Some(_), Some(_)) => modified.push(path),
+            (Some(_), None) => deleted.push(path),
+            (None, None) => {}
         }
     }
     Ok(TreeDiffSummary {
@@ -314,9 +354,10 @@ fn save_editor_template(diff: &TreeDiffSummary) -> String {
 }
 
 /// Creates the exact device warrant and delegated action attachment for one
-/// agent save, then stores both signed records in the ordinary object store.
+/// agent save, then stages the signed warrant in `store`.
 fn create_agent_proof(
     repo: &Repo,
+    store: &dyn ObjectStore,
     signer: &crate::keys::Signer,
     key_store: &KeyStore,
     snapshot: &proof::ProofSnapshot,
@@ -441,9 +482,9 @@ fn create_agent_proof(
         },
     )
     .map_err(|error| CliError::Proof(error.to_string()))?;
-    // Store the validated device-signed ACW before the save records its
-    // reference in the agent authorization evidence.
-    repo.store().put(&signed_warrant.payload)?;
+    // Stage the validated device-signed ACW in the caller's store/batch before
+    // the save commits its reference in the agent authorization evidence.
+    store.put(&signed_warrant.payload)?;
     Ok(repo.store().object_path(&warrant_object))
 }
 
@@ -456,8 +497,35 @@ pub struct RecordedSave {
     pub now: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
+fn stage_save_objects_in_batch(
+    repo: &Repo,
+    idx: &OpIndex,
+    store: &dyn ObjectStore,
+    view: &View,
+    base_revision: &ObjectId,
+    current: &Change,
+    description: &[u8],
+    now: u64,
+) -> Result<(ObjectId, ObjectId, View), CliError> {
+    let attached = attached_sync_point_branch(repo, idx)?;
+    let described_change = Change {
+        id: current.id,
+        parents: current.parents.clone(),
+        predecessors: vec![base_revision.clone()],
+        tree: current.tree.clone(),
+        description: description.to_vec(),
+        time: now,
+    };
+    let described = store.put(&described_change.encode()?)?;
+    let (next, next_view) =
+        stage_saved_revision(store, view, &described, &described_change, &attached, now)?;
+    Ok((described, next, next_view))
+}
+
 /// Records the described save change, advances the resolved attached branch
-/// (or `main`), and appends `op_type::SAVE`.
+/// (or `main`), flushes staged objects in a single batch, and appends
+/// `op_type::SAVE`.
 pub fn record_save_commit(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -468,16 +536,28 @@ pub fn record_save_commit(
     description: &[u8],
 ) -> Result<RecordedSave, CliError> {
     let now = SystemClock.now();
-    let described_change = Change {
-        id: current.id,
-        parents: current.parents.clone(),
-        predecessors: vec![base_revision.clone()],
-        tree: current.tree.clone(),
-        description: description.to_vec(),
-        time: now,
-    };
-    let described = repo.store().put(&described_change.encode()?)?;
-    record_saved_revision(repo, idx, signer, view, &described, &described_change, now)
+    let (described, next, next_view) = repo.with_store_batch(|batch| {
+        stage_save_objects_in_batch(
+            repo,
+            idx,
+            batch,
+            view,
+            base_revision,
+            current,
+            description,
+            now,
+        )
+    })?;
+    let op = record(
+        repo,
+        idx,
+        signer,
+        op_type::SAVE,
+        &next_view,
+        &[described, next],
+        None,
+    )?;
+    Ok(RecordedSave { op, now })
 }
 
 /// Advances the resolved attached branch (or `main`) to an already-persisted
@@ -492,26 +572,9 @@ pub(super) fn record_saved_revision(
     now: u64,
 ) -> Result<RecordedSave, CliError> {
     let attached = attached_sync_point_branch(repo, idx)?;
-    let batch = repo.store().batch();
-    let next_change = Change {
-        id: ChangeId::random()?,
-        parents: vec![saved_revision.clone()],
-        predecessors: Vec::new(),
-        tree: saved_change.tree.clone(),
-        description: Vec::new(),
-        time: now,
-    };
-    let next = batch.put(&next_change.encode()?)?;
-
-    let branch = branch_to_move(view, saved_change.parents.first(), &attached);
-    let mut branches = view.branches().to_vec();
-    if let Some(branch) = branch {
-        branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
-        branches.push((branch, saved_revision.clone()));
-    }
-    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
-    batch.put(&next_view.encode()?)?;
-    batch.finish()?;
+    let (next, next_view) = repo.with_store_batch(|batch| {
+        stage_saved_revision(batch, view, saved_revision, saved_change, &attached, now)
+    })?;
     let op = record(
         repo,
         idx,
@@ -522,6 +585,35 @@ pub(super) fn record_saved_revision(
         None,
     )?;
     Ok(RecordedSave { op, now })
+}
+
+fn stage_saved_revision(
+    store: &dyn ObjectStore,
+    view: &View,
+    saved_revision: &ObjectId,
+    saved_change: &Change,
+    attached: &SyncPointBranch,
+    now: u64,
+) -> Result<(ObjectId, View), CliError> {
+    let next_change = Change {
+        id: ChangeId::random()?,
+        parents: vec![saved_revision.clone()],
+        predecessors: Vec::new(),
+        tree: saved_change.tree.clone(),
+        description: Vec::new(),
+        time: now,
+    };
+    let next = store.put(&next_change.encode()?)?;
+
+    let branch = branch_to_move(view, saved_change.parents.first(), attached);
+    let mut branches = view.branches().to_vec();
+    if let Some(branch) = branch {
+        branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
+        branches.push((branch, saved_revision.clone()));
+    }
+    let next_view = View::new_with_tags(next.clone(), branches, view.tags().to_vec())?;
+    store.put(&next_view.encode()?)?;
+    Ok((next, next_view))
 }
 
 /// Branch resolution state from a colocated Git sync point.
@@ -603,10 +695,6 @@ pub(crate) fn branch_to_move(
         }
         SyncPointBranch::DefaultMain => follows(b"main").then(|| b"main".to_vec()),
     }
-}
-
-fn load_tree(repo: &Repo, id: &ObjectId) -> Result<Tree, CliError> {
-    Ok(Tree::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
 }
 
 fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
@@ -730,130 +818,4 @@ fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn strip_repo_prefix_verifies_root_identity() {
-        let f = crate::ops::test_support::fixture();
-        let base = f.repo.root();
-        let repo_root = base.join("Repo");
-        std::fs::create_dir(&repo_root).unwrap();
-
-        let same_case = repo_root.join("a.txt");
-        assert_eq!(
-            strip_repo_prefix(&same_case, &repo_root, false),
-            Some(Path::new("a.txt"))
-        );
-
-        let other_case_root = base.join("repo");
-        let other_case_file = other_case_root.join("a.txt");
-        let same_dir = std::fs::canonicalize(&other_case_root)
-            .ok()
-            .zip(std::fs::canonicalize(&repo_root).ok())
-            .is_some_and(|(a, b)| a == b);
-        if same_dir {
-            assert_eq!(
-                strip_repo_prefix(&other_case_file, &repo_root, true),
-                Some(Path::new("a.txt"))
-            );
-            assert_eq!(strip_repo_prefix(&other_case_file, &repo_root, false), None);
-        } else {
-            std::fs::create_dir(&other_case_root).unwrap();
-            assert_eq!(strip_repo_prefix(&other_case_root, &repo_root, true), None);
-            assert_eq!(strip_repo_prefix(&other_case_file, &repo_root, true), None);
-        }
-    }
-
-    fn branch_view(entries: &[(&[u8], u8)]) -> View {
-        use pqvcs_kernel::hash::HashAlgorithm;
-
-        let id = |tag: u8| ObjectId::of_encoded(HashAlgorithm::Sha384, &[tag]);
-        let branches = entries
-            .iter()
-            .map(|(name, tag)| (name.to_vec(), id(*tag)))
-            .collect();
-        View::new(id(99), branches).unwrap()
-    }
-
-    fn branch_id(tag: u8) -> ObjectId {
-        use pqvcs_kernel::hash::HashAlgorithm;
-
-        ObjectId::of_encoded(HashAlgorithm::Sha384, &[tag])
-    }
-
-    #[test]
-    fn save_prefers_an_attached_branch_at_the_parent() {
-        let view = branch_view(&[(b"main", 1), (b"topic", 1)]);
-        assert_eq!(
-            branch_to_move(
-                &view,
-                Some(&branch_id(1)),
-                &SyncPointBranch::Attached {
-                    name: b"topic".to_vec(),
-                    fallback_to_main: true,
-                }
-            ),
-            Some(b"topic".to_vec())
-        );
-    }
-
-    #[test]
-    fn save_falls_back_to_main_when_the_attached_branch_is_not_at_the_parent() {
-        let view = branch_view(&[(b"main", 1), (b"topic", 2)]);
-        assert_eq!(
-            branch_to_move(
-                &view,
-                Some(&branch_id(1)),
-                &SyncPointBranch::Attached {
-                    name: b"topic".to_vec(),
-                    fallback_to_main: true,
-                }
-            ),
-            Some(b"main".to_vec())
-        );
-        assert_eq!(
-            branch_to_move(
-                &view,
-                Some(&branch_id(1)),
-                &SyncPointBranch::Attached {
-                    name: b"topic".to_vec(),
-                    fallback_to_main: false,
-                }
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn save_keeps_the_main_rule_for_default_main_and_leaves_main_unchanged_when_detached() {
-        let view = branch_view(&[(b"main", 1)]);
-        assert_eq!(
-            branch_to_move(&view, Some(&branch_id(1)), &SyncPointBranch::DefaultMain),
-            Some(b"main".to_vec())
-        );
-        assert_eq!(
-            branch_to_move(&view, Some(&branch_id(2)), &SyncPointBranch::DefaultMain),
-            None
-        );
-        assert_eq!(
-            branch_to_move(
-                &view,
-                Some(&branch_id(1)),
-                &SyncPointBranch::Attached {
-                    name: b"topic".to_vec(),
-                    fallback_to_main: true,
-                }
-            ),
-            Some(b"main".to_vec())
-        );
-        assert_eq!(
-            branch_to_move(&view, Some(&branch_id(1)), &SyncPointBranch::Detached),
-            None
-        );
-        assert_eq!(
-            branch_to_move(&branch_view(&[]), None, &SyncPointBranch::Detached),
-            None
-        );
-    }
-}
+mod tests;

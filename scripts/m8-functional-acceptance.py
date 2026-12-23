@@ -413,8 +413,8 @@ def main():
             })
             test_started = time.monotonic()
             test = run([
-                "cargo", "test", "--locked", "-p", "pqvcs-hosted-service", "--test", "m8_functional_acceptance",
-                "--", "--ignored", "--test-threads=1", "--nocapture",
+                "cargo", "test", "--locked", "-p", "pqvcs-hosted-service", "--test", "integration",
+                "m8_functional_acceptance::", "--", "--ignored", "--test-threads=1", "--nocapture",
             ], env=test_env)
             test_seconds = round(time.monotonic() - test_started, 3)
             test_code = test.returncode

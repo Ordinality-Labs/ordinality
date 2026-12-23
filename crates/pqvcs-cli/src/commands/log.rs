@@ -20,7 +20,7 @@
 //! This command reads; it does not verify. A tampered Operation_Log can name
 //! a signer it was not signed by, and `ord verify` is what finds that.
 
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, IsTerminal, Read};
@@ -31,7 +31,9 @@ use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{default_composite_algorithm, KeyId, Profile, SigAlgorithm};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{parse_commit_body, GitSyncRecord, Origin};
+#[cfg(test)]
+use pqvcs_kernel::git::GitSyncRecord;
+use pqvcs_kernel::git::{parse_commit_body, Origin};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
@@ -65,9 +67,10 @@ use crate::wc::tree::{EmptyDirs, TreeCache};
 mod format;
 mod topo;
 
+pub(super) use format::render_git_operation;
 use format::{
-    classify_node, collect_conflicts, empty_format_output, render_export_format,
-    render_local_operation, resolve_render_options, ExportInput,
+    changed_git_refs, classify_node, collect_conflicts, empty_format_output, normalize_op_type,
+    render_export_format, render_local_operation, resolve_render_options, ExportInput,
 };
 pub use format::{GraphStyleArg, LogFormat};
 
@@ -272,13 +275,13 @@ struct RevisionQuery<'a> {
     paths: &'a [Vec<Vec<u8>>],
 }
 
-struct OpsQuery<'a> {
-    limit: usize,
-    op_type: Option<&'a str>,
-    author: Option<&'a str>,
-    since_ms: Option<u64>,
-    until_ms: Option<u64>,
-    reverse: bool,
+pub(super) struct OpsQuery<'a> {
+    pub(super) limit: usize,
+    pub(super) op_type: Option<&'a str>,
+    pub(super) author: Option<&'a str>,
+    pub(super) since_ms: Option<u64>,
+    pub(super) until_ms: Option<u64>,
+    pub(super) reverse: bool,
 }
 
 /// What an Operation type is called in listings.
@@ -386,12 +389,12 @@ struct ObservedIdentity {
     committer: Vec<u8>,
 }
 
-struct GitOperationInfo {
-    commits: usize,
+pub(super) struct GitOperationInfo {
+    pub(super) commits: usize,
     /// Refs that differ from the previous Git_Sync_Record. A record holds
     /// every live ref, so this includes moves made in Git, not only the
     /// ref updates this Operation applied.
-    refs_since_previous_sync: Vec<Vec<u8>>,
+    pub(super) refs_since_previous_sync: Vec<Vec<u8>>,
 }
 
 struct GitMetadata {
@@ -400,7 +403,7 @@ struct GitMetadata {
     /// Git author and committer claims for Git_Observed_Revisions.
     observed: HashMap<ObjectId, ObservedIdentity>,
     /// Import/export information by Operation position.
-    git_operations: HashMap<usize, GitOperationInfo>,
+    pub(super) git_operations: HashMap<usize, GitOperationInfo>,
 }
 
 /// A repository opened for listing: the replayed Operation_Log, plus what
@@ -520,6 +523,16 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         self.git
             .as_ref()
             .ok_or(CliError::GitData("git metadata not loaded"))
+    }
+
+    pub(super) fn git_operation_info(
+        &mut self,
+        op: &IndexedOp,
+    ) -> Result<Option<&GitOperationInfo>, CliError> {
+        if !matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
+            return Ok(None);
+        }
+        Ok(self.ensure_git_metadata()?.git_operations.get(&op.position))
     }
 
     /// Revisions matching `query` in deterministic topological DAG order,
@@ -1020,7 +1033,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// Matching Operations, newest first (or oldest first with `--reverse`),
     /// at most `query.limit`.
-    fn operations(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
+    pub(super) fn operations(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
         let want_op_type = query.op_type.map(normalize_op_type);
         let author_needle = query.author.map(str::to_lowercase);
         let mut tree_cache = TreeCache::new(self.repo.store());
@@ -1340,7 +1353,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// The workload ID of the Delegation `op` names, read from the run's
     /// `delegation` file, if that file is the one `op` names.
-    fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
+    pub(super) fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
         if let Some(known) = self.workloads.get(run) {
             return known.clone();
         }
@@ -1526,15 +1539,6 @@ impl<S: ObjectStore> RevsetContext for Listing<'_, S> {
         }
         Ok(Some(fields))
     }
-}
-
-fn normalize_op_type(raw: &str) -> String {
-    raw.trim()
-        .to_ascii_lowercase()
-        .replace(['_', '-'], " ")
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[derive(Clone, Copy)]
@@ -1761,69 +1765,6 @@ fn revision_file_details(
     }
 
     Ok(lines)
-}
-
-/// The refs whose state differs between the previous Git sync and `current`.
-/// `HEAD` is included as a Managed_Ref. Without a previous sync, everything
-/// the first record holds changed from nothing. Records hold every live ref,
-/// so this is not limited to refs the Operation itself updated.
-fn changed_git_refs(previous: Option<&GitSyncRecord>, current: &GitSyncRecord) -> Vec<Vec<u8>> {
-    let before: BTreeMap<&[u8], _> = previous.map_or_else(BTreeMap::new, |sync| {
-        sync.refs()
-            .iter()
-            .map(|(name, id)| (name.as_slice(), id))
-            .collect()
-    });
-    let after: BTreeMap<&[u8], _> = current
-        .refs()
-        .iter()
-        .map(|(name, id)| (name.as_slice(), id))
-        .collect();
-    let mut refs: Vec<Vec<u8>> = after
-        .iter()
-        .filter(|(name, id)| before.get(*name) != Some(*id))
-        .map(|(name, _)| (*name).to_vec())
-        .chain(
-            before
-                .keys()
-                .filter(|name| !after.contains_key(*name))
-                .map(|name| (*name).to_vec()),
-        )
-        .collect();
-    refs.sort();
-    if previous.is_none_or(|sync| sync.head != current.head) {
-        let mut out = vec![b"HEAD".to_vec()];
-        out.extend(refs);
-        out
-    } else {
-        refs
-    }
-}
-
-fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
-    let verb = if op_type_value == op_type::GIT_IMPORT {
-        "imported"
-    } else {
-        "exported"
-    };
-    let commits = if info.commits == 1 {
-        "commit"
-    } else {
-        "commits"
-    };
-    let refs = if info.refs_since_previous_sync.is_empty() {
-        "none".to_owned()
-    } else {
-        info.refs_since_previous_sync
-            .iter()
-            .map(|name| escape(name))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    format!(
-        "{} {} {}; ref changes since previous sync: {}",
-        verb, info.commits, commits, refs
-    )
 }
 
 /// The decoded [`DelegationRecord`] in `.ord/runs/<run>/delegation`, only if

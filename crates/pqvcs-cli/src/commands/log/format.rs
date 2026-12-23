@@ -1,17 +1,19 @@
 //! Display options, DAG export assembly, and local-operation summaries for `ord log`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use clap::ValueEnum;
 use pqvcs_kernel::encoding::Canonical;
+use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
+use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
 use super::super::log_export::{self, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
-use super::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
+use super::{hex_prefix, prefix, GitOperationInfo, CHANGE_PREFIX, HEX_PREFIX};
 use crate::display::escape;
 use crate::ops::OpIndex;
 use crate::repo::Repo;
@@ -186,4 +188,79 @@ pub(super) fn render_local_operation(
         summary.push_str(&escape(&change.description));
     }
     Some(summary)
+}
+
+pub(super) fn normalize_op_type(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The refs whose state differs between the previous Git sync and `current`.
+/// `HEAD` is included as a Managed_Ref. Without a previous sync, everything
+/// the first record holds changed from nothing. Records hold every live ref,
+/// so this is not limited to refs the Operation itself updated.
+pub(super) fn changed_git_refs(
+    previous: Option<&GitSyncRecord>,
+    current: &GitSyncRecord,
+) -> Vec<Vec<u8>> {
+    let before: BTreeMap<&[u8], _> = previous.map_or_else(BTreeMap::new, |sync| {
+        sync.refs()
+            .iter()
+            .map(|(name, id)| (name.as_slice(), id))
+            .collect()
+    });
+    let after: BTreeMap<&[u8], _> = current
+        .refs()
+        .iter()
+        .map(|(name, id)| (name.as_slice(), id))
+        .collect();
+    let mut refs: Vec<Vec<u8>> = after
+        .iter()
+        .filter(|(name, id)| before.get(*name) != Some(*id))
+        .map(|(name, _)| (*name).to_vec())
+        .chain(
+            before
+                .keys()
+                .filter(|name| !after.contains_key(*name))
+                .map(|name| (*name).to_vec()),
+        )
+        .collect();
+    refs.sort();
+    if previous.is_none_or(|sync| sync.head != current.head) {
+        let mut out = vec![b"HEAD".to_vec()];
+        out.extend(refs);
+        out
+    } else {
+        refs
+    }
+}
+
+pub(crate) fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) -> String {
+    let verb = if op_type_value == op_type::GIT_IMPORT {
+        "imported"
+    } else {
+        "exported"
+    };
+    let commits = if info.commits == 1 {
+        "commit"
+    } else {
+        "commits"
+    };
+    let refs = if info.refs_since_previous_sync.is_empty() {
+        "none".to_owned()
+    } else {
+        info.refs_since_previous_sync
+            .iter()
+            .map(|name| escape(name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    format!(
+        "{} {} {}; ref changes since previous sync: {}",
+        verb, info.commits, commits, refs
+    )
 }

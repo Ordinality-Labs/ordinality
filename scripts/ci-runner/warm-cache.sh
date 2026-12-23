@@ -18,4 +18,9 @@ trap 'sccache --stop-server || true' EXIT
 cargo fetch --locked
 cargo deny fetch db
 scripts/check.sh --compile-only
+# Cover Linux CI lane targets and feature sets omitted by check.sh --compile-only.
+cargo build --locked -p pqvcs-e5-test-adapter
+cargo build --locked -p pqvcs-feature-qualification-adapter
+cargo nextest run --locked --no-run --profile ci -p pqvcs-cli --features fault-injection --test fault_integration
+cargo test --locked --no-run -p pqvcs-cli --lib --features hosted-client
 sccache --show-stats

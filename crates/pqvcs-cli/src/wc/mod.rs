@@ -12,6 +12,7 @@ pub mod portable;
 pub mod scan;
 pub mod state;
 pub(crate) mod tree;
+mod tree_empty_diff;
 mod tree_inspect;
 pub mod tree_merge;
 

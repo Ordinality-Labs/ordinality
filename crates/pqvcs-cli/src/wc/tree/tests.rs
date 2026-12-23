@@ -1183,6 +1183,38 @@ fn splice_matches_build_tree_and_only_reads_and_writes_ancestors() {
 }
 
 #[test]
+fn build_tree_enforces_tree_budget_depth_limit() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let mut deep_path = Vec::new();
+    for i in 0..MAX_DEPTH {
+        if i > 0 {
+            deep_path.push(b'/');
+        }
+        deep_path.push(b'a');
+    }
+    deep_path.extend_from_slice(b"/leaf.txt");
+
+    let mut entries = BTreeMap::new();
+    entries.insert(
+        deep_path,
+        Entry {
+            kind: EntryKind::File,
+            target: ObjectId::of_encoded(HashAlgorithm::Sha384, b"leaf"),
+        },
+    );
+    let err = build_tree(&store, &entries).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CliError::Kernel(KernelError::Decode(DecodeError::InvalidValue {
+                field: "working-copy tree depth limit",
+            }))
+        ),
+        "expected depth limit error, got {err:?}"
+    );
+}
+
+#[test]
 fn diff_from_empty_with_omit_matches_flatten_omit() {
     let store = MemoryStore::new(HashAlgorithm::Sha384);
     let empty_dir = put_tree(&store, Vec::new());

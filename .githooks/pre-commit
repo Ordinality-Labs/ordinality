@@ -79,6 +79,13 @@ run_automation_tests_for_staged_paths() {
     printf '%s\n' "$staged_files" | without_hook_git_environment "$python_bin" scripts/automation/run_tests.py --paths-stdin
 }
 
+is_windows_host() {
+    case "$(uname -s 2>/dev/null || printf '%s' "${OS:-}")" in
+        MINGW*|MSYS*|CYGWIN*|Windows_NT) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
 # Fail open by default so initial commits, detached HEAD, or classification
 # errors never silently skip a required guardrail.
 rust=true
@@ -95,6 +102,8 @@ if git rev-parse --verify HEAD >/dev/null 2>&1 \
         && [ -n "$staged_files" ]; then
         if scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
             parsed_rust=""
+            parsed_linux_rust=""
+            parsed_windows_rust=""
             parsed_deps=""
             parsed_action_pins=""
             parsed_automation=""
@@ -102,6 +111,8 @@ if git rev-parse --verify HEAD >/dev/null 2>&1 \
             for line in $scope_out; do
                 case "$line" in
                     rust=true|rust=false) parsed_rust="${line#rust=}" ;;
+                    linux_rust=true|linux_rust=false) parsed_linux_rust="${line#linux_rust=}" ;;
+                    windows_rust=true|windows_rust=false) parsed_windows_rust="${line#windows_rust=}" ;;
                     deps=true|deps=false) parsed_deps="${line#deps=}" ;;
                     action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
                     automation=true|automation=false) parsed_automation="${line#automation=}" ;;
@@ -109,7 +120,11 @@ if git rev-parse --verify HEAD >/dev/null 2>&1 \
                 esac
             done
             if [ -n "$parsed_rust" ] && [ -n "$parsed_deps" ] && [ -n "$parsed_action_pins" ] && [ -n "$parsed_automation" ] && [ -n "$parsed_m8_lab" ]; then
-                rust="$parsed_rust"
+                if is_windows_host; then
+                    rust="${parsed_windows_rust:-$parsed_rust}"
+                else
+                    rust="${parsed_linux_rust:-$parsed_rust}"
+                fi
                 deps="$parsed_deps"
                 action_pins="$parsed_action_pins"
                 automation="$parsed_automation"
