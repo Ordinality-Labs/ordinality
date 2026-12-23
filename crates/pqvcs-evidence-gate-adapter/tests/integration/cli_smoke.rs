@@ -6,7 +6,7 @@
 //! this binary covers argument parsing, `--help`, pass paths, exit code 1
 //! failures, and exit code 7 for external-pending public-release packets.
 
-mod common;
+use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
