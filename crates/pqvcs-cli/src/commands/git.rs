@@ -179,7 +179,7 @@ fn mapping(args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let mapping = crate::git::mapping::load_read_only(&repo, &idx)?;
-    crate::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
+    pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
     let mut entries: Vec<(String, String)> = mapping
         .commits()
         .map(|(git, revision)| (hex::encode(git.bytes()), revision.render()))

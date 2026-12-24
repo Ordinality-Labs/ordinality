@@ -158,7 +158,7 @@ pub(crate) fn load_with_format(
 /// or when the cache is missing, outdated, uses an older format version, or
 /// fails header validation (in which case callers should fall back to full
 /// mapping loading).
-pub fn load_cached_sync_point(
+pub(crate) fn load_cached_sync_point(
     repo: &Repo,
     idx: &OpIndex,
 ) -> Result<Option<GitSyncRecord>, CliError> {
