@@ -90,10 +90,12 @@ codegen-units = 1
 # Line-tables-only keeps file/line info for panic backtraces while skipping full
 # DWARF variable info; set CARGO_PROFILE_DEV_DEBUG=2 when attaching a debugger
 # to inspect locals.
-# On Linux, scripts/cargo-env.sh exports CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked
-# and CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=unpacked when unset (override with `=off`
-# for embedded DWARF); split-debuginfo is intentionally not set here because
-# Windows MSVC only supports `packed` and Windows GNU only supports `off`.
+# On x86_64-unknown-linux-gnu, .cargo/config.toml enables
+# `-C split-debuginfo=unpacked` for direct Cargo runs, and scripts/cargo-env.sh
+# exports CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked and
+# CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=unpacked when unset (override with `=off`
+# for embedded DWARF); split-debuginfo is intentionally not set globally here
+# because Windows MSVC only supports `packed` and Windows GNU only supports `off`.
 [profile.dev]
 debug = "line-tables-only"
 debug-assertions = true
