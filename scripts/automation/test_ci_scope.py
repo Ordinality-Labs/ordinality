@@ -1393,8 +1393,8 @@ class CiScopeTest(unittest.TestCase):
             ([".github/workflows/bencher.yml"], ["test_workflow_concurrency"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
             (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks"]),
-            ([".githooks/pre-commit"], ["test_githooks"]),
-            (["scripts/cargo-env.sh"], ["test_githooks"]),
+            ([".githooks/pre-commit"], ["test_githooks", "test_githooks_zero_diff"]),
+            (["scripts/cargo-env.sh"], ["test_cargo_env", "test_githooks"]),
             (
                 ["scripts/check.sh"],
                 [

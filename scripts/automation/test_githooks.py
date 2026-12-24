@@ -1415,6 +1415,91 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("use 'ord' instead", push_res.stderr)
         self.assertFalse(check_log.exists())
 
+    def test_pre_push_scopes_naming_guard_to_rev_range_and_falls_back_when_required(self):
+        self.init_hook_repo(cargo_env_fails=True, real_m8_lab=True)
+        bin_dir = self.make_cargo_stubs()
+        write_executable(bin_dir / "pwsh", "#!/bin/sh\nprintf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n")
+        check_log, args_log = self.tmp_root / "check.log", self.tmp_root / "naming_args.log"
+        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log, HOOK_TEST_NAMING_ARGS_LOG=args_log)
+
+        def commit(rel, content, msg):
+            write_text(self.repo / rel, content)
+            git(self.repo, "add", rel)
+            git(self.repo, "commit", "-m", msg)
+            return git(self.repo, "rev-parse", "HEAD")
+
+        def run_and_pop_args(stdin_text, hook_env=env):
+            res = self.run_hook(".githooks/pre-push", hook_env, stdin_text, "origin")
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            lines = args_log.read_text(encoding="utf-8").splitlines()
+            args_log.unlink()
+            return lines
+
+        stub = (
+            "import json, os, sys\n"
+            "with open(os.environ['HOOK_TEST_NAMING_ARGS_LOG'], 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        )
+        base_sha = commit("scripts/naming-guard.py", stub, "install arg stub")
+        doc_sha = commit("docs/doc-only.md", "clean docs\n", "docs update")
+        git(self.repo, "checkout", "-b", "side-docs", base_sha)
+        side_sha = commit("docs/side-doc.md", "clean side\n", "side docs")
+        git(self.repo, "checkout", "main")
+
+        # Docs-only and multi-ref pushes pass repeatable --rev-range args.
+        self.assertEqual(
+            run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n"),
+            [f'["--rev-range", "{base_sha}..{doc_sha}"]'],
+        )
+        self.assertEqual(
+            run_and_pop_args(
+                f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n"
+                f"refs/heads/side-docs {side_sha} refs/heads/side-docs {base_sha}\n"
+            ),
+            [f'["--rev-range", "{base_sha}..{doc_sha}", "--rev-range", "{base_sha}..{side_sha}"]'],
+        )
+
+        # ORD_FULL_PREPUSH=1, fail-open new branch, detached HEAD, and baseline/script edits fall back.
+        full_env = {**env, "ORD_FULL_PREPUSH": "1"}
+        self.assertEqual(run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n", full_env), ["[]"])
+        self.assertEqual(run_and_pop_args(f"refs/heads/new-br {doc_sha} refs/heads/new-br {ZERO_OID}\n"), ["[]"])
+        git(self.repo, "checkout", "--detach", doc_sha)
+        self.assertEqual(run_and_pop_args(f"refs/heads/main {doc_sha} refs/heads/main {base_sha}\n"), ["[]"])
+        git(self.repo, "checkout", "main")
+        base_edit = commit("scripts/naming-guard-baseline.json", '{"schema_version": 1, "brand_exemptions": {}, "files": {}}\n', "baseline")
+        self.assertEqual(run_and_pop_args(f"refs/heads/main {base_edit} refs/heads/main {doc_sha}\n"), ["[]"])
+        script_edit = commit("scripts/naming-guard.py", stub + "# touch\n", "script")
+        self.assertEqual(run_and_pop_args(f"refs/heads/main {script_edit} refs/heads/main {base_edit}\n"), ["[]"])
+
+        # End-to-end with real naming-guard.py: untouched legacy file is skipped on docs-only push,
+        # caught on baseline edit / detached HEAD, and newly introduced legacy tokens fail scoped push.
+        shutil.copy2(ROOT / "scripts" / "naming-guard.py", self.repo / "scripts" / "naming-guard.py")
+        write_text(self.repo / "docs" / "preexisting.md", f"preexisting: {LEGACY_WORD}\n")
+        git(self.repo, "add", "scripts/naming-guard.py", "docs/preexisting.md")
+        git(self.repo, "commit", "-m", "real guard and preexisting legacy")
+        real_base = git(self.repo, "rev-parse", "HEAD")
+        real_clean = commit("docs/clean-push.md", "clean .ord doc\n", "clean doc")
+
+        scoped_pass = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n", "origin")
+        self.assertEqual(scoped_pass.returncode, 0, scoped_pass.stdout + scoped_pass.stderr)
+        self.assertIn("Naming guard passed (1 changed files checked).", scoped_pass.stdout)
+
+        real_bad = commit("docs/new-legacy.md", f"introduced: {LEGACY_DOT}\n", "introduce legacy")
+        scoped_fail = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {real_bad} refs/heads/main {real_clean}\n", "origin")
+        self.assertNotEqual(scoped_fail.returncode, 0)
+        self.assertIn("docs/new-legacy.md:1:", scoped_fail.stderr)
+
+        git(self.repo, "reset", "--hard", real_clean)
+        real_bl = commit("scripts/naming-guard-baseline.json", '{"schema_version": 1, "brand_exemptions": {}, "files": {"docs/other.md": 1}}\n', "edit baseline")
+        bl_fail = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {real_bl} refs/heads/main {real_clean}\n", "origin")
+        self.assertNotEqual(bl_fail.returncode, 0)
+        self.assertIn("docs/preexisting.md:1:", bl_fail.stderr)
+
+        git(self.repo, "checkout", "--detach", real_clean)
+        det_fail = self.run_hook(".githooks/pre-push", env, f"refs/heads/main {real_clean} refs/heads/main {real_base}\n", "origin")
+        self.assertNotEqual(det_fail.returncode, 0)
+        self.assertIn("docs/preexisting.md:1:", det_fail.stderr)
+
     def test_pre_commit_scopes_rustfmt_to_staged_rs_files_including_spaces(self):
         self.init_hook_repo()
         write_text(
@@ -2430,14 +2515,22 @@ class GitHooksTest(unittest.TestCase):
         self.assertNotIn("-Worker", full_log_text)
         _ = base_sha
 
-    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
-    def test_check_sh_worker_scopes_static_firewall_clippy_and_handles_deleted_and_fail_closed(self):
+    WORKER_EXPECTED_UNSCOPED_STATIC_CALLS = {
+        ("scripts/check_fmt.py",),
+        ("scripts/check-legacy-names.py",),
+        ("scripts/check-no-path-attrs.py",),
+        ("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100"),
+        ("scripts/check-wildcard-reexports.py",),
+    }
+
+    def _make_check_sh_worker_runner(self):
         real_cargo = shutil.which("cargo")
         self.assertIsNotNone(real_cargo, "cargo is required for check_fmt.py metadata probe")
 
         bin_dir = self.tmp_root / "worker_bin"
-        bin_dir.mkdir()
+        bin_dir.mkdir(exist_ok=True)
         cargo_log = self.tmp_root / "worker_cargo.log"
+        static_log_dir = self.tmp_root / "worker_static_logs"
         write_executable(
             bin_dir / "cargo",
             f"#!/usr/bin/env bash\n"
@@ -2451,13 +2544,38 @@ class GitHooksTest(unittest.TestCase):
             f"exit 0\n",
         )
         write_executable(bin_dir / "cargo-nextest", "#!/bin/sh\nexit 0\n")
+        write_executable(
+            bin_dir / "python3",
+            f"#!/usr/bin/env bash\n"
+            f"if [ -n \"${{WORKER_TEST_STATIC_LOG_DIR:-}}\" ]; then\n"
+            f"  case \"${{1:-}}\" in\n"
+            f"    scripts/check_fmt.py|scripts/check-legacy-names.py|scripts/check-no-path-attrs.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py)\n"
+            f"      out_file=\"$(mktemp \"$WORKER_TEST_STATIC_LOG_DIR/call-XXXXXX\")\"\n"
+            f"      printf '%s\\0' \"$@\" > \"$out_file\"\n"
+            f"      exit 0\n"
+            f"      ;;\n"
+            f"  esac\n"
+            f"fi\n"
+            f"exec \"{shell_path(sys.executable)}\" \"$@\"\n",
+        )
 
-        def run_worker(manifest_content=None, needs_deps=None, missing_manifest=False):
+        def run_worker(
+            manifest_content=None,
+            needs_deps=None,
+            missing_manifest=False,
+            stub_static=False,
+        ):
             if cargo_log.exists():
                 cargo_log.unlink()
+            if static_log_dir.exists():
+                shutil.rmtree(static_log_dir)
             env = os.environ.copy()
             env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
             env["WORKER_TEST_CARGO_LOG"] = str(cargo_log)
+            env.pop("WORKER_TEST_STATIC_LOG_DIR", None)
+            if stub_static:
+                static_log_dir.mkdir(parents=True, exist_ok=True)
+                env["WORKER_TEST_STATIC_LOG_DIR"] = str(static_log_dir)
             env.pop("ORD_WORKER_CHANGED_FILES_FILE", None)
             env.pop("ORD_WORKER_NEEDS_DEPS", None)
             if missing_manifest:
@@ -2475,11 +2593,42 @@ class GitHooksTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            calls = cargo_log.read_text(encoding="utf-8").splitlines() if cargo_log.exists() else []
-            return proc, calls
+            cargo_calls = cargo_log.read_text(encoding="utf-8").splitlines() if cargo_log.exists() else []
+            static_calls = []
+            if static_log_dir.exists():
+                for entry in sorted(static_log_dir.iterdir()):
+                    raw = entry.read_text(encoding="utf-8")
+                    args = raw.split("\0")
+                    if args and args[-1] == "":
+                        args = args[:-1]
+                    static_calls.append(tuple(args))
+            return proc, cargo_calls, static_calls
+
+        return run_worker
+
+    def _assert_fail_closed_worker_run(self, proc, cargo_calls, static_calls):
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            len(static_calls),
+            len(self.WORKER_EXPECTED_UNSCOPED_STATIC_CALLS),
+            f"unexpected static check call count: {static_calls}",
+        )
+        self.assertEqual(
+            set(static_calls),
+            self.WORKER_EXPECTED_UNSCOPED_STATIC_CALLS,
+            f"fail-closed run must invoke all five static checks unscoped: {static_calls}",
+        )
+        self.assertTrue(any("pqvcs-build-firewall" in c for c in cargo_calls), cargo_calls)
+        self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in cargo_calls), cargo_calls)
+        self.assertTrue(any("--features fault-injection" in c for c in cargo_calls), cargo_calls)
+        self.assertTrue(any("--no-default-features" in c for c in cargo_calls), cargo_calls)
+
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates(self):
+        run_worker = self._make_check_sh_worker_runner()
 
         # 1. Single-crate edit outside fault & no_default closures.
-        proc, calls = run_worker("crates/pqvcs-server-ops/src/lib.rs\n", needs_deps="0")
+        proc, calls, _ = run_worker("crates/pqvcs-server-ops/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("OK: 1 tracked files checked", proc.stdout)
         self.assertIn("ok: scanned 1 Rust files", proc.stdout)
@@ -2494,7 +2643,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
         # 2. Edit to pqvcs-kernel (inside both fault and no_default closures).
-        proc, calls = run_worker("crates/pqvcs-kernel/src/lib.rs\n", needs_deps="0")
+        proc, calls, _ = run_worker("crates/pqvcs-kernel/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
         self.assertIn(
@@ -2504,16 +2653,12 @@ class GitHooksTest(unittest.TestCase):
         self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
         self.assertTrue(any("--no-default-features" in c for c in calls), calls)
 
-        # 3. Fail-closed on Cargo.toml -> runs firewall, --workspace clippy, and both secondary clippy passes.
-        proc, calls = run_worker("Cargo.toml\n", needs_deps="0")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
-        self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in calls), calls)
-        self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
-        self.assertTrue(any("--no-default-features" in c for c in calls), calls)
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_handles_deleted_and_mixed_changed_files(self):
+        run_worker = self._make_check_sh_worker_runner()
 
-        # 4. Deleted .rs file only -> succeeds with no file-not-found errors.
-        proc, calls = run_worker("crates/pqvcs-server-ops/src/deleted_file_does_not_exist.rs\n", needs_deps="0")
+        # 1. Deleted .rs file only -> succeeds with no file-not-found errors.
+        proc, calls, _ = run_worker("crates/pqvcs-server-ops/src/deleted_file_does_not_exist.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("static checks (skipped; no existing changed files)", proc.stdout)
         self.assertIn(
@@ -2521,8 +2666,8 @@ class GitHooksTest(unittest.TestCase):
             calls,
         )
 
-        # 5. Mixed deleted + existing .rs file -> checks only the existing file.
-        proc, calls = run_worker(
+        # 2. Mixed deleted + existing .rs file -> checks only the existing file.
+        proc, _, _ = run_worker(
             "crates/pqvcs-server-ops/src/deleted_file_does_not_exist.rs\ncrates/pqvcs-server-ops/src/lib.rs\n",
             needs_deps="0",
         )
@@ -2530,112 +2675,29 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("OK: 1 tracked files checked", proc.stdout)
         self.assertIn("ok: scanned 1 Rust files", proc.stdout)
 
-        # 6. Absent / empty / unreadable manifest fails closed to full checks.
-        for case_name, kwargs in (
-            ("absent", {"manifest_content": None}),
-            ("empty", {"manifest_content": "\n"}),
-            ("unreadable_missing", {"missing_manifest": True}),
-        ):
-            with self.subTest(fail_closed_case=case_name):
-                proc, calls = run_worker(**kwargs)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
-                self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in calls), calls)
-                self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
-                self.assertTrue(any("--no-default-features" in c for c in calls), calls)
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_fail_closed_on_root_manifest(self):
+        run_worker = self._make_check_sh_worker_runner()
+        proc, cargo_calls, static_calls = run_worker("Cargo.toml\n", needs_deps="0", stub_static=True)
+        self._assert_fail_closed_worker_run(proc, cargo_calls, static_calls)
 
-    def test_pre_push_fast_paths_zero_diff_empty_commit_multi_ref_and_fail_open(self):
-        self.init_hook_repo(real_privacy_guard=True, real_naming_guard=True, real_action_pins=True, real_m8_lab=True)
-        write_executable(self.repo / "scripts" / "check.sh", "#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" > \"$HOOK_TEST_CHECK_LOG\"\n")
-        write_text(self.repo / "crates" / "pqvcs-server-ops" / "Cargo.toml", '[package]\nname = "pqvcs-server-ops"\nversion = "0.1.0"\nedition = "2024"\n')
-        write_text(self.repo / "crates" / "pqvcs-server-ops" / "src" / "lib.rs", "pub fn base() -> u32 { 1 }\n")
-        git(self.repo, "add", "scripts/check.sh", "crates/pqvcs-server-ops/Cargo.toml", "crates/pqvcs-server-ops/src/lib.rs")
-        git(self.repo, "commit", "-m", "add crate and check arg recorder")
-        base_sha = git(self.repo, "rev-parse", "HEAD")
-        bin_dir = self.tmp_root / "zerodiff_bin"
-        bin_dir.mkdir()
-        write_executable(bin_dir / "pwsh", "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n")
-        check_log = self.tmp_root / "check.log"
-        env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
-        missing_sha = "f" * 40
-        for name, line in (
-            ("unresolvable_base", f"refs/tags/v0.1.0 {base_sha} refs/tags/v0.1.0 {ZERO_OID}\n"),
-            ("missing_local", f"refs/heads/main {missing_sha} refs/heads/main {base_sha}\n"),
-            ("missing_remote", f"refs/heads/main {base_sha} refs/heads/main {missing_sha}\n"),
-            ("empty_stdin", ""),
-        ):
-            with self.subTest(fail_open=name):
-                check_log.unlink(missing_ok=True)
-                res = self.run_hook(".githooks/pre-push", env, line, "origin")
-                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-                self.assertIn("automation unit tests", res.stdout)
-                self.assertIn("--workspace", check_log.read_text(encoding="utf-8"))
-        # Verified zero-diff tag, annotated tag, new branch, and backward force-push fast-path cleanly.
-        git(self.repo, "update-ref", "refs/remotes/origin/main", base_sha)
-        git(self.repo, "tag", "v0.1.0-light", base_sha)
-        git(self.repo, "tag", "-a", "v0.1.0-annot", "-m", "release", base_sha)
-        annot_sha = git(self.repo, "rev-parse", "refs/tags/v0.1.0-annot")
-        git(self.repo, "branch", "mirror-main", base_sha)
-        git(self.repo, "checkout", "-b", "rewind-branch", base_sha)
-        write_text(self.repo / "docs" / "temp.md", "temp\n")
-        git(self.repo, "add", "docs/temp.md")
-        git(self.repo, "commit", "-m", "commit to rewind")
-        ahead_sha = git(self.repo, "rev-parse", "HEAD")
-        git(self.repo, "checkout", "main")
-        for name, line in (
-            ("lightweight_tag", f"refs/tags/v0.1.0-light {base_sha} refs/tags/v0.1.0-light {ZERO_OID}\n"),
-            ("annotated_tag", f"refs/tags/v0.1.0-annot {annot_sha} refs/tags/v0.1.0-annot {ZERO_OID}\n"),
-            ("new_branch", f"refs/heads/mirror-main {base_sha} refs/heads/mirror-main {ZERO_OID}\n"),
-            ("rewind_ancestor", f"refs/heads/rewind-branch {base_sha} refs/heads/rewind-branch {ahead_sha}\n"),
-        ):
-            with self.subTest(fast_path=name):
-                check_log.unlink(missing_ok=True)
-                res = self.run_hook(".githooks/pre-push", env, line, "origin")
-                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-                self.assertIn("no new commits or file changes in pushed refs; skipping checks", res.stdout)
-                for skipped in ("privacy and hygiene guard", "naming hygiene guard", "GitHub Actions SHA pinning", "automation unit tests", "M8 lab unit tests"):
-                    self.assertNotIn(skipped, res.stdout)
-                self.assertFalse(check_log.exists())
-        # Empty commit runs privacy/naming guards without failing open to Cargo or automation checks.
-        git(self.repo, "checkout", "-b", "empty-clean", base_sha)
-        git(self.repo, "commit", "--allow-empty", "-m", "clean empty")
-        empty_sha = git(self.repo, "rev-parse", "HEAD")
-        res_clean = self.run_hook(".githooks/pre-push", env, f"refs/heads/empty-clean {empty_sha} refs/heads/empty-clean {ZERO_OID}\n", "origin")
-        self.assertEqual(res_clean.returncode, 0, res_clean.stdout + res_clean.stderr)
-        self.assertIn("privacy and hygiene guard", res_clean.stdout)
-        self.assertIn("naming hygiene guard", res_clean.stdout)
-        self.assertIn("skipping remaining checks", res_clean.stdout)
-        self.assertNotIn("automation unit tests", res_clean.stdout)
-        self.assertFalse(check_log.exists())
-        git(self.repo, "checkout", "-b", "empty-bad", base_sha)
-        bad_env = dict(env, GIT_AUTHOR_EMAIL=BAD_EMAIL, GIT_COMMITTER_EMAIL=BAD_EMAIL)
-        subprocess.run(["git", "-C", str(self.repo), "commit", "--allow-empty", "-m", "bad email"], check=True, capture_output=True, env=bad_env)
-        bad_sha = git(self.repo, "rev-parse", "HEAD")
-        res_bad = self.run_hook(".githooks/pre-push", env, f"refs/heads/empty-bad {bad_sha} refs/heads/empty-bad {ZERO_OID}\n", "origin")
-        self.assertNotEqual(res_bad.returncode, 0)
-        self.assertIn("FAILED [pre-push]: privacy and hygiene guard", res_bad.stderr)
-        self.assertIn(BAD_EMAIL, res_bad.stderr)
-        # Multi-ref push with zero-diff tag + Rust branch stays targeted (no --workspace fail-open).
-        git(self.repo, "checkout", "-b", "rust-branch", base_sha)
-        write_text(self.repo / "crates" / "pqvcs-server-ops" / "src" / "lib.rs", "pub fn base() -> u32 { 2 }\n")
-        git(self.repo, "add", "crates/pqvcs-server-ops/src/lib.rs")
-        git(self.repo, "commit", "-m", "update crate")
-        rust_sha = git(self.repo, "rev-parse", "HEAD")
-        multi = self.run_hook(".githooks/pre-push", env, f"refs/tags/v0.1.0-light {base_sha} refs/tags/v0.1.0-light {ZERO_OID}\nrefs/heads/rust-branch {rust_sha} refs/heads/rust-branch {base_sha}\n", "origin")
-        self.assertEqual(multi.returncode, 0, multi.stdout + multi.stderr)
-        self.assertNotIn("automation unit tests", multi.stdout)
-        self.assertIn("--package pqvcs-server-ops", check_log.read_text(encoding="utf-8"))
-        self.assertNotIn("--workspace", check_log.read_text(encoding="utf-8"))
-        # Non-zero git diff exit code fails open instead of fast-pathing.
-        diff_fail_bin = self.tmp_root / "diff_fail_bin"
-        diff_fail_bin.mkdir()
-        write_executable(diff_fail_bin / "pwsh", "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$HOOK_TEST_CHECK_LOG\"\nexit 0\n")
-        write_executable(diff_fail_bin / "git", f"#!/bin/sh\n[ \"${{1:-}}\" = \"diff\" ] && [ \"${{2:-}}\" = \"--name-only\" ] && exit 2\nexec \"{shell_path(shutil.which('git'))}\" \"$@\"\n")
-        check_log.unlink(missing_ok=True)
-        res_err = self.run_hook(".githooks/pre-push", self.hook_env(diff_fail_bin, HOOK_TEST_CHECK_LOG=check_log), f"refs/tags/v0.1.0-light {base_sha} refs/tags/v0.1.0-light {ZERO_OID}\n", "origin")
-        self.assertEqual(res_err.returncode, 0, res_err.stdout + res_err.stderr)
-        self.assertIn("automation unit tests", res_err.stdout)
-        self.assertIn("--workspace", check_log.read_text(encoding="utf-8"))
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_fail_closed_on_absent_manifest(self):
+        run_worker = self._make_check_sh_worker_runner()
+        proc, cargo_calls, static_calls = run_worker(manifest_content=None, stub_static=True)
+        self._assert_fail_closed_worker_run(proc, cargo_calls, static_calls)
+
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_fail_closed_on_empty_manifest(self):
+        run_worker = self._make_check_sh_worker_runner()
+        proc, cargo_calls, static_calls = run_worker(manifest_content="\n", stub_static=True)
+        self._assert_fail_closed_worker_run(proc, cargo_calls, static_calls)
+
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_fail_closed_on_unreadable_manifest(self):
+        run_worker = self._make_check_sh_worker_runner()
+        proc, cargo_calls, static_calls = run_worker(missing_manifest=True, stub_static=True)
+        self._assert_fail_closed_worker_run(proc, cargo_calls, static_calls)
 
 
 class PrePushLauncherTest(unittest.TestCase):
@@ -2868,144 +2930,4 @@ class PrePushLauncherTest(unittest.TestCase):
                         self.assertIn("child-stdout-line", result.stdout)
                         self.assertIn("child-stderr-line", result.stderr)
                         self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
-
-
-@unittest.skipUnless(
-    shutil.which("sh"),
-    "cargo-env regression tests need sh",
-)
-class CargoEnvWindowsLinkerTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.tmp_root = Path(self.tmp.name)
-        self.sh = shutil.which("sh")
-
-    def make_stub_bin(
-        self,
-        name,
-        *,
-        uname_s="MINGW64_NT-10.0",
-        with_lld_link=False,
-        rustc_script=None,
-    ):
-        bin_dir = self.tmp_root / name
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        write_executable(
-            bin_dir / "uname",
-            f"#!/bin/sh\nif [ \"${{1:-}}\" = \"-m\" ]; then\n  printf 'x86_64\\n'\nelse\n  printf '{uname_s}\\n'\nfi\n",
-        )
-        if with_lld_link:
-            write_executable(bin_dir / "lld-link", "#!/bin/sh\nexit 0\n")
-        if rustc_script is not None:
-            write_executable(bin_dir / "rustc", rustc_script)
-        return bin_dir
-
-    def make_sysroot(self, name, *, with_gcc_ld=False, with_rust_lld=False):
-        sysroot = self.tmp_root / name
-        bin_dir = sysroot / "lib" / "rustlib" / "x86_64-pc-windows-msvc" / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
-        if with_gcc_ld:
-            write_text(bin_dir / "gcc-ld" / "lld-link.exe", "stub")
-        if with_rust_lld:
-            write_text(bin_dir / "rust-lld.exe", "stub")
-        return sysroot
-
-    def source_cargo_env(self, bin_dir, *, preset_linker=None):
-        env = {"PATH": str(bin_dir)}
-        if preset_linker is not None:
-            env["CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"] = preset_linker
-        script = (
-            "set -eu\n"
-            f'. "{shell_path(ROOT / "scripts" / "cargo-env.sh")}"\n'
-            'printf \'LINKER=%s\\n\' "${CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER-<unset>}"\n'
-            "if command -v _cargo_env_mold_link_works >/dev/null 2>&1; then\n"
-            "  printf 'LEAKED_FN=_cargo_env_mold_link_works\\n'\n"
-            "fi\n"
-            "printf '===VARS===\\n'\n"
-            "set\n"
-        )
-        result = subprocess.run(
-            [self.sh, "-c", script],
-            env=env,
-            capture_output=True,
-            text=True,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        header, _, vars_dump = result.stdout.partition("===VARS===\n")
-        linker = None
-        for line in header.splitlines():
-            if line.startswith("LINKER="):
-                linker = line.split("=", 1)[1]
-            self.assertFalse(line.startswith("LEAKED_FN="), f"leaked helper function: {line}")
-        leaked_vars = [
-            line.split("=", 1)[0]
-            for line in vars_dump.splitlines()
-            if line.startswith("_cargo_env_")
-        ]
-        self.assertEqual(leaked_vars, [], f"leaked temporary variables: {leaked_vars}")
-        return linker
-
-    def test_preserves_caller_override(self):
-        sysroot = self.make_sysroot("sysroot_override", with_gcc_ld=True, with_rust_lld=True)
-        bin_dir = self.make_stub_bin(
-            "bin_override",
-            with_lld_link=True,
-            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
-        )
-        linker = self.source_cargo_env(bin_dir, preset_linker="custom-linker.exe")
-        self.assertEqual(linker, "custom-linker.exe")
-
-    def test_prefers_path_lld_link_over_sysroot(self):
-        sysroot = self.make_sysroot("sysroot_path_first", with_gcc_ld=True, with_rust_lld=True)
-        bin_dir = self.make_stub_bin(
-            "bin_path_first",
-            with_lld_link=True,
-            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
-        )
-        linker = self.source_cargo_env(bin_dir)
-        self.assertEqual(linker, "lld-link")
-
-    def test_falls_back_to_sysroot_gcc_ld_lld_link_with_crlf_output(self):
-        sysroot = self.make_sysroot("sysroot_gcc_ld", with_gcc_ld=True, with_rust_lld=True)
-        bin_dir = self.make_stub_bin(
-            "bin_gcc_ld",
-            with_lld_link=False,
-            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
-        )
-        linker = self.source_cargo_env(bin_dir)
-        self.assertEqual(
-            linker,
-            f"{shell_path(sysroot)}/lib/rustlib/x86_64-pc-windows-msvc/bin/gcc-ld/lld-link.exe",
-        )
-
-    def test_falls_back_to_sysroot_rust_lld_when_gcc_ld_is_absent(self):
-        sysroot = self.make_sysroot("sysroot_rust_lld", with_gcc_ld=False, with_rust_lld=True)
-        bin_dir = self.make_stub_bin(
-            "bin_rust_lld",
-            with_lld_link=False,
-            rustc_script=f"#!/bin/sh\nprintf '{shell_path(sysroot)}\\r\\n'\n",
-        )
-        linker = self.source_cargo_env(bin_dir)
-        self.assertEqual(
-            linker,
-            f"{shell_path(sysroot)}/lib/rustlib/x86_64-pc-windows-msvc/bin/rust-lld.exe",
-        )
-
-    def test_noop_when_sysroot_binaries_and_rustc_are_absent_or_failing(self):
-        empty_sysroot = self.make_sysroot("sysroot_empty", with_gcc_ld=False, with_rust_lld=False)
-        cases = (
-            ("missing_binaries", f"#!/bin/sh\nprintf '{shell_path(empty_sysroot)}\\r\\n'\n"),
-            ("failing_rustc", "#!/bin/sh\nexit 1\n"),
-            ("missing_rustc", None),
-        )
-        for name, rustc_script in cases:
-            with self.subTest(case=name):
-                bin_dir = self.make_stub_bin(
-                    f"bin_{name}",
-                    with_lld_link=False,
-                    rustc_script=rustc_script,
-                )
-                linker = self.source_cargo_env(bin_dir)
-                self.assertEqual(linker, "<unset>")
 

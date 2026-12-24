@@ -36,6 +36,8 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/hooks/entire.json": ("test_agent_navigation_hygiene",),
     ".agents/hooks.json": ("test_agent_navigation_hygiene",),
     ".claude/settings.json": ("test_agent_navigation_hygiene",),
+    ".factory/settings.json": ("test_agent_navigation_hygiene",),
+    ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
     ".github/workflows/gitleaks.yml": (
         "test_required_checks",
@@ -59,7 +61,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks"),
     "scripts/ci-scope-graph.py": ("test_ci_scope",),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
-    "scripts/cargo-env.sh": ("test_githooks",),
+    "scripts/cargo-env.sh": ("test_cargo_env", "test_githooks"),
     "scripts/check.sh": (
         "test_check_static_workers",
         "test_githooks",
@@ -94,7 +96,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (".githooks/", ("test_githooks",)),
+    (".githooks/", ("test_githooks", "test_githooks_zero_diff")),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
 )
