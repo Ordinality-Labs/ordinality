@@ -775,6 +775,28 @@ mod tests {
     }
 
     #[test]
+    fn max_edit_distance_fallback_triggers_with_shared_interleaved_lines() {
+        // Every middle line appears on both sides (so non-shared line filtering
+        // retains all 4,200 lines) while exceeding MAX_EDIT_DISTANCE (4,096)
+        // in find_middle_snake; prefix and suffix still match.
+        let mut old_lines: Vec<String> = vec!["head\n".to_owned()];
+        let mut new_lines: Vec<String> = vec!["head\n".to_owned()];
+        for i in 0..4_200 {
+            old_lines.push(format!("shared-{i}\n"));
+            new_lines.push(format!("shared-{}\n", 4_199 - i));
+        }
+        old_lines.push("tail\n".to_owned());
+        new_lines.push("tail\n".to_owned());
+
+        let old_refs: Vec<&[u8]> = old_lines.iter().map(String::as_bytes).collect();
+        let new_refs: Vec<&[u8]> = new_lines.iter().map(String::as_bytes).collect();
+        assert_eq!(
+            match_lines(&old_refs, &new_refs),
+            vec![(0, 0), (4_201, 4_201)]
+        );
+    }
+
+    #[test]
     fn diff_text_lines_appends_enclosing_function_type_and_markdown_context() {
         let rust_before = "\
 pub(crate) async fn compute(x: i32) -> i32 {
