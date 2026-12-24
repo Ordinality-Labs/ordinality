@@ -1,19 +1,33 @@
-"""Regression tests for scripts/cargo-env.sh Windows linker discovery."""
-
-from __future__ import annotations
-
+import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-AUTOMATION_DIR = Path(__file__).resolve().parent
-if str(AUTOMATION_DIR) not in sys.path:
-    sys.path.insert(0, str(AUTOMATION_DIR))
+ROOT = Path(__file__).resolve().parents[2]
 
-from test_githooks import ROOT, shell_path, write_executable, write_text
+
+def write_executable(path, content):
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(content)
+    path.chmod(0o755)
+    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
+        sh_exe = shutil.which("sh")
+        if sh_exe:
+            cmd_path = path.with_suffix(".cmd")
+            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
+                handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
+
+
+def write_text(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(content)
+
+
+def shell_path(path):
+    return str(path).replace("\\", "/")
 
 
 @unittest.skipUnless(

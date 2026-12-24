@@ -300,6 +300,53 @@ class VerifierContractTest(unittest.TestCase):
                 with self.subTest(name=name):
                     self.assertEqual((code, result["code"]), (1, expected))
 
+    def test_merge_engine_mismatch_refuses_with_engine_code(self) -> None:
+        positive = json.loads((FIXTURES / "positive-agent-change.json").read_text(encoding="utf-8"))
+        integration_mutant = json.loads((FIXTURES / "mutant-integration-result.json").read_text(encoding="utf-8"))
+        cases = [
+            ("wrong-engine-id", {"mergeEngineId": "pqvcs-merge"}),
+            ("wrong-engine-version-zero", {"mergeEngineVersion": 0}),
+            ("wrong-engine-version-two", {"mergeEngineVersion": 2}),
+            (
+                "engine-mismatch-before-tree-mismatch",
+                {
+                    "mergeEngineId": "pqvcs-merge",
+                    "integratedTreeHex": integration_mutant["bundle"]["integration"]["integratedTreeHex"],
+                },
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, updates in cases:
+                data = json.loads(json.dumps(positive))
+                data["bundle"]["integration"].update(updates)
+                path = root / f"{name}.json"
+                write_projection(path, data)
+                code, result, _ = self.verify(path)
+                with self.subTest(name=name):
+                    self.assertEqual(code, 1)
+                    self.assertEqual(result["code"], "ERR_PCC_MERGE_ENGINE_MISMATCH")
+                    self.assertEqual(result["field"], "integration.mergeEngineId")
+                    self.assertEqual(result["next_action"], "use-recorded-engine")
+
+    def test_non_integer_merge_engine_version_is_structural_failure(self) -> None:
+        positive = json.loads((FIXTURES / "positive-agent-change.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name, bad_version in (
+                ("string", "m4-deterministic/v1"),
+                ("boolean-true", True),
+                ("boolean-false", False),
+                ("negative", -1),
+            ):
+                data = json.loads(json.dumps(positive))
+                data["bundle"]["integration"]["mergeEngineVersion"] = bad_version
+                path = root / f"bad-version-{name}.json"
+                write_projection(path, data)
+                code, result, _ = self.verify(path)
+                with self.subTest(version=bad_version):
+                    self.assertEqual((code, result["code"]), (1, "ERR_PCC_NONCANONICAL"))
+
     def test_out_of_scope_next_action_is_machine_token(self) -> None:
         code, result, _ = self.verify(FIXTURES / "mutant-warrant-scope.json")
         self.assertEqual(code, 1)
