@@ -2041,7 +2041,7 @@ fn finish_interrupted_refs(
                 }
                 updates.push(RefUpdate {
                     name: name.clone(),
-                    old: now,
+                    old: current.raw_ref_oid(name).cloned(),
                     new: target,
                 });
             }
@@ -2080,9 +2080,10 @@ fn finish_interrupted_refs(
                         continue;
                     }
                 }
+                let old = current.raw_ref_oid(&name).cloned();
                 updates.push(RefUpdate {
                     name,
-                    old: now,
+                    old,
                     new: target,
                 });
             }
