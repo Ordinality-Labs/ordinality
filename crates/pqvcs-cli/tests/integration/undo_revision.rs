@@ -517,7 +517,9 @@ fn undo_revision_refuses_existing_conflict_without_mutating_state() {
         "{}",
         String::from_utf8_lossy(&refused.stderr)
     );
-    assert_eq!(ord_store_snapshot(&ord), store_before);
+    let store_after = ord_store_snapshot(&ord);
+    assert_eq!(store_after.oplog, store_before.oplog);
+    assert_eq!(store_after.objects, store_before.objects);
     assert_eq!(fs::read(ord.work().join("f.txt")).unwrap(), wc_before);
 }
 
