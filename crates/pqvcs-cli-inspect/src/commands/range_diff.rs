@@ -162,7 +162,7 @@ pub fn range_diff(args: &RangeDiffArgs, ctx: &RunContext) -> Result<(), CliError
         )));
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
 
     let stored_view_id = idx.current_view().ok_or(KernelError::InvalidParams(

@@ -57,7 +57,7 @@ pub fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> 
     if args.json && !args.yes {
         return Err(CliError::NeedsYes);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;

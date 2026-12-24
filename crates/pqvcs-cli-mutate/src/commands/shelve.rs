@@ -254,7 +254,7 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
         return push_dry_run(args, ctx);
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     if shelf_exists(&repo, &args.name)? {
         return Err(CliError::Shelve(format!(
@@ -411,7 +411,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
 }
 
 fn list(args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let shelves = load_all_shelves(&repo)?;
 
     if args.json {
@@ -442,7 +442,7 @@ fn list(args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     validate_shelf_name(&args.name)?;
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let shelf = load_shelf(&repo, &args.name)?;
 
     let include_patch = !args.stat;
@@ -522,7 +522,7 @@ fn apply_or_pop(
         return apply_or_pop_dry_run(name, force, as_json, drop_on_clean, cmd_name, ctx);
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, force)?;
     let shelf = load_shelf(&repo, name)?;
 
@@ -743,7 +743,7 @@ fn apply_or_pop_dry_run(
 fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
     validate_shelf_name(&args.name)?;
     if args.dry_run {
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let repo = ctx.open_repo(LockMode::Read)?;
         refuse_git_in_progress(&repo, args.force)?;
         let shelf = load_shelf(&repo, &args.name)?;
         let output = if args.json {
@@ -761,7 +761,7 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
         return write_stdout(&output);
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     // Verify the shelf exists (and report a clear error if missing).
     let _ = load_shelf(&repo, &args.name)?;

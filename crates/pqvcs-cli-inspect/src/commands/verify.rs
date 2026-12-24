@@ -143,7 +143,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.repair {
         return super::verify_repair::repair(args, ctx);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let show_progress = !args.json && io::stderr().is_terminal();
     let summary = verify_repo_with_progress(&repo, args.local_trust_only, &mut |step| {
         if show_progress {
