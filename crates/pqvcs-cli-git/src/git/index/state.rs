@@ -1,3 +1,5 @@
+//! Persistence for the Bridge's remembered `skip-worktree` path set.
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, Write};

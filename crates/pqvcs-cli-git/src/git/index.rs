@@ -941,10 +941,10 @@ tree = {}
     Ok(())
 }
 
-mod marked;
-use marked::{read_marked, state_path, write_marked};
+mod state;
+use state::{read_marked, state_path, write_marked};
 #[cfg(test)]
-pub(crate) use marked::{read_marked_count, reset_read_marked_count};
+pub(crate) use state::{read_marked_count, reset_read_marked_count};
 
 mod refresh;
 
