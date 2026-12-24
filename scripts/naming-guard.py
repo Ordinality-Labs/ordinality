@@ -146,7 +146,7 @@ def normalize_rel_path(rel_path: str) -> str:
 
 
 def is_binary_content(raw: bytes) -> bool:
-    return b"\x00" in raw[:8192]
+    return b"\x00" in raw
 
 
 def _spans_overlap(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
