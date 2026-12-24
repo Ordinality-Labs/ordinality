@@ -59,6 +59,7 @@ mod cli_usage;
 mod cli_verify;
 mod cli_verify_batch;
 mod cli_verify_scope;
+mod cli_workspace;
 #[allow(dead_code)]
 mod common;
 mod common_tests;
