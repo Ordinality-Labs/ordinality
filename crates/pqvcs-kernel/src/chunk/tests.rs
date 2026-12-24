@@ -1,10 +1,10 @@
 use super::*;
 use crate::store::MemoryStore;
 
-const MIB: usize = 1 << 20;
+pub(super) const MIB: usize = 1 << 20;
 
 /// Deterministic filler: SHA-384 in counter mode.
-fn filler(len: usize) -> Vec<u8> {
+pub(super) fn filler(len: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len + 48);
     let mut i: u64 = 0;
     while out.len() < len {
@@ -605,7 +605,7 @@ fn read_file_and_verify_chunk_enforce_manifest_bounds() {
 
 /// A reader that yields at most `step` bytes per `read` call and injects
 /// occasional `Interrupted` errors to exercise short-read handling.
-struct ShortReader<'a> {
+pub(super) struct ShortReader<'a> {
     data: &'a [u8],
     pos: usize,
     step: usize,
@@ -613,7 +613,7 @@ struct ShortReader<'a> {
 }
 
 impl<'a> ShortReader<'a> {
-    fn new(data: &'a [u8], step: usize) -> Self {
+    pub(super) fn new(data: &'a [u8], step: usize) -> Self {
         Self {
             data,
             pos: 0,
@@ -1040,7 +1040,8 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
         inner: MemoryStore,
         put_calls: Cell<usize>,
         put_batch_calls: Cell<usize>,
-        max_put_batch: Cell<usize>,
+        put_prepared_batch_calls: Cell<usize>,
+        max_put_prepared_batch: Cell<usize>,
         get_calls: Cell<usize>,
         get_batch_calls: Cell<usize>,
         max_get_batch: Cell<usize>,
@@ -1052,7 +1053,8 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
                 inner: MemoryStore::new(HashAlgorithm::Sha384),
                 put_calls: Cell::new(0),
                 put_batch_calls: Cell::new(0),
-                max_put_batch: Cell::new(0),
+                put_prepared_batch_calls: Cell::new(0),
+                max_put_prepared_batch: Cell::new(0),
                 get_calls: Cell::new(0),
                 get_batch_calls: Cell::new(0),
                 max_get_batch: Cell::new(0),
@@ -1062,7 +1064,8 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
         fn reset_counts(&self) {
             self.put_calls.set(0);
             self.put_batch_calls.set(0);
-            self.max_put_batch.set(0);
+            self.put_prepared_batch_calls.set(0);
+            self.max_put_prepared_batch.set(0);
             self.get_calls.set(0);
             self.get_batch_calls.set(0);
             self.max_get_batch.set(0);
@@ -1086,9 +1089,18 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
 
         fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
             self.put_batch_calls.set(self.put_batch_calls.get() + 1);
-            self.max_put_batch
-                .set(self.max_put_batch.get().max(encoded.len()));
             self.inner.put_batch(encoded)
+        }
+
+        fn put_prepared_batch(
+            &self,
+            objects: Vec<crate::store::PreparedObject>,
+        ) -> Result<Vec<ObjectId>, KernelError> {
+            self.put_prepared_batch_calls
+                .set(self.put_prepared_batch_calls.get() + 1);
+            self.max_put_prepared_batch
+                .set(self.max_put_prepared_batch.get().max(objects.len()));
+            self.inner.put_prepared_batch(objects)
         }
 
         fn get_batch(&self, ids: &[&ObjectId]) -> Result<Vec<Vec<u8>>, KernelError> {
@@ -1131,12 +1143,18 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
         store_file_reader(&store, HashAlgorithm::Sha384, reader, &params).unwrap();
     assert_eq!(stream_id, expected_id);
     assert_eq!(stream_len, data.len() as u64);
-    assert!(
-        store.put_batch_calls.get() >= 2,
-        "expected multiple put_batch windows, got {}",
-        store.put_batch_calls.get()
+    assert_eq!(
+        store.put_batch_calls.get(),
+        0,
+        "store_file_reader should use put_prepared_batch, not put_batch"
     );
-    assert!(store.max_put_batch.get() <= MAX_BATCH_CHUNKS);
+    assert!(
+        store.put_prepared_batch_calls.get() >= 2,
+        "expected multiple put_prepared_batch windows, got {}",
+        store.put_prepared_batch_calls.get()
+    );
+    assert!(store.max_put_prepared_batch.get() <= MAX_BATCH_CHUNKS);
+    assert_eq!(store.put_calls.get(), 1, "only root manifest uses put");
     assert_eq!(
         store.inner.get(&stream_id).unwrap(),
         ref_store.get(&expected_id).unwrap()
@@ -1181,6 +1199,12 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
     .unwrap();
     assert_eq!(single_len, single_data.len() as u64);
     assert_eq!(store.put_batch_calls.get(), 0);
+    assert_eq!(store.put_prepared_batch_calls.get(), 0);
+    assert_eq!(
+        store.put_calls.get(),
+        2,
+        "single-chunk manifest uses put for chunk and manifest"
+    );
 
     store.reset_counts();
     let mut single_out = Vec::new();
@@ -1195,19 +1219,31 @@ fn store_file_reader_uses_put_batch_and_read_file_to_writer_uses_get_batch() {
 fn store_file_reader_and_read_file_to_writer_batch_error_paths() {
     use std::cell::Cell;
 
-    struct ShortPutBatchStore(MemoryStore);
+    struct ShortPutBatchStore {
+        inner: MemoryStore,
+        put_batch_calls: Cell<usize>,
+    }
     impl ObjectStore for ShortPutBatchStore {
         fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.0.put(encoded)
+            self.inner.put(encoded)
         }
         fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.0.get(id)
+            self.inner.get(id)
         }
         fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.0.contains(id)
+            self.inner.contains(id)
         }
         fn put_batch(&self, encoded: &[&[u8]]) -> Result<Vec<ObjectId>, KernelError> {
-            let mut ids = self.0.put_batch(encoded)?;
+            self.put_batch_calls.set(self.put_batch_calls.get() + 1);
+            let mut ids = self.inner.put_batch(encoded)?;
+            ids.pop();
+            Ok(ids)
+        }
+        fn put_prepared_batch(
+            &self,
+            objects: Vec<crate::store::PreparedObject>,
+        ) -> Result<Vec<ObjectId>, KernelError> {
+            let mut ids = self.inner.put_prepared_batch(objects)?;
             ids.pop();
             Ok(ids)
         }
@@ -1254,8 +1290,11 @@ fn store_file_reader_and_read_file_to_writer_batch_error_paths() {
     let data = filler(2 * MIB);
     let params = ChunkerParams::default();
 
-    // Short put_batch response -> InvalidParams.
-    let short_put = ShortPutBatchStore(MemoryStore::new(HashAlgorithm::Sha384));
+    // Short put_prepared_batch response -> InvalidParams, with zero put_batch calls.
+    let short_put = ShortPutBatchStore {
+        inner: MemoryStore::new(HashAlgorithm::Sha384),
+        put_batch_calls: Cell::new(0),
+    };
     assert!(matches!(
         store_file_reader(
             &short_put,
@@ -1265,6 +1304,7 @@ fn store_file_reader_and_read_file_to_writer_batch_error_paths() {
         ),
         Err(KernelError::InvalidParams(_))
     ));
+    assert_eq!(short_put.put_batch_calls.get(), 0);
 
     // Wrong hash algorithm from store -> InvalidParams.
     let wrong_alg = MemoryStore::new(HashAlgorithm::Sha512);
@@ -1357,86 +1397,4 @@ fn store_file_reader_and_read_file_to_writer_batch_error_paths() {
         read_file_to_writer(&fs_store, &fs_id, &mut out),
         Err(KernelError::Integrity(ref bad)) if *bad == corrupt_low
     ));
-}
-
-#[test]
-fn read_small_file_blob_encodes_without_reallocation_and_handles_threshold_boundaries() {
-    let header_len = crate::object::content_header_len(Blob::TAG);
-    for size in [0, 1, 17, 4_096, MIB - 1] {
-        let data = filler(size);
-        let mut cursor = io::Cursor::new(&data);
-        let res = read_small_file_blob(&mut cursor, size as u64).unwrap();
-        match res {
-            SmallFileBlob::Blob { encoded, len } => {
-                assert_eq!(len, size as u64);
-                assert_eq!(
-                    encoded,
-                    Blob {
-                        content: data.clone()
-                    }
-                    .encode()
-                    .unwrap()
-                );
-                // Single upfront allocation: header + exact payload + 32-byte EOF probe slack.
-                assert_eq!(
-                    encoded.capacity(),
-                    header_len + size + 32,
-                    "unexpected reallocation at size {size}"
-                );
-            }
-            SmallFileBlob::ReachedThreshold { .. } => {
-                panic!("expected SmallFileBlob::Blob for size {size}");
-            }
-        }
-    }
-
-    // File growing between stat (small size_hint) and read: still under threshold.
-    let grown_small = filler(8_192);
-    let mut short = ShortReader::new(&grown_small, 1_000);
-    match read_small_file_blob(&mut short, 64).unwrap() {
-        SmallFileBlob::Blob { encoded, len } => {
-            assert_eq!(len, grown_small.len() as u64);
-            assert_eq!(
-                encoded,
-                Blob {
-                    content: grown_small
-                }
-                .encode()
-                .unwrap()
-            );
-        }
-        SmallFileBlob::ReachedThreshold { .. } => panic!("expected Blob"),
-    }
-
-    // Files at or above CHUNK_THRESHOLD return ReachedThreshold with exact prefix,
-    // and chaining with the remaining reader matches store_file bit-for-bit.
-    let params = ChunkerParams::default();
-    for size in [MIB, MIB + 1, MIB + 8_192] {
-        let data = filler(size);
-        let mut reader = ShortReader::new(&data, 65_537);
-        let prefix = match read_small_file_blob(&mut reader, 4_096).unwrap() {
-            SmallFileBlob::ReachedThreshold { prefix } => prefix,
-            SmallFileBlob::Blob { .. } => panic!("expected ReachedThreshold at size {size}"),
-        };
-        assert_eq!(prefix.len(), MIB);
-        assert_eq!(prefix, &data[..MIB]);
-
-        let s_ref = MemoryStore::new(HashAlgorithm::Sha384);
-        let s_chain = MemoryStore::new(HashAlgorithm::Sha384);
-        let expected_id = store_file(&s_ref, HashAlgorithm::Sha384, &data, &params).unwrap();
-        let mut chained = io::Cursor::new(prefix).chain(&mut reader);
-        let (chained_id, chained_len) =
-            store_file_reader(&s_chain, HashAlgorithm::Sha384, &mut chained, &params).unwrap();
-        assert_eq!(chained_id, expected_id);
-        assert_eq!(chained_len, size as u64);
-    }
-
-    // read_blob_from_reader keeps even >= CHUNK_THRESHOLD payloads as a single Blob.
-    for size in [0, 64, MIB + 128] {
-        let data = filler(size);
-        let mut cursor = io::Cursor::new(&data);
-        let (encoded, len) = read_blob_from_reader(&mut cursor, size as u64).unwrap();
-        assert_eq!(len, size as u64);
-        assert_eq!(encoded, Blob { content: data }.encode().unwrap());
-    }
 }
