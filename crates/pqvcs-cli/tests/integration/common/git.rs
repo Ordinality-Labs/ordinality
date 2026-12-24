@@ -12,12 +12,21 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{LazyLock, OnceLock};
 
+use pqvcs_cli::commands::save::{save_with_terminal_for_test, SaveArgs};
+use pqvcs_cli::commands::{finish, BridgeContext, RunContext};
+use pqvcs_cli::git::colocate::colocate_with_preflight;
 use pqvcs_cli::git::config::{AutoCrlf, Eol};
-use pqvcs_cli::ops::OpIndex;
+use pqvcs_cli::git::sync::import_before_snapshot_with_context;
+use pqvcs_cli::keys::device_signer;
+use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
+use pqvcs_cli::wc::scan::snapshot_with;
+use pqvcs_kernel::clock::{Clock, SystemClock};
+use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
-use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::{op_type, LocalOperationRecord};
 use pqvcs_kernel::store::ObjectStore;
 
@@ -231,8 +240,6 @@ pub fn git(ord: &OrdHarness, args: impl IntoIterator<Item = impl AsRef<OsStr>>) 
 /// Initializes the scratch Git repository on `branch` with an empty template
 /// directory, disabling automatic maintenance and GC in `.git/config`.
 pub fn init_git_on_branch(ord: &OrdHarness, branch: &str) {
-    verify_git_version();
-
     let args = ["init", "--quiet", "--template=", "-b", branch];
     let out = git(ord, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
@@ -292,8 +299,8 @@ impl RepoTemplate {
     }
 
     /// Instantiates a fresh case environment by copying the template worktree
-    /// (hardlinking immutable objects) and sharing the template's key
-    /// directories.
+    /// (hardlinking immutable object files when supported) and sharing the
+    /// template's key directories.
     pub fn instantiate(&self, name: &str) -> OrdHarness {
         let ord = OrdHarness::sharing_keys(name, &self.ord);
         super::fixture::copy_dir_linking_objects(&self.ord.work(), &ord.work());
@@ -301,33 +308,91 @@ impl RepoTemplate {
     }
 }
 
+/// Initializes a colocated `.ord` repository inside `ord.work()` in-process,
+/// producing the same on-disk `.ord` and `.git` layout as `init_git(ord, "false")`
+/// followed by `ord init`.
+fn init_colocated_in_process(ord: &OrdHarness) {
+    init_git(ord, "false");
+    let mut env = isolate_git_env(ord);
+    env.remove("ORD_TEST_FAULT");
+
+    let repo = Repo::init(&ord.work(), HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let (mut idx, _) = OpIndex::open(&repo).unwrap();
+    let keys = super::key_store(ord);
+    let signer = device_signer(&repo, &keys, &mut Vec::new()).unwrap();
+    let tree = repo.store().put(&Tree::empty().encode().unwrap()).unwrap();
+    let change = Change {
+        id: ChangeId::random().unwrap(),
+        parents: Vec::new(),
+        predecessors: Vec::new(),
+        tree,
+        description: Vec::new(),
+        time: SystemClock.now(),
+    };
+    let revision = repo.store().put(&change.encode().unwrap()).unwrap();
+    let view = View::new(revision.clone(), Vec::new()).unwrap();
+    record(
+        &repo,
+        &mut idx,
+        &signer,
+        op_type::INIT,
+        &view,
+        std::slice::from_ref(&revision),
+        None,
+    )
+    .unwrap();
+
+    let mut bridge = BridgeContext::default();
+    let (_, git, config) = colocate_with_preflight(&repo, None).unwrap();
+    if let Some(git) = git {
+        bridge.set_git(git);
+    }
+    if let Some(config) = config {
+        bridge.set_config(config);
+    }
+    import_before_snapshot_with_context(&repo, &mut idx, &signer, &mut bridge).unwrap();
+    snapshot_with(&repo, &mut idx, &signer, &[]).unwrap();
+    finish(&repo, &mut idx, &signer).unwrap();
+}
+
 static COLOCATED_REPO: OnceLock<RepoTemplate> = OnceLock::new();
 static COLOCATED_WITH_SAVE_REPO: OnceLock<RepoTemplate> = OnceLock::new();
 
 /// Instantiates a fresh colocated repository (`init_git(..., "false")` +
-/// `ord init`) from a process-wide [`RepoTemplate`].
+/// in-process `ord init` equivalent) from a process-wide [`RepoTemplate`].
 pub fn colocated_repo(name: &str) -> OrdHarness {
     COLOCATED_REPO
         .get_or_init(|| {
             RepoTemplate::sharing_keys("shared-colocated-repo", super::shared_keys(), |ord| {
-                init_git(ord, "false");
-                ok(ord_command(ord, &["init"]));
+                init_colocated_in_process(ord);
             })
         })
         .instantiate(name)
 }
 
 /// Instantiates a fresh colocated repository with one baseline `ord save`
-/// (`note.txt = "first\n"`, message `"first"`) from a process-wide
-/// [`RepoTemplate`].
+/// (`note.txt = "first\n"`, message `"first"`) built in-process from a
+/// process-wide [`RepoTemplate`].
 pub fn colocated_with_save_repo(name: &str) -> OrdHarness {
     COLOCATED_WITH_SAVE_REPO
         .get_or_init(|| {
             RepoTemplate::sharing_keys("shared-colocated-saved-repo", super::shared_keys(), |ord| {
-                init_git(ord, "false");
-                ok(ord_command(ord, &["init"]));
+                init_colocated_in_process(ord);
                 fs::write(ord.work().join("note.txt"), b"first\n").unwrap();
-                ok(ord_command(ord, &["save", "-m", "first"]));
+                let mut env = isolate_git_env(ord);
+                env.remove("ORD_TEST_FAULT");
+                let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
+                let keys = super::key_store(ord);
+                let args = SaveArgs {
+                    message: Some("first".to_owned()),
+                    include: Vec::new(),
+                    allow_empty: false,
+                    no_verify: false,
+                    verbose: false,
+                    json: false,
+                    paths: Vec::new(),
+                };
+                save_with_terminal_for_test(&args, &ctx, &keys, false).unwrap();
             })
         })
         .instantiate(name)

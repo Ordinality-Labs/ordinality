@@ -66,10 +66,12 @@ fn atomic_write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp_path = parent.join(format!(".{file_name}.tmp-{}-{seq}", std::process::id()));
     let write_result = (|| -> std::io::Result<()> {
         fs::write(&tmp_path, bytes)?;
+        #[allow(clippy::disallowed_methods)]
         match fs::rename(&tmp_path, path) {
             Ok(()) => Ok(()),
             Err(err) if cfg!(windows) && err.kind() == std::io::ErrorKind::AlreadyExists => {
                 let _ = fs::remove_file(path);
+                #[allow(clippy::disallowed_methods)]
                 fs::rename(&tmp_path, path)
             }
             Err(err) => Err(err),

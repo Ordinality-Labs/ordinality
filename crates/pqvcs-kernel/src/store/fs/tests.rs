@@ -447,6 +447,7 @@ fn batch_get_reads_an_object_flushed_between_staged_lookup_and_read() {
     let target = item.target.clone();
     batch_get_hook::set(move || {
         drop(item.file);
+        #[allow(clippy::disallowed_methods)]
         fs::rename(&temp, &target).unwrap();
     });
 
@@ -1146,14 +1147,16 @@ fn publish_immutable_object_retries_transient_busy_error_without_sleeping() {
         &temp,
         &target,
         |from, to| {
-            atomic_rename::rename_with_retry_using(
+            atomic_rename::rename_with_retry_for_platform(
                 from,
                 to,
+                true,
                 |src, dst| {
                     attempts += 1;
                     if attempts <= 2 {
                         Err(io::Error::from(io::ErrorKind::PermissionDenied))
                     } else {
+                        #[allow(clippy::disallowed_methods)]
                         fs::rename(src, dst)
                     }
                 },
