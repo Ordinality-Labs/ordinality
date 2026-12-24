@@ -14,9 +14,11 @@ use pqvcs_kernel::history::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::commands::undo::UNDO_JSON_SCHEMA;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_change_from_store, load_view};
+use crate::json;
 use crate::ops::IndexedOp;
 use crate::repo::Repo;
 use crate::term::Style;
@@ -46,7 +48,7 @@ pub enum Action {
 }
 
 impl Action {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Revert => "revert",
             Self::Remove => "remove",
@@ -114,6 +116,58 @@ pub struct Target {
     pub view: View,
     /// Whether any conflict in the target tree is non-text.
     pub has_non_text_conflict: bool,
+}
+
+/// Renders the `ord undo --json` payload for selective and agent-run undo modes.
+pub fn render_plan_json(
+    mode: &str,
+    dry_run: bool,
+    op: Option<&ObjectId>,
+    run_id: Option<&str>,
+    prepared: &Prepared,
+    target: Option<&Target>,
+    checkout_report: Option<&checkout::CheckoutReport>,
+) -> String {
+    json::success_stream(
+        "undo",
+        384usize.saturating_add(prepared.plans.len().saturating_mul(64)),
+        |w| {
+            w.object(|obj| {
+                obj.field_str("schema", UNDO_JSON_SCHEMA);
+                obj.field_str("mode", mode);
+                obj.field_bool("dry_run", dry_run);
+                obj.field_bool("noop", prepared.plans.is_empty());
+                match op {
+                    Some(id) => obj.field_str("op_id", &id.render()),
+                    None => obj.field_null("op_id"),
+                }
+                if let Some(run_hex) = run_id {
+                    obj.field_str("run_id", run_hex);
+                }
+                obj.field_str("target_op_id", &prepared.start.op_id.render());
+                if let Some(t) = target {
+                    obj.field_str("working_copy", &t.revision.render());
+                }
+                obj.field_array("plans", |arr| {
+                    for p in &prepared.plans {
+                        arr.object(|item| {
+                            item.field_str("path", &String::from_utf8_lossy(&p.path));
+                            item.field_str("action", p.action.name());
+                        });
+                    }
+                });
+                if let Some(co_report) = checkout_report {
+                    obj.field_object("checkout", |co| {
+                        co.field_u64("written", co_report.written.len() as u64);
+                        co.field_u64("removed", co_report.removed.len() as u64);
+                        co.field_u64("rescued", co_report.rescued.len() as u64);
+                        co.field_u64("unmaterialized", co_report.unmaterialized.len() as u64);
+                        co.field_u64("pending", co_report.pending.len() as u64);
+                    });
+                }
+            });
+        },
+    )
 }
 
 /// Plans per-path undo actions by inverting `before_tree -> after_tree` onto
