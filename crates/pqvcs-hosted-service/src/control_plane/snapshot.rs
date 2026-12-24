@@ -10,7 +10,25 @@
 //! $O(1)$ delta directly to the published `SharedExceptionQueue` instead of
 //! cloning the entire queue, preserving constant-time write scaling.
 
-use super::*;
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
+use pqvcs_hosted_net::{HostedRequest, HostedResponse, HostedScope as WireScope, TransportError};
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, Reader};
+use pqvcs_server_hosted::hosted_review::{
+    ProofIngest, QueueFilter, QueueItemKind, QueueOutcome, SharedExceptionQueue,
+};
+use pqvcs_server_hosted::hosted_scope::{HostOutcome, HostedCaller, HostedScopeService};
+use pqvcs_server_ops::hosted_operations::AuditChain;
+use pqvcs_wire::hosted_enrollment::{HostedGrant, HostedScope as CoreScope};
+
+use crate::control_plane::plane::Plane;
+use crate::control_plane::{
+    bad, decode_wire_key, done, encode_item, fixed, key, outcome, principal,
+    proof_matches_active_release, rb, read_opt, read_u64_opt, rej, report_input, ru,
+    service_projection, R_CLAIM, R_GET, R_HANDOFF, R_LIST, R_PROOF, R_REPORT, R_REVIEWED,
+    R_TRUST_ANCHORS,
+};
 
 #[derive(Default)]
 pub(super) enum ReadStateDelta {

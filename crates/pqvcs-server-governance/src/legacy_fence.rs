@@ -688,16 +688,11 @@ pub(crate) fn legacy_key_state(
     if added_at >= position {
         return LegacyKeyState::NotYetAdded;
     }
-    if let Some((ended_at, revoked)) = ended
-        && ended_at < position
-    {
-        return if revoked {
-            LegacyKeyState::Revoked
-        } else {
-            LegacyKeyState::Expired
-        };
+    match ended {
+        Some((ended_at, true)) if ended_at < position => LegacyKeyState::Revoked,
+        Some((ended_at, false)) if ended_at < position => LegacyKeyState::Expired,
+        _ => LegacyKeyState::Valid,
     }
-    LegacyKeyState::Valid
 }
 
 /// Exact original precedence when both terminal facts exist: revocation wins.

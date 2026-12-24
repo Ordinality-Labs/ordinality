@@ -1463,8 +1463,7 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
         let inline = bytes_field(envelope, RecordKind::Policy, POLICY_BYTES, "policy.bytes");
         let evidence_object =
             bytes_field(envelope, RecordKind::Policy, 5, "policy.evidenceObjectId");
-        if let (Ok(inline), Ok(object_id)) = (inline, evidence_object)
-            && inline.is_empty()
+        if let (Ok(b""), Ok(object_id)) = (inline, evidence_object)
             && object_id == sha384(canonical).as_slice()
         {
             missing.remove(&MissingDependency::Object {
