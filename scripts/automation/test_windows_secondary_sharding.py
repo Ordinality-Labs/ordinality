@@ -199,6 +199,7 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             log_file = Path(os.environ["STUB_CARGO_LOG"])
             with log_file.open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps(sys.argv[1:]) + "\\n")
+            print("Summary [ 0.010s] 1 test run: 1 passed, 0 skipped")
             raise SystemExit(0)
             """
         )
