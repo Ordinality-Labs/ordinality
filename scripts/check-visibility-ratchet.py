@@ -354,7 +354,7 @@ def _parse_use_names(tokens: list[tuple[str, str, int]], start: int, end: int, p
     """Extract exported identifier names from a `pub use ...;` token slice."""
     names: list[str] = []
     i = start
-    last_ident: str | None = parent
+    last_ident: str | None = None
 
     while i < end:
         kind, val, _ = tokens[i]
@@ -380,7 +380,7 @@ def _parse_use_names(tokens: list[tuple[str, str, int]], start: int, end: int, p
                 names.append(parent)
             elif last_ident and last_ident not in ("self", "super", "crate", "_"):
                 names.append(last_ident)
-            last_ident = parent
+            last_ident = None
             i += 1
             continue
         i += 1
