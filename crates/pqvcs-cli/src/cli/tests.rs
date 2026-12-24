@@ -5,7 +5,7 @@ use clap::{Command as ClapCommand, CommandFactory, Parser};
 use super::dispatch::{
     build_scoped_command, parse_cli_from, scan_stage_one, NestedChild, TopCommand,
 };
-use super::{match_fast_path, scan_leading_for_alias, Cli, FastPath};
+use super::{help_topic_text, match_fast_path, scan_leading_for_alias, Cli, FastPath};
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
@@ -98,6 +98,32 @@ fn fast_path_rejects_non_utf8_trailing_arg() {
         match_fast_path(&[OsString::from("config"), OsString::from("list"), bad]),
         None
     );
+}
+
+#[test]
+fn help_topics_cover_all_revset_functions_and_template_placeholders() {
+    let revsets = help_topic_text(&os_args(&["help", "revsets"])).unwrap();
+    for func in crate::revset::REVSET_FUNCTIONS {
+        assert!(
+            revsets.contains(&format!("{func}(")),
+            "ord help revsets missing {func}(...)"
+        );
+    }
+    for op in ["A..B", "..B", "A..", "A & B", "A ~ B", "A | B"] {
+        assert!(revsets.contains(op), "ord help revsets missing {op}");
+    }
+
+    let templates = help_topic_text(&os_args(&["help", "templates"])).unwrap();
+    for name in crate::prefs::ALL_LOG_PLACEHOLDER_NAMES {
+        assert!(
+            templates.contains(&format!("{{{name}}}")),
+            "ord help templates missing {{{name}}}"
+        );
+    }
+
+    assert_eq!(help_topic_text(&os_args(&["help"])), None);
+    assert_eq!(help_topic_text(&os_args(&["help", "log"])), None);
+    assert_eq!(help_topic_text(&os_args(&["help", "unknown"])), None);
 }
 
 fn count_subcommands(cmd: &ClapCommand) -> usize {
@@ -298,6 +324,12 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["file", "annotate", "README.md"],
         &["file", "search", "pattern"],
         &["blame", "README.md"],
+        &["branch", "list", "--json"],
+        &["branch", "set", "feat"],
+        &["branch", "delete", "feat", "--force"],
+        &["switch", "feat"],
+        &["switch", "-c", "feat", "--dry-run", "--json"],
+        &["switch", "--detach", "@-"],
         &["tag", "list", "--json"],
         &["tag", "set", "v1"],
         &["tag", "delete", "v1"],

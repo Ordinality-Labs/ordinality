@@ -8,6 +8,7 @@ mod prop_no_escape;
 mod prop_portable;
 mod prop_roundtrip;
 mod prop_undo;
+mod prop_undo_revision;
 mod prop_undo_run;
 mod prop_unmaterialized;
 mod prop_verify;
