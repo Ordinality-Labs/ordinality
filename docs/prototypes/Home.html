@@ -227,7 +227,7 @@
       color: var(--ink-muted);
     }
 
-    .modified-counter {
+    .wc-change-counter {
       font-family: var(--font-mono);
       font-size: 11px;
       color: var(--cobalt);
@@ -245,11 +245,10 @@
     .file-row {
       display: flex;
       align-items: center;
-      padding: 0 0 0 12px;
+      padding: 0;
       background: var(--panel);
       border-bottom: 1px solid var(--hairline);
       border-left: 2px solid transparent;
-      gap: 8px;
     }
 
     .file-row:hover {
@@ -264,11 +263,12 @@
     .file-select-btn {
       flex: 1;
       min-width: 0;
+      min-height: 36px;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 10px 12px 10px 0;
+      padding: 10px 12px;
       border: 0;
       background: transparent;
       color: inherit;
@@ -757,7 +757,7 @@
       <aside class="file-tree-panel wb-rail" data-purpose="file-tree-panel" aria-label="Working Copy">
         <div class="panel-header">
           <h1 class="section-heading">Working Copy</h1>
-          <span class="modified-counter" id="modified-counter">2/3 modified</span>
+          <span class="wc-change-counter" id="wc-change-counter">2 modified</span>
         </div>
 
         <ul
@@ -782,7 +782,7 @@
             <button class="ord-verb-btn" data-ord-cmd="ord save" aria-pressed="false" type="button">ord save</button>
             <button class="ord-verb-btn" data-ord-cmd="ord undo --run 8f2a" aria-pressed="false" type="button">ord undo --run 8f2a</button>
             <button class="ord-verb-btn" data-ord-cmd="ord log" aria-pressed="false" type="button">ord log</button>
-            <button class="ord-verb-btn" data-ord-cmd="ord proof verify .ord/proofs/4091.ocp" aria-pressed="false" type="button">ord proof verify</button>
+            <button class="ord-verb-btn" data-ord-cmd="ord proof verify" aria-pressed="false" type="button">ord proof verify</button>
           </div>
           <span class="active-file-label" id="active-file-label">src/auth/token.rs</span>
         </div>

@@ -298,7 +298,7 @@
               lines: [
                 { type: 'ctx', oldLine: 8, newLine: 8, text: '  [dependencies]' },
                 { type: 'add', oldLine: null, newLine: 9, text: '+ base64 = "0.22"' },
-                { type: 'add', oldLine: null, newLine: 10, text: '+ sha2 = "0.10"' },
+                { type: 'add', oldLine: null, newLine: 10, text: '+ aws-lc-rs = "1.19"' },
               ],
             },
           ],
@@ -346,8 +346,8 @@
               lines: [
                 { type: 'ctx', oldLine: 4, newLine: 4, text: '  pub fn s256_challenge(&self) -> String {' },
                 { type: 'del', oldLine: 5, newLine: null, text: '-     todo!("implement S256")' },
-                { type: 'add', oldLine: null, newLine: 5, text: '+     let digest = Sha256::digest(&self.0);' },
-                { type: 'add', oldLine: null, newLine: 6, text: '+     URL_SAFE_NO_PAD.encode(digest)' },
+                { type: 'add', oldLine: null, newLine: 5, text: '+     let digest = digest::digest(&digest::SHA256, &self.0);' },
+                { type: 'add', oldLine: null, newLine: 6, text: '+     URL_SAFE_NO_PAD.encode(digest.as_ref())' },
                 { type: 'ctx', oldLine: 6, newLine: 7, text: '  }' },
               ],
             },
@@ -360,7 +360,7 @@
           cleanLines: [
             { num: 8, text: '  [dependencies]' },
             { num: 9, text: '  base64 = "0.22"' },
-            { num: 10, text: '  sha2 = "0.10"' },
+            { num: 10, text: '  aws-lc-rs = "1.19"' },
           ],
         },
       },
@@ -418,7 +418,7 @@
           cleanLines: [
             { num: 8, text: '  [dependencies]' },
             { num: 9, text: '  base64 = "0.22"' },
-            { num: 10, text: '  sha2 = "0.10"' },
+            { num: 10, text: '  aws-lc-rs = "1.19"' },
           ],
         },
       },
@@ -443,7 +443,7 @@
           status: 'CLEAN',
           hunks: [],
           cleanLines: [
-            { num: 1, text: '//! Offline composite ML-DSA-87 + ECDSA P-384 signing helpers.' },
+            { num: 1, text: '//! Offline ML-DSA-87 + ECDSA P-384 signing helpers.' },
             { num: 2, text: 'pub struct LocalSigner;' },
           ],
         },
@@ -496,9 +496,9 @@
               lines: [
                 { type: 'ctx', oldLine: 18, newLine: 18, text: '  pub fn digest_tree(&self, reader: &mut dyn Read) -> io::Result<[u8; 48]> {' },
                 { type: 'del', oldLine: 19, newLine: null, text: '-     let mut buf = Vec::new();' },
-                { type: 'add', oldLine: null, newLine: 19, text: '+     let mut hasher = sha2::Sha384::new();' },
-                { type: 'add', oldLine: null, newLine: 20, text: '+     io::copy(reader, &mut hasher)?;' },
-                { type: 'ctx', oldLine: 20, newLine: 21, text: '      Ok(hasher.finalize().into())' },
+                { type: 'add', oldLine: null, newLine: 19, text: '+     let mut ctx = digest::Context::new(&digest::SHA384);' },
+                { type: 'add', oldLine: null, newLine: 20, text: '+     stream_into_context(reader, &mut ctx)?;' },
+                { type: 'ctx', oldLine: 20, newLine: 21, text: '      Ok(ctx.finish().as_ref().try_into().unwrap())' },
               ],
             },
           ],
@@ -535,7 +535,7 @@
       index: 2,
       id: '#2203',
       changeId: 'ord-change-2203',
-      label: 'Composite Sig Policy',
+      label: 'ML-DSA-87 Policy',
       actor: 'human:alex',
       parents: ['#2202'],
       changedFilesLabel: '2 changed files',

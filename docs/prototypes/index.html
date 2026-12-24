@@ -183,7 +183,7 @@
                 <button type="button" class="btn btn-sm" id="collapse-proof-rail-btn" aria-controls="resolver-proof-rail" aria-expanded="true" title="Hide Proof Rail">Collapse</button>
               </div>
               <div class="proof-cmd-strip">
-                <span class="code-chip">ord proof verify</span>
+                <span class="code-chip" id="resolver-proof-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp</span>
                 <div class="proof-rail-actions">
                   <button type="button" class="btn btn-sm" id="resolver-reverify-proof-btn">Re-verify Offline</button>
                   <button type="button" class="btn btn-sm" id="resolver-open-proofs-btn">Open in Offline Proofs</button>
@@ -400,7 +400,7 @@
               <div class="card-header">
                 <div class="file-header-left">
                   <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
-                  <span class="code-chip">ord proof verify</span>
+                  <span class="code-chip" id="proof-detail-cmd">ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json</span>
                 </div>
                 <span class="badge badge-accent badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
               </div>
@@ -528,7 +528,7 @@
               <div class="card-section">
                 <h3 class="section-label mb-2">RECORDED COMMAND</h3>
                 <div class="dry-run-box">
-                  <div class="dry-run-cmd" id="log-detail-cmd">$ ord agent --name coder --scope "src/auth/**" -- cargo test</div>
+                  <div class="dry-run-cmd" id="log-detail-cmd">$ ord agent --scope "src/auth/*" -- claude "update ttl clock"</div>
                   <div class="dry-run-out" id="log-detail-summary"></div>
                 </div>
               </div>

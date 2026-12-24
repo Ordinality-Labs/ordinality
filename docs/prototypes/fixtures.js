@@ -63,6 +63,7 @@ window.ORD_FIXTURES = {
       saved: false,
       proof: {
         bundleId: 'pcc_8f2a9c41',
+        filePath: '.ord/proofs/pcc_8f2a9c41.ocp',
         signatureCheck: 'PASS',
         sha384TreeMatch: 'PASS',
         warrantScope: 'src/auth/*',
@@ -150,6 +151,7 @@ window.ORD_FIXTURES = {
       saved: false,
       proof: {
         bundleId: 'pcc_7c1b02e8',
+        filePath: '.ord/proofs/pcc_7c1b02e8.ocp',
         signatureCheck: 'PASS',
         sha384TreeMatch: 'PASS',
         warrantScope: 'src/session/*',
@@ -508,7 +510,7 @@ window.ORD_FIXTURES = {
   actionLog: [
     {
       opId: 'op_91f4c2',
-      command: 'ord agent --name coder --scope "src/auth/**" -- cargo test',
+      command: 'ord agent --scope "src/auth/*" -- claude "update ttl clock"',
       changeId: 'ord-change-3e90',
       actorType: 'agent',
       actorLabel: 'Agent Run #8f2a',

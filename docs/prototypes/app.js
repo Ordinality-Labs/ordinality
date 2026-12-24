@@ -708,6 +708,10 @@
     });
 
     /* Right Offline Proof & Receipt Pane */
+    var proofCmdEl = document.getElementById('resolver-proof-cmd');
+    if (proofCmdEl) {
+      proofCmdEl.textContent = 'ord proof verify ' + file.proof.filePath;
+    }
     var proofVerification = state.proofVerifications[file.proof.bundleId];
     var sigStatus = file.proof.signatureCheck;
     var hashStatus = file.proof.sha384TreeMatch;
@@ -717,7 +721,6 @@
       if (sigCheck) sigStatus = sigCheck.status;
       if (hashCheck) hashStatus = hashCheck.status;
     }
-
     document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
     var sigEl = document.getElementById('resolver-proof-sig');
     sigEl.textContent = sigStatus;
@@ -1894,7 +1897,7 @@
     }
 
     if (!options || options.log !== false) {
-      appendCliLog('$ ord proof verify ' + bundle.filePath, cliOut);
+      appendCliLog('$ ord proof verify ' + bundle.filePath + ' --json', cliOut);
       if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
         window.OrdLiveAnnouncer.announceStatus(cliOut);
       }
@@ -1976,6 +1979,8 @@
     });
 
     document.getElementById('proof-detail-title').textContent = selected.bundleId;
+    document.getElementById('proof-detail-cmd').textContent =
+      'ord proof verify ' + selected.filePath + ' --json';
     var verdictEl = document.getElementById('proof-detail-verdict');
     if (isDirty) {
       verdictEl.textContent = 'RE-VERIFY REQUIRED';
@@ -3323,7 +3328,7 @@
             ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
             file.proof.warrantScope +
             ').';
-          appendCliLog('$ ord proof verify .ord/proofs/' + bundleId + '.ocp', fallbackOut);
+          appendCliLog('$ ord proof verify --offline .ord/proofs/' + bundleId + '.ocp', fallbackOut);
           announceStatus(fallbackOut);
           state.resolverProofStatus[bundleId] = {
             verdict: 'accepted',
@@ -3632,14 +3637,14 @@
       });
       if (!op) return;
       var msg =
-        'Dry-run: ord undo --op ' +
+        'Dry-run: ord undo --dry-run --op ' +
         op.opId +
-        ' --dry-run would restore ' +
+        ' would restore ' +
         op.paths.join(', ') +
         ' without rewriting history.';
       document.getElementById('log-undo-feedback').textContent = msg;
       announceStatus(msg);
-      appendCliLog('$ ord undo --op ' + op.opId + ' --dry-run', msg);
+      appendCliLog('$ ord undo --dry-run --op ' + op.opId, msg);
     });
 
     /* View 5: Rehearsal Matrix Events */

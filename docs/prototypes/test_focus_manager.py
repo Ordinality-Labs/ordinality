@@ -209,7 +209,15 @@ def verify_home_workbench(browser, port: int, screenshots_dir: Path | None) -> N
         screenshots_dir.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(screenshots_dir / "focus-home-revert-hunk.png"), full_page=False)
 
-    # Verify migrated renderFileTree still preserves focus on file-select-btn
+    # Flow 6b: Restore Hunk preserves focus on #btn-revert-hunk
+    info = activate_with_keyboard(page, page.locator("#btn-revert-hunk"), "Enter")
+    assert not info["isBody"], f"Home #btn-revert-hunk (restore) dropped focus to BODY: {info}"
+    assert info["id"] == "btn-revert-hunk" and info["dataHunkAction"] == "revert", (
+        f"Expected focus on #btn-revert-hunk after restore, got {info}"
+    )
+    assert info["hasIndicator"], f"Missing visible focus indicator on #btn-revert-hunk after restore: {info}"
+
+    # Verify migrated renderFileTree still preserves focus on file selection buttons
     file_btn = page.locator("#file-tree-list .file-select-btn").nth(1)
     file_path = file_btn.get_attribute("data-file")
     info = activate_with_keyboard(page, file_btn, "Enter")

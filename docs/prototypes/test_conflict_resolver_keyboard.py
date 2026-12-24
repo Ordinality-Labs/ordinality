@@ -632,8 +632,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 f"Expected inline verification PASS status, got {verify_status!r}"
             )
             cli_text = page.locator("#cli-log-entries").inner_text()
-            assert "ord proof verify" in cli_text and "--offline" not in cli_text, (
-                f"Expected ord proof verify (without --offline) in CLI drawer, got {cli_text!r}"
+            assert "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json" in cli_text, (
+                f"Expected ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json in CLI drawer, got {cli_text!r}"
             )
 
             # Open in Offline Proofs navigates to #offline-proofs with active bundleId selected

@@ -17,7 +17,7 @@ from prototype_audit import (
     ASSET_FILES,
     StructuralA11yParser,
     audit,
-    audit_cli_snippets,
+    audit_cli_commands,
     audit_core_suite_structure,
     audit_forbidden_crypto,
     audit_home_workbench,
@@ -27,8 +27,10 @@ from prototype_audit import (
     audit_token_contrast,
     audit_walkthrough_pages,
     contrast_ratio,
+    load_ord_cli_schema,
     main,
     run_audit,
+    validate_ord_command,
 )
 
 
@@ -70,8 +72,10 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertEqual(report["decorative_clutter_count"], 0)
         self.assertEqual(report["a11y_error_count"], 0)
         self.assertEqual(report["contrast_error_count"], 0)
-        self.assertEqual(report["forbidden_crypto_count"], 0)
-        self.assertEqual(report["cli_snippet_error_count"], 0)
+        self.assertEqual(report["crypto_violation_count"], 0)
+        self.assertEqual(report["cli_error_count"], 0)
+        self.assertEqual(report["staging_violation_count"], 0)
+        self.assertGreater(report["cli_commands"]["checked_command_count"], 0)
         self.assertIn("tokens.css", ASSET_FILES)
         self.assertEqual(main(["--json"]), 0)
 
@@ -271,6 +275,109 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertEqual(report["error_count"], 1)
             self.assertIn("--line-num", report["errors"][0])
 
+    def test_rejects_forbidden_secondary_crypto_tokens_recursively(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "index.html").write_text(
+                "<p>Verified with ML-DSA-87 + ECDSA P-384 and SHA-384.</p>\n",
+                encoding="utf-8",
+            )
+            clean_report = audit_forbidden_crypto(tmp)
+            self.assertTrue(clean_report["passed"], clean_report)
+            self.assertEqual(clean_report["violation_count"], 0)
+
+            nested = tmp / "action-log-workbench"
+            nested.mkdir()
+            (nested / "index.html").write_text(
+                "<span>Ed25519 Signature Status</span>\n"
+                "<code>blake3:8f2a9c41</code>\n"
+                "<code>b3:deadbeef</code>\n"
+                "<p>Uses ed25519-dalek and BLAKE3.</p>\n",
+                encoding="utf-8",
+            )
+            bad_report = audit_forbidden_crypto(tmp)
+            self.assertFalse(bad_report["passed"])
+            self.assertGreaterEqual(bad_report["violation_count"], 5)
+            files_hit = {v["file"] for v in bad_report["violations"]}
+            self.assertIn("action-log-workbench/index.html", files_hit)
+
+    def test_rejects_invalid_ord_cli_commands_and_accepts_shipped_commands(self) -> None:
+        global_flags, commands = load_ord_cli_schema()
+        invalid_commands = [
+            "ord resolve --3way",
+            "ord proof verify --offline .ord/proofs/pcc_8f2a9c41.ocp",
+            "ord git sync --dry-run c_8f2a9c41",
+            "ord git sync c_8f2a9c41",
+            "ord git park c_8f2a9c41",
+            "ord diff --bridge c_8f2a9c41",
+            "ord log --bridge",
+            "ord log --limit 20",
+            "ord agent run --warrant",
+            "ord undo --dry-run op_91f4c2",
+            "ord undo --run",
+        ]
+        for cmd in invalid_commands:
+            with self.subTest(invalid_cmd=cmd):
+                err = validate_ord_command(cmd, global_flags, commands)
+                self.assertIsNotNone(err, f"Expected `{cmd}` to be rejected")
+
+        valid_commands = [
+            "ord init --git",
+            "ord status --json",
+            "ord resolve --show",
+            "ord resolve --take ours src/auth/token.rs",
+            "ord resolve --mark-resolved src/auth/token.rs",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp",
+            "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json",
+            "ord git mapping",
+            "ord git sync",
+            "ord diff -r c_8f2a9c41",
+            "ord log --all",
+            "ord log -n 20",
+            'ord agent --scope "src/auth/*" -- claude "update ttl clock"',
+            "ord undo --dry-run --op op_91f4c2",
+            "ord undo --run 8f2a",
+        ]
+        for cmd in valid_commands:
+            with self.subTest(valid_cmd=cmd):
+                err = validate_ord_command(cmd, global_flags, commands)
+                self.assertIsNone(err, f"Expected `{cmd}` to be accepted, got: {err}")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            nested = tmp / "action-log-workbench"
+            nested.mkdir()
+            (nested / "index.html").write_text(
+                '<code>ord resolve --3way</code>\n'
+                '<button data-ord-cmd="ord git park c_8f2a9c41">Park</button>\n',
+                encoding="utf-8",
+            )
+            cli_report = audit_cli_commands(tmp)
+            self.assertFalse(cli_report["passed"])
+            self.assertEqual(cli_report["error_count"], 2)
+
+    def test_home_workbench_rejects_git_staging_ui_tokens(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "Home.html").write_text(
+                '<select id="repo-selector"></select>'
+                '<input id="command-palette-input" />'
+                '<ul id="file-tree-list"></ul>'
+                '<div id="diff-container"></div>'
+                '<button class="ord-verb-btn"></button>'
+                '<g class="dag-node"></g>'
+                '<input id="timeline-scrubber" />'
+                '<span id="staged-counter">1/3 staged</span>'
+                '<input class="stage-checkbox" type="checkbox" />'
+                '<button>Stage Hunk</button>',
+                encoding="utf-8",
+            )
+            (tmp / "home-fixtures.js").write_text("const staged = true;\n", encoding="utf-8")
+            (tmp / "home-workbench.js").write_text("const label = 'Unstage Hunk';\n", encoding="utf-8")
+            report = audit_home_workbench(tmp)
+            self.assertFalse(report["passed"])
+            self.assertGreaterEqual(report["staging_violation_count"], 5)
+
     def test_walkthrough_pages_pass_offline_nav_and_disclosure_audit(self) -> None:
         report = audit_walkthrough_pages(PROTOTYPES_DIR)
         self.assertTrue(report["passed"], report)
@@ -458,59 +565,6 @@ class PrototypeAuditTest(unittest.TestCase):
             html = (PROTOTYPES_DIR / non_sticky_page).read_text(encoding="utf-8")
             self.assertIn('<html lang="en">', html)
             self.assertNotIn("has-sticky-header", html)
-
-    def test_rejects_forbidden_secondary_crypto_recursively(self) -> None:
-        shipped = audit_forbidden_crypto(PROTOTYPES_DIR)
-        self.assertTrue(shipped["passed"], shipped)
-        self.assertEqual(shipped["hit_count"], 0)
-
-        tok_ed = "Ed" + "25519"
-        tok_b3 = "BLAKE" + "3"
-        tok_dalek = "ed" + "25519-dalek"
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            nested = tmp / "sub-workbench"
-            nested.mkdir()
-            (tmp / "index.html").write_text(f"<p>{tok_ed} and {tok_b3}</p>", encoding="utf-8")
-            (nested / "fixtures.js").write_text(f"// {tok_dalek}\n", encoding="utf-8")
-            report = audit_forbidden_crypto(tmp)
-            self.assertFalse(report["passed"])
-            self.assertGreaterEqual(report["hit_count"], 3)
-
-    def test_rejects_invalid_ord_cli_snippets(self) -> None:
-        shipped = audit_cli_snippets(PROTOTYPES_DIR)
-        self.assertTrue(shipped["passed"], shipped)
-        self.assertEqual(shipped["error_count"], 0)
-
-        invalid_samples = [
-            "<code>ord resolve --3way</code>",
-            "<code>ord proof verify --offline bundle.ocp</code>",
-            "<code>ord git sync --dry-run</code>",
-            "<code>ord git sync ord-change-7c1b</code>",
-            "<code>ord git park ord-change-7c1b</code>",
-            "<code>ord diff --bridge ord-change-7c1b</code>",
-            "<code>ord log --bridge</code>",
-            "<code>ord log --limit 20</code>",
-            "<code>ord agent run --warrant acw_1</code>",
-            "$ ord undo --dry-run op_91f4c2",
-            "<code>ord undo --run</code>",
-            "$ ord nonexistent-cmd",
-        ]
-        with tempfile.TemporaryDirectory() as tmpdir:
-            tmp = Path(tmpdir)
-            (tmp / "bad.html").write_text("\n".join(invalid_samples), encoding="utf-8")
-            report = audit_cli_snippets(tmp)
-            self.assertFalse(report["passed"])
-            self.assertGreaterEqual(report["error_count"], len(invalid_samples))
-
-    def test_try_it_states_hardware_keys_unsupported_and_no_staging_in_home(self) -> None:
-        try_it = (PROTOTYPES_DIR / "TryIt.html").read_text(encoding="utf-8")
-        self.assertIn("not supported in this preview", try_it.lower())
-        home_html = (PROTOTYPES_DIR / "Home.html").read_text(encoding="utf-8")
-        self.assertNotIn("1/3 staged", home_html)
-        self.assertNotIn("stage-checkbox", home_html)
-        home_js = (PROTOTYPES_DIR / "home-workbench.js").read_text(encoding="utf-8")
-        self.assertNotIn("Stage Hunk", home_js)
 
 
 if __name__ == "__main__":

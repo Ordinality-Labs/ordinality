@@ -24,6 +24,7 @@ use std::process::{ExitStatus, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod test_list;
+mod weighted_partition;
 
 pub use test_list::parse_test_list;
 
@@ -32,6 +33,9 @@ use test_list::list_command;
 use test_list::{
     list_command_with_archive, load_precomputed_test_list,
     validate_precomputed_list_against_archive, verify_outcomes_in_precomputed_listing,
+};
+use weighted_partition::{
+    plan_weighted_shard, write_weighted_nextest_config, ShardWeights, WEIGHTED_SHARD_PROFILE_NAME,
 };
 
 use pqvcs_nextest_adapter_common::{
@@ -48,13 +52,15 @@ use serde_json::{json, Value};
 /// Schema/version identifier for serialized per-lane or per-shard evidence files.
 pub const LANE_EVIDENCE_SCHEMA_VERSION: &str = "m4-feature-qualification-lane-evidence/v1";
 
-/// Nextest partition strategy (`count` or `hash`).
+/// Nextest partition strategy (`count`, `hash`, or `weighted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PartitionStrategy {
     /// Per-binary count partitioning (`count:<index>/<total>`).
     Count,
     /// Test-name hash partitioning (`hash:<index>/<total>`).
     Hash,
+    /// Duration-weighted greedy partitioning (`weighted:<index>/<total>`).
+    Weighted,
 }
 
 impl PartitionStrategy {
@@ -63,23 +69,25 @@ impl PartitionStrategy {
         match self {
             Self::Count => "count",
             Self::Hash => "hash",
+            Self::Weighted => "weighted",
         }
     }
 
-    /// Parse a partition strategy identifier (`count` or `hash`).
+    /// Parse a partition strategy identifier (`count`, `hash`, or `weighted`).
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "count" => Some(Self::Count),
             "hash" => Some(Self::Hash),
+            "weighted" => Some(Self::Weighted),
             _ => None,
         }
     }
 }
 
-/// Nextest partition specification (`count:<index>/<total>` or `hash:<index>/<total>`).
+/// Nextest partition specification (`count:<index>/<total>`, `hash:<index>/<total>`, or `weighted:<index>/<total>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PartitionSpec {
-    /// Partitioning strategy (`count` or `hash`).
+    /// Partitioning strategy (`count`, `hash`, or `weighted`).
     pub strategy: PartitionStrategy,
     /// 1-based shard index.
     pub index: u32,
@@ -88,21 +96,21 @@ pub struct PartitionSpec {
 }
 
 impl PartitionSpec {
-    /// Parse a `count:<index>/<total>` or `hash:<index>/<total>` partition specification.
+    /// Parse a `count:<index>/<total>`, `hash:<index>/<total>`, or `weighted:<index>/<total>` partition specification.
     pub fn parse(raw: &str) -> Result<Self, AdapterError> {
         let Some((strategy_raw, rest)) = raw.split_once(':') else {
             return Err(AdapterError::InvalidArgs(format!(
-                "invalid --partition value {raw:?}; expected count:<k>/<n> or hash:<k>/<n>"
+                "invalid --partition value {raw:?}; expected count:<k>/<n>, hash:<k>/<n>, or weighted:<k>/<n>"
             )));
         };
         let Some(strategy) = PartitionStrategy::parse(strategy_raw) else {
             return Err(AdapterError::InvalidArgs(format!(
-                "invalid --partition value {raw:?}; expected count:<k>/<n> or hash:<k>/<n>"
+                "invalid --partition value {raw:?}; expected count:<k>/<n>, hash:<k>/<n>, or weighted:<k>/<n>"
             )));
         };
         let Some((index_raw, total_raw)) = rest.split_once('/') else {
             return Err(AdapterError::InvalidArgs(format!(
-                "invalid --partition value {raw:?}; expected count:<k>/<n> or hash:<k>/<n>"
+                "invalid --partition value {raw:?}; expected count:<k>/<n>, hash:<k>/<n>, or weighted:<k>/<n>"
             )));
         };
         let index = index_raw.parse::<u32>().map_err(|_| {
@@ -155,8 +163,10 @@ pub enum CliCommand {
         extracted_archive_dir: Option<PathBuf>,
         /// Optional precomputed `cargo nextest list --message-format json` file.
         test_list_json: Option<PathBuf>,
-        /// Optional count-based partition for `DefaultWorkspace`.
+        /// Optional partition for `DefaultWorkspace`.
         partition: Option<PartitionSpec>,
+        /// Optional JSON timing weights manifest for `weighted` partitioning.
+        shard_weights: Option<PathBuf>,
         /// Destination directory for the serialized evidence JSON file.
         evidence_dir: PathBuf,
         /// Optional Cargo config override forwarded to nextest when not using an archive.
@@ -284,8 +294,6 @@ fn evidence_error(stream: &'static str, detail: impl Into<String>) -> AdapterErr
 fn ci_profile_enabled() -> bool {
     std::env::var_os("CI").is_some_and(|value| !value.is_empty())
 }
-
-const PINNED_SHARD_ONE_PACKAGE: &str = "pqvcs-build-firewall";
 
 pub(crate) fn nextest_program(archive_based: bool, args: &[OsString]) -> &'static str {
     if archive_based && args.first().is_some_and(|arg| arg == "nextest") {
@@ -478,11 +486,11 @@ pub fn parse_execution_results(input: &str) -> Result<Vec<OwnedOutcome>, Adapter
 mod commands;
 
 use commands::{
-    feature_args, lane_run_env, package_args, push_archive_source_args, run_command_with_options,
-    target_args,
+    feature_args, lane_run_env, package_args, push_archive_source_args,
+    run_command_with_config_override, target_args,
 };
 #[cfg(test)]
-use commands::{lane_run_env_with_override, run_command};
+use commands::{lane_run_env_with_override, run_command, run_command_with_options};
 
 const PHASE_RUN_ORDER: &[RunKind] = &[
     RunKind::DefaultWorkspace,
@@ -528,6 +536,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
     let mut extracted_archive_dir: Option<PathBuf> = None;
     let mut test_list_json: Option<PathBuf> = None;
     let mut partition: Option<PartitionSpec> = None;
+    let mut shard_weights: Option<PathBuf> = None;
     let mut write_evidence: Option<PathBuf> = None;
     let mut verify_evidence: Option<PathBuf> = None;
     let mut cargo_args: Vec<String> = Vec::new();
@@ -638,6 +647,24 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
                     "--partition cannot be specified more than once".to_owned(),
                 ));
             }
+        } else if arg == "--shard-weights" {
+            let value = take_flag_value("--shard-weights", &mut iter)?;
+            if shard_weights.replace(PathBuf::from(value)).is_some() {
+                return Err(AdapterError::InvalidArgs(
+                    "--shard-weights cannot be specified more than once".to_owned(),
+                ));
+            }
+        } else if let Some(value) = arg.strip_prefix("--shard-weights=") {
+            if value.is_empty() {
+                return Err(AdapterError::InvalidArgs(
+                    "--shard-weights requires a non-empty path".to_owned(),
+                ));
+            }
+            if shard_weights.replace(PathBuf::from(value)).is_some() {
+                return Err(AdapterError::InvalidArgs(
+                    "--shard-weights cannot be specified more than once".to_owned(),
+                ));
+            }
         } else if arg == "--write-evidence" {
             let value = take_flag_value("--write-evidence", &mut iter)?;
             if write_evidence.replace(PathBuf::from(value)).is_some() {
@@ -686,11 +713,12 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
             || extracted_archive_dir.is_some()
             || test_list_json.is_some()
             || partition.is_some()
+            || shard_weights.is_some()
             || write_evidence.is_some()
             || !cargo_args.is_empty()
         {
             return Err(AdapterError::InvalidArgs(
-                "--verify-evidence cannot be combined with --lane, --archive-file, --extract-to, --extracted-archive-dir, --test-list-json, --partition, --write-evidence, or Cargo overrides".to_owned(),
+                "--verify-evidence cannot be combined with --lane, --archive-file, --extract-to, --extracted-archive-dir, --test-list-json, --partition, --shard-weights, --write-evidence, or Cargo overrides".to_owned(),
             ));
         }
         return Ok(CliCommand::VerifyEvidenceDir { evidence_dir });
@@ -705,10 +733,11 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
         || extracted_archive_dir.is_some()
         || test_list_json.is_some()
         || partition.is_some()
+        || shard_weights.is_some()
     {
         let lane = lane.ok_or_else(|| {
             AdapterError::InvalidArgs(
-                "--write-evidence, --archive-file, --extract-to, --extracted-archive-dir, --test-list-json, and --partition require --lane <id>".to_owned(),
+                "--write-evidence, --archive-file, --extract-to, --extracted-archive-dir, --test-list-json, --partition, and --shard-weights require --lane <id>".to_owned(),
             )
         })?;
         let evidence_dir = write_evidence.ok_or_else(|| {
@@ -747,6 +776,19 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
                 lane.id()
             )));
         }
+        if shard_weights.is_some()
+            && !matches!(
+                partition,
+                Some(PartitionSpec {
+                    strategy: PartitionStrategy::Weighted,
+                    ..
+                })
+            )
+        {
+            return Err(AdapterError::InvalidArgs(
+                "--shard-weights requires --partition weighted:<k>/<n>".to_owned(),
+            ));
+        }
         return Ok(CliCommand::WriteLaneEvidence {
             lane,
             archive_file,
@@ -754,6 +796,7 @@ pub fn parse_cli_args(args: &[String]) -> Result<CliCommand, AdapterError> {
             extracted_archive_dir,
             test_list_json,
             partition,
+            shard_weights,
             evidence_dir,
             cargo_args,
         });
@@ -884,6 +927,7 @@ fn execute_lane_raw(
     archive: Option<ArchiveSource<'_>>,
     test_list_json: Option<&Path>,
     partition: Option<PartitionSpec>,
+    shard_weights: Option<&Path>,
     debug_evidence_dir: Option<&Path>,
     runner: &mut CargoRunner<'_>,
 ) -> Result<RecordedLaneEvidence, AdapterError> {
@@ -929,95 +973,100 @@ fn execute_lane_raw(
         (listing, None, archive.map(ArchiveSource::into_reused))
     };
 
-    let (run_selector, pinned_firewall_selector) = match (kind, partition) {
-        (RunKind::DefaultWorkspace, Some(spec)) => {
-            let excluded = format!("({selector}) & !package(={PINNED_SHARD_ONE_PACKAGE})");
-            let has_pinned_firewall = listing
-                .iter()
-                .any(|listed| listed.test_id.starts_with("pqvcs-build-firewall::"));
-            let pinned = (spec.index == 1 && has_pinned_firewall)
-                .then(|| format!("({selector}) & package(={PINNED_SHARD_ONE_PACKAGE})"));
-            (excluded, pinned)
+    let mut weighted_config_guard: Option<TempDirGuard> = None;
+    let mut weighted_config_path: Option<PathBuf> = None;
+    let mut effective_partition = partition;
+    let mut skip_empty_weighted_shard = false;
+
+    if let Some(spec) = partition {
+        if spec.strategy == PartitionStrategy::Weighted {
+            if let Some(weights) = ShardWeights::load_optional(shard_weights) {
+                let assigned = plan_weighted_shard(&listing, spec, Some(&weights));
+                if assigned.is_empty() {
+                    skip_empty_weighted_shard = true;
+                } else {
+                    let workspace_root = match archive {
+                        Some(
+                            ArchiveSource::Extract { workspace_root, .. }
+                            | ArchiveSource::Extracted { workspace_root, .. },
+                        ) => workspace_root.to_path_buf(),
+                        None => {
+                            std::env::current_dir().map_err(io_error("resolve workspace root"))?
+                        }
+                    };
+                    let guard = TempDirGuard::create("pqvcs-weighted-shard-config")?;
+                    let config_path = guard.path().join("nextest-weighted-shard.toml");
+                    write_weighted_nextest_config(
+                        &config_path,
+                        &workspace_root,
+                        ci_profile,
+                        &assigned,
+                    )?;
+                    weighted_config_path = Some(config_path);
+                    weighted_config_guard = Some(guard);
+                    effective_partition = None;
+                }
+            } else {
+                // Cleanly degrade to deterministic hash partitioning when timing
+                // weights are absent, unreadable, malformed, or empty.
+                effective_partition = Some(PartitionSpec {
+                    strategy: PartitionStrategy::Hash,
+                    index: spec.index,
+                    total: spec.total,
+                });
+            }
         }
-        _ => (selector.clone(), None),
-    };
-
-    let run_output = runner(
-        run_command_with_options(
-            kind,
-            plan.package_scope,
-            plan.feature_selection,
-            &run_selector,
-            cargo_args,
-            ci_profile,
-            run_archive,
-            partition,
-        ),
-        true,
-        lane_run_env(kind, ci_profile),
-    )?;
-    if let (Some(precomputed), Some(ArchiveSource::Extract { extract_to, .. })) =
-        (precomputed_for_post_check.as_ref(), archive)
-    {
-        validate_precomputed_list_against_archive(precomputed, extract_to)?;
     }
-    let status: ExitStatus = run_output.status;
-    let mut exit_success = status.success();
-    let mut exit_status = status.to_string();
-    let mut diagnostic = output_diagnostic(&run_output);
-    write_debug_evidence(
-        debug_evidence_dir,
-        kind,
-        "execution.jsonl",
-        &run_output.stdout,
-    )?;
-    let run_json = utf8(&run_output.stdout, "execution")?;
-    let mut events = parse_execution_events(&run_json)?;
 
-    if let Some(pinned_selector) = pinned_firewall_selector {
-        let pinned_output = runner(
-            run_command_with_options(
+    let (exit_success, exit_status, diagnostic, events) = if skip_empty_weighted_shard {
+        (
+            true,
+            "exit status: 0".to_owned(),
+            String::new(),
+            ExecutionEvents {
+                outcomes: Vec::new(),
+                started_test_ids: BTreeSet::new(),
+            },
+        )
+    } else {
+        let config_override = weighted_config_path
+            .as_deref()
+            .map(|path| (path, WEIGHTED_SHARD_PROFILE_NAME));
+        let run_output = runner(
+            run_command_with_config_override(
                 kind,
                 plan.package_scope,
                 plan.feature_selection,
-                &pinned_selector,
+                &selector,
                 cargo_args,
                 ci_profile,
-                run_archive.map(ArchiveSource::into_reused),
-                None,
+                run_archive,
+                effective_partition,
+                config_override,
             ),
             true,
             lane_run_env(kind, ci_profile),
         )?;
+        drop(weighted_config_guard);
+        if let (Some(precomputed), Some(ArchiveSource::Extract { extract_to, .. })) =
+            (precomputed_for_post_check.as_ref(), archive)
+        {
+            validate_precomputed_list_against_archive(precomputed, extract_to)?;
+        }
+        let status: ExitStatus = run_output.status;
+        let exit_success = status.success();
+        let exit_status = status.to_string();
+        let diagnostic = output_diagnostic(&run_output);
         write_debug_evidence(
             debug_evidence_dir,
             kind,
-            "execution-pinned-firewall.jsonl",
-            &pinned_output.stdout,
+            "execution.jsonl",
+            &run_output.stdout,
         )?;
-        let pinned_json = utf8(&pinned_output.stdout, "execution")?;
-        let pinned_events = parse_execution_events(&pinned_json)?;
-        events.outcomes.extend(pinned_events.outcomes);
-        events
-            .outcomes
-            .sort_by(|left, right| left.test_id.cmp(&right.test_id));
-        events
-            .started_test_ids
-            .extend(pinned_events.started_test_ids);
-        if !pinned_output.status.success() {
-            let pinned_diagnostic = output_diagnostic(&pinned_output);
-            if exit_success {
-                exit_success = false;
-                exit_status = pinned_output.status.to_string();
-                diagnostic = pinned_diagnostic;
-            } else if !pinned_diagnostic.is_empty() {
-                if !diagnostic.is_empty() {
-                    diagnostic.push('\n');
-                }
-                diagnostic.push_str(&pinned_diagnostic);
-            }
-        }
-    }
+        let run_json = utf8(&run_output.stdout, "execution")?;
+        let events = parse_execution_events(&run_json)?;
+        (exit_success, exit_status, diagnostic, events)
+    };
 
     if precomputed_for_post_check.is_some() {
         verify_outcomes_in_precomputed_listing(kind, &listing, &events)?;
@@ -1045,6 +1094,7 @@ fn execute_run(
         plan,
         cargo_args,
         ci_profile,
+        None,
         None,
         None,
         None,
@@ -1433,7 +1483,7 @@ pub fn verify_execution(cargo_args: &[String]) -> Result<QualificationVerificati
 
 /// Execute a single qualification lane (optionally from a prebuilt or
 /// already-extracted nextest archive, precomputed test list JSON, and/or
-/// count-based partition) and write its machine-readable evidence JSON to
+/// partition) and write its machine-readable evidence JSON to
 /// `evidence_dir`.
 #[allow(clippy::too_many_arguments)]
 pub fn write_lane_evidence(
@@ -1443,6 +1493,7 @@ pub fn write_lane_evidence(
     extracted_archive_dir: Option<&Path>,
     test_list_json: Option<&Path>,
     partition: Option<PartitionSpec>,
+    shard_weights: Option<&Path>,
     evidence_dir: &Path,
     cargo_args: &[String],
 ) -> Result<LaneEvidenceSummary, AdapterError> {
@@ -1490,11 +1541,12 @@ pub fn write_lane_evidence(
             run_cargo(args, libtest_json, extra_env)
         }
     };
-    write_lane_evidence_with_runner(
+    write_lane_evidence_with_runner_and_weights(
         lane,
         archive,
         test_list_json,
         partition,
+        shard_weights,
         evidence_dir,
         cargo_args,
         ci_profile_enabled(),
@@ -1502,12 +1554,38 @@ pub fn write_lane_evidence(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn write_lane_evidence_with_runner(
     lane: RunKind,
     archive: Option<ArchiveSource<'_>>,
     test_list_json: Option<&Path>,
     partition: Option<PartitionSpec>,
+    evidence_dir: &Path,
+    cargo_args: &[String],
+    ci_profile: bool,
+    runner: &mut CargoRunner<'_>,
+) -> Result<LaneEvidenceSummary, AdapterError> {
+    write_lane_evidence_with_runner_and_weights(
+        lane,
+        archive,
+        test_list_json,
+        partition,
+        None,
+        evidence_dir,
+        cargo_args,
+        ci_profile,
+        runner,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_lane_evidence_with_runner_and_weights(
+    lane: RunKind,
+    archive: Option<ArchiveSource<'_>>,
+    test_list_json: Option<&Path>,
+    partition: Option<PartitionSpec>,
+    shard_weights: Option<&Path>,
     evidence_dir: &Path,
     cargo_args: &[String],
     ci_profile: bool,
@@ -1536,6 +1614,19 @@ fn write_lane_evidence_with_runner(
             lane.id()
         )));
     }
+    if shard_weights.is_some()
+        && !matches!(
+            partition,
+            Some(PartitionSpec {
+                strategy: PartitionStrategy::Weighted,
+                ..
+            })
+        )
+    {
+        return Err(AdapterError::InvalidArgs(
+            "--shard-weights requires --partition weighted:<k>/<n>".to_owned(),
+        ));
+    }
 
     let qualification = m4_feature_qualification()
         .map_err(|error| AdapterError::Qualification(error.to_string()))?;
@@ -1554,6 +1645,7 @@ fn write_lane_evidence_with_runner(
         archive,
         test_list_json,
         partition,
+        shard_weights,
         debug_evidence_dir.as_deref(),
         runner,
     )?;
@@ -1827,6 +1919,7 @@ pub fn run_cli(args: &[String]) -> Result<CliOutcome, AdapterError> {
             extracted_archive_dir,
             test_list_json,
             partition,
+            shard_weights,
             evidence_dir,
             cargo_args,
         } => write_lane_evidence(
@@ -1836,6 +1929,7 @@ pub fn run_cli(args: &[String]) -> Result<CliOutcome, AdapterError> {
             extracted_archive_dir.as_deref(),
             test_list_json.as_deref(),
             partition,
+            shard_weights.as_deref(),
             &evidence_dir,
             &cargo_args,
         )

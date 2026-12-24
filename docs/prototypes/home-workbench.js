@@ -1,5 +1,5 @@
 /* Synchronized direct-manipulation state controller for the 1280px Ordinality Home Workbench.
- * Couples Working Copy modified-file list, per-hunk Revert/Restore diff controls,
+ * Couples auto-snapshot Working Copy file inspection, per-hunk Revert/Restore diff controls,
  * interactive `ord` CLI execution, dynamic clickable SVG DAG nodes, and the timeline scrubber
  * across a unified per-repository reactive workspace store.
  */
@@ -104,7 +104,7 @@
   const paletteForm = document.getElementById('command-palette-form');
   const paletteInput = document.getElementById('command-palette-input');
   const fileTreeList = document.getElementById('file-tree-list');
-  const modifiedCounter = document.getElementById('modified-counter');
+  const wcChangeCounter = document.getElementById('wc-change-counter');
   const wcHeadLabel = document.getElementById('wc-head-label');
   const wcSyncLabel = document.getElementById('wc-sync-label');
   const activeFileLabel = document.getElementById('active-file-label');
@@ -139,14 +139,17 @@
     const repo = getActiveRepo();
     const ws = getActiveWorkspace();
     const rev = getCurrentRevision();
-    const modified = [];
+    const changes = [];
+    const conflicts = [];
     const clean = [];
 
     ws.fileOrder.forEach(function (filePath) {
       const entry = rev.files[filePath];
       if (!entry) return;
       if (entry.status === 'M') {
-        modified.push(filePath);
+        changes.push({ path: filePath, kind: 'modified' });
+      } else if (entry.status === 'C') {
+        conflicts.push({ path: filePath, kind: 'content' });
       } else {
         clean.push(filePath);
       }
@@ -155,8 +158,10 @@
     return {
       repo: repo.repo,
       branch: repo.branch,
+      working_copy: rev.changeId,
       head: rev.id,
-      modified: modified,
+      changes: changes,
+      conflicts: conflicts,
       clean: clean,
     };
   }
@@ -166,9 +171,11 @@
     return JSON.stringify(
       {
         repo: p.repo,
-        branch: p.branch,
+        working_copy: p.working_copy,
         head: p.head,
-        modified: p.modified,
+        branch: p.branch,
+        changes: p.changes,
+        conflicts: p.conflicts,
       },
       null,
       0
@@ -254,9 +261,9 @@
     return null;
   }
 
-  function computeSnapshotDigest(snapshotNum, modifiedFiles) {
+  function computeSnapshotDigest(snapshotNum, changedFiles) {
     let acc = (snapshotNum * 2654435761) >>> 0;
-    const seed = modifiedFiles.join(',');
+    const seed = changedFiles.join(',');
     for (let i = 0; i < seed.length; i += 1) {
       acc = ((acc << 5) - acc + seed.charCodeAt(i)) >>> 0;
     }
@@ -269,7 +276,6 @@
     const ws = getActiveWorkspace();
     const rev = getCurrentRevision();
     let modifiedCount = 0;
-    const totalFiles = ws.fileOrder.length;
 
     preserveFocus(fileTreeList, function () {
       fileTreeList.innerHTML = '';
@@ -324,7 +330,7 @@
       });
     });
 
-    modifiedCounter.textContent = modifiedCount + '/' + totalFiles + ' modified';
+    wcChangeCounter.textContent = modifiedCount + ' modified';
     wcHeadLabel.textContent = 'HEAD: ' + rev.id;
     wcSyncLabel.textContent = rev.reverted ? 'run reverted' : '.git synced';
   }
@@ -431,7 +437,7 @@
               setCommandOutput(
                 'Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(),
                 0,
-                'Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + modifiedCounter.textContent + '.'
+                'Restored hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.'
               );
             } else {
               hunk.status = 'reverted';
@@ -441,7 +447,7 @@
               setCommandOutput(
                 'Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '\n' + formatStatusJson(),
                 0,
-                'Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + modifiedCounter.textContent + '.'
+                'Reverted hunk ' + hunk.header + ' in ' + ws.selectedFile + '. ' + wcChangeCounter.textContent + '.'
               );
             }
           });
@@ -757,7 +763,7 @@
     setCommandOutput(
       formatStatusJson(),
       0,
-      'Selected ' + rev.id + ' ' + rev.label + ' (' + rev.changedFilesLabel + '). ' + modifiedCounter.textContent + '.'
+      'Selected ' + rev.id + ' ' + rev.label + ' (' + rev.changedFilesLabel + '). ' + wcChangeCounter.textContent + '.'
     );
   }
 
@@ -776,7 +782,7 @@
   function executeCommand(rawCmd) {
     const cleaned = rawCmd.replace(/^\$\s*/, '').trim();
     if (!cleaned) {
-      setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify .ord/proofs/4091.ocp>', 1);
+      setCommandOutput('Usage: ord <status|diff|save|undo --run 8f2a|log|proof verify>', 1);
       return;
     }
 
@@ -793,8 +799,10 @@
         'ord status exited 0. ' +
           statusPayload.head +
           ', ' +
-          statusPayload.modified.length +
-          ' modified.'
+          statusPayload.changes.length +
+          ' modified, ' +
+          statusPayload.conflicts.length +
+          ' conflicts.'
       );
       return;
     }
@@ -823,32 +831,25 @@
       setActiveVerbButton('ord save');
       const payload = getStatusPayload();
       const allowEmpty = cleaned.indexOf('--allow-empty') !== -1;
-      if (payload.modified.length === 0 && !allowEmpty) {
+      if (payload.changes.length === 0 && !allowEmpty) {
         setCommandOutput(
-          'Working copy clean at ' + rev.id + '. Pass --allow-empty to save an empty revision.',
+          'Working copy clean at ' + rev.id + '. Pass --allow-empty to record an empty snapshot.',
           1
         );
         return;
       }
+      const changedPaths = payload.changes.map(function (item) {
+        return item.path;
+      });
       const snapshotNum = ws.nextSnapshotNumber;
       ws.nextSnapshotNumber += 1;
       const nextId = '#' + snapshotNum;
       const changedFilesLabel =
-        payload.modified.length + ' changed file' + (payload.modified.length === 1 ? '' : 's');
+        changedPaths.length + ' changed file' + (changedPaths.length === 1 ? '' : 's');
       const defaultFile =
-        payload.modified.length > 0
-          ? payload.modified.indexOf(ws.selectedFile) !== -1
-            ? ws.selectedFile
-            : payload.modified[0]
-          : ws.selectedFile;
-      const fileSummary =
-        payload.modified.length === 0
-          ? 'empty working-copy snapshot'
-          : payload.modified.length +
-            ' modified file' +
-            (payload.modified.length === 1 ? '' : 's') +
-            ': ' +
-            payload.modified.join(', ');
+        changedPaths.indexOf(ws.selectedFile) !== -1
+          ? ws.selectedFile
+          : changedPaths[0] || ws.selectedFile;
 
       const clonedFiles = cloneState(rev.files);
       ws.fileOrder.forEach(function (filePath) {
@@ -866,7 +867,7 @@
         parents: [rev.id],
         changedFilesLabel: changedFilesLabel,
         tooltipStatus: 'verified',
-        proofDigest: computeSnapshotDigest(snapshotNum, payload.modified),
+        proofDigest: computeSnapshotDigest(snapshotNum, changedPaths),
         reverted: false,
         defaultFile: defaultFile,
         files: clonedFiles,
@@ -884,13 +885,16 @@
         'Saved local snapshot ' +
         nextId +
         ' (' +
-        fileSummary +
-        '; signed locally with ML-DSA-87 + ECDSA P-384, .git synced).';
+        changedPaths.length +
+        ' modified file' +
+        (changedPaths.length === 1 ? '' : 's') +
+        (changedPaths.length > 0 ? ': ' + changedPaths.join(', ') : '') +
+        '; auto-snapshot signed locally, .git synced).';
       setCommandOutput(saveMsg, 0, 'ord save exited 0. ' + saveMsg);
       return;
     }
 
-    if (cleaned.indexOf('ord undo') === 0) {
+    if (cleaned.indexOf('ord undo --run ') === 0 || cleaned === 'ord undo' || cleaned.indexOf('ord undo ') === 0) {
       setActiveVerbButton('ord undo --run 8f2a');
       const explicitTargetId = parseUndoTargetId(cleaned);
       let targetIdx = ws.selectedRevIndex;
@@ -976,8 +980,8 @@
       return;
     }
 
-    if (cleaned.indexOf('ord proof verify') === 0) {
-      setActiveVerbButton('ord proof verify .ord/proofs/4091.ocp');
+    if (cleaned === 'ord proof verify' || cleaned.indexOf('ord proof verify') === 0) {
+      setActiveVerbButton('ord proof verify');
       const proofMsg =
         'Proof OK (offline): ML-DSA-87 + ECDSA P-384 composite signature + SHA-384 tree digest ' +
         rev.proofDigest +
@@ -993,7 +997,7 @@
     setCommandOutput(
       'Unknown command: "' +
         cleaned +
-        '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a, ord log, ord proof verify .ord/proofs/4091.ocp',
+        '". Try: ord status --json, ord diff, ord save, ord undo --run 8f2a, ord log, ord proof verify',
       1
     );
   }
@@ -1011,7 +1015,7 @@
       setCommandOutput(
         formatStatusJson(),
         0,
-        'Switched repository to ' + activeRepo.repo + ' on ' + activeRepo.branch + '. ' + modifiedCounter.textContent + '.'
+        'Switched repository to ' + activeRepo.repo + ' on ' + activeRepo.branch + '. ' + wcChangeCounter.textContent + '.'
       );
     });
   }
