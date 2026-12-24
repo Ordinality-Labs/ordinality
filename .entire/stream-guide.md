@@ -5,17 +5,18 @@ coding agent, with their sessions live on Entire. Check, so two people
 don't work on the same thing at once without knowing. Both commands below
 only read: run them yourself, no need to ask.
 
-At the start of a task, before you plan or edit, run:
+At the start of a task, before you plan or edit, check once whether `entire`
+is on `PATH` and live-stream access works in this environment:
 
     entire stream list --live --json
 
 Each session's "firstPrompt" is what its owner first asked their agent.
-If another session's looks like the same or a related issue, even in other
-files, stop: tell the user who (the owner's login), in which agent, and
-what they asked (quote it briefly), and don't plan or edit further until
-the user answers.
+If the probe succeeds and another session's looks like the same or a related
+issue, even in other files, stop: tell the user who (the owner's login), in
+which agent, and what they asked (quote it briefly), and don't plan or edit
+further until the user answers.
 
-Before you edit files, run:
+Only if that initial check succeeded, before you edit files, run:
 
     entire stream list --live --touching <path> [<path>...]
 
@@ -39,19 +40,21 @@ user decides.
 - It sees only edits made with agents' edit tools, not files changed by
   shell commands (sed -i, mv, a formatter), so an empty answer is not a
   guarantee.
-- In a sandbox: entire stream list needs the network and the system
-  keychain, so it fails sandboxed. Don't try it there first: ask to run it
-  outside the sandbox from the start, proposing the command prefix
-  "entire stream list --live" so the user can allow it for later tasks
-  too. Then check once per task, for every file you plan to change,
-  rather than before each edit.
+- In a sandboxed or headless environment: `entire stream list` needs network
+  and system keychain access, so it fails when those are unavailable. Check
+  once at session start (or skip immediately if `entire` is not on `PATH`). If
+  that single probe fails due to sandbox, network, or keychain limits, retire
+  `entire stream` checks for the rest of the session and skip them silently
+  without retrying or requesting unsandboxed execution.
 
 entire stream list --live shows the same for people: who is working, in
 which agent, and their first prompt (TASK).
 
-If the command can't run (entire stream not installed, not logged in, or a
-server that can't tell which files a session edited), say so once and carry
-on.
+If the command can't run (entire not on PATH, not logged in, blocked by a
+sandbox, or a server that can't tell which files a session edited), retire
+live-stream checks for the rest of the session and carry on silently.
 
-entire stream init-agents is the user's to run, not yours: it rewrites this
-repository's AGENTS.md and CLAUDE.md.
+`entire stream init-agents` is the user's to run, not yours: it overwrites the
+managed `<!-- entire-stream:begin -->` blocks in `AGENTS.md` and `CLAUDE.md`.
+`scripts/automation/test_agent_navigation_hygiene.py` enforces this
+capability-gated wording in CI so overwrites are caught before merge.

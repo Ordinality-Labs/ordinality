@@ -1444,10 +1444,10 @@ class CiScopeTest(unittest.TestCase):
                 ["test_ci_scope", "test_workflow_cache_keys"],
             ),
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
-            (["AGENTS.md"], ["test_stitch_snapshot"]),
+            (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
             (["Cargo.toml"], ["test_ci_scope", "test_stitch_snapshot"]),
-            (["README.md", "AGENTS.md"], ["test_stitch_snapshot"]),
+            (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (
                 ["README.md", ".github/workflows/privacy-guard.yml"],
                 ["test_required_checks", "test_workflow_concurrency"],

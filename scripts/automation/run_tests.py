@@ -39,6 +39,9 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".factory/settings.json": ("test_agent_navigation_hygiene",),
     ".cursor/hooks.json": ("test_agent_navigation_hygiene",),
     ".ignore": ("test_agent_navigation_hygiene",),
+    "CLAUDE.md": ("test_agent_navigation_hygiene",),
+    ".entire/stream-guide.md": ("test_agent_navigation_hygiene",),
+    ".entire/agent-guide.md": ("test_agent_navigation_hygiene",),
     ".github/workflows/gitleaks.yml": (
         "test_required_checks",
         "test_workflow_concurrency",
@@ -97,7 +100,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "actions/sign/action.yml": ("test_workflow_cache_keys",),
     "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
     "Cargo.toml": ("test_ci_scope", "test_stitch_snapshot"),
-    "AGENTS.md": ("test_stitch_snapshot",),
+    "AGENTS.md": ("test_agent_navigation_hygiene", "test_stitch_snapshot"),
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/review_check.py": ("test_preflight",),
     "scripts/automation/repair_worker.py": ("test_repair_worker",),
