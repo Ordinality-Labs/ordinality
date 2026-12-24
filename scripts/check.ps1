@@ -541,6 +541,7 @@ try {
         PrototypeWorkbenchAudit = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
+        AdapterTests = "static"
         CargoDeny = "static"
         FaultTests = "lane:FaultTests"
         NoDefaultTests = "lane:NoDefaultTests"
@@ -840,6 +841,58 @@ try {
                 throw "Precomputed firewall graph not found: $env:PQVCS_FIREWALL_PRECOMPUTED_GRAPH"
             }
             $hasPrecomputedFirewallGraph = $true
+        }
+    }
+
+    function Invoke-AdapterLibTests([switch]$NoExit) {
+        if ([string]::IsNullOrEmpty($ActiveUnitsFile)) {
+            Step-TestRun "cargo test (adapter crates)" { cargo test @cargoWrapperArgs --locked -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib } -NoExit:$NoExit
+            return
+        }
+        $script:lastStepExitCode = 0
+        $activeUnitsParent = Split-Path -Parent $ActiveUnitsFile
+        if ($activeUnitsParent -and -not (Test-Path -LiteralPath $activeUnitsParent)) {
+            New-Item -ItemType Directory -Force -Path $activeUnitsParent | Out-Null
+        }
+        Write-Host "==> build and record active Cargo units (adapter crates)" -ForegroundColor Cyan
+        $buildLines = @(cargo test @cargoWrapperArgs --locked --no-run --message-format=json-render-diagnostics -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib)
+        $buildExit = $LASTEXITCODE
+        if ($buildLines.Count -gt 0) {
+            [IO.File]::AppendAllLines($ActiveUnitsFile, [string[]]$buildLines, [Text.UTF8Encoding]::new($false))
+        } elseif (-not (Test-Path -LiteralPath $ActiveUnitsFile -PathType Leaf)) {
+            [IO.File]::AppendAllText($ActiveUnitsFile, "", [Text.UTF8Encoding]::new($false))
+        }
+        if ($buildExit -ne 0) {
+            $script:lastStepExitCode = $buildExit
+            Write-Host "FAILED: build and record active Cargo units (adapter crates)" -ForegroundColor Red
+            if (-not $NoExit) {
+                exit $buildExit
+            }
+            return
+        }
+        $adapterTestExes = [System.Collections.Generic.List[string]]::new()
+        foreach ($line in $buildLines) {
+            $text = [string]$line
+            if ($text.StartsWith("{")) {
+                $msg = $text | ConvertFrom-Json -ErrorAction SilentlyContinue
+                if ($null -ne $msg -and $msg.reason -eq "compiler-artifact" -and $null -ne $msg.profile -and $msg.profile.test -eq $true -and -not [string]::IsNullOrEmpty($msg.executable)) {
+                    $adapterTestExes.Add([string]$msg.executable)
+                }
+            }
+        }
+        if ($adapterTestExes.Count -lt 2) {
+            $script:lastStepExitCode = 1
+            Write-Host "FAILED: adapter test binary paths missing from cargo test JSON output" -ForegroundColor Red
+            if (-not $NoExit) {
+                exit 1
+            }
+            return
+        }
+        foreach ($adapterTestExe in $adapterTestExes) {
+            Step-TestRun "cargo test (adapter crates: $([IO.Path]::GetFileNameWithoutExtension($adapterTestExe)))" { & $adapterTestExe } -NoExit:$NoExit
+            if ($script:lastStepExitCode -ne 0) {
+                return
+            }
         }
     }
 
@@ -1728,6 +1781,10 @@ try {
             Invoke-HostedClientLibTests -NoExit
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
+        if ($fgExit -eq 0) {
+            Invoke-AdapterLibTests -NoExit
+            if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
+        }
 
         $poolFailed = $false
         foreach ($entry in $staticPoolHandles) {
@@ -2373,7 +2430,9 @@ try {
                 "--exclude", "pqvcs-server-identity",
                 "--exclude", "pqvcs-server-ops",
                 "--exclude", "pqvcs-server-proofs",
-                "--exclude", "pqvcs-server-qualification"
+                "--exclude", "pqvcs-server-qualification",
+                "--exclude", "pqvcs-e5-test-adapter",
+                "--exclude", "pqvcs-feature-qualification-adapter"
             )
             $firewallGraphTmpDir = $null
             $firewallGraphPrefix = $null
@@ -2486,6 +2545,9 @@ try {
         # Static checks have already run above; doctests run in the E5 lane.
         if (Test-StepEnabled "HostedClientTests") {
             Invoke-HostedClientLibTests
+        }
+        if (Test-StepEnabled "AdapterTests") {
+            Invoke-AdapterLibTests
         }
     } elseif ($CiLane -ne "") {
         if (Test-StepEnabled "E5") {
@@ -2661,7 +2723,9 @@ try {
                     "--exclude", "pqvcs-server-identity",
                     "--exclude", "pqvcs-server-ops",
                     "--exclude", "pqvcs-server-proofs",
-                    "--exclude", "pqvcs-server-qualification"
+                    "--exclude", "pqvcs-server-qualification",
+                    "--exclude", "pqvcs-e5-test-adapter",
+                    "--exclude", "pqvcs-feature-qualification-adapter"
                 )
                 if ($CiShardCount -eq 8) {
                     $shardConfigDir = Join-Path $extractBase ("nextest-shard-config-" + [Guid]::NewGuid().ToString("N"))
