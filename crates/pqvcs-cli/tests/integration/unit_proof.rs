@@ -46,7 +46,8 @@ fn join(prefix: &[u8], name: &[u8]) -> Vec<u8> {
 }
 
 use crate::common::lib_fixture::{
-    fixture, init, isolate_git_env, real_git, EnvGuard, Fixture, OpsTestDir as TestDir,
+    fixture, init, isolate_git_env, real_git, shared_device_signer, EnvGuard, Fixture,
+    OpsTestDir as TestDir,
 };
 
 fn scope() -> AuthorityScope {
@@ -373,7 +374,7 @@ fn setup_synthetic_scan(
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SNAPSHOT,
         &old_view,
         std::slice::from_ref(&old_rev_id),
@@ -494,8 +495,7 @@ fn measure_single_file_edit_reads(dir_count: usize) -> usize {
         setup_synthetic_scan(&mut f, old_root.clone(), new_root.clone());
 
     let counting = CountingStore::new(f.repo.store());
-    let snap =
-        capture_scan_with_store(&f.repo, &f.idx, &scan, input(&f.device), &counting).unwrap();
+    let snap = capture_scan_with_store(&f.repo, &f.idx, &scan, input(f.device), &counting).unwrap();
 
     for id in &unchanged_subtree_ids {
         assert_eq!(
@@ -565,7 +565,7 @@ fn m7_proposal_paths_nested_file_in_spaced_worktree_root() {
     fs::create_dir(&root).unwrap();
     let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let device = crate::common::lib_fixture::cached_device_signer();
+    let device = shared_device_signer();
     let mut f = Fixture {
         _dir: dir,
         repo,
@@ -576,7 +576,7 @@ fn m7_proposal_paths_nested_file_in_spaced_worktree_root() {
     fs::create_dir(f.repo.root().join("nested")).unwrap();
     fs::write(f.repo.root().join("nested/child.txt"), b"nested\n").unwrap();
 
-    let captured = capture_working_copy(&f.repo, &f.idx, &[], input(&f.device)).unwrap();
+    let captured = capture_working_copy(&f.repo, &f.idx, &[], input(f.device)).unwrap();
     assert_eq!(
         captured.snapshot.proposal.paths,
         vec![b"nested/child.txt".to_vec()]
@@ -620,7 +620,7 @@ fn proof_git_observation_captures_an_unmapped_attached_head() {
     fs::write(f.repo.root().join("proof.txt"), b"proof\n").unwrap();
 
     let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
-    let snapshot = capture_scan(&f.repo, &f.idx, &scan, input(&f.device)).unwrap();
+    let snapshot = capture_scan(&f.repo, &f.idx, &scan, input(f.device)).unwrap();
     let git = snapshot.repository.git.clone();
     assert!(git.present);
     assert_eq!(git.branch, b"refs/heads/main");
@@ -636,7 +636,7 @@ fn proof_snapshot_refuses_an_unchanged_scan() {
     let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
     assert!(scan.changed.is_none());
     assert!(matches!(
-        capture_scan(&f.repo, &f.idx, &scan, input(&f.device)),
+        capture_scan(&f.repo, &f.idx, &scan, input(f.device)),
         Err(ProofSnapshotError::UnchangedScan)
     ));
 }
@@ -648,8 +648,8 @@ fn proof_snapshot_digest_is_stable_for_identical_evidence() {
     fs::create_dir_all(f.repo.root().join("docs")).unwrap();
     fs::write(f.repo.root().join("docs/proof.txt"), b"proof\n").unwrap();
     let scan = scan_revision(&f.repo, &f.idx, &[]).unwrap();
-    let first = capture_scan(&f.repo, &f.idx, &scan, input(&f.device)).unwrap();
-    let second = capture_scan(&f.repo, &f.idx, &scan, input(&f.device)).unwrap();
+    let first = capture_scan(&f.repo, &f.idx, &scan, input(f.device)).unwrap();
+    let second = capture_scan(&f.repo, &f.idx, &scan, input(f.device)).unwrap();
     assert_eq!(first.proposal.input_object_ids.len(), 3);
     assert_eq!(first.proposal.output_object_ids.len(), 5);
     assert_eq!(first, second);
@@ -897,7 +897,7 @@ fn structural_diff_preserves_empty_dirs_and_type_transitions() {
 
     let (old_view_id, old_rev_id, scan, new_view_id, new_rev_id) =
         setup_synthetic_scan(&mut f, old_root.clone(), new_root.clone());
-    let snap = capture_scan(&f.repo, &f.idx, &scan, input(&f.device)).unwrap();
+    let snap = capture_scan(&f.repo, &f.idx, &scan, input(f.device)).unwrap();
     let expected = reference_proposal_fields(
         f.repo.store(),
         &old_view_id,
@@ -946,7 +946,7 @@ fn structural_diff_refuses_changes_exceeding_pcc_max_paths() {
         .collect();
     let new_root = put_tree(store, entries);
     let (_ov, _or, scan, _nv, _nr) = setup_synthetic_scan(&mut f, old_root, new_root);
-    let err = capture_scan(&f.repo, &f.idx, &scan, input(&f.device)).unwrap_err();
+    let err = capture_scan(&f.repo, &f.idx, &scan, input(f.device)).unwrap_err();
     assert!(matches!(err, ProofSnapshotError::TooManyPaths));
 }
 
@@ -976,7 +976,7 @@ fn structural_diff_enforces_tree_budget_depth_limit() {
         );
     }
     let (_ov, _or, scan, _nv, _nr) = setup_synthetic_scan(&mut f, old_root, current);
-    let err = capture_scan(&f.repo, &f.idx, &scan, input(&f.device)).unwrap_err();
+    let err = capture_scan(&f.repo, &f.idx, &scan, input(f.device)).unwrap_err();
     assert!(matches!(
         err,
         ProofSnapshotError::Cli(CliError::Kernel(KernelError::Decode(

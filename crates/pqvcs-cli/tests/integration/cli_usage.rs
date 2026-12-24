@@ -55,7 +55,7 @@ fn proof_verify_usage_errors_exit_64_without_verdict_json() {
 
 #[test]
 fn commands_outside_a_repository_exit_1() {
-    let ord = OrdHarness::shared("no-repo");
+    let ord = OrdHarness::new("no-repo");
     for args in [
         &["status"][..],
         &["save", "-m", "x", "--allow-empty"],

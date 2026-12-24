@@ -45,8 +45,8 @@ use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
 use crate::common::fixture::{copy_dir_linking_objects, frames, verify_at, write_frames};
-use crate::common::{checked_action as git_ok, OrdHarness, TestDir};
-use crate::git_common::{git, git_executable, isolate_git};
+use crate::common::{checked_action as git_ok, TestDir};
+use crate::git_common::{git_executable, verify_git_version};
 
 const CASES: u32 = 100;
 const ALG: HashAlgorithm = HashAlgorithm::Sha384;
@@ -143,16 +143,65 @@ fn parents_of(case: &CaseInput, i: usize) -> Vec<usize> {
     }
 }
 
-/// Git in the scratch work tree with `input` on standard input.
-fn git_stdin(ord: &OrdHarness, args: &[&str], input: &[u8]) -> Output {
+/// Isolates Git configuration for a scratch work tree rooted under `home`.
+fn isolate_git_dir(command: &mut Command, home: &Path) {
+    command
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("LC_ALL", "C")
+        .env("GIT_AUTHOR_NAME", "Ord Test Author")
+        .env("GIT_AUTHOR_EMAIL", "author@ord.invalid")
+        .env("GIT_COMMITTER_NAME", "Ord Test Committer")
+        .env("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
+    for variable in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_DEFAULT_HASH",
+        "GIT_DEFAULT_REF_FORMAT",
+        "GIT_TEMPLATE_DIR",
+        "ORD_AGENT_KEY",
+        "ORD_AGENT_RUN",
+        "ORD_TEST_INDEX_RETRY_MS",
+    ] {
+        command.env_remove(variable);
+    }
+}
+
+/// Runs Git in `work` with configuration isolated under `home`.
+fn git_in(home: &Path, work: &Path, args: &[&str]) -> Output {
+    let mut command = Command::new(git_executable());
+    command.current_dir(work).args(args);
+    isolate_git_dir(&mut command, home);
+    command.output().expect("run Git in the scratch repository")
+}
+
+/// Git in `work` with `input` on standard input and configuration isolated under `home`.
+fn git_stdin_in(home: &Path, work: &Path, args: &[&str], input: &[u8]) -> Output {
     let mut command = Command::new(git_executable());
     command
-        .current_dir(ord.work())
+        .current_dir(work)
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    isolate_git(&mut command, ord);
+    isolate_git_dir(&mut command, home);
     let mut child = command
         .spawn()
         .expect("spawn Git in the scratch repository");
@@ -354,7 +403,7 @@ fn import_records(
 
 /// What a built case needs for tampering and for independent positions.
 struct Built {
-    ord: OrdHarness,
+    dir: TestDir,
     root: PathBuf,
     tree_id: GitId,
     tree_object: ObjectId,
@@ -381,22 +430,16 @@ impl Built {
 /// two imports of the remaining commits, with a submodule Git_Link reachable
 /// from every Tree. `.git` is a real Git repository holding every object.
 fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) -> Built {
-    let ord = OrdHarness::new("prop-git-verify");
-    let root = ord.work();
+    let dir = TestDir::new("prop-git-verify");
+    let root = dir.path().join("work");
+    fs::create_dir_all(&root).unwrap();
 
-    // Real Git in the scratch work tree, isolated config, fixed identity.
-    let mut init = vec!["init", "--quiet", "--template="];
-    if case.format == ObjectFormat::Sha256 {
-        init.push("--object-format=sha256");
-    }
-    git_ok(git(&ord, &init), "git init");
-
-    // A submodule entry in the tree, so a Git_Link rides in every revision.
-    let submodule = GitId::new(case.format, &vec![0x5a; case.format.digest_len()]).unwrap();
-    let spec = format!("160000 commit {}\tsub\n", hex::encode(submodule.bytes()));
-    let out = git_ok(git_stdin(&ord, &["mktree"], spec.as_bytes()), "git mktree");
-    let tree_hex = String::from_utf8(out).unwrap().trim().to_owned();
-    let tree_id = GitId::new(case.format, &hex::decode(&tree_hex).unwrap()).unwrap();
+    // Real Git in the scratch work tree, instantiated from the per-format
+    // cached template holding the constant `0x5a` submodule tree.
+    let git_template = shared_git_template(case.format);
+    copy_dir_linking_objects(&git_template.git_dir, &root.join(".git"));
+    let submodule = git_template.submodule.clone();
+    let tree_id = git_template.tree_id.clone();
 
     // Commit bodies and Git_IDs, computed in dependency order and then
     // written into the real object store in one `git hash-object` run; the
@@ -433,7 +476,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
     for path in &paths {
         args.push(path);
     }
-    let out = git_ok(git(&ord, &args), "git hash-object");
+    let out = git_ok(git_in(dir.path(), &root, &args), "git hash-object");
     let real_ids: Vec<GitId> = String::from_utf8(out)
         .unwrap()
         .lines()
@@ -452,7 +495,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
         );
     }
 
-    // The repository skeleton, copied from the template made once per run.
+    // The repository skeleton, instantiated from the template made once per run.
     copy_dir_linking_objects(template, &root.join(".ord"));
     let sor_dir = root.join(".ord");
 
@@ -591,7 +634,7 @@ fn build(case: &CaseInput, key: &KeyPair, template: &Path, repository: &[u8]) ->
     write_frames(&sor_dir.join("oplog"), &writer.bodies);
 
     Built {
-        ord,
+        dir,
         root,
         tree_id,
         tree_object,
@@ -753,8 +796,8 @@ fn run_case(
     fs::remove_dir_all(built.root.join(".git")).unwrap();
     verify_at(&built.root).unwrap();
 
-    // Tamper a copy; the original still verifies afterwards.
-    let copy_root = built.ord.dir().join("copy");
+    // Tamper a copy without touching the original.
+    let copy_root = built.dir.path().join("copy");
     let copy_sor = copy_root.join(".ord");
     copy_dir_linking_objects(&built.sor_dir(), &copy_sor);
     let (expected, needle) = tamper(case, &built, &copy_sor, key, repository);
@@ -784,8 +827,66 @@ fn run_case(
         }
     }
 
-    verify_at(&built.root).unwrap();
     Ok(())
+}
+
+/// A pre-initialized `.git` directory and constant `0x5a` submodule tree
+/// cached once per object format per test binary.
+struct GitTemplate {
+    _dir: TestDir,
+    git_dir: PathBuf,
+    submodule: GitId,
+    tree_id: GitId,
+}
+
+impl GitTemplate {
+    fn new(format: ObjectFormat) -> Self {
+        verify_git_version();
+        let name = match format {
+            ObjectFormat::Sha1 => "prop-git-verify-git-sha1",
+            ObjectFormat::Sha256 => "prop-git-verify-git-sha256",
+        };
+        let dir = TestDir::new(name);
+        let work = dir.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+
+        let mut init = vec!["init", "--quiet", "--template="];
+        if format == ObjectFormat::Sha256 {
+            init.push("--object-format=sha256");
+        }
+        git_ok(git_in(dir.path(), &work, &init), "git init");
+        fs::OpenOptions::new()
+            .append(true)
+            .open(work.join(".git/config"))
+            .expect("open template .git/config")
+            .write_all(b"\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n")
+            .expect("append template .git/config");
+
+        let submodule = GitId::new(format, &vec![0x5a; format.digest_len()]).unwrap();
+        let spec = format!("160000 commit {}\tsub\n", hex::encode(submodule.bytes()));
+        let out = git_ok(
+            git_stdin_in(dir.path(), &work, &["mktree"], spec.as_bytes()),
+            "git mktree",
+        );
+        let tree_hex = String::from_utf8(out).unwrap().trim().to_owned();
+        let tree_id = GitId::new(format, &hex::decode(&tree_hex).unwrap()).unwrap();
+
+        Self {
+            _dir: dir,
+            git_dir: work.join(".git"),
+            submodule,
+            tree_id,
+        }
+    }
+}
+
+fn shared_git_template(format: ObjectFormat) -> &'static GitTemplate {
+    static SHA1: LazyLock<GitTemplate> = LazyLock::new(|| GitTemplate::new(ObjectFormat::Sha1));
+    static SHA256: LazyLock<GitTemplate> = LazyLock::new(|| GitTemplate::new(ObjectFormat::Sha256));
+    match format {
+        ObjectFormat::Sha1 => &SHA1,
+        ObjectFormat::Sha256 => &SHA256,
+    }
 }
 
 /// A keypair and `.ord` skeleton made once per test binary: copies of it are

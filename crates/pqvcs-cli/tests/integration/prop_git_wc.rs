@@ -120,9 +120,9 @@ fn write(root: &Path, path: &str, bytes: &[u8]) {
     fs::write(abs, bytes).unwrap();
 }
 
-/// Copies object files missing from `to`. Identical existing files are left
-/// alone: object paths are content addresses, so an existing file is the same
-/// object by construction.
+/// Copies object files missing from `to` (hardlinking with a `fs::copy`
+/// fallback). Identical existing files are left alone: object paths are content
+/// addresses, so an existing file is the same object by construction.
 fn copy_missing(from: &Path, to: &Path) {
     if !from.is_dir() {
         return;
@@ -135,7 +135,7 @@ fn copy_missing(from: &Path, to: &Path) {
         let kind = entry.file_type().unwrap();
         if kind.is_dir() {
             copy_missing(&source, &target);
-        } else if kind.is_file() && !target.exists() {
+        } else if kind.is_file() && !target.exists() && fs::hard_link(&source, &target).is_err() {
             fs::copy(&source, &target).unwrap();
         }
     }
