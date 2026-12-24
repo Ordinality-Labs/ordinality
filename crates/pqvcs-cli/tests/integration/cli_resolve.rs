@@ -467,10 +467,17 @@ fn symlink_conflict_inspect_extract_and_take() {
     let undo = ord.run(["undo", "--run", &run_hex, "--yes"]);
     assert_eq!(undo.status.code(), Some(0), "{}", text(&undo.stderr));
 
+    // Symlink conflicts must remain unmaterialized rather than writing a regular
+    // marker file on disk.
+    assert!(
+        fs::symlink_metadata(ord.work().join("link")).is_err(),
+        "symlink conflict should not materialize a regular file on disk"
+    );
+
     let list = ord.run(["resolve", "--list"]);
     assert_eq!(list.status.code(), Some(0), "{}", text(&list.stderr));
     let list_out = text(&list.stdout);
-    assert!(list_out.contains("link [text]"), "{list_out}");
+    assert!(list_out.contains("link [symlink]"), "{list_out}");
     assert!(
         list_out.contains("current: symlink (14 bytes)"),
         "{list_out}"
@@ -483,6 +490,18 @@ fn symlink_conflict_inspect_extract_and_take() {
         list_out.contains("before:  symlink (13 bytes)"),
         "{list_out}"
     );
+
+    // Writing a regular file at the symlink conflict path and running
+    // `--mark-resolved` must fail with actionable guidance instead of
+    // recording EntryKind::File.
+    write_work(&ord, "link", b"not-a-symlink\n");
+    let bad_mark = ord.run(["resolve", "--mark-resolved", "link"]);
+    assert_eq!(bad_mark.status.code(), Some(1));
+    let bad_err = text(&bad_mark.stderr);
+    assert!(bad_err.contains("ord resolve --take <side>"), "{bad_err}");
+    assert!(bad_err.contains("symlink"), "{bad_err}");
+    assert_eq!(root_entry_kind(&ord, b"link"), Some(EntryKind::Conflict));
+    fs::remove_file(ord.work().join("link")).unwrap();
 
     let out_dir = TestDir::new("resolve-extract-link");
     let extract_link = out_dir.path().join("extracted-link");
