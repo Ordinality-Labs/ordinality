@@ -238,6 +238,9 @@ pub fn collect_operation_changed_paths<S: ObjectStore + ?Sized>(
     }
 
     for change_id in created_changes {
+        if input_view.is_some() && change_id == &output_view.working_copy {
+            continue;
+        }
         diff_change_against_parent(store, tree_cache, change_id, changed)?;
     }
 

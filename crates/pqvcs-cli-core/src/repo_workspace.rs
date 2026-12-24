@@ -303,7 +303,7 @@ impl Repo {
             store: FsStore::new(shared_dir, config.hash),
             config,
             mode,
-            _lock: lock,
+            _lock: Some(lock),
         })
     }
 

@@ -58,13 +58,13 @@ impl Drop for TestDir {
 }
 
 fn helper_binary() -> PathBuf {
-    if let Some(path) = env::var_os("NEXTEST_BIN_EXE_real_process_matrix_helper") {
+    if let Some(path) = env::var_os("NEXTEST_BIN_EXE_real_os_sim_helper") {
         return PathBuf::from(path);
     }
-    if let Some(path) = env::var_os("CARGO_BIN_EXE_real_process_matrix_helper") {
+    if let Some(path) = env::var_os("CARGO_BIN_EXE_real_os_sim_helper") {
         return PathBuf::from(path);
     }
-    PathBuf::from(env!("CARGO_BIN_EXE_real_process_matrix_helper"))
+    PathBuf::from(env!("CARGO_BIN_EXE_real_os_sim_helper"))
 }
 
 fn run_helper(
@@ -76,6 +76,7 @@ fn run_helper(
 ) -> Output {
     let mut command = Command::new(helper_binary());
     command
+        .arg("matrix")
         .arg("--root")
         .arg(root)
         .arg("--case")

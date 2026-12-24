@@ -130,7 +130,7 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
         return Ok(FoundGitConfig::Unavailable(Unavailable("git not found")));
     };
     let binary = if write_cache_on_miss {
-        Some(stat_key(&exe).map_err(|e| io_err(&exe, e))?)
+        Some(stat_key(&exe).map_err(|e| CliError::io(exe.as_path(), e))?)
     } else {
         stat_key(&exe).ok()
     };
@@ -165,7 +165,7 @@ fn read_with_discovery(
 ) -> Result<GitConfig, CliError> {
     super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = repo.dir().join("git").join("config-cache");
-    let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
+    let binary = stat_key(git.exe()).map_err(|e| CliError::io(git.exe(), e))?;
     if let Some(cache) = read_cache(&cache_path) {
         if cache.version == git.version() && cache_key_matches(&cache, &binary) {
             super::colocate::validate_supported_layout(&cache.config)?;
@@ -211,7 +211,7 @@ impl ProbedConfig {
 /// Probes Git discovery and effective configuration without reading or writing
 /// `.ord/git/config-cache`, returning the full cache payload for later reuse.
 pub(crate) fn probe_uncached(git: &Git, root: &Path) -> Result<ProbedConfig, CliError> {
-    let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
+    let binary = stat_key(git.exe()).map_err(|e| CliError::io(git.exe(), e))?;
     probe_uncached_with_binary(git, root, binary, true)
 }
 
@@ -609,7 +609,7 @@ fn config_files(entries: &[ConfigEntry], root: &Path) -> Result<Vec<FileKey>, Cl
         }
         // shortcut: a change in a file reached through include.path whose including file didn't change is seen only when another file changes; upgrade by recording included files too.
         seen.push(path.clone());
-        let key = stat_key(&path).map_err(|e| io_err(&path, e))?;
+        let key = stat_key(&path).map_err(|e| CliError::io(path.as_path(), e))?;
         files.push(key);
     }
     Ok(files)
@@ -864,15 +864,7 @@ pub(crate) fn check_repo_config_regular(
         Ok(BoundedFile::NotFound) => Err(CliError::GitData(".git/config is missing")),
         Ok(BoundedFile::NotRegular) => Err(CliError::GitData(".git/config is not a regular file")),
         Ok(BoundedFile::TooLarge) => Err(CliError::GitData(".git/config exceeds size limit")),
-        Err(source) => Err(io_err(&path, source)),
-    }
-}
-
-/// A path-based I/O error in this module.
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
+        Err(source) => Err(CliError::io(path.as_path(), source)),
     }
 }
 
