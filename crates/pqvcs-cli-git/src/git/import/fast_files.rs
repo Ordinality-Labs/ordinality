@@ -13,6 +13,7 @@ pub(super) fn fast_files_state_with_mapping(
     repo: &Repo,
     format: pqvcs_kernel::git::ObjectFormat,
     mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
 ) -> FastFilesRead {
     let Ok(git_dir) = crate::git::colocate::validate_dot_git(repo.root()) else {
         return FastFilesRead::Skipped;
@@ -30,7 +31,13 @@ pub(super) fn fast_files_state_with_mapping(
     {
         return FastFilesRead::Skipped;
     }
-    match refs::read_files_state_fast(&git_dir, format, repo.config().case_insensitive, mapping) {
+    match refs::read_files_state_fast(
+        &git_dir,
+        format,
+        repo.config().case_insensitive,
+        mapping,
+        sync_point,
+    ) {
         Ok(Some(state)) => FastFilesRead::State(state),
         Ok(None) => FastFilesRead::Fallback { git_dir, format },
         Err(_) => FastFilesRead::Skipped,

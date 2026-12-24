@@ -988,10 +988,6 @@ pub fn capture_git_publication(
 
         let prior_count = reread_idx.git_sync_entries().len().saturating_sub(1);
         let mut prior_mapping = mapping::load_prefix(repo, &reread_idx, prior_count)?;
-        let mut prior_claims: HashMap<GitId, ObjectId> = prior_mapping
-            .commits()
-            .map(|(git_id, rev_id)| (git_id.clone(), rev_id.clone()))
-            .collect();
 
         let mismatch = |field| publication_refusal(RefusalCode::PccPublicationMismatch, field);
         let mut batch_first_parents: HashMap<GitId, Option<GitId>> =
@@ -1006,7 +1002,7 @@ pub fn capture_git_publication(
                 Some(Origin::Exported),
                 &record_change,
                 &prior_mapping,
-                &prior_claims,
+                None,
                 Some(&sync_git_ids),
             )
             .map_err(|violation| match violation {
@@ -1038,7 +1034,6 @@ pub fn capture_git_publication(
                 git_tree = validated.tree.bytes().to_vec();
             }
             batch_first_parents.insert(record.id.clone(), validated.parents.first().cloned());
-            prior_claims.insert(record.id.clone(), record.revision.clone());
             prior_mapping.add_commit(record_id, record);
         }
         if matching_records != 1 {
