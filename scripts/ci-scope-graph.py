@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import fnmatch
+import hashlib
 import sys
 import tomllib
 from collections.abc import Iterable
@@ -172,6 +173,18 @@ NON_RUST_ALLOWLIST_PATTERNS = (
 # Dependency-only subtrees that Cargo never compiles when a crate is only used
 # as a dependency of another crate.
 NON_LIB_DEP_PREFIXES = ("tests/", "benches/", "examples/")
+
+# Canonical lane-name aliases accepted by `--lane-cache-hash`.
+LANE_ALIASES: dict[str, str] = {
+    "fault": "fault",
+    "FaultInjection": "fault",
+    "FaultTests": "fault",
+    "no_default": "no_default",
+    "NoDefaultBackend": "no_default",
+    "NoDefaultTests": "no_default",
+    "e5": "e5",
+    "E5": "e5",
+}
 
 
 def _matches_any(path: str, patterns: tuple[str, ...]) -> bool:
@@ -479,6 +492,60 @@ def classify_no_default_clippy(
     ]
 
 
+def resolve_lane_name(lane: str) -> str:
+    canonical = LANE_ALIASES.get(lane.strip())
+    if canonical is None:
+        valid = ", ".join(sorted(LANE_ALIASES))
+        raise ValueError(f"Unknown secondary lane {lane!r} (expected one of: {valid})")
+    return canonical
+
+
+def collect_lane_cache_inputs(repo_root: Path, lane: str) -> list[Path]:
+    """Return sorted repo-relative Cargo/Rust input files in `lane`'s transitive closure."""
+    canonical = resolve_lane_name(lane)
+    member_dir_to_pkg, closures = load_workspace_closures(repo_root)
+    pkg_to_member_dir = {pkg: member_dir for member_dir, pkg in member_dir_to_pkg.items()}
+    roots, non_root_deps = closures[canonical]
+
+    inputs: set[Path] = set()
+    for global_rel in ("Cargo.toml", ".cargo/config.toml"):
+        candidate = repo_root / global_rel
+        if candidate.is_file():
+            inputs.add(Path(global_rel))
+
+    def add_crate_inputs(pkg: str, *, include_non_lib: bool) -> None:
+        member_rel = Path(pkg_to_member_dir[pkg])
+        member_abs = repo_root / member_rel
+        manifest_abs = member_abs / "Cargo.toml"
+        if manifest_abs.is_file():
+            inputs.add(member_rel / "Cargo.toml")
+        for rs_abs in sorted(member_abs.rglob("*.rs")):
+            if not rs_abs.is_file():
+                continue
+            rel_inside = rs_abs.relative_to(member_abs).as_posix()
+            if not include_non_lib and rel_inside.startswith(NON_LIB_DEP_PREFIXES):
+                continue
+            inputs.add(member_rel / rel_inside)
+
+    for pkg in sorted(roots):
+        add_crate_inputs(pkg, include_non_lib=True)
+    for pkg in sorted(non_root_deps):
+        add_crate_inputs(pkg, include_non_lib=False)
+
+    return sorted(inputs, key=lambda p: p.as_posix())
+
+
+def compute_lane_cache_hash(repo_root: Path, lane: str) -> str:
+    """Compute a deterministic SHA-256 content hash over `lane`'s crate dependency closure."""
+    digest = hashlib.sha256()
+    for rel_path in collect_lane_cache_inputs(repo_root, lane):
+        posix_rel = rel_path.as_posix()
+        data = (repo_root / rel_path).read_bytes()
+        file_hash = hashlib.sha256(data).hexdigest()
+        digest.update(f"{posix_rel}\0{file_hash}\n".encode("utf-8"))
+    return digest.hexdigest()
+
+
 class WorkerPlan(NamedTuple):
     fail_closed: bool
     crates: tuple[str, ...]
@@ -573,6 +640,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Path to the repository root containing Cargo.toml (default: .)",
     )
     parser.add_argument(
+        "--lane-cache-hash",
+        default="",
+        help=(
+            "Print a SHA-256 content hash over only the specified secondary lane's "
+            "transitive crate dependency closure (e.g. NoDefaultBackend, FaultInjection, E5, "
+            "NoDefaultTests, FaultTests)."
+        ),
+    )
+    parser.add_argument(
         "--worker-plan",
         action="store_true",
         help="Also emit worker scoping plan entries (FAIL_CLOSED, CLIPPY_NO_DEFAULT, CRATE, EXISTING, WILDCARD).",
@@ -580,6 +656,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo_root)
+    if args.lane_cache_hash:
+        print(compute_lane_cache_hash(repo_root, args.lane_cache_hash))
+        return 0
     raw_paths = sys.stdin.read().splitlines()
     graph = load_workspace_graph(repo_root)
     lanes = classify_secondary_lanes_for_graph(graph, raw_paths)
