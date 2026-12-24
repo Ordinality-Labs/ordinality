@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::repo::{
     case_probe, flush_dir, normalization_probe, Config, LockMode, Repo,
+    DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_MAX_NEW_FILE_SIZE,
 };
 use pqvcs_cli::wc::portable::Normalization;
@@ -54,6 +55,8 @@ fn sample() -> Config {
         git_hooks: false,
         git_pre_push_hook: false,
         hook_timeout_seconds: pqvcs_cli::repo::DEFAULT_HOOK_TIMEOUT_SECONDS,
+        auto_pack_loose_objects: DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
+        auto_pack_loose_bytes: DEFAULT_AUTO_PACK_LOOSE_BYTES,
     }
 }
 

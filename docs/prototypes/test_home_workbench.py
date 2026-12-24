@@ -13,6 +13,13 @@ import threading
 
 from playwright.sync_api import sync_playwright
 
+from home_workbench_live_regions import (
+    assert_aria_state_api_mounted,
+    assert_live_regions_mounted,
+    verify_other_prototypes_live_regions,
+    wait_for_live_text,
+)
+
 ROOT = Path(__file__).resolve().parent
 try:
     from docs.prototypes.home_workbench_live_regions import (

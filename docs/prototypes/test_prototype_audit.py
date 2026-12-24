@@ -25,6 +25,7 @@ from docs.prototypes.prototype_audit import (
     audit_token_contrast,
     audit_walkthrough_pages,
     contrast_ratio,
+    is_core_view_covered,
     load_ord_cli_schema,
     main,
     run_audit,
@@ -42,7 +43,6 @@ class PrototypeAuditTest(unittest.TestCase):
                 "Home.html",
                 "HowItWorks.html",
                 "TryIt.html",
-                "action-log-workbench/index.html",
                 "index.html",
             ],
         )
@@ -76,6 +76,30 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertGreater(report["cli_commands"]["checked_command_count"], 0)
         self.assertIn("tokens.css", ASSET_FILES)
         self.assertEqual(main(["--json"]), 0)
+
+    def test_cli_command_drawer_coverage_requires_interactive_controls(self) -> None:
+        passive_html = '<aside id="cli-drawer"><button id="close-cli-btn">Close</button></aside>'
+        self.assertFalse(
+            is_core_view_covered("cli-command-drawer", 'id="cli-drawer"', passive_html, "")
+        )
+        interactive_html = (
+            '<aside id="cli-drawer">'
+            '<button id="cli-filter-btn">Filter</button>'
+            '<button id="cli-clear-btn">Clear</button>'
+            '<div id="cli-quick-chips"></div>'
+            '<input id="cli-command-input">'
+            '<button id="cli-run-btn">Run</button>'
+            "</aside>"
+        )
+        interactive_js = "var cls = 'cli-replay-btn cli-copy-btn';"
+        self.assertTrue(
+            is_core_view_covered(
+                "cli-command-drawer", 'id="cli-drawer"', interactive_html, interactive_js
+            )
+        )
+        self.assertFalse(
+            is_core_view_covered("cli-command-drawer", 'id="cli-drawer"', interactive_html, "")
+        )
 
     def test_rejects_each_decorative_clutter_class(self) -> None:
         cases = [
@@ -189,7 +213,6 @@ class PrototypeAuditTest(unittest.TestCase):
             "HowItWorks.html",
             "TryIt.html",
             "index.html",
-            "action-log-workbench/index.html",
         ):
             html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
             self.assertIn("live-announcer.js", html, f"{name} must include live-announcer.js")
@@ -379,8 +402,8 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_walkthrough_pages_pass_offline_nav_and_disclosure_audit(self) -> None:
         report = audit_walkthrough_pages(PROTOTYPES_DIR)
         self.assertTrue(report["passed"], report)
-        self.assertEqual(report["pages_checked"], 5)
-        self.assertEqual(report["pages_expected"], 5)
+        self.assertEqual(report["pages_checked"], 4)
+        self.assertEqual(report["pages_expected"], 4)
         self.assertEqual(report["external_cdn_count"], 0)
         self.assertEqual(report["nav_error_count"], 0)
         self.assertEqual(report["disclosure_error_count"], 0)
@@ -388,23 +411,13 @@ class PrototypeAuditTest(unittest.TestCase):
     def test_walkthrough_audit_rejects_cdn_missing_nav_and_missing_disclosure(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp = Path(tmpdir)
-            (tmp / "action-log-workbench").mkdir()
             valid_top = (
                 '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
                 '<a href="Home.html">Home</a>'
                 '<a href="HowItWorks.html">How It Works</a>'
                 '<a href="index.html">Core Suite</a>'
-                '<a href="action-log-workbench/index.html">Action Log</a>'
+                '<a href="index.html#action-log">Action Log</a>'
                 '<a href="TryIt.html">Try It</a>'
-                '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
-            )
-            valid_nested = (
-                '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
-                '<a href="../Home.html">Home</a>'
-                '<a href="../HowItWorks.html">How It Works</a>'
-                '<a href="../index.html">Core Suite</a>'
-                '<a href="index.html">Action Log</a>'
-                '<a href="../TryIt.html">Try It</a>'
                 '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
             )
             (tmp / "Home.html").write_text(valid_top, encoding="utf-8")
@@ -417,7 +430,6 @@ class PrototypeAuditTest(unittest.TestCase):
                 encoding="utf-8",
             )
             (tmp / "index.html").write_text(valid_top, encoding="utf-8")
-            (tmp / "action-log-workbench" / "index.html").write_text(valid_nested, encoding="utf-8")
 
             report = audit_walkthrough_pages(tmp)
             self.assertFalse(report["passed"])

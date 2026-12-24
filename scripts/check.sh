@@ -909,7 +909,6 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/prototype_workbench_audit" "$python" docs/prototypes/action-log-workbench/prototype_audit.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py
         bg_pool_wait_all
@@ -996,7 +995,6 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "static guardrail unit tests" "$static_tmp/static_guard_tests" || bg_rc=$?
     flush_bg_step "documentation honesty check" "$static_tmp/doc_honesty" || bg_rc=$?
     flush_bg_step "prototype suite audit" "$static_tmp/prototype_audit" || bg_rc=$?
-    flush_bg_step "action-log workbench prototype audit" "$static_tmp/prototype_workbench_audit" || bg_rc=$?
     flush_bg_step "experiment-2 harness self-test" "$static_tmp/experiment2" || bg_rc=$?
     if [[ "$onramp_launched" -eq 1 ]]; then
         flush_bg_step "signing action tests (default profile)" "$static_tmp/onramp_default" || bg_rc=$?
@@ -1526,7 +1524,6 @@ bg_pool_launch "$local_tail_jobs" "$local_tmp/cli_docs" "$python" scripts/check-
 bg_pool_launch "$local_tail_jobs" "$local_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
 bg_pool_launch "$local_tail_jobs" "$local_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
 bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_audit" "$python" docs/prototypes/prototype_audit.py
-bg_pool_launch "$local_tail_jobs" "$local_tmp/prototype_workbench_audit" "$python" docs/prototypes/action-log-workbench/prototype_audit.py
 bg_pool_wait_all
 
 local_tail_rc=0
@@ -1547,7 +1544,6 @@ flush_bg_step "artifact JSON Schema validation" "$local_tmp/artifact_schemas" ||
 flush_bg_step "parallel rustfmt helper unit tests" "$local_tmp/check_fmt_tests" || local_tail_rc=$?
 flush_bg_step "documentation honesty check" "$local_tmp/doc_honesty" || local_tail_rc=$?
 flush_bg_step "prototype suite audit" "$local_tmp/prototype_audit" || local_tail_rc=$?
-flush_bg_step "action-log workbench prototype audit" "$local_tmp/prototype_workbench_audit" || local_tail_rc=$?
 flush_bg_step "experiment-2 harness self-test" "$local_tmp/experiment2" || local_tail_rc=$?
 
 cleanup_local_tail

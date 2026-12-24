@@ -73,6 +73,28 @@ class CheckNoPathAttrsPrefilterTest(unittest.TestCase):
             rs = _write_rs(Path(temp), "clean.rs", source)
             self.assertEqual(NO_PATH.check_file(rs), [])
 
+    def test_prefilter_parity_with_unfiltered_scan(self) -> None:
+        samples = [
+            ("clean_code", '#[derive(Debug)]\npub fn load(path: &str) -> bool { path == "ok" }\n'),
+            ("standard", '#[path = "other.rs"]\nmod other;\n'),
+            ("inner", '#![path = "inner.rs"]\n'),
+            ("line_comment_interleaved", '# // c1\n[ // c2\n path // c3\n = "x.rs"]\nmod x;\n'),
+            ("nested_block_comment", '#[/* outer /* inner */ outer */ path = "x.rs"]\nmod x;\n'),
+            ("comment_before_equals", '#[path /*c*/ = "x.rs"]\nmod x;\n'),
+            (
+                "comments_and_raw_strings_only",
+                '// #[path = "a.rs"]\n/* #[path = "b.rs"] */\nconst S: &str = r#"#[path = "c.rs"]"#;\n',
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            for name, source in samples:
+                with self.subTest(case=name):
+                    rs = _write_rs(Path(temp), f"parity_{name}.rs", source)
+                    with_prefilter = NO_PATH.check_file(rs)
+                    with mock.patch.object(NO_PATH, "has_path_attr_candidate", return_value=True):
+                        without_prefilter = NO_PATH.check_file(rs)
+                    self.assertEqual(with_prefilter, without_prefilter)
+
 
 class CheckWildcardReexportsPrefilterTest(unittest.TestCase):
     def test_skips_tokenizer_for_named_pub_use_and_test_wildcard(self) -> None:
