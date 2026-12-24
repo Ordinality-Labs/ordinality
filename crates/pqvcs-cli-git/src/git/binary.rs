@@ -520,7 +520,7 @@ impl Git {
 /// The Git executable the next lookup would use, resolved like [`Git::find`]
 /// resolves it, without starting the executable. Positive results are cached
 /// per environment selection key for this process.
-pub(crate) fn selected_executable() -> Option<PathBuf> {
+pub fn selected_executable() -> Option<PathBuf> {
     let key = ExecutableEnvKey::current();
     if let Some(cached) = SELECTED_EXECUTABLES
         .lock()

@@ -5,12 +5,16 @@
 //! [`crate::display::escape`] before being wrapped in ANSI SGR sequences.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Write};
+#[cfg(any(windows, test))]
+use std::path::Path;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use clap::ValueEnum;
 
+use crate::console::VtEnableResult;
 use crate::error::CliError;
 
 /// Minimum prefix length highlighted for unique IDs, matching `ord`'s prefix
@@ -80,14 +84,22 @@ impl Presentation {
     }
 
     /// Resolves presentation settings from CLI flags, `--json` state, environment
-    /// variables (read via `crate::env`), and `io::stdout().is_terminal()`.
+    /// variables (read via `crate::env`), `io::stdout().is_terminal()`, and
+    /// Win32 virtual terminal enablement on interactive Windows consoles.
     pub fn resolve(
         color: ColorChoice,
         no_pager: bool,
         time: Option<TimeChoice>,
         is_json: bool,
     ) -> Self {
-        Self::resolve_with_tty(color, no_pager, time, is_json, io::stdout().is_terminal())
+        Self::resolve_with_tty_and_vt(
+            color,
+            no_pager,
+            time,
+            is_json,
+            io::stdout().is_terminal(),
+            crate::console::enable_stdout_vt,
+        )
     }
 
     /// Resolves presentation settings with an explicit `stdout_is_tty` flag for testing.
@@ -98,10 +110,25 @@ impl Presentation {
         is_json: bool,
         stdout_is_tty: bool,
     ) -> Self {
+        Self::resolve_with_tty_and_vt(color, no_pager, time, is_json, stdout_is_tty, || {
+            VtEnableResult::Enabled
+        })
+    }
+
+    /// Resolves presentation settings with explicit `stdout_is_tty` and VT
+    /// enablement hooks so Win32 VT fallback behavior can be tested cleanly.
+    fn resolve_with_tty_and_vt(
+        color: ColorChoice,
+        no_pager: bool,
+        time: Option<TimeChoice>,
+        is_json: bool,
+        stdout_is_tty: bool,
+        enable_vt: impl FnOnce() -> VtEnableResult,
+    ) -> Self {
         if is_json {
             return Self::plain();
         }
-        let color_enabled = resolve_color(color, stdout_is_tty);
+        let color_enabled = resolve_color_with_vt(color, stdout_is_tty, enable_vt);
         let pager_enabled = stdout_is_tty && !no_pager;
         let time_format = match time {
             Some(TimeChoice::Relative) => TimeFormat::Relative,
@@ -126,10 +153,19 @@ impl Presentation {
 
 /// Resolves color enablement for non-JSON commands using standard precedence:
 /// explicit `--color`, then non-empty `NO_COLOR` or `TERM=dumb`, then non-empty
-/// `CLICOLOR_FORCE`, and finally `stdout_is_tty`.
-fn resolve_color(choice: ColorChoice, stdout_is_tty: bool) -> bool {
+/// `CLICOLOR_FORCE`, and finally `stdout_is_tty` gated by Win32 VT enablement.
+fn resolve_color_with_vt(
+    choice: ColorChoice,
+    stdout_is_tty: bool,
+    enable_vt: impl FnOnce() -> VtEnableResult,
+) -> bool {
     match choice {
-        ColorChoice::Always => return true,
+        ColorChoice::Always => {
+            if stdout_is_tty {
+                let _ = enable_vt();
+            }
+            return true;
+        }
         ColorChoice::Never => return false,
         ColorChoice::Auto => {}
     }
@@ -140,9 +176,15 @@ fn resolve_color(choice: ColorChoice, stdout_is_tty: bool) -> bool {
         return false;
     }
     if crate::env::var_os("CLICOLOR_FORCE").is_some_and(|v| !v.is_empty()) {
+        if stdout_is_tty {
+            let _ = enable_vt();
+        }
         return true;
     }
-    stdout_is_tty
+    if !stdout_is_tty {
+        return false;
+    }
+    !matches!(enable_vt(), VtEnableResult::Failed)
 }
 
 /// Zero-dependency semantic ANSI SGR styler.
@@ -502,7 +544,9 @@ pub(crate) fn print_paged(text: &str, presentation: Presentation) -> Result<(), 
 }
 
 /// Resolves the pager command from `ORD_PAGER`, then `PAGER`, defaulting to
-/// `less -FRX`. An explicitly empty or whitespace-only value disables paging.
+/// `less -FRX` (and on Windows also probing Git for Windows's bundled
+/// `usr\bin\less.exe` and `bin\less.exe` when `less` is not on `PATH`). An
+/// explicitly empty or whitespace-only value disables paging.
 fn resolve_pager_command() -> Option<(String, Vec<String>)> {
     if let Ok(spec) = crate::env::var("ORD_PAGER") {
         return split_pager_command(&spec);
@@ -510,10 +554,58 @@ fn resolve_pager_command() -> Option<(String, Vec<String>)> {
     if let Ok(spec) = crate::env::var("PAGER") {
         return split_pager_command(&spec);
     }
-    Some((
-        DEFAULT_PAGER_PROGRAM.to_owned(),
-        DEFAULT_PAGER_ARGS.iter().map(|s| (*s).to_owned()).collect(),
-    ))
+    default_pager_command()
+}
+
+fn default_pager_args() -> Vec<String> {
+    DEFAULT_PAGER_ARGS.iter().map(|s| (*s).to_owned()).collect()
+}
+
+#[cfg(not(windows))]
+fn default_pager_command() -> Option<(String, Vec<String>)> {
+    Some((DEFAULT_PAGER_PROGRAM.to_owned(), default_pager_args()))
+}
+
+#[cfg(windows)]
+fn default_pager_command() -> Option<(String, Vec<String>)> {
+    let path_less = crate::executable::find_on_path(OsStr::new(DEFAULT_PAGER_PROGRAM));
+    let git_exe = crate::git::binary::selected_executable();
+    resolve_windows_default_pager(path_less, git_exe.as_deref())
+}
+
+/// Resolves the default Windows pager when `ORD_PAGER` and `PAGER` are unset:
+/// prefers `less` on `PATH`, then probes `usr\bin\less.exe` and `bin\less.exe`
+/// relative to the selected Git executable, returning `None` if neither exists.
+#[cfg(any(windows, test))]
+fn resolve_windows_default_pager(
+    path_less: Option<PathBuf>,
+    git_exe: Option<&Path>,
+) -> Option<(String, Vec<String>)> {
+    if path_less.is_some() {
+        return Some((DEFAULT_PAGER_PROGRAM.to_owned(), default_pager_args()));
+    }
+    let less_exe = git_exe.and_then(find_windows_less_relative_to_git)?;
+    Some((less_exe.to_str()?.to_owned(), default_pager_args()))
+}
+
+/// Probes `usr\bin\less.exe` and `bin\less.exe` relative to ancestors of
+/// `git_exe`, matching `find_windows_sh` in `pqvcs-cli-git/src/hooks.rs`.
+#[cfg(any(windows, test))]
+fn find_windows_less_relative_to_git(git_exe: &Path) -> Option<PathBuf> {
+    let mut cursor = git_exe.parent();
+    while let Some(dir) = cursor {
+        for rel in [
+            Path::new("usr").join("bin").join("less.exe"),
+            Path::new("bin").join("less.exe"),
+        ] {
+            let candidate = dir.join(rel);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        cursor = dir.parent();
+    }
+    None
 }
 
 /// Splits a pager command string on ASCII whitespace, supporting basic single
@@ -563,9 +655,8 @@ fn split_pager_command(spec: &str) -> Option<(String, Vec<String>)> {
 /// Returns `Ok(true)` if the pager ran (including early `BrokenPipe` exit),
 /// `Ok(false)` if spawning failed so the caller can fall back to direct stdout.
 fn try_run_pager(program: &str, args: &[String], text: &str) -> Result<bool, CliError> {
-    let mut command = Command::new(program);
+    let mut command = crate::executable::command_for(OsStr::new(program), None);
     command.args(args).stdin(Stdio::piped());
-    crate::env::apply_to_command(&mut command);
 
     let Ok(mut child) = command.spawn() else {
         return Ok(false);
@@ -736,6 +827,7 @@ mod tests {
         let mut env = EnvGuard::new();
         env.remove("ORD_PAGER");
         env.remove("PAGER");
+        #[cfg(not(windows))]
         assert_eq!(
             resolve_pager_command(),
             Some(("less".to_owned(), vec!["-FRX".to_owned()]))
@@ -761,5 +853,318 @@ mod tests {
 
         // Unavailable pager returns Ok(false) so caller falls back cleanly.
         assert!(!try_run_pager("/nonexistent-ord-pager-binary-for-test", &[], "hello\n").unwrap());
+    }
+
+    #[test]
+    fn vt_enablement_fallback_disables_auto_color_on_failed_console_only() {
+        use std::cell::Cell;
+
+        let mut env = EnvGuard::new();
+        env.remove("NO_COLOR");
+        env.remove("TERM");
+        env.remove("CLICOLOR_FORCE");
+
+        // Auto + interactive + VT enabled => color on.
+        let calls = Cell::new(0usize);
+        let enabled = Presentation::resolve_with_tty_and_vt(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            true,
+            || {
+                calls.set(calls.get() + 1);
+                VtEnableResult::Enabled
+            },
+        );
+        assert!(enabled.color);
+        assert_eq!(calls.get(), 1);
+
+        // Auto + interactive + non-console PTY (e.g. MinTTY/MSYS2) => color stays on.
+        calls.set(0);
+        let pty = Presentation::resolve_with_tty_and_vt(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            true,
+            || {
+                calls.set(calls.get() + 1);
+                VtEnableResult::NotConsole
+            },
+        );
+        assert!(pty.color);
+        assert_eq!(calls.get(), 1);
+
+        // Auto + interactive + legacy console SetConsoleMode failure => plain text (zero 0x1b).
+        calls.set(0);
+        let failed = Presentation::resolve_with_tty_and_vt(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            true,
+            || {
+                calls.set(calls.get() + 1);
+                VtEnableResult::Failed
+            },
+        );
+        assert!(!failed.color);
+        assert_eq!(calls.get(), 1);
+        let rendered = failed.style().ok("clean");
+        assert_eq!(rendered, "clean");
+        assert!(!rendered.as_bytes().contains(&0x1b));
+
+        // Explicit --color=always keeps color on even if VT enablement fails.
+        calls.set(0);
+        let forced_always = Presentation::resolve_with_tty_and_vt(
+            ColorChoice::Always,
+            false,
+            None,
+            false,
+            true,
+            || {
+                calls.set(calls.get() + 1);
+                VtEnableResult::Failed
+            },
+        );
+        assert!(forced_always.color);
+        assert_eq!(calls.get(), 1);
+
+        // CLICOLOR_FORCE keeps color on even if VT enablement fails.
+        env.set("CLICOLOR_FORCE", "1");
+        calls.set(0);
+        let forced_env = Presentation::resolve_with_tty_and_vt(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            true,
+            || {
+                calls.set(calls.get() + 1);
+                VtEnableResult::Failed
+            },
+        );
+        assert!(forced_env.color);
+        assert_eq!(calls.get(), 1);
+        env.remove("CLICOLOR_FORCE");
+
+        // Non-TTY, --color=never, NO_COLOR, TERM=dumb, and --json never probe VT mode.
+        calls.set(0);
+        let non_tty = Presentation::resolve_with_tty_and_vt(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            false,
+            || {
+                calls.set(calls.get() + 1);
+                VtEnableResult::Failed
+            },
+        );
+        assert!(!non_tty.color);
+        assert_eq!(calls.get(), 0);
+
+        let never = Presentation::resolve_with_tty_and_vt(
+            ColorChoice::Never,
+            false,
+            None,
+            false,
+            true,
+            || {
+                calls.set(calls.get() + 1);
+                VtEnableResult::Failed
+            },
+        );
+        assert!(!never.color);
+        assert_eq!(calls.get(), 0);
+
+        let json_mode = Presentation::resolve_with_tty_and_vt(
+            ColorChoice::Always,
+            false,
+            None,
+            true,
+            true,
+            || {
+                calls.set(calls.get() + 1);
+                VtEnableResult::Failed
+            },
+        );
+        assert_eq!(json_mode, Presentation::plain());
+        assert_eq!(calls.get(), 0);
+
+        env.set("NO_COLOR", "1");
+        let no_color = Presentation::resolve_with_tty_and_vt(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            true,
+            || {
+                calls.set(calls.get() + 1);
+                VtEnableResult::Failed
+            },
+        );
+        assert!(!no_color.color);
+        assert_eq!(calls.get(), 0);
+        env.remove("NO_COLOR");
+
+        env.set("TERM", "dumb");
+        let dumb = Presentation::resolve_with_tty_and_vt(
+            ColorChoice::Auto,
+            false,
+            None,
+            false,
+            true,
+            || {
+                calls.set(calls.get() + 1);
+                VtEnableResult::Failed
+            },
+        );
+        assert!(!dumb.color);
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn windows_default_pager_prefers_path_then_git_usr_bin_then_git_bin_then_none() {
+        let dir = crate::ops::test_support::TestDir::new();
+        let git_root = dir.0.join("Git");
+        let git_cmd = git_root.join("cmd");
+        let git_usr_bin = git_root.join("usr").join("bin");
+        let git_bin = git_root.join("bin");
+        std::fs::create_dir_all(&git_cmd).unwrap();
+        std::fs::create_dir_all(&git_usr_bin).unwrap();
+        std::fs::create_dir_all(&git_bin).unwrap();
+
+        let git_exe = git_cmd.join("git.exe");
+        std::fs::write(&git_exe, b"").unwrap();
+        let usr_bin_less = git_usr_bin.join("less.exe");
+        let bin_less = git_bin.join("less.exe");
+
+        // Neither PATH nor Git has less.exe => None (no more.com fallback).
+        assert_eq!(resolve_windows_default_pager(None, Some(&git_exe)), None);
+        assert_eq!(resolve_windows_default_pager(None, None), None);
+
+        // Only bin\less.exe exists => resolves bin\less.exe with ["-FRX"].
+        std::fs::write(&bin_less, b"").unwrap();
+        assert_eq!(
+            resolve_windows_default_pager(None, Some(&git_exe)),
+            Some((
+                bin_less.to_string_lossy().into_owned(),
+                vec!["-FRX".to_owned()]
+            ))
+        );
+
+        // Both usr\bin\less.exe and bin\less.exe exist => prefers usr\bin\less.exe.
+        std::fs::write(&usr_bin_less, b"").unwrap();
+        assert_eq!(
+            resolve_windows_default_pager(None, Some(&git_exe)),
+            Some((
+                usr_bin_less.to_string_lossy().into_owned(),
+                vec!["-FRX".to_owned()]
+            ))
+        );
+
+        // less on PATH takes precedence over Git-relative less.exe.
+        assert_eq!(
+            resolve_windows_default_pager(Some(dir.0.join("path-less.exe")), Some(&git_exe)),
+            Some(("less".to_owned(), vec!["-FRX".to_owned()]))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn try_run_pager_resolves_program_through_executable_command_for_and_env_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = crate::ops::test_support::TestDir::new();
+        let bin = dir.0.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let capture = dir.0.join("captured.txt");
+        let pager = bin.join("ord-test-pager");
+        std::fs::write(
+            &pager,
+            format!("#!/bin/sh\ncat > \"{}\"\n", capture.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&pager, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut env = EnvGuard::new();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut entries = vec![bin];
+        entries.extend(std::env::split_paths(&path));
+        env.set("PATH", std::env::join_paths(entries).unwrap());
+
+        assert!(try_run_pager("ord-test-pager", &[], "paged-output\n").unwrap());
+        assert_eq!(std::fs::read_to_string(&capture).unwrap(), "paged-output\n");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn try_run_pager_spawns_extensionless_cmd_and_bat_shims_via_pathext() {
+        let dir = crate::ops::test_support::TestDir::new();
+        let bin = dir.0.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+
+        let cmd_out = dir.0.join("cmd-out.txt");
+        let bat_out = dir.0.join("bat-out.txt");
+        std::fs::write(
+            bin.join("mypager.cmd"),
+            format!("@echo off\r\nfindstr \"^\" > \"{}\"\r\n", cmd_out.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            bin.join("batpager.bat"),
+            format!("@echo off\r\nfindstr \"^\" > \"{}\"\r\n", bat_out.display()),
+        )
+        .unwrap();
+
+        let mut env = EnvGuard::new();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut entries = vec![bin.clone()];
+        entries.extend(std::env::split_paths(&path));
+        env.set("PATH", std::env::join_paths(entries).unwrap());
+        env.set("PATHEXT", ".CMD;.BAT;.EXE");
+
+        assert!(try_run_pager("mypager", &[], "hello-cmd\r\n").unwrap());
+        assert!(std::fs::read_to_string(&cmd_out)
+            .unwrap()
+            .contains("hello-cmd"));
+
+        assert!(try_run_pager("batpager", &[], "hello-bat\r\n").unwrap());
+        assert!(std::fs::read_to_string(&bat_out)
+            .unwrap()
+            .contains("hello-bat"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn resolve_pager_command_discovers_git_for_windows_less_when_unset() {
+        let dir = crate::ops::test_support::TestDir::new();
+        let empty_path = dir.0.join("empty-path");
+        let git_root = dir.0.join("Git");
+        let git_cmd = git_root.join("cmd");
+        let git_usr_bin = git_root.join("usr").join("bin");
+        std::fs::create_dir_all(&empty_path).unwrap();
+        std::fs::create_dir_all(&git_cmd).unwrap();
+        std::fs::create_dir_all(&git_usr_bin).unwrap();
+
+        let git_exe = git_cmd.join("git.exe");
+        let less_exe = git_usr_bin.join("less.exe");
+        std::fs::write(&git_exe, b"").unwrap();
+        std::fs::write(&less_exe, b"").unwrap();
+
+        let mut env = EnvGuard::new();
+        env.remove("ORD_PAGER");
+        env.remove("PAGER");
+        env.set("PATH", &empty_path);
+        env.set("ORD_GIT", &git_exe);
+
+        let (program, args) = resolve_pager_command().expect("expected Git-relative less.exe");
+        assert_eq!(args, vec!["-FRX".to_owned()]);
+        assert_eq!(
+            std::fs::canonicalize(program).unwrap(),
+            std::fs::canonicalize(&less_exe).unwrap()
+        );
     }
 }
