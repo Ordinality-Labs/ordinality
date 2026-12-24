@@ -19,7 +19,7 @@ use pqvcs_wire::hosted_policy::{
 use serde_json::Value;
 
 use crate::json_util::shape;
-use crate::strict_json::{exact_keys, lowercase_hex_field, reject_duplicate_keys};
+use crate::strict_json::{exact_keys, lowercase_hex_field, parse_strict_json};
 use crate::AdapterError;
 
 /// Exact schema identifier for the strict hosted-policy response projection.
@@ -122,9 +122,7 @@ pub fn evaluate_hosted_policy_response(
             "trusted key sets exceed adapter budget",
         ));
     }
-    let value: Value = serde_json::from_slice(response_json)
-        .map_err(|error| shape("hosted-policy response", format!("invalid JSON: {error}")))?;
-    reject_duplicate_keys(response_json, MAX_HOSTED_POLICY_JSON_DEPTH)?;
+    let value = parse_strict_json(response_json, MAX_HOSTED_POLICY_JSON_DEPTH)?;
     exact_keys(
         &value,
         "hosted-policy response",
