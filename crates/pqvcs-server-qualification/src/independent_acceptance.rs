@@ -10,14 +10,14 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::conformance_index::{
-    m4_conformance_manifest, FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256,
+    m4_conformance_manifest_ref, FD15_GENERATOR_IDENTITY, FD15_GENERATOR_SHA256,
     FD15_GENERATOR_VERSION, FD15_INPUTS_SHA256,
 };
 use crate::contract_vector_checkpoint::{
     IndependentProducer, VectorFamilyCoverage, REQUIRED_GENERATOR_SCRIPT, REQUIRED_VECTOR_FAMILIES,
     SELECTED_HEADER,
 };
-use crate::decoder_corpus::m4_decoder_corpus;
+use crate::decoder_corpus::m4_decoder_corpus_ref;
 use crate::evidence_gate::{FreezeTree, HostPlatform};
 use crate::validation;
 
@@ -823,7 +823,7 @@ fn check_corpus(
             .push("DF-09 full verifier acceptance not externally verified".to_string());
     }
 
-    let registry_rows = match m4_conformance_manifest() {
+    let registry_rows = match m4_conformance_manifest_ref() {
         Ok(manifest) => manifest.rows().count(),
         Err(_) => {
             out.prerequisite_failures
@@ -831,7 +831,7 @@ fn check_corpus(
             0
         }
     };
-    let supported_tags = match m4_decoder_corpus() {
+    let supported_tags = match m4_decoder_corpus_ref() {
         Ok(decoder) => decoder.targets().count(),
         Err(_) => {
             out.prerequisite_failures

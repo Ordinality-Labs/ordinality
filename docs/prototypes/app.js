@@ -138,6 +138,18 @@
     renderCliDrawer();
   }
 
+  function announceStatus(message) {
+    if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
+      window.OrdLiveAnnouncer.announceStatus(message);
+    }
+  }
+
+  function announceAlert(message) {
+    if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceAlert === 'function') {
+      window.OrdLiveAnnouncer.announceAlert(message);
+    }
+  }
+
   function getParkedCount() {
     return state.data.bridgeRevisions.filter(function (r) {
       return r.status === 'Parked';
@@ -414,6 +426,18 @@
           if (idx !== state.selectedHunkIndex) {
             state.selectedHunkIndex = idx;
             renderConflictResolver();
+            var nextHunk = file.hunks[state.selectedHunkIndex];
+            announceStatus(
+              'Selected Hunk ' +
+                (state.selectedHunkIndex + 1) +
+                ' of ' +
+                file.hunks.length +
+                ' in ' +
+                file.path +
+                ' (' +
+                nextHunk.range +
+                ').'
+            );
           }
         });
       });
@@ -735,6 +759,16 @@
             state.selectedBridgeRefFilter === ordRef ? null : ordRef;
           appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
           renderGitBridge();
+          var count = getFilteredBridgeRevisions().length;
+          announceStatus(
+            state.selectedBridgeRefFilter
+              ? 'Filtered Git Bridge to ' +
+                  state.selectedBridgeRefFilter +
+                  ': showing ' +
+                  count +
+                  (count === 1 ? ' revision.' : ' revisions.')
+              : 'Cleared ref filter: showing ' + count + (count === 1 ? ' revision.' : ' revisions.')
+          );
         });
       });
     });
@@ -767,6 +801,10 @@
           state.selectedBridgeRefFilter = null;
           appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
           renderGitBridge();
+          var count = getFilteredBridgeRevisions().length;
+          announceStatus(
+            'Cleared ref filter: showing ' + count + (count === 1 ? ' revision.' : ' revisions.')
+          );
         });
     } else {
       filterSlot.innerHTML =
@@ -862,6 +900,7 @@
 
             if (action === 'preview-import') {
               appendCliLog('$ ord git push --dry-run origin main', rev.dryRunOutput);
+              announceStatus('Loaded import dry-run preview for ' + rev.changeId + '.');
             } else if (action === 're-park') {
               rev.status = 'Parked';
               rev.dryRunOutput =
@@ -874,6 +913,7 @@
                 ' -> ' +
                 rev.gitRef;
               appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
+              announceStatus('Re-parked ' + rev.changeId + ' in local preview.');
             } else if (action === 'inspect-diff') {
               if (rev.files && rev.files.length > 0) {
                 state.selectedBridgeFilePath = rev.files[0].path;
@@ -886,6 +926,14 @@
                   rev.files.length +
                   (rev.files.length === 1 ? ' file' : ' files') +
                   ') in Unified Tree Diff'
+              );
+              announceStatus(
+                'Inspecting unified diff for ' +
+                  rev.changeId +
+                  ' (' +
+                  rev.files.length +
+                  (rev.files.length === 1 ? ' file' : ' files') +
+                  ').'
               );
             }
             renderGitBridge();
@@ -1352,6 +1400,7 @@
     }
 
     if (shouldHighlight) {
+      announceStatus(resultEl.textContent);
       state.proofHighlightKey = 'warrantScope';
       renderProofDiagnosticJson(bundle, getBundleVerification(bundle));
       renderProofChecks(bundle, getBundleVerification(bundle));
@@ -2627,8 +2676,10 @@
               scope: 'none'
             })
           );
-          document.getElementById('key-trust-feedback').textContent =
+          var untrustMsg =
             'Cleared local trust for ' + target.label + ' (' + target.short_id + ').';
+          document.getElementById('key-trust-feedback').textContent = untrustMsg;
+          announceStatus(untrustMsg);
         } else {
           target.trusted = true;
           target.scope = useLocal ? 'local' : 'global';
@@ -2640,8 +2691,9 @@
               scope: target.scope
             })
           );
-          document.getElementById('key-trust-feedback').textContent =
-            'Trusted ' + target.label + ' in ' + target.scope + ' trust store.';
+          var trustMsg = 'Trusted ' + target.label + ' in ' + target.scope + ' trust store.';
+          document.getElementById('key-trust-feedback').textContent = trustMsg;
+          announceStatus(trustMsg);
         }
         renderKeyTrustBlame();
       });
@@ -2856,12 +2908,36 @@
       state.selectedHunkIndex =
         (state.selectedHunkIndex - 1 + file.hunks.length) % file.hunks.length;
       renderConflictResolver();
+      var hunk = file.hunks[state.selectedHunkIndex];
+      announceStatus(
+        'Selected Hunk ' +
+          (state.selectedHunkIndex + 1) +
+          ' of ' +
+          file.hunks.length +
+          ' in ' +
+          file.path +
+          ' (' +
+          hunk.range +
+          ').'
+      );
     });
 
     document.getElementById('next-hunk-btn').addEventListener('click', function () {
       var file = getSelectedConflict();
       state.selectedHunkIndex = (state.selectedHunkIndex + 1) % file.hunks.length;
       renderConflictResolver();
+      var hunk = file.hunks[state.selectedHunkIndex];
+      announceStatus(
+        'Selected Hunk ' +
+          (state.selectedHunkIndex + 1) +
+          ' of ' +
+          file.hunks.length +
+          ' in ' +
+          file.path +
+          ' (' +
+          hunk.range +
+          ').'
+      );
     });
 
     document.querySelectorAll('#hunk-actions button').forEach(function (btn) {
@@ -2877,6 +2953,9 @@
           'Applied ' + choice + ' to ' + file.path + ' (Hunk ' + hunk.index + ')'
         );
         renderConflictResolver();
+        var choiceLabel =
+          choice === 'ours' ? 'Keep Ours' : choice === 'theirs' ? 'Keep Theirs' : 'Combine Both';
+        announceStatus('Resolved Hunk ' + hunk.index + ' in ' + file.path + ' using ' + choiceLabel + '.');
       });
     });
 
@@ -2887,8 +2966,10 @@
       });
       var feedback = document.getElementById('resolver-save-feedback');
       if (pending.length > 0) {
-        feedback.textContent =
+        var refusalMsg =
           'Refused: ' + pending.length + ' pending hunk(s) still contain conflict markers.';
+        feedback.textContent = refusalMsg;
+        announceAlert(refusalMsg);
         appendCliLog(
           '$ ord resolve --mark-resolved ' + file.path,
           'error: unresolved conflict markers remain in ' + file.path
@@ -2897,7 +2978,9 @@
       }
       file.saved = true;
       var opId = 'op_91f' + Math.floor(100 + Math.random() * 899);
-      feedback.textContent = 'Saved ' + file.path + ' via ord save (' + opId + ').';
+      var savedMsg = 'Saved ' + file.path + ' via ord save (' + opId + ').';
+      feedback.textContent = savedMsg;
+      announceStatus(savedMsg);
       state.data.actionLog.unshift({
         opId: opId,
         command: 'ord resolve --mark-resolved ' + file.path + ' && ord save',
@@ -2920,15 +3003,10 @@
 
     function announceSyncFeedback(spokenMessage) {
       var feedback = document.getElementById('sync-rail-feedback');
-      var nextHtml = 'Synced just now via <code class="mono">ord git sync</code>';
-      var alreadySynced = feedback && feedback.innerHTML === nextHtml;
-      if (feedback && !alreadySynced) {
-        feedback.innerHTML = nextHtml;
-        return;
+      if (feedback) {
+        feedback.innerHTML = 'Synced just now via <code class="mono">ord git sync</code>';
       }
-      if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
-        window.OrdLiveAnnouncer.announceStatus(spokenMessage);
-      }
+      announceStatus(spokenMessage);
     }
 
     document.querySelectorAll('.tree-card-btn').forEach(function (btn) {
@@ -2957,6 +3035,7 @@
         if (clearFeedback) {
           clearFeedback.innerHTML = 'Working copy clean via <code class="mono">ord status</code>';
         }
+        announceStatus('Working copy clean via ord status. 0 drift.');
         appendCliLog(
           '$ ord status',
           'colocated .ord <-> .git (synced) | 0 uncommitted drift'
@@ -2972,6 +3051,9 @@
             state.data.repo.uncommittedDrift +
             ' drifted files via <code class="mono">ord status</code>';
         }
+        announceStatus(
+          'Detected ' + state.data.repo.uncommittedDrift + ' drifted files via ord status.'
+        );
         appendCliLog(
           '$ ord status',
           'colocated .ord <-> .git (drift detected) | ' +
@@ -3034,6 +3116,7 @@
       var selected = getSelectedBridgeRevision();
       appendCliLog('$ ord git push --dry-run origin main', selected.dryRunOutput);
       renderGitBridge();
+      announceStatus('Refreshed dry-run preview for ' + selected.changeId + '.');
     });
 
     document.getElementById('run-sync-btn').addEventListener('click', function () {
@@ -3083,13 +3166,15 @@
         }
 
         state.proofDirty[bundle.bundleId] = true;
+        var faultMsg =
+          'Fault configuration updated for ' +
+          bundle.bundleId +
+          '. Click Re-verify Offline to evaluate.';
         var feedbackEl = document.getElementById('proof-verify-feedback');
         if (feedbackEl) {
-          feedbackEl.textContent =
-            'Fault configuration updated for ' +
-            bundle.bundleId +
-            '. Click Re-verify Offline to evaluate.';
+          feedbackEl.textContent = faultMsg;
         }
+        announceStatus(faultMsg);
         renderOfflineProofs();
       });
     });
@@ -3135,6 +3220,10 @@
         state.selectedLogActor = btn.getAttribute('data-actor');
         syncLogFilterButtons();
         renderActionLog();
+        var visibleCount = document.getElementById('log-visible-count').textContent;
+        var labelEl = btn.querySelector('span');
+        var filterLabel = labelEl ? labelEl.textContent : state.selectedLogActor;
+        announceStatus('Showing ' + visibleCount + ' for ' + filterLabel + '.');
       });
     });
 
@@ -3161,6 +3250,7 @@
         op.paths.join(', ') +
         ' without rewriting history.';
       document.getElementById('log-undo-feedback').textContent = msg;
+      announceStatus(msg);
       appendCliLog('$ ord undo --dry-run ' + op.opId, msg);
     });
 
@@ -3170,8 +3260,9 @@
       var jsonOut = cliEnvelope('rehearse inventory', buildRehearsalInventoryPayload());
       state.rehearsalLastCmd = cmd;
       state.rehearsalLastJson = jsonOut;
-      document.getElementById('rehearsal-feedback').textContent =
-        'Refreshed candidate inventory (4 listed, 3 ready, 1 missing head).';
+      var invMsg = 'Refreshed candidate inventory (4 listed, 3 ready, 1 missing head).';
+      document.getElementById('rehearsal-feedback').textContent = invMsg;
+      announceStatus(invMsg);
       appendCliLog(cmd, jsonOut);
       renderRehearsalMatrix();
     });
@@ -3197,7 +3288,9 @@
       var jsonOut = cliEnvelope('rehearse pairs', buildRehearsalPairsPayload());
       state.rehearsalLastCmd = cmd;
       state.rehearsalLastJson = jsonOut;
-      document.getElementById('rehearsal-feedback').textContent = 'Logged command: ' + cmd;
+      var copyMsg = 'Logged command: ' + cmd;
+      document.getElementById('rehearsal-feedback').textContent = copyMsg;
+      announceStatus(copyMsg);
       appendCliLog(cmd, jsonOut);
       renderRehearsalMatrix();
     });
@@ -3273,8 +3366,10 @@
       if (!run || run.status !== 'dead') return;
       run.status = 'closed';
       run.ended_at = '2026-12-23T16:00:00Z';
-      document.getElementById('agent-action-feedback').textContent =
+      var closeMsg =
         'Closed dead run ' + run.prefix + ' via Device-signed RUN_CLOSED operation.';
+      document.getElementById('agent-action-feedback').textContent = closeMsg;
+      announceStatus(closeMsg);
       appendCliLog(
         '$ ord agent close ' + run.prefix + ' --json',
         cliEnvelope('agent close', {
@@ -3314,8 +3409,9 @@
         });
       }
       state.selectedOpLogId = redo.new_op_id;
-      document.getElementById('opdiff-feedback').textContent =
-        'Redone ' + redo.redone_op + ' as ' + redo.new_op_id + '.';
+      var redoMsg = 'Redone ' + redo.redone_op + ' as ' + redo.new_op_id + '.';
+      document.getElementById('opdiff-feedback').textContent = redoMsg;
+      announceStatus(redoMsg);
       appendCliLog('$ ord redo --json', cliEnvelope('redo', redo));
       renderOpDiffEvolog();
     });
@@ -3360,9 +3456,11 @@
       var st = state.data.hostedPolicy.status;
       st.sync_enabled = !st.sync_enabled;
       var subcmd = st.sync_enabled ? 'enable-sync' : 'disable-sync';
-      document.getElementById('hosted-sync-feedback').textContent = st.sync_enabled
+      var syncMsg = st.sync_enabled
         ? 'Local transfer gate enabled (offline pin unchanged).'
         : 'Local transfer gate disabled; proofs and active policy unchanged.';
+      document.getElementById('hosted-sync-feedback').textContent = syncMsg;
+      announceStatus(syncMsg);
       appendCliLog(
         '$ ord hosted ' + subcmd + ' && ord hosted status --json',
         cliEnvelope('hosted status', st)
@@ -3393,8 +3491,10 @@
         return r.id === state.selectedHostedRelease;
       });
       if (!rel) return;
-      document.getElementById('hosted-policy-feedback').textContent =
+      var dryRunMsg =
         'Dry-run PASS for ' + rel.id + ' (signature & chain verified; not activated).';
+      document.getElementById('hosted-policy-feedback').textContent = dryRunMsg;
+      announceStatus(dryRunMsg);
       appendCliLog(
         '$ ord hosted policy-import ' + rel.id + ' --dry-run --json',
         cliEnvelope('hosted policy-import', Object.assign({ dry_run: true }, rel))
@@ -3408,8 +3508,9 @@
       if (!rel || rel.activated) return;
       rel.activated = true;
       state.data.hostedPolicy.status.active_policy_version = rel.version;
-      document.getElementById('hosted-policy-feedback').textContent =
-        'Activated signed policy v' + rel.version + ' from ' + rel.id + '.';
+      var activateMsg = 'Activated signed policy v' + rel.version + ' from ' + rel.id + '.';
+      document.getElementById('hosted-policy-feedback').textContent = activateMsg;
+      announceStatus(activateMsg);
       appendCliLog(
         '$ ord hosted policy-import ' + rel.id + ' --json',
         cliEnvelope('hosted policy-import', Object.assign({ dry_run: false }, rel))
@@ -3511,6 +3612,7 @@
       moveFocusSafely([toggleSettingsBtn]);
       renderAll();
       closeSettingsPopover();
+      announceStatus('Prototype fixtures reset to initial state.');
     });
 
     document.addEventListener('keydown', function (e) {

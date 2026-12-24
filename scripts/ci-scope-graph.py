@@ -146,7 +146,10 @@ NON_RUST_ALLOWLIST_PATTERNS = (
     "scripts/test_artifact_schemas.py",
     "scripts/validate_artifact_schemas.py",
     "scripts/test_doc_honesty.py",
+    "examples/ci/*",
+    "actions/compare-repro-records/*",
     "actions/sign/*",
+    "actions/verify-proof/*",
 )
 
 # Dependency-only subtrees that Cargo never compiles when a crate is only used
