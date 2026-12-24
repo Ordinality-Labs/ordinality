@@ -16,7 +16,6 @@ use pqvcs_kernel::crypto::KeyId;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Change;
-use pqvcs_kernel::record::LocalOperationRecord;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -314,11 +313,10 @@ fn lookup_workload(
     let corrupt = || KernelError::Corrupt {
         index: u64::try_from(position).unwrap_or(u64::MAX),
     };
-    let stored = idx.records().get(position).ok_or_else(corrupt)?;
-    let record = stored
-        .to_signed::<LocalOperationRecord>()
-        .and_then(|signed| signed.decode_record())
-        .map_err(|_| corrupt())?;
+    let record = idx.operation(position).map_err(|err| match err {
+        KernelError::Io(source) => CliError::Kernel(KernelError::Io(source)),
+        _ => corrupt().into(),
+    })?;
     Ok(record
         .delegation
         .as_deref()

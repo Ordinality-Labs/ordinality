@@ -1,3 +1,5 @@
+//! Device warrant and delegated action proof creation for agent saves.
+
 use std::io;
 use std::path::PathBuf;
 
@@ -12,7 +14,6 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::commands::agent;
 use crate::error::CliError;
 use crate::proof;
 use crate::repo::Repo;
@@ -45,7 +46,7 @@ pub(super) fn create_agent_proof(
     if now >= delegation_record.expiry {
         return Err(CliError::AgentWindow);
     }
-    agent::enforce_agent_scope(repo, signer, &snapshot.proposal.paths, now)?;
+    crate::commands::agent::enforce_agent_scope(repo, signer, &snapshot.proposal.paths, now)?;
     let nonce = ChangeId::random()?.0.to_vec();
     let warrant_id = HashAlgorithm::Sha384.digest(&nonce);
     let id = |digest: &[u8]| ObjectId::from_digest(HashAlgorithm::Sha384, digest);

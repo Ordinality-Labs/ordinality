@@ -256,12 +256,14 @@ pub fn resolve(args: &ResolveArgs, ctx: &RunContext) -> Result<(), CliError> {
         {
             return apply_tool_workflow(ctx, rev_expr, args.force, args.all, &args.paths, None);
         }
-        return Err(CliError::Resolve(
-            "choose one of --list, --show, --extract, --take, --mark-resolved, or --tool (or configure merge.tool / merge.tool_cmd)".to_owned(),
-        ));
     }
     if rev_expr.is_some() {
-        let out = render_conflict_list(ctx, rev_expr, &args.paths)?;
+        let mut out = render_conflict_list(ctx, rev_expr, &args.paths)?;
+        let style = ctx.presentation().style();
+        out.push_str(&format!(
+            "{} interactive resolve targets `@` only; pass --take, --show, or --tool with -r\n",
+            style.warning("note:"),
+        ));
         return write_stdout(&out);
     }
     resolve_interactive(ctx, args.force, &args.paths)
@@ -483,7 +485,12 @@ fn is_conflict_modified_on_disk(
                     if !meta.file_type().is_file() {
                         return Ok(true);
                     }
-                    if wc_state.is_fresh(rec, meta.len(), mtime_ns(&meta)) {
+                    if wc_state.is_fresh(
+                        rec,
+                        meta.len(),
+                        mtime_ns(&meta),
+                        crate::wc::state::fingerprint_of_metadata(&meta),
+                    ) {
                         return Ok(false);
                     }
                     let disk_bytes = fs::read(&abs).map_err(|source| CliError::Io {
