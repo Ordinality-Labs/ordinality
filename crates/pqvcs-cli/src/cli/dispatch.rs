@@ -14,6 +14,7 @@ use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
+use crate::commands::bugreport::BugreportArgs;
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
@@ -24,7 +25,7 @@ use crate::commands::file::{
     FileAnnotateArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
 };
 use crate::commands::gc::GcArgs;
-use crate::commands::git::{FetchArgs, GitCommand, MappingArgs, PushArgs};
+use crate::commands::git::{FetchArgs, GitCommand, LfsArgs, MappingArgs, PushArgs, SubmoduleArgs};
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
@@ -35,7 +36,7 @@ use crate::commands::key::{
 };
 use crate::commands::log::LogArgs;
 use crate::commands::merge::MergeArgs;
-use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpShowArgs};
+use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
 use crate::commands::proof_show::{ProofCommand, ShowArgs as ProofShowArgs};
@@ -44,7 +45,7 @@ use crate::commands::provenance::ProvenanceArgs;
 use crate::commands::range_diff::RangeDiffArgs;
 use crate::commands::rebase::RebaseArgs;
 use crate::commands::redo::RedoArgs;
-use crate::commands::rehearse::{InventoryArgs, PairsArgs, RehearseCommand};
+use crate::commands::rehearse::{InventoryArgs, PairsArgs, PrArgs, RehearseCommand};
 use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
@@ -90,6 +91,7 @@ pub(super) enum TopCommand {
     Tag,
     Key,
     Rehearse,
+    Bugreport,
 }
 
 impl TopCommand {
@@ -127,6 +129,7 @@ impl TopCommand {
             "tag" => Some(Self::Tag),
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
+            "bugreport" => Some(Self::Bugreport),
             _ => None,
         }
     }
@@ -165,6 +168,7 @@ impl TopCommand {
             Self::Tag => "tag",
             Self::Key => "key",
             Self::Rehearse => "rehearse",
+            Self::Bugreport => "bugreport",
         }
     }
 
@@ -195,7 +199,7 @@ impl TopCommand {
                 .about("Show line-level changes in the working copy or between revisions")
                 .long_about(None),
             Self::Show => cmd
-                .about("Show metadata, file stats, and unified patch for one revision")
+                .about("Show revision metadata, signer provenance, and diff output")
                 .long_about(None),
             Self::RangeDiff => cmd
                 .about("Compare two revision ranges or a revision against its predecessor using Change_IDs")
@@ -279,6 +283,9 @@ impl TopCommand {
             Self::Rehearse => cmd
                 .about("Rehearse integrating several candidates without changing anything")
                 .long_about(None),
+            Self::Bugreport => cmd
+                .about("Generate a sanitized diagnostic bundle for bug reports (read-only)")
+                .long_about(None),
         }
     }
 }
@@ -288,6 +295,7 @@ pub(super) enum NestedChild {
     OpLog,
     OpShow,
     OpDiff,
+    OpRestore,
     ConfigList,
     ConfigGet,
     ConfigSet,
@@ -310,6 +318,8 @@ pub(super) enum NestedChild {
     GitSync,
     GitFetch,
     GitPush,
+    GitLfs,
+    GitSubmodule,
     GitMapping,
     FileAnnotate,
     FileShow,
@@ -325,6 +335,7 @@ pub(super) enum NestedChild {
     KeyUntrust,
     RehearseInventory,
     RehearsePairs,
+    RehearsePr,
 }
 
 impl NestedChild {
@@ -333,6 +344,7 @@ impl NestedChild {
             (TopCommand::Op, "log") => Some(Self::OpLog),
             (TopCommand::Op, "show") => Some(Self::OpShow),
             (TopCommand::Op, "diff") => Some(Self::OpDiff),
+            (TopCommand::Op, "restore") => Some(Self::OpRestore),
             (TopCommand::Config, "list") => Some(Self::ConfigList),
             (TopCommand::Config, "get") => Some(Self::ConfigGet),
             (TopCommand::Config, "set") => Some(Self::ConfigSet),
@@ -355,6 +367,8 @@ impl NestedChild {
             (TopCommand::Git, "sync") => Some(Self::GitSync),
             (TopCommand::Git, "fetch") => Some(Self::GitFetch),
             (TopCommand::Git, "push") => Some(Self::GitPush),
+            (TopCommand::Git, "lfs") => Some(Self::GitLfs),
+            (TopCommand::Git, "submodule") => Some(Self::GitSubmodule),
             (TopCommand::Git, "mapping") => Some(Self::GitMapping),
             (TopCommand::File, "annotate") => Some(Self::FileAnnotate),
             (TopCommand::File, "show") => Some(Self::FileShow),
@@ -370,6 +384,7 @@ impl NestedChild {
             (TopCommand::Key, "untrust") => Some(Self::KeyUntrust),
             (TopCommand::Rehearse, "inventory") => Some(Self::RehearseInventory),
             (TopCommand::Rehearse, "pairs") => Some(Self::RehearsePairs),
+            (TopCommand::Rehearse, "pr") => Some(Self::RehearsePr),
             _ => None,
         }
     }
@@ -379,6 +394,7 @@ impl NestedChild {
             Self::OpLog => OpLogArgs::augment_args(ClapCommand::new("log")),
             Self::OpShow => OpShowArgs::augment_args(ClapCommand::new("show")),
             Self::OpDiff => OpDiffArgs::augment_args(ClapCommand::new("diff")),
+            Self::OpRestore => OpRestoreArgs::augment_args(ClapCommand::new("restore")),
             Self::ConfigList => ConfigListArgs::augment_args(ClapCommand::new("list")),
             Self::ConfigGet => ConfigGetArgs::augment_args(ClapCommand::new("get")),
             Self::ConfigSet => ConfigSetArgs::augment_args(ClapCommand::new("set")),
@@ -405,6 +421,8 @@ impl NestedChild {
             Self::GitSync => ClapCommand::new("sync"),
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
+            Self::GitLfs => LfsArgs::augment_args(ClapCommand::new("lfs")),
+            Self::GitSubmodule => SubmoduleArgs::augment_args(ClapCommand::new("submodule")),
             Self::GitMapping => MappingArgs::augment_args(ClapCommand::new("mapping")),
             Self::FileAnnotate => FileAnnotateArgs::augment_args(ClapCommand::new("annotate")),
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
@@ -420,6 +438,7 @@ impl NestedChild {
             Self::KeyUntrust => KeyUntrustArgs::augment_args(ClapCommand::new("untrust")),
             Self::RehearseInventory => InventoryArgs::augment_args(ClapCommand::new("inventory")),
             Self::RehearsePairs => PairsArgs::augment_args(ClapCommand::new("pairs")),
+            Self::RehearsePr => PrArgs::augment_args(ClapCommand::new("pr")),
         }
     }
 
@@ -428,6 +447,9 @@ impl NestedChild {
             Self::OpLog => Command::Op(OpCommand::Log(OpLogArgs::from_arg_matches(matches)?)),
             Self::OpShow => Command::Op(OpCommand::Show(OpShowArgs::from_arg_matches(matches)?)),
             Self::OpDiff => Command::Op(OpCommand::Diff(OpDiffArgs::from_arg_matches(matches)?)),
+            Self::OpRestore => Command::Op(OpCommand::Restore(OpRestoreArgs::from_arg_matches(
+                matches,
+            )?)),
             Self::ConfigList => Command::Config(ConfigCommand::List(
                 ConfigListArgs::from_arg_matches(matches)?,
             )),
@@ -484,6 +506,10 @@ impl NestedChild {
                 Command::Git(GitCommand::Fetch(FetchArgs::from_arg_matches(matches)?))
             }
             Self::GitPush => Command::Git(GitCommand::Push(PushArgs::from_arg_matches(matches)?)),
+            Self::GitLfs => Command::Git(GitCommand::Lfs(LfsArgs::from_arg_matches(matches)?)),
+            Self::GitSubmodule => Command::Git(GitCommand::Submodule(
+                SubmoduleArgs::from_arg_matches(matches)?,
+            )),
             Self::GitMapping => {
                 Command::Git(GitCommand::Mapping(MappingArgs::from_arg_matches(matches)?))
             }
@@ -527,6 +553,9 @@ impl NestedChild {
             Self::RehearsePairs => Command::Rehearse(RehearseCommand::Pairs(
                 PairsArgs::from_arg_matches(matches)?,
             )),
+            Self::RehearsePr => {
+                Command::Rehearse(RehearseCommand::Pr(PrArgs::from_arg_matches(matches)?))
+            }
         })
     }
 }
@@ -678,6 +707,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Rehearse => RehearseCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Bugreport => BugreportArgs::augment_args(base),
         }
     };
     top.apply_about(cmd)
@@ -744,8 +774,19 @@ fn extract_top_command(
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Bugreport => Command::Bugreport(BugreportArgs::from_arg_matches(sub_matches)?),
     };
     Ok(Some(command))
+}
+
+pub(super) fn targets_proof_verify(args: &[OsString]) -> bool {
+    matches!(
+        scan_stage_one(args),
+        Some(StageOneMatch {
+            top: TopCommand::Proof,
+            child: Some(NestedChild::ProofVerify),
+        })
+    )
 }
 
 pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {

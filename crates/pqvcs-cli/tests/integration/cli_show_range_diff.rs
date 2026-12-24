@@ -56,7 +56,7 @@ fn strip_ansi(s: &str) -> String {
 }
 
 #[test]
-fn show_working_copy_default_is_read_only_and_supports_stat_no_patch_paths_and_json() {
+fn show_working_copy_default_is_read_only_and_supports_stat_paths_and_json() {
     let ord = OrdHarness::new("show-wc-readonly");
     let init = ord.run(["init", "--no-git"]);
     assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
@@ -85,10 +85,10 @@ fn show_working_copy_default_is_read_only_and_supports_stat_no_patch_paths_and_j
     let show_wc = ord.run(["show"]);
     assert_eq!(show_wc.status.code(), Some(0), "{}", stderr(&show_wc));
     let wc_text = stdout(&show_wc);
-    assert!(wc_text.contains("change:"), "{wc_text}");
-    assert!(wc_text.contains("revision:"), "{wc_text}");
-    assert!(wc_text.contains("parents:"), "{wc_text}");
-    assert!(wc_text.contains("signer:"), "{wc_text}");
+    assert!(wc_text.contains("Change:"), "{wc_text}");
+    assert!(wc_text.contains("Revision:"), "{wc_text}");
+    assert!(wc_text.contains("Parents:"), "{wc_text}");
+    assert!(wc_text.contains("Signer:"), "{wc_text}");
     assert!(
         wc_text.contains("diff --ord a/src/lib.rs b/src/lib.rs"),
         "{wc_text}"
@@ -104,29 +104,19 @@ fn show_working_copy_default_is_read_only_and_supports_stat_no_patch_paths_and_j
         "piped show must have no ANSI"
     );
 
-    // `ord show @-` shows saved metadata, tag, and initial added files.
+    // `ord show @- --stat` shows saved metadata, tag, and initial added files without patch hunks.
     let show_saved = ord.run(["show", "@-", "--stat"]);
     assert_eq!(show_saved.status.code(), Some(0), "{}", stderr(&show_saved));
     let saved_text = stdout(&show_saved);
     assert!(saved_text.contains("initial commit"), "{saved_text}");
-    assert!(saved_text.contains("tags:"), "{saved_text}");
+    assert!(saved_text.contains("Tags:"), "{saved_text}");
     assert!(saved_text.contains("v0.1.0"), "{saved_text}");
     assert!(saved_text.contains("A src/lib.rs  +3 -0"), "{saved_text}");
     assert!(
         saved_text.contains("2 files changed, 4 insertions(+), 0 deletions(-)"),
         "{saved_text}"
     );
-    assert!(
-        saved_text.contains("diff --ord a/src/lib.rs b/src/lib.rs"),
-        "{saved_text}"
-    );
-
-    // `--no-patch` suppresses unified patch hunks.
-    let no_patch = ord.run(["show", "@-", "--no-patch"]);
-    assert_eq!(no_patch.status.code(), Some(0), "{}", stderr(&no_patch));
-    let np_text = stdout(&no_patch);
-    assert!(np_text.contains("initial commit"), "{np_text}");
-    assert!(!np_text.contains("diff --ord "), "{np_text}");
+    assert!(!saved_text.contains("diff --ord "), "{saved_text}");
 
     // Path filtering + `-U 0` + `-C` subdirectory resolution.
     let filtered = ord.run([
@@ -146,13 +136,7 @@ fn show_working_copy_default_is_read_only_and_supports_stat_no_patch_paths_and_j
     assert!(filt_text.contains("+line2 edited"), "{filt_text}");
 
     // `-R` repository flag works from outside the repo.
-    let via_r = ord.run([
-        "-R",
-        ord.work().to_str().unwrap(),
-        "show",
-        "@-",
-        "--no-patch",
-    ]);
+    let via_r = ord.run(["-R", ord.work().to_str().unwrap(), "show", "@-", "--stat"]);
     assert_eq!(via_r.status.code(), Some(0), "{}", stderr(&via_r));
     assert!(stdout(&via_r).contains("initial commit"));
 
@@ -169,18 +153,16 @@ fn show_working_copy_default_is_read_only_and_supports_stat_no_patch_paths_and_j
         "{body}"
     );
     assert!(body.contains("\"tags\":[\"v0.1.0\"]"), "{body}");
-    assert!(body.contains("\"is_working_copy\":false"), "{body}");
-    assert!(body.contains("\"has_conflict\":false"), "{body}");
     assert!(body.contains("\"patch\":\"diff --ord a/"), "{body}");
     assert!(
         body.contains("\"summary\":{\"files\":2,\"insertions\":4,\"deletions\":0}"),
         "{body}"
     );
 
-    // `--no-patch --json` omits per-file `patch` field.
-    let json_np = ord.run(["show", "@-", "--no-patch", "--json"]);
-    assert_eq!(json_np.status.code(), Some(0), "{}", stderr(&json_np));
-    assert!(!stdout(&json_np).contains("\"patch\":"));
+    // `--stat --json` omits per-file `patch` field.
+    let json_stat = ord.run(["show", "@-", "--stat", "--json"]);
+    assert_eq!(json_stat.status.code(), Some(0), "{}", stderr(&json_stat));
+    assert!(!stdout(&json_stat).contains("\"patch\":"));
 
     // Unknown revision with `--json` emits JSON error envelope on stderr.
     let bad = ord.run(["show", "does-not-exist", "--json"]);
@@ -262,41 +244,44 @@ fn show_handles_root_merge_binary_symlink_conflict_and_escaped_descriptions() {
     let merge_prefix = hex::encode(r_merge.digest())[..12].to_owned();
     let ord = b.finish();
 
-    // Root revision has "(none)" parents and diffs from empty tree.
+    // Root revision omits Parents line and diffs from empty tree.
     let root_out = ord.run(["--color=never", "show", &root_prefix, "--stat"]);
     assert_eq!(root_out.status.code(), Some(0), "{}", stderr(&root_out));
     let root_text = stdout(&root_out);
-    assert!(root_text.contains("parents:      (none)"), "{root_text}");
+    assert!(!root_text.contains("Parents:"), "{root_text}");
     assert!(root_text.contains("A base.txt  +1 -0"), "{root_text}");
     assert!(root_text.contains("A blob.bin  [binary]"), "{root_text}");
 
-    // Merge revision shows 2 parents, conflict marker, escaped description, binary & symlink entries.
-    let merge_plain = ord.run([
+    // Merge revision shows 2 parents, escaped description, binary & symlink entries in stat and patch.
+    let merge_stat = ord.run([
         "--color=never",
         "--time=utc",
         "show",
         &merge_prefix,
         "--stat",
     ]);
+    assert_eq!(merge_stat.status.code(), Some(0), "{}", stderr(&merge_stat));
+    assert!(
+        !merge_stat.stdout.contains(&0x1b),
+        "untrusted ANSI in description must be escaped"
+    );
+    let stat_text = stdout(&merge_stat);
+    assert!(stat_text.contains("Parents:"), "{stat_text}");
+    assert!(
+        stat_text.contains("merge \\x1b[31mattack\\x1b[0m"),
+        "{stat_text}"
+    );
+    assert!(stat_text.contains("M blob.bin  [binary]"), "{stat_text}");
+    assert!(stat_text.contains("A link  [symlink]"), "{stat_text}");
+
+    let merge_plain = ord.run(["--color=never", "--time=utc", "show", &merge_prefix]);
     assert_eq!(
         merge_plain.status.code(),
         Some(0),
         "{}",
         stderr(&merge_plain)
     );
-    assert!(
-        !merge_plain.stdout.contains(&0x1b),
-        "untrusted ANSI in description must be escaped"
-    );
     let merge_text = stdout(&merge_plain);
-    assert!(merge_text.contains("[conflict]"), "{merge_text}");
-    assert!(merge_text.contains("conflicts:    yes"), "{merge_text}");
-    assert!(
-        merge_text.contains("merge \\x1b[31mattack\\x1b[0m"),
-        "{merge_text}"
-    );
-    assert!(merge_text.contains("M blob.bin  [binary]"), "{merge_text}");
-    assert!(merge_text.contains("A link  [symlink]"), "{merge_text}");
     assert!(
         merge_text.contains("symlink added: -> target/path"),
         "{merge_text}"
@@ -307,13 +292,7 @@ fn show_handles_root_merge_binary_symlink_conflict_and_escaped_descriptions() {
     );
 
     // Colored output strips cleanly back to plain text.
-    let merge_colored = ord.run([
-        "--color=always",
-        "--time=utc",
-        "show",
-        &merge_prefix,
-        "--stat",
-    ]);
+    let merge_colored = ord.run(["--color=always", "--time=utc", "show", &merge_prefix]);
     assert_eq!(
         merge_colored.status.code(),
         Some(0),

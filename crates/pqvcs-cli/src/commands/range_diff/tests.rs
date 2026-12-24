@@ -8,6 +8,8 @@ fn cid(byte: u8) -> ChangeId {
 fn normalize_revision_patch_strips_line_numbers_from_hunk_headers() {
     let diff_a = FileDiff {
         path: b"a.txt".to_vec(),
+        old_path: None,
+        similarity: None,
         change: crate::commands::diff::DiffChangeKind::Modified,
         before_kind: None,
         after_kind: None,
