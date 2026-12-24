@@ -56,7 +56,7 @@ impl Scratch {
         out.stdout
     }
 
-    fn save_empty(&mut self, tag: u8) {
+    pub(super) fn save_empty(&mut self, tag: u8) {
         self.save_tree(tag, &Tree::empty());
     }
 
@@ -129,7 +129,7 @@ impl Scratch {
         self.fixture.repo.root().join(".git")
     }
 
-    fn main(&self) -> Option<String> {
+    pub(super) fn main(&self) -> Option<String> {
         let out = real_git(
             self.fixture.repo.root(),
             &["rev-parse", "--verify", "-q", "refs/heads/main"],
@@ -233,7 +233,7 @@ fn detach_head_in(root: &Path) -> String {
     head
 }
 
-fn detach_head_on_unbranched_commit_in(root: &Path, message: &str) -> String {
+pub(super) fn detach_head_on_unbranched_commit_in(root: &Path, message: &str) -> String {
     let parent_out = real_git(root, &["rev-parse", "--verify", "HEAD"]);
     assert!(
         parent_out.status.success(),
