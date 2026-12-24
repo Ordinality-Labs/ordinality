@@ -54,9 +54,9 @@ pub mod metric {
     /// Deduplication between the two versions: shared chunks (or bytes) over the edited version's.
     pub const DEDUP_RATIO: &str = "dedup_ratio";
     /// Elapsed wall-clock time of `store_file` for one version of the chunking report's file.
-    pub const CHUNK_STORE_TIME: &str = "chunk_store_time";
+    pub(crate) const CHUNK_STORE_TIME: &str = "chunk_store_time";
     /// Effective `store_file` throughput in MiB/s for one version of the chunking report's file.
-    pub const CHUNK_THROUGHPUT: &str = "chunk_throughput";
+    pub(crate) const CHUNK_THROUGHPUT: &str = "chunk_throughput";
 }
 
 /// The CSV header row.
