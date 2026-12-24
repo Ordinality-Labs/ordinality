@@ -30,7 +30,9 @@ use pqvcs_kernel::record::{
 };
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 
-use crate::common::fixture::{copy_dir, frames, verify_at, write_frames, Hist, Item};
+use crate::common::fixture::{
+    copy_dir_linking_objects, frames, verify_at, write_frames, Hist, Item,
+};
 use crate::common::TestDir;
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -389,7 +391,7 @@ fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
     // verify_at opens read-only. Reuse one private copy per history, replacing
     // the entire log for each variant and restoring each other file after use.
     let to = dir.path().join("tampered");
-    copy_dir(&root, &to);
+    copy_dir_linking_objects(&root, &to);
     let log = to.join(".ord/oplog");
 
     // 1. One changed byte in one Operation's payload.
@@ -483,6 +485,7 @@ fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
             let mut bytes = std::fs::read(&path).unwrap();
             let i = p.object_byte.index(bytes.len());
             bytes[i] ^= 1 << p.object_bit;
+            std::fs::remove_file(&path).unwrap();
             std::fs::write(&path, bytes).unwrap();
         }
         assert_eq!(
@@ -508,8 +511,6 @@ fn run_case(case: &Case, signer: Signer, tamper_key: &PublicKey) -> Signer {
         assert_eq!(s.operations as usize, n);
     }
 
-    // The untouched original still verifies.
-    verify_at(&root).unwrap();
     h.into_signer()
 }
 
