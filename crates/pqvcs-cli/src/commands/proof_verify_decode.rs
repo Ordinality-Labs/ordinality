@@ -2,11 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use pqvcs_wire::change_proof::{
+use pqvcs_wire::wire::WireErrorKind;
+use pqvcs_wire_proofs::change_proof::{
     IncompleteProof, MissingDependency, PccRefusal, ProofVersion, RefusalCode, CHANGE_PROOF_TAG_V2,
 };
-use pqvcs_wire::offline_bundle::OfflineBundleError;
-use pqvcs_wire::wire::WireErrorKind;
+use pqvcs_wire_proofs::offline_bundle::OfflineBundleError;
 
 use super::proof_output;
 use crate::error::CliError;
