@@ -129,8 +129,8 @@
     "path": "crates/pqvcs-server-error/Cargo.toml",
     "role": "workspace-member-manifest",
     "required": true,
-    "bytes": 244,
-    "sha384": "sha384:da43869014c9cbbd5a19b71b9b36bbc017f1528f5b5da580537bd936432307c226da52f5a3739a7e6da48cba1c1fa7b4",
+    "bytes": 231,
+    "sha384": "sha384:f31c091553cb3ebd8658a43d1aae2198737f7dcf7eadfd6ca56672489c80ac757183f643b06afee4828aaf4d0f312d58",
     "notes": "integrator-owned manifest for pqvcs-server-error"
    },
    {
