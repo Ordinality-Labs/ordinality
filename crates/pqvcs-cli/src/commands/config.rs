@@ -164,11 +164,12 @@ enum ConfigKey {
     GitHooks,
     GitPrePushHook,
     HookTimeoutSeconds,
+    LockTimeoutMs,
     AutoPackLooseObjects,
     AutoPackLooseBytes,
 }
 
-const ALL_STORAGE_KEYS: [ConfigKey; 21] = [
+const ALL_STORAGE_KEYS: [ConfigKey; 22] = [
     ConfigKey::Format,
     ConfigKey::Repository,
     ConfigKey::Hash,
@@ -188,6 +189,7 @@ const ALL_STORAGE_KEYS: [ConfigKey; 21] = [
     ConfigKey::GitHooks,
     ConfigKey::GitPrePushHook,
     ConfigKey::HookTimeoutSeconds,
+    ConfigKey::LockTimeoutMs,
     ConfigKey::AutoPackLooseObjects,
     ConfigKey::AutoPackLooseBytes,
 ];
@@ -214,6 +216,7 @@ impl ConfigKey {
             "git_hooks" => Some(Self::GitHooks),
             "git_pre_push_hook" => Some(Self::GitPrePushHook),
             "hook_timeout_seconds" => Some(Self::HookTimeoutSeconds),
+            "lock_timeout_ms" => Some(Self::LockTimeoutMs),
             "auto_pack_loose_objects" => Some(Self::AutoPackLooseObjects),
             "auto_pack_loose_bytes" => Some(Self::AutoPackLooseBytes),
             _ => None,
@@ -241,6 +244,7 @@ impl ConfigKey {
             Self::GitHooks => "git_hooks",
             Self::GitPrePushHook => "git_pre_push_hook",
             Self::HookTimeoutSeconds => "hook_timeout_seconds",
+            Self::LockTimeoutMs => "lock_timeout_ms",
             Self::AutoPackLooseObjects => "auto_pack_loose_objects",
             Self::AutoPackLooseBytes => "auto_pack_loose_bytes",
         }
@@ -262,6 +266,7 @@ impl ConfigKey {
                 | Self::GitHooks
                 | Self::GitPrePushHook
                 | Self::HookTimeoutSeconds
+                | Self::LockTimeoutMs
                 | Self::AutoPackLooseObjects
                 | Self::AutoPackLooseBytes
         )
@@ -296,6 +301,7 @@ impl ConfigKey {
             | Self::GitHooks
             | Self::GitPrePushHook
             | Self::HookTimeoutSeconds
+            | Self::LockTimeoutMs
             | Self::AutoPackLooseObjects
             | Self::AutoPackLooseBytes => None,
         }
@@ -322,6 +328,10 @@ impl ConfigKey {
             Self::GitHooks => config.git_hooks.to_string(),
             Self::GitPrePushHook => config.git_pre_push_hook.to_string(),
             Self::HookTimeoutSeconds => config.hook_timeout_seconds.to_string(),
+            Self::LockTimeoutMs => config
+                .lock_timeout_ms
+                .map(|ms| ms.to_string())
+                .unwrap_or_default(),
             Self::AutoPackLooseObjects => config.auto_pack_loose_objects.to_string(),
             Self::AutoPackLooseBytes => config.auto_pack_loose_bytes.to_string(),
         }
@@ -350,6 +360,10 @@ impl ConfigKey {
             Self::GitHooks => obj.field_bool(field, config.git_hooks),
             Self::GitPrePushHook => obj.field_bool(field, config.git_pre_push_hook),
             Self::HookTimeoutSeconds => obj.field_u64(field, config.hook_timeout_seconds),
+            Self::LockTimeoutMs => match config.lock_timeout_ms {
+                Some(ms) => obj.field_u64(field, ms),
+                None => obj.field_null(field),
+            },
             Self::AutoPackLooseObjects => obj.field_u64(field, config.auto_pack_loose_objects),
             Self::AutoPackLooseBytes => obj.field_u64(field, config.auto_pack_loose_bytes),
         }
@@ -425,7 +439,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Local => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             let cfg = repo.config();
             let local_prefs = read_preferences_if_exists(&local_preferences_path(repo.dir()))?;
             if args.json {
@@ -460,7 +474,7 @@ fn list(args: &ConfigListArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
         ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             let cfg = repo.config();
             let layered = LayeredPreferences::load(Some(repo.dir()))?;
             let pref_entries = layered.effective_entries();
@@ -506,7 +520,7 @@ fn get(args: &ConfigGetArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "repository storage config keys are not available in --global scope",
             ));
         }
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let repo = ctx.open_repo(LockMode::Read)?;
         let cfg = repo.config();
         if args.json {
             let body = json::success_stream("config get", 256, |w| {
@@ -585,6 +599,7 @@ enum ParsedUpdate {
     GitHooks(bool),
     GitPrePushHook(bool),
     HookTimeoutSeconds(u64),
+    LockTimeoutMs(u64),
     AutoPackLooseObjects(u64),
     AutoPackLooseBytes(u64),
 }
@@ -692,6 +707,9 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::HookTimeoutSeconds => ParsedUpdate::HookTimeoutSeconds(
                 parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
             ),
+            ConfigKey::LockTimeoutMs => ParsedUpdate::LockTimeoutMs(
+                parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
             ConfigKey::AutoPackLooseObjects => ParsedUpdate::AutoPackLooseObjects(
                 parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
             ),
@@ -706,7 +724,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         };
 
-        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let mut repo = ctx.open_repo(LockMode::Write)?;
         let mut updated = repo.config().clone();
         match update {
             ParsedUpdate::MaxNewFileSize(size) => updated.max_new_file_size = size,
@@ -726,6 +744,7 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ParsedUpdate::GitHooks(enabled) => updated.git_hooks = enabled,
             ParsedUpdate::GitPrePushHook(enabled) => updated.git_pre_push_hook = enabled,
             ParsedUpdate::HookTimeoutSeconds(seconds) => updated.hook_timeout_seconds = seconds,
+            ParsedUpdate::LockTimeoutMs(ms) => updated.lock_timeout_ms = Some(ms),
             ParsedUpdate::AutoPackLooseObjects(count) => updated.auto_pack_loose_objects = count,
             ParsedUpdate::AutoPackLooseBytes(bytes) => updated.auto_pack_loose_bytes = bytes,
         }
@@ -759,17 +778,23 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             (PrefScope::Global, args.value.clone())
         }
         ConfigScope::Local | ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let repo = ctx.open_repo(LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
             let mut prefs = read_preferences_if_exists(&path)?;
-            let global = match global_preferences_path() {
-                Ok(global_path) => read_preferences_if_exists(&global_path)?,
-                Err(_) => Preferences::new(),
+            let existing_cmd = if pref_key == PrefKey::MergeTool {
+                if let Some(cmd) = prefs.get(&PrefKey::MergeToolCmd) {
+                    Some(cmd.to_owned())
+                } else {
+                    match global_preferences_path() {
+                        Ok(global_path) => read_preferences_if_exists(&global_path)?
+                            .get(&PrefKey::MergeToolCmd)
+                            .map(str::to_owned),
+                        Err(_) => None,
+                    }
+                }
+            } else {
+                None
             };
-            let layered = LayeredPreferences::from_layers(global, prefs.clone());
-            let existing_cmd = layered
-                .configured_get(&PrefKey::MergeToolCmd)
-                .map(|(v, _)| v.to_owned());
             validate_pref_value(&pref_key, &args.value, existing_cmd.as_deref())?;
             prefs.set(pref_key.clone(), args.value.clone())?;
             write_preferences(&path, &prefs)?;
@@ -810,7 +835,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         }
 
-        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let mut repo = ctx.open_repo(LockMode::Write)?;
         let mut updated = repo.config().clone();
         match key {
             ConfigKey::MaxNewFileSize => updated.max_new_file_size = DEFAULT_MAX_NEW_FILE_SIZE,
@@ -830,6 +855,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::HookTimeoutSeconds => {
                 updated.hook_timeout_seconds = DEFAULT_HOOK_TIMEOUT_SECONDS;
             }
+            ConfigKey::LockTimeoutMs => updated.lock_timeout_ms = None,
             ConfigKey::AutoPackLooseObjects => {
                 updated.auto_pack_loose_objects = DEFAULT_AUTO_PACK_LOOSE_OBJECTS;
             }
@@ -867,7 +893,7 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             PrefScope::Global
         }
         ConfigScope::Local | ConfigScope::Auto => {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+            let repo = ctx.open_repo(LockMode::Write)?;
             let path = local_preferences_path(repo.dir());
             let mut prefs = read_preferences_if_exists(&path)?;
             if prefs.unset(&pref_key).is_some() {

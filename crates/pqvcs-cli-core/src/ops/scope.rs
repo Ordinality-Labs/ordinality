@@ -244,6 +244,34 @@ fn check_agent_scope(
     }
 }
 
+/// Checks the agent delegation window and path scope for one pending operation
+/// in `record_batch`, failing closed on expiry or uncovered paths.
+pub(crate) fn enforce_pending_op_scope(
+    repo: &Repo,
+    signer: &Signer,
+    agent_window: (u64, u64),
+    tree_cache: &mut TreeCache<'_>,
+    previous_view: Option<&View>,
+    effective_view: &View,
+    created_changes: &[ObjectId],
+) -> Result<(), CliError> {
+    let now = pqvcs_kernel::clock::Clock::now(&pqvcs_kernel::clock::SystemClock);
+    if now < agent_window.0 || now >= agent_window.1 {
+        return Err(CliError::AgentWindow);
+    }
+    let mut changed_paths = BTreeSet::new();
+    collect_operation_changed_paths(
+        repo.store(),
+        tree_cache,
+        previous_view,
+        effective_view,
+        created_changes,
+        &mut changed_paths,
+    )?;
+    let paths: Vec<Vec<u8>> = changed_paths.into_iter().collect();
+    enforce_agent_scope(repo, signer, &paths, now)
+}
+
 /// Collects every repository-relative path modified by an operation into
 /// `changed`.
 ///
@@ -274,6 +302,27 @@ pub fn collect_operation_changed_paths<S: ObjectStore + ?Sized>(
             tree_cache.diff_paths_into(&before_change.tree, &after_change.tree, changed)?;
         }
 
+        for (ws_name, after_wc) in output_view.workspaces() {
+            match before_view.workspace(ws_name) {
+                Some(before_wc) => {
+                    if before_wc != after_wc {
+                        let before_change =
+                            Change::decode(&store.get(before_wc)?).map_err(KernelError::from)?;
+                        let after_change =
+                            Change::decode(&store.get(after_wc)?).map_err(KernelError::from)?;
+                        tree_cache.diff_paths_into(
+                            &before_change.tree,
+                            &after_change.tree,
+                            changed,
+                        )?;
+                    }
+                }
+                None => {
+                    diff_change_against_parent(store, tree_cache, after_wc, changed)?;
+                }
+            }
+        }
+
         let before_branches: HashMap<&[u8], &ObjectId> = before_view
             .branches()
             .iter()
@@ -301,6 +350,9 @@ pub fn collect_operation_changed_paths<S: ObjectStore + ?Sized>(
         }
     } else {
         diff_change_against_parent(store, tree_cache, &output_view.working_copy, changed)?;
+        for (_, after_wc) in output_view.workspaces() {
+            diff_change_against_parent(store, tree_cache, after_wc, changed)?;
+        }
         for (_, after_tip) in output_view.branches() {
             diff_change_against_parent(store, tree_cache, after_tip, changed)?;
         }
