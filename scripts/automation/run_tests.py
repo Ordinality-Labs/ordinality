@@ -51,6 +51,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
+    ".github/workflows/stitch-loop-sync.yml": (
+        "test_stitch_loop_sync",
+        "test_workflow_concurrency",
+    ),
     ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
     ".github/workflows/repro.yml": (
         "test_repro_paths",
@@ -116,6 +120,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/installed_tool.py": ("test_repair_worker",),
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
+    "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync",),
     "scripts/automation/storefront_audit.py": ("test_storefront_audit",),
     "scripts/automation/githooks_binary_replay_test.py": ("test_githooks",),
     "scripts/automation/githooks_test_support.py": ("test_githooks",),

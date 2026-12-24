@@ -15,11 +15,12 @@
       <div class="ord-header-left">
         <a class="ord-brand-link" href="Home.html">
           <span class="ord-brand-wordmark">
+            <span class="sr-only">Ordinality</span>
             <svg aria-hidden="true" width="16" height="19" viewBox="0 0 56 68" fill="none" style="transform:translateY(2px);margin-right:-0.5px;">
               <path fill="#2151DA" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
               <line stroke="#2151DA" x1="6.5" y1="59" x2="49.5" y2="9" stroke-width="5.5" stroke-linecap="round"></line>
             </svg>
-            <span>rdinality</span>
+            <span aria-hidden="true">rdinality</span>
           </span>
           <span class="ord-brand-domain">ordinality.dev</span>
         </a>
@@ -105,9 +106,12 @@
           <button type="button" data-stage="1" class="stage-card ord-stage-card is-active" aria-pressed="true">
             <div class="ord-row-between">
               <span class="ord-mono ord-text-cobalt" style="font-size:11px;font-weight:600;">STAGE 01 · CAPTURE</span>
-              <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                <path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8l1-5.5z"></path>
-              </svg>
+              <span class="ord-stage-header-right">
+                <span class="stage-active-badge ord-stage-active-badge">ACTIVE</span>
+                <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8l1-5.5z"></path>
+                </svg>
+              </span>
             </div>
             <h2 class="ord-h3">Auto-snapshot first</h2>
             <p class="ord-body-sm">Every command saves your working copy before making changes, so nothing unsaved is ever lost.</p>
@@ -116,10 +120,13 @@
           <button type="button" data-stage="2" class="stage-card ord-stage-card" aria-pressed="false">
             <div class="ord-row-between">
               <span class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STAGE 02 · ISOLATE</span>
-              <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                <rect x="2.5" y="4" width="11" height="8.5" rx="1.5"></rect>
-                <path d="M8 1.5V4M5.5 8h.01M10.5 8h.01M5.5 10.5h5"></path>
-              </svg>
+              <span class="ord-stage-header-right">
+                <span class="stage-active-badge ord-stage-active-badge hidden">ACTIVE</span>
+                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <rect x="2.5" y="4" width="11" height="8.5" rx="1.5"></rect>
+                  <path d="M8 1.5V4M5.5 8h.01M10.5 8h.01M5.5 10.5h5"></path>
+                </svg>
+              </span>
             </div>
             <h2 class="ord-h3">Scoped agent keys</h2>
             <p class="ord-body-sm">AI tools run under a temporary delegation tied to you, making their edits easy to inspect or undo.</p>
@@ -128,10 +135,13 @@
           <button type="button" data-stage="3" class="stage-card ord-stage-card" aria-pressed="false">
             <div class="ord-row-between">
               <span class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STAGE 03 · VERIFY</span>
-              <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                <path d="M8 1.8l5 2v4.3c0 3.1-2.1 5.4-5 6.3-2.9-.9-5-3.2-5-6.3V3.8l5-2z"></path>
-                <path d="M5.7 8.1l1.6 1.6 3-3.2"></path>
-              </svg>
+              <span class="ord-stage-header-right">
+                <span class="stage-active-badge ord-stage-active-badge hidden">ACTIVE</span>
+                <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                  <path d="M8 1.8l5 2v4.3c0 3.1-2.1 5.4-5 6.3-2.9-.9-5-3.2-5-6.3V3.8l5-2z"></path>
+                  <path d="M5.7 8.1l1.6 1.6 3-3.2"></path>
+                </svg>
+              </span>
             </div>
             <h2 class="ord-h3">Signed offline proofs</h2>
             <p class="ord-body-sm">Every action is signed locally and can be verified offline with one command.</p>
@@ -179,9 +189,9 @@
           <aside class="ord-inspector-aside">
             <div class="ord-stack-sm">
               <div class="ord-mono ord-text-muted" style="font-size:11px;font-weight:600;">FILTER LOG</div>
-              <button class="filter-btn ord-filter-btn is-active" data-filter="all" type="button"><span>All Actions</span><span>3</span></button>
-              <button class="filter-btn ord-filter-btn" data-filter="human" type="button"><span>Human Saves</span><span>2</span></button>
-              <button class="filter-btn ord-filter-btn" data-filter="agent" type="button"><span>Agent Runs</span><span>1</span></button>
+              <button class="filter-btn ord-filter-btn is-active" data-filter="all" type="button" aria-pressed="true"><span>All Actions</span><span>3</span></button>
+              <button class="filter-btn ord-filter-btn" data-filter="human" type="button" aria-pressed="false"><span>Human Saves</span><span>2</span></button>
+              <button class="filter-btn ord-filter-btn" data-filter="agent" type="button" aria-pressed="false"><span>Agent Runs</span><span>1</span></button>
             </div>
             <div class="ord-delegation-tree">
               <div class="ord-text-muted" style="font-size:11px;font-weight:600;">DELEGATION TREE</div>
@@ -258,11 +268,12 @@
     <div class="ord-container ord-footer-inner">
       <div class="ord-row-wrap">
         <span class="ord-brand-wordmark" style="font-size:18px;">
+          <span class="sr-only">Ordinality</span>
           <svg aria-hidden="true" width="15" height="18" viewBox="0 0 56 68" fill="none" style="transform:translateY(2px);margin-right:-0.5px;">
             <path fill="#2151DA" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
             <line stroke="#2151DA" x1="6.5" y1="59" x2="49.5" y2="9" stroke-width="5.5" stroke-linecap="round"></line>
           </svg>
-          <span>rdinality</span>
+          <span aria-hidden="true">rdinality</span>
         </span>
         <span class="ord-body-sm">Apache 2.0 Open Source · Early Developer Preview · Static Walkthrough.</span>
       </div>
@@ -310,9 +321,17 @@
         document.querySelectorAll('.stage-card').forEach(function (c) {
           c.classList.remove('is-active');
           c.setAttribute('aria-pressed', 'false');
+          var badge = c.querySelector('.stage-active-badge');
+          if (badge) {
+            badge.classList.add('hidden');
+          }
         });
         card.classList.add('is-active');
         card.setAttribute('aria-pressed', 'true');
+        var activeBadge = card.querySelector('.stage-active-badge');
+        if (activeBadge) {
+          activeBadge.classList.remove('hidden');
+        }
         if (readout && stageCopy[s]) {
           readout.innerHTML = '<div><span class="ord-mono ord-text-cobalt" style="margin-right:8px;font-weight:600;">' + stageCopy[s][0] + '</span> ' + stageCopy[s][1] + '</div><span class="ord-badge-chip">' + stageCopy[s][2] + '</span>';
           if (window.OrdLiveAnnouncer) {
@@ -326,8 +345,10 @@
         var f = btn.getAttribute('data-filter');
         document.querySelectorAll('.filter-btn').forEach(function (b) {
           b.classList.remove('is-active');
+          b.setAttribute('aria-pressed', 'false');
         });
         btn.classList.add('is-active');
+        btn.setAttribute('aria-pressed', 'true');
         var visibleCount = 0;
         document.querySelectorAll('.action-card').forEach(function (c) {
           var hide = f !== 'all' && c.getAttribute('data-type') !== f;
