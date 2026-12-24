@@ -135,7 +135,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/file-size-ratchet-baseline.json": ("test_file_size_ratchet",),
     "scripts/check-visibility-ratchet.py": ("test_visibility_ratchet",),
     "scripts/visibility-ratchet-baseline.json": ("test_visibility_ratchet",),
-    "scripts/check-no-path-attrs.py": ("test_check_rust_static_guards",),
+    "scripts/check-no-path-attrs.py": (
+        "test_check_no_path_attrs",
+        "test_check_rust_static_guards",
+    ),
     "scripts/check-wildcard-reexports.py": ("test_check_rust_static_guards",),
     "scripts/guard_git.py": ("test_naming_guard", "test_privacy_guard", "test_githooks"),
     "scripts/privacy-guard.py": ("test_privacy_guard", "test_githooks"),
