@@ -43,8 +43,8 @@ pub use pqvcs_wire::change_proof::{
     PolicyRecordFields, ProofDigests, ProofEnvelope, ProofRecord, ProofSignatureVerifier,
     ProofTrustAnchors, ProofVerdict, ProofVersion, ProposalRecordFields, PublicationRecordFields,
     RecordKind, RefusalCode, RepositoryRecordFields, SignatureVerificationRefusal, TrustedProofKey,
-    ValueKind, WarrantRecordFields, AGENT_CHANGE_WARRANT_SCHEMA, A_ACTION_TYPE, A_AGENT_RUN_ID,
-    A_DECISION, A_DELEGATION_BYTES, A_DELEGATION_ID, A_DIGEST, CHANGE_PROOF_SCHEMA,
+    ValueKind, WarrantRecordFields, WitnessQuorumState, AGENT_CHANGE_WARRANT_SCHEMA, A_ACTION_TYPE,
+    A_AGENT_RUN_ID, A_DECISION, A_DELEGATION_BYTES, A_DELEGATION_ID, A_DIGEST, CHANGE_PROOF_SCHEMA,
     CHANGE_PROOF_SCHEMA_V2, CHANGE_PROOF_TAG, CHANGE_PROOF_TAG_V2, C_BYTES, C_CAPSULE_DIGEST,
     C_KIND, C_REQUESTED_PROFILE, DURABILITY_FIELDS, D_APPEND_OPERATION_ID, D_DIGEST,
     D_OPERATION_ID, H_FORMAT, H_HASH_ALGORITHM, H_PROFILE, H_REPOSITORY_ID, H_SCHEMA, I_BASE_TREE,
@@ -1703,7 +1703,18 @@ pub fn evaluate_pcc(input: &PccEvaluationInput<'_>) -> PccEvaluation {
         })
     } else {
         match recompute_proof_digests(envelope, typed_policy_bytes.as_deref()) {
-            Ok(digests) => ProofVerdict::Accepted(Box::new(AcceptedProof { digests })),
+            Ok(digests) => {
+                let witness_quorum =
+                    if envelope.version == ProofVersion::V2 || witness_evidence_required {
+                        WitnessQuorumState::Verified
+                    } else {
+                        WitnessQuorumState::NotRequired
+                    };
+                ProofVerdict::Accepted(Box::new(AcceptedProof {
+                    digests,
+                    witness_quorum,
+                }))
+            }
             Err(error) => ProofVerdict::Refused(error),
         }
     };
