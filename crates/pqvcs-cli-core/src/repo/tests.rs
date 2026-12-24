@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use super::owner_tests::{current_token_is_admin_member, owner_sid_is};
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 

@@ -2,6 +2,50 @@
 use super::tests::TestDir;
 use super::*;
 
+/// Test-only thread-local counter of dedicated Windows security handle opens
+/// (`security_handle`, `open_dir_handle`, and `FileAccess::SecurityOnly`).
+#[cfg(windows)]
+pub(super) mod security_handle_log {
+    use std::cell::Cell;
+
+    thread_local! {
+        static OPENS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(in crate::repo) fn record() {
+        OPENS.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(super) fn reset() {
+        OPENS.with(|count| count.set(0));
+    }
+
+    pub(super) fn count() -> usize {
+        OPENS.with(Cell::get)
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn current_token_is_admin_member() -> io::Result<bool> {
+    crate::windows_owner::current_token_is_admin_member()
+}
+
+#[cfg(windows)]
+fn read_owner(path: &Path) -> Result<Option<crate::windows_owner::Sid>, CliError> {
+    use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+
+    let handle = security_handle(path, READ_CONTROL).map_err(|e| io_err(path, e))?;
+    crate::windows_owner::file_owner_sid(&handle).map_err(|e| io_err(path, e))
+}
+
+#[cfg(windows)]
+pub(super) fn owner_sid_is(
+    path: &Path,
+    user: &crate::windows_owner::Sid,
+) -> Result<bool, CliError> {
+    Ok(read_owner(path)?.is_some_and(|owner| owner == *user))
+}
+
 #[test]
 fn set_owner_uses_single_handle_and_falls_back_on_permission_denied() {
     let path = Path::new("repo-entry");

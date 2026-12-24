@@ -887,7 +887,7 @@ fn open_file_nofollow(path: &Path, access: FileAccess) -> io::Result<(File, fs::
     };
     #[cfg(test)]
     if matches!(access, FileAccess::SecurityOnly) {
-        security_handle_log::record();
+        owner_tests::security_handle_log::record();
     }
     let mut options = OpenOptions::new();
     options.access_mode(access_mode);
@@ -937,7 +937,7 @@ fn open_dir_handle(path: &Path) -> io::Result<(File, fs::Metadata)> {
     options.access_mode(READ_CONTROL);
     options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
     #[cfg(test)]
-    security_handle_log::record();
+    owner_tests::security_handle_log::record();
     let handle = options.open(path)?;
     let metadata = handle.metadata()?;
     Ok((handle, metadata))
@@ -1048,29 +1048,6 @@ fn require_owner(path: &Path, metadata: &fs::Metadata, uid: u32) -> Result<(), C
     Ok(())
 }
 
-/// Test-only thread-local counter of dedicated Windows security handle opens
-/// (`security_handle`, `open_dir_handle`, and `FileAccess::SecurityOnly`).
-#[cfg(all(windows, test))]
-mod security_handle_log {
-    use std::cell::Cell;
-
-    thread_local! {
-        static OPENS: Cell<usize> = const { Cell::new(0) };
-    }
-
-    pub(super) fn record() {
-        OPENS.with(|count| count.set(count.get() + 1));
-    }
-
-    pub(super) fn reset() {
-        OPENS.with(|count| count.set(0));
-    }
-
-    pub(super) fn count() -> usize {
-        OPENS.with(Cell::get)
-    }
-}
-
 /// Opens a file or directory for a security operation. Rust's OpenOptions does
 /// the same long-path conversion as the rest of the filesystem code.
 #[cfg(windows)]
@@ -1081,7 +1058,7 @@ fn security_handle(path: &Path, access: u32) -> io::Result<File> {
     };
 
     #[cfg(test)]
-    security_handle_log::record();
+    owner_tests::security_handle_log::record();
     let mut options = OpenOptions::new();
     options.access_mode(access);
     options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
@@ -1106,24 +1083,6 @@ fn owner_is_trusted(
 #[cfg(windows)]
 fn builtin_administrators_sid() -> io::Result<&'static crate::windows_owner::Sid> {
     crate::windows_owner::builtin_administrators_sid()
-}
-
-#[cfg(all(windows, test))]
-fn current_token_is_admin_member() -> io::Result<bool> {
-    crate::windows_owner::current_token_is_admin_member()
-}
-
-#[cfg(all(windows, test))]
-fn read_owner(path: &Path) -> Result<Option<crate::windows_owner::Sid>, CliError> {
-    use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
-
-    let handle = security_handle(path, READ_CONTROL).map_err(|e| io_err(path, e))?;
-    crate::windows_owner::file_owner_sid(&handle).map_err(|e| io_err(path, e))
-}
-
-#[cfg(all(windows, test))]
-fn owner_sid_is(path: &Path, user: &crate::windows_owner::Sid) -> Result<bool, CliError> {
-    Ok(read_owner(path)?.is_some_and(|owner| owner == *user))
 }
 
 #[cfg(windows)]
