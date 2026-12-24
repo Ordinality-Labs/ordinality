@@ -1229,6 +1229,86 @@ class ArtifactSchemaValidationTests(unittest.TestCase):
             f"boolean must not satisfy integer type, got: {errors}",
         )
 
+    def test_all_seven_schemas_use_ordinality_local_id_and_have_no_unused_defs(
+        self,
+    ) -> None:
+        def collect_refs(node: Any, refs: set[str]) -> None:
+            if isinstance(node, dict):
+                ref = node.get("$ref")
+                if isinstance(ref, str):
+                    refs.add(ref)
+                for value in node.values():
+                    collect_refs(value, refs)
+            elif isinstance(node, list):
+                for item in node:
+                    collect_refs(item, refs)
+
+        for rel_path in EXPECTED_SCHEMAS:
+            with self.subTest(schema=rel_path):
+                schema = load_json_strict(REPO_ROOT / rel_path)
+                expected_id = f"https://ordinality.local/{rel_path}"
+                self.assertEqual(
+                    schema.get("$id"),
+                    expected_id,
+                    f"{rel_path} $id must be {expected_id!r}",
+                )
+                defs = schema.get("$defs")
+                if isinstance(defs, dict):
+                    refs: set[str] = set()
+                    collect_refs(schema, refs)
+                    unused = sorted(
+                        name for name in defs if f"#/$defs/{name}" not in refs
+                    )
+                    self.assertEqual(
+                        unused,
+                        [],
+                        f"{rel_path} contains unused $defs entries: {unused}",
+                    )
+
+    def test_validate_artifact_schemas_cli_accepts_valid_and_rejects_drift(
+        self,
+    ) -> None:
+        validator_script = SCRIPTS_DIR / "validate_artifact_schemas.py"
+        schema_rel = "artifacts/evidence-gate/platform-artifact.schema.json"
+        schema_path = REPO_ROOT / schema_rel
+        with tempfile.TemporaryDirectory(prefix="ord-schema-cli-") as tmpdir:
+            valid_path = Path(tmpdir) / "valid.json"
+            valid_path.write_text(
+                json.dumps(build_platform_artifact(), indent=2), encoding="utf-8"
+            )
+            ok = subprocess.run(
+                [
+                    sys.executable,
+                    str(validator_script),
+                    "--schema",
+                    str(schema_path),
+                    str(valid_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+            bad_pkt = build_platform_artifact()
+            del bad_pkt["freeze"]
+            bad_path = Path(tmpdir) / "missing_freeze.json"
+            bad_path.write_text(json.dumps(bad_pkt, indent=2), encoding="utf-8")
+            bad = subprocess.run(
+                [
+                    sys.executable,
+                    str(validator_script),
+                    "--schema",
+                    str(schema_path),
+                    str(bad_path),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("missing required property 'freeze'", bad.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

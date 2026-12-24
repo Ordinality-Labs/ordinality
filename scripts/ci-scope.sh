@@ -158,7 +158,7 @@ classify_paths() {
         esac
         case "$path" in
             docs/m8/test_qualification_cases.py|docs/m7/protected_journey_evidence.py|scripts/m8-check.py|scripts/m8_replay.py) ;;
-            docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py)
+            docs/m4/*|docs/m5/*|docs/m6/*|docs/m7/*|docs/m8/*|docs/m9/*|scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py)
                 conformance_static=true
                 ;;
         esac
@@ -210,7 +210,11 @@ classify_paths() {
                 docs/m8/test_qualification_cases.py|docs/m7/protected_journey_evidence.py|scripts/m8-check.py|scripts/m8_replay.py)
                     binary_replay=true
                     ;;
-                scripts/check.sh|scripts/cargo-env.sh)
+                docs/onramp/format.md)
+                    linux_rust=true
+                    path_rust=true
+                    ;;
+                scripts/check.sh|scripts/cargo-env.sh|scripts/onramp-action-test.sh)
                     linux_rust=true
                     macos_rust=true
                     path_rust=true
@@ -227,7 +231,7 @@ classify_paths() {
                 .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|.githooks/*|.gitleaks.toml|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|Dockerfile|.dockerignore|.devcontainer/*|sidecars/sentry-telemetry/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|LICENSE*|NOTICE|.gitignore|.ignore|.mergify.yml|\
                 scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/guard_git.py|scripts/privacy-guard.py|scripts/naming-guard.py|scripts/naming-guard-baseline.json|scripts/check-action-pins.py|scripts/diff-pe-summary.py|scripts/install-hooks.*|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/prune-gha-target-caches.py|scripts/stitch_loop_sync.py|scripts/update-windows-shard-weights.py|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\
-                scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/onramp-action-test.sh|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/update-third-party-notice.py|scripts/verifier-admission-checkpoint.*|\
+                scripts/experiment-2*|scripts/evidence-gate.*|scripts/final-unresolved-items-register.*|scripts/independent-acceptance.*|scripts/public-release-gate.*|scripts/repro-record.ps1|scripts/update-third-party-notice.py|scripts/verifier-admission-checkpoint.*|\
                 examples/ci/*|actions/compare-repro-records/*|actions/sign/*|actions/verify-proof/*|deny.toml|supply-chain/*) ;;
                 *)
                     linux_rust=true
