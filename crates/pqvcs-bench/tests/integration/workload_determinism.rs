@@ -1,15 +1,14 @@
 //! Property tests for the benchmark workload generator.
 //!
 //! `proptest` is not a dependency of this crate, so the 100 cases are drawn
-//! from a fixed-seed `ChaCha20Rng` instead.
+//! from a fixed-seed `BenchRng` instead.
+use pqvcs_bench::prng::BenchRng;
 use pqvcs_bench::workload::{generate, WorkloadConfig, CHANGE_SIZES};
 use pqvcs_kernel::hash::HashAlgorithm;
-use rand_chacha::rand_core::{Rng, SeedableRng};
-use rand_chacha::ChaCha20Rng;
 
 const CASES: usize = 100;
 
-fn random_config(rng: &mut ChaCha20Rng) -> WorkloadConfig {
+fn random_config(rng: &mut BenchRng) -> WorkloadConfig {
     WorkloadConfig {
         seed: rng.next_u64(),
         writer: rng.next_u64() % 1024,
@@ -22,7 +21,7 @@ fn random_config(rng: &mut ChaCha20Rng) -> WorkloadConfig {
 // Feature: m1-trust-kernel, Property 27: Benchmark workloads are deterministic
 #[test]
 fn benchmark_workloads_are_deterministic() {
-    let mut cases = ChaCha20Rng::seed_from_u64(27);
+    let mut cases = BenchRng::seed_from_u64(27);
     for case in 0..CASES {
         let config = random_config(&mut cases);
         let first = generate(&config).unwrap();

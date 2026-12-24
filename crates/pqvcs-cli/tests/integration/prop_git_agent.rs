@@ -645,6 +645,8 @@ fn run_case(case: u64, template: &Template) {
             op: None,
             selective: false,
             run: Some(run_hex),
+            revision: None,
+            parent: None,
             yes: true,
             force: false,
             dry_run: false,
