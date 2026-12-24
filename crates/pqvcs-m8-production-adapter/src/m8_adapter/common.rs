@@ -1250,6 +1250,11 @@ pub(crate) fn map_assertions(
     Ok(details)
 }
 
+pub(crate) use super::case_execution::{
+    build_unified_case_execution, extract_assertion_details, CaseExecutionInput,
+    CustodySequenceMode,
+};
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_case_execution(
     before_pg: &PostgresObservation,
