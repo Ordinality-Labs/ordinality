@@ -59,6 +59,7 @@ struct RestorePlan {
     current: Change,
     target_tree: ObjectId,
     resolved_paths: Vec<Vec<u8>>,
+    source_label: String,
 }
 
 /// Takes paths from another revision and checks them out.
@@ -72,14 +73,15 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
-    let from_expr = args.from.as_deref().unwrap_or("@-");
-    if let Some(view_id) = idx.current_view() {
-        let current_view = load_view(repo.store(), view_id)?;
-        if let Ok(source_revision) =
-            revset::resolve_with(&repo, repo.store(), &idx, Some(&current_view), from_expr)
-        {
-            if source_revision == current_view.working_copy {
-                return Err(CliError::RestoreFromWorkingCopy);
+    if let Some(from_expr) = args.from.as_deref() {
+        if let Some(view_id) = idx.current_view() {
+            let current_view = load_view(repo.store(), view_id)?;
+            if let Ok(source_revision) =
+                revset::resolve_with(&repo, repo.store(), &idx, Some(&current_view), from_expr)
+            {
+                if source_revision == current_view.working_copy {
+                    return Err(CliError::RestoreFromWorkingCopy);
+                }
             }
         }
     }
@@ -94,7 +96,14 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             "restore needs the init operation first",
         ))?;
     let view = load_view(repo.store(), &view_id)?;
-    let plan = plan_restore(&repo, repo.store(), &idx, &view, from_expr, &paths)?;
+    let plan = plan_restore(
+        &repo,
+        repo.store(),
+        &idx,
+        &view,
+        args.from.as_deref(),
+        &paths,
+    )?;
 
     let restored_change = Change {
         id: plan.current.id,
@@ -183,13 +192,12 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
     run_dry_run(ctx, args.force, "ord restore", |state| {
         let paths = paths_for_repo(state.repo, ctx.work_dir(), &args.paths)?;
         let view = state.effective_view()?;
-        let from_expr = args.from.as_deref().unwrap_or("@-");
         let plan = plan_restore(
             state.repo,
             state.overlay,
             state.idx,
             &view,
-            from_expr,
+            args.from.as_deref(),
             &paths,
         )?;
         if args.json {
@@ -210,10 +218,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             return write_stdout(&out);
         }
         let header = if plan.resolved_paths.is_empty() {
-            format!(
-                "would restore all paths from {}",
-                escape(from_expr.as_bytes())
-            )
+            format!("would restore all paths from {}", plan.source_label)
         } else {
             format!(
                 "would restore {} {} from {}",
@@ -223,7 +228,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
                 } else {
                     "paths"
                 },
-                escape(from_expr.as_bytes()),
+                plan.source_label,
             )
         };
         let out = render_dry_run_preview(
@@ -242,42 +247,57 @@ fn plan_restore(
     store: &dyn ObjectStore,
     idx: &OpIndex,
     view: &View,
-    from_expr: &str,
+    from: Option<&str>,
     paths: &[Vec<u8>],
 ) -> Result<RestorePlan, CliError> {
-    let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
-    if source_revision == view.working_copy {
-        return Err(CliError::RestoreFromWorkingCopy);
-    }
-    let source_change = load_change(store, &source_revision)?;
     let current = load_change(store, &view.working_copy)?;
+    let (source_tree, source_label) = match from {
+        Some(from_expr) => {
+            let source_revision = revset::resolve_with(repo, store, idx, Some(view), from_expr)?;
+            if source_revision == view.working_copy {
+                return Err(CliError::RestoreFromWorkingCopy);
+            }
+            (
+                load_change(store, &source_revision)?.tree,
+                escape(from_expr.as_bytes()),
+            )
+        }
+        None if current.parents.is_empty() => (
+            super::integrate::empty_tree_id(store)?,
+            "empty tree".to_owned(),
+        ),
+        None => {
+            let source_revision = revset::resolve_with(repo, store, idx, Some(view), "@-")?;
+            if source_revision == view.working_copy {
+                return Err(CliError::RestoreFromWorkingCopy);
+            }
+            (load_change(store, &source_revision)?.tree, "@-".to_owned())
+        }
+    };
 
-    let mut resolved_paths = Vec::with_capacity(paths.len());
-    let target_tree = if paths.is_empty() {
-        source_change.tree.clone()
+    let (target_tree, resolved_paths) = if paths.is_empty() {
+        (source_tree, Vec::new())
     } else {
         let mut cache = TreeCache::new(store);
         let folding = repo.config().name_folding();
         let mut resolver = RestoreResolver::new();
-        resolved_paths = resolve_restore_paths(
+        let resolved_paths = resolve_restore_paths(
             &mut resolver,
             &mut cache,
             &current.tree,
-            &source_change.tree,
+            &source_tree,
             paths,
             folding,
         )?;
-        apply_restore_paths(
-            &mut cache,
-            &current.tree,
-            &source_change.tree,
-            &resolved_paths,
-        )?
+        let target_tree =
+            apply_restore_paths(&mut cache, &current.tree, &source_tree, &resolved_paths)?;
+        (target_tree, resolved_paths)
     };
     Ok(RestorePlan {
         current,
         target_tree,
         resolved_paths,
+        source_label,
     })
 }
 
