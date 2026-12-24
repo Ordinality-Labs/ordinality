@@ -1715,6 +1715,76 @@ class CiScopeTest(unittest.TestCase):
                 out = self.run_classify_stdin(f"{path}\n", mode="check")
                 self.assertEqual(out["sign_action"], "false")
 
+    def test_classify_stdin_sentry_sidecar_paths(self) -> None:
+        sidecar_source_paths = (
+            "sidecars/sentry-telemetry/src/main.rs",
+            "sidecars/sentry-telemetry/tests/signal_forwarding.rs",
+            "sidecars/sentry-telemetry/README.md",
+        )
+        for path in sidecar_source_paths:
+            with self.subTest(sidecar_source=path):
+                out = self.run_classify_stdin(
+                    f"{path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out["sentry_sidecar"], "true")
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["windows_rust"], "false")
+                self.assertEqual(out["macos_rust"], "false")
+                self.assertEqual(out["deps"], "false")
+
+        for path in (
+            "sidecars/sentry-telemetry/Cargo.toml",
+            "sidecars/sentry-telemetry/Cargo.lock",
+        ):
+            with self.subTest(sidecar_manifest=path):
+                out = self.run_classify_stdin(
+                    f"{path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out["sentry_sidecar"], "true")
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["deps"], "true")
+
+        for path in (
+            "rust-toolchain.toml",
+            ".github/workflows/check.yml",
+        ):
+            with self.subTest(shared_trigger=path):
+                out = self.run_classify_stdin(
+                    f"{path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out["sentry_sidecar"], "true")
+                self.assertEqual(out["rust"], "true")
+
+        for path in (
+            "README.md",
+            "docs/architecture.md",
+            "crates/pqvcs-cli/src/main.rs",
+            "crates/pqvcs-kernel/src/lib.rs",
+            ".github/workflows/gitleaks.yml",
+            "scripts/ci-scope.sh",
+        ):
+            with self.subTest(non_sidecar_path=path):
+                out = self.run_classify_stdin(
+                    f"{path}\n", mode="check", include_metadata=True
+                )
+                self.assertEqual(out["sentry_sidecar"], "false")
+
+        for mode in ("check", "codeql"):
+            with self.subTest(empty_fail_open=mode):
+                empty_out = self.run_classify_stdin(
+                    "", mode=mode, include_metadata=True
+                )
+                self.assertEqual(empty_out["sentry_sidecar"], "true")
+
+        codeql_out = self.run_classify_stdin(
+            "sidecars/sentry-telemetry/src/main.rs\n",
+            mode="codeql",
+            include_metadata=True,
+        )
+        self.assertEqual(codeql_out["rust"], "true")
+        self.assertEqual(codeql_out["sentry_sidecar"], "true")
+
     def test_schedule_and_workflow_dispatch_fail_open(self) -> None:
         repo, head = self.init_repo()
         for mode in ("check", "codeql"):
@@ -3014,7 +3084,7 @@ elif "files" in payload:
 
         windows_body = job_body("windows")
         self.assertIn(
-            "needs: [scope, windows_build, windows_static, windows_secondary, windows_shard]",
+            "needs: [scope, windows_build, windows_static, windows_secondary, windows_shard, windows_sentry_sidecar]",
             windows_body,
         )
 
@@ -3040,6 +3110,7 @@ elif "files" in payload:
                 "SCOPE_AUTOMATION": "false",
                 "SCOPE_M8_LAB": "false",
                 "SCOPE_SIGN_ACTION": "false",
+                "SCOPE_SENTRY_SIDECAR": "false",
                 "LINUX_AUTOMATION_RESULT": "skipped",
                 "LINUX_BUILD_RESULT": "skipped",
                 "LINUX_STATIC_RESULT": "skipped",
@@ -3047,6 +3118,7 @@ elif "files" in payload:
                 "LINUX_SHARD_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+                "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
             }
             base_env.update(overrides)
             return base_env
@@ -3069,7 +3141,7 @@ elif "files" in payload:
 
         cases = [
             # (label, env_overrides, expected_rc, expected_verify)
-            ("draft_pr_skips_automation_and_rust", non_rust_env(SCOPE_SKIP="true", SCOPE_LINUX_RUST="", SCOPE_ACTIONS="", SCOPE_AUTOMATION="", SCOPE_M8_LAB="", SCOPE_SIGN_ACTION=""), 0, "verify=false"),
+            ("draft_pr_skips_automation_and_rust", non_rust_env(SCOPE_SKIP="true", SCOPE_LINUX_RUST="", SCOPE_ACTIONS="", SCOPE_AUTOMATION="", SCOPE_M8_LAB="", SCOPE_SIGN_ACTION="", SCOPE_SENTRY_SIDECAR=""), 0, "verify=false"),
             ("docs_only_pr_passes_when_automation_skipped", non_rust_env(), 0, "verify=false"),
             ("non_rust_automation_pr_passes_when_automation_succeeds", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="success"), 0, "verify=false"),
             ("non_rust_automation_pr_fails_when_automation_skipped", non_rust_env(SCOPE_AUTOMATION="true", LINUX_AUTOMATION_RESULT="skipped"), 1, None),
@@ -4040,6 +4112,8 @@ elif "files" in payload:
                     env = os.environ.copy()
                     env["SCOPE_CONFORMANCE_STATIC"] = "false"
                     env["LINUX_CONFORMANCE_STATIC_RESULT"] = "skipped"
+                    env["SCOPE_SENTRY_SIDECAR"] = "false"
+                    env["LINUX_SENTRY_SIDECAR_RESULT"] = "skipped"
                     env.update(env_overrides)
                     env["GITHUB_OUTPUT"] = str(gh_output)
                     proc = subprocess.run(
@@ -4416,6 +4490,8 @@ elif "files" in payload:
         for label, env_overrides, expected_rc in windows_cases:
             with self.subTest(windows_gate_case=label):
                 env = os.environ.copy()
+                env["SCOPE_SENTRY_SIDECAR"] = "false"
+                env["WINDOWS_SENTRY_SIDECAR_RESULT"] = "skipped"
                 env.update(env_overrides)
                 proc = subprocess.run(
                     [BASH, "-e", "-c", windows_gate_script],
@@ -4735,9 +4811,11 @@ elif "files" in payload:
             "linux_build",
             "linux_static",
             "linux_secondary",
+            "linux_sentry_sidecar",
             "windows_build",
             "windows_static",
             "windows_secondary",
+            "windows_sentry_sidecar",
             "macos",
         )
         for job_name in compile_jobs:
