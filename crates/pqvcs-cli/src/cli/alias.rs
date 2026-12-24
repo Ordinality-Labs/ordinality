@@ -70,9 +70,11 @@ pub(super) fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan>
             continue;
         }
         if text == "--color" || text == "--time" || text == "--lock-timeout" {
-            if raw_args.get(idx.saturating_add(1)).is_some() {
-                idx = idx.saturating_add(2);
-                continue;
+            if let Some(next) = raw_args.get(idx.saturating_add(1)) {
+                if !next.as_encoded_bytes().starts_with(b"-") {
+                    idx = idx.saturating_add(2);
+                    continue;
+                }
             }
             return None;
         }
