@@ -268,7 +268,7 @@ pub(crate) fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) 
 /// Maximum width of the `+/-` bar in `--stat` output.
 const MAX_STAT_BAR_WIDTH: usize = 20;
 
-pub(super) fn format_stat_bar(insertions: usize, deletions: usize) -> String {
+pub(crate) fn format_stat_bar(insertions: usize, deletions: usize) -> String {
     let total = insertions.saturating_add(deletions);
     if total == 0 {
         return String::new();

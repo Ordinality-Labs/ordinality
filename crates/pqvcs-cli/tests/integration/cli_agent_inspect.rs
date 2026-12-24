@@ -891,19 +891,34 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
         String::from_utf8_lossy(&stat.stderr)
     );
     let stat_text = String::from_utf8(stat.stdout).unwrap();
-    assert!(stat_text.contains("M bin.dat  [binary]"), "{stat_text}");
+    assert!(
+        stat_text.contains("M bin.dat         [binary]"),
+        "{stat_text}"
+    );
     assert!(
         stat_text.contains("A conflicted.txt  [conflict]"),
         "{stat_text}"
     );
-    assert!(stat_text.contains("A link.txt  [symlink]"), "{stat_text}");
-    assert!(stat_text.contains("D old.txt  +0 -1"), "{stat_text}");
     assert!(
-        stat_text.contains("M script.sh  +0 -0 [mode 100644 -> 100755]"),
+        stat_text.contains("A link.txt        [symlink]"),
         "{stat_text}"
     );
-    assert!(stat_text.contains("M src/app.rs  +2 -1"), "{stat_text}");
-    assert!(stat_text.contains("A src/new.rs  +1 -0"), "{stat_text}");
+    assert!(
+        stat_text.contains("D old.txt         +0 -1 -"),
+        "{stat_text}"
+    );
+    assert!(
+        stat_text.contains("M script.sh       +0 -0 [mode 100644 -> 100755]"),
+        "{stat_text}"
+    );
+    assert!(
+        stat_text.contains("M src/app.rs      +2 -1 ++-"),
+        "{stat_text}"
+    );
+    assert!(
+        stat_text.contains("A src/new.rs      +1 -0 +"),
+        "{stat_text}"
+    );
     assert!(
         stat_text.contains("7 files changed, 3 insertions(+), 2 deletions(-)"),
         "{stat_text}"
@@ -1009,7 +1024,10 @@ fn agent_diff_and_show_stat_patch_cover_text_binary_symlink_executable_and_confl
         show_text.contains("workload:   local:diff-bot"),
         "{show_text}"
     );
-    assert!(show_text.contains("  M src/app.rs  +2 -1"), "{show_text}");
+    assert!(
+        show_text.contains("  M src/app.rs      +2 -1 ++-"),
+        "{show_text}"
+    );
     assert!(
         show_text.contains("diff --ord a/src/app.rs b/src/app.rs"),
         "{show_text}"

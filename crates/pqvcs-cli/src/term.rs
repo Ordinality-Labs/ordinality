@@ -212,6 +212,11 @@ impl Style {
         self.paint("32", text)
     }
 
+    /// Intraline emphasis for changed tokens on added diff lines (bold reverse green).
+    pub fn added_emphasis(self, text: &str) -> String {
+        self.paint("1;7;32", text)
+    }
+
     /// Modified file status marker (yellow).
     pub fn modified(self, text: &str) -> String {
         self.paint("33", text)
@@ -220,6 +225,11 @@ impl Style {
     /// Deleted file status marker (red).
     pub fn deleted(self, text: &str) -> String {
         self.paint("31", text)
+    }
+
+    /// Intraline emphasis for changed tokens on deleted diff lines (bold reverse red).
+    pub fn deleted_emphasis(self, text: &str) -> String {
+        self.paint("1;7;31", text)
     }
 
     /// Kind-changed file status marker (magenta).
@@ -761,5 +771,22 @@ mod tests {
 
         // Unavailable pager returns Ok(false) so caller falls back cleanly.
         assert!(!try_run_pager("/nonexistent-ord-pager-binary-for-test", &[], "hello\n").unwrap());
+    }
+
+    #[test]
+    fn intraline_emphasis_styles_respect_enabled_flag() {
+        let colored = Style::colored();
+        assert_eq!(colored.added_emphasis("new"), "\x1b[1;7;32mnew\x1b[0m");
+        assert_eq!(colored.deleted_emphasis("old"), "\x1b[1;7;31mold\x1b[0m");
+        assert_eq!(colored.added_emphasis(""), "");
+        assert_eq!(colored.deleted_emphasis(""), "");
+
+        let plain = Style::plain();
+        let added = plain.added_emphasis("new");
+        let deleted = plain.deleted_emphasis("old");
+        assert_eq!(added, "new");
+        assert_eq!(deleted, "old");
+        assert!(!added.as_bytes().contains(&0x1b));
+        assert!(!deleted.as_bytes().contains(&0x1b));
     }
 }

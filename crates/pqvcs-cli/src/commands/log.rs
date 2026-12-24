@@ -68,11 +68,11 @@ use crate::wc::tree::{EmptyDirs, TreeCache};
 mod format;
 mod topo;
 
+pub(crate) use format::format_stat_bar;
 pub(super) use format::render_git_operation;
 use format::{
-    changed_git_refs, classify_node, collect_conflicts, empty_format_output, format_stat_bar,
-    normalize_op_type, render_export_format, render_local_operation, resolve_render_options,
-    ExportInput,
+    changed_git_refs, classify_node, collect_conflicts, empty_format_output, normalize_op_type,
+    render_export_format, render_local_operation, resolve_render_options, ExportInput,
 };
 pub use format::{GraphStyleArg, LogFormat};
 

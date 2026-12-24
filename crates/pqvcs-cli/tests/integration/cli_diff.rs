@@ -100,9 +100,9 @@ fn diff_working_copy_modified_added_deleted_is_read_only() {
     let stat = ord.run(["diff", "--stat"]);
     assert_eq!(stat.status.code(), Some(0), "{}", stderr(&stat));
     let stat_text = stdout(&stat);
-    assert!(stat_text.contains("A added.txt  +2 -0"), "{stat_text}");
-    assert!(stat_text.contains("M keep.txt  +1 -1"), "{stat_text}");
-    assert!(stat_text.contains("D remove.txt  +0 -1"), "{stat_text}");
+    assert!(stat_text.contains("A added.txt   +2 -0 ++"), "{stat_text}");
+    assert!(stat_text.contains("M keep.txt    +1 -1 +-"), "{stat_text}");
+    assert!(stat_text.contains("D remove.txt  +0 -1 -"), "{stat_text}");
     assert!(
         stat_text.contains("3 files changed, 3 insertions(+), 2 deletions(-)"),
         "{stat_text}"
@@ -327,10 +327,11 @@ fn diff_handles_binary_modes_conflicts_and_escape_sequences() {
     let stat = ord.run(["--color=never", "diff", "--stat", "-r", &r2_prefix]);
     assert_eq!(stat.status.code(), Some(0), "{}", stderr(&stat));
     let stat_text = stdout(&stat);
+    assert!(stat_text.contains("M ansi.txt  +1 -0 +"), "{stat_text}");
     assert!(stat_text.contains("M blob.bin  [binary]"), "{stat_text}");
     assert!(stat_text.contains("M conf.txt  [conflict]"), "{stat_text}");
     assert!(
-        stat_text.contains("M run.sh  +0 -0 [mode 100644 -> 100755]"),
+        stat_text.contains("M run.sh    +0 -0 [mode 100644 -> 100755]"),
         "{stat_text}"
     );
 
@@ -411,4 +412,155 @@ fn diff_cannot_be_shadowed_by_user_alias() {
 
     let set_alias = ord.run(["config", "set", "alias.diff", "status"]);
     assert_ne!(set_alias.status.code(), Some(0));
+}
+
+#[test]
+fn diff_name_only_name_status_and_mutual_exclusion() {
+    let ord = OrdHarness::new("diff-summary-modes");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    fs::write(ord.work().join("keep.txt"), b"one\n").unwrap();
+    fs::write(ord.work().join("drop.txt"), b"gone\n").unwrap();
+    let save = ord.run(["save", "-m", "base"]);
+    assert_eq!(save.status.code(), Some(0), "{}", stderr(&save));
+
+    fs::write(ord.work().join("keep.txt"), b"two\n").unwrap();
+    fs::remove_file(ord.work().join("drop.txt")).unwrap();
+    fs::write(ord.work().join("add.txt"), b"new\n").unwrap();
+
+    // --name-only lists escaped paths without patches.
+    let name_only = ord.run(["diff", "--name-only"]);
+    assert_eq!(name_only.status.code(), Some(0), "{}", stderr(&name_only));
+    assert_eq!(stdout(&name_only), "add.txt\ndrop.txt\nkeep.txt\n");
+    assert!(!name_only.stdout.contains(&0x1b));
+
+    // --name-status lists status codes and paths, with color parity.
+    let name_status_plain = ord.run(["--color=never", "diff", "--name-status"]);
+    assert_eq!(
+        name_status_plain.status.code(),
+        Some(0),
+        "{}",
+        stderr(&name_status_plain)
+    );
+    let plain_text = stdout(&name_status_plain);
+    assert_eq!(plain_text, "A add.txt\nD drop.txt\nM keep.txt\n");
+
+    let name_status_colored = ord.run(["--color=always", "diff", "--name-status"]);
+    assert_eq!(
+        name_status_colored.status.code(),
+        Some(0),
+        "{}",
+        stderr(&name_status_colored)
+    );
+    assert!(name_status_colored.stdout.contains(&0x1b));
+    assert_eq!(strip_ansi(&stdout(&name_status_colored)), plain_text);
+
+    // --json with summary modes keeps schema intact and omits `patch`.
+    for flag in ["--name-only", "--name-status"] {
+        let json_out = ord.run(["diff", flag, "--json"]);
+        assert_eq!(json_out.status.code(), Some(0), "{}", stderr(&json_out));
+        let body = stdout(&json_out);
+        assert!(body.contains("\"command\":\"diff\""), "{body}");
+        assert!(!body.contains("\"patch\":"), "{body}");
+        assert!(body.contains("\"files\":3"), "{body}");
+    }
+
+    // Mutual exclusion among --stat, --name-only, and --name-status.
+    for pair in [
+        ["diff", "--stat", "--name-only"],
+        ["diff", "--stat", "--name-status"],
+        ["diff", "--name-only", "--name-status"],
+    ] {
+        let conflict = ord.run(pair);
+        assert_eq!(conflict.status.code(), Some(2), "{pair:?}");
+    }
+}
+
+#[test]
+fn diff_intraline_hunk_context_no_color_and_apply_roundtrip() {
+    let ord = OrdHarness::new("diff-intraline-apply");
+    let init = ord.run(["init", "--no-git"]);
+    assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+
+    let v1 = "\
+pub fn calculate(input: i32) -> i32 {
+    let step1 = input + 1;
+    let step2 = step1 * 2;
+    let step3 = step2 + 3;
+    let step4 = step3 + 4;
+    let total = step4 + 10;
+    total
+}
+";
+    let v2 = "\
+pub fn calculate(input: i32) -> i32 {
+    let step1 = input + 1;
+    let step2 = step1 * 2;
+    let step3 = step2 + 3;
+    let step4 = step3 + 4;
+    let total = step4 + 99;
+    total
+}
+";
+    fs::write(ord.work().join("calc.rs"), v1).unwrap();
+    let s1 = ord.run(["save", "-m", "v1"]);
+    assert_eq!(s1.status.code(), Some(0), "{}", stderr(&s1));
+
+    fs::write(ord.work().join("calc.rs"), v2).unwrap();
+
+    // Plain output includes enclosing hunk context and zero ANSI bytes.
+    let plain = ord.run(["diff", "-U", "1"]);
+    assert_eq!(plain.status.code(), Some(0), "{}", stderr(&plain));
+    assert!(!plain.stdout.contains(&0x1b));
+    let plain_text = stdout(&plain);
+    assert!(
+        plain_text.contains("@@ -5,3 +5,3 @@ pub fn calculate(input: i32) -> i32 {"),
+        "{plain_text}"
+    );
+
+    // NO_COLOR=1 keeps diff plain even with CLICOLOR_FORCE=1.
+    let no_color = ord
+        .command_in(&ord.work(), ["diff", "-U", "1"])
+        .env("NO_COLOR", "1")
+        .env("CLICOLOR_FORCE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(no_color.status.code(), Some(0), "{}", stderr(&no_color));
+    assert!(!no_color.stdout.contains(&0x1b));
+    assert_eq!(stdout(&no_color), plain_text);
+
+    // TERM=dumb also keeps diff plain even with CLICOLOR_FORCE=1.
+    let dumb_term = ord
+        .command_in(&ord.work(), ["diff", "-U", "1"])
+        .env("TERM", "dumb")
+        .env("CLICOLOR_FORCE", "1")
+        .output()
+        .unwrap();
+    assert_eq!(dumb_term.status.code(), Some(0), "{}", stderr(&dumb_term));
+    assert!(!dumb_term.stdout.contains(&0x1b));
+    assert_eq!(stdout(&dumb_term), plain_text);
+
+    // Colored output highlights only the changed tokens and strips back to plain.
+    let colored = ord.run(["--color=always", "diff", "-U", "1"]);
+    assert_eq!(colored.status.code(), Some(0), "{}", stderr(&colored));
+    let colored_text = stdout(&colored);
+    assert!(
+        colored_text.contains("\x1b[1;7;31m10\x1b[0m"),
+        "{colored_text}"
+    );
+    assert!(
+        colored_text.contains("\x1b[1;7;32m99\x1b[0m"),
+        "{colored_text}"
+    );
+    assert_eq!(strip_ansi(&colored_text), plain_text);
+
+    // Save the patch, restore calc.rs to v1, and apply the patch via `ord apply`.
+    let patch_path = ord.work().join("calc.patch");
+    fs::write(&patch_path, &plain.stdout).unwrap();
+    fs::write(ord.work().join("calc.rs"), v1).unwrap();
+
+    let applied = ord.run(["apply", patch_path.to_str().unwrap()]);
+    assert_eq!(applied.status.code(), Some(0), "{}", stderr(&applied));
+    assert_eq!(fs::read_to_string(ord.work().join("calc.rs")).unwrap(), v2);
 }
