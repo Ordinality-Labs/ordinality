@@ -5,6 +5,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 
+LINUX_GATE_BASE_ENV = {
+    "SCOPE_CONFORMANCE_STATIC": "false",
+    "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+    "SCOPE_PULUMI": "false",
+    "LINUX_PULUMI_RESULT": "skipped",
+}
+
 
 def _git(repo: Path, *args: str) -> str:
     result = subprocess.run(
@@ -100,3 +107,67 @@ class PulumiCiScopeMixin:
         self.assertIn("linux_pulumi", [item.strip() for item in needs_match.group(1).split(",")])
         self.assertIn("SCOPE_PULUMI: ${{ needs.scope.outputs.pulumi }}", linux_body)
         self.assertIn("LINUX_PULUMI_RESULT: ${{ needs.linux_pulumi.result }}", linux_body)
+
+        gate_run_match = re.search(
+            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            linux_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(gate_run_match, "missing Require Linux checks to pass run script")
+        assert gate_run_match is not None
+        gate_script = "\n".join(
+            line[10:] if line.startswith(" " * 10) else line
+            for line in gate_run_match.group(1).splitlines()
+        )
+
+        def non_rust_env(**overrides: str) -> dict[str, str]:
+            env = {
+                "EVENT_NAME": "pull_request",
+                "SCOPE_RESULT": "success",
+                "SCOPE_SKIP": "false",
+                "SCOPE_LINUX_RUST": "false",
+                "SCOPE_ACTIONS": "false",
+                "SCOPE_AUTOMATION": "false",
+                "SCOPE_M8_LAB": "false",
+                "SCOPE_SIGN_ACTION": "false",
+                "LINUX_AUTOMATION_RESULT": "skipped",
+                "LINUX_BUILD_RESULT": "skipped",
+                "LINUX_STATIC_RESULT": "skipped",
+                "LINUX_SECONDARY_RESULT": "skipped",
+                "LINUX_SHARD_RESULT": "skipped",
+                "LINUX_SIGN_ACTION_RESULT": "skipped",
+                "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+            }
+            env.update(overrides)
+            return env
+
+        def rust_env(**overrides: str) -> dict[str, str]:
+            env = non_rust_env(
+                SCOPE_LINUX_RUST="true",
+                SCOPE_FAULT="true",
+                SCOPE_NO_DEFAULT="true",
+                SCOPE_E5="true",
+                LINUX_SECONDARY_LANES='["NoDefaultBackend","FaultInjection","E5"]',
+                LINUX_AUTOMATION_RESULT="success",
+                LINUX_BUILD_RESULT="success",
+                LINUX_STATIC_RESULT="success",
+                LINUX_SECONDARY_RESULT="success",
+                LINUX_SHARD_RESULT="success",
+            )
+            env.update(overrides)
+            return env
+
+        self.run_gate_script_cases(
+            gate_script,
+            [
+                ("non_rust_pulumi_pr_passes_when_pulumi_succeeds", non_rust_env(SCOPE_PULUMI="true", LINUX_PULUMI_RESULT="success"), 0, "verify=false"),
+                ("non_rust_pulumi_pr_fails_when_pulumi_skipped", non_rust_env(SCOPE_PULUMI="true", LINUX_PULUMI_RESULT="skipped"), 1, None),
+                ("non_rust_pulumi_pr_fails_when_pulumi_fails", non_rust_env(SCOPE_PULUMI="true", LINUX_PULUMI_RESULT="failure"), 1, None),
+                ("rust_and_pulumi_pr_passes_when_pulumi_succeeds", rust_env(SCOPE_PULUMI="true", LINUX_PULUMI_RESULT="success"), 0, "verify=true"),
+                ("rust_and_pulumi_pr_fails_when_pulumi_fails", rust_env(SCOPE_PULUMI="true", LINUX_PULUMI_RESULT="failure"), 1, None),
+                ("rust_and_pulumi_pr_fails_when_pulumi_skipped", rust_env(SCOPE_PULUMI="true", LINUX_PULUMI_RESULT="skipped"), 1, None),
+            ],
+            base_env=LINUX_GATE_BASE_ENV,
+            use_github_output=True,
+            subtest_key="pulumi_gate_case",
+        )
