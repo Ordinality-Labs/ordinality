@@ -21,6 +21,7 @@ use crate::commands::config::{
 };
 use crate::commands::describe::DescribeArgs;
 use crate::commands::diff::DiffArgs;
+use crate::commands::doctor::DoctorArgs;
 use crate::commands::duplicate::DuplicateArgs;
 use crate::commands::evolog::EvologArgs;
 use crate::commands::file::{
@@ -90,6 +91,7 @@ pub(super) enum TopCommand {
     Verify,
     Provenance,
     Gc,
+    Doctor,
     Config,
     Proof,
     Version,
@@ -132,6 +134,7 @@ impl TopCommand {
             "verify" => Some(Self::Verify),
             "provenance" => Some(Self::Provenance),
             "gc" => Some(Self::Gc),
+            "doctor" => Some(Self::Doctor),
             "config" => Some(Self::Config),
             "proof" => Some(Self::Proof),
             "version" => Some(Self::Version),
@@ -175,6 +178,7 @@ impl TopCommand {
             Self::Verify => "verify",
             Self::Provenance => "provenance",
             Self::Gc => "gc",
+            Self::Doctor => "doctor",
             Self::Config => "config",
             Self::Proof => "proof",
             Self::Version => "version",
@@ -279,6 +283,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Gc => cmd
                 .about("Pack loose objects into compressed packfiles and clean up stale files")
+                .long_about(None),
+            Self::Doctor => cmd
+                .about("Inspect stranded local work, interrupted operations, and stale locks (read-only)")
                 .long_about(None),
             Self::Config => cmd
                 .about("Inspect or update repository configuration in `.ord/config`")
@@ -726,6 +733,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Verify => VerifyArgs::augment_args(base),
             TopCommand::Provenance => ProvenanceArgs::augment_args(base),
             TopCommand::Gc => GcArgs::augment_args(base),
+            TopCommand::Doctor => DoctorArgs::augment_args(base),
             TopCommand::Config => ConfigCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
@@ -811,6 +819,7 @@ fn extract_top_command(
             Command::Provenance(ProvenanceArgs::from_arg_matches(sub_matches)?)
         }
         TopCommand::Gc => Command::Gc(GcArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Doctor => Command::Doctor(DoctorArgs::from_arg_matches(sub_matches)?),
         TopCommand::Config => Command::Config(ConfigCommand::from_arg_matches(sub_matches)?),
         TopCommand::Proof => Command::Proof(ProofCommand::from_arg_matches(sub_matches)?),
         TopCommand::Version => Command::Version(VersionArgs::from_arg_matches(sub_matches)?),

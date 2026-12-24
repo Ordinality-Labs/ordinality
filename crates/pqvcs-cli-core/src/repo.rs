@@ -54,14 +54,8 @@ const LOCK_POLL: Duration = Duration::from_millis(5);
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
 
-/// How a command holds the repository lock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LockMode {
-    /// Exclusive: the command writes the repository.
-    Write,
-    /// Shared: `log`, `who` and `verify`.
-    Read,
-}
+mod nonblocking;
+pub use nonblocking::{LockMode, LockProbeStatus};
 
 /// An opened repository: its root, config, object store and lock.
 #[derive(Debug)]
@@ -71,8 +65,8 @@ pub struct Repo {
     config: Config,
     store: FsStore,
     mode: LockMode,
-    /// Holds the lock until the `Repo` is dropped, or the process dies.
-    _lock: File,
+    /// Holds the lock until dropped (`None` only for non-blocking read probes).
+    _lock: Option<File>,
 }
 
 impl Repo {
@@ -320,7 +314,7 @@ impl Repo {
             store: FsStore::new(dir, config.hash),
             config,
             mode,
-            _lock: lock,
+            _lock: Some(lock),
         })
     }
 
