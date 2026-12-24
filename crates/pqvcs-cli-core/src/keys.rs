@@ -67,6 +67,14 @@ const MAX_DELEGATION_FILE_LEN: u64 = 64 * 1024;
 /// Attempts to pick an unused temporary name in the repository metadata directory.
 const TEMP_TRIES: usize = 32;
 
+/// Resolves the Device_Key_Dir using the CLI's environment overlay
+/// ([`crate::env::var_os`]), honoring thread-local test overrides in debug and
+/// test builds while delegating directly to `std::env::var_os` in release
+/// builds.
+pub fn device_key_store() -> Result<KeyStore, KeyStoreError> {
+    KeyStore::locate_device(crate::env::var_os).ok_or(KeyStoreError::NoLocation)
+}
+
 /// The key this process signs Operations with.
 #[derive(Debug)]
 pub enum Signer {
@@ -201,6 +209,7 @@ pub struct LazySigner<'a> {
     store: VerifiedKeyStore<'a>,
     now: u64,
     mode: LazySignerMode,
+    notice: Option<RefCell<Box<dyn Write + 'a>>>,
     resolved: OnceCell<Signer>,
 }
 
@@ -264,6 +273,7 @@ impl<'a> LazySigner<'a> {
                     store,
                     now,
                     mode: LazySignerMode::Device,
+                    notice: None,
                     resolved: OnceCell::new(),
                 })
             }
@@ -291,10 +301,18 @@ impl<'a> LazySigner<'a> {
                     store,
                     now,
                     mode,
+                    notice: None,
                     resolved: OnceCell::new(),
                 })
             }
         }
+    }
+
+    /// Routes the one-time device key creation notice to `notice` instead of
+    /// process `stderr`.
+    pub fn with_notice(mut self, notice: impl Write + 'a) -> Self {
+        self.notice = Some(RefCell::new(Box::new(notice)));
+        self
     }
 
     /// Like [`Self::new`], reading variables through `env`.
@@ -343,6 +361,7 @@ impl<'a> LazySigner<'a> {
             store,
             now,
             mode,
+            notice: None,
             resolved: OnceCell::new(),
         })
     }
@@ -358,9 +377,15 @@ impl<'a> LazySigner<'a> {
     }
 
     /// Resolves and caches the underlying [`Signer`], writing the one-time
-    /// device key creation notice to stderr if a new device key is created.
+    /// device key creation notice to the configured notice writer (or stderr
+    /// by default) if a new device key is created.
     pub fn resolve(&self) -> Result<&Signer, CliError> {
-        self.resolve_with_notice(&mut io::stderr())
+        if let Some(notice) = &self.notice {
+            let mut writer = notice.borrow_mut();
+            self.resolve_with_notice(&mut **writer)
+        } else {
+            self.resolve_with_notice(&mut io::stderr())
+        }
     }
 
     fn resolve_with_notice(&self, notice: &mut dyn Write) -> Result<&Signer, CliError> {
@@ -397,6 +422,17 @@ pub fn current_signer(repo: &Repo, store: &KeyStore, now: u64) -> Result<Signer,
     signer_with_credentials(repo, store, now, None)
 }
 
+/// Like [`current_signer`], writing any one-time device key creation notice to
+/// `notice` instead of process `stderr`.
+pub fn current_signer_with_notice(
+    repo: &Repo,
+    store: &KeyStore,
+    now: u64,
+    notice: &mut dyn Write,
+) -> Result<Signer, CliError> {
+    signer_with_credentials_and_notice(repo, store, now, None, notice)
+}
+
 /// Resolves the signer using explicit `credentials` when provided, falling back
 /// to process-global [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] when `credentials`
 /// is `None`.
@@ -409,7 +445,9 @@ pub fn signer_with_credentials(
     signer_with_credentials_and_notice(repo, store, now, credentials, &mut io::stderr())
 }
 
-fn signer_with_credentials_and_notice(
+/// Like [`signer_with_credentials`], writing any one-time device key creation
+/// notice to `notice` instead of process `stderr`.
+pub fn signer_with_credentials_and_notice(
     repo: &Repo,
     store: &KeyStore,
     now: u64,
@@ -798,3 +836,6 @@ fn corrupt_signer(path: &Path) -> CliError {
 /// run in both builds (the `backend_tests` marker of issue #20).
 #[cfg(test)]
 mod backend_tests;
+
+#[cfg(test)]
+mod env_tests;

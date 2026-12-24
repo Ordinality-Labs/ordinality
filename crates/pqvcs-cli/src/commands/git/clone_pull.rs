@@ -192,7 +192,8 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
     let (repo, mut idx, key_store) = open_write(ctx)?;
     refuse_git_in_progress(&repo, args.force)?;
     let verified_key_store = ensure_key_store_outside_repo(repo.root(), &key_store)?;
-    let signer = LazySigner::from_verified(&repo, verified_key_store.clone(), SystemClock.now())?;
+    let signer = LazySigner::from_verified(&repo, verified_key_store.clone(), SystemClock.now())?
+        .with_notice(ctx.stderr_writer());
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
     }
@@ -219,7 +220,8 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::super::open_index_write(&repo)?;
-    let signer = LazySigner::from_verified(&repo, verified_key_store, SystemClock.now())?;
+    let signer = LazySigner::from_verified(&repo, verified_key_store, SystemClock.now())?
+        .with_notice(ctx.stderr_writer());
     let mut bridge = super::super::BridgeContext::default();
     let _imported = crate::git::sync::import_before_snapshot_with_context(
         &repo,
@@ -229,7 +231,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
     let report =
         crate::wc::scan::snapshot_with_context(&repo, &mut idx, &signer, &[], &mut bridge)?;
-    super::super::save::print_snapshot_warnings(&report);
+    super::super::save::print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
         .current_view()
@@ -262,7 +264,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let local_rev = view.branch(current_branch.as_bytes()).cloned();
     if local_rev.as_ref() == Some(&upstream_rev) {
-        return super::super::save::write_stdout("Already up to date.\n");
+        return super::super::save::write_stdout(ctx, "Already up to date.\n");
     }
 
     let upstream_ancestors = revset::ancestors_of(&repo, [upstream_rev.clone()])?;
@@ -273,7 +275,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(local) = &local_rev {
         let local_ancestors = revset::ancestors_of(&repo, [local.clone()])?;
         if local_ancestors.contains(&upstream_rev) {
-            return super::super::save::write_stdout("Already up to date.\n");
+            return super::super::save::write_stdout(ctx, "Already up to date.\n");
         }
     }
 
@@ -346,7 +348,7 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
             hex_prefix(upstream_rev.digest(), HEX_PREFIX),
             escape(upstream_ref.as_bytes()),
         );
-        return super::super::save::write_stdout(&out)
+        return super::super::save::write_stdout(ctx, &out)
             .and_then(|()| {
                 super::super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
             })
@@ -406,21 +408,27 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
             .get(upstream_ref.as_bytes())
             .cloned()
         else {
-            return super::super::save::write_stdout(&format!(
-                "Would fetch from {} and integrate {} into {}.\n",
-                escape(remote.as_bytes()),
-                escape(upstream_ref.as_bytes()),
-                escape(current_branch.as_bytes()),
-            ));
+            return super::super::save::write_stdout(
+                ctx,
+                &format!(
+                    "Would fetch from {} and integrate {} into {}.\n",
+                    escape(remote.as_bytes()),
+                    escape(upstream_ref.as_bytes()),
+                    escape(current_branch.as_bytes()),
+                ),
+            );
         };
         let local_rev = view.branch(current_branch.as_bytes()).cloned();
         if local_rev.as_ref() == Some(&upstream_rev) {
-            return super::super::save::write_stdout(&format!(
-                "Would fetch from {}; {} is currently up to date with {}.\n",
-                escape(remote.as_bytes()),
-                escape(current_branch.as_bytes()),
-                escape(upstream_ref.as_bytes()),
-            ));
+            return super::super::save::write_stdout(
+                ctx,
+                &format!(
+                    "Would fetch from {}; {} is currently up to date with {}.\n",
+                    escape(remote.as_bytes()),
+                    escape(current_branch.as_bytes()),
+                    escape(upstream_ref.as_bytes()),
+                ),
+            );
         }
         let upstream_ancestors = revset::ancestors_of_with(state.overlay, [upstream_rev.clone()])?;
         let can_ff = match &local_rev {
@@ -443,7 +451,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
                 &upstream_change.tree,
                 ctx.presentation().style(),
             )?;
-            super::super::save::write_stdout(&out)
+            super::super::save::write_stdout(ctx, &out)
         } else if args.ff_only {
             Err(CliError::Integrate(format!(
                 "cannot fast-forward '{}': diverged from '{}'",
@@ -451,12 +459,15 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
                 escape(upstream_ref.as_bytes()),
             )))
         } else {
-            super::super::save::write_stdout(&format!(
-                "Would fetch from {} and rebase {} onto {}.\n",
-                escape(remote.as_bytes()),
-                escape(current_branch.as_bytes()),
-                escape(upstream_ref.as_bytes()),
-            ))
+            super::super::save::write_stdout(
+                ctx,
+                &format!(
+                    "Would fetch from {} and rebase {} onto {}.\n",
+                    escape(remote.as_bytes()),
+                    escape(current_branch.as_bytes()),
+                    escape(upstream_ref.as_bytes()),
+                ),
+            )
         }
     })
 }

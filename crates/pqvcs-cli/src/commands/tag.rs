@@ -11,10 +11,8 @@ use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
-use super::save::write_stdout;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -131,7 +129,7 @@ fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
                 })
             })
         })?;
-        return write_stdout(&body);
+        return ctx.write_stdout(&body);
     }
 
     let mut out = String::new();
@@ -152,7 +150,7 @@ fn list(args: &TagListArgs, ctx: &RunContext) -> Result<(), CliError> {
             out.push('\n');
         }
     }
-    write_stdout(&out)
+    ctx.write_stdout(&out)
 }
 
 fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -160,11 +158,12 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let (report, mut bridge) =
         super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
         .current_view()
@@ -226,7 +225,7 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
         prefix(&target_change.id.render(), CHANGE_PREFIX),
         hex_prefix(target.digest(), HEX_PREFIX),
     );
-    write_stdout(&text)
+    ctx.write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
@@ -237,11 +236,12 @@ fn set(args: &TagSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
     let (report, mut bridge) =
         super::prepare_for_recovery(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
         .current_view()
@@ -279,7 +279,7 @@ fn delete(args: &TagDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     )?;
 
     let text = format!("deleted tag {}\n", escape(name_bytes));
-    write_stdout(&text)
+    ctx.write_stdout(&text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: hex_prefix(op.digest(), HEX_PREFIX),
@@ -299,8 +299,8 @@ fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
 }
 
-fn print_snapshot_warnings(report: &SnapshotReport) {
+fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
     for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
+        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
 }

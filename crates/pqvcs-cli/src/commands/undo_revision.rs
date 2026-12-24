@@ -17,7 +17,6 @@ use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
 use super::save::{id_prefix, write_stdout};
@@ -32,7 +31,6 @@ use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_change_from_store, load_view};
-use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
 use crate::repo::{LockMode, Repo};
 use crate::revset;
@@ -63,12 +61,12 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
     let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
     let case_insensitive = repo.config().case_insensitive;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = ctx.key_store()?;
+    let signer = ctx.lazy_signer(&repo, &key_store, SystemClock.now())?;
 
     let (report, mut bridge) =
         crate::commands::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let prepared = prepare_revision(
@@ -95,15 +93,15 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
                 target: None,
                 checkout_report: None,
             });
-            return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+            return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
         }
         let text = format!("nothing to undo for revision {}\n", prepared.rev_hex);
-        return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        return write_stdout(ctx, &text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
     let style = ctx.presentation().style();
     if !args.json {
         let preview = render_preview(&prepared.plans, style);
-        if let Err(e) = write_stdout(&preview) {
+        if let Err(e) = write_stdout(ctx, &preview) {
             return Err(after_snapshot(snapshot_op.as_ref(), e));
         }
     }
@@ -120,7 +118,7 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
         ));
     }
     let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
-    let confirmed = confirm(args.yes, &mut diff_cache, style)
+    let confirmed = confirm(ctx, args.yes, &mut diff_cache, style)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
@@ -176,7 +174,7 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
             checkout_report: Some(&checkout_report),
         });
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-            .and_then(|()| write_stdout(&out))
+            .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
@@ -190,7 +188,7 @@ pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), Cli
         &checkout_report,
         style,
     );
-    write_stdout(&text)
+    write_stdout(ctx, &text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -224,7 +222,7 @@ fn undo_revision_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliErr
         {
             if !args.json {
                 let preview = render_preview(&prepared.plans, style);
-                write_stdout(&preview)?;
+                write_stdout(ctx, &preview)?;
             }
             return Err(CliError::UndoRevisionExistingConflict {
                 path: escape(&plan.path),
@@ -242,14 +240,14 @@ fn undo_revision_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliErr
                 target: None,
                 checkout_report: None,
             });
-            return write_stdout(&out);
+            return write_stdout(ctx, &out);
         }
         if prepared.plans.is_empty() {
             let text = format!("nothing to undo for revision {}\n", prepared.rev_hex);
-            return write_stdout(&text);
+            return write_stdout(ctx, &text);
         }
         let preview = render_preview(&prepared.plans, style);
-        write_stdout(&preview)?;
+        write_stdout(ctx, &preview)?;
         Ok(())
     })
 }

@@ -25,7 +25,6 @@ use crate::json::{self, Json};
 use crate::keys::ensure_key_store_outside_repo;
 use crate::prefs::{global_preferences_path, LayeredPreferences, PrefKey};
 use crate::repo::Repo;
-use crate::term::{print_direct, print_human};
 
 /// Payload schema identifier inside the `ordinality.cli.v1` envelope.
 pub(crate) const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
@@ -318,7 +317,7 @@ fn emit_report(
                 ("checks", Json::Array(items)),
             ]),
         };
-        return print_direct(&json::success("doctor", data));
+        return ctx.print_stdout(&json::success("doctor", data));
     }
 
     let presentation = ctx.presentation();
@@ -346,7 +345,7 @@ fn emit_report(
             check.message
         );
     }
-    print_human(&out, presentation)
+    ctx.print_human(&out)
 }
 
 /// Renders the human-readable `ord doctor` orphan report following R11 guidance

@@ -136,9 +136,9 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(lock_mode)?;
     let summary = gc_repo_with_key_store(&repo, args, SystemClock.now(), ctx.key_store_dir())?;
     if args.json {
-        crate::term::print_direct(&json::success("gc", summary_json(&summary)))?;
+        ctx.print_stdout(&json::success("gc", summary_json(&summary)))?;
     } else {
-        crate::term::print_human(&render(&summary), ctx.presentation())?;
+        ctx.print_human(&render(&summary))?;
     }
     Ok(())
 }

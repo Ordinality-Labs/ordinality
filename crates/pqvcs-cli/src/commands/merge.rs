@@ -83,7 +83,7 @@ pub fn merge(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return merge_dry_run(args, ctx);
     }
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     merge_with_terminal(args, ctx, &key_store, io::stdin().is_terminal())
 }
 
@@ -143,11 +143,12 @@ fn merge_with_terminal(
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, mut bridge) =
         super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     apply_merge_locked(
@@ -157,10 +158,12 @@ fn merge_with_terminal(
         args,
         message.as_deref(),
         snapshot_op.as_ref(),
+        ctx,
         &mut bridge,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_merge_locked(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -168,6 +171,7 @@ fn apply_merge_locked(
     args: &MergeArgs,
     message: Option<&str>,
     snapshot_op: Option<&ObjectId>,
+    ctx: &RunContext,
     bridge: &mut super::BridgeContext,
 ) -> Result<(), CliError> {
     let plan = (|| -> Result<MergeOutcomePlan, CliError> {
@@ -196,9 +200,10 @@ fn apply_merge_locked(
                     obj.field_array("conflicts", |_| {});
                 });
             });
-            return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op, e));
+            return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op, e));
         }
-        return write_stdout("already up to date\n").map_err(|e| after_snapshot(snapshot_op, e));
+        return write_stdout(ctx, "already up to date\n")
+            .map_err(|e| after_snapshot(snapshot_op, e));
     };
 
     let needs_checkout = old_wc_tree != new_wc_tree;
@@ -267,7 +272,7 @@ fn apply_merge_locked(
             });
         });
         return super::finish_with_context(repo, idx, signer, Some(bridge))
-            .and_then(|()| write_stdout(&out))
+            .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
@@ -282,7 +287,7 @@ fn apply_merge_locked(
         ));
     }
 
-    write_stdout(&out)
+    write_stdout(ctx, &out)
         .and_then(|()| super::finish_with_context(repo, idx, signer, Some(bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -322,9 +327,9 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
                         obj.field_array("conflicts", |_| {});
                     });
                 });
-                return write_stdout(&out);
+                return write_stdout(ctx, &out);
             }
-            return write_stdout("already up to date\n");
+            return write_stdout(ctx, "already up to date\n");
         };
 
         if args.json {
@@ -350,7 +355,7 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
                     write_wc_diff_fields(obj, &wc_diff);
                 });
             });
-            return write_stdout(&out);
+            return write_stdout(ctx, &out);
         }
 
         let mut out = summary;
@@ -361,7 +366,7 @@ fn merge_dry_run(args: &MergeArgs, ctx: &RunContext) -> Result<(), CliError> {
             &new_wc_tree,
             ctx.presentation().style(),
         )?);
-        write_stdout(&out)
+        write_stdout(ctx, &out)
     })
 }
 

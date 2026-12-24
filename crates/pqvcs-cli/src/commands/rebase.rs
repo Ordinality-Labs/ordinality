@@ -10,7 +10,6 @@ use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{Change, ConflictOrigin, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
 use super::dry_run::{compute_wc_diff, render_wc_diff, run_dry_run, write_wc_diff_fields};
 use super::integrate::{
@@ -89,12 +88,13 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, mut bridge) =
         super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let Some(plan) = (|| -> Result<Option<RebasePlan>, CliError> {
@@ -115,9 +115,9 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                     obj.field_array("conflicts", |_| {});
                 });
             });
-            return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+            return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
         }
-        return write_stdout("nothing to rebase\n")
+        return write_stdout(ctx, "nothing to rebase\n")
             .map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     };
 
@@ -187,7 +187,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         });
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-            .and_then(|()| write_stdout(&out))
+            .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
@@ -210,7 +210,7 @@ pub fn rebase(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
         ));
     }
 
-    write_stdout(&out)
+    write_stdout(ctx, &out)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -235,9 +235,9 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                         obj.field_array("conflicts", |_| {});
                     });
                 });
-                return write_stdout(&out);
+                return write_stdout(ctx, &out);
             }
-            return write_stdout("nothing to rebase\n");
+            return write_stdout(ctx, "nothing to rebase\n");
         };
 
         if args.json {
@@ -263,7 +263,7 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
                     write_wc_diff_fields(obj, &wc_diff);
                 });
             });
-            return write_stdout(&out);
+            return write_stdout(ctx, &out);
         }
 
         let mut out = format!(
@@ -282,7 +282,7 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             &plan.new_wc_tree,
             ctx.presentation().style(),
         )?);
-        write_stdout(&out)
+        write_stdout(ctx, &out)
     })
 }
 

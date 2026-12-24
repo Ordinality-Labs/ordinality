@@ -1,6 +1,5 @@
 //! Device warrant and delegated action proof creation for agent saves.
 
-use std::io;
 use std::path::PathBuf;
 
 use pqvcs_cli_core::keys::{device_signer_verified, VerifiedKeyStore};
@@ -26,6 +25,7 @@ pub(super) fn create_agent_proof(
     signer: &crate::keys::Signer,
     key_store: &VerifiedKeyStore<'_>,
     snapshot: &proof::ProofSnapshot,
+    ctx: &crate::commands::RunContext,
 ) -> Result<(PathBuf, ObjectId), CliError> {
     let crate::keys::Signer::Agent {
         key: agent_key,
@@ -36,7 +36,7 @@ pub(super) fn create_agent_proof(
     else {
         return Err(KernelError::InvalidParams("agent proof requires an agent signer").into());
     };
-    let mut notice = io::stderr();
+    let mut notice = ctx.stderr_writer();
     let device = device_signer_verified(repo, key_store, &mut notice)?;
     let crate::keys::Signer::Device(device_key) = device else {
         return Err(KernelError::InvalidParams("device_signer returned an agent").into());

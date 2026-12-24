@@ -86,7 +86,7 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     let (report, mut bridge) =
         super::prepare(&repo, &mut idx, &signer, signer.verified_key_store(), &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
 
     let view_id = idx
         .current_view()
@@ -167,14 +167,14 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         });
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
-            .and_then(|()| write_stdout(&out))
+            .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
             });
     }
     let text = render_restore(&plan.resolved_paths, &report);
-    write_stdout(&text)
+    write_stdout(ctx, &text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -212,7 +212,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
                     write_wc_diff_fields(obj, &wc_diff);
                 });
             });
-            return write_stdout(&out);
+            return write_stdout(ctx, &out);
         }
         let header = if plan.resolved_paths.is_empty() {
             format!("would restore all paths from {}", plan.source_label)
@@ -235,7 +235,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             &plan.target_tree,
             ctx.presentation().style(),
         )?;
-        write_stdout(&out)
+        write_stdout(ctx, &out)
     })
 }
 
