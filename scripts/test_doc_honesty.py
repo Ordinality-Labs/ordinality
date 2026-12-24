@@ -6,7 +6,12 @@ Ensures public documentation does not:
 - imply CNSA 2.0 compliance via a narrow default-only disclaimer that omits the
   strict ML-DSA-87 profile,
 - imply a shipped FIPS-validated build or FIPS module without an explicit
-  disclaimer that no FIPS-validated build is offered/shipped, or
+  disclaimer that no FIPS-validated build is offered/shipped,
+- make unqualified platform support claims (such as Intel macOS, prebuilt
+  binaries, notarized packages, Homebrew formulae, or blanket macOS support),
+- claim unshipped capabilities (such as hardware-backed keys/HSMs, third-party
+  compliance certifications, `forge --port`, or a shipped background daemon or
+  multi-user landing service), or
 - claim that CI validates or tests macOS whenever `.github/workflows/check.yml`
   restricts the `macos` job to `workflow_dispatch`.
 
@@ -23,12 +28,25 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-PUBLIC_DOC_FILES = (Path("README.md"),)
+PUBLIC_DOC_FILES = (
+    Path("README.md"),
+    Path("CONTRIBUTING.md"),
+    Path("SECURITY.md"),
+)
 PUBLIC_DOC_DIRS = (
     Path("docs/format-spec"),
     Path("docs/onramp"),
+    Path("docs/guides"),
+    Path("docs/prototypes"),
     Path("docs/m2"),
     Path("docs/m3"),
+    Path("docs/m4"),
+    Path("docs/m5"),
+    Path("docs/m6"),
+    Path("docs/m7"),
+    Path("docs/m8"),
+    Path("docs/m9"),
+    Path("sidecars"),
 )
 
 # Published NIST algorithm standards allowed as factual algorithm citations.
@@ -47,7 +65,8 @@ CNSA_NEGATION_RE = re.compile(
     r"(?:"
     r"\bneither\b[^.\n]{0,160}\b(?:represented|treated|claimed)\s+as\s+CNSA\s*2\.0\b"
     r"|\bnot\s+(?:represented|treated|claimed)\s+as\s+CNSA\s*2\.0\b"
-    r"|\bno\s+CNSA\s*2\.0\s+compliance\b"
+    r"|\bno\s+(?:FIPS\s+or\s+)?CNSA\s*2\.0\s+compliance(?:\s+claim)?\b"
+    r"|\bdo\s+not\s+claim\b[^.\n]{0,120}\bCNSA\s*2\.0\b"
     r")",
     re.IGNORECASE,
 )
@@ -60,13 +79,101 @@ FIPS_NEGATION_RE = re.compile(
     r"|\bships\s+no\s+FIPS(?:-validated)?\s+build\b"
     r"|\bnot\s+(?:a\s+)?FIPS(?:-validated)?\s+build\b"
     r"|\bwithout\s+(?:a\s+)?FIPS(?:-validated)?\s+build\b"
+    r"|\bno\s+FIPS(?:\s+or\s+CNSA\s*2\.0)?\s+(?:validation|compliance(?:\s+claim)?)\b"
+    r"|\bdo\s+not\s+claim\b[^.\n]{0,120}\bFIPS\b"
     r")",
+    re.IGNORECASE,
+)
+
+# Unqualified platform support claims (Intel macOS, notarized packages, or
+# blanket macOS support claims).
+UNQUALIFIED_PLATFORM_RE = re.compile(
+    r"(?:"
+    r"\bIntel\s+macOS\b"
+    r"|\bx86_64-apple-darwin\b"
+    r"|\bnotarized\s+packages?\b"
+    r"|\b(?:full|official|universal)\s+macOS\s+support\b"
+    r"|\bmacOS\s+is\s+(?:fully\s+)?supported\b"
+    r"|\bsupports?\s+(?:all\s+macOS|Intel\s+macOS|Linux,\s*macOS,?\s*and\s*Windows)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Prebuilt release binary and Homebrew distribution claims, rejected unless
+# negated or backed by the repository's release workflow / Homebrew template.
+UNQUALIFIED_PREBUILT_DIST_RE = re.compile(
+    r"\bprebuilt\s+binaries\b",
+    re.IGNORECASE,
+)
+
+UNQUALIFIED_HOMEBREW_DIST_RE = re.compile(
+    r"(?:"
+    r"\bHomebrew\s+(?:formulae?|tap|package)\b"
+    r"|\bbrew\s+install\b"
+    r")",
+    re.IGNORECASE,
+)
+
+PLATFORM_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\bare\s+not\s+(?:yet\s+)?(?:published|supported|offered|provided|shipped)\b"
+    r"|\bis\s+not\s+(?:yet\s+)?(?:a\s+)?(?:published|supported|offered|provided|shipped)\b"
+    r"|\bnot\s+(?:yet\s+)?(?:published|supported|offered|provided|shipped)\b"
+    r"|\bno\s+(?:prebuilt\s+binaries|notarized\s+packages?|Homebrew|Intel\s+macOS)\b"
+    r"|\bunsupported\b"
+    r"|\bdo\s+not\s+claim\b"
+    r")",
+    re.IGNORECASE,
+)
+
+# Unshipped capability claims (hardware-backed keys / HSMs, third-party security
+# certifications, unshipped `forge --port` server, or shipped daemon / multi-user
+# landing service).
+UNSHIPPED_HW_KEY_RE = re.compile(
+    r"\b(?:HSMs?|YubiKeys?|PKCS#?11|hardware-backed\s+keys?)\b",
+    re.IGNORECASE,
+)
+
+UNSHIPPED_CERT_RE = re.compile(
+    r"\b(?:SOC\s*2|ISO\s*27001|FedRAMP|Common\s+Criteria)\b",
+    re.IGNORECASE,
+)
+
+UNSHIPPED_FORGE_SERVER_RE = re.compile(
+    r"\bforge\s+--port\b",
+    re.IGNORECASE,
+)
+
+UNSHIPPED_SERVICE_CLAIM_RE = re.compile(
+    r"(?:"
+    r"\b(?:ships|includes|provides|runs)\s+(?:a\s+)?(?:background\s+daemon|multi-user\s+landing\s+service|production\s+hosted\s+service)\b"
+    r"|\bproduction\s+(?:hosted\s+service|multi-user\s+landing\s+service)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+CAPABILITY_NEGATION_RE = re.compile(
+    r"(?:"
+    r"\bnot\s+(?:hardware-backed|a\s+production\s+(?:hosted\s+)?service|supported|shipped|offered|certified)\b"
+    r"|\bno\s+(?:HSMs?|YubiKeys?|PKCS#?11|hardware-backed|background\s+daemon|multi-user\s+landing\s+service|server|SOC\s*2|ISO\s*27001|FedRAMP|Common\s+Criteria)\b"
+    r"|\bwithout\s+(?:HSMs?|hardware-backed|a\s+background\s+daemon)\b"
+    r"|\bdo\s+not\s+claim\b"
+    r"|\bdoes\s+not\s+(?:ship|include|provide|support|offer|transmit)\b"
+    r"|\bnon-goal\b|\bout\s+of\s+scope\b|\bdeferred\b|\boutside\s+M\d+\b"
+    r")",
+    re.IGNORECASE,
+)
+
+NON_GOAL_HEADING_RE = re.compile(
+    r"\b(?:non-goals?|out\s+of\s+scope|deferrals?|limitations?)\b",
     re.IGNORECASE,
 )
 
 BLOCK_START_RE = re.compile(r"^\s*(?:[-*+]\s+|\d+\.\s+|#|\|)")
 
 CHECK_WORKFLOW_REL_PATH = Path(".github/workflows/check.yml")
+RELEASE_WORKFLOW_REL_PATH = Path(".github/workflows/release.yml")
+HOMEBREW_FORMULA_REL_PATH = Path("packaging/homebrew/ordinality.rb.tmpl")
 
 MACOS_MENTION_RE = re.compile(
     r"\b(?:macOS|macos-\d+|apple\s+silicon|aarch64-apple-darwin|x86_64-apple-darwin)\b",
@@ -282,13 +389,21 @@ def scan_markdown_text(
     text: str,
     *,
     macos_ci_manual_only: bool = False,
+    release_distribution_present: bool = False,
+    homebrew_formula_present: bool = False,
 ) -> list[str]:
     """Scan a single markdown document and return human-readable violations."""
     violations: list[str] = []
+    current_heading = ""
 
     for block in iter_logical_blocks(text):
         joined = " ".join(line.strip() for _, line in block)
         first_line = block[0][1].lstrip()
+
+        if first_line.startswith("#"):
+            current_heading = joined
+
+        in_non_goal_section = bool(NON_GOAL_HEADING_RE.search(current_heading))
 
         # 1. Check CNSA 2.0 mentions.
         if CNSA_RE.search(joined):
@@ -326,7 +441,50 @@ def scan_markdown_text(
                     f"{rel_path}:{lineno}: unqualified FIPS build/module reference without stating that no FIPS-validated build is shipped"
                 )
 
-        # 3. Check macOS CI claims when check.yml restricts the macos job to workflow_dispatch.
+        # 3. Check unqualified platform support claims.
+        platform_patterns = [UNQUALIFIED_PLATFORM_RE]
+        if not release_distribution_present:
+            platform_patterns.append(UNQUALIFIED_PREBUILT_DIST_RE)
+        if not homebrew_formula_present:
+            platform_patterns.append(UNQUALIFIED_HOMEBREW_DIST_RE)
+        if not PLATFORM_NEGATION_RE.search(joined):
+            for pat in platform_patterns:
+                if pat.search(joined):
+                    lineno = _first_matching_line(block, pat)
+                    violations.append(
+                        f"{rel_path}:{lineno}: unqualified platform support or distribution claim without explicit disclaimer"
+                    )
+                    break
+
+        # 4. Check unshipped capability claims.
+        if UNSHIPPED_FORGE_SERVER_RE.search(joined):
+            lineno = _first_matching_line(block, UNSHIPPED_FORGE_SERVER_RE)
+            violations.append(
+                f"{rel_path}:{lineno}: unshipped `forge --port` server command reference"
+            )
+
+        if UNSHIPPED_HW_KEY_RE.search(joined):
+            if not CAPABILITY_NEGATION_RE.search(joined) and not in_non_goal_section:
+                lineno = _first_matching_line(block, UNSHIPPED_HW_KEY_RE)
+                violations.append(
+                    f"{rel_path}:{lineno}: unqualified hardware-backed key or HSM capability claim"
+                )
+
+        if UNSHIPPED_CERT_RE.search(joined):
+            if not CAPABILITY_NEGATION_RE.search(joined):
+                lineno = _first_matching_line(block, UNSHIPPED_CERT_RE)
+                violations.append(
+                    f"{rel_path}:{lineno}: unqualified third-party compliance certification claim"
+                )
+
+        if UNSHIPPED_SERVICE_CLAIM_RE.search(joined):
+            if not CAPABILITY_NEGATION_RE.search(joined) and not in_non_goal_section:
+                lineno = _first_matching_line(block, UNSHIPPED_SERVICE_CLAIM_RE)
+                violations.append(
+                    f"{rel_path}:{lineno}: unqualified claim of a shipped daemon or production multi-user service"
+                )
+
+        # 5. Check macOS CI claims when check.yml restricts the macos job to workflow_dispatch.
         if macos_ci_manual_only and MACOS_MENTION_RE.search(joined):
             for clause in CLAUSE_SPLIT_RE.split(joined):
                 if (
@@ -346,6 +504,8 @@ def scan_markdown_text(
 def scan_repository(repo_root: Path) -> list[str]:
     """Scan all public markdown files under repo_root."""
     macos_ci_manual_only = repo_macos_ci_is_manual_only(repo_root)
+    release_distribution_present = (repo_root / RELEASE_WORKFLOW_REL_PATH).is_file()
+    homebrew_formula_present = (repo_root / HOMEBREW_FORMULA_REL_PATH).is_file()
     violations: list[str] = []
     for rel in iter_public_markdown_files(repo_root):
         content = (repo_root / rel).read_text(encoding="utf-8")
@@ -354,6 +514,8 @@ def scan_repository(repo_root: Path) -> list[str]:
                 rel.as_posix(),
                 content,
                 macos_ci_manual_only=macos_ci_manual_only,
+                release_distribution_present=release_distribution_present,
+                homebrew_formula_present=homebrew_formula_present,
             )
         )
     return violations
@@ -363,8 +525,13 @@ class DocHonestyRepositoryTests(unittest.TestCase):
     def test_public_docs_pass_honesty_scan(self) -> None:
         files = iter_public_markdown_files(REPO)
         self.assertIn(Path("README.md"), files)
+        self.assertIn(Path("CONTRIBUTING.md"), files)
+        self.assertIn(Path("SECURITY.md"), files)
         self.assertIn(Path("docs/format-spec/03-keys-and-signatures.md"), files)
         self.assertIn(Path("docs/onramp/README.md"), files)
+        self.assertIn(Path("docs/guides/integration-and-conflicts.md"), files)
+        self.assertIn(Path("docs/prototypes/README.md"), files)
+        self.assertIn(Path("sidecars/sentry-telemetry/README.md"), files)
         violations = scan_repository(REPO)
         self.assertEqual(
             violations,
@@ -492,6 +659,87 @@ class DocHonestySyntheticTests(unittest.TestCase):
                     for v in violations
                 )
             )
+
+    def test_rejects_unqualified_platform_and_capability_claims_in_expanded_surfaces(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "docs/guides").mkdir(parents=True)
+            (root / "docs/prototypes").mkdir(parents=True)
+
+            (root / "CONTRIBUTING.md").write_text(
+                "Install with `brew install ord` on Intel macOS.\n",
+                encoding="utf-8",
+            )
+            (root / "SECURITY.md").write_text(
+                "Ordinality is SOC 2 certified and uses hardware-backed keys via HSM.\n",
+                encoding="utf-8",
+            )
+            (root / "docs/guides/integration-and-conflicts.md").write_text(
+                "Ordinality ships a background daemon and supports Linux, macOS, and Windows.\n",
+                encoding="utf-8",
+            )
+            (root / "docs/prototypes/README.md").write_text(
+                "Start the server with `ord forge --port 8080`.\n",
+                encoding="utf-8",
+            )
+
+            violations = scan_repository(root)
+            self.assertTrue(
+                any(v.startswith("CONTRIBUTING.md:1:") for v in violations),
+                violations,
+            )
+            self.assertTrue(
+                any(
+                    v.startswith("SECURITY.md:1:") and "certification" in v
+                    for v in violations
+                ),
+                violations,
+            )
+            self.assertTrue(
+                any(
+                    v.startswith("SECURITY.md:1:") and "hardware-backed" in v
+                    for v in violations
+                ),
+                violations,
+            )
+            self.assertTrue(
+                any(
+                    v.startswith("docs/guides/integration-and-conflicts.md:1:")
+                    and "daemon" in v
+                    for v in violations
+                ),
+                violations,
+            )
+            self.assertTrue(
+                any(
+                    v.startswith("docs/guides/integration-and-conflicts.md:1:")
+                    and "platform" in v
+                    for v in violations
+                ),
+                violations,
+            )
+            self.assertTrue(
+                any(
+                    v.startswith("docs/prototypes/README.md:1:")
+                    and "forge --port" in v
+                    for v in violations
+                ),
+                violations,
+            )
+
+    def test_allows_explicit_platform_and_capability_disclaimers(self) -> None:
+        sample = (
+            "Intel macOS (`x86_64-apple-darwin`), prebuilt binaries, notarized packages, "
+            "and Homebrew formulae are not published in this preview.\n\n"
+            "Device keys are software keys, not hardware-backed keys.\n\n"
+            "Do not claim FIPS validation, CNSA 2.0 compliance, hardware-backed keys, "
+            "or SOC 2 certification.\n\n"
+            "Ordinality has no server, no background daemon, and no multi-user landing service.\n"
+        )
+        violations = scan_markdown_text("README.md", sample)
+        self.assertEqual(violations, [])
 
     def test_detects_workflow_dispatch_macos_gate(self) -> None:
         manual_workflow = (
