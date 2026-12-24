@@ -53,7 +53,7 @@ class CliDocsCoverageTests(unittest.TestCase):
     def test_repo_passes_with_full_coverage(self) -> None:
         cli_commands, documented, errors = self.mod.check_coverage()
         self.assertEqual(errors, [], f"unexpected coverage errors: {errors}")
-        self.assertEqual(len(cli_commands), 43)
+        self.assertEqual(len(cli_commands), 44)
         self.assertIn("tag", cli_commands)
         for cmd in cli_commands:
             self.assertIn(cmd, documented)
@@ -62,7 +62,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             self.mod.CLI_MAIN.read_text(encoding="utf-8"),
             commands_dir=self.mod.CLI_COMMANDS_DIR,
         )
-        self.assertEqual(len(visible_surface), 41)
+        self.assertEqual(len(visible_surface), 42)
         self.assertEqual(hidden_commands, {"hosted", "rehearse"})
         self.assertNotIn("hosted", visible_surface)
         self.assertNotIn("rehearse", visible_surface)
@@ -72,6 +72,7 @@ class CliDocsCoverageTests(unittest.TestCase):
             "range-diff",
             "branch",
             "switch",
+            "stash",
             "describe",
             "squash",
             "split",
@@ -86,7 +87,12 @@ class CliDocsCoverageTests(unittest.TestCase):
             "bugreport",
         ):
             self.assertIn(cmd, visible_surface)
-        self.assertEqual(visible_surface["branch"], ["list", "set", "delete"])
+        self.assertEqual(
+            visible_surface["branch"], ["list", "create", "set", "delete"]
+        )
+        self.assertEqual(
+            visible_surface["stash"], ["push", "pop", "list", "drop"]
+        )
         self.assertEqual(
             visible_surface["shelve"],
             ["push", "list", "show", "apply", "pop", "drop"],
@@ -99,7 +105,17 @@ class CliDocsCoverageTests(unittest.TestCase):
         )
         self.assertEqual(
             visible_surface["git"],
-            ["colocate", "sync", "fetch", "push", "lfs", "submodule", "mapping"],
+            [
+                "colocate",
+                "sync",
+                "clone",
+                "fetch",
+                "pull",
+                "push",
+                "lfs",
+                "submodule",
+                "mapping",
+            ],
         )
         self.assertEqual(
             visible_surface["file"], ["annotate", "show", "list", "search"]

@@ -100,12 +100,12 @@ panic = "abort"
 # Line-tables-only keeps file/line info for panic backtraces while skipping full
 # DWARF variable info; set CARGO_PROFILE_DEV_DEBUG=2 when attaching a debugger
 # to inspect locals.
-# On x86_64-unknown-linux-gnu, .cargo/config.toml enables
-# `-C split-debuginfo=unpacked` for direct Cargo runs, and scripts/cargo-env.sh
-# exports CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked and
-# CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=unpacked when unset (override with `=off`
-# for embedded DWARF); split-debuginfo is intentionally not set globally here
-# because Windows MSVC only supports `packed` and Windows GNU only supports `off`.
+# On Linux, .cargo/config.toml sets `-C split-debuginfo=unpacked` via
+# `[target.'cfg(target_os = "linux")']` so bare Cargo, scripts/check.sh, and
+# git hooks share the same debuginfo setting; pass
+# `RUSTFLAGS="-C split-debuginfo=off"` for embedded DWARF. `split-debuginfo`
+# is intentionally not set globally here because Windows MSVC only supports
+# `packed` and Windows GNU only supports `off`.
 # Capping codegen-units trims `.rcgu.o` linker inputs while keeping incremental
 # caching; override with CARGO_PROFILE_DEV_CODEGEN_UNITS or
 # CARGO_PROFILE_TEST_CODEGEN_UNITS if higher intra-crate parallelism is needed.
