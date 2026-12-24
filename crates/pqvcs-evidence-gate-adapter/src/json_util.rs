@@ -197,10 +197,8 @@ fn read_json_file_with_limit(path: &Path, max_bytes: u64) -> Result<Value, Adapt
             format!("file exceeds maximum size of {max_bytes} bytes"),
         ));
     }
-    let value: Value = serde_json::from_slice(&bytes).map_err(|error| input(path, error))?;
-    crate::strict_json::reject_duplicate_keys(&bytes, MAX_JSON_PACKET_DEPTH)
-        .map_err(|error| input(path, error))?;
-    Ok(value)
+    crate::strict_json::parse_strict_json(&bytes, MAX_JSON_PACKET_DEPTH)
+        .map_err(|error| input(path, error))
 }
 
 #[cfg(test)]
