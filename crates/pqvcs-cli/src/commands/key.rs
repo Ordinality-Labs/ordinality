@@ -147,10 +147,9 @@ fn load_active_device_public_key(ctx: &RunContext) -> Result<PublicKey, CliError
     };
     let store = KeyStore::device_default()?;
     let entry = device_entry_name(device_algorithm(profile));
-    let secret = store.load(entry)?.ok_or_else(|| {
+    let pair = store.load_key_pair(entry)?.ok_or_else(|| {
         CliError::Key("no device key found; run 'ord init' or a writing command first".to_owned())
     })?;
-    let pair = secret.key_pair()?;
     Ok(pair.public().clone())
 }
 
@@ -192,7 +191,7 @@ fn list(_args: &KeyListArgs, ctx: &RunContext) -> Result<(), CliError> {
             Some(r) => device_key(r, store)?.map(|(id, _)| id),
             None => {
                 let entry = device_entry_name(device_algorithm(Profile::Default));
-                store.load(entry)?.map(|secret| secret.key_id())
+                store.load_metadata(entry)?.map(|(id, _)| id)
             }
         };
         if let Some(id) = active_id {

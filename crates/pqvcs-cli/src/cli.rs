@@ -5,17 +5,21 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
 
 mod dispatch;
 #[cfg(test)]
 mod tests;
 
+use crate::commands::abandon::{self, AbandonArgs};
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
 use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
+use crate::commands::describe::{self, DescribeArgs};
 use crate::commands::diff::{self, DiffArgs};
+use crate::commands::doctor::{self, DoctorArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
 use crate::commands::evolog::{self, EvologArgs};
 use crate::commands::file::{self, FileAnnotateArgs, FileCommand};
@@ -36,7 +40,10 @@ use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
+use crate::commands::shelve::{self, ShelveCommand};
 use crate::commands::show::{self, ShowArgs};
+use crate::commands::split::{self, SplitArgs};
+use crate::commands::squash::{self, SquashArgs};
 use crate::commands::status::{self, StatusArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
@@ -89,6 +96,9 @@ struct GlobalArgs {
     /// Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose.
     #[arg(long = "json", global = true)]
     json: bool,
+    /// Suppress human-readable output on success.
+    #[arg(short = 'q', long = "quiet", global = true)]
+    quiet: bool,
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -122,6 +132,14 @@ enum Command {
     RangeDiff(RangeDiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// Update the description of a revision.
+    Describe(DescribeArgs),
+    /// Fold changes from one revision into another.
+    Squash(SquashArgs),
+    /// Partition a revision into two sequential revisions by path.
+    Split(SplitArgs),
+    /// Remove revisions from the active history and reparent their children.
+    Abandon(AbandonArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
     Rebase(RebaseArgs),
     /// Merge two or more revisions into a multi-parent change.
@@ -132,6 +150,9 @@ enum Command {
     Resolve(ResolveArgs),
     /// Take files back from another revision.
     Restore(RestoreArgs),
+    /// Park and reapply uncommitted working-copy edits as named local shelves.
+    #[command(subcommand)]
+    Shelve(ShelveCommand),
     /// Apply unified diff patches to the working copy.
     Apply(ApplyArgs),
     /// Take back the last step, files included.
@@ -153,6 +174,8 @@ enum Command {
     Provenance(ProvenanceArgs),
     /// Pack loose objects into compressed packfiles and clean up stale files.
     Gc(GcArgs),
+    /// Inspect stranded local work, interrupted operations, and stale locks (read-only).
+    Doctor(DoctorArgs),
     /// Inspect or update repository configuration in `.ord/config`.
     #[command(subcommand)]
     Config(ConfigCommand),
@@ -308,11 +331,23 @@ fn command_name(command: &Command) -> &'static str {
         Command::Show(_) => "show",
         Command::RangeDiff(_) => "range-diff",
         Command::Save(_) => "save",
+        Command::Describe(_) => "describe",
+        Command::Squash(_) => "squash",
+        Command::Split(_) => "split",
+        Command::Abandon(_) => "abandon",
         Command::Rebase(_) => "rebase",
         Command::Merge(_) => "merge",
         Command::Duplicate(_) => "duplicate",
         Command::Resolve(_) => "resolve",
         Command::Restore(_) => "restore",
+        Command::Shelve(cmd) => match cmd {
+            ShelveCommand::Push(_) => "shelve push",
+            ShelveCommand::List(_) => "shelve list",
+            ShelveCommand::Show(_) => "shelve show",
+            ShelveCommand::Apply(_) => "shelve apply",
+            ShelveCommand::Pop(_) => "shelve pop",
+            ShelveCommand::Drop(_) => "shelve drop",
+        },
         Command::Apply(_) => "apply",
         Command::Undo(_) => "undo",
         Command::Redo(_) => "redo",
@@ -328,6 +363,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Verify(_) => "verify",
         Command::Provenance(_) => "provenance",
         Command::Gc(_) => "gc",
+        Command::Doctor(_) => "doctor",
         Command::Config(cmd) => match cmd {
             ConfigCommand::List(_) => "config list",
             ConfigCommand::Get(_) => "config get",
@@ -392,6 +428,8 @@ fn command_name(command: &Command) -> &'static str {
         Command::Rehearse(cmd) => match cmd {
             RehearseCommand::Inventory(_) => "rehearse inventory",
             RehearseCommand::Pairs(_) => "rehearse pairs",
+            RehearseCommand::Plan(_) => "rehearse plan",
+            RehearseCommand::Package(_) => "rehearse package",
             RehearseCommand::Pr(_) => "rehearse pr",
         },
         Command::Bugreport(_) => "bugreport",
@@ -400,6 +438,9 @@ fn command_name(command: &Command) -> &'static str {
 
 fn supports_json(command: &Command) -> bool {
     match command {
+        Command::Describe(_) | Command::Squash(_) | Command::Split(_) | Command::Abandon(_) => {
+            false
+        }
         Command::File(FileCommand::Show(_)) => false,
         Command::Agent(args) if args.subcommand.is_none() => false,
         Command::Undo(args) if args.selective => false,
@@ -425,7 +466,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
     }
     if let Command::Version(_) = &cli.command {
         if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
-            return version::version_with_json(is_json);
+            return version::version_with_options(is_json, cli.global.quiet && !is_json);
         }
     }
     let presentation = Presentation::resolve(
@@ -433,7 +474,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         cli.global.no_pager,
         cli.global.time,
         is_json,
-    );
+    )
+    .with_quiet(cli.global.quiet && !is_json);
     let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
         .with_presentation(presentation);
     match &cli.command {
@@ -443,11 +485,16 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Show(a) => show::show(a, &ctx),
         Command::RangeDiff(a) => range_diff::range_diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
+        Command::Describe(a) => describe::describe(a, &ctx),
+        Command::Squash(a) => squash::squash(a, &ctx),
+        Command::Split(a) => split::split(a, &ctx),
+        Command::Abandon(a) => abandon::abandon(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
         Command::Resolve(a) => resolve::resolve(a, &ctx),
         Command::Restore(a) => restore::restore(a, &ctx),
+        Command::Shelve(command) => shelve::shelve(command, &ctx),
         Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
@@ -459,9 +506,10 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Verify(a) => verify::verify(a, &ctx),
         Command::Provenance(a) => provenance::provenance(a, &ctx),
         Command::Gc(a) => gc::gc(a, &ctx),
+        Command::Doctor(a) => doctor::doctor(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
-        Command::Version(_) => version::version_with_json(is_json),
+        Command::Version(_) => version::version_with_options(is_json, cli.global.quiet && !is_json),
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
         Command::Git(command) => git::git(command, &ctx),
@@ -603,8 +651,11 @@ fn finish_exit(
                 if *to_stderr {
                     eprint!("{output}");
                 } else {
-                    print!("{output}");
+                    let _ = crate::term::print_direct(output);
                 }
+                return ExitCode::from(*exit_code);
+            }
+            if let CliError::RehearseExit { exit_code } = &e {
                 return ExitCode::from(*exit_code);
             }
             if let Some(command) = json_cmd {
@@ -657,5 +708,13 @@ pub fn run_binary() -> ExitCode {
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli);
+    if cli.global.quiet && json_cmd.is_some() {
+        let mut cmd = Cli::command();
+        cmd.error(
+            ErrorKind::ArgumentConflict,
+            "--json can't be combined with --quiet",
+        )
+        .exit();
+    }
     finish_exit(run(&cli), json_cmd, is_proof_verify)
 }

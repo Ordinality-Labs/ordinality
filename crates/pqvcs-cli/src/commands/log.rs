@@ -22,8 +22,7 @@
 
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::fmt::Write as _;
-use std::fs::File;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 
 use clap::Args;
@@ -35,6 +34,7 @@ use pqvcs_kernel::git::{parse_commit_body, GitCommitRecord, GitSyncRecord, Origi
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, EntryKind, View};
 use pqvcs_kernel::record::{op_type, DelegationRecord, LocalOperationRecord, StoredRecord};
+use pqvcs_kernel::regular_file::{self, BoundedFile};
 use pqvcs_kernel::store::{FsStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::{device_entry_name, KeyStore, KeyStoreError};
@@ -63,8 +63,9 @@ use crate::wc::tree::{EmptyDirs, TreeCache};
 mod format;
 mod topo;
 
+pub(crate) use format::format_stat_bar;
 use format::{
-    classify_node, collect_conflicts, compute_stat_counts, empty_format_output, format_stat_bar,
+    classify_node, collect_conflicts, compute_stat_counts, empty_format_output,
     load_git_operations, normalize_op_type, render_export_format, render_local_operation,
     resolve_render_options, revision_patch_lines, CachedReadStore, ExportInput, ObservedIdentity,
     StatCounts,
@@ -112,7 +113,7 @@ pub struct LogArgs {
         conflicts_with = "ops"
     )]
     pub graph_style: GraphStyleArg,
-    /// Output format (`text`, `dot`, or `mermaid`).
+    /// Output format (`text`, `dot`, `mermaid`, or `html`).
     #[arg(
         long = "format",
         value_enum,
@@ -364,9 +365,7 @@ pub(crate) fn device_key(
     store: &KeyStore,
 ) -> Result<Option<(KeyId, SigAlgorithm)>, KeyStoreError> {
     let entry = device_entry_name(device_algorithm(repo.config().profile));
-    Ok(store
-        .load(entry)?
-        .map(|secret| (secret.key_id(), secret.alg())))
+    store.load_metadata(entry)
 }
 
 /// The Device_Key's Key_ID for labels, or `None` with a warning when the key
@@ -400,10 +399,6 @@ pub(crate) fn print(text: &str) -> Result<(), CliError> {
 /// back cleanly to direct standard output.
 pub(crate) fn print_paged(text: &str, ctx: &RunContext) -> Result<(), CliError> {
     term_print_paged(text, ctx.presentation())
-}
-
-pub(crate) fn io_err(path: PathBuf, source: io::Error) -> CliError {
-    CliError::Io { path, source }
 }
 
 struct OperationDetails {
@@ -983,6 +978,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                         &mut tree_cache,
                         query.name_status,
                         query.stat,
+                        style,
                     )?
                 } else {
                     Vec::new()
@@ -1034,7 +1030,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
-        if !query.no_graph || self.presentation.json {
+        if !query.no_graph || query.format != LogFormat::Text || self.presentation.json {
             for (name, rev) in self.ensure_git_mapping()?.remote_branches() {
                 remote_map.entry(rev).or_default().push(escape(&name));
             }
@@ -1069,7 +1065,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
-        if matches!(query.format, LogFormat::Dot | LogFormat::Mermaid) {
+        if query.format != LogFormat::Text {
             return Ok(render_export_format(&ExportInput {
                 format: query.format,
                 ordered,
@@ -1078,6 +1074,8 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                 changes,
                 conflict_by_rev: &conflict_by_rev,
                 branch_map: &branch_map,
+                tag_map: &tag_map,
+                remote_map: &remote_map,
                 working_copy,
                 idx: self.idx,
             }));
@@ -1706,6 +1704,7 @@ fn revision_file_details(
     tree_cache: &mut TreeCache<'_>,
     show_name_status: bool,
     show_stat: bool,
+    style: Style,
 ) -> Result<Vec<String>, CliError> {
     let diff = if let Some(parent_id) = change.parents.first() {
         let parent_tree = if let Some(parent) = changes.get(parent_id) {
@@ -1792,7 +1791,7 @@ fn revision_file_details(
                     deletions,
                 } => {
                     let total = insertions.saturating_add(deletions);
-                    let bar = format_stat_bar(insertions, deletions);
+                    let bar = format_stat_bar(insertions, deletions, style);
                     if bar.is_empty() {
                         lines.push(format!("{escaped:<max_name_len$} | {total}"));
                     } else {
@@ -1816,8 +1815,10 @@ fn revision_file_details(
         } else {
             "deletions"
         };
+        let ins_part = style.added(&format!("{total_ins} {ins_word}(+)"));
+        let del_part = style.deleted(&format!("{total_del} {del_word}(-)"));
         lines.push(format!(
-            "{file_count} {file_word} changed, {total_ins} {ins_word}(+), {total_del} {del_word}(-)"
+            "{file_count} {file_word} changed, {ins_part}, {del_part}"
         ));
     }
 
@@ -1832,15 +1833,14 @@ pub(crate) fn read_delegation_record(
     named: &[u8],
 ) -> Option<DelegationRecord> {
     let run: [u8; 16] = run.try_into().ok()?;
-    let mut bytes = Vec::new();
-    File::open(delegation_path(repo, &run))
-        .ok()?
-        .take(MAX_DELEGATION_FILE_LEN.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if u64::try_from(bytes.len()).ok()? > MAX_DELEGATION_FILE_LEN {
+    let BoundedFile::Bytes(bytes) = regular_file::read_bounded_following_symlinks(
+        &delegation_path(repo, &run),
+        MAX_DELEGATION_FILE_LEN,
+    )
+    .ok()?
+    else {
         return None;
-    }
+    };
     let signed = StoredRecord::decode(&bytes)
         .ok()?
         .to_signed::<DelegationRecord>()

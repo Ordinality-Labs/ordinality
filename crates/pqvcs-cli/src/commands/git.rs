@@ -65,7 +65,7 @@ pub struct PushArgs {
     #[arg(long, conflicts_with = "refspecs")]
     pub stack: bool,
     /// Force-update remote refs safely using `--force-with-lease`.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Set upstream tracking for pushed branches.
     #[arg(short = 'u', long)]
@@ -171,13 +171,13 @@ fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
 fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
+    let mapping = crate::git::mapping::load_read_only(&repo, &idx)?;
     let stale_warning = if ctx.is_json() {
-        crate::git::import::stale_git_warning(&repo, &idx)
+        pqvcs_cli_git::git::import::stale_git_warning_with_mapping(&repo, &idx, &mapping)
     } else {
-        crate::git::import::warn_if_git_stale(&repo, &idx);
+        pqvcs_cli_git::git::import::warn_if_git_stale_with_mapping(&repo, &idx, &mapping);
         None
     };
-    let mapping = crate::git::mapping::load(&repo, &idx)?;
     let mut entries: Vec<(String, String)> = mapping
         .commits()
         .map(|(git, revision)| (hex::encode(git.bytes()), revision.render()))
@@ -530,15 +530,34 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     for spec in &push_specs {
         git_args.push(OsStr::new(spec.as_str()));
     }
+    let signer_kind = if signer.is_agent() {
+        crate::hooks::SignerKind::Agent
+    } else {
+        crate::hooks::SignerKind::Device
+    };
+    let repo_root = repo.root().to_path_buf();
+    let repo_config = repo.config().clone();
     let run_push_hooks = push_hooks_enabled && !args.no_verify;
     if run_push_hooks {
-        crate::hooks::validate_git_hook(repo.root(), "pre-push")?;
+        crate::hooks::validate_git_hook(&repo_root, "pre-push")?;
     }
-    // Release the repository write lock during remote network I/O so concurrent
-    // `ord` commands do not block until `LOCK_WAIT`.
+    // Release the repository write lock before running `pre-push` hooks and
+    // remote network I/O so concurrent `ord` commands do not block until
+    // `LOCK_WAIT`.
     drop(signer);
     drop(idx);
     drop(repo);
+    if !args.no_verify {
+        crate::hooks::run_pre_push(&repo_root, &repo_config, signer_kind)?;
+        if !push_hooks_enabled && crate::hooks::has_git_hook(&repo_root, "pre-push") {
+            let msg = "skipping Git pre-push hook (run `ord config set git_pre_push_hook true` to enable)";
+            if ctx.is_json() {
+                warnings.push(msg.to_owned());
+            } else {
+                eprintln!("ord: warning: {msg}");
+            }
+        }
+    }
     if ctx.is_json() {
         let _ = git.run(&git_args, b"")?;
     } else if run_push_hooks {

@@ -65,13 +65,24 @@ pub enum CliError {
     /// `--no-verify` was passed during an `ord agent` session.
     #[error("refusing --no-verify during an agent run: repository hooks are mandatory for agents")]
     AgentNoVerify,
-    /// A pre-save hook could not be validated, started, or exited non-zero.
+    /// `ord gc --force` was passed during an `ord agent` session.
     #[error(
-        "pre-save hook '{}' failed: {}",
+        "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched; run 'ord doctor' or re-run 'ord gc --force' outside the agent run"
+    )]
+    AgentGcForce,
+    /// `ord gc` refused to prune because locally-only promised work or active recovery markers exist.
+    #[error("{0}")]
+    GcBlocked(String),
+    /// A lifecycle hook could not be validated, started, timed out, or exited non-zero.
+    #[error(
+        "{} hook '{}' failed: {}",
+        crate::display::escape(.stage.as_bytes()),
         crate::display::escape(.hook.as_bytes()),
         crate::display::escape(.reason.as_bytes())
     )]
     HookFailed {
+        /// The lifecycle hook stage (e.g. `pre-save`, `commit-msg`, `post-save`, `pre-push`).
+        stage: String,
         /// The hook identifier or path, before display escaping.
         hook: String,
         /// Why the hook failed, before display escaping.
@@ -162,6 +173,9 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord shelve` failed.
+    #[error("{0}")]
+    Shelve(String),
     /// `ord key` or local trust store handling failed.
     #[error("{0}")]
     Key(String),
@@ -303,9 +317,24 @@ pub enum CliError {
         /// Canonical command name that rejected `--json`.
         command: &'static str,
     },
+    /// A rehearsal run that already printed its report and exits with a
+    /// non-zero contract status (for example, 2 for incomplete or 1 for error).
+    #[error("rehearsal exited with status {exit_code}")]
+    RehearseExit {
+        /// Rehearsal contract exit status.
+        exit_code: u8,
+    },
 }
 
 impl CliError {
+    /// Constructs a [`CliError::Io`] from a path-like value and underlying I/O error.
+    pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
+        Self::Io {
+            path: path.into(),
+            source,
+        }
+    }
+
     /// The stable machine-readable kind used in JSON error envelopes.
     ///
     /// These values are intentionally broad. They identify the failure
@@ -324,6 +353,8 @@ impl CliError {
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
             Self::NothingToSave => "nothing_to_save",
             Self::AgentNoVerify => "agent_no_verify",
+            Self::AgentGcForce => "agent_gc_force",
+            Self::GcBlocked(_) => "gc_blocked_by_orphans",
             Self::HookFailed { .. } => "hook_failed",
             Self::Proof(_) => "proof_error",
             Self::NothingToUndo => "nothing_to_undo",
@@ -345,6 +376,7 @@ impl CliError {
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Shelve(_) => "shelve_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::Rehearse(_) => "rehearse_error",
@@ -370,6 +402,7 @@ impl CliError {
             Self::ProofCreate { .. } => "proof_creation_failed",
             Self::ProofVerify { .. } => "proof_verification_failed",
             Self::JsonUnsupported { .. } => "json_unsupported",
+            Self::RehearseExit { .. } => "rehearse_exit",
         }
     }
 }
@@ -523,6 +556,44 @@ mod tests {
         assert!(shown.contains("assets/logo\\x1b[31m\\x0a.png"), "{shown}");
         assert!(!shown.contains(['\n', '\x1b']));
         assert_eq!(err.stable_kind(), "binary_file");
+    }
+
+    #[test]
+    fn io_constructor_stores_path_and_source_escapes_display_and_has_stable_kind() {
+        let from_str = CliError::io(
+            "repo\x1b[31m\n",
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        );
+        match &from_str {
+            CliError::Io { path, source } => {
+                assert_eq!(path, Path::new("repo\x1b[31m\n"));
+                assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied);
+                assert_eq!(source.to_string(), "denied");
+            }
+            other => panic!("expected CliError::Io, got {other:?}"),
+        }
+        let shown = from_str.to_string();
+        assert!(shown.starts_with("repo\\x1b[31m\\x0a: "), "{shown}");
+        assert!(!shown.contains(['\x1b', '\n']));
+        assert_eq!(from_str.stable_kind(), "io");
+
+        let from_path = CliError::io(
+            Path::new("dir/file"),
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        );
+        assert!(
+            matches!(from_path, CliError::Io { ref path, .. } if path == Path::new("dir/file"))
+        );
+        assert_eq!(from_path.stable_kind(), "io");
+
+        let from_path_buf = CliError::io(
+            PathBuf::from("owned/path"),
+            std::io::Error::from(std::io::ErrorKind::Other),
+        );
+        assert!(
+            matches!(from_path_buf, CliError::Io { ref path, .. } if path == Path::new("owned/path"))
+        );
+        assert_eq!(from_path_buf.stable_kind(), "io");
     }
 
     #[test]

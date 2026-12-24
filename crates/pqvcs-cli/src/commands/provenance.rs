@@ -21,8 +21,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::log::{
-    hex_prefix, prefix, print, read_workload, warn_unreadable_key, Listing, CHANGE_PREFIX,
-    HEX_PREFIX, RUN_PREFIX,
+    device_key, hex_prefix, prefix, print, read_workload, warn_unreadable_key, Listing,
+    CHANGE_PREFIX, HEX_PREFIX, RUN_PREFIX,
 };
 use super::verify::{self, Summary as VerifySummary};
 use super::RunContext;
@@ -62,7 +62,12 @@ pub struct ProvenanceArgs {
     #[arg(value_name = "REVSET")]
     pub revset: String,
     /// Output format (`text`, `markdown`, or `json`).
-    #[arg(long, value_enum, default_value_t = ProvenanceFormat::Text)]
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = ProvenanceFormat::Text,
+        conflicts_with = "json"
+    )]
     pub format: ProvenanceFormat,
 }
 
@@ -96,6 +101,7 @@ struct AgentGroup {
 struct ProvenanceReport {
     revset: String,
     verification: VerifySummary,
+    warnings: Vec<String>,
     human_signers: Vec<HumanGroup>,
     agent_runs: Vec<AgentGroup>,
 }
@@ -133,15 +139,19 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
             eprintln!("ord: warning: {warning}");
         }
     }
-    let idx = super::open_index_read_only(&repo)?;
+    let idx = if is_json {
+        OpIndex::open_read_only(&repo)?.0
+    } else {
+        super::open_index_read_only(&repo)?
+    };
     let you = if is_json {
-        match pqvcs_keystore::KeyStore::device_default()
-            .and_then(|ks| crate::commands::log::device_key(&repo, &ks))
+        match pqvcs_keystore::KeyStore::device_default().and_then(|store| device_key(&repo, &store))
         {
-            Ok(Some((id, _))) => Some(id),
-            Ok(None) => None,
+            Ok(key) => key.map(|(id, _)| id),
             Err(e) => {
-                warnings.push(format!("could not read local device key: {e}"));
+                warnings.push(format!(
+                    "can't read the device key, so no signer is shown as you: {e}"
+                ));
                 None
             }
         }
@@ -151,20 +161,18 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
     let mut listing = Listing::open(&repo, &idx, |_| you)?;
     let selected = revset::resolve_set(&repo, &idx, &args.revset, &mut listing)?;
 
-    let report = collect_report(&repo, &idx, you, &args.revset, &selected, verification)?;
+    let mut report = collect_report(&repo, &idx, you, &args.revset, &selected, verification)?;
+    report.warnings = warnings;
 
-    let output = if is_json {
-        json::success("provenance", report_json_with_warnings(&report, &warnings))
+    if is_json {
+        print(&json::success("provenance", report_json(&report)))
     } else {
-        match args.format {
-            ProvenanceFormat::Text => render_text(&report),
+        let output = match args.format {
             ProvenanceFormat::Markdown => render_markdown(&report),
-            ProvenanceFormat::Json => {
-                json::success("provenance", report_json_with_warnings(&report, &warnings))
-            }
-        }
-    };
-    print(&output)
+            ProvenanceFormat::Text | ProvenanceFormat::Json => render_text(&report),
+        };
+        crate::term::print_human(&output, ctx.presentation())
+    }
 }
 
 fn collect_report(
@@ -260,9 +268,14 @@ fn collect_report(
     }
     agent_runs.sort_by(|a, b| a.run_id.cmp(&b.run_id));
 
+    let mut warnings = Vec::new();
+    if let Some(warning) = verify::tail_warning(&verification.report) {
+        warnings.push(warning);
+    }
     Ok(ProvenanceReport {
         revset: revset_expr.to_owned(),
         verification,
+        warnings,
         human_signers,
         agent_runs,
     })
@@ -562,12 +575,7 @@ fn to_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-#[cfg(test)]
 fn report_json(report: &ProvenanceReport) -> Json {
-    report_json_with_warnings(report, &[])
-}
-
-fn report_json_with_warnings(report: &ProvenanceReport, warnings: &[String]) -> Json {
     let human_signers = report
         .human_signers
         .iter()
@@ -643,6 +651,16 @@ fn report_json_with_warnings(report: &ProvenanceReport, warnings: &[String]) -> 
                 ),
             ]),
         ),
+        (
+            "warnings",
+            Json::Array(
+                report
+                    .warnings
+                    .iter()
+                    .map(|warning| Json::text(warning.clone()))
+                    .collect(),
+            ),
+        ),
         ("advisory_note", Json::text(ADVISORY_NOTE)),
         (
             "summary",
@@ -668,10 +686,6 @@ fn report_json_with_warnings(report: &ProvenanceReport, warnings: &[String]) -> 
         ),
         ("human_signers", Json::Array(human_signers)),
         ("agent_runs", Json::Array(agent_runs)),
-        (
-            "warnings",
-            Json::Array(warnings.iter().cloned().map(Json::text).collect()),
-        ),
     ])
 }
 
@@ -700,6 +714,7 @@ mod tests {
                     unrecovered_tail_offset: 0,
                 },
             },
+            warnings: Vec::new(),
             human_signers: vec![HumanGroup {
                 key_id: human_key,
                 is_you: true,

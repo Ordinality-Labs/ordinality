@@ -19,11 +19,19 @@ pub struct VersionArgs {}
 /// also the name of unrelated software; installers must not guess from the
 /// file name alone.
 pub fn version(_args: &VersionArgs) -> Result<(), CliError> {
-    version_with_json(false)
+    version_with_options(false, false)
 }
 
 /// Prints the CLI identity in either human-readable text or `ordinality.cli.v1` JSON.
 pub fn version_with_json(json: bool) -> Result<(), CliError> {
+    version_with_options(json, false)
+}
+
+/// Prints the CLI identity in JSON or human-readable text, suppressing human output when `quiet` is set.
+pub(crate) fn version_with_options(json: bool, quiet: bool) -> Result<(), CliError> {
+    if quiet && !json {
+        return Ok(());
+    }
     let text = if json {
         json::success_stream("version", 256, |w| {
             w.object(|data| {
@@ -36,5 +44,5 @@ pub fn version_with_json(json: bool) -> Result<(), CliError> {
     } else {
         format!("{VERSION_BANNER}\n")
     };
-    super::save::write_stdout(&text)
+    crate::term::print_direct(&text)
 }

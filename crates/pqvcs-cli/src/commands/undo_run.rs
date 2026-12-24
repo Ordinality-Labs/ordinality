@@ -23,7 +23,7 @@ use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
-use super::save::id_prefix;
+use super::save::{id_prefix, write_stdout};
 use crate::commands::agent::{
     changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,
 };
@@ -958,16 +958,6 @@ pub(super) fn render_done_with_header(
         out.push('\n');
     }
     out
-}
-
-pub(super) fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<standard output>"),
-            source,
-        })
 }
 
 #[cfg(test)]

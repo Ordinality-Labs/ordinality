@@ -132,6 +132,7 @@ pub fn summary_json(summary: &Summary) -> Json {
         ("signers", Json::Array(signers)),
         ("objects", Json::Number(summary.objects)),
         ("unknown_kind_objects", Json::Number(summary.not_decoded)),
+        ("warnings", Json::Array(warnings)),
         (
             "operation_log",
             Json::Object(vec![
@@ -145,7 +146,6 @@ pub fn summary_json(summary: &Summary) -> Json {
                 ),
             ]),
         ),
-        ("warnings", Json::Array(warnings)),
     ])
 }
 

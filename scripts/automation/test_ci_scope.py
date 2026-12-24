@@ -19,6 +19,7 @@ if _AUTOMATION_DIR not in sys.path:
 from ci_scope_worker_plan_test import CiScopeWorkerPlanMixin  # noqa: E402
 from harness_helpers import git as _harness_git, write_executable  # noqa: E402
 from ci_scope_conformance_test import BASE_LINUX_GATE_ENV, CiScopeConformanceMixin, assert_docs_static_workflow_contract, docs_static_linux_gate_cases  # noqa: E402
+from ci_scope_pulumi_test import LINUX_GATE_BASE_ENV, PulumiCiScopeMixin  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 # Resolve bash through PATH: on Windows a bare "bash" resolves to System32 (WSL), which cannot read C:/ paths.
@@ -45,8 +46,8 @@ _CLASSIFY_WORKER_SCRIPT = (
     '  mode="$_req_mode"; _input=""; _i=0\n'
     '  while (( _i < _req_n )); do IFS= read -r _line; (( _i == 0 )) && _input="$_line" || _input+=$'"'"'\\n'"'"'"$_line"; _i=$(( _i + 1 )); done\n'
     '  classify_paths "$_input"\n'
-    '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndocs_static=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\nverify_proof_action=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
-    '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$docs_static" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$tier" "$affected_crates"\n'
+    '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\nconformance_static=%s\\ndocs_static=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\nverify_proof_action=%s\\npulumi=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
+    '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$docs_static" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$verify_proof_action" "$pulumi" "$tier" "$affected_crates"\n'
     "done\n"
 )
 
@@ -133,7 +134,7 @@ def expected_check_outputs(
     shutil.which("git") and shutil.which("bash"),
     "ci-scope.sh tests need git and bash",
 )
-class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.TestCase):
+class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScopeMixin, unittest.TestCase):
     _template_tmp: tempfile.TemporaryDirectory[str]
     _template_repo: Path
     _template_head_sha: str
@@ -1596,6 +1597,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                     "test_ci_scope",
                     "test_configure_windows_lld_link",
                     "test_docs_static_scope",
+                    "test_gha_sccache_and_scoped_caches",
                     "test_required_checks",
                     "test_workflow_cache_keys",
                     "test_workflow_concurrency",
@@ -1627,21 +1629,11 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
                 ["scripts/check.sh"],
-                [
-                    "test_check_static_workers",
-                    "test_generate_firewall_graph",
-                    "test_githooks",
-                    "test_sparse_registry_config",
-                ],
+                ["test_check_debuginfo", "test_check_static_workers", "test_generate_firewall_graph", "test_gha_sccache_and_scoped_caches", "test_githooks", "test_sparse_registry_config"],
             ),
             (
                 ["scripts/check.ps1"],
-                [
-                    "test_check_ps1",
-                    "test_check_static_workers",
-                    "test_generate_firewall_graph",
-                    "test_sparse_registry_config",
-                ],
+                ["test_check_debuginfo", "test_check_ps1", "test_check_static_workers", "test_generate_firewall_graph", "test_sparse_registry_config"],
             ),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
@@ -1654,7 +1646,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
             (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_prune_target_cache"]),
             (["scripts/prune_target_cache_units.py"], ["test_check_ps1", "test_prune_target_cache"]),
-            (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
+            (["scripts/prune-gha-target-caches.py"], ["test_gha_sccache_and_scoped_caches", "test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
             (["scripts/automation/pr_brief.py"], ["test_preflight"]),
             (["scripts/automation/review_check.py"], ["test_preflight"]),
@@ -1663,7 +1655,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
             (["scripts/automation/resolve_registry.py"], ["test_resolve_registry"]),
             (["scripts/automation/stitch_snapshot.py"], ["test_stitch_snapshot"]),
             (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
-            (["scripts/sccache-probe.sh"], ["test_ci_runner"]),
+            (["scripts/sccache-probe.sh"], ["test_ci_runner", "test_gha_sccache_and_scoped_caches"]),
             (["actions/setup-rust-toolchain/action.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
             (["actions/cargo-registry-cache/action.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
             (["actions/configure-windows-lld-link/action.yml"], ["test_configure_windows_lld_link"]),
@@ -3053,7 +3045,7 @@ elif "files" in payload:
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
 
-        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_e5"):
+        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_refusals", "linux_e5"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
@@ -3260,6 +3252,7 @@ elif "files" in payload:
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
+                "LINUX_REFUSALS_RESULT": "skipped",
                 "LINUX_E5_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
@@ -3279,6 +3272,7 @@ elif "files" in payload:
                 LINUX_STATIC_RESULT="success",
                 LINUX_SECONDARY_RESULT="success",
                 LINUX_SHARD_RESULT="success",
+                LINUX_REFUSALS_RESULT="success",
                 LINUX_E5_RESULT="success",
             )
             base_env.update(overrides)
@@ -3309,11 +3303,7 @@ elif "files" in payload:
             ("rust_ready_pr_fails_when_automation_fails", rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
         ]
 
-        self.run_gate_script_cases(
-            gate_script, cases,
-            base_env=BASE_LINUX_GATE_ENV,
-            use_github_output=True, subtest_key="case",
-        )
+        self.run_gate_script_cases(gate_script, cases, base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV}, use_github_output=True, subtest_key="case")
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -3930,97 +3920,52 @@ elif "files" in payload:
             for line in linux_gate_match.group(1).splitlines()
         )
 
+        base_linux_env = {
+            "SCOPE_RESULT": "success",
+            "SCOPE_SKIP": "false",
+            "SCOPE_LINUX_RUST": "true",
+            "SCOPE_ACTIONS": "false",
+            "SCOPE_SIGN_ACTION": "false",
+            "SCOPE_FAULT": "false",
+            "SCOPE_NO_DEFAULT": "false",
+            "SCOPE_E5": "false",
+            "LINUX_SECONDARY_LANES": "[]",
+            "LINUX_AUTOMATION_RESULT": "success",
+            "LINUX_BUILD_RESULT": "success",
+            "LINUX_STATIC_RESULT": "success",
+            "LINUX_SECONDARY_RESULT": "skipped",
+            "LINUX_SHARD_RESULT": "success",
+            "LINUX_REFUSALS_RESULT": "success",
+            "LINUX_SIGN_ACTION_RESULT": "skipped",
+            "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+        }
         linux_cases = (
             (
                 "all_secondary_disabled_and_skipped_passes_without_verify",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "SCOPE_FAULT": "false",
-                    "SCOPE_NO_DEFAULT": "false",
-                    "SCOPE_E5": "false",
-                    "LINUX_SECONDARY_LANES": "[]",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
+                dict(base_linux_env),
                 0,
                 "verify=false",
             ),
             (
                 "e5_only_succeeds_without_four_lane_verify",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "SCOPE_FAULT": "false",
-                    "SCOPE_NO_DEFAULT": "false",
-                    "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": "[]",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_E5_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
+                {**base_linux_env, "SCOPE_E5": "true", "LINUX_E5_RESULT": "success"},
                 0,
                 "verify=false",
             ),
             (
                 "e5_enabled_but_linux_e5_skipped_fails",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "SCOPE_FAULT": "false",
-                    "SCOPE_NO_DEFAULT": "false",
-                    "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": "[]",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_E5_RESULT": "skipped",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
+                {**base_linux_env, "SCOPE_E5": "true", "LINUX_E5_RESULT": "skipped"},
                 1,
                 None,
             ),
             (
                 "fault_and_no_default_enabled_verifies_evidence",
                 {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
+                    **base_linux_env,
                     "SCOPE_FAULT": "true",
                     "SCOPE_NO_DEFAULT": "true",
-                    "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection"]',
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "success",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
@@ -4042,6 +3987,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4066,6 +4012,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4090,6 +4037,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4114,6 +4062,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "failure",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4140,6 +4089,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4166,6 +4116,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4192,6 +4143,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4203,7 +4155,7 @@ elif "files" in payload:
 
         self.run_gate_script_cases(
             linux_gate_script, list(linux_cases),
-            base_env=BASE_LINUX_GATE_ENV,
+            base_env={**BASE_LINUX_GATE_ENV, **LINUX_GATE_BASE_ENV},
             use_github_output=True, subtest_key="linux_gate_case",
         )
 
@@ -4654,7 +4606,7 @@ elif "files" in payload:
         static_script_paths = (
             "scripts/check_fmt.py",
             "scripts/test_check_fmt.py",
-            "scripts/check-legacy-names.py",
+            "scripts/naming-guard.py", "scripts/naming-guard-baseline.json",
             "scripts/check-no-path-attrs.py",
             "scripts/check-wildcard-reexports.py",
             "scripts/check-file-size-ratchet.py",
@@ -4685,7 +4637,7 @@ elif "files" in payload:
                 out_codeql = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
                 self.assertEqual((out_codeql["static_scripts"], out_codeql["rust"]), ("true", "false"))
 
-        # All 20 non-Rust paths and 12 static scripts must remain allowlisted in ci-scope-graph.py
+        # All 20 non-Rust paths and 13 static scripts must remain allowlisted in ci-scope-graph.py
         # when paired with a crate-local change that needs no secondary lanes.
         for path in (*non_rust_paths, *static_script_paths):
             with self.subTest(graph_allowlist_path=path):
@@ -4870,9 +4822,9 @@ elif "files" in payload:
                 self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
 
-    def test_prebuilt_shards_gate_toolchain_to_shard_one_and_probe_cargo_nextest_directly(self) -> None:
+    def test_prebuilt_shards_skip_toolchain_and_probe_cargo_nextest_directly(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        for job_name in ("linux_shard", "windows_shard"):
+        for job_name in ("linux_shard", "linux_refusals", "windows_shard"):
             with self.subTest(job=job_name):
                 job_match = re.search(
                     rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
@@ -4882,21 +4834,17 @@ elif "files" in payload:
                 self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
                 assert job_match is not None
                 job_body = job_match.group(1)
-                if job_name == "linux_shard":
-                    self.assertIn(
-                        "      - name: Setup pinned Rust toolchain\n"
-                        "        if: matrix.shard == 1\n"
-                        "        uses: ./actions/setup-rust-toolchain",
-                        job_body,
-                    )
-                else:
-                    self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
+                self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
                 self.assertNotIn("Swatinem/rust-cache", job_body)
                 self.assertIn(
                     'if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest ',
                     job_body,
                 )
                 self.assertNotIn("cargo nextest --version", job_body)
+
+    def test_secondary_jobs_restore_cargo_nextest_cache_before_probing(self) -> None:
+        import test_workflow_cache_keys  # noqa: E402
+        test_workflow_cache_keys.assert_secondary_jobs_restore_cargo_nextest_cache(self)
 
     def test_setup_rust_toolchain_action_unified_bash_contract(self) -> None:
         action_text = (ROOT / "actions" / "setup-rust-toolchain" / "action.yml").read_text(encoding="utf-8")
@@ -4947,11 +4895,40 @@ elif "files" in payload:
 
     def test_cargo_registry_cache_action_and_consumer_contract(self) -> None:
         self.assertTrue((ROOT / "actions" / "cargo-registry-cache" / "action.yml").is_file())
-        automation_dir = str(ROOT / "scripts" / "automation")
-        if automation_dir not in sys.path:
-            sys.path.insert(0, automation_dir)
         import test_workflow_cache_keys  # noqa: E402
         test_workflow_cache_keys.assert_cargo_registry_cache_contract(self)
+
+    def test_ignore_and_spannercgignore_route_to_navigation_hygiene_without_rust(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts" / "automation"))
+        import run_tests
+
+        for path in (".ignore", ".spannercgignore"):
+            with self.subTest(path=path):
+                for mode in ("check", "codeql"):
+                    parsed = self.run_classify_stdin(
+                        f"{path}\n", mode=mode, include_metadata=True
+                    )
+                    self.assertEqual(parsed["rust"], "false")
+                    self.assertEqual(parsed["linux_rust"], "false")
+                    self.assertEqual(parsed["windows_rust"], "false")
+                    self.assertEqual(parsed["deps"], "false")
+                    self.assertEqual(parsed["automation"], "true")
+                    self.assertEqual(parsed["tier"], "automation")
+
+                selected = run_tests.select_modules_for_paths([path])
+                self.assertEqual(selected, ["test_agent_navigation_hygiene"])
+
+                graph_proc = subprocess.run(
+                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
+                    input=f"{path}\n",
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(
+                    parse_kv(graph_proc.stdout),
+                    {"fault": "false", "no_default": "false", "e5": "false"},
+                )
 
 
 if __name__ == "__main__":

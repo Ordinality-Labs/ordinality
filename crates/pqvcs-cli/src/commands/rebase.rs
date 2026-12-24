@@ -59,7 +59,7 @@ pub struct RebaseArgs {
     )]
     pub destination: Vec<String>,
     /// Allow rebase during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Show what rebase would change without modifying the repository or working copy.
     #[arg(short = 'n', long)]
@@ -222,6 +222,7 @@ fn rebase_dry_run(args: &RebaseArgs, ctx: &RunContext) -> Result<(), CliError> {
             state.overlay,
             &plan.old_wc_tree,
             &plan.new_wc_tree,
+            ctx.presentation().style(),
         )?);
         write_stdout(&out)
     })

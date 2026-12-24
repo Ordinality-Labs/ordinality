@@ -20,6 +20,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
+use crate::term::Style;
 use crate::wc::overlay::ScanOverlayStore;
 use crate::wc::scan::scan_revision_with_store;
 use crate::wc::tree::TreeCache;
@@ -93,6 +94,7 @@ pub(crate) fn render_wc_diff(
     store: &dyn ObjectStore,
     from: &ObjectId,
     to: &ObjectId,
+    style: Style,
 ) -> Result<String, CliError> {
     let mut cache = TreeCache::new(store);
     let diff = cache.diff_trees(from, to)?;
@@ -105,15 +107,18 @@ pub(crate) fn render_wc_diff(
         match (&change.old, &change.new) {
             (Some(_), Some(_)) => {
                 reverts = reverts.saturating_add(1);
-                let _ = writeln!(out, "revert {}", escape(path));
+                let escaped = escape(path);
+                let _ = writeln!(out, "{} {escaped}", style.modified("revert"));
             }
             (Some(_), None) => {
                 removes = removes.saturating_add(1);
-                let _ = writeln!(out, "remove {}", escape(path));
+                let escaped = escape(path);
+                let _ = writeln!(out, "{} {escaped}", style.deleted("remove"));
             }
             (None, Some(_)) => {
                 restores = restores.saturating_add(1);
-                let _ = writeln!(out, "restore {}", escape(path));
+                let escaped = escape(path);
+                let _ = writeln!(out, "{} {escaped}", style.added("restore"));
             }
             (None, None) => continue,
         }
@@ -121,7 +126,7 @@ pub(crate) fn render_wc_diff(
 
     let total = reverts.saturating_add(removes).saturating_add(restores);
     if total == 0 {
-        let _ = writeln!(out, "no working-copy path changes");
+        let _ = writeln!(out, "{}", style.dim("no working-copy path changes"));
     } else {
         let _ = writeln!(
             out,
@@ -139,9 +144,10 @@ pub(crate) fn render_dry_run_preview(
     header: &str,
     from: &ObjectId,
     to: &ObjectId,
+    style: Style,
 ) -> Result<String, CliError> {
     let mut out = String::new();
-    let _ = writeln!(out, "{header}");
-    out.push_str(&render_wc_diff(store, from, to)?);
+    let _ = writeln!(out, "{}", style.header(header));
+    out.push_str(&render_wc_diff(store, from, to, style)?);
     Ok(out)
 }

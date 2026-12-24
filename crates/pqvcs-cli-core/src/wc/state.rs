@@ -65,8 +65,16 @@ pub mod reason {
 }
 
 /// How far a record's written time must be past a file's modification time
-/// before Snapshot trusts the record without reading the file (Requirement 8.7).
+/// before Snapshot trusts the record without reading the file when strong
+/// sub-second fingerprint metadata is unavailable (Requirement 8.7).
 pub const FAST_PATH_MARGIN_NS: u64 = 2_000_000_000;
+
+/// Minimum margin (1 ms) that `written_ms` must be past both `mtime_ns` and
+/// `ctime_ns` before Snapshot trusts a matching sub-second Unix
+/// [`WcFingerprint`] without reading the file.
+pub const FINGERPRINT_FAST_PATH_MARGIN_NS: u64 = 1_000_000;
+
+const NANOS_PER_SEC: u64 = 1_000_000_000;
 
 /// A Tree_Entry without its name: what a path holds in a Tree.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -363,10 +371,10 @@ impl WcState {
         let bytes = match fs::read(file) {
             Ok(b) => b,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_err(file, e)),
+            Err(e) => return Err(CliError::io(file, e)),
         };
         let mut state = Self::decode(&bytes).map_err(|e| {
-            io_err(
+            CliError::io(
                 file,
                 io::Error::new(io::ErrorKind::InvalidData, format!("corrupt wc-state: {e}")),
             )
@@ -382,8 +390,8 @@ impl WcState {
                     Ok(Some((len, frames))) => (true, len, frames),
                     Ok(None) => (false, 0, 0),
                     Err(e) => {
-                        return Err(io_err(
-                            &jpath,
+                        return Err(CliError::io(
+                            jpath.as_path(),
                             io::Error::new(
                                 io::ErrorKind::InvalidData,
                                 format!("corrupt wc-state journal: {e}"),
@@ -393,7 +401,7 @@ impl WcState {
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => (false, 0, 0),
-            Err(e) => return Err(io_err(&jpath, e)),
+            Err(e) => return Err(CliError::io(jpath, e)),
         };
 
         state.journal_meta = Some(JournalMeta {
@@ -428,7 +436,7 @@ impl WcState {
         let target = dir.join(FILE_NAME);
         let (temp, mut file) =
             temp_name::create_temp_file(dir, |suffix| format!("{FILE_NAME}.tmp-{suffix}"))
-                .map_err(|(path, source)| io_err(&path, source))?;
+                .map_err(|(path, source)| CliError::io(path, source))?;
         let written = file.write_all(&bytes).and_then(|()| file.sync_all());
         drop(file);
         let renamed =
@@ -436,13 +444,13 @@ impl WcState {
         if let Err(e) = renamed {
             // Best effort: the temporary file is ours and useless now.
             let _ = fs::remove_file(&temp);
-            return Err(io_err(&target, e));
+            return Err(CliError::io(target, e));
         }
         let jpath = dir.join(JOURNAL_FILE_NAME);
         match fs::remove_file(&jpath) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io_err(&jpath, e)),
+            Err(e) => return Err(CliError::io(jpath, e)),
         }
         flush_dir(dir)?;
         Ok(JournalMeta {
@@ -487,7 +495,7 @@ impl WcState {
                 Ok(mut file) => {
                     file.write_all(&frame)
                         .and_then(|()| file.sync_data())
-                        .map_err(|e| io_err(&jpath, e))?;
+                        .map_err(|e| CliError::io(jpath.as_path(), e))?;
                     self.journal_meta = Some(JournalMeta {
                         journal_exists: true,
                         journal_len: meta.journal_len.saturating_add(frame.len() as u64),
@@ -501,7 +509,7 @@ impl WcState {
                     self.journal_meta = Some(self.save_base_to(dir)?);
                     return Ok(());
                 }
-                Err(e) => return Err(io_err(&jpath, e)),
+                Err(e) => return Err(CliError::io(jpath, e)),
             }
         }
         // Creating a new journal file: write header + first frame to a staging
@@ -509,7 +517,7 @@ impl WcState {
         let header = encode_header(meta.base_len, meta.base_written_ms, meta.base_crc32c);
         let (temp, mut file) =
             temp_name::create_temp_file(dir, |suffix| format!("{JOURNAL_FILE_NAME}.tmp-{suffix}"))
-                .map_err(|(path, source)| io_err(&path, source))?;
+                .map_err(|(path, source)| CliError::io(path, source))?;
         let written = file
             .write_all(&header)
             .and_then(|()| file.write_all(&frame))
@@ -519,7 +527,7 @@ impl WcState {
             written.and_then(|()| pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &jpath));
         if let Err(e) = renamed {
             let _ = fs::remove_file(&temp);
-            return Err(io_err(&jpath, e));
+            return Err(CliError::io(jpath, e));
         }
         flush_dir(dir)?;
         self.journal_meta = Some(JournalMeta {
@@ -532,23 +540,69 @@ impl WcState {
     }
 
     /// Whether `rec` may be trusted without reading the file at `written_ms`,
-    /// given the file's current `size` and `mtime_ns` (Requirement 8.7).
-    pub fn is_fresh_at(written_ms: u64, rec: &WcRecord, size: u64, mtime_ns: u64) -> bool {
-        let taken = written_ms.checked_mul(1_000_000);
-        let needed = rec.mtime_ns.checked_add(FAST_PATH_MARGIN_NS);
-        rec.size == size
-            && rec.mtime_ns == mtime_ns
-            && rec.mtime_ns != 0
-            && matches!((taken, needed), (Some(t), Some(n)) if t >= n)
+    /// given the file's current `size`, `mtime_ns`, and platform
+    /// [`WcFingerprint`] (Requirement 8.7).
+    ///
+    /// On Unix with sub-second timestamps, a matching [`WcFingerprint::Unix`]
+    /// (`dev`, `ino`, `ctime_ns`, `mode`) allows trusting the record once
+    /// `written_ms` is at least [`FINGERPRINT_FAST_PATH_MARGIN_NS`] past both
+    /// `mtime_ns` and `ctime_ns`. When either fingerprint is absent, or when
+    /// timestamps have coarse whole-second granularity (`mtime_ns` and
+    /// `ctime_ns` are both whole seconds), this falls back to
+    /// [`FAST_PATH_MARGIN_NS`]. A mismatched fingerprint is never trusted.
+    pub fn is_fresh_at(
+        written_ms: u64,
+        rec: &WcRecord,
+        size: u64,
+        mtime_ns: u64,
+        fingerprint: Option<WcFingerprint>,
+    ) -> bool {
+        if rec.size != size || rec.mtime_ns != mtime_ns || rec.mtime_ns == 0 {
+            return false;
+        }
+        let Some(taken) = written_ms.checked_mul(1_000_000) else {
+            return false;
+        };
+        match (rec.fingerprint, fingerprint) {
+            (Some(recorded), Some(current)) => {
+                if recorded != current {
+                    return false;
+                }
+                match recorded {
+                    WcFingerprint::Unix { ctime_ns, .. }
+                        if ctime_ns != 0
+                            && (!rec.mtime_ns.is_multiple_of(NANOS_PER_SEC)
+                                || !ctime_ns.is_multiple_of(NANOS_PER_SEC)) =>
+                    {
+                        let latest = rec.mtime_ns.max(ctime_ns);
+                        latest
+                            .checked_add(FINGERPRINT_FAST_PATH_MARGIN_NS)
+                            .is_some_and(|needed| taken >= needed)
+                    }
+                    _ => rec
+                        .mtime_ns
+                        .checked_add(FAST_PATH_MARGIN_NS)
+                        .is_some_and(|needed| taken >= needed),
+                }
+            }
+            (None, _) | (_, None) => rec
+                .mtime_ns
+                .checked_add(FAST_PATH_MARGIN_NS)
+                .is_some_and(|needed| taken >= needed),
+        }
     }
 
     /// Whether `rec` may be trusted without reading the file, given the
-    /// file's current `size` and `mtime_ns`: they equal the record's, the
-    /// modification time is known, and the cache was taken at least
-    /// [`FAST_PATH_MARGIN_NS`] after it (Requirement 8.7). The caller also
-    /// compares the kind.
-    pub fn is_fresh(&self, rec: &WcRecord, size: u64, mtime_ns: u64) -> bool {
-        Self::is_fresh_at(self.written_ms, rec, size, mtime_ns)
+    /// file's current `size`, `mtime_ns`, and platform [`WcFingerprint`]
+    /// (Requirement 8.7). The caller also compares the kind.
+    pub fn is_fresh(
+        &self,
+        rec: &WcRecord,
+        size: u64,
+        mtime_ns: u64,
+        fingerprint: Option<WcFingerprint>,
+    ) -> bool {
+        Self::is_fresh_at(self.written_ms, rec, size, mtime_ns, fingerprint)
     }
 }
 
@@ -769,13 +823,6 @@ fn decode_state(
         },
         _ => return Err(bad()),
     })
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(any(test, debug_assertions))]

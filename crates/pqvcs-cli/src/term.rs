@@ -73,6 +73,8 @@ pub struct Presentation {
     pub time: TimeFormat,
     /// Whether machine-readable JSON output (`--json`) is active.
     pub json: bool,
+    /// Whether human-readable success output is suppressed (`-q`/`--quiet`).
+    pub quiet: bool,
 }
 
 impl Presentation {
@@ -83,6 +85,7 @@ impl Presentation {
             pager: false,
             time: TimeFormat::Utc,
             json: false,
+            quiet: false,
         }
     }
 
@@ -93,6 +96,7 @@ impl Presentation {
             pager: false,
             time: TimeFormat::Utc,
             json: true,
+            quiet: false,
         }
     }
 
@@ -187,7 +191,17 @@ impl Presentation {
             pager: pager_enabled,
             time: time_format,
             json: false,
+            quiet: false,
         }
+    }
+
+    /// Sets whether human-readable success output is suppressed (`-q`/`--quiet`).
+    pub const fn with_quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        if quiet {
+            self.pager = false;
+        }
+        self
     }
 
     /// Returns a [`Style`] handle matching this presentation's color setting.
@@ -301,6 +315,11 @@ impl Style {
         self.paint("32", text)
     }
 
+    /// Intraline emphasis for changed tokens on added diff lines (bold reverse green).
+    pub fn added_emphasis(self, text: &str) -> String {
+        self.paint("1;7;32", text)
+    }
+
     /// Modified file status marker (yellow).
     pub fn modified(self, text: &str) -> String {
         self.paint("33", text)
@@ -309,6 +328,11 @@ impl Style {
     /// Deleted file status marker (red).
     pub fn deleted(self, text: &str) -> String {
         self.paint("31", text)
+    }
+
+    /// Intraline emphasis for changed tokens on deleted diff lines (bold reverse red).
+    pub fn deleted_emphasis(self, text: &str) -> String {
+        self.paint("1;7;31", text)
     }
 
     /// Kind-changed file status marker (magenta).
@@ -573,11 +597,24 @@ pub(crate) fn print_direct(text: &str) -> Result<(), CliError> {
     }
 }
 
+/// Writes human-readable `text` directly to standard output unless
+/// `presentation.quiet` is enabled. A closed pipe (`BrokenPipe`) ends the
+/// output quietly.
+pub(crate) fn print_human(text: &str, presentation: Presentation) -> Result<(), CliError> {
+    if presentation.quiet {
+        return Ok(());
+    }
+    print_direct(text)
+}
+
 /// Writes `text` through a pager when `presentation.pager` is true and a pager
 /// command can be resolved and spawned; otherwise falls back cleanly to direct
-/// standard output.
+/// standard output. Suppressed when `presentation.quiet` is true.
 pub(crate) fn print_paged(text: &str, presentation: Presentation) -> Result<(), CliError> {
-    if text.is_empty() || !presentation.pager {
+    if presentation.quiet || text.is_empty() {
+        return Ok(());
+    }
+    if !presentation.pager {
         return print_direct(text);
     }
     let Some((program, args)) = resolve_pager_command() else {

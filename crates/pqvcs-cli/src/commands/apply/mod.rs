@@ -77,7 +77,7 @@ pub struct ApplyArgs {
     #[arg(long, requires = "save")]
     pub no_verify: bool,
     /// Allow apply during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Patch file(s) to apply (`-` or omitted reads standard input).
     #[arg(value_name = "PATCH")]
@@ -161,7 +161,7 @@ pub fn apply(args: &ApplyArgs, ctx: &RunContext) -> Result<(), CliError> {
             eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
-            if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
+            if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
                 let repo_root = repo.root().to_path_buf();
                 let config = repo.config().clone();
                 drop(repo);

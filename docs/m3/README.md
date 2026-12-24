@@ -35,7 +35,7 @@ To keep Git out of a new repository, run:
 ord init --no-git
 ```
 
-### `ord git <colocate | sync | mapping>`
+### `ord git <colocate | sync | fetch | push | lfs | submodule | mapping>`
 
 The `ord git` subcommands manage and inspect the colocated Git bridge:
 
@@ -50,6 +50,25 @@ The `ord git` subcommands manage and inspect the colocated Git bridge:
   ```console
   ord git sync
   ```
+
+- `ord git fetch [--prune] [--all | <remote>] [<refspec>...]`: fetches from a Git remote (or all configured remotes with `--all`, mutually exclusive with `<remote>`) and immediately imports and synchronizes remote-tracking refs into Ordinality (exclusive write lock). Pass `--prune` to remove remote-tracking references that no longer exist on the remote:
+
+  ```console
+  ord git fetch
+  ord git fetch --prune origin
+  ord git fetch --all
+  ```
+
+- `ord git push [--stack [--include-trunk]] [--force] [-u | --set-upstream] [-n | --dry-run] [--no-verify] [<remote>] [<refspec>...]`: exports local changes, pushes to a Git remote (defaulting to the branch's configured remote or `origin`), and synchronizes updated remote-tracking refs into Ordinality (exclusive write lock). Pass `--stack` to push all local branches in the current stack using `--force-with-lease` (mutually exclusive with `<refspec>...`; `--include-trunk` requires `--stack`), `--force` to force-update safely with `--force-with-lease`, `-u` / `--set-upstream` to set upstream tracking, `-n` / `--dry-run` to preview without pushing, or `--no-verify` to skip repository `pre-push` hooks (allowed for human device signers only; refused in `ord agent` runs):
+
+  ```console
+  ord git push
+  ord git push -u origin main
+  ord git push --stack --dry-run
+  ```
+
+- `ord git lfs <pull | fetch | push | checkout | status> [<args>...]`: delegates Git LFS operations to `git lfs` and keeps Ordinality synchronized after working-tree updates.
+- `ord git submodule <init | update | sync | status | add> [<args>...]`: delegates Git submodule operations to `git submodule` and keeps Ordinality synchronized afterward.
 
 - `ord git mapping [--json]`: lists every Git commit recorded in the replayed bridge mapping with its corresponding `ord` revision, sorted as `<Git_ID> <Revision>` lines (including commits from older and undone exports and imports). It opens the repository under a shared read lock (`LockMode::Read`), takes no snapshot, and never reads `.git`. Pass `--json` to emit the `ordinality.cli.v1` JSON envelope with `data.entries` (`[{"git":"<hex>","revision":"<revision>"}]`):
 
@@ -83,7 +102,7 @@ Before the index is reset, staged content that is neither the old `HEAD` nor the
 
 The exported commit has Git's configured author and committer when they exist. Otherwise it uses a `ord` identity derived from the signing key. It records the change time in UTC and carries the change ID in a `ord-change` header. The commit message is the change description.
 
-`ord` manages only local branch refs, its parked refs, and `HEAD`. It does not manage tags, remote-tracking refs, notes, the stash, or other refs. A `git push`, `git fetch` or `git pull` is still Git's own operation; `ord` does not contact a remote.
+`ord` synchronizes local branch refs (`refs/heads/*`), lightweight tags (`refs/tags/*`, managed with `ord tag`), remote-tracking refs (`refs/remotes/*`), its parked refs (`refs/ord/parked/*`), and `HEAD`. It does not manage Git notes, the stash, or other custom refs. Ordinary `ord` commands remain offline; `ord` contacts a Git remote only when you explicitly run remote-facing subcommands such as `ord git fetch`, `ord git push`, `ord git lfs <pull|fetch|push>`, or `ord git submodule <update|add>` (and you can still run `git fetch`, `git push`, or `git pull` directly and sync afterward).
 
 If a Git command used by Export fails, `ord` reports the Git command, exit status and error output. The sync point is not advanced, so the next command retries. Wait for any other Git process to finish, then run:
 
