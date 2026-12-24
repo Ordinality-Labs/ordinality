@@ -235,7 +235,18 @@ fn hydrate_service_from_store<S>(
 where
     S: HostedStateStore + pqvcs_server_hosted::hosted_archive::HostedArchiveStore,
 {
-    match store.load_journal(subject)? {
+    let min_sequence = match store.load(subject)? {
+        Some(head) if head.bytes.starts_with(LIFECYCLE_JOURNAL_HEAD_TAG) => {
+            let (checkpoint_seq, entry_count, _) = parse_lifecycle_journal_head(&head.bytes)?;
+            if entry_count == 0 {
+                0
+            } else {
+                checkpoint_seq
+            }
+        }
+        Some(_) | None => 0,
+    };
+    match store.load_journal_from(subject, min_sequence)? {
         None => {
             let mut service = HostedArchiveService::new();
             service.enable_delta_capture();
@@ -903,3 +914,6 @@ where
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -43,6 +43,8 @@ use pqvcs_wire::sha384;
 #[cfg(feature = "postgres")]
 mod export_batch;
 #[cfg(feature = "postgres")]
+mod journal;
+#[cfg(feature = "postgres")]
 mod pool;
 #[cfg(feature = "postgres")]
 use pool::{ConnectionPool, DurableTx, PgBackend, PoolSettings, PooledClient};
@@ -1088,6 +1090,21 @@ pub trait HostedStateStore {
     /// Loads the subject head row and all append-only journal entries in
     /// ascending sequence order.
     fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure>;
+    /// Loads the subject head row and append-only journal entries with
+    /// `sequence >= min_sequence` in ascending sequence order.
+    fn load_journal_from(
+        &mut self,
+        subject: &[u8],
+        min_sequence: u64,
+    ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        let Some(mut snapshot) = self.load_journal(subject)? else {
+            return Ok(None);
+        };
+        snapshot
+            .entries
+            .retain(|entry| entry.sequence >= min_sequence);
+        Ok(Some(snapshot))
+    }
     /// Atomically advances the subject head revision and writer fence while
     /// appending one event row to the subject journal, plus mandatory audit
     /// and outbox rows, in one durable transaction.
@@ -1278,36 +1295,14 @@ impl HostedStateStore for PgHostedStore {
         })
     }
     fn load_journal(&mut self, subject: &[u8]) -> Result<Option<JournalSnapshot>, StorageFailure> {
-        check_record(subject)?;
-        let mut fresh = self.checkout()?;
-        let head_row = fresh.query_opt(
-            "SELECT revision,fence,state FROM pqvcs_hosted_store.state WHERE scope_key=$1 AND subject=$2",
-            &[&&self.scope_key[..], &subject],
-        )?;
-        let entry_rows = fresh.query(
-            "SELECT sequence,payload FROM pqvcs_hosted_store.journal WHERE scope_key=$1 AND subject=$2 ORDER BY sequence ASC",
-            &[&&self.scope_key[..], &subject],
-        )?;
-        let Some(head_row) = head_row else {
-            return if entry_rows.is_empty() {
-                Ok(None)
-            } else {
-                Err(CORRUPT)
-            };
-        };
-        let head = StateSnapshot {
-            revision: decode_u64(&head_row.get::<_, Vec<u8>>(0))?,
-            fence: FenceToken::new(decode_u64(&head_row.get::<_, Vec<u8>>(1))?),
-            bytes: head_row.get(2),
-        };
-        let mut entries = Vec::with_capacity(entry_rows.len());
-        for row in entry_rows {
-            entries.push(JournalEntry {
-                sequence: decode_u64(&row.get::<_, Vec<u8>>(0))?,
-                payload: row.get(1),
-            });
-        }
-        Ok(Some(JournalSnapshot { head, entries }))
+        self.load_journal_impl(subject)
+    }
+    fn load_journal_from(
+        &mut self,
+        subject: &[u8],
+        min_sequence: u64,
+    ) -> Result<Option<JournalSnapshot>, StorageFailure> {
+        self.load_journal_from_impl(subject, min_sequence)
     }
     fn append_journal(
         &mut self,
@@ -1961,3 +1956,6 @@ fn decode_chunked_export_manifest(bytes: &[u8]) -> Result<ChunkedExportManifest,
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod journal_tests;
