@@ -63,6 +63,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_concurrency",
     ),
     ".github/workflows/bencher.yml": (
+        "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
@@ -105,6 +106,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/naming-guard.py": ("test_naming_guard", "test_githooks"),
     "scripts/naming-guard-baseline.json": ("test_naming_guard",),
     "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
+    "scripts/prune_target_cache_units.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),

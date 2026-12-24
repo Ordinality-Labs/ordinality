@@ -1,4 +1,5 @@
-"""HTML accessibility parsers and checks for docs/prototypes/prototype_audit.py."""
+#!/usr/bin/env python3
+"""Accessibility HTML parsers and audit helpers for 1280px Ordinality prototypes."""
 
 from __future__ import annotations
 
