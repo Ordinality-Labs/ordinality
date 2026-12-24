@@ -71,6 +71,7 @@ mod backend_cli_sign;
 mod backend_cli_verify;
 mod backend_cli_version;
 mod backend_prop_keystore;
+mod cold_start_entropy;
 mod format_doc;
 mod prop_display;
 mod scaffold;

@@ -1,3 +1,11 @@
 # Fast linking with mold on x86-64 Linux is enabled dynamically via
 # CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS in Containerfile, CI workflows,
 # and scripts/check.sh when mold is installed, so hosts without mold still build.
+
+[env]
+# Disable AWS-LC's unoptimized (-O0) CPU jitter entropy initialization in
+# non-FIPS workspace builds so cold CLI invocations (pqvcs-sign, ord) seed
+# AWS-LC's DRBG from the OS CSPRNG plus hardware RNG (RDRAND/RNDR) instead of
+# stalling 60-83 ms on startup. Omitting `force = true` allows callers to
+# override with `AWS_LC_SYS_NO_JITTER_ENTROPY=0` in their environment.
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
