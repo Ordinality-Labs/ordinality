@@ -11,7 +11,7 @@ pub use pqvcs_cli_inspect::commands::{
     status, tag, verify, version, who,
 };
 pub use pqvcs_cli_mutate::commands::{
-    apply, duplicate, init, merge, rebase, redo, resolve, restore,
+    abandon, apply, describe, duplicate, init, merge, rebase, redo, resolve, restore, split, squash,
 };
 pub use pqvcs_cli_proof::commands::{proof_create, proof_protect, proof_show, proof_verify};
 pub use pqvcs_cli_rehearse::commands::rehearse;

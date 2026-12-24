@@ -15,6 +15,7 @@ pub mod integrate;
 pub mod log_graph;
 pub mod log_helpers;
 pub mod mergetool;
+pub mod restore_paths;
 pub mod save;
 pub mod undo;
 pub mod undo_common;

@@ -39,8 +39,8 @@
     "path": "Cargo.toml",
     "role": "shared-manifest",
     "required": true,
-    "bytes": 8374,
-    "sha384": "sha384:c92126bb7d079f68b82f0d1a18b2f6b57ea4711377ff9dbac6cc1d4fd8a2c438578408d13956c6fa374a63b7793ab0e1",
+    "bytes": 8450,
+    "sha384": "sha384:7c484c25e631e98686bf9c36085896fe8743a84db01ca4fac172b76e0ac9ee3a33001dd03b4a0bbaa3b8d92e19df8351",
     "notes": "workspace dependency pins, feature requests and workspace membership"
    },
    {
@@ -48,8 +48,8 @@
     "path": "Cargo.lock",
     "role": "lockfile",
     "required": true,
-    "bytes": 48398,
-    "sha384": "sha384:d09c934fd8c17db1ecc99f6d4114c4a1c62c5db2fe2bed7e843a322378511a08d2f40d98b9e9c5468a65046605ff0fce",
+    "bytes": 49119,
+    "sha384": "sha384:5061944302f376d2805c77a8c0df34693e0d38c646593c82e5f98ccd1d5fd12a65fb569da822146c691a7c75d0d759b6",
     "notes": "locked dependency resolution; any mutation requires integrator review"
    },
    {
@@ -66,8 +66,8 @@
     "path": "supply-chain/approved-graph.toml",
     "role": "approved-graph",
     "required": true,
-    "bytes": 44694,
-    "sha384": "sha384:9cc4cb01431be174478d9d1f0ed4461b3d0684365e2f4e867350d294fe2bb33f93b560d90e500caccbdc5b04893cf9a0",
+    "bytes": 44994,
+    "sha384": "sha384:3030f3fe0fbfc462942e49c2cce4e9e10797520ae883cea8b54057ae29b9c8544a5ae0151233e67d036c9971c0fb4ea8",
     "notes": "approved package/version/checksum/license/feature universe"
    },
    {
@@ -201,9 +201,27 @@
     "path": "crates/pqvcs-hosted-service/Cargo.toml",
     "role": "workspace-member-manifest",
     "required": true,
-    "bytes": 1739,
-    "sha384": "sha384:f42a1619d022397fc23942c8c871fd799e6b772a585e9836e722825e2ccfce9aad1384ed8db442269ede324b1d671e6a",
+    "bytes": 1497,
+    "sha384": "sha384:52124c88031fbe5253b0b8ae5314cabf79dbc7c834732a9b49fa23a24a77d19a69f7cdd25f357e9f442d4d84cff2dce1",
     "notes": "integrator-owned manifest for pqvcs-hosted-service"
+   },
+   {
+    "id": "manifest/pqvcs-m8-production-adapter",
+    "path": "crates/pqvcs-m8-production-adapter/Cargo.toml",
+    "role": "workspace-member-manifest",
+    "required": true,
+    "bytes": 999,
+    "sha384": "sha384:043fa94e8c1ac1d7268b5b7f9b8d665ac4386a88ea4ddf82aba8638f3f540ac8bc088dee3cb25489028e93af7b1517d5",
+    "notes": "integrator-owned manifest for pqvcs-m8-production-adapter"
+   },
+   {
+    "id": "manifest/pqvcs-m8-production-service",
+    "path": "crates/pqvcs-m8-production-service/Cargo.toml",
+    "role": "workspace-member-manifest",
+    "required": true,
+    "bytes": 1090,
+    "sha384": "sha384:4995878199d4a2c6551262b69251a8989632f600fefe181f81d7b1341e28140cffd859ee23426c5f9c245d77c1b72d0b",
+    "notes": "integrator-owned manifest for pqvcs-m8-production-service"
    },
    {
     "id": "manifest/pqvcs-nextest-adapter-common",
@@ -461,30 +479,30 @@
     "MIT",
     "Unicode-3.0"
    ],
-   "packageCount": 213,
+   "packageCount": 215,
    "pin": {
     "path": "supply-chain/approved-graph.toml",
-    "bytes": 44694,
-    "sha384": "sha384:9cc4cb01431be174478d9d1f0ed4461b3d0684365e2f4e867350d294fe2bb33f93b560d90e500caccbdc5b04893cf9a0"
+    "bytes": 44994,
+    "sha384": "sha384:3030f3fe0fbfc462942e49c2cce4e9e10797520ae883cea8b54057ae29b9c8544a5ae0151233e67d036c9971c0fb4ea8"
    }
   },
   "lockfile": {
    "path": "Cargo.lock",
    "formatVersion": 4,
-   "packageCount": 213,
+   "packageCount": 215,
    "registryPackageCount": 173,
    "pin": {
     "path": "Cargo.lock",
-    "bytes": 48398,
-    "sha384": "sha384:d09c934fd8c17db1ecc99f6d4114c4a1c62c5db2fe2bed7e843a322378511a08d2f40d98b9e9c5468a65046605ff0fce"
+    "bytes": 49119,
+    "sha384": "sha384:5061944302f376d2805c77a8c0df34693e0d38c646593c82e5f98ccd1d5fd12a65fb569da822146c691a7c75d0d759b6"
    }
   },
   "workspaceManifest": {
    "path": "Cargo.toml",
    "pin": {
     "path": "Cargo.toml",
-    "bytes": 8374,
-    "sha384": "sha384:c92126bb7d079f68b82f0d1a18b2f6b57ea4711377ff9dbac6cc1d4fd8a2c438578408d13956c6fa374a63b7793ab0e1"
+    "bytes": 8450,
+    "sha384": "sha384:7c484c25e631e98686bf9c36085896fe8743a84db01ca4fac172b76e0ac9ee3a33001dd03b4a0bbaa3b8d92e19df8351"
    }
   },
   "denyPolicy": {

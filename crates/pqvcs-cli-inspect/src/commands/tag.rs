@@ -1,6 +1,8 @@
 //! `ord tag {list, set, delete}`: lightweight tags stored in `View` and synced
 //! with colocated Git `refs/tags/*`.
 
+use std::fmt::Write as _;
+
 use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
@@ -10,9 +12,9 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
-use std::fmt::Write as _;
 
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
+use super::save::write_stdout;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -290,8 +292,4 @@ fn print_snapshot_warnings(report: &SnapshotReport) {
     for warning in &report.warnings {
         eprintln!("ord: warning: {warning}");
     }
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    crate::term::print_direct(text)
 }

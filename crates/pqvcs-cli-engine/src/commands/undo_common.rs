@@ -679,8 +679,3 @@ pub fn render_done_with_header(
     }
     out
 }
-
-/// Writes `text` to standard output as one pipe-safe operation.
-pub fn write_stdout(text: &str) -> Result<(), CliError> {
-    crate::term::print_direct(text)
-}

@@ -30,7 +30,7 @@ use crate::wc::state::Entry;
 use crate::wc::tree::build_tree;
 
 use super::integrate::after_snapshot;
-use super::save::id_prefix;
+use super::save::{id_prefix, write_stdout};
 use crate::commands::agent::{
     changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,
 };
@@ -52,8 +52,8 @@ use super::undo_common::{
     apply_shape, confirm_in, descendant_prefix, next_collision, shape_entry, FlatTree, Plan,
 };
 use super::undo_common::{
-    build_target, confirm, plan_changed_paths, render_done, render_preview, view_root_tree,
-    write_stdout, Action, Prepared,
+    build_target, confirm, plan_changed_paths, render_done, render_preview, view_root_tree, Action,
+    Prepared,
 };
 
 /// Reverts one agent run's file changes, keeping later work.

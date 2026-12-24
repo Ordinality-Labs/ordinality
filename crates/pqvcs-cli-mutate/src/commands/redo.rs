@@ -3,8 +3,9 @@
 use clap::Args;
 
 use crate::commands::dry_run::{render_dry_run_preview, run_dry_run};
-use crate::commands::save::id_prefix;
-use crate::commands::undo::{apply_undo_operation, working_copy_tree, UndoTargetKind};
+use crate::commands::undo::{
+    apply_undo_operation, redo_target_label, working_copy_tree, UndoTargetKind,
+};
 use crate::commands::RunContext;
 use crate::error::CliError;
 use crate::helpers::load_view;
@@ -49,12 +50,15 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
         let from_view = state.effective_view()?;
         let from = working_copy_tree(state.overlay, &from_view)?;
         let to = working_copy_tree(state.overlay, &to_view)?;
-        let header = format!(
-            "would redo {} ({})",
-            id_prefix(&target.op_id),
-            super::log::type_name(target.op_type),
-        );
-        let out = render_dry_run_preview(state.overlay, &header, &from, &to)?;
+        let (target_id, target_type) = redo_target_label(state.idx, &target);
+        let header = format!("would redo {target_id} ({target_type})");
+        let out = render_dry_run_preview(
+            state.overlay,
+            &header,
+            &from,
+            &to,
+            ctx.presentation().style(),
+        )?;
         crate::term::print_human(&out, ctx.presentation())
     })
 }
