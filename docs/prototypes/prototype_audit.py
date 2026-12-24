@@ -9,7 +9,7 @@ Checks:
      - Zero legacy naming mentions.
      - Zero unsupported compliance claims.
      - Zero decorative clutter patterns (gradients, box-shadow, backdrop-filter, animations, emojis).
-     - 100% (5/5) core view prototype coverage across `ord` workflows.
+     - 100% (10/10) core view prototype coverage across all `ord` CLI workflow families.
      - Baseline accessibility landmarks and semantic attributes.
   3. Home workbench (`Home.html`, `home-fixtures.js`, `home-workbench.js`):
      - Zero Git-style staging UI tokens (`Stage Hunk`, `stage-checkbox`, `staged`, `unstaged`).
@@ -51,9 +51,48 @@ from prototype_content_audit import (  # noqa: E402
     validate_ord_command,
 )
 
-ASSET_FILES = ("index.html", "styles.css", "tokens.css", "fixtures.js", "app.js", "live-announcer.js", "README.md")
+ASSET_FILES = (
+    "index.html",
+    "styles.css",
+    "tokens.css",
+    "walkthrough-chrome.css",
+    "fixtures.js",
+    "app.js",
+    "live-announcer.js",
+    "README.md",
+)
 HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
 LIVE_ANNOUNCER_PAGES = ("Home.html", "HowItWorks.html", "TryIt.html", "index.html")
+WALKTHROUGH_PAGES = (
+    "Home.html",
+    "HowItWorks.html",
+    "TryIt.html",
+    "index.html",
+    "action-log-workbench/index.html",
+)
+GITHUB_REPO_URL = "https://github.com/Ordinality-Labs/ordinality"
+EXTERNAL_CDN_PATTERNS = (
+    (
+        "external_cdn_url",
+        re.compile(
+            r"https?://(?:cdn\.tailwindcss\.com|fonts\.googleapis\.com|fonts\.gstatic\.com|unpkg\.com|cdn\.jsdelivr\.net|cdnjs\.cloudflare\.com)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "external_script_tag",
+        re.compile(r"<script\b[^>]*\bsrc\s*=\s*[\"']https?://", re.IGNORECASE),
+    ),
+    (
+        "external_link_asset",
+        re.compile(
+            r"<link\b[^>]*\bhref\s*=\s*[\"']https?://",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_HREF_ATTR_RE = re.compile(r"""<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+_DISCLOSURE_MARKER = 'data-prototype-disclosure="static-preview"'
 
 WCAG_AA_MIN_CONTRAST = 4.5
 
@@ -164,6 +203,11 @@ CORE_VIEWS = (
     ("conflict-resolver", 'data-view-panel="conflict-resolver"'),
     ("offline-proofs", 'data-view-panel="offline-proofs"'),
     ("git-bridge", 'data-view-panel="git-bridge"'),
+    ("rehearsal-matrix", 'data-view-panel="rehearsal-matrix"'),
+    ("agent-guardrails", 'data-view-panel="agent-guardrails"'),
+    ("op-diff-evolog", 'data-view-panel="op-diff-evolog"'),
+    ("key-trust-blame", 'data-view-panel="key-trust-blame"'),
+    ("hosted-policy-gates", 'data-view-panel="hosted-policy-gates"'),
     ("cli-command-drawer", 'id="cli-drawer"'),
 )
 
@@ -443,6 +487,92 @@ def audit_token_contrast(
     }
 
 
+def audit_walkthrough_pages(prototype_dir: Path = PROTOTYPE_DIR) -> dict[str, object]:
+    """Audit all five prototype pages for offline zero-CDN assets, cross-page nav, and static-preview disclosure."""
+    missing_files: list[str] = []
+    cdn_hits: list[dict[str, object]] = []
+    nav_errors: list[str] = []
+    disclosure_errors: list[str] = []
+    html_errors: list[str] = []
+
+    top_level_targets = (
+        "Home.html",
+        "HowItWorks.html",
+        "index.html",
+        "action-log-workbench/index.html",
+        "TryIt.html",
+    )
+    nested_targets = (
+        "../Home.html",
+        "../HowItWorks.html",
+        "../index.html",
+        "index.html",
+        "../TryIt.html",
+    )
+
+    for rel_name in WALKTHROUGH_PAGES:
+        path = prototype_dir / rel_name
+        if not path.exists():
+            missing_files.append(rel_name)
+            continue
+
+        text = path.read_text(encoding="utf-8")
+
+        # 1. Zero external CDN URLs or remote script/link assets
+        for line_no, line in enumerate(text.splitlines(), start=1):
+            for rule, pattern in EXTERNAL_CDN_PATTERNS:
+                if pattern.search(line):
+                    cdn_hits.append({"file": rel_name, "line": line_no, "rule": rule})
+
+        # 2. Relative cross-page navigation to all five prototype views + GitHub repository link
+        hrefs = set(_HREF_ATTR_RE.findall(text))
+        expected_targets = nested_targets if "/" in rel_name else top_level_targets
+        for target in expected_targets:
+            if target not in hrefs:
+                nav_errors.append(f"{rel_name}: missing relative navigation link to '{target}'")
+        if GITHUB_REPO_URL not in hrefs:
+            nav_errors.append(f"{rel_name}: missing GitHub repository link '{GITHUB_REPO_URL}'")
+
+        # 3. Static-preview and simulated-fixture disclosure banner
+        lower_text = text.lower()
+        if _DISCLOSURE_MARKER not in text:
+            disclosure_errors.append(
+                f"{rel_name}: missing static-preview disclosure marker ({_DISCLOSURE_MARKER})"
+            )
+        if "static prototype" not in lower_text or "simulated" not in lower_text:
+            disclosure_errors.append(
+                f"{rel_name}: disclosure must state static prototype with simulated fixtures"
+            )
+
+        # 4. Standard clutter / legacy / unshipped checks across nested pages as well
+        file_audit = audit_html_text(path, text)
+        if file_audit.findings:
+            html_errors.extend(file_audit.findings)
+
+    all_errors = (
+        [f"missing walkthrough page: {name}" for name in missing_files]
+        + [f"{hit['file']}:{hit['line']}: {hit['rule']}" for hit in cdn_hits]
+        + nav_errors
+        + disclosure_errors
+        + html_errors
+    )
+
+    return {
+        "passed": len(all_errors) == 0,
+        "pages_checked": len(WALKTHROUGH_PAGES) - len(missing_files),
+        "pages_expected": len(WALKTHROUGH_PAGES),
+        "missing_files": missing_files,
+        "external_cdn_count": len(cdn_hits),
+        "external_cdn_hits": cdn_hits,
+        "nav_error_count": len(nav_errors),
+        "nav_errors": nav_errors,
+        "disclosure_error_count": len(disclosure_errors),
+        "disclosure_errors": disclosure_errors,
+        "error_count": len(all_errors),
+        "errors": all_errors,
+    }
+
+
 def audit() -> dict[str, object]:
     legacy_hits: list[dict[str, object]] = []
     honesty_hits: list[dict[str, object]] = []
@@ -462,7 +592,7 @@ def audit() -> dict[str, object]:
             for rule, pattern in HONESTY_PATTERNS:
                 if pattern.search(line):
                     honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
-            if rel_name in ("index.html", "styles.css", "tokens.css"):
+            if rel_name in ("index.html", "styles.css", "tokens.css", "walkthrough-chrome.css"):
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
@@ -522,6 +652,7 @@ def audit() -> dict[str, object]:
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
     crypto_report = audit_forbidden_crypto(PROTOTYPE_DIR, FIREWALL_RS)
     cli_report = audit_cli_commands(PROTOTYPE_DIR, CLI_RS, CLI_COMMANDS_DIR)
+    walkthrough_report = audit_walkthrough_pages(PROTOTYPE_DIR)
 
     passed = (
         len(legacy_hits) == 0
@@ -533,6 +664,7 @@ def audit() -> dict[str, object]:
         and bool(contrast_report["passed"])
         and bool(crypto_report["passed"])
         and bool(cli_report["passed"])
+        and bool(walkthrough_report["passed"])
     )
 
     return {
@@ -548,6 +680,7 @@ def audit() -> dict[str, object]:
         "token_contrast": contrast_report,
         "forbidden_crypto": crypto_report,
         "cli_commands": cli_report,
+        "walkthrough": walkthrough_report,
         "legacy_naming_count": len(legacy_hits),
         "legacy_naming_hits": legacy_hits,
         "honesty_violation_count": len(honesty_hits),
@@ -564,6 +697,8 @@ def audit() -> dict[str, object]:
         "cli_errors": cli_report["errors"],
         "staging_violation_count": home_report["staging_violation_count"],
         "staging_violations": home_report["staging_violations"],
+        "walkthrough_error_count": walkthrough_report["error_count"],
+        "walkthrough_errors": walkthrough_report["errors"],
     }
 
 
@@ -621,7 +756,8 @@ def main(argv: list[str] | None = None) -> int:
             f"contrast={report['contrast_error_count']}, "
             f"crypto={report['crypto_violation_count']}, "
             f"cli={report['cli_error_count']}, "
-            f"staging={report['staging_violation_count']}"
+            f"staging={report['staging_violation_count']}, "
+            f"walkthrough={report['walkthrough_error_count']}"
         )
         assert report["passed"], f"Core workflow prototype suite audit failed: {json.dumps(report)}"
 
