@@ -94,8 +94,12 @@ codegen-units = 1
 # and CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=unpacked when unset (override with `=off`
 # for embedded DWARF); split-debuginfo is intentionally not set here because
 # Windows MSVC only supports `packed` and Windows GNU only supports `off`.
+# Capping codegen-units trims `.rcgu.o` linker inputs while keeping incremental
+# caching; override with CARGO_PROFILE_DEV_CODEGEN_UNITS or
+# CARGO_PROFILE_TEST_CODEGEN_UNITS if higher intra-crate parallelism is needed.
 [profile.dev]
 debug = "line-tables-only"
+codegen-units = 16
 debug-assertions = true
 overflow-checks = true
 
@@ -137,6 +141,8 @@ opt-level = 3
 opt-level = 3
 
 # Test binaries keep file/line tables for panic backtraces while skipping full
-# DWARF variable info, cutting link time and target/ disk usage.
+# DWARF variable info, and pin codegen-units = 16 so test links stay fast even
+# if [profile.dev] changes later.
 [profile.test]
 debug = "line-tables-only"
+codegen-units = 16
