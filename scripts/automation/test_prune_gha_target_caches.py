@@ -12,6 +12,12 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import write_executable  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "prune-gha-target-caches.py"
 _PRUNE_GHA_MODULE = None
@@ -28,19 +34,6 @@ def _load_prune_gha_module():
     spec.loader.exec_module(module)
     _PRUNE_GHA_MODULE = module
     return module
-
-
-def write_executable(path: Path, content: str) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-    path.chmod(0o755)
-    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
-        sh_exe = shutil.which("sh")
-        if sh_exe:
-            cmd_path = path.with_suffix(".cmd")
-            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
-                # MSYS sh crashes (0xC0000005) expanding glob-like args such as ".a[]"; disable globbing.
-                handle.write(f'@echo off\nset MSYS=noglob\n"{sh_exe}" "%~dp0{path.name}" %*\n')
 
 
 class PruneGhaTargetCachesTest(unittest.TestCase):
@@ -164,6 +157,8 @@ if [ "$is_delete" = "1" ]; then
 fi
 cat "{caches_file.as_posix()}"
 """,
+            win_cmd_shim=True,
+            msys_noglob=True,
         )
         env = os.environ.copy()
         env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
@@ -916,6 +911,27 @@ cat "{caches_file.as_posix()}"
         err_proc = self.run_script(env_err, "--max-workers", "4", "--now", "2026-12-21T00:00:00Z")
         self.assertEqual(err_proc.returncode, 1, err_proc.stdout + err_proc.stderr)
         self.assertIn("failed to delete cache 6003", err_proc.stderr)
+
+    def test_daily_bucket_keys_group_by_lane_and_keep_newest_day(self) -> None:
+        tc, lock, p1, p2, mf, src = ("a" * 64, "b" * 64, "c" * 64, "d" * 64, "e" * 64, "f" * 64)
+
+        def entry(cid: int, key: str, created: str, accessed: str, size: int) -> dict[str, object]:
+            return {"id": cid, "ref": "refs/heads/main", "key": key, "created_at": created, "last_accessed_at": accessed, "size_in_bytes": size}
+
+        caches = [
+            # Linux build: legacy source-hashed entry + two daily-bucket entries -> keep newest day (7003)
+            entry(7001, f"rust-target-build-Linux-X64-{tc}-{lock}-{p1}-{src}", "2026-12-21T12:00:00Z", "2026-12-21T12:00:00Z", 310_000_000),
+            entry(7002, f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T01:00:00Z", "2026-12-22T23:00:00Z", 310_000_000),
+            entry(7003, f"rust-target-build-Linux-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:15:00Z", "2026-12-23T00:15:00Z", 310_000_000),
+            # Windows NoDefaultTests: two daily-bucket entries -> keep newest day (7102)
+            entry(7101, f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-22", "2026-12-22T02:00:00Z", "2026-12-22T18:00:00Z", 200_000_000),
+            entry(7102, f"rust-target-NoDefaultTests-Windows-X64-{tc}-{lock}-{p2}-{mf}-2026-12-23", "2026-12-23T00:20:00Z", "2026-12-23T00:20:00Z", 200_000_000),
+        ]
+        env, deleted_log = self.make_gh_stub(caches)
+        proc = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", "2026-12-23T12:00:00Z")
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
+        self.assertEqual(set(deleted_ids), {"7001", "7002", "7101"})
 
     def test_classify_and_prune_ord_verify_proof_caches(self) -> None:
         mod = _load_prune_gha_module()
