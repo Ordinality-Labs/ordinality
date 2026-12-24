@@ -74,8 +74,9 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
 }
 
 /// Installs thread-local [`pqvcs_cli::test_env::EnvGuard`] overrides mirroring
-/// [`isolate_git`] so in-process colocated Git commands stay isolated from host
-/// Git configuration without mutating process-global environment variables.
+/// [`isolate_git`] so in-process colocated Git commands (`git/config.rs`,
+/// `wc/ignore.rs`, and child `git` processes) stay isolated from host Git
+/// configuration without mutating process-global environment variables.
 pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
     let mut env = pqvcs_cli::test_env::EnvGuard::new();
     env.set("HOME", ord.dir());
@@ -119,6 +120,39 @@ pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
         env.remove(variable);
     }
     env
+}
+
+/// Runs `ord save` in-process with isolated Git environment overrides.
+pub fn save_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::save::SaveArgs) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli::commands::save::save(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord save failed: {error}"));
+}
+
+/// Runs `ord undo` (plain or `--op`) in-process with isolated Git environment
+/// overrides.
+pub fn undo_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::undo::UndoArgs) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli::commands::undo::undo(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord undo failed: {error}"));
+}
+
+/// Runs `ord undo --run` in-process with isolated Git environment overrides.
+pub fn undo_run_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::undo::UndoArgs) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli::commands::undo_run::undo_run(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord undo --run failed: {error}"));
+}
+
+/// Runs `ord status` in-process with isolated Git environment overrides.
+pub fn status_in_process(ord: &OrdHarness, args: &pqvcs_cli::commands::status::StatusArgs) {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli::commands::status::status(args, &ctx)
+        .unwrap_or_else(|error| panic!("in-process ord status failed: {error}"));
 }
 
 /// Runs `ord git sync` in-process with isolated Git environment overrides,

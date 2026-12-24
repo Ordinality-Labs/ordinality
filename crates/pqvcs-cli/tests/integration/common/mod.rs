@@ -253,15 +253,6 @@ impl OrdHarness {
     }
 }
 
-/// Builds a [`pqvcs_cli::commands::RunContext`] targeting `ord.work()` with
-/// `ord`'s isolated device key store.
-#[allow(dead_code)]
-pub fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
-    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
-        .unwrap()
-        .with_key_store_dir(ord.key_dir())
-}
-
 /// Asserts that `output` succeeded for `program` with `args` and returns its
 /// stdout bytes.
 pub fn checked<S: std::fmt::Debug>(output: Output, program: &str, args: &[S]) -> Vec<u8> {
@@ -874,4 +865,28 @@ where
             run(&case).map_err(|error| format!("{error}\ncase: {case:#?}"))
         },
     )
+}
+
+/// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` pointing
+/// at `ord.work()` and `ord.key_dir()` with device-only signing.
+#[allow(dead_code)]
+pub fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
+    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir())
+        .without_agent_credentials()
+}
+
+/// Builds an in-process [`pqvcs_cli::commands::RunContext`] for `ord` with
+/// explicit agent credentials (`run` hex and `Secret_Key_Text`).
+#[allow(dead_code)]
+pub fn run_context_with_agent(
+    ord: &OrdHarness,
+    run: &str,
+    key: &str,
+) -> pqvcs_cli::commands::RunContext {
+    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir())
+        .with_agent_credentials(pqvcs_cli::keys::AgentCredentials::from_str_pair(run, key))
 }

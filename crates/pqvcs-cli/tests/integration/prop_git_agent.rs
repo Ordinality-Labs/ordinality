@@ -13,6 +13,9 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::LazyLock;
 
+use pqvcs_cli::commands::status::StatusArgs;
+use pqvcs_cli::commands::undo::UndoArgs;
+use pqvcs_cli::commands::RunContext;
 use pqvcs_cli::ops::IndexedOp;
 use pqvcs_cli::repo::Repo;
 use pqvcs_kernel::encoding::Canonical;
@@ -24,7 +27,7 @@ use crate::common::fixture::{
     copy_dir_linking_objects, disk_files as read_disk_files, tree_in_view as read_tree_in_view,
     DiskSkip,
 };
-use crate::common::git::git_ok;
+use crate::common::git::{git_ok, undo_run_in_process};
 use crate::common::{binary, checked, inspect_read_only_clean, load, run_ok, OrdHarness, Rng};
 use crate::git_common::{git_executable, init_git, isolate_git};
 use crate::reference::undo_run_model::{
@@ -233,6 +236,7 @@ enum PlanStep {
     Remove { path: String },
     Commit { message: String, needs_add: bool },
     OrdStatus,
+    SubprocessStatus,
 }
 
 fn plan_steps(case: u64, scenario: &Scenario) -> Vec<PlanStep> {
@@ -282,6 +286,7 @@ fn write_plan(path: &Path, steps: &[PlanStep]) {
                 text.push('\n');
             }
             PlanStep::OrdStatus => text.push_str("S\n"),
+            PlanStep::SubprocessStatus => text.push_str("B\n"),
         }
     }
     fs::write(path, text).unwrap();
@@ -362,6 +367,11 @@ fn child_helper() {
                 run_child_git(&work, &args);
             }
             "S" => {
+                let ctx = RunContext::resolve_from(&work, &[], None).unwrap();
+                pqvcs_cli::commands::status::status(&StatusArgs::default(), &ctx)
+                    .unwrap_or_else(|error| panic!("in-process child ord status failed: {error}"));
+            }
+            "B" => {
                 let output = Command::new(binary())
                     .current_dir(&work)
                     .args(["status"])
@@ -452,10 +462,6 @@ fn edit_work(ord: &OrdHarness, before: &FileState, after: &FileState) {
     }
 }
 
-fn indexed_ops(ord: &OrdHarness) -> Vec<IndexedOp> {
-    inspect_read_only_clean(ord, |_, idx| idx.ops().to_vec())
-}
-
 fn git_head_id(ord: &OrdHarness) -> String {
     let git_dir = ord.work().join(".git");
     let head = fs::read_to_string(git_dir.join("HEAD")).unwrap();
@@ -477,13 +483,19 @@ fn git_head_id(ord: &OrdHarness) -> String {
         .unwrap()
 }
 
-fn validate_agent_imports(
+fn validate_agent_run(
     ord: &OrdHarness,
+    expected_after: &FileState,
     base_head: &str,
     head_id: &str,
     expected_messages: &[String],
-) {
+) -> IndexedOp {
     inspect_read_only_clean(ord, |repo, idx| {
+        assert_eq!(
+            tree_in_view(repo, idx.current_view().unwrap()).files,
+            *expected_after,
+            "current View after agent run"
+        );
         let start = idx
             .ops()
             .iter()
@@ -548,7 +560,8 @@ fn validate_agent_imports(
             previous = id.clone();
         }
         assert_eq!(previous, head_id, "imported commits do not reach HEAD");
-    });
+        start.clone()
+    })
 }
 
 fn only_run_hex(ord: &OrdHarness) -> String {
@@ -598,13 +611,6 @@ fn run_case(case: u64, template: &Template) {
         scenario.after,
         "working copy after agent run"
     );
-    inspect_read_only_clean(&ord, |repo, idx| {
-        assert_eq!(
-            tree_in_view(repo, idx.current_view().unwrap()).files,
-            scenario.after,
-            "current View after agent run"
-        );
-    });
 
     let expected_messages: Vec<String> = scenario
         .commits
@@ -613,7 +619,13 @@ fn run_case(case: u64, template: &Template) {
         .map(|(phase, _)| format!("case {case} commit {phase}"))
         .collect();
     let head_id = git_head_id(&ord);
-    validate_agent_imports(&ord, &template.base_head, &head_id, &expected_messages);
+    let start = validate_agent_run(
+        &ord,
+        &scenario.after,
+        &template.base_head,
+        &head_id,
+        &expected_messages,
+    );
 
     let mut model = UndoRunModel::new(&scenario.before);
     for state in &scenario.record_states {
@@ -626,15 +638,24 @@ fn run_case(case: u64, template: &Template) {
         "later device edits"
     );
     let expected = model.undo(&scenario.later);
-    let start = indexed_ops(&ord)
-        .into_iter()
-        .find(|op| op.op_type == op_type::RUN_START)
-        .unwrap();
     let run_hex = only_run_hex(&ord);
-    run_ord_ok(
+    undo_run_in_process(
         &ord,
-        &["undo", "--run", &run_hex, "--yes"],
-        "ord undo --run",
+        &UndoArgs {
+            op: None,
+            selective: false,
+            run: Some(run_hex),
+            revision: None,
+            parent: None,
+            yes: true,
+            force: false,
+            dry_run: false,
+            stat: false,
+            patch: false,
+            json: false,
+            exclude: Vec::new(),
+            paths: Vec::new(),
+        },
     );
     assert_eq!(
         disk_files(&ord.work()),
@@ -733,4 +754,57 @@ fn agent_runs_cover_git_commits_shard_6() {
 #[test]
 fn agent_runs_cover_git_commits_shard_7() {
     agent_runs_cover_git_commits_shard(7);
+}
+
+#[test]
+fn cli_agent_child_status_and_undo_run_subprocess_smoke() {
+    let template_ref = template();
+    let ord = OrdHarness::sharing_keys("prop-git-agent-cli-smoke", &template_ref.ord);
+    copy_dir_linking_objects(&template_ref.ord.work(), &ord.work());
+    let before = base_files();
+    let mut after = before.clone();
+    let updated_shared = b"agent cli smoke edit\n".to_vec();
+    after.insert(SHARED.as_bytes().to_vec(), updated_shared.clone());
+    let steps = vec![
+        PlanStep::Write {
+            path: SHARED.to_owned(),
+            bytes: updated_shared,
+        },
+        PlanStep::Commit {
+            message: "cli smoke commit".to_owned(),
+            needs_add: false,
+        },
+        PlanStep::SubprocessStatus,
+    ];
+    let plan = ord.dir().join("prop14-cli-smoke-plan");
+    write_plan(&plan, &steps);
+
+    let out = agent_command(&ord, &plan).output().unwrap();
+    run_ok(out, "ord agent with subprocess ord status");
+    assert_eq!(disk_files(&ord.work()), after);
+
+    let head_id = git_head_id(&ord);
+    let start = validate_agent_run(
+        &ord,
+        &after,
+        &template_ref.base_head,
+        &head_id,
+        &["cli smoke commit".to_owned()],
+    );
+
+    let mut model = UndoRunModel::new(&before);
+    model.record(OpKind::Agent, &after);
+    let mut later = after.clone();
+    later.insert(LATER.as_bytes().to_vec(), b"later device edit\n".to_vec());
+    edit_work(&ord, &after, &later);
+    let expected = model.undo(&later);
+
+    let run_hex = only_run_hex(&ord);
+    run_ord_ok(
+        &ord,
+        &["undo", "--run", &run_hex, "--yes"],
+        "cli subprocess ord undo --run",
+    );
+    assert_eq!(disk_files(&ord.work()), expected.disk());
+    validate_undo(&ord, &start, &expected);
 }
