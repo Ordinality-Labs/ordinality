@@ -60,6 +60,8 @@ pub struct IndexedOp {
     pub output_view: ObjectId,
     /// The Revisions it created.
     pub created: Vec<ObjectId>,
+    /// The client timestamp (Unix ms) recorded on the operation.
+    pub client_time: u64,
     /// Whether it is already undone (Requirement 12.4).
     pub undone: bool,
 }
@@ -83,6 +85,8 @@ struct IndexData {
     positions: HashMap<ObjectId, usize>,
     /// For each Operation, the undo Operations whose marks make it undone.
     marked_by: Vec<Vec<usize>>,
+    /// For each undo Operation position, the Operation positions it marked.
+    marks_set_by: HashMap<usize, Vec<usize>>,
 }
 
 /// The replayed Operation_Log, and the open log that [`record`] appends to.
@@ -147,6 +151,7 @@ impl IndexData {
             second_input,
             output_view,
             created,
+            client_time: op.client_time,
             undone: false,
         });
     }
@@ -168,9 +173,15 @@ impl IndexData {
             .get(x)
             .is_some_and(|op| op.op_type == op_type::UNDO);
         if names_undo {
-            for (op, marks) in self.ops.iter_mut().zip(&mut self.marked_by) {
-                marks.retain(|&by| by != x);
-                op.undone = !marks.is_empty();
+            if let Some(marked) = self.marks_set_by.remove(&x) {
+                for p in marked {
+                    if let (Some(marks), Some(op)) =
+                        (self.marked_by.get_mut(p), self.ops.get_mut(p))
+                    {
+                        marks.retain(|&by| by != x);
+                        op.undone = !marks.is_empty();
+                    }
+                }
             }
             return;
         }
@@ -180,20 +191,23 @@ impl IndexData {
             .filter(|op| op.op_type != op_type::UNDO)
             .map(|op| op.position)
             .collect();
-        for p in marked {
+        for &p in &marked {
             if let (Some(marks), Some(op)) = (self.marked_by.get_mut(p), self.ops.get_mut(p)) {
                 marks.push(u);
                 op.undone = true;
             }
+        }
+        if !marked.is_empty() {
+            self.marks_set_by.insert(u, marked);
         }
     }
 }
 
 impl OpIndex {
     /// Opens `.ord/oplog` (the Requirement 4 recovery rules apply) and
-    /// replays it. A record whose payload doesn't decode, or that has no
-    /// output View, is [`KernelError::Corrupt`] at its position. Git sync
-    /// Operations must also name a decodable Git_Sync_Record.
+    /// replays it in a single streaming pass. A record whose payload doesn't
+    /// decode, or that has no output View, is [`KernelError::Corrupt`] at its
+    /// position. Git sync Operations must also name a decodable Git_Sync_Record.
     pub fn open(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
         if repo.lock_mode() != LockMode::Write {
             return Err(KernelError::InvalidParams(
@@ -205,8 +219,23 @@ impl OpIndex {
     }
 
     fn open_unlocked(repo: &Repo) -> Result<(Self, OpenReport), CliError> {
-        let (log, report, operations) = OpLogFile::open_with_operations(repo.dir().join("oplog"))?;
-        Ok((Self::replay(repo, log, operations)?, report))
+        let mut index = IndexData::default();
+        let alg = repo.config().hash;
+        let (log, report, replay_err) =
+            OpLogFile::open_and_stream(repo.dir().join("oplog"), |position, payload, op| {
+                apply_streamed_op(repo, alg, &mut index, position, payload, op)
+            })?;
+        if let Some(err) = replay_err {
+            return Err(err);
+        }
+        Ok((
+            Self {
+                log,
+                index,
+                git_recovery_interference: false,
+            },
+            report,
+        ))
     }
 
     /// Replays `.ord/oplog` without changing it, for readers holding the
@@ -216,12 +245,27 @@ impl OpIndex {
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
         repo.with_shared_lock(LockMode::Read, || {
             let path = repo.dir().join("oplog");
-            let (log, report, operations) = OpLogFile::open_read_only_with_operations(&path)
+            let mut index = IndexData::default();
+            let alg = repo.config().hash;
+            let (log, report, replay_err) =
+                OpLogFile::open_read_only_and_stream(&path, |position, payload, op| {
+                    apply_streamed_op(repo, alg, &mut index, position, payload, op)
+                })
                 .map_err(|e| match e {
                     KernelError::Io(source) => CliError::Io { path, source },
                     other => other.into(),
                 })?;
-            Ok((Self::replay(repo, log, operations)?, report))
+            if let Some(err) = replay_err {
+                return Err(err);
+            }
+            Ok((
+                Self {
+                    log,
+                    index,
+                    git_recovery_interference: false,
+                },
+                report,
+            ))
         })
     }
 
@@ -236,39 +280,6 @@ impl OpIndex {
         std::mem::take(&mut self.git_recovery_interference)
     }
 
-    /// Builds the index from the already decoded Operations of `log`, then
-    /// attaches the log that owns their stored records.
-    fn replay(
-        repo: &Repo,
-        log: OpLogFile,
-        operations: Vec<LocalOperationRecord>,
-    ) -> Result<Self, CliError> {
-        let mut index = IndexData::default();
-        let alg = repo.config().hash;
-        for (position, (stored, op)) in log.records().iter().zip(operations).enumerate() {
-            let corrupt = || KernelError::Corrupt {
-                index: u64::try_from(position).unwrap_or(u64::MAX),
-            };
-            if op.outputs.is_empty() {
-                return Err(corrupt().into());
-            }
-            let id = ObjectId::of_encoded(alg, &stored.payload);
-            let git_sync = read_git_sync(repo, &op).map_err(|e| match e {
-                KernelError::Decode(_)
-                | KernelError::NotFound(_)
-                | KernelError::Integrity(_)
-                | KernelError::InvalidParams(_) => corrupt(),
-                other => other,
-            })?;
-            index.apply(id, op, git_sync);
-        }
-        Ok(Self {
-            log,
-            index,
-            git_recovery_interference: false,
-        })
-    }
-
     /// Adds the next Operation to the index, using its decoded Git_Sync_Record
     /// for the created Revisions of a git import or git export.
     fn apply(
@@ -280,9 +291,21 @@ impl OpIndex {
         self.index.apply(id, op, git_sync);
     }
 
-    /// Every Operation's Stored_Record, in log order.
-    pub fn records(&self) -> &[StoredRecord] {
-        self.log.records()
+    /// Reads the single [`StoredRecord`] at `position` from `.ord/oplog` on demand.
+    pub fn record(&self, position: usize) -> Result<StoredRecord, KernelError> {
+        self.log.get(position)
+    }
+
+    /// Reads and decodes the single [`LocalOperationRecord`] at `position` from
+    /// `.ord/oplog` on demand without allocating a buffer for its signature bytes.
+    pub fn operation(&self, position: usize) -> Result<LocalOperationRecord, KernelError> {
+        self.log.get_operation(position)
+    }
+
+    /// Reads every acknowledged [`StoredRecord`] sequentially from `.ord/oplog`
+    /// in log order.
+    pub fn read_all_records(&self) -> Result<Vec<StoredRecord>, KernelError> {
+        self.log.read_all()
     }
 
     /// Every Operation, in log order.
@@ -365,11 +388,7 @@ impl OpIndex {
     pub fn redo_target(&self) -> Option<&IndexedOp> {
         for op in self.index.ops.iter().rev() {
             if op.op_type == op_type::UNDO {
-                let has_active_marks = self
-                    .index
-                    .marked_by
-                    .iter()
-                    .any(|marks| marks.contains(&op.position));
+                let has_active_marks = self.index.marks_set_by.contains_key(&op.position);
                 if has_active_marks && op.input_view.is_some() {
                     return Some(op);
                 }
@@ -381,6 +400,32 @@ impl OpIndex {
         }
         None
     }
+}
+
+fn apply_streamed_op(
+    repo: &Repo,
+    alg: pqvcs_kernel::hash::HashAlgorithm,
+    index: &mut IndexData,
+    position: usize,
+    payload: &[u8],
+    op: LocalOperationRecord,
+) -> Result<(), CliError> {
+    let corrupt = || KernelError::Corrupt {
+        index: u64::try_from(position).unwrap_or(u64::MAX),
+    };
+    if op.outputs.is_empty() {
+        return Err(corrupt().into());
+    }
+    let id = ObjectId::of_encoded(alg, payload);
+    let git_sync = read_git_sync(repo, &op).map_err(|e| match e {
+        KernelError::Decode(_)
+        | KernelError::NotFound(_)
+        | KernelError::Integrity(_)
+        | KernelError::InvalidParams(_) => corrupt(),
+        other => other,
+    })?;
+    index.apply(id, op, git_sync);
+    Ok(())
 }
 
 /// Whether `op` is a view-changing non-undo Operation that `ord undo` can
@@ -913,7 +958,7 @@ pub mod test_support {
         pub fn new() -> Self {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = crate::test_tmp::temp_root().join(format!(
-                "sor-ops-test-{}-{n}-{}",
+                "ord-ops-test-{}-{n}-{}",
                 std::process::id(),
                 hex::encode(ChangeId::random().unwrap().0)
             ));
@@ -1085,14 +1130,8 @@ pub mod test_support {
 
         // Verify SAVE.previous chains to op_id(SNAPSHOT).digest() and
         // SNAPSHOT.previous chains to op_id(INIT).digest().
-        let snap_record = f.idx.records()[1]
-            .decode_signed_payload::<LocalOperationRecord>()
-            .unwrap()
-            .record;
-        let save_record = f.idx.records()[2]
-            .decode_signed_payload::<LocalOperationRecord>()
-            .unwrap()
-            .record;
+        let snap_record = f.idx.operation(1).unwrap();
+        let save_record = f.idx.operation(2).unwrap();
         assert_eq!(snap_record.previous, init_op_id.digest());
         assert_eq!(save_record.previous, ids[0].digest());
 

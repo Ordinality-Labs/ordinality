@@ -1,7 +1,7 @@
 //! Managed Git refs and compare-and-swap transactions.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -27,7 +27,10 @@ use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
 pub(crate) use txn::can_unify_transaction;
 #[cfg(test)]
 use txn::moved_error;
-use txn::{head_link_matches, ref_error, transaction_input, update_head};
+use txn::{
+    head_link_matches, is_mixed_case_head, plan_unified_head, run_update_ref_stdin,
+    transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
+};
 
 /// Git 2.46 added `symref-update` and `symref-verify` to `update-ref --stdin`.
 const SYMREF_TXN_VERSION: (u32, u32, u32) = (2, 46, 0);
@@ -1391,23 +1394,54 @@ pub fn transaction(
     let snapshot = BarrierSnapshot::capture(cfg, git.git_dir(), updates);
     let reason = format!("ord: {message}");
 
-    let mixed_case_head = if files_ignorecase(cfg) {
+    if !is_mixed_case_head(cfg, git, head)? && can_unify_transaction(git, updates, head) {
+        let head_op = head.and_then(|h| plan_unified_head(updates, h));
         if let Some(update) = head {
-            if matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
-                let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-                !head_link_matches(&link, &update.old, false)
-            } else {
-                false
+            if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new {
+                if !valid_head_ref_name(name) {
+                    return Err(RefError::Cli(CliError::GitData(
+                        "invalid Git HEAD ref name",
+                    )));
+                }
             }
-        } else {
-            false
+            if matches!(
+                head_op,
+                Some(
+                    HeadTxnOp::SymrefUpdateFromOid { .. }
+                        | HeadTxnOp::AlreadySymbolicVerifyPre
+                        | HeadTxnOp::DetachedUpdate { .. }
+                        | HeadTxnOp::DetachedVerify { .. }
+                )
+            ) {
+                let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
+                if !head_link_matches(&link, &update.old, files_ignorecase(cfg)) {
+                    return Err(RefError::Moved);
+                }
+            }
         }
-    } else {
-        false
-    };
-
-    if !mixed_case_head && can_unify_transaction(git, updates, head) {
-        return txn::apply_unified_transaction(cfg, git, updates, head, &reason, &snapshot);
+        if !skip_absence_precheck(cfg, git) {
+            let absent = expected_absence_holds(updates, |name| raw_ref_present(cfg, git, name));
+            if !absent.map_err(RefError::Cli)? {
+                return Err(RefError::Moved);
+            }
+        }
+        let emits_head_cmd =
+            head_op.is_some() && !matches!(head_op, Some(HeadTxnOp::AlreadySymbolicVerifyPre));
+        if !updates.is_empty() || emits_head_cmd {
+            let input = transaction_input_with_head(updates, head_op.as_ref());
+            run_update_ref_stdin(git, &input, &reason)?;
+        }
+        if !updates.is_empty() {
+            super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
+                .map_err(RefError::Cli)?;
+        }
+        if head.is_some() {
+            super::sync::fault::hit(super::sync::fault::Point::BeforeHeadBarrier)
+                .map_err(RefError::Cli)?;
+        }
+        flush_transaction_dirs_scoped(cfg, git, updates, head, Some(&snapshot))
+            .map_err(RefError::Cli)?;
+        return Ok(());
     }
 
     if let Some(update) = head {
@@ -1424,16 +1458,7 @@ pub fn transaction(
     }
     if !updates.is_empty() {
         let input = transaction_input(updates);
-        let update_ref = OsStr::new("update-ref");
-        let stdin = OsStr::new("--stdin");
-        let nul = OsStr::new("-z");
-        let message_arg = OsStr::new("-m");
-        let reason_os = OsString::from(reason.clone());
-        let result = git.run(
-            &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-            &input,
-        );
-        result.map_err(ref_error)?;
+        run_update_ref_stdin(git, &input, &reason)?;
         super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
             .map_err(RefError::Cli)?;
     }

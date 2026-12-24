@@ -307,69 +307,34 @@ pub(super) fn update_head(
     }
 }
 
-pub(super) fn apply_unified_transaction(
+pub(super) fn is_mixed_case_head(
     cfg: &GitConfig,
     git: &Git,
-    updates: &[RefUpdate],
     head: Option<&HeadUpdate>,
-    reason: &str,
-    snapshot: &super::barriers::BarrierSnapshot,
-) -> Result<(), RefError> {
-    let head_op = head.and_then(|h| plan_unified_head(updates, h));
-    if let Some(update) = head {
-        if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new {
-            if !valid_head_ref_name(name) {
-                return Err(RefError::Cli(CliError::GitData(
-                    "invalid Git HEAD ref name",
-                )));
-            }
-        }
-        if matches!(
-            head_op,
-            Some(
-                HeadTxnOp::SymrefUpdateFromOid { .. }
-                    | HeadTxnOp::AlreadySymbolicVerifyPre
-                    | HeadTxnOp::DetachedUpdate { .. }
-                    | HeadTxnOp::DetachedVerify { .. }
-            )
-        ) {
-            let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-            if !head_link_matches(&link, &update.old, files_ignorecase(cfg)) {
-                return Err(RefError::Moved);
-            }
-        }
+) -> Result<bool, RefError> {
+    if !files_ignorecase(cfg) {
+        return Ok(false);
     }
-    if !super::skip_absence_precheck(cfg, git) {
-        let absent =
-            super::expected_absence_holds(updates, |name| super::raw_ref_present(cfg, git, name));
-        if !absent.map_err(RefError::Cli)? {
-            return Err(RefError::Moved);
-        }
+    let Some(update) = head else {
+        return Ok(false);
+    };
+    if !matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
+        return Ok(false);
     }
-    let emits_head_cmd =
-        head_op.is_some() && !matches!(head_op, Some(HeadTxnOp::AlreadySymbolicVerifyPre));
-    if !updates.is_empty() || emits_head_cmd {
-        let input = transaction_input_with_head(updates, head_op.as_ref());
-        let update_ref = OsStr::new("update-ref");
-        let stdin = OsStr::new("--stdin");
-        let nul = OsStr::new("-z");
-        let message_arg = OsStr::new("-m");
-        let reason_os = OsString::from(reason);
-        let result = git.run(
-            &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-            &input,
-        );
-        result.map_err(ref_error)?;
-    }
-    if !updates.is_empty() {
-        super::super::sync::fault::hit(super::super::sync::fault::Point::BeforeRefsBarrier)
-            .map_err(RefError::Cli)?;
-    }
-    if head.is_some() {
-        super::super::sync::fault::hit(super::super::sync::fault::Point::BeforeHeadBarrier)
-            .map_err(RefError::Cli)?;
-    }
-    super::barriers::flush_transaction_dirs_scoped(cfg, git, updates, head, Some(snapshot))
-        .map_err(RefError::Cli)?;
+    let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
+    Ok(!head_link_matches(&link, &update.old, false))
+}
+
+pub(super) fn run_update_ref_stdin(git: &Git, input: &[u8], reason: &str) -> Result<(), RefError> {
+    let update_ref = OsStr::new("update-ref");
+    let stdin = OsStr::new("--stdin");
+    let nul = OsStr::new("-z");
+    let message_arg = OsStr::new("-m");
+    let reason_os = OsString::from(reason);
+    let result = git.run(
+        &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
+        input,
+    );
+    result.map_err(ref_error)?;
     Ok(())
 }
