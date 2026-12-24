@@ -20,7 +20,6 @@
       background-color: var(--canvas);
       color: var(--ink);
       font-family: var(--font-sans);
-      font-size: 13px;
       line-height: 1.45;
       -webkit-font-smoothing: antialiased;
     }
@@ -30,6 +29,7 @@
       flex-direction: column;
       align-items: center;
       padding: 14px;
+      font-size: 0.8125rem;
     }
 
     button,
@@ -408,6 +408,11 @@
       font-size: 12px;
     }
 
+    .unified-diff-view:focus-visible {
+      outline: 2px solid var(--cobalt);
+      outline-offset: -2px;
+    }
+
     .hunk-block + .hunk-block {
       border-top: 1px solid var(--hairline);
     }
@@ -630,7 +635,8 @@
     .dag-svg {
       display: block;
       width: 100%;
-      height: 130px;
+      min-width: 72rem;
+      height: 8.125rem;
       user-select: none;
     }
 
@@ -813,7 +819,7 @@
         </div>
 
         <!-- Inline Unified Diff View -->
-        <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container"></div>
+        <div class="unified-diff-view wb-2d-scroll" data-purpose="unified-diff-view" id="diff-container" tabindex="0" role="region" aria-label="File diff code"></div>
 
         <!-- Live Command Output Strip -->
         <div class="command-output-panel" data-purpose="command-output-panel">
@@ -835,7 +841,7 @@
         </span>
       </div>
 
-      <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container">
+      <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container" tabindex="0" role="region" aria-label="Revision Action Graph timeline">
         <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
           <!-- Connector Edges -->
           <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="150" x2="450" y1="45" y2="45"></line>
@@ -900,6 +906,7 @@
   </div>
 
   <script src="./live-announcer.js"></script>
+  <script src="./keyboard-widgets.js"></script>
   <script src="./home-fixtures.js"></script>
   <script src="./home-workbench.js"></script>
 </body>

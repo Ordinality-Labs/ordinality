@@ -49,6 +49,7 @@
   const commandOutputPre = document.getElementById('command-output-pre');
   const verbButtons = Array.from(document.querySelectorAll('.ord-verb-btn'));
   const selectedRevSummary = document.getElementById('selected-revision-summary');
+  const dagContainer = document.querySelector('.svg-dag-container');
   const dagNodes = Array.from(document.querySelectorAll('.dag-node'));
   const activeRing = document.getElementById('active-ring');
   const dagTooltip = document.getElementById('dag-tooltip');
@@ -324,6 +325,14 @@
     const rev = getCurrentRevision();
     const entry = rev.files[state.selectedFile];
     activeFileLabel.textContent = state.selectedFile;
+    const diffLabel = 'File diff code for ' + state.selectedFile;
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.enhanceScrollRegion === 'function') {
+      window.OrdKeyboardWidgets.enhanceScrollRegion(diffContainer, diffLabel);
+    } else {
+      diffContainer.setAttribute('tabindex', '0');
+      diffContainer.setAttribute('role', 'region');
+      diffContainer.setAttribute('aria-label', diffLabel);
+    }
     diffContainer.innerHTML = '';
 
     if (!entry) {
@@ -557,6 +566,24 @@
         label.setAttribute('font-weight', isSelected ? '600' : '400');
       }
     });
+
+    if (dagContainer && dagContainer.scrollWidth > dagContainer.clientWidth) {
+      const selectedNode = dagNodes[idx];
+      let targetScrollLeft = (x / 1200) * dagContainer.scrollWidth - dagContainer.clientWidth / 2;
+      if (selectedNode && typeof selectedNode.getBoundingClientRect === 'function') {
+        const containerRect = dagContainer.getBoundingClientRect();
+        const nodeRect = selectedNode.getBoundingClientRect();
+        if (nodeRect.width > 0) {
+          const nodeCenterInContainer =
+            nodeRect.left - containerRect.left + dagContainer.scrollLeft + nodeRect.width / 2;
+          targetScrollLeft = nodeCenterInContainer - dagContainer.clientWidth / 2;
+        }
+      }
+      dagContainer.scrollLeft = Math.max(
+        0,
+        Math.min(dagContainer.scrollWidth - dagContainer.clientWidth, targetScrollLeft)
+      );
+    }
   }
 
   function selectFile(filePath) {
