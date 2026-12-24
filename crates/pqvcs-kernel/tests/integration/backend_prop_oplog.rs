@@ -134,7 +134,7 @@ proptest! {
                     log = reopened;
                 }
             }
-            prop_assert_eq!(log.records(), &model[..]);
+            prop_assert_eq!(log.read_all().unwrap(), &model[..]);
         }
         drop(log);
 
@@ -157,7 +157,7 @@ proptest! {
             let bytes = [&clean[..], &tail].concat();
             fs::write(&path, &bytes).unwrap();
             let (log, report) = OpLogFile::open(&path).unwrap();
-            prop_assert_eq!(log.records(), &model[..]);
+            prop_assert_eq!(log.read_all().unwrap(), &model[..]);
             prop_assert_eq!(report.discarded_tail_bytes, tail.len() as u64);
             prop_assert_eq!(report.discarded_tail_offset, clean.len() as u64);
             let sidecar = report.sidecar.clone().unwrap();
@@ -199,7 +199,7 @@ proptest! {
                     false,
                     "expected corruption at {}, got {:?}",
                     index,
-                    other.map(|(l, _)| l.records().len())
+                    other.map(|(l, _)| l.len())
                 ),
             }
             prop_assert_eq!(&fs::read(&path).unwrap(), &bytes);
