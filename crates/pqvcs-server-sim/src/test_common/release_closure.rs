@@ -24,10 +24,12 @@ use pqvcs_server_identity::sign::{
 };
 use pqvcs_server_ops::release_manifest::{ReleaseManifest, TAG};
 
-use super::fill_id;
-
 pub const ALG: &[u8] = b"ML-DSA-87";
 pub const SIG_LEN: usize = 4_627;
+
+/// Public `TEST_ONLY_*` ML-DSA-87 seed for release-closure test fixtures.
+/// Zero security value — never use outside tests.
+pub const TEST_ONLY_RELEASE_KEY_SEED: [u8; 32] = [0x41; 32];
 
 pub struct ReleaseKey {
     pub pair: PqdsaKeyPair,
@@ -37,8 +39,8 @@ pub struct ReleaseKey {
 }
 
 impl ReleaseKey {
-    pub fn new() -> Self {
-        let pair = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).unwrap();
+    pub fn from_seed(seed: &[u8; 32]) -> Self {
+        let pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, seed).unwrap();
         let public = pair.public_key().as_ref().to_vec();
         let (typed_id, components) =
             pqvcs_server_identity::certificate_lifecycle::typed_key_ids(ALG, &public).unwrap();
@@ -48,6 +50,10 @@ impl ReleaseKey {
             typed_id,
             signer: components.first().copied().unwrap(),
         }
+    }
+
+    pub fn new() -> Self {
+        Self::from_seed(&TEST_ONLY_RELEASE_KEY_SEED)
     }
 
     pub fn sign(&self, input: &[u8]) -> Vec<u8> {
@@ -171,12 +177,12 @@ pub fn manifest_bytes(
         }
     }
     put_b(&mut out, &[9; 16]).unwrap();
-    put_id(&mut out, &fill_id(10)).unwrap();
+    put_id(&mut out, &TypedId::sha384_filled(10)).unwrap();
     put_b(&mut out, &[]).unwrap();
-    put_id_list(&mut out, &[fill_id(11)]).unwrap();
+    put_id_list(&mut out, &[TypedId::sha384_filled(11)]).unwrap();
     put_n(&mut out, 1).unwrap();
     put_b(&mut out, b"a.tar").unwrap();
-    put_id(&mut out, &fill_id(12)).unwrap();
+    put_id(&mut out, &TypedId::sha384_filled(12)).unwrap();
     out
 }
 

@@ -24,6 +24,8 @@ fn test_config(autocrlf: AutoCrlf) -> GitConfig {
         worktree: None,
         bare: false,
         filters: std::collections::BTreeMap::new(),
+        lfs_storage: None,
+        hooks_path: None,
     }
 }
 
@@ -490,6 +492,164 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
     );
     assert!(rendered.contains("\"status\":\"active\""));
     assert!(rendered.contains("\"branch\":\"main\""));
+}
+
+#[test]
+fn parked_branches_with_slashes_and_percents_resolve_in_text_and_json_status() {
+    let f = fixture();
+    let head_id = GitId::new(ObjectFormat::Sha1, &[0x11; 20]).unwrap();
+    let slash_id = GitId::new(ObjectFormat::Sha1, &[0x22; 20]).unwrap();
+    let percent_id = GitId::new(ObjectFormat::Sha1, &[0x33; 20]).unwrap();
+    let both_id = GitId::new(ObjectFormat::Sha1, &[0x44; 20]).unwrap();
+
+    let branch = b"refs/heads/main".to_vec();
+    let mut refs = BTreeMap::new();
+    refs.insert(branch.clone(), head_id);
+    refs.insert(b"refs/ord/parked/feature%2Fsub/1".to_vec(), slash_id);
+    refs.insert(b"refs/ord/parked/100%25done/2".to_vec(), percent_id);
+    refs.insert(b"refs/ord/parked/team%2F100%252Ffix/3".to_vec(), both_id);
+
+    let revision = ObjectId::of_encoded(f.repo.config().hash, b"revision");
+    let view = View::new(
+        revision.clone(),
+        vec![
+            (b"parked:feature/sub:1".to_vec(), revision.clone()),
+            (b"parked:100%done:2".to_vec(), revision.clone()),
+            (b"parked:team/100%2Ffix:3".to_vec(), revision.clone()),
+            (b"parked::4".to_vec(), revision.clone()),
+            (b"parked:missing-colon".to_vec(), revision.clone()),
+            (b"parked:bad-num:xyz".to_vec(), revision.clone()),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        parked_git_ref(b"parked:feature/sub:1"),
+        Some(b"refs/ord/parked/feature%2Fsub/1".to_vec())
+    );
+    assert_eq!(
+        parked_git_ref(b"parked:100%done:2"),
+        Some(b"refs/ord/parked/100%25done/2".to_vec())
+    );
+    assert_eq!(
+        parked_git_ref(b"parked:team/100%2Ffix:3"),
+        Some(b"refs/ord/parked/team%2F100%252Ffix/3".to_vec())
+    );
+    assert_eq!(parked_git_ref(b"parked::4"), None);
+    assert_eq!(parked_git_ref(b"parked:missing-colon"), None);
+    assert_eq!(parked_git_ref(b"parked:bad-num:xyz"), None);
+
+    let observation = GitObservation::Active {
+        config: Box::new(test_config(AutoCrlf::False)),
+        state: GitState {
+            head: HeadState::Attached(branch),
+            head_commit: None,
+            refs,
+            raw_tag_oids: BTreeMap::new(),
+        },
+        upstream: None,
+        operation: None,
+        sparse: vec![],
+        pending_index: false,
+    };
+
+    let mut text = String::new();
+    render_git_section(
+        &mut text,
+        &observation,
+        &view,
+        &HashMap::new(),
+        Style::plain(),
+    );
+    assert!(
+        text.contains(
+            "  parked branch parked:feature/sub:1: refs/ord/parked/feature%2Fsub/1 222222222222\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "  parked branch parked:100%done:2: refs/ord/parked/100%25done/2 333333333333\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "  parked branch parked:team/100%2Ffix:3: refs/ord/parked/team%2F100%252Ffix/3 444444444444\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("  parked branch parked::4: revision ")
+            && text.contains("(no Git ref yet)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  parked branch parked:missing-colon: revision "),
+        "{text}"
+    );
+    assert!(
+        text.contains("  parked branch parked:bad-num:xyz: revision "),
+        "{text}"
+    );
+
+    let status = StatusReport {
+        working_copy: "ord-change:abcd1234ef567890".to_owned(),
+        working_copy_prefix: "ord-chan".to_owned(),
+        parent: Some(revision_full(&revision)),
+        parent_prefix: Some(revision_prefix(&revision)),
+        git: Some((observation, view)),
+        changes: vec![],
+        conflicts: vec![],
+        unmaterialized: vec![],
+        pending: vec![],
+        too_large: vec![],
+        submodules: vec![],
+        lfs_missing: vec![],
+        rescues: vec![],
+        portability: vec![],
+        warnings: vec![],
+    };
+    let json = status_json::render_status_json(&status);
+    let slash_hex = "22".repeat(20);
+    let percent_hex = "33".repeat(20);
+    let both_hex = "44".repeat(20);
+    assert!(
+        json.contains(&format!(
+            "{{\"name\":\"parked:feature/sub:1\",\"git_ref\":\"refs/ord/parked/feature%2Fsub/1\",\"git_oid\":\"{slash_hex}\",\"git_oid_prefix\":\"222222222222\","
+        )),
+        "{json}"
+    );
+    assert!(
+        json.contains(&format!(
+            "{{\"name\":\"parked:100%done:2\",\"git_ref\":\"refs/ord/parked/100%25done/2\",\"git_oid\":\"{percent_hex}\",\"git_oid_prefix\":\"333333333333\","
+        )),
+        "{json}"
+    );
+    assert!(
+        json.contains(&format!(
+            "{{\"name\":\"parked:team/100%2Ffix:3\",\"git_ref\":\"refs/ord/parked/team%2F100%252Ffix/3\",\"git_oid\":\"{both_hex}\",\"git_oid_prefix\":\"444444444444\","
+        )),
+        "{json}"
+    );
+    assert!(
+        json.contains(
+            "{\"name\":\"parked::4\",\"git_ref\":null,\"git_oid\":null,\"git_oid_prefix\":null,"
+        ),
+        "{json}"
+    );
+    assert!(
+        json.contains(
+            "{\"name\":\"parked:missing-colon\",\"git_ref\":null,\"git_oid\":null,\"git_oid_prefix\":null,"
+        ),
+        "{json}"
+    );
+    assert!(
+        json.contains(
+            "{\"name\":\"parked:bad-num:xyz\",\"git_ref\":null,\"git_oid\":null,\"git_oid_prefix\":null,"
+        ),
+        "{json}"
+    );
 }
 
 fn reference_normalize_crlf(bytes: &[u8]) -> Vec<u8> {

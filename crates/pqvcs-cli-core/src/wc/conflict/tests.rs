@@ -109,14 +109,42 @@ fn summarize_classifies_text_binary_directory_and_absent_conflicts() {
         origin: ConflictOrigin::UndoRun,
         current: ConflictSide::entry(EntryKind::File, put(b"cur")),
         base: ConflictSide::entry(EntryKind::File, put(b"after")),
-        other: ConflictSide::entry(EntryKind::Symlink, put(b"target")),
+        other: ConflictSide::entry(EntryKind::Executable, put(b"before")),
     };
     let text_sum = summarize(&store, &text_conflict).unwrap();
     assert_eq!(text_sum.kind, ConflictKind::Text);
     assert_eq!(text_sum.hunk_count, Some(1));
     assert_eq!(text_sum.current.render_detailed(), "file (3 bytes)");
     assert_eq!(text_sum.after.render_detailed(), "file (5 bytes)");
-    assert_eq!(text_sum.before.render_detailed(), "symlink (6 bytes)");
+    assert_eq!(text_sum.before.render_detailed(), "executable (6 bytes)");
+
+    let symlink_conflict = Conflict {
+        origin: ConflictOrigin::Merge,
+        current: ConflictSide::entry(EntryKind::Symlink, put(b"target-a")),
+        base: ConflictSide::entry(EntryKind::Symlink, put(b"target-base")),
+        other: ConflictSide::entry(EntryKind::Symlink, put(b"target-b")),
+    };
+    let sym_sum = summarize(&store, &symlink_conflict).unwrap();
+    assert_eq!(sym_sum.kind, ConflictKind::Symlink);
+    assert!(!sym_sum.kind.is_text());
+    assert_eq!(sym_sum.kind.as_str(), "symlink");
+    assert_eq!(sym_sum.hunk_count, None);
+    assert_eq!(sym_sum.current.render_detailed(), "symlink (8 bytes)");
+    assert_eq!(sym_sum.after.render_detailed(), "symlink (11 bytes)");
+    assert_eq!(sym_sum.before.render_detailed(), "symlink (8 bytes)");
+    assert_eq!(render(&store, &symlink_conflict).unwrap(), None);
+
+    let file_vs_symlink = Conflict {
+        origin: ConflictOrigin::Merge,
+        current: ConflictSide::entry(EntryKind::File, put(b"cur\n")),
+        base: ConflictSide::entry(EntryKind::File, put(b"base\n")),
+        other: ConflictSide::entry(EntryKind::Symlink, put(b"target")),
+    };
+    let fvs_sum = summarize(&store, &file_vs_symlink).unwrap();
+    assert_eq!(fvs_sum.kind, ConflictKind::Symlink);
+    assert_eq!(fvs_sum.hunk_count, None);
+    assert_eq!(fvs_sum.before.render_detailed(), "symlink (6 bytes)");
+    assert_eq!(render(&store, &file_vs_symlink).unwrap(), None);
 
     let binary_conflict = Conflict {
         origin: ConflictOrigin::UndoRun,
@@ -178,17 +206,82 @@ fn summarize_counts_multiple_text_hunks_and_preview_bounds_context() {
     assert_eq!(summary.hunk_count, Some(2));
 
     let preview = render_preview(&store, &conflict, 2).unwrap();
-    assert!(preview.contains("<<<<<<< ours\n"), "{preview}");
-    assert!(preview.contains("||||||| base\n"), "{preview}");
-    assert!(preview.contains(">>>>>>> theirs\n"), "{preview}");
+    assert!(preview.contains("@@ lines "), "{preview}");
+    assert!(preview.contains(" | <<<<<<< ours\n"), "{preview}");
+    assert!(preview.contains(" | ||||||| base\n"), "{preview}");
+    assert!(preview.contains(" | >>>>>>> theirs\n"), "{preview}");
     assert!(preview.contains("...\n"), "{preview}");
     // Distant context lines l1, l2, l11, l20 should be omitted.
     assert!(!preview.contains("l1\n"), "{preview}");
     assert!(!preview.contains("l11\n"), "{preview}");
     assert!(!preview.contains("l20\n"), "{preview}");
-    // Adjacent context lines should be preserved.
-    assert!(preview.contains("l4\nl5\n"), "{preview}");
-    assert!(preview.contains("l7\nl8\n"), "{preview}");
+    // Adjacent context lines should be preserved with line numbers.
+    assert!(preview.contains(" 4 | l4\n 5 | l5\n"), "{preview}");
+    assert!(
+        preview.contains(" | l7\n") && preview.contains(" | l8\n"),
+        "{preview}"
+    );
+}
+
+#[test]
+fn render_preview_multi_bounds_large_multi_sided_text_and_escapes_controls() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let put = |data: &[u8]| {
+        store_file(
+            &store,
+            HashAlgorithm::Sha384,
+            data,
+            &ChunkerParams::default(),
+        )
+        .unwrap()
+    };
+
+    let make_lines = |prefix: &str, count: usize| -> Vec<u8> {
+        let mut s = String::new();
+        for i in 1..=count {
+            if i == 2 {
+                s.push_str(&format!("{prefix}-\x1b[31minject\n"));
+            } else {
+                s.push_str(&format!("{prefix}-line-{i}\n"));
+            }
+        }
+        s.into_bytes()
+    };
+
+    let mc = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![
+            ConflictSide::entry(EntryKind::File, put(&make_lines("b1", 40))),
+            ConflictSide::entry(EntryKind::File, put(&make_lines("b2", 40))),
+        ],
+        adds: vec![
+            ConflictSide::entry(EntryKind::File, put(&make_lines("s1", 40))),
+            ConflictSide::entry(EntryKind::File, put(&make_lines("s2", 40))),
+            ConflictSide::entry(EntryKind::File, put(&make_lines("s3", 40))),
+        ],
+    };
+
+    let preview = render_preview_multi(&store, &mc, 3).unwrap();
+    assert!(
+        preview.contains("@@ conflict (3 sides, 2 bases) @@\n"),
+        "{preview}"
+    );
+    assert!(
+        preview.contains("<<<<<<< conflict (3 sides)\n"),
+        "{preview}"
+    );
+    assert!(preview.contains("+++++++ side 1\n"), "{preview}");
+    assert!(preview.contains("------- base 1\n"), "{preview}");
+    assert!(preview.contains("+++++++ side 3\n"), "{preview}");
+    assert!(preview.contains(">>>>>>> conflict ends\n"), "{preview}");
+    // Bounded: head and tail lines present, middle lines omitted.
+    assert!(preview.contains(" 1 | s1-line-1\n"), "{preview}");
+    assert!(preview.contains("40 | s1-line-40\n"), "{preview}");
+    assert!(preview.contains("... (30 lines omitted)\n"), "{preview}");
+    assert!(!preview.contains("s1-line-20\n"), "{preview}");
+    // Untrusted ANSI escape bytes are escaped, never emitted raw.
+    assert!(!preview.contains('\x1b'), "{preview}");
+    assert!(preview.contains("\\x1b[31minject\n"), "{preview}");
 }
 
 #[test]
@@ -272,5 +365,32 @@ fn renders_and_classifies_multi_sided_conflicts() {
     assert_eq!(
         render_multi(&store, &binary_mc).unwrap(),
         Some(b"\x00\x02".to_vec())
+    );
+
+    let symlink_mc = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![
+            ConflictSide::entry(EntryKind::Symlink, put(b"base-target")),
+            ConflictSide::entry(EntryKind::Symlink, put(b"base-target")),
+        ],
+        adds: vec![
+            ConflictSide::entry(EntryKind::Symlink, put(b"side-a")),
+            ConflictSide::entry(EntryKind::Symlink, put(b"side-b")),
+            ConflictSide::entry(EntryKind::File, put(b"side-c\n")),
+        ],
+    };
+    assert_eq!(
+        classify_multi(&store, &symlink_mc).unwrap(),
+        ConflictKind::Symlink
+    );
+    assert_eq!(render_multi(&store, &symlink_mc).unwrap(), None);
+    assert_eq!(
+        render_sides_for_origin(
+            ConflictOrigin::Merge,
+            &Side::Bytes(b"cur\n".to_vec()),
+            &Side::Absent,
+            &Side::Symlink(b"target".to_vec()),
+        ),
+        None
     );
 }
