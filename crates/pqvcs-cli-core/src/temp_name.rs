@@ -22,7 +22,7 @@ pub fn next_suffix() -> String {
 
 /// Returns a process-unique lowercase ASCII letter suffix for filesystem probes
 /// that require alphabetic characters (such as case-sensitivity checks).
-pub fn next_alpha_suffix() -> String {
+pub(crate) fn next_alpha_suffix() -> String {
     let pid = u64::from(std::process::id());
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut out = String::with_capacity(24);

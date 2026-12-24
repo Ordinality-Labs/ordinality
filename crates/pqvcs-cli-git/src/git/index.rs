@@ -69,7 +69,7 @@ use lock::{
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
 /// `.ord/git/skip-worktree`, NUL-separated sorted paths.
-pub const SKIP_WORKTREE_FILE: &str = "skip-worktree";
+pub(crate) const SKIP_WORKTREE_FILE: &str = "skip-worktree";
 
 /// The state file remembering which index bytes the Bridge last installed and
 /// the Git tree those bytes represent: `.ord/git/last-index-state`.

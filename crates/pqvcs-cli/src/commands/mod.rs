@@ -3,14 +3,14 @@
 
 pub mod agent;
 pub mod apply;
-pub mod bugreport;
+pub(crate) mod bugreport;
 pub mod config;
 pub mod diff;
 pub(crate) mod difftool;
 pub(crate) mod dry_run;
 pub mod duplicate;
 pub(crate) mod editor;
-pub mod evolog;
+pub(crate) mod evolog;
 pub(crate) mod ext_tool;
 pub mod file;
 pub(crate) mod file_diff;
@@ -51,7 +51,7 @@ pub mod verify;
 pub(crate) mod verify_output;
 pub(crate) mod verify_repair;
 pub mod version;
-pub mod who;
+pub(crate) mod who;
 
 use std::collections::HashSet;
 use std::fs;
