@@ -12,7 +12,7 @@
 //! Requirement 5.8). Windows has no portable directory fsync, so there these
 //! syncs do nothing (the M1 gap the M2 design names).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
