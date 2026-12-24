@@ -12,7 +12,6 @@ use crate::daemon_backup::{
 };
 use crate::daemon_telemetry::{encode_request as telemetry_encode_request, ACTION_READ_STATUS};
 use crate::ingress::canonical_scope_digest;
-use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::tls::{
     cert_digest, EndpointRecord, PeerPin, TlsClient, TlsIdentityMaterial, TlsOperatorClient,
     TlsPhase, TlsTrust, TLS13_PROTOCOL,
@@ -34,12 +33,7 @@ use super::unsupported;
 
 pub(crate) const BACKUP_CUSTODY_LOGICAL_ID: &str = "BACKUP-CUSTODY-01";
 
-pub(crate) fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
+pub(crate) use pqvcs_wire::sha384;
 
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";

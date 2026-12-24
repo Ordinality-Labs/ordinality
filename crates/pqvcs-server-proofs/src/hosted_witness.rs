@@ -41,6 +41,7 @@ use pqvcs_server_foundation::rec_codec::{
 use pqvcs_server_foundation::storage::{PublishMode, PublishReceipt, StorageFs, StoragePath};
 use pqvcs_wire::hosted_enrollment::HostedScope;
 use pqvcs_wire::roster_transition::{verify_witness_roster_pin, VerifiedRosterEpoch};
+use pqvcs_wire::sha384;
 
 pub use pqvcs_wire::hosted_witness::{
     HostedWitnessError, HostedWitnessOutcome, HostedWitnessReceipt, HostedWitnessReconciliation,
@@ -56,13 +57,6 @@ const STATE_TAG: &[u8] = b"pqvcs/hosted-witness/state/v2\0";
 const MAX_STATE_BYTES: usize = 600_000;
 const STATUS_PENDING: u64 = 1;
 const STATUS_COMPLETE: u64 = 2;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn hex48(bytes: [u8; 48]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";

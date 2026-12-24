@@ -11,9 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader, RecordError};
+use pqvcs_wire::sha384;
 
 /// Registered canonical record tag for one M7 audit event payload.
 pub const AUDIT_EVENT_TAG: &[u8] = b"pqvcs/m7/audit-event/v1\0";
@@ -54,13 +53,6 @@ pub const OPERATION_OUTCOME_COUNT: usize = 8;
 pub const DEPLOYMENT_COUNT: usize = 5;
 /// Number of fixed severity labels.
 pub const SEVERITY_COUNT: usize = 4;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn zeroed<const N: usize>(bytes: &[u8; N]) -> bool {
     bytes.iter().all(|byte| *byte == 0)

@@ -17,18 +17,13 @@ use pqvcs_server_ops::hosted_incident::{
     PromotionDecision, PromotionHaltReason, PromotionStage, RecoveryApproval, RecoveryStrategy,
     RecoveryStrategyDecision,
 };
+use pqvcs_wire::sha384;
 
 use crate::support::recovery_harness::{
     self, sign_floors, AllowAccess, MemoryCustodian, MemoryRecoveryStore, TestFloorAuth, TestKeys,
     TestManifestAuth,
 };
 
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA384, bytes)
-        .as_ref()
-        .try_into()
-        .expect("sha384 length")
-}
 fn d48(byte: u8) -> [u8; 48] {
     [byte; 48]
 }

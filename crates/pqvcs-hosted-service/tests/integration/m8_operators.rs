@@ -38,6 +38,7 @@ use pqvcs_wire::roster_transition::{
     PolicyCommitFacts, PriorAuthorityFacts, RosterEpochScope, RosterPolicyPin, RosterScopePins,
     RosterTransition, RosterTransitionVerifier, VerifiedRosterEpoch,
 };
+use pqvcs_wire::sha384 as sha384_array;
 use pqvcs_wire::signer_roster::{Operator, Roster};
 
 use std::collections::BTreeSet;
@@ -92,12 +93,6 @@ fn typed(fill: u8) -> TypedId {
 }
 fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
-}
-fn sha384_array(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
 }
 fn sha256(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA256, bytes).as_ref().to_vec()

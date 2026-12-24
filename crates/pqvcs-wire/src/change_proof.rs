@@ -33,8 +33,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use crate::merge::{MERGE_ENGINE_ID, MERGE_ENGINE_VERSION};
 use crate::path::valid_wire_path;
 use crate::proof_composition::ProofDependency;
@@ -605,14 +603,7 @@ pub fn domain_digest(domain: DigestDomain, preimage: &[u8]) -> Digest384 {
     sha384(&input)
 }
 
-/// Computes plain SHA-384.  This is used only where M5 inherits an existing
-/// transport-digest definition, such as capsule bytes and the envelope trailer.
-pub fn sha384(bytes: &[u8]) -> Digest384 {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
+pub use crate::sha384;
 
 /// The nine digest values projected by the result record.
 #[derive(Debug, Clone, PartialEq, Eq)]

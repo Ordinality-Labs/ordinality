@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub use crate::id::sha384;
 pub use pqvcs_server_error::error;
 
 pub mod capsule;

@@ -22,8 +22,6 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use crate::change_proof::{
     durability_digest, durability_record, DurabilityRecordFields, PccDurabilityFacts,
     PccDurabilityOutcome, PccRefusal, ProofRecord, PCC_MAX_OBJECTS,
@@ -36,6 +34,7 @@ use pqvcs_server_foundation::storage::{
     PublishMode, PublishReceipt, StorageFs, StorageObjectMetadata, StoragePath,
     DEFAULT_MAX_OBJECT_BYTES,
 };
+use pqvcs_wire::sha384;
 
 /// Canonical acceptance-record tag, including the terminating NUL.
 pub const DURABLE_ACCEPTANCE_TAG: &[u8] = b"pqvcs/durable-acceptance/v1\0";
@@ -248,13 +247,6 @@ struct PreparedAcceptance<'a> {
     objects: Vec<PreparedObject<'a>>,
     record_bytes: Vec<u8>,
     staged_path: StoragePath,
-}
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
 }
 
 fn hex_digit(nibble: u8) -> char {

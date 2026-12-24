@@ -8,13 +8,12 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use pqvcs_server_foundation::rec_codec::{
     check_record_size, put_b, put_n, put_u64, Reader, RecordError, RecordErrorKind,
 };
 use pqvcs_server_foundation::time::TimeIntervalMs;
 use pqvcs_wire::hosted_enrollment::{EvidenceClass, HostedScope};
+use pqvcs_wire::sha384;
 
 /// Canonical external terms record tag.
 pub const EXTERNAL_TERMS_TAG: &[u8] = b"pqvcs/hosted-terms/v1\0";
@@ -39,12 +38,6 @@ fn invalid(at: usize) -> RecordError {
 }
 fn malformed(at: usize) -> RecordError {
     RecordError::new(RecordErrorKind::Malformed, at)
-}
-fn sha384(bytes: &[u8]) -> [u8; DIGEST_LEN] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; DIGEST_LEN];
-    out.copy_from_slice(digest.as_ref());
-    out
 }
 fn nonzero(value: &[u8]) -> bool {
     value.iter().any(|byte| *byte != 0)

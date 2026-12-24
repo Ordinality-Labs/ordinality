@@ -6,6 +6,7 @@ use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::rec_codec::{SignedHeader, TypedId};
 use pqvcs_server_foundation::wire::PROFILE_DEFAULT_ID;
 use pqvcs_wire::capsule;
+use pqvcs_wire::sha384 as sha384_array;
 use pqvcs_wire::signer_roster::Operator;
 use pqvcs_wire_test_support::wire as e;
 
@@ -21,13 +22,6 @@ const SIG_B64: &str = "MTIzNA==";
 
 fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
-}
-
-fn sha384_array(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
 }
 
 fn typed_id(fill: u8) -> TypedId {

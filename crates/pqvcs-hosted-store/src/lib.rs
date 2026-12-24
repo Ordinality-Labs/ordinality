@@ -14,7 +14,6 @@ use std::io::{Read as _, Write as _};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::{fmt, str::FromStr, time::Duration};
 
-use aws_lc_rs::digest;
 use native_tls::{Certificate, Protocol, TlsConnector};
 use postgres::{config::SslMode, Config as PgConfig};
 use pqvcs_server_error::{BackendError, BackendErrorKind, StorageFailure};
@@ -26,6 +25,7 @@ use pqvcs_server_foundation::{
     },
 };
 use pqvcs_wire::hosted_enrollment::HostedScope;
+use pqvcs_wire::sha384;
 
 mod pool;
 use pool::{ConnectionPool, DurableTx, PgBackend, PoolSettings, PooledClient};
@@ -1705,12 +1705,6 @@ fn fresh_fence(tx: &mut DurableTx<'_>) -> Result<u64, StorageFailure> {
         .query_one("SELECT nextval('pqvcs_hosted_store.fence_seq')", &[])?
         .get(0);
     u64::try_from(v).map_err(|_| StorageFailure::BoundsExceeded)
-}
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let hash = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0; 48];
-    out.copy_from_slice(hash.as_ref());
-    out
 }
 fn verify_leaf_pin(expected: Option<[u8; 48]>, actual: &[u8; 48]) -> Result<(), StorageFailure> {
     if let Some(pin) = expected {

@@ -6,7 +6,6 @@
 //! comparator.  It uses in-memory deterministic storage and time, so the same
 //! test is platform-independent on Linux and Windows.
 
-use aws_lc_rs::digest;
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::storage::{StorageFs, StoragePath};
@@ -26,6 +25,7 @@ use pqvcs_server_proofs::offline_bundle::{
     OfflineBundleError, OfflineBundleInput, OfflineBundleSectionInput, SliceBundleBytes,
 };
 use pqvcs_server_sim::{SimFs, SimStorageFs};
+use pqvcs_wire::sha384;
 
 use crate::at06_at18_warm_artifact::{fixture as warm_fixture, run as verify_warm_fixture};
 use crate::at18_at19_witness_intake_reconciliation::{
@@ -34,13 +34,6 @@ use crate::at18_at19_witness_intake_reconciliation::{
 use crate::atc02_atc12_operations_automation::{
     certain_floor, restore_fixture, RealRestoreOperation,
 };
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    digest::digest(&digest::SHA384, bytes)
-        .as_ref()
-        .try_into()
-        .expect("SHA-384 is 48 bytes")
-}
 
 use crate::common::storage::mutation_delta;
 

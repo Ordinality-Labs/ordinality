@@ -8,7 +8,6 @@
 
 use std::path::PathBuf;
 
-use aws_lc_rs::digest::{digest, SHA384};
 use pqvcs_hosted_net::{HostedRequest, HostedResponse, PeerRole, ServiceHandler, TransportError};
 use pqvcs_server_foundation::rec_codec::{put_b, put_u64, Reader};
 use pqvcs_server_ops::hosted_operations::{
@@ -17,6 +16,7 @@ use pqvcs_server_ops::hosted_operations::{
     MetricObservation, MetricPhase, MetricValue, OperationOutcome, OperationsObservation,
     RestrictedTrace, ServiceOperation, TraceEvent,
 };
+use pqvcs_wire::sha384;
 
 use crate::daemon_config::{
     create_private_dir_all, hex_encode, read_bounded, write_immutable, write_private_atomic,
@@ -41,12 +41,6 @@ pub const ACTION_APPEND_AUDIT: u64 = 2;
 pub const ACTION_CHECKPOINT_AUDIT: u64 = 3;
 pub const ACTION_READ_STATUS: u64 = 4;
 
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let value = digest(&SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(value.as_ref());
-    out
-}
 fn malformed(field: &'static str) -> TransportError {
     TransportError::MalformedFrame(field)
 }

@@ -24,8 +24,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use crate::detector_provider_adapter::ActualUseFact;
 use crate::differential_harness::{
     canonical_case_inventory_digest, BarDimension, BarEvaluation, BarKind, BlindCaseInventoryEntry,
@@ -36,6 +34,7 @@ use pqvcs_server_foundation::seams::{AdapterKind, AdapterProfile};
 use pqvcs_server_identity::hard_authorization::PolicyScope;
 use pqvcs_server_ops::rule_manifest::RuleTier;
 use pqvcs_server_ops::scan_input::MAX_LOGICAL_BYTES;
+use pqvcs_wire::sha384;
 
 /// Schema version of a promotion report.
 pub const PROMOTION_SCHEMA_VERSION: &str = "m4-detector-promotion/v1";
@@ -142,13 +141,6 @@ impl fmt::Display for PromotionError {
     }
 }
 impl Error for PromotionError {}
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn artifact_digest_present(digest: &[u8; 48]) -> bool {
     digest.iter().any(|byte| *byte != 0)

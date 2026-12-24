@@ -8,6 +8,7 @@ use pqvcs_server_foundation::wire::{SignedHeader, ALG_STRICT, PROFILE_STRICT_ID}
 use pqvcs_server_identity::checkpoint_v2::CheckpointKind;
 use pqvcs_server_identity::verify::{FreshnessStatus, TimeTier, WitnessQuorumStatus};
 use pqvcs_wire::capsule::{Capsule, Manifest, Section, SubjectKind};
+use pqvcs_wire::sha384 as sha384_array;
 use pqvcs_wire::signer_roster::{Operator, Roster};
 use pqvcs_wire_test_support::wire as e;
 
@@ -18,13 +19,6 @@ const NOTE_TEXT: &[u8] =
 
 fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
-}
-
-fn sha384_array(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
 }
 
 fn strict_public(fill: u8) -> Vec<u8> {

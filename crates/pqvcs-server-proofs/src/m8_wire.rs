@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use aws_lc_rs::digest;
 use serde_json::Value;
 
 use crate::change_proof::{
@@ -19,13 +18,7 @@ use pqvcs_wire::roster_transition::{
     RosterTransition, SignedTransitionPackage, MAX_TRANSITION_BYTES, MAX_TRANSITION_EVIDENCE_BYTES,
     MAX_TRANSITION_PACKAGE_BYTES, MAX_TRANSITION_TARGET_BYTES,
 };
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
+use pqvcs_wire::sha384;
 
 fn put_u32(out: &mut Vec<u8>, value: usize) {
     out.extend_from_slice(&u32::try_from(value).unwrap().to_be_bytes());

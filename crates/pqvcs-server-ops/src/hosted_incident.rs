@@ -19,9 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use crate::hosted_operations::AlertSeverity;
+use pqvcs_wire::sha384;
 
 /// Minutes in one weekly synthetic on-call rotation.
 pub const WEEK_MINUTES: u32 = 10_080;
@@ -57,13 +56,6 @@ pub const RECOVERY_CHECKLIST_STEP_COUNT: usize = 12;
 pub const M7_INCIDENT_TEST_PREFIX: &str = "m7inc";
 
 const RECOVERY_APPROVAL_PAIR_TAG: &[u8] = b"pqvcs/m7/recovery-approval-pair/v1\0";
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn zeroed<const N: usize>(bytes: &[u8; N]) -> bool {
     bytes.iter().all(|byte| *byte == 0)

@@ -28,8 +28,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use crate::detector_provider_adapter::{
     validate_scan_input_shape, AdapterRunReport, AdapterRunStatus, DetectorProvider,
     DetectorProviderAdapter, FileScanOutcome, ProviderSelection,
@@ -42,6 +40,7 @@ use pqvcs_server_foundation::seams::{
 use pqvcs_server_identity::hard_authorization::PolicyScope;
 use pqvcs_server_ops::rule_manifest::RuleTier;
 use pqvcs_server_ops::scan_input::{logical_input, reconstruct, LogicalInput};
+use pqvcs_wire::sha384;
 
 /// Schema identifier for this typed evidence record.
 pub const HARNESS_SCHEMA_VERSION: &str = "m4-detector-differential/v1";
@@ -58,13 +57,6 @@ const DEFAULT_MAX_RULES: usize = 1_024;
 const DEFAULT_MAX_FINDINGS_PER_FILE: usize = 4_096;
 const DEFAULT_MAX_RECORDED_DISAGREEMENTS: usize = 4_096;
 const DEFAULT_MAX_TOTAL_LOGICAL_BYTES: usize = pqvcs_server_ops::scan_input::MAX_LOGICAL_BYTES;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn u64_len(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)

@@ -30,14 +30,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use crate::config::ProfileSet;
 use crate::hosted_witness::WitnessRosterPin;
 use crate::rec_codec::{
     put_b, put_id, put_u64, Ctx, Reader, RecordError, RecordErrorKind, SignedHeader, Span, TypedId,
     MAX_RECORD_BYTES,
 };
+use crate::sha384;
 use crate::signer_roster::{Roster, MAX_NOTE_KEY_BYTES, MAX_ORIGIN_BYTES};
 
 const MAX_SIG_ALG_BYTES: usize = 64;
@@ -65,13 +64,6 @@ pub const MAX_TRANSITIONS_PER_PATH: usize = 64;
 pub const MAX_TRANSITION_EVIDENCE_BYTES: usize = MAX_RECORD_BYTES;
 /// Transition ID used at genesis: forty-eight zero bytes.
 pub const GENESIS_TRANSITION_ID: [u8; 48] = [0u8; 48];
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn add(base: usize, offset: usize) -> usize {
     base.saturating_add(offset)

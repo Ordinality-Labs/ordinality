@@ -11,7 +11,6 @@ use std::str::FromStr;
 use std::thread;
 use std::time::Duration;
 
-use aws_lc_rs::digest;
 use native_tls::{Certificate, Protocol, TlsConnector};
 use postgres::{config::SslMode, Client, Config as PgConfig};
 use postgres_native_tls::MakeTlsConnector;
@@ -24,6 +23,7 @@ use pqvcs_hosted_store::{PgHostedStore, StoreConfig};
 use pqvcs_server_error::StorageFailure;
 use pqvcs_server_foundation::storage::FenceToken;
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope};
+use pqvcs_wire::sha384;
 use serde_json::{json, Value};
 
 const CONNECTION_ENV: &str = "PQVCS_M8_LIVE_PG_CONNECTION";
@@ -31,13 +31,6 @@ const ROOT_CERT_ENV: &str = "PQVCS_M8_LIVE_PG_ROOT_CERT";
 const EVIDENCE_ENV: &str = "PQVCS_M8_LIVE_PG_EVIDENCE";
 const RUN_ID_ENV: &str = "PQVCS_M8_LIVE_PG_RUN_ID";
 const REVISION_ENV: &str = "PQVCS_M8_LIVE_PG_SOURCE_REVISION";
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let hash = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0; 48];
-    out.copy_from_slice(hash.as_ref());
-    out
-}
 
 fn scope() -> HostedScope {
     HostedScope::new(

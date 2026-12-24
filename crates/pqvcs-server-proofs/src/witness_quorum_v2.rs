@@ -22,8 +22,6 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use crate::floor_custody::FloorStorageFs;
 use crate::note_time::parse_publication_note;
 use crate::publication_pair::PublicationPins;
@@ -43,6 +41,7 @@ use pqvcs_server_ops::envelope_v2::NativeHash;
 use pqvcs_wire::roster_transition::{
     RosterEpochScope, SignedTransitionPackage, VerifiedRosterEpoch,
 };
+use pqvcs_wire::sha384;
 
 /// Candidate epoch-indexed witness state tag, including its terminal NUL.
 pub const STATE_TAG: &[u8] = b"pqvcs/witnessstate/v2\0";
@@ -58,13 +57,6 @@ pub const MAX_RECEIPT_BYTES: usize = 1_048_576;
 pub const MAX_INTENT_BYTES: usize = 4_096;
 /// Maximum intent objects scanned while closing an epoch.
 pub const MAX_INTENT_SCAN: usize = 1_024;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn zero_id(native: NativeHash) -> TypedId {
     let alg = native.hash_alg();

@@ -36,8 +36,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use crate::protected_proof::EvidenceKind;
 use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::rec_codec::HashAlg;
@@ -47,6 +45,7 @@ use pqvcs_wire::roster_transition::{
     SignedTransitionPackage, MAX_TRANSITIONS_PER_PATH, MAX_TRANSITION_EVIDENCE_BYTES,
     MAX_TRANSITION_TARGET_BYTES,
 };
+use pqvcs_wire::sha384;
 use pqvcs_wire::signer_roster::{Roster, MAX_ORIGIN_BYTES};
 
 /// One qualification shadow window is at most thirty minutes.
@@ -61,13 +60,6 @@ pub const M8_UNIT_TRANSITION_PACKAGE_BYTES: usize = 262_144;
 pub const MAX_ROLLOUT_INVENTORY_INSTANCES: usize = 1024;
 
 const CHECKPOINT_EVIDENCE_MAX_BYTES: usize = MAX_TRANSITION_EVIDENCE_BYTES;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn push_u64(out: &mut Vec<u8>, value: u64) {
     out.extend_from_slice(&value.to_be_bytes());

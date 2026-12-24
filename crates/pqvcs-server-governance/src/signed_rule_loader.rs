@@ -31,20 +31,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use pqvcs_server_error::error::ErrorClass;
 use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind};
 use pqvcs_server_identity::hard_authorization::PolicyScope;
 use pqvcs_server_ops::rule_manifest::{RuleManifest, RuleTier};
 use pqvcs_wire::policy::{Policy, Rule};
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
+use pqvcs_wire::sha384;
 
 /// Why signed rule loading was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

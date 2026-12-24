@@ -1369,12 +1369,12 @@ mod tests {
     // Feature: m4-server-core, Property 11/AT-C07/AT-C09: detector engine
     use super::*;
     use crate::signed_rule_loader::{RuleBytes, RuleResolution, SignedRuleLoader};
-    use aws_lc_rs::digest;
     use pqvcs_server_foundation::rec_codec::put_b;
     use pqvcs_server_identity::hard_authorization::PolicyScope;
     use pqvcs_server_ops::rule_manifest::{RuleEntry, RuleManifest};
     use pqvcs_server_ops::scan_input::logical_input;
     use pqvcs_wire::policy::{Policy, Rule, Voter};
+    use pqvcs_wire::sha384;
 
     const ENGINE: [u8; 48] = [0x51; 48];
     const AWS_RULE: &[u8] =
@@ -1395,13 +1395,6 @@ mod tests {
 
     fn private_key_marker() -> Vec<u8> {
         [b"-----BEGIN EC ".as_slice(), b"PRIVATE KEY-----".as_slice()].concat()
-    }
-
-    fn sha384(bytes: &[u8]) -> [u8; 48] {
-        let digest = digest::digest(&digest::SHA384, bytes);
-        let mut out = [0u8; 48];
-        out.copy_from_slice(digest.as_ref());
-        out
     }
 
     fn strict_pk(fill: u8) -> Vec<u8> {
