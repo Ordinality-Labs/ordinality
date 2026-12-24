@@ -4,13 +4,18 @@
 //! handle and `HLOCAL` allocation returned by Windows is wrapped in a private
 //! RAII guard so resources are released via `CloseHandle` and `LocalFree` on
 //! every return path.
+//!
+//! On Windows MSVC builds, `crates/pqvcs-cli/build.rs` passes
+//! `/DELAYLOAD:advapi32.dll` and `delayimp.lib` when linking `ord.exe` so
+//! commands that never invoke these helpers do not load `ADVAPI32.dll` at
+//! process launch.
 
 #![allow(unsafe_code)]
 
-use std::ffi::c_void;
+use std::ffi::{c_void, CStr};
 use std::fs::File;
 use std::io;
-use std::mem::{size_of, size_of_val};
+use std::mem::{size_of, size_of_val, transmute};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
@@ -19,39 +24,190 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use windows_sys::core::BOOL;
+#[cfg(test)]
+use windows_sys::core::PCWSTR;
+use windows_sys::core::{BOOL, PCSTR};
 use windows_sys::Win32::Foundation::{
     CloseHandle, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND,
-    ERROR_SUCCESS, HANDLE, HLOCAL,
+    ERROR_SUCCESS, FARPROC, HANDLE, HLOCAL, HMODULE, WIN32_ERROR,
 };
-use windows_sys::Win32::Security::Authorization::{
-    GetSecurityInfo, SetSecurityInfo, SE_FILE_OBJECT,
-};
+use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SE_OBJECT_TYPE};
 use windows_sys::Win32::Security::{
-    CheckTokenMembership, CopySid, CreateWellKnownSid, DuplicateToken, EqualSid, GetLengthSid,
-    GetSecurityDescriptorOwner, GetTokenInformation, IsValidSid, SecurityImpersonation, TokenUser,
-    WinBuiltinAdministratorsSid, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_MAX_SID_SIZE, TOKEN_DUPLICATE, TOKEN_QUERY, TOKEN_USER,
+    SecurityImpersonation, TokenUser, WinBuiltinAdministratorsSid, ACL,
+    OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_IMPERSONATION_LEVEL, SECURITY_MAX_SID_SIZE, TOKEN_ACCESS_MASK, TOKEN_DUPLICATE,
+    TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileAttributesW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
     INVALID_FILE_ATTRIBUTES,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-static CURRENT_PROCESS_SID: OnceLock<Sid> = OnceLock::new();
-static CURRENT_PROCESS_SID_INIT: Mutex<()> = Mutex::new(());
-static BUILTIN_ADMINISTRATORS_SID: OnceLock<Sid> = OnceLock::new();
-static CURRENT_TOKEN_IS_ADMIN_MEMBER: OnceLock<bool> = OnceLock::new();
+const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryExW(lp_lib_file_name: *const u16, h_file: HANDLE, dw_flags: u32) -> HMODULE;
+    fn GetProcAddress(h_module: HMODULE, lp_proc_name: PCSTR) -> FARPROC;
+}
+
+type OpenProcessTokenFn = unsafe extern "system" fn(HANDLE, TOKEN_ACCESS_MASK, *mut HANDLE) -> BOOL;
+type DuplicateTokenFn =
+    unsafe extern "system" fn(HANDLE, SECURITY_IMPERSONATION_LEVEL, *mut HANDLE) -> BOOL;
+type IsValidSidFn = unsafe extern "system" fn(PSID) -> BOOL;
+type GetLengthSidFn = unsafe extern "system" fn(PSID) -> u32;
+type CopySidFn = unsafe extern "system" fn(u32, PSID, PSID) -> BOOL;
+type EqualSidFn = unsafe extern "system" fn(PSID, PSID) -> BOOL;
+type GetTokenInformationFn =
+    unsafe extern "system" fn(HANDLE, TOKEN_INFORMATION_CLASS, *mut c_void, u32, *mut u32) -> BOOL;
+type CreateWellKnownSidFn =
+    unsafe extern "system" fn(WELL_KNOWN_SID_TYPE, PSID, PSID, *mut u32) -> BOOL;
+type CheckTokenMembershipFn = unsafe extern "system" fn(HANDLE, PSID, *mut BOOL) -> BOOL;
+type GetSecurityInfoFn = unsafe extern "system" fn(
+    HANDLE,
+    SE_OBJECT_TYPE,
+    OBJECT_SECURITY_INFORMATION,
+    *mut PSID,
+    *mut PSID,
+    *mut *mut ACL,
+    *mut *mut ACL,
+    *mut PSECURITY_DESCRIPTOR,
+) -> WIN32_ERROR;
+type SetSecurityInfoFn = unsafe extern "system" fn(
+    HANDLE,
+    SE_OBJECT_TYPE,
+    OBJECT_SECURITY_INFORMATION,
+    PSID,
+    PSID,
+    *const ACL,
+    *const ACL,
+) -> WIN32_ERROR;
+type GetSecurityDescriptorOwnerFn =
+    unsafe extern "system" fn(PSECURITY_DESCRIPTOR, *mut PSID, *mut BOOL) -> BOOL;
 #[cfg(test)]
-static PROCESS_SID_QUERY_COUNT: AtomicUsize = AtomicUsize::new(0);
+type ConvertStringSidToSidWFn = unsafe extern "system" fn(PCWSTR, *mut PSID) -> BOOL;
 
-/// Returns how many times the current process token SID has been queried from
-/// Windows in this process.
-#[cfg(test)]
-pub(crate) fn process_sid_query_count() -> usize {
-    PROCESS_SID_QUERY_COUNT.load(Ordering::Relaxed)
+/// Dynamically resolved `ADVAPI32.dll` function table.
+///
+/// Loading `advapi32.dll` on first ownership check rather than via static PE
+/// imports keeps fast-path `ord` invocations from mapping security DLLs at
+/// process startup. The module handle stays loaded for the process lifetime so
+/// cached function pointers remain valid.
+struct Advapi32Api {
+    open_process_token: OpenProcessTokenFn,
+    duplicate_token: DuplicateTokenFn,
+    is_valid_sid: IsValidSidFn,
+    get_length_sid: GetLengthSidFn,
+    copy_sid: CopySidFn,
+    equal_sid: EqualSidFn,
+    get_token_information: GetTokenInformationFn,
+    create_well_known_sid: CreateWellKnownSidFn,
+    check_token_membership: CheckTokenMembershipFn,
+    get_security_info: GetSecurityInfoFn,
+    set_security_info: SetSecurityInfoFn,
+    get_security_descriptor_owner: GetSecurityDescriptorOwnerFn,
+    #[cfg(test)]
+    convert_string_sid_to_sid_w: ConvertStringSidToSidWFn,
+}
+
+static ADVAPI32_API: OnceLock<Advapi32Api> = OnceLock::new();
+static ADVAPI32_API_INIT: Mutex<()> = Mutex::new(());
+
+/// UTF-16 NUL-terminated `"advapi32.dll"` for `LoadLibraryExW`.
+const ADVAPI32_DLL_WIDE: &[u16] = &[
+    b'a' as u16,
+    b'd' as u16,
+    b'v' as u16,
+    b'a' as u16,
+    b'p' as u16,
+    b'i' as u16,
+    b'3' as u16,
+    b'2' as u16,
+    b'.' as u16,
+    b'd' as u16,
+    b'l' as u16,
+    b'l' as u16,
+    0,
+];
+
+/// Resolves a single exported symbol from `module` via `GetProcAddress`.
+///
+/// # Safety
+/// `module` must be a valid, loaded `HMODULE` that remains loaded for the
+/// lifetime of the returned function pointer.
+unsafe fn resolve_raw_proc(
+    module: HMODULE,
+    name: &'static CStr,
+) -> io::Result<unsafe extern "system" fn() -> isize> {
+    // SAFETY: Caller guarantees `module` is valid and `name` is NUL-terminated.
+    let Some(proc_addr) = (unsafe { GetProcAddress(module, name.as_ptr().cast::<u8>() as PCSTR) })
+    else {
+        return Err(io::Error::last_os_error());
+    };
+    Ok(proc_addr)
+}
+
+fn load_advapi32_api() -> io::Result<Advapi32Api> {
+    // SAFETY: `ADVAPI32_DLL_WIDE` is a NUL-terminated UTF-16 string and
+    // `LOAD_LIBRARY_SEARCH_SYSTEM32` restricts resolution to System32.
+    let module = unsafe {
+        LoadLibraryExW(
+            ADVAPI32_DLL_WIDE.as_ptr(),
+            ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    macro_rules! resolve {
+        ($name:literal, $ty:ty) => {{
+            let raw = resolve_raw_proc(module, $name)?;
+            transmute::<unsafe extern "system" fn() -> isize, $ty>(raw)
+        }};
+    }
+    // SAFETY: `module` is a valid loaded handle for `advapi32.dll` (never
+    // unloaded for process lifetime) and every target function pointer type
+    // matches the exact `windows-sys` declaration for the named export.
+    unsafe {
+        Ok(Advapi32Api {
+            open_process_token: resolve!(c"OpenProcessToken", OpenProcessTokenFn),
+            duplicate_token: resolve!(c"DuplicateToken", DuplicateTokenFn),
+            is_valid_sid: resolve!(c"IsValidSid", IsValidSidFn),
+            get_length_sid: resolve!(c"GetLengthSid", GetLengthSidFn),
+            copy_sid: resolve!(c"CopySid", CopySidFn),
+            equal_sid: resolve!(c"EqualSid", EqualSidFn),
+            get_token_information: resolve!(c"GetTokenInformation", GetTokenInformationFn),
+            create_well_known_sid: resolve!(c"CreateWellKnownSid", CreateWellKnownSidFn),
+            check_token_membership: resolve!(c"CheckTokenMembership", CheckTokenMembershipFn),
+            get_security_info: resolve!(c"GetSecurityInfo", GetSecurityInfoFn),
+            set_security_info: resolve!(c"SetSecurityInfo", SetSecurityInfoFn),
+            get_security_descriptor_owner: resolve!(
+                c"GetSecurityDescriptorOwner",
+                GetSecurityDescriptorOwnerFn
+            ),
+            #[cfg(test)]
+            convert_string_sid_to_sid_w: resolve!(
+                c"ConvertStringSidToSidW",
+                ConvertStringSidToSidWFn
+            ),
+        })
+    }
+}
+
+fn advapi32() -> io::Result<&'static Advapi32Api> {
+    if let Some(api) = ADVAPI32_API.get() {
+        return Ok(api);
+    }
+    let _guard = ADVAPI32_API_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(api) = ADVAPI32_API.get() {
+        return Ok(api);
+    }
+    let api = load_advapi32_api()?;
+    Ok(ADVAPI32_API.get_or_init(|| api))
 }
 
 /// Fast-path pre-check hint returned by [`precheck_repo_dir`].
@@ -119,29 +275,19 @@ pub(crate) fn precheck_repo_dir(path: &Path) -> DirPrecheck {
     classify_dir_attributes(attrs, last_error)
 }
 
-/// Returns the cached value in `cell` or initializes it with `init`, caching
-/// only `Ok` results so transient failures are never stored permanently.
-fn get_or_try_init_ok<T>(
-    cell: &OnceLock<T>,
-    init: impl FnOnce() -> io::Result<T>,
-) -> io::Result<&T> {
-    if let Some(value) = cell.get() {
-        return Ok(value);
-    }
-    let value = init()?;
-    Ok(cell.get_or_init(|| value))
-}
-
 /// Owned Win32 kernel handle, released via `CloseHandle` on drop.
 struct OwnedHandle(HANDLE);
 
 impl OwnedHandle {
     fn open_current_process_token(access: u32) -> io::Result<Self> {
+        #[cfg(test)]
+        OPEN_PROCESS_TOKEN_COUNT.fetch_add(1, Ordering::Relaxed);
+        let api = advapi32()?;
         let mut handle: HANDLE = ptr::null_mut();
         // SAFETY: `GetCurrentProcess` returns a pseudo-handle valid for the
         // calling process (which must not be closed). `handle` is a valid
         // writable out-parameter for `OpenProcessToken`.
-        let ok = unsafe { OpenProcessToken(GetCurrentProcess(), access, &mut handle) };
+        let ok = unsafe { (api.open_process_token)(GetCurrentProcess(), access, &mut handle) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -154,10 +300,11 @@ impl OwnedHandle {
     }
 
     fn duplicate_impersonation(&self) -> io::Result<Self> {
+        let api = advapi32()?;
         let mut dup: HANDLE = ptr::null_mut();
         // SAFETY: `self.0` is an open token handle opened with `TOKEN_DUPLICATE`
         // and `dup` is a valid writable out-parameter.
-        let ok = unsafe { DuplicateToken(self.0, SecurityImpersonation, &mut dup) };
+        let ok = unsafe { (api.duplicate_token)(self.0, SecurityImpersonation, &mut dup) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -211,10 +358,34 @@ impl Drop for LocalBuf {
     }
 }
 
-/// Owned, 4-byte aligned copy of a validated Windows security identifier (SID).
-#[derive(Debug)]
+/// Maximum number of 32-bit words needed to store any valid Windows SID
+/// (`SECURITY_MAX_SID_SIZE` = 68 bytes = 17 `u32` words).
+const MAX_SID_WORDS: usize = 17;
+const _: () =
+    assert!(SECURITY_MAX_SID_SIZE as usize == MAX_SID_WORDS.saturating_mul(size_of::<u32>()));
+
+/// Owned, 4-byte aligned inline copy of a validated Windows security
+/// identifier (SID).
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Sid {
-    words: Vec<u32>,
+    words: [u32; MAX_SID_WORDS],
+    len: u32,
+}
+
+fn validate_sid_len(len: u32) -> io::Result<u32> {
+    if len == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Windows SID has zero length",
+        ));
+    }
+    if len > SECURITY_MAX_SID_SIZE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Windows SID length exceeds SECURITY_MAX_SID_SIZE",
+        ));
+    }
+    Ok(len)
 }
 
 impl Sid {
@@ -222,10 +393,17 @@ impl Sid {
         self.words.as_ptr().cast_mut().cast()
     }
 
-    /// Copies a validated raw `PSID` into an owned, 4-byte aligned buffer.
+    #[cfg(test)]
+    pub(crate) fn byte_len(&self) -> usize {
+        self.len as usize
+    }
+
+    /// Copies a validated raw `PSID` into an owned, 4-byte aligned stack buffer.
     ///
-    /// Returns an `InvalidData` error if `source` is null or fails `IsValidSid`.
+    /// Returns an `InvalidData` error if `source` is null, fails `IsValidSid`,
+    /// or has a length outside `1..=SECURITY_MAX_SID_SIZE`.
     fn copy_from_raw(source: PSID) -> io::Result<Self> {
+        let api = advapi32()?;
         if source.is_null() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -235,7 +413,7 @@ impl Sid {
         // SAFETY: `source` is non-null and points to a SID returned by a
         // succeeding Win32 API for the duration of this call. `IsValidSid`
         // validates the structure before `GetLengthSid` and `CopySid` read it.
-        let valid = unsafe { IsValidSid(source) };
+        let valid = unsafe { (api.is_valid_sid)(source) };
         if valid == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -244,34 +422,30 @@ impl Sid {
         }
         // SAFETY: `IsValidSid(source)` succeeded above, so `GetLengthSid` is
         // valid on `source`.
-        let len = unsafe { GetLengthSid(source) };
-        let len_usize = usize::try_from(len).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "Windows SID length overflow")
-        })?;
-        if len_usize == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Windows SID has zero length",
-            ));
-        }
-        let word_count = len_usize.div_ceil(size_of::<u32>());
-        let mut words = vec![0u32; word_count];
-        // SAFETY: `words` is 4-byte aligned and holds at least `len` writable
-        // bytes (`word_count * 4 >= len`), and `source` is a valid SID of
-        // length `len`.
-        let ok = unsafe { CopySid(len, words.as_mut_ptr().cast(), source) };
+        let len = validate_sid_len(unsafe { (api.get_length_sid)(source) })?;
+        let mut words = [0u32; MAX_SID_WORDS];
+        // SAFETY: `words` is 4-byte aligned and holds `SECURITY_MAX_SID_SIZE`
+        // (`>= len`) writable bytes, and `source` is a valid SID of length
+        // `len`.
+        let ok = unsafe { (api.copy_sid)(len, words.as_mut_ptr().cast(), source) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { words })
+        Ok(Self { words, len })
     }
 }
 
 impl PartialEq for Sid {
     fn eq(&self, other: &Self) -> bool {
+        if self.len != other.len {
+            return false;
+        }
+        let Ok(api) = advapi32() else {
+            return false;
+        };
         // SAFETY: Both `self` and `other` hold valid, initialized, 4-byte
         // aligned SIDs produced by `CopySid` or `CreateWellKnownSid`.
-        unsafe { EqualSid(self.as_psid(), other.as_psid()) != 0 }
+        unsafe { (api.equal_sid)(self.as_psid(), other.as_psid()) != 0 }
     }
 }
 
@@ -298,6 +472,57 @@ fn token_user_sid_from_buf(buf: &[u64]) -> io::Result<Sid> {
     Sid::copy_from_raw(user.User.Sid)
 }
 
+static CURRENT_PROCESS_SID: OnceLock<Sid> = OnceLock::new();
+static CURRENT_PROCESS_SID_INIT: Mutex<()> = Mutex::new(());
+static BUILTIN_ADMINISTRATORS_SID: OnceLock<Sid> = OnceLock::new();
+static BUILTIN_ADMINISTRATORS_SID_INIT: Mutex<()> = Mutex::new(());
+static CURRENT_TOKEN_IS_ADMIN_MEMBER: OnceLock<bool> = OnceLock::new();
+static CURRENT_TOKEN_IS_ADMIN_MEMBER_INIT: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+static PROCESS_SID_QUERY_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static OPEN_PROCESS_TOKEN_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static GET_TOKEN_INFORMATION_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static BUILTIN_ADMIN_SID_QUERY_COUNT: AtomicUsize = AtomicUsize::new(0);
+#[cfg(test)]
+static ADMIN_MEMBER_QUERY_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns how many times the current process token SID has been queried from
+/// Windows in this process.
+#[cfg(test)]
+pub(crate) fn process_sid_query_count() -> usize {
+    PROCESS_SID_QUERY_COUNT.load(Ordering::Relaxed)
+}
+
+/// Returns how many times `OpenProcessToken` has been invoked in this process.
+#[cfg(test)]
+pub(crate) fn open_process_token_count() -> usize {
+    OPEN_PROCESS_TOKEN_COUNT.load(Ordering::Relaxed)
+}
+
+/// Returns how many times `GetTokenInformation` has been invoked in this
+/// process.
+#[cfg(test)]
+pub(crate) fn get_token_information_count() -> usize {
+    GET_TOKEN_INFORMATION_COUNT.load(Ordering::Relaxed)
+}
+
+/// Returns how many times `CreateWellKnownSid` for `BUILTIN\Administrators`
+/// has been invoked in this process.
+#[cfg(test)]
+pub(crate) fn builtin_admin_sid_query_count() -> usize {
+    BUILTIN_ADMIN_SID_QUERY_COUNT.load(Ordering::Relaxed)
+}
+
+/// Returns how many times administrator token membership has been queried via
+/// `DuplicateToken` and `CheckTokenMembership` in this process.
+#[cfg(test)]
+pub(crate) fn admin_member_query_count() -> usize {
+    ADMIN_MEMBER_QUERY_COUNT.load(Ordering::Relaxed)
+}
 /// Returns the cached user SID of the current process access token.
 ///
 /// `ord` is a short-lived CLI process that never impersonates another user, so
@@ -321,6 +546,7 @@ pub(crate) fn current_process_sid() -> io::Result<&'static Sid> {
 fn query_current_process_sid() -> io::Result<Sid> {
     #[cfg(test)]
     PROCESS_SID_QUERY_COUNT.fetch_add(1, Ordering::Relaxed);
+    let api = advapi32()?;
     let token = OwnedHandle::open_current_process_token(TOKEN_QUERY)?;
     // `TOKEN_USER` plus a max-size SID fits well inside 128 bytes, so trying
     // an 8-byte-aligned stack buffer first completes in one Win32 call on the
@@ -333,8 +559,10 @@ fn query_current_process_sid() -> io::Result<Sid> {
     // SAFETY: `token.as_raw()` is an open token handle with `TOKEN_QUERY`.
     // `stack_buf` is 8-byte aligned and holds `stack_bytes` writable bytes.
     // `needed` is a valid writable `u32` out-parameter.
+    #[cfg(test)]
+    GET_TOKEN_INFORMATION_COUNT.fetch_add(1, Ordering::Relaxed);
     let ok = unsafe {
-        GetTokenInformation(
+        (api.get_token_information)(
             token.as_raw(),
             TokenUser,
             stack_buf.as_mut_ptr().cast(),
@@ -369,8 +597,10 @@ fn query_current_process_sid() -> io::Result<Sid> {
         // SAFETY: `token.as_raw()` is an open token handle with `TOKEN_QUERY`.
         // `buf` holds `buf_bytes` writable bytes (`buf_bytes >= needed > 0`).
         // `needed` is a valid writable `u32` out-parameter.
+        #[cfg(test)]
+        GET_TOKEN_INFORMATION_COUNT.fetch_add(1, Ordering::Relaxed);
         let ok = unsafe {
-            GetTokenInformation(
+            (api.get_token_information)(
                 token.as_raw(),
                 TokenUser,
                 buf.as_mut_ptr().cast(),
@@ -391,26 +621,36 @@ fn query_current_process_sid() -> io::Result<Sid> {
 }
 
 /// Returns the cached well-known `BUILTIN\Administrators` SID.
+///
+/// The SID is fixed for the process lifetime, so caching avoids repeated
+/// `CreateWellKnownSid` calls. Transient errors are not cached.
 pub(crate) fn builtin_administrators_sid() -> io::Result<&'static Sid> {
-    get_or_try_init_ok(
-        &BUILTIN_ADMINISTRATORS_SID,
-        query_builtin_administrators_sid,
-    )
+    if let Some(sid) = BUILTIN_ADMINISTRATORS_SID.get() {
+        return Ok(sid);
+    }
+    let _guard = BUILTIN_ADMINISTRATORS_SID_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(sid) = BUILTIN_ADMINISTRATORS_SID.get() {
+        return Ok(sid);
+    }
+    let sid = query_builtin_administrators_sid()?;
+    Ok(BUILTIN_ADMINISTRATORS_SID.get_or_init(|| sid))
 }
 
-/// Constructs the well-known `BUILTIN\Administrators` SID from Windows.
 fn query_builtin_administrators_sid() -> io::Result<Sid> {
-    let mut len = SECURITY_MAX_SID_SIZE;
-    let max_words = usize::try_from(len)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SID buffer length overflow"))?
-        .div_ceil(size_of::<u32>());
-    let mut words = vec![0u32; max_words];
+    #[cfg(test)]
+    BUILTIN_ADMIN_SID_QUERY_COUNT.fetch_add(1, Ordering::Relaxed);
 
-    // SAFETY: `words` is 4-byte aligned and holds at least `len`
-    // (`SECURITY_MAX_SID_SIZE`) writable bytes. Passing null for `domainsid`
-    // requests the local well-known `BUILTIN\Administrators` SID.
+    let api = advapi32()?;
+    let mut len = SECURITY_MAX_SID_SIZE;
+    let mut words = [0u32; MAX_SID_WORDS];
+
+    // SAFETY: `words` is 4-byte aligned and holds `SECURITY_MAX_SID_SIZE`
+    // writable bytes. Passing null for `domainsid` requests the local
+    // well-known `BUILTIN\Administrators` SID.
     let ok = unsafe {
-        CreateWellKnownSid(
+        (api.create_well_known_sid)(
             WinBuiltinAdministratorsSid,
             ptr::null_mut(),
             words.as_mut_ptr().cast(),
@@ -420,15 +660,13 @@ fn query_builtin_administrators_sid() -> io::Result<Sid> {
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    let used_words = usize::try_from(len)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "SID length overflow"))?
-        .div_ceil(size_of::<u32>());
-    words.truncate(used_words);
-    Ok(Sid { words })
+    let len = validate_sid_len(len)?;
+    Ok(Sid { words, len })
 }
 
 /// Checks whether the current process token is an enabled member of `sid`.
-pub(crate) fn current_token_is_member_of(sid: &Sid) -> io::Result<bool> {
+fn current_token_is_member_of(sid: &Sid) -> io::Result<bool> {
+    let api = advapi32()?;
     let process_token = OwnedHandle::open_current_process_token(TOKEN_QUERY | TOKEN_DUPLICATE)?;
     let impersonation_token = process_token.duplicate_impersonation()?;
     let mut is_member: BOOL = 0;
@@ -437,7 +675,7 @@ pub(crate) fn current_token_is_member_of(sid: &Sid) -> io::Result<bool> {
     // `sid` is a valid initialized SID, and `is_member` is a valid writable
     // `BOOL` out-parameter.
     let ok = unsafe {
-        CheckTokenMembership(impersonation_token.as_raw(), sid.as_psid(), &mut is_member)
+        (api.check_token_membership)(impersonation_token.as_raw(), sid.as_psid(), &mut is_member)
     };
     if ok == 0 {
         return Err(io::Error::last_os_error());
@@ -445,26 +683,40 @@ pub(crate) fn current_token_is_member_of(sid: &Sid) -> io::Result<bool> {
     Ok(is_member != 0)
 }
 
-/// Returns the cached result of whether the current process token is an
-/// enabled member of `BUILTIN\Administrators`.
+/// Returns whether the current process token is an enabled member of
+/// `BUILTIN\Administrators`, cached for the lifetime of this process.
+///
+/// Uses `DuplicateToken(SecurityImpersonation)` and `CheckTokenMembership` so
+/// UAC split-token administrator checks remain exact. Transient errors are not
+/// cached.
 pub(crate) fn current_token_is_admin_member() -> io::Result<bool> {
-    get_or_try_init_ok(&CURRENT_TOKEN_IS_ADMIN_MEMBER, || {
-        let administrators = builtin_administrators_sid()?;
-        current_token_is_member_of(administrators)
-    })
-    .copied()
+    if let Some(&is_member) = CURRENT_TOKEN_IS_ADMIN_MEMBER.get() {
+        return Ok(is_member);
+    }
+    let _guard = CURRENT_TOKEN_IS_ADMIN_MEMBER_INIT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(&is_member) = CURRENT_TOKEN_IS_ADMIN_MEMBER.get() {
+        return Ok(is_member);
+    }
+    #[cfg(test)]
+    ADMIN_MEMBER_QUERY_COUNT.fetch_add(1, Ordering::Relaxed);
+    let administrators = builtin_administrators_sid()?;
+    let is_member = current_token_is_member_of(administrators)?;
+    Ok(*CURRENT_TOKEN_IS_ADMIN_MEMBER.get_or_init(|| is_member))
 }
 
 /// Reads the owner SID from an open file or directory handle opened with
 /// `READ_CONTROL`.
 pub(crate) fn file_owner_sid(file: &File) -> io::Result<Option<Sid>> {
+    let api = advapi32()?;
     let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
 
     // SAFETY: `file.as_raw_handle()` is a valid open file/directory handle for
     // the duration of this call. `sd` receives a newly allocated security
     // descriptor owned by the caller and freed via `LocalBuf`.
     let code = unsafe {
-        GetSecurityInfo(
+        (api.get_security_info)(
             file.as_raw_handle(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION,
@@ -485,7 +737,8 @@ pub(crate) fn file_owner_sid(file: &File) -> io::Result<Option<Sid>> {
     // SAFETY: `sd.as_ptr()` is a valid security descriptor returned by
     // `GetSecurityInfo` and remains alive until `sd` drops after
     // `Sid::copy_from_raw` completes.
-    let ok = unsafe { GetSecurityDescriptorOwner(sd.as_ptr(), &mut owner, &mut defaulted) };
+    let ok =
+        unsafe { (api.get_security_descriptor_owner)(sd.as_ptr(), &mut owner, &mut defaulted) };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -498,12 +751,13 @@ pub(crate) fn file_owner_sid(file: &File) -> io::Result<Option<Sid>> {
 /// Sets the owner SID on an open file or directory handle opened with
 /// `WRITE_OWNER`.
 pub(crate) fn set_file_owner_sid(file: &File, owner: &Sid) -> io::Result<()> {
+    let api = advapi32()?;
     // SAFETY: `file.as_raw_handle()` is a valid open file/directory handle and
     // `owner.as_psid()` points to a valid initialized SID for the duration of
     // this call. Only `OWNER_SECURITY_INFORMATION` is requested, so the null
     // group/DACL/SACL pointers are ignored by `SetSecurityInfo`.
     let code = unsafe {
-        SetSecurityInfo(
+        (api.set_security_info)(
             file.as_raw_handle(),
             SE_FILE_OBJECT,
             OWNER_SECURITY_INFORMATION,
@@ -522,15 +776,14 @@ pub(crate) fn set_file_owner_sid(file: &File, owner: &Sid) -> io::Result<()> {
 /// Parses an SDDL SID string (for example `"S-1-1-0"`) for Windows unit tests.
 #[cfg(test)]
 pub(crate) fn parse_sid(text: &str) -> io::Result<Sid> {
-    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
-
+    let api = advapi32()?;
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let mut raw_sid: PSID = ptr::null_mut();
 
     // SAFETY: `wide` is a NUL-terminated UTF-16 string and `raw_sid` receives a
     // `LocalAlloc`-allocated SID that is immediately wrapped in `LocalBuf` so
     // `LocalFree` runs on every return path.
-    let ok = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &mut raw_sid) };
+    let ok = unsafe { (api.convert_string_sid_to_sid_w)(wide.as_ptr(), &mut raw_sid) };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -541,36 +794,7 @@ pub(crate) fn parse_sid(text: &str) -> io::Result<Sid> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
-
-    #[test]
-    fn get_or_try_init_ok_caches_only_successes() {
-        let cell = OnceLock::new();
-        let calls = Cell::new(0usize);
-
-        let err = get_or_try_init_ok(&cell, || {
-            calls.set(calls.get() + 1);
-            Err(io::Error::other("transient"))
-        })
-        .unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Other);
-        assert_eq!(calls.get(), 1);
-        assert!(cell.get().is_none());
-
-        let first = *get_or_try_init_ok(&cell, || {
-            calls.set(calls.get() + 1);
-            Ok(42u32)
-        })
-        .unwrap();
-        let second = *get_or_try_init_ok(&cell, || {
-            calls.set(calls.get() + 1);
-            Ok(99u32)
-        })
-        .unwrap();
-        assert_eq!(first, 42);
-        assert_eq!(second, 42);
-        assert_eq!(calls.get(), 2);
-    }
+    use std::mem::{align_of, size_of};
 
     #[test]
     fn classify_dir_attributes_filters_missing_non_dir_and_reparse_points() {
@@ -623,5 +847,33 @@ mod tests {
         let member1 = current_token_is_admin_member().unwrap();
         let member2 = current_token_is_admin_member().unwrap();
         assert_eq!(member1, member2);
+    }
+
+    #[test]
+    fn sid_is_inline_copy_4_byte_aligned_and_bounds_checked() {
+        fn assert_copy<T: Copy>() {}
+        assert_copy::<Sid>();
+        assert!(align_of::<Sid>() >= align_of::<u32>());
+        assert!(size_of::<Sid>() >= SECURITY_MAX_SID_SIZE as usize);
+
+        assert_eq!(
+            validate_sid_len(0).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            validate_sid_len(SECURITY_MAX_SID_SIZE).unwrap(),
+            SECURITY_MAX_SID_SIZE
+        );
+        assert_eq!(
+            validate_sid_len(SECURITY_MAX_SID_SIZE + 1)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+
+        let everyone = parse_sid("S-1-1-0").unwrap();
+        let copy = everyone;
+        assert_eq!(everyone, copy);
+        assert!(everyone.byte_len() > 0 && everyone.byte_len() <= SECURITY_MAX_SID_SIZE as usize);
     }
 }

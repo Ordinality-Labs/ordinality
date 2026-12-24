@@ -1,11 +1,14 @@
+#[cfg(windows)]
+use super::owner_tests::{current_token_is_admin_member, owner_sid_is};
 use super::*;
+use crate::wc::portable::Normalization;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A temporary directory, removed on drop (no `tempfile` crate is pinned).
-struct TestDir(PathBuf);
+pub(super) struct TestDir(pub(super) PathBuf);
 
 impl TestDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let p =
             crate::test_tmp::temp_root().join(format!("pqvcs-cli-repo-{}-{n}", std::process::id()));
@@ -33,8 +36,17 @@ fn sample() -> Config {
         git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         mergetool: None,
         pre_save_hook: None,
+        commit_msg_hook: None,
+        post_save_hook: None,
+        pre_push_hook: None,
         allow_tracked_pre_save_hook: false,
+        allow_tracked_hooks: false,
         git_pre_commit_hook: false,
+        git_hooks: false,
+        git_pre_push_hook: false,
+        hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
+        auto_pack_loose_objects: DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
+        auto_pack_loose_bytes: DEFAULT_AUTO_PACK_LOOSE_BYTES,
     }
 }
 
@@ -220,18 +232,18 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
 #[test]
 fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
     let dir = TestDir::new();
-    let sor = dir.0.join(".ord");
-    fs::create_dir(&sor).unwrap();
-    fs::write(sor.join("config"), sample().render()).unwrap();
-    fs::write(sor.join("lock"), b"").unwrap();
-    fs::write(sor.join("oplog"), b"").unwrap();
+    let ord = dir.0.join(".ord");
+    fs::create_dir(&ord).unwrap();
+    fs::write(ord.join("config"), sample().render()).unwrap();
+    fs::write(ord.join("lock"), b"").unwrap();
+    fs::write(ord.join("oplog"), b"").unwrap();
 
     let administrators = builtin_administrators_sid().unwrap();
     let paths = [
-        sor.clone(),
-        sor.join("config"),
-        sor.join("lock"),
-        sor.join("oplog"),
+        ord.clone(),
+        ord.join("config"),
+        ord.join("lock"),
+        ord.join("oplog"),
     ];
     for path in &paths {
         if let Err(error) = set_owner(path, administrators) {
@@ -259,7 +271,7 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
         assert!(matches!(
             open,
             Err(CliError::Io { path, source })
-                if path == sor && source.kind() == io::ErrorKind::PermissionDenied
+                if path == ord && source.kind() == io::ErrorKind::PermissionDenied
         ));
     }
 }
@@ -291,7 +303,7 @@ fn lock_wait_defaults_to_30_seconds_and_the_test_variable_shortens_it() {
 }
 
 #[test]
-fn a_sor_dir_created_before_the_rename_leaves_no_temporary_directory() {
+fn an_ord_dir_created_before_the_rename_leaves_no_temporary_directory() {
     let dir = TestDir::new();
     let rival = dir.0.join(".ord");
     let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
@@ -308,7 +320,7 @@ fn a_sor_dir_created_before_the_rename_leaves_no_temporary_directory() {
 }
 
 #[test]
-fn an_empty_sor_dir_created_before_the_rename_is_not_replaced() {
+fn an_empty_ord_dir_created_before_the_rename_is_not_replaced() {
     let dir = TestDir::new();
     let rival = dir.0.join(".ord");
     let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {
@@ -726,120 +738,6 @@ fn open_rejects_symlinked_config_lock_and_oplog() {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn open_without_oplog_check_skips_oplog_until_op_index_verifies_it() {
-    use std::os::unix::fs::symlink;
-
-    let dir = TestDir::new();
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-    let ord = dir.0.join(".ord");
-    let oplog = ord.join("oplog");
-    let target = dir.0.join("real-oplog");
-    fs::rename(&oplog, &target).unwrap();
-    symlink(&target, &oplog).unwrap();
-
-    // Config-only open and directory discovery succeed without checking oplog.
-    assert_eq!(Repo::discover_dir(&dir.0).unwrap(), Some(ord));
-    let read_repo = Repo::open_without_oplog_check(&dir.0, LockMode::Read).unwrap();
-    let err = crate::ops::OpIndex::open_read_only(&read_repo).unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            CliError::Io { path, source }
-                if path == &oplog && source.kind() == io::ErrorKind::InvalidData
-        ),
-        "expected InvalidData from OpIndex::open_read_only, got {err:?}"
-    );
-    drop(read_repo);
-
-    let write_repo = Repo::open_without_oplog_check(&dir.0, LockMode::Write).unwrap();
-    let err = crate::ops::OpIndex::open(&write_repo).unwrap_err();
-    assert!(
-        matches!(
-            &err,
-            CliError::Io { path, source }
-                if path == &oplog && source.kind() == io::ErrorKind::InvalidData
-        ),
-        "expected InvalidData from OpIndex::open, got {err:?}"
-    );
-}
-
-#[test]
-fn is_clean_absolute_path_distinguishes_clean_from_normalized_or_relative() {
-    let dir = TestDir::new();
-    assert!(is_clean_absolute_path(&dir.0));
-    assert!(!is_clean_absolute_path(Path::new("relative/path")));
-    assert!(!is_clean_absolute_path(&dir.0.join(".")));
-    assert!(!is_clean_absolute_path(
-        &dir.0.join("a").join("..").join("b")
-    ));
-    assert!(!is_clean_absolute_path(&dir.0.join(".").join("child")));
-}
-
-#[test]
-fn discover_dir_nested_and_non_repo_skips_owner_check_when_absent() {
-    let dir = TestDir::new();
-    let nested_no_repo = dir.0.join("a/b/c/d/e/f/g/h");
-    fs::create_dir_all(&nested_no_repo).unwrap();
-
-    let mut owner_checks = 0usize;
-    let found = Repo::discover_dir_checked(&nested_no_repo, |_, _| {
-        owner_checks += 1;
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(found, None);
-    assert_eq!(
-        owner_checks, 0,
-        "non-repo discovery must not invoke owner checks"
-    );
-
-    let mut open_owner_checks = 0usize;
-    let opened = Repo::open_checked(&nested_no_repo, LockMode::Read, Duration::ZERO, |_, _| {
-        open_owner_checks += 1;
-        Ok(())
-    });
-    assert!(matches!(opened, Err(CliError::NoRepository)));
-    assert_eq!(
-        open_owner_checks, 0,
-        "non-repo open must not invoke owner checks"
-    );
-
-    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
-    let discovered = Repo::discover_dir(&nested_no_repo).unwrap();
-    assert_eq!(discovered, Some(dir.0.join(".ord")));
-}
-
-#[cfg(windows)]
-#[test]
-fn windows_probe_repo_dir_skips_open_handle_when_precheck_rejects() {
-    use std::cell::Cell;
-
-    let open_calls = Cell::new(0usize);
-    let skipped = probe_repo_dir_with_precheck(
-        Path::new("C:\\missing\\.ord"),
-        |_| crate::windows_owner::DirPrecheck::NotRealDir,
-        |_| {
-            open_calls.set(open_calls.get() + 1);
-            Some(())
-        },
-    );
-    assert!(skipped.is_none());
-    assert_eq!(open_calls.get(), 0);
-
-    let opened = probe_repo_dir_with_precheck(
-        Path::new("C:\\real\\.ord"),
-        |_| crate::windows_owner::DirPrecheck::OpenHandle,
-        |_| {
-            open_calls.set(open_calls.get() + 1);
-            Some(())
-        },
-    );
-    assert!(opened.is_some());
-    assert_eq!(open_calls.get(), 1);
-}
-
 #[cfg(windows)]
 #[test]
 fn current_process_sid_is_cached_per_process() {
@@ -970,4 +868,48 @@ fn discover_dir_windows_ignores_reparse_point_repo_dir() {
 
     assert_eq!(discovered, None);
     assert!(matches!(opened, Err(CliError::NoRepository)));
+}
+
+struct LazyAdminCache<S> {
+    administrators: Option<S>,
+    is_admin_member: Option<bool>,
+}
+
+impl<S: PartialEq> LazyAdminCache<S> {
+    fn new() -> Self {
+        Self {
+            administrators: None,
+            is_admin_member: None,
+        }
+    }
+
+    fn is_trusted(
+        &mut self,
+        owner: &S,
+        user: &S,
+        get_administrators: impl FnOnce() -> io::Result<S>,
+        get_admin_member: impl FnOnce(&S) -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        if owner == user {
+            return Ok(true);
+        }
+        let administrators = match &self.administrators {
+            Some(sid) => sid,
+            None => self.administrators.insert(get_administrators()?),
+        };
+        let is_admin = owner == administrators;
+        if let Some(cached) = self.is_admin_member {
+            return owner_is_trusted(false, is_admin, || Ok(cached));
+        }
+        let mut queried = None;
+        let trusted = owner_is_trusted(false, is_admin, || {
+            let member = get_admin_member(administrators)?;
+            queried = Some(member);
+            Ok(member)
+        })?;
+        if let Some(member) = queried {
+            self.is_admin_member = Some(member);
+        }
+        Ok(trusted)
+    }
 }

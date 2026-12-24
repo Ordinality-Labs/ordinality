@@ -5,7 +5,7 @@ use crate::common::OrdHarness;
 
 #[test]
 fn usage_errors_exit_2() {
-    let ord = OrdHarness::new("usage");
+    let ord = OrdHarness::shared("usage");
     for args in [
         &[][..],
         &["no-such-command"],
@@ -22,6 +22,35 @@ fn usage_errors_exit_2() {
         let out = ord.run(args);
         assert_eq!(out.status.code(), Some(2), "ord {args:?}");
     }
+}
+
+#[test]
+fn proof_verify_usage_errors_exit_64_without_verdict_json() {
+    let ord = OrdHarness::new("proof-verify-usage");
+    for args in [
+        &["proof", "verify"][..],
+        &["proof", "verify", "--json"],
+        &["proof", "verify", "--unknown-flag"],
+        &["proof", "verify", "bundle.ocp", "--unknown-flag"],
+        &["-C", ".", "proof", "verify", "--unknown-flag"],
+    ] {
+        let out = ord.run(args);
+        assert_eq!(out.status.code(), Some(64), "ord {args:?}");
+        assert!(
+            out.stdout.is_empty(),
+            "ord {args:?} wrote unexpected stdout: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            !out.stderr.is_empty(),
+            "ord {args:?} should write usage text to stderr"
+        );
+    }
+
+    let help = ord.run(["proof", "verify", "--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(!help.stdout.is_empty());
+    assert!(help.stderr.is_empty());
 }
 
 #[test]
@@ -53,7 +82,7 @@ fn commands_outside_a_repository_exit_1() {
 
 #[test]
 fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
-    let ord = OrdHarness::new("fast-path");
+    let ord = OrdHarness::shared("fast-path");
 
     // Version fast paths work outside any repository.
     let v_text = ord.run(["version"]);
@@ -184,7 +213,7 @@ fn fast_path_commands_preserve_stdout_stderr_and_exit_codes() {
 
 #[test]
 fn top_level_and_hosted_help_describe_local_first_preview() {
-    let ord = OrdHarness::new("help-copy");
+    let ord = OrdHarness::shared("help-copy");
 
     let top = ord.run(["--help"]);
     assert_eq!(top.status.code(), Some(0));
@@ -222,7 +251,7 @@ fn top_level_and_hosted_help_describe_local_first_preview() {
 
 #[test]
 fn help_copy_matches_preview_scope_and_subcommands() {
-    let ord = OrdHarness::new("help-copy-subcommands");
+    let ord = OrdHarness::shared("help-copy-subcommands");
 
     let top_help = ord.run(["--help"]);
     assert_eq!(top_help.status.code(), Some(0));
@@ -291,7 +320,7 @@ fn help_copy_matches_preview_scope_and_subcommands() {
 
 #[test]
 fn help_describes_network_commands_and_current_flag_contracts() {
-    let ord = OrdHarness::new("help-flag-contracts");
+    let ord = OrdHarness::shared("help-flag-contracts");
 
     let top_help = ord.run(["--help"]);
     assert_eq!(top_help.status.code(), Some(0));

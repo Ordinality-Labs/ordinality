@@ -2,6 +2,7 @@
 //! up unreachable objects and crash artifacts.
 
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,33 +10,54 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{GitCommitRecord, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{Change, Conflict, Tree, View};
 use pqvcs_kernel::log::OpLogFile;
-use pqvcs_kernel::object::{check_object, FileManifest, ObjectKind};
+use pqvcs_kernel::object::{inspect_object, ChildExpect, ChildRef};
 use pqvcs_kernel::record::LocalOperationRecord;
-use pqvcs_kernel::store::ObjectStore;
+use pqvcs_kernel::store::{FsStore, PackIndexSnapshot, PreparedObject};
 use pqvcs_kernel::{DecodeError, KernelError};
 
+mod guard;
+
+use super::orphan::OrphanItem;
 use super::RunContext;
 use crate::error::CliError;
 use crate::json::{self, Json};
 use crate::repo::{LockMode, Repo};
 use crate::wc::state::WcState;
 
+mod temp_cleanup;
+use temp_cleanup::{
+    list_abandoned_init_dirs, list_registered_repo_temp_files, remove_abandoned_init_dirs,
+};
+
 /// Default retention window (in days) for `<log>.discarded-<unix-ms>-<offset>` sidecars.
 pub const DEFAULT_KEEP_DISCARDED_DAYS: u64 = 7;
 
 const MS_PER_DAY: u64 = 86_400_000;
 
+/// Minimum number of unseen objects in a frontier batch before spawning
+/// scoped worker threads.
+const PARALLEL_OBJECT_THRESHOLD: usize = 4;
+/// Upper bound on concurrent object-inspection workers so simultaneous
+/// in-flight reads of large objects stay within predictable memory limits.
+const MAX_OBJECT_WALK_WORKERS: usize = 8;
+/// Maximum number of distinct unseen objects inspected in one frontier batch.
+const OBJECT_WALK_BATCH_SIZE: usize = 64;
+/// Maximum total bytes of verified loose object payloads retained in memory
+/// from the reachability walk for reuse during packing (8 MiB).
+const MAX_RETAINED_LOOSE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Arguments of `ord gc`.
 #[derive(Debug, Args)]
 pub struct GcArgs {
     /// Scan reachability and crash artifacts under a read lock without modifying storage.
-    #[arg(long)]
+    #[arg(short = 'n', long)]
     pub dry_run: bool,
+    /// Verify every reachable leaf chunk payload (hash and canonical framing) instead of
+    /// checking pack index and loose object existence.
+    #[arg(long)]
+    pub verify: bool,
     /// Retain `.discarded-<unix-ms>-<offset>` log recovery sidecars newer than this many days
     /// (pass `0` to remove all discarded sidecars).
     #[arg(
@@ -44,6 +66,11 @@ pub struct GcArgs {
         default_value_t = DEFAULT_KEEP_DISCARDED_DAYS
     )]
     pub keep_discarded_days: u64,
+    /// Proceed even when local orphans or recovery markers exist (human-only;
+    /// refused inside `ord agent` runs; writes a `RESCUE` (9) operation for
+    /// unsaved working-copy files before pruning).
+    #[arg(long)]
+    pub force: bool,
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -72,7 +99,9 @@ pub struct GcSummary {
     pub unreachable_bytes_removed: u64,
     /// Orphaned `.tmp-*` / unpublished `.pack` files removed (or to be removed).
     pub temp_files_removed: u64,
-    /// Bytes of temp files removed (or to be removed).
+    /// Abandoned `<root>/.ord-init-*` staging directories removed (or to be removed).
+    pub temp_dirs_removed: u64,
+    /// Bytes of temp files and abandoned staging directories removed (or to be removed).
     pub temp_bytes_removed: u64,
     /// Aged `.discarded-*` sidecar files removed (or to be removed).
     pub discarded_sidecars_removed: u64,
@@ -86,27 +115,51 @@ pub struct GcSummary {
     pub metadata_files_before: u64,
     /// Total metadata file count in `.ord` after GC (same as before on `--dry-run`).
     pub metadata_files_after: u64,
+    /// Whether the pre-prune orphan safety guard would block (or blocked) a non-`--force` run.
+    pub guard_blocked: bool,
+    /// Blocking orphan items reported by the shared read-only orphan scanner.
+    pub blocking_orphans: Vec<OrphanItem>,
+    /// Revision ID prefix of the `RESCUE` (9) operation recorded under `--force`, if any.
+    pub rescued_revision: Option<String>,
 }
 
 /// Runs `ord gc` on the repository around `ctx.repo_dir()`.
 pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.force && guard::in_agent_env() {
+        return Err(CliError::AgentGcForce);
+    }
     let lock_mode = if args.dry_run {
         LockMode::Read
     } else {
         LockMode::Write
     };
     let repo = Repo::open(ctx.repo_dir(), lock_mode)?;
-    let summary = gc_repo(&repo, args, SystemClock.now())?;
+    let summary = gc_repo_with_key_store(&repo, args, SystemClock.now(), ctx.key_store_dir())?;
     if args.json {
-        print!("{}", json::success("gc", summary_json(&summary)));
+        crate::term::print_direct(&json::success("gc", summary_json(&summary)))?;
     } else {
-        print!("{}", render(&summary));
+        crate::term::print_human(&render(&summary), ctx.presentation())?;
     }
     Ok(())
 }
 
 /// Runs garbage collection and packfile compaction on an already-opened `repo`.
 pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, CliError> {
+    gc_repo_with_key_store(repo, args, now_ms, None)
+}
+
+fn gc_repo_with_key_store(
+    repo: &Repo,
+    args: &GcArgs,
+    now_ms: u64,
+    key_store_dir: Option<&Path>,
+) -> Result<GcSummary, CliError> {
+    let guard::GuardOutcome {
+        guard_blocked,
+        blocking_orphans,
+        rescued_revision,
+    } = guard::evaluate_guard(repo, args, now_ms, key_store_dir)?;
+
     let oplog_path = repo.dir().join("oplog");
     let ops: Vec<LocalOperationRecord> = if args.dry_run {
         let (_log, _report, operations) = OpLogFile::open_read_only_with_operations(&oplog_path)
@@ -124,10 +177,19 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
     };
 
     let (metadata_bytes_before, metadata_files_before) = dir_usage(repo.dir())?;
-    let reachable = collect_reachable(repo, &ops)?;
-
     let store = repo.store();
     let loose = store.list_loose_objects()?;
+    let pack_snapshot = store.pack_index_snapshot()?;
+    let loose_ids: HashSet<ObjectId> = loose.iter().map(|(id, _)| id.clone()).collect();
+
+    let (reachable, retained_loose) = collect_reachable(
+        repo,
+        &ops,
+        &loose_ids,
+        &pack_snapshot,
+        args.verify,
+        !args.dry_run,
+    )?;
 
     let mut to_pack: Vec<ObjectId> = Vec::new();
     let mut to_pack_bytes: u64 = 0;
@@ -136,7 +198,6 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
     let mut unreachable_loose: Vec<ObjectId> = Vec::new();
     let mut unreachable_loose_bytes: u64 = 0;
 
-    let pack_snapshot = store.pack_index_snapshot()?;
     for (id, len) in loose {
         if reachable.contains(&id) {
             if pack_snapshot.contains(&id)? {
@@ -153,10 +214,16 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
     }
 
     let mut temp_files = store.list_temp_files()?;
-    temp_files.extend(list_repo_dir_temp_files(repo.dir())?);
-    let temp_bytes_planned: u64 = temp_files
+    temp_files.extend(list_registered_repo_temp_files(repo.dir())?);
+    let temp_file_bytes_planned: u64 = temp_files
         .iter()
         .fold(0u64, |acc, (_, len)| acc.saturating_add(*len));
+
+    let abandoned_init_dirs = list_abandoned_init_dirs(repo.root())?;
+    let temp_dir_bytes_planned: u64 = abandoned_init_dirs
+        .iter()
+        .fold(0u64, |acc, (_, len)| acc.saturating_add(*len));
+    let temp_bytes_planned = temp_file_bytes_planned.saturating_add(temp_dir_bytes_planned);
 
     let discarded_sidecars =
         list_aged_discarded_sidecars(repo.dir(), now_ms, args.keep_discarded_days)?;
@@ -176,6 +243,7 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
             unreachable_removed: to_u64(unreachable_loose.len()),
             unreachable_bytes_removed: unreachable_loose_bytes,
             temp_files_removed: to_u64(temp_files.len()),
+            temp_dirs_removed: to_u64(abandoned_init_dirs.len()),
             temp_bytes_removed: temp_bytes_planned,
             discarded_sidecars_removed: to_u64(discarded_sidecars.len()),
             discarded_sidecar_bytes_removed: discarded_bytes_planned,
@@ -183,6 +251,9 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
             metadata_bytes_after: metadata_bytes_before,
             metadata_files_before,
             metadata_files_after: metadata_files_before,
+            guard_blocked,
+            blocking_orphans,
+            rescued_revision: None,
         });
     }
 
@@ -195,7 +266,7 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
     let mut loose_bytes_removed: u64 = 0;
 
     if !to_pack.is_empty() {
-        let pack_summary = store.pack_objects(&to_pack)?;
+        let pack_summary = store.pack_prepared_objects(retained_loose, &to_pack)?;
         packed_objects = pack_summary.object_count;
         packed_uncompressed_bytes = pack_summary.uncompressed_bytes;
         pack_bytes_written = pack_summary
@@ -226,6 +297,11 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
         store.remove_files(&temp_paths)?
     };
 
+    // Only reached when `!args.dry_run` (holding `LockMode::Write` on an
+    // already-initialized `.ord` repository).
+    let (temp_dirs_removed, temp_dir_bytes_removed) =
+        remove_abandoned_init_dirs(&abandoned_init_dirs)?;
+
     let discarded_paths: Vec<PathBuf> = discarded_sidecars.into_iter().map(|(p, _)| p).collect();
     let discarded_stats = if discarded_paths.is_empty() {
         Default::default()
@@ -246,25 +322,49 @@ pub fn gc_repo(repo: &Repo, args: &GcArgs, now_ms: u64) -> Result<GcSummary, Cli
         unreachable_removed: unreachable_stats.files_removed,
         unreachable_bytes_removed: unreachable_stats.bytes_removed,
         temp_files_removed: temp_stats.files_removed,
-        temp_bytes_removed: temp_stats.bytes_removed,
+        temp_dirs_removed,
+        temp_bytes_removed: temp_stats
+            .bytes_removed
+            .saturating_add(temp_dir_bytes_removed),
         discarded_sidecars_removed: discarded_stats.files_removed,
         discarded_sidecar_bytes_removed: discarded_stats.bytes_removed,
         metadata_bytes_before,
         metadata_bytes_after,
         metadata_files_before,
         metadata_files_after,
+        guard_blocked,
+        blocking_orphans,
+        rescued_revision,
     })
+}
+
+struct WalkEntry {
+    children: Vec<ObjectId>,
+    chunks: Vec<ObjectId>,
+    retained: Option<PreparedObject>,
 }
 
 /// Walks the full `oplog` reachability graph (matching `ord verify`) plus any
 /// objects referenced by `.ord/wc-state`.
+///
+/// Inspects unseen objects in bounded parallel batches using single-pass
+/// [`inspect_object`]. When `verify` is `false`, `FileManifest` chunk IDs are
+/// checked for presence in `pack_snapshot` or `loose_ids` without reading or
+/// decompressing chunk payloads. Verified unpacked loose payloads are retained
+/// up to [`MAX_RETAINED_LOOSE_BYTES`] when `retain_loose` is `true`.
 fn collect_reachable(
     repo: &Repo,
     ops: &[LocalOperationRecord],
-) -> Result<HashSet<ObjectId>, CliError> {
+    loose_ids: &HashSet<ObjectId>,
+    pack_snapshot: &PackIndexSnapshot,
+    verify: bool,
+    retain_loose: bool,
+) -> Result<(HashSet<ObjectId>, Vec<PreparedObject>), CliError> {
     let store = repo.store();
     let mut seen: HashSet<ObjectId> = HashSet::new();
     let mut stack: Vec<ObjectId> = Vec::new();
+    let mut retained_loose: Vec<PreparedObject> = Vec::new();
+    let mut retained_bytes: usize = 0;
 
     for op in ops {
         for output in &op.outputs {
@@ -282,109 +382,194 @@ fn collect_reachable(
         }
     }
 
-    while let Some(id) = stack.pop() {
-        if !seen.insert(id.clone()) {
+    for root in super::shelve::collect_gc_roots(repo)? {
+        stack.push(root);
+    }
+
+    let mut batch: Vec<ObjectId> = Vec::with_capacity(OBJECT_WALK_BATCH_SIZE);
+    while !stack.is_empty() {
+        batch.clear();
+        while batch.len() < OBJECT_WALK_BATCH_SIZE {
+            let Some(id) = stack.pop() else {
+                break;
+            };
+            if seen.insert(id.clone()) {
+                batch.push(id);
+            }
+        }
+        if batch.is_empty() {
             continue;
         }
-        let bytes = store.get(&id)?;
-        let kind = match check_object(&bytes) {
-            Ok(kind) => Some(kind),
-            Err(DecodeError::UnknownRecord { .. }) => None,
-            Err(e) => return Err(KernelError::from(e).into()),
-        };
-        match kind {
-            Some(ObjectKind::View) => {
-                let view = View::decode(&bytes).map_err(KernelError::from)?;
-                stack.push(view.working_copy.clone());
-                for (_, branch_target) in view.branches() {
-                    stack.push(branch_target.clone());
+
+        let retain_this_batch = retain_loose && retained_bytes < MAX_RETAINED_LOOSE_BYTES;
+        let fetched =
+            fetch_and_inspect_batch(store, &batch, loose_ids, pack_snapshot, retain_this_batch);
+
+        for outcome in fetched {
+            let entry = match outcome {
+                Some(res) => res?,
+                None => {
+                    return Err(KernelError::Io(io::Error::other(
+                        "missing parallel gc worker output",
+                    ))
+                    .into());
                 }
-            }
-            Some(ObjectKind::Change) => {
-                let change = Change::decode(&bytes).map_err(KernelError::from)?;
-                stack.extend(change.parents);
-                stack.extend(change.predecessors);
-                stack.push(change.tree);
-            }
-            Some(ObjectKind::Tree) => {
-                let tree = Tree::decode(&bytes).map_err(KernelError::from)?;
-                for entry in tree.entries() {
-                    stack.push(entry.target.clone());
-                }
-            }
-            Some(ObjectKind::Conflict) => {
-                let conflict = Conflict::decode(&bytes).map_err(KernelError::from)?;
-                for side in [conflict.base, conflict.current, conflict.other] {
-                    if let Some(target) = side.target {
-                        stack.push(target);
+            };
+            if let Some(prepared) = entry.retained {
+                let len = prepared.as_bytes().len();
+                if let Some(next_total) = retained_bytes.checked_add(len) {
+                    if next_total <= MAX_RETAINED_LOOSE_BYTES {
+                        retained_bytes = next_total;
+                        retained_loose.push(prepared);
                     }
                 }
             }
-            Some(ObjectKind::FileManifest) => {
-                let manifest = FileManifest::decode(&bytes).map_err(KernelError::from)?;
-                for (chunk_id, _) in manifest.chunks {
-                    stack.push(chunk_id);
+            stack.extend(entry.children);
+            if verify {
+                stack.extend(entry.chunks);
+            } else {
+                for chunk_id in entry.chunks {
+                    if seen.insert(chunk_id.clone())
+                        && !pack_snapshot.contains(&chunk_id)?
+                        && !loose_ids.contains(&chunk_id)
+                    {
+                        return Err(KernelError::NotFound(chunk_id).into());
+                    }
                 }
             }
-            Some(ObjectKind::GitSync) => {
-                let sync = GitSyncRecord::decode(&bytes).map_err(KernelError::from)?;
-                stack.extend(sync.commits);
-                stack.extend(sync.revisions);
-            }
-            Some(ObjectKind::GitCommit) => {
-                let commit = GitCommitRecord::decode(&bytes).map_err(KernelError::from)?;
-                stack.push(commit.revision);
-            }
-            Some(
-                ObjectKind::Blob
-                | ObjectKind::Chunk
-                | ObjectKind::GitLink
-                | ObjectKind::AgentChangeWarrant,
-            )
-            | None => {}
         }
     }
 
-    Ok(seen)
+    Ok((seen, retained_loose))
 }
 
-/// Lists orphaned `wc-state.tmp-*` and `config.tmp-*` staging files directly inside `.ord/`.
-fn list_repo_dir_temp_files(repo_dir: &Path) -> Result<Vec<(PathBuf, u64)>, CliError> {
-    let mut out = Vec::new();
-    let entries = fs::read_dir(repo_dir).map_err(|source| CliError::Io {
-        path: repo_dir.to_path_buf(),
-        source,
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|source| CliError::Io {
-            path: repo_dir.to_path_buf(),
-            source,
-        })?;
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if (name_str.starts_with("wc-state.tmp-") || name_str.starts_with("config.tmp-"))
-            && entry
-                .file_type()
-                .map_err(|source| CliError::Io {
-                    path: entry.path(),
-                    source,
-                })?
-                .is_file()
-        {
-            let len = entry
-                .metadata()
-                .map_err(|source| CliError::Io {
-                    path: entry.path(),
-                    source,
-                })?
-                .len();
-            out.push((entry.path(), len));
+fn inspect_gc_object(
+    store: &FsStore,
+    id: &ObjectId,
+    loose_ids: &HashSet<ObjectId>,
+    pack_snapshot: &PackIndexSnapshot,
+    retain_loose: bool,
+) -> Result<WalkEntry, CliError> {
+    let prepared = store.get_prepared(id)?;
+    let inspected = match inspect_object(prepared.as_bytes()) {
+        Ok(obj) => Some(obj),
+        Err(DecodeError::UnknownRecord { .. }) => None,
+        Err(e) => return Err(KernelError::from(e).into()),
+    };
+    let (children, chunks) = match inspected {
+        Some(obj) => split_child_refs(obj.child_refs()),
+        None => (Vec::new(), Vec::new()),
+    };
+    let retained = if retain_loose
+        && prepared.as_bytes().len() <= MAX_RETAINED_LOOSE_BYTES
+        && loose_ids.contains(id)
+        && !pack_snapshot.contains(id)?
+    {
+        Some(prepared)
+    } else {
+        None
+    };
+    Ok(WalkEntry {
+        children,
+        chunks,
+        retained,
+    })
+}
+
+fn inspect_slice(
+    store: &FsStore,
+    ids: &[ObjectId],
+    loose_ids: &HashSet<ObjectId>,
+    pack_snapshot: &PackIndexSnapshot,
+    retain_loose: bool,
+    out: &mut [Option<Result<WalkEntry, CliError>>],
+) {
+    for (id, slot) in ids.iter().zip(out.iter_mut()) {
+        *slot = Some(inspect_gc_object(
+            store,
+            id,
+            loose_ids,
+            pack_snapshot,
+            retain_loose,
+        ));
+    }
+}
+
+fn fetch_and_inspect_batch(
+    store: &FsStore,
+    ids: &[ObjectId],
+    loose_ids: &HashSet<ObjectId>,
+    pack_snapshot: &PackIndexSnapshot,
+    retain_loose: bool,
+) -> Vec<Option<Result<WalkEntry, CliError>>> {
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let mut results: Vec<Option<Result<WalkEntry, CliError>>> =
+        (0..ids.len()).map(|_| None).collect();
+    let workers = if ids.len() < PARALLEL_OBJECT_THRESHOLD {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .min(MAX_OBJECT_WALK_WORKERS)
+            .min(ids.len())
+    };
+    if workers <= 1 {
+        inspect_slice(
+            store,
+            ids,
+            loose_ids,
+            pack_snapshot,
+            retain_loose,
+            &mut results,
+        );
+        return results;
+    }
+    let chunk_size = ids.len().div_ceil(workers);
+    std::thread::scope(|scope| {
+        let mut in_chunks = ids.chunks(chunk_size);
+        let mut out_chunks = results.chunks_mut(chunk_size);
+        let last_in = in_chunks.next_back();
+        let last_out = out_chunks.next_back();
+        for (in_chunk, out_chunk) in in_chunks.zip(out_chunks) {
+            scope.spawn(move || {
+                inspect_slice(
+                    store,
+                    in_chunk,
+                    loose_ids,
+                    pack_snapshot,
+                    retain_loose,
+                    out_chunk,
+                );
+            });
+        }
+        if let (Some(in_chunk), Some(out_chunk)) = (last_in, last_out) {
+            inspect_slice(
+                store,
+                in_chunk,
+                loose_ids,
+                pack_snapshot,
+                retain_loose,
+                out_chunk,
+            );
+        }
+    });
+    results
+}
+
+fn split_child_refs(refs: Vec<ChildRef>) -> (Vec<ObjectId>, Vec<ObjectId>) {
+    let mut children = Vec::new();
+    let mut chunks = Vec::new();
+    for child in refs {
+        if matches!(child.expect, ChildExpect::Chunk { .. }) {
+            chunks.push(child.id);
+        } else {
+            children.push(child.id);
         }
     }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(out)
+    (children, chunks)
 }
 
 /// Parses the `<unix-ms>` timestamp from `<log>.discarded-<unix-ms>-<offset>`.
@@ -501,17 +686,26 @@ pub fn render(summary: &GcSummary) -> String {
             .saturating_add(summary.unreachable_bytes_removed)
             .saturating_add(summary.temp_bytes_removed)
             .saturating_add(summary.discarded_sidecar_bytes_removed);
-        format!(
-            "dry-run: {} reachable objects; would pack {} loose objects ({} bytes), remove {} unreachable loose objects, {} temp files, and {} discarded sidecars ({} files / {} bytes before compression)\n",
+        let mut out = format!(
+            "dry-run: {} reachable objects; would pack {} loose objects ({} bytes), remove {} unreachable loose objects, {} temp files, {} temp dirs, and {} discarded sidecars ({} files / {} bytes before compression)\n",
             summary.reachable_objects,
             summary.packed_objects,
             summary.packed_uncompressed_bytes,
             summary.unreachable_removed,
             summary.temp_files_removed,
+            summary.temp_dirs_removed,
             summary.discarded_sidecars_removed,
             total_removable_files,
             total_removable_bytes,
-        )
+        );
+        if summary.guard_blocked {
+            let _ = writeln!(
+                out,
+                "safety guard: would block a real 'ord gc' ({} blocking orphan item(s)); run 'ord doctor' to inspect recovery commands",
+                summary.blocking_orphans.len(),
+            );
+        }
+        out
     } else {
         let bytes_reclaimed = summary
             .metadata_bytes_before
@@ -519,14 +713,15 @@ pub fn render(summary: &GcSummary) -> String {
         let files_reclaimed = summary
             .metadata_files_before
             .saturating_sub(summary.metadata_files_after);
-        format!(
-            "gc: packed {} objects ({} bytes -> {} bytes), removed {} loose, {} unreachable, {} temp, {} discarded sidecars; reclaimed {} bytes and {} files ({} -> {} bytes, {} -> {} files)\n",
+        let mut out = format!(
+            "gc: packed {} objects ({} bytes -> {} bytes), removed {} loose, {} unreachable, {} temp, {} temp dirs, {} discarded sidecars; reclaimed {} bytes and {} files ({} -> {} bytes, {} -> {} files)\n",
             summary.packed_objects,
             summary.packed_uncompressed_bytes,
             summary.pack_bytes_written,
             summary.loose_removed,
             summary.unreachable_removed,
             summary.temp_files_removed,
+            summary.temp_dirs_removed,
             summary.discarded_sidecars_removed,
             bytes_reclaimed,
             files_reclaimed,
@@ -534,7 +729,14 @@ pub fn render(summary: &GcSummary) -> String {
             summary.metadata_bytes_after,
             summary.metadata_files_before,
             summary.metadata_files_after,
-        )
+        );
+        if let Some(rev) = &summary.rescued_revision {
+            let _ = writeln!(
+                out,
+                "rescued unsaved working-copy files into revision {rev} (RESCUE)"
+            );
+        }
+        out
     }
 }
 
@@ -569,6 +771,7 @@ pub fn summary_json(summary: &GcSummary) -> Json {
             "temp_files_removed",
             Json::Number(summary.temp_files_removed),
         ),
+        ("temp_dirs_removed", Json::Number(summary.temp_dirs_removed)),
         (
             "temp_bytes_removed",
             Json::Number(summary.temp_bytes_removed),
@@ -597,6 +800,24 @@ pub fn summary_json(summary: &GcSummary) -> Json {
             "metadata_files_after",
             Json::Number(summary.metadata_files_after),
         ),
+        ("guard_blocked", Json::Bool(summary.guard_blocked)),
+        (
+            "blocking_orphans",
+            Json::Array(
+                summary
+                    .blocking_orphans
+                    .iter()
+                    .map(OrphanItem::to_json)
+                    .collect(),
+            ),
+        ),
+        (
+            "rescued_revision",
+            match &summary.rescued_revision {
+                Some(rev) => Json::text(rev),
+                None => Json::Null,
+            },
+        ),
     ])
 }
 
@@ -617,5 +838,72 @@ mod tests {
         assert_eq!(parse_discarded_sidecar_ms("oplog"), None);
         assert_eq!(parse_discarded_sidecar_ms("oplog.discarded-abc-0"), None);
         assert_eq!(parse_discarded_sidecar_ms("oplog.discarded-123-"), None);
+    }
+
+    #[test]
+    fn split_child_refs_separates_chunks_and_preserves_view_tags_and_multi_conflict() {
+        use pqvcs_kernel::encoding::Canonical;
+        use pqvcs_kernel::hash::HashAlgorithm;
+        use pqvcs_kernel::history::{ConflictOrigin, ConflictSide, EntryKind, MultiConflict, View};
+        use pqvcs_kernel::object::{Blob, FileManifest, InspectedObject};
+
+        let id = |tag: &[u8]| {
+            let bytes = Blob {
+                content: tag.to_vec(),
+            }
+            .encode()
+            .unwrap();
+            ObjectId::of_encoded(HashAlgorithm::Sha384, &bytes)
+        };
+
+        let wc = id(b"wc");
+        let branch = id(b"branch");
+        let tag = id(b"tag");
+        let view = View::new_with_tags(
+            wc.clone(),
+            vec![(b"main".to_vec(), branch.clone())],
+            vec![(b"v1.0".to_vec(), tag.clone())],
+        )
+        .unwrap();
+        let (children, chunks) = split_child_refs(InspectedObject::View(view).child_refs());
+        assert!(chunks.is_empty());
+        assert!(children.contains(&wc));
+        assert!(children.contains(&branch));
+        assert!(children.contains(&tag));
+
+        let base = id(b"base");
+        let add1 = id(b"add1");
+        let add2 = id(b"add2");
+        let mc = MultiConflict {
+            origin: ConflictOrigin::Merge,
+            bases: vec![ConflictSide::entry(EntryKind::File, base.clone())],
+            adds: vec![
+                ConflictSide::entry(EntryKind::File, add1.clone()),
+                ConflictSide::entry(EntryKind::File, add2.clone()),
+            ],
+        };
+        let (children, chunks) = split_child_refs(InspectedObject::MultiConflict(mc).child_refs());
+        assert!(chunks.is_empty());
+        assert!(children.contains(&base));
+        assert!(children.contains(&add1));
+        assert!(children.contains(&add2));
+
+        let chunk1 = id(b"chunk1");
+        let chunk2 = id(b"chunk2");
+        let manifest = FileManifest {
+            chunker_id: "fastcdc-2020".to_owned(),
+            params: pqvcs_kernel::chunk::ChunkerParams {
+                min: 65_536,
+                avg: 262_144,
+                max: 1_048_576,
+                normalization: 2,
+            },
+            total_length: 30,
+            chunks: vec![(chunk1.clone(), 10), (chunk2.clone(), 20)],
+        };
+        let (children, chunks) =
+            split_child_refs(InspectedObject::FileManifest(manifest).child_refs());
+        assert!(children.is_empty());
+        assert_eq!(chunks, vec![chunk1, chunk2]);
     }
 }

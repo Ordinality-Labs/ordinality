@@ -12,8 +12,9 @@ use crate::temp_name;
 use crate::wc::portable::Normalization;
 
 use super::{
-    flush_dir, io_err, random16, Config, DEFAULT_GIT_PROVENANCE_TRAILERS,
-    DEFAULT_MAX_NEW_FILE_SIZE, FORMAT, INIT_PREFIX,
+    flush_dir, random16, Config, DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
+    DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_HOOK_TIMEOUT_SECONDS, DEFAULT_MAX_NEW_FILE_SIZE,
+    FORMAT,
 };
 
 /// Finds out whether names under `dir` are case-insensitive: creates
@@ -22,15 +23,15 @@ use super::{
 pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
     let (path, file, letters) =
         temp_name::create_temp_file_alpha(dir, |letters| format!("case-probe-{letters}"))
-            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
     drop(file);
     let upper = dir.join(format!("case-probe-{letters}").to_uppercase());
     let found = match fs::symlink_metadata(&upper) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&upper, e)),
+        Err(e) => Err(CliError::io(upper.as_path(), e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     found
 }
 
@@ -43,30 +44,30 @@ pub fn case_probe(dir: &Path) -> Result<bool, CliError> {
 pub fn normalization_probe(dir: &Path) -> Result<Normalization, CliError> {
     let (path, file, letters) =
         temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{e9}"))
-            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
     drop(file);
     let decomposed = dir.join(format!("norm-probe-{letters}-e\u{301}"));
     let latin = match fs::symlink_metadata(&decomposed) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&decomposed, e)),
+        Err(e) => Err(CliError::io(decomposed.as_path(), e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     if !latin? {
         return Ok(Normalization::None);
     }
 
     let (path, file, letters) =
         temp_name::create_temp_file_alpha(dir, |letters| format!("norm-probe-{letters}-\u{f900}"))
-            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+            .map_err(|(err_path, source)| CliError::io(err_path, source))?;
     drop(file);
     let unified = dir.join(format!("norm-probe-{letters}-\u{8c48}"));
     let cjk = match fs::symlink_metadata(&unified) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(io_err(&unified, e)),
+        Err(e) => Err(CliError::io(unified.as_path(), e)),
     };
-    fs::remove_file(&path).map_err(|e| io_err(&path, e))?;
+    fs::remove_file(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     Ok(if cjk? {
         Normalization::Canonical
     } else {
@@ -93,7 +94,7 @@ pub(super) fn claim(target: &Path) -> Result<(), CliError> {
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
             Err(CliError::RepositoryExists(target.to_path_buf()))
         }
-        Err(e) => Err(io_err(target, e)),
+        Err(e) => Err(CliError::io(target, e)),
     }
 }
 
@@ -105,8 +106,8 @@ pub(super) fn unclaim(target: &Path) {
 
 /// Creates a new `.ord-init-<suffix>` directory in `root`, never reusing one.
 pub(super) fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
-    temp_name::create_temp_dir(root, |suffix| format!("{INIT_PREFIX}{suffix}"))
-        .map_err(|(path, source)| io_err(&path, source))
+    temp_name::create_prefixed_temp_dir(root, temp_name::INIT_DIR_PREFIX)
+        .map_err(|(path, source)| CliError::io(path, source))
 }
 
 /// Builds and flushes the empty layout inside `temp`.
@@ -126,8 +127,17 @@ pub(super) fn build_layout(
         git_provenance_trailers: DEFAULT_GIT_PROVENANCE_TRAILERS,
         mergetool: None,
         pre_save_hook: None,
+        commit_msg_hook: None,
+        post_save_hook: None,
+        pre_push_hook: None,
         allow_tracked_pre_save_hook: false,
+        allow_tracked_hooks: false,
         git_pre_commit_hook: false,
+        git_hooks: false,
+        git_pre_push_hook: false,
+        hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
+        auto_pack_loose_objects: DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
+        auto_pack_loose_bytes: DEFAULT_AUTO_PACK_LOOSE_BYTES,
     };
     create_flushed(&temp.join("config"), config.render().as_bytes())?;
     // An empty file is an empty Operation_Log.
@@ -135,15 +145,15 @@ pub(super) fn build_layout(
     create_flushed(&temp.join("lock"), b"")?;
     for name in ["objects", "signers", "runs"] {
         let path = temp.join(name);
-        fs::create_dir(&path).map_err(|e| io_err(&path, e))?;
+        fs::create_dir(&path).map_err(|e| CliError::io(path.as_path(), e))?;
     }
     flush_dir(temp)
 }
 
 /// Creates `path` (it must not exist), writes `bytes` and flushes the file.
 fn create_flushed(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let mut file = File::create_new(path).map_err(|e| io_err(path, e))?;
+    let mut file = File::create_new(path).map_err(|e| CliError::io(path, e))?;
     file.write_all(bytes)
         .and_then(|()| file.sync_all())
-        .map_err(|e| io_err(path, e))
+        .map_err(|e| CliError::io(path, e))
 }

@@ -4,10 +4,13 @@
 //! A Tree_Entry of kind conflict points at a Conflict object with three
 //! sides. Checkout writes one file for it:
 //!
-//! - **Text,** when every present side is a file or symlink whose content is
-//!   valid UTF-8 without a zero byte: hunk-level diff3 conflict markers
-//!   wrapping only conflicting hunks (falling back to whole-file markers when
-//!   any side is absent or a recorded conflict has no overlapping line hunks).
+//! - **Text,** when every present side is a file whose content is valid UTF-8
+//!   without a zero byte: hunk-level diff3 conflict markers wrapping only
+//!   conflicting hunks (falling back to whole-file markers when any side is
+//!   absent or a recorded conflict has no overlapping line hunks).
+//! - **Symlink,** when at least one side is a symlink (and no side is a
+//!   directory): no file is written on disk so symlink conflicts are never
+//!   materialized as regular marker files.
 //! - **Binary,** otherwise: the current side's content, or no file at all
 //!   when the current side is absent.
 //!
@@ -131,9 +134,10 @@ pub fn contains_markers(bytes: &[u8]) -> bool {
 pub enum Side {
     /// The path is absent on this side.
     Absent,
-    /// A file, executable file or symlink with these bytes (a symlink's
-    /// bytes are its target).
+    /// A file or executable file with these bytes.
     Bytes(Vec<u8>),
+    /// A symlink with these target bytes.
+    Symlink(Vec<u8>),
     /// A directory: present, but with no file content to show.
     Opaque,
 }
@@ -142,21 +146,29 @@ impl Side {
     /// Reads a Conflict side's content from the Object_Store.
     pub fn load(store: &dyn ObjectStore, side: &ConflictSide) -> Result<Self, CliError> {
         match (side.kind, &side.target) {
-            (Some(EntryKind::File | EntryKind::Executable | EntryKind::Symlink), Some(target)) => {
+            (Some(EntryKind::File | EntryKind::Executable), Some(target)) => {
                 Ok(Self::Bytes(read_file(store, target)?))
+            }
+            (Some(EntryKind::Symlink), Some(target)) => {
+                Ok(Self::Symlink(read_file(store, target)?))
             }
             (Some(_), Some(_)) => Ok(Self::Opaque),
             _ => Ok(Self::Absent),
         }
     }
 
-    /// Whether this side can go between text markers: absent, or bytes that
-    /// are valid UTF-8 without a zero byte.
+    /// Whether this side is a symlink.
+    fn is_symlink(&self) -> bool {
+        matches!(self, Self::Symlink(_))
+    }
+
+    /// Whether this side can go between text markers: absent, or regular-file
+    /// bytes that are valid UTF-8 without a zero byte.
     fn is_text(&self) -> bool {
         match self {
             Self::Absent => true,
             Self::Bytes(b) => merge::is_utf8_text(b),
-            Self::Opaque => false,
+            Self::Symlink(_) | Self::Opaque => false,
         }
     }
 }
@@ -184,10 +196,13 @@ pub fn render_sides_for_origin(
     base: &Side,
     other: &Side,
 ) -> Option<Vec<u8>> {
+    if current.is_symlink() || base.is_symlink() || other.is_symlink() {
+        return None;
+    }
     if !(current.is_text() && base.is_text() && other.is_text()) {
         return match current {
             Side::Bytes(b) => Some(b.clone()),
-            Side::Absent | Side::Opaque => None,
+            Side::Absent | Side::Symlink(_) | Side::Opaque => None,
         };
     }
     let markers = markers_for_origin(origin);
@@ -255,6 +270,10 @@ pub fn render_multi(
         .map(|s| Side::load(store, s))
         .collect::<Result<Vec<_>, _>>()?;
 
+    if loaded_bases.iter().any(Side::is_symlink) || loaded_adds.iter().any(Side::is_symlink) {
+        return Ok(None);
+    }
+
     if let ([base], [current, other]) = (loaded_bases.as_slice(), loaded_adds.as_slice()) {
         return Ok(render_sides_for_origin(
             conflict.origin,
@@ -304,12 +323,15 @@ fn render_stacked_multi(bases: &[Side], adds: &[Side]) -> Vec<u8> {
 /// High-level classification of a [`Conflict`] for inspection and user guidance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictKind {
-    /// Every present side is a UTF-8 file or symlink without NUL bytes;
+    /// Every present side is a UTF-8 file without NUL bytes;
     /// checkout writes editable conflict markers.
     Text,
     /// At least one side is non-text binary content and `current` is present;
     /// checkout writes only the raw `current` bytes.
     Binary,
+    /// At least one side is a symlink (and no side is a directory);
+    /// checkout writes no file.
+    Symlink,
     /// At least one side is a directory.
     Directory,
     /// Non-text conflict with `current` absent (or all sides absent);
@@ -323,6 +345,7 @@ impl ConflictKind {
         match self {
             Self::Text => "text",
             Self::Binary => "binary",
+            Self::Symlink => "symlink",
             Self::Directory => "directory",
             Self::Absent => "absent",
         }
@@ -407,6 +430,14 @@ fn classify_loaded_multi(
     {
         return ConflictKind::Directory;
     }
+    if conflict
+        .bases
+        .iter()
+        .chain(conflict.adds.iter())
+        .any(|s| s.kind == Some(EntryKind::Symlink))
+    {
+        return ConflictKind::Symlink;
+    }
     let all_absent = loaded_bases
         .iter()
         .chain(loaded_adds.iter())
@@ -430,7 +461,8 @@ fn summarize_side(
 ) -> Result<SideSummary, CliError> {
     let kind_name = entry_kind_name(side.kind);
     let detail = match (side.kind, &side.target, loaded) {
-        (Some(EntryKind::File | EntryKind::Executable | EntryKind::Symlink), _, Side::Bytes(b)) => {
+        (Some(EntryKind::File | EntryKind::Executable), _, Side::Bytes(b))
+        | (Some(EntryKind::Symlink), _, Side::Symlink(b)) => {
             let len = b.len();
             Some(format!("{len} {}", if len == 1 { "byte" } else { "bytes" }))
         }
@@ -608,8 +640,11 @@ pub fn render_preview_multi(
                 render_sides_for_origin(conflict.origin, current, base, other).unwrap_or_default();
             return Ok(format_bounded_diff3(&rendered, markers, context_lines));
         }
-        let rendered = render_stacked_multi(&loaded_bases, &loaded_adds);
-        return Ok(String::from_utf8_lossy(&rendered).into_owned());
+        return Ok(format_bounded_multi(
+            &loaded_bases,
+            &loaded_adds,
+            context_lines,
+        ));
     }
 
     if conflict.is_multi_sided() {
@@ -664,7 +699,9 @@ pub fn render_preview_multi(
 }
 
 /// Extracts bounded diff3 conflict windows with up to `context_lines` of
-/// context before and after each conflict block.
+/// context before and after each conflict block, annotated with 1-based line
+/// numbers and `@@ ... @@` hunk headers. Every content line is escaped via
+/// [`crate::display::escape`].
 pub fn format_bounded_diff3(rendered: &[u8], markers: MarkerSet, context_lines: usize) -> String {
     let lines = merge::split_lines(rendered);
     if lines.is_empty() {
@@ -708,18 +745,27 @@ pub fn format_bounded_diff3(rendered: &[u8], markers: MarkerSet, context_lines: 
         windows.push((0, limit));
     }
 
+    let max_line_no = windows
+        .iter()
+        .map(|&(_, end)| end)
+        .max()
+        .unwrap_or(lines.len())
+        .max(1);
+    let num_width = decimal_digits(max_line_no);
+
     let mut out = String::new();
     let mut prev_end = 0usize;
     for (win_start, win_end) in windows {
         if win_start > prev_end {
             out.push_str("...\n");
         }
+        let start_line = win_start.saturating_add(1);
+        out.push_str(&format!("@@ lines {start_line}-{win_end} @@\n"));
         if let Some(slice) = lines.get(win_start..win_end) {
-            for line in slice {
-                out.push_str(&String::from_utf8_lossy(line));
-                if !line.ends_with(b"\n") {
-                    out.push('\n');
-                }
+            for (offset, line) in slice.iter().enumerate() {
+                let line_no = start_line.saturating_add(offset);
+                let escaped = crate::display::escape(strip_crlf(line));
+                out.push_str(&format!("{line_no:>num_width$} | {escaped}\n"));
             }
         }
         prev_end = win_end;
@@ -728,6 +774,107 @@ pub fn format_bounded_diff3(rendered: &[u8], markers: MarkerSet, context_lines: 
         out.push_str("...\n");
     }
     out
+}
+
+/// Renders a bounded, line-numbered inline preview of a multi-sided text
+/// conflict so large multi-sided conflicts do not dump unbounded output.
+fn format_bounded_multi(bases: &[Side], adds: &[Side], context_lines: usize) -> String {
+    let head_lines = context_lines.saturating_add(2);
+    let tail_lines = context_lines.saturating_add(2);
+    let max_section_lines = head_lines.saturating_add(tail_lines);
+
+    let mut max_line_no = 1usize;
+    for side in adds.iter().chain(bases.iter()) {
+        if let Side::Bytes(b) = side {
+            max_line_no = max_line_no.max(merge::split_lines(b).len());
+        }
+    }
+    let num_width = decimal_digits(max_line_no);
+
+    let mut out = format!(
+        "@@ conflict ({} sides, {} bases) @@\n",
+        adds.len(),
+        bases.len(),
+    );
+    out.push_str(&format!("<<<<<<< conflict ({} sides)\n", adds.len()));
+    for (idx, add) in adds.iter().enumerate() {
+        let side_num = idx.saturating_add(1);
+        out.push_str(&format!("+++++++ side {side_num}\n"));
+        push_bounded_side_lines(
+            &mut out,
+            add,
+            head_lines,
+            tail_lines,
+            max_section_lines,
+            num_width,
+        );
+        if let Some(base) = bases.get(idx) {
+            out.push_str(&format!("------- base {side_num}\n"));
+            push_bounded_side_lines(
+                &mut out,
+                base,
+                head_lines,
+                tail_lines,
+                max_section_lines,
+                num_width,
+            );
+        }
+    }
+    out.push_str(">>>>>>> conflict ends\n");
+    out
+}
+
+fn push_bounded_side_lines(
+    out: &mut String,
+    side: &Side,
+    head_lines: usize,
+    tail_lines: usize,
+    max_section_lines: usize,
+    num_width: usize,
+) {
+    let Side::Bytes(b) = side else {
+        return;
+    };
+    let lines = merge::split_lines(b);
+    if lines.is_empty() {
+        return;
+    }
+    if lines.len() <= max_section_lines {
+        for (idx, line) in lines.iter().enumerate() {
+            let line_no = idx.saturating_add(1);
+            let escaped = crate::display::escape(strip_crlf(line));
+            out.push_str(&format!("{line_no:>num_width$} | {escaped}\n"));
+        }
+        return;
+    }
+    if let Some(head) = lines.get(..head_lines) {
+        for (idx, line) in head.iter().enumerate() {
+            let line_no = idx.saturating_add(1);
+            let escaped = crate::display::escape(strip_crlf(line));
+            out.push_str(&format!("{line_no:>num_width$} | {escaped}\n"));
+        }
+    }
+    let tail_start = lines.len().saturating_sub(tail_lines);
+    let omitted = tail_start.saturating_sub(head_lines);
+    let word = if omitted == 1 { "line" } else { "lines" };
+    out.push_str(&format!("... ({omitted} {word} omitted)\n"));
+    if let Some(tail) = lines.get(tail_start..) {
+        for (offset, line) in tail.iter().enumerate() {
+            let line_no = tail_start.saturating_add(offset).saturating_add(1);
+            let escaped = crate::display::escape(strip_crlf(line));
+            out.push_str(&format!("{line_no:>num_width$} | {escaped}\n"));
+        }
+    }
+}
+
+fn decimal_digits(n: usize) -> usize {
+    let mut digits = 1usize;
+    let mut value = n;
+    while value >= 10 {
+        value /= 10;
+        digits = digits.saturating_add(1);
+    }
+    digits
 }
 
 fn strip_crlf(line: &[u8]) -> &[u8] {

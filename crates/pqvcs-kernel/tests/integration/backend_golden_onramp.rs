@@ -486,6 +486,33 @@ fn signature_files_over_64_kib_are_refused_after_reading_at_most_that_much() {
         read_signature_file(&mut &over[..]),
         Err(ArtifactError::TooLarge)
     ));
+
+    // A typical ~7.8 KiB Signature_File completes in 2 read() calls (1 data read
+    // + 1 EOF probe) instead of doubling from 32 bytes.
+    struct CountingSlice<'a> {
+        data: &'a [u8],
+        pos: usize,
+        reads: usize,
+    }
+    impl std::io::Read for CountingSlice<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reads += 1;
+            let rem = &self.data[self.pos..];
+            let n = rem.len().min(buf.len());
+            buf[..n].copy_from_slice(&rem[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+    let typical = vec![0x5Au8; 7_819];
+    let mut counting = CountingSlice {
+        data: &typical,
+        pos: 0,
+        reads: 0,
+    };
+    assert_eq!(read_signature_file(&mut counting).unwrap(), typical);
+    assert_eq!(counting.reads, 2);
+
     let case = one_case(SIGNATURE_FILE_VECTORS[2].1);
     let pin = [KeyId::from_slice(case.one("key_id")).unwrap()];
     let opts = VerifyOptions {
@@ -504,4 +531,49 @@ fn signature_files_over_64_kib_are_refused_after_reading_at_most_that_much() {
     ));
     let file = read_signature_file(&mut case.one("encoding")).unwrap();
     assert_eq!(file, case.one("encoding"));
+}
+
+#[test]
+fn read_signature_file_presizes_buffer_for_typical_payload_and_handles_empty() {
+    struct CountingReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        calls: usize,
+    }
+
+    impl<'a> CountingReader<'a> {
+        fn new(data: &'a [u8]) -> Self {
+            Self {
+                data,
+                pos: 0,
+                calls: 0,
+            }
+        }
+    }
+
+    impl std::io::Read for CountingReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.calls += 1;
+            let remaining = &self.data[self.pos..];
+            let n = remaining.len().min(buf.len());
+            buf[..n].copy_from_slice(&remaining[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    let payload = vec![0xA5u8; 7_818];
+    let mut reader = CountingReader::new(&payload);
+    let out = read_signature_file(&mut reader).unwrap();
+    assert_eq!(out, payload);
+    assert!(
+        reader.calls <= 2,
+        "expected at most 2 read() calls for 7,818-byte payload, got {}",
+        reader.calls
+    );
+
+    let mut empty_reader = CountingReader::new(&[]);
+    let empty_out = read_signature_file(&mut empty_reader).unwrap();
+    assert!(empty_out.is_empty());
+    assert_eq!(empty_reader.calls, 1);
 }

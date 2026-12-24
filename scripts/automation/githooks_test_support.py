@@ -2,24 +2,116 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import shutil
-import subprocess
+import sys
+import tempfile
 from pathlib import Path
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import (  # noqa: E402
+    git,
+    write_executable as _write_executable,
+    write_text,
+)
+
 ROOT = Path(__file__).resolve().parents[2]
+_TEMPLATE_CACHE: tuple[tempfile.TemporaryDirectory[str], Path, str, Path, str] | None = None
+_TEMPLATE_CACHE_PID: int | None = None
+_CLEANUP_REGISTERED_PID: int | None = None
+
+
+def cleanup_template_cache() -> None:
+    global _TEMPLATE_CACHE, _TEMPLATE_CACHE_PID
+    cache = _TEMPLATE_CACHE
+    if cache is None or _TEMPLATE_CACHE_PID != os.getpid():
+        return
+    _TEMPLATE_CACHE = None
+    _TEMPLATE_CACHE_PID = None
+    try:
+        cache[0].cleanup()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        shutil.rmtree(cache[0].name, ignore_errors=True)
+
+
+def get_template_fixture(
+    noreply_email: str,
+    pinned_sha: str,
+) -> tuple[tempfile.TemporaryDirectory[str], Path, str, Path, str]:
+    global _TEMPLATE_CACHE, _TEMPLATE_CACHE_PID, _CLEANUP_REGISTERED_PID
+    pid = os.getpid()
+    if (
+        _TEMPLATE_CACHE is not None
+        and _TEMPLATE_CACHE_PID == pid
+        and _TEMPLATE_CACHE[1].exists()
+        and _TEMPLATE_CACHE[3].exists()
+    ):
+        return _TEMPLATE_CACHE
+
+    template_tmp = tempfile.TemporaryDirectory()
+    template_root = Path(template_tmp.name)
+
+    rename_repo = template_root / "rename_repo"
+    rename_repo.mkdir()
+    git(rename_repo, "init")
+    git(rename_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+    git(rename_repo, "config", "user.name", "Hook Test")
+    git(rename_repo, "config", "user.email", noreply_email)
+    git(rename_repo, "config", "commit.gpgsign", "false")
+    git(rename_repo, "config", "diff.renames", "true")
+    with open(rename_repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("[graph]\nall-features = true\n")
+    git(rename_repo, "add", "deny.toml")
+    git(rename_repo, "commit", "-m", "initial policy")
+    rename_old_sha = git(rename_repo, "rev-parse", "HEAD")
+    (rename_repo / "docs").mkdir()
+    git(rename_repo, "mv", "deny.toml", "docs/deny.md")
+
+    hook_repo = template_root / "hook_repo"
+    hook_repo.mkdir()
+    git(hook_repo, "init")
+    git(hook_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+    git(hook_repo, "config", "user.name", "Hook Test")
+    git(hook_repo, "config", "user.email", noreply_email)
+    git(hook_repo, "config", "commit.gpgsign", "false")
+    copy_hook_support_into(hook_repo)
+    write_text(
+        hook_repo / ".github" / "workflows" / "sample.yml",
+        f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{pinned_sha}\n",
+    )
+    write_text(
+        hook_repo / "scripts" / "automation" / "test_sample.py",
+        "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+    )
+    write_executable(
+        hook_repo / "scripts" / "check.sh",
+        "#!/usr/bin/env bash\n"
+        "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+        "  printf 'git environment leaked\\n' >&2\n"
+        "  exit 99\n"
+        "fi\n"
+        "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+    )
+    git(hook_repo, "add", ".")
+    git(hook_repo, "commit", "-m", "initial")
+    hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
+
+    _TEMPLATE_CACHE = (template_tmp, rename_repo, rename_old_sha, hook_repo, hook_head_sha)
+    _TEMPLATE_CACHE_PID = pid
+    if _CLEANUP_REGISTERED_PID != pid:
+        atexit.register(cleanup_template_cache)
+        _CLEANUP_REGISTERED_PID = pid
+    return _TEMPLATE_CACHE
 
 
 def write_executable(path: Path, content: str) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-    path.chmod(0o755)
-    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
-        sh_exe = shutil.which("sh")
-        if sh_exe:
-            cmd_path = path.with_suffix(".cmd")
-            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
-                handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
+    _write_executable(path, content, win_cmd_shim=True)
 
 
 def link_tool(found: str, target: Path) -> None:
@@ -31,24 +123,8 @@ def link_tool(found: str, target: Path) -> None:
         os.symlink(found, target)
 
 
-def write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-
-
 def shell_path(path: Path | str) -> str:
     return str(path).replace("\\", "/")
-
-
-def git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip()
 
 
 def copy_hook_support_into(
@@ -71,11 +147,18 @@ def copy_hook_support_into(
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
 
+    if real_privacy_guard or real_naming_guard:
+        guard_git_target = repo / "scripts" / "guard_git.py"
+        guard_git_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts" / "guard_git.py", guard_git_target)
+
     for relative, use_real in (
         ("scripts/privacy-guard.py", real_privacy_guard),
         ("scripts/naming-guard.py", real_naming_guard),
         ("scripts/check-action-pins.py", real_action_pins),
         ("scripts/automation/run_tests.py", real_automation_runner),
+        ("scripts/check-cli-docs-coverage.py", False),
+        ("docs/prototypes/prototype_audit.py", False),
     ):
         target = repo / relative
         if use_real:
@@ -84,9 +167,38 @@ def copy_hook_support_into(
         else:
             write_text(target, "# no-op test stub\n")
 
+    write_text(
+        repo / "scripts" / "test_doc_honesty.py",
+        "import unittest\n\n\nclass StubDocHonestyTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+    )
+
     write_text(repo / "scripts" / "m8-lab" / ".gitkeep", "")
     if real_m8_lab:
         write_text(
             repo / "scripts" / "m8-lab" / "test_sample.py",
             "import unittest\n\n\nclass SampleM8LabTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n",
         )
+
+
+def assert_shared_deps_metadata(test_case, log_text: str, expected_prefix: str) -> None:
+    lines = [line.strip() for line in log_text.splitlines() if line.strip()]
+    metadata_lines = [line for line in lines if line.startswith("metadata ")]
+    test_case.assertEqual(len(metadata_lines), 1, f"expected 1 cargo metadata call, got: {lines}")
+    test_case.assertIn("--locked --format-version 1 --all-features", metadata_lines[0])
+
+    fw_lines = [line for line in lines if "run -q --locked -p pqvcs-build-firewall" in line]
+    test_case.assertEqual(len(fw_lines), 1, f"expected 1 firewall call, got: {lines}")
+    fw_tokens = fw_lines[0].split()
+    test_case.assertIn("--metadata-path", fw_tokens, fw_lines[0])
+    fw_meta = fw_tokens[fw_tokens.index("--metadata-path") + 1]
+
+    deny_lines = [line for line in lines if line.startswith("deny ")]
+    test_case.assertEqual(len(deny_lines), 1, f"expected 1 cargo deny call, got: {lines}")
+    test_case.assertIn("--locked --all-features check", deny_lines[0])
+    deny_tokens = deny_lines[0].split()
+    test_case.assertIn("--metadata-path", deny_tokens, deny_lines[0])
+    deny_meta = deny_tokens[deny_tokens.index("--metadata-path") + 1]
+
+    test_case.assertEqual(fw_meta, deny_meta, f"firewall and deny must share metadata path: {lines}")
+    test_case.assertIn(expected_prefix, Path(fw_meta).name)
+    test_case.assertFalse(Path(fw_meta).exists(), f"temporary metadata file was not cleaned up: {fw_meta}")
