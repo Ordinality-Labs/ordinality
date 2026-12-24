@@ -158,13 +158,13 @@ fn open_extra_fd(fd: u32) -> Result<StatusSink, ToolError> {
 }
 
 /// Armors raw `.pqsig` bytes into a PGP signature block recognized by Git.
-pub fn armor_signature(sig_bytes: &[u8]) -> String {
+pub(crate) fn armor_signature(sig_bytes: &[u8]) -> String {
     let body = encode_standard_wrapped(sig_bytes, 64);
     format!("{PGP_BEGIN}\nVersion: pqvcs-sign\n\n{body}\n{PGP_END}\n")
 }
 
 /// Extracts raw `.pqsig` bytes from a PGP-armored signature block.
-pub fn dearmor_signature(armored: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn dearmor_signature(armored: &str) -> Result<Vec<u8>, String> {
     let mut in_block = false;
     let mut in_body = false;
     let mut b64 = String::new();

@@ -98,12 +98,12 @@ pub struct KeyArgs {
     pub profile: Option<ProfileArg>,
     /// Optional key lifecycle subcommand (`rotate`, `revoke`, `attest-oidc`).
     #[command(subcommand)]
-    pub action: Option<KeyCommand>,
+    pub(crate) action: Option<KeyCommand>,
 }
 
 /// Lifecycle subcommands under `pqvcs-sign key`.
 #[derive(Debug, Subcommand)]
-pub enum KeyCommand {
+pub(crate) enum KeyCommand {
     /// Rotate a signing key, generating a replacement key and signed rotation manifest.
     Rotate(KeyRotateArgs),
     /// Revoke a signing key, emitting or updating a signed revocation manifest.

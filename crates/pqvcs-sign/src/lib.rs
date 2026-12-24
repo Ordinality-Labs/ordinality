@@ -34,9 +34,9 @@ pub mod git_signer;
 pub mod json;
 pub(crate) mod json_parse;
 pub mod keys;
-pub mod oidc;
+pub(crate) mod oidc;
 mod regular_file;
-pub mod revocation;
+pub(crate) mod revocation;
 pub mod setup_ci;
 pub mod sign;
 #[cfg(all(debug_assertions, feature = "test-utils"))]
