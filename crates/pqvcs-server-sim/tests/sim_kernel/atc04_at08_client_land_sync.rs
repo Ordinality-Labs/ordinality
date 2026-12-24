@@ -17,7 +17,7 @@ use pqvcs_server_ops::land_receipt::TAG as LAND_RECEIPT_TAG;
 use pqvcs_server_proofs::external_pin::PinFile;
 use pqvcs_server_sim::{SimFs, SimStorageOperation};
 
-use crate::common::{b, fill_id as id};
+use crate::common::b;
 fn u64be(value: u64) -> Vec<u8> {
     value.to_be_bytes().to_vec()
 }
@@ -103,11 +103,11 @@ fn cursor(main_size: u64, main_fill: u8) -> RemoteCursor {
         journal_log: [0x10; 16],
         repo_log: [0x11; 16],
         main_size,
-        main: id(main_fill),
+        main: TypedId::sha384_filled(main_fill),
         journal_size: 42,
-        journal_root: id(0x23),
+        journal_root: TypedId::sha384_filled(0x23),
         publication_serial: 8,
-        publication_head: id(0x24),
+        publication_head: TypedId::sha384_filled(0x24),
         receipt_bytes: Vec::new(),
     }
 }
@@ -128,16 +128,16 @@ fn intent(token: u8) -> LandIntentInput {
         token: [token; 16],
         canonical_payload: b"canonical land payload".to_vec(),
         signed_intent: b"exact signed intent".to_vec(),
-        entry: id(0x20),
+        entry: TypedId::sha384_filled(0x20),
         base_main_size: 6,
-        base_main: id(0x1f),
+        base_main: TypedId::sha384_filled(0x1f),
     }
 }
 
 fn pin(seed: u8) -> PinFile {
     PinFile {
         domain: [20; 16],
-        genesis: id(seed),
+        genesis: TypedId::sha384_filled(seed),
         root_profile: b"pqvcs-profile-strict-v1".to_vec(),
         root_alg: b"ML-DSA-87".to_vec(),
         root_public: vec![seed; 64],
@@ -162,12 +162,12 @@ fn heads() -> Vec<pqvcs_server_hosted::enrollment_pins::VerifiedHead> {
         pqvcs_server_hosted::enrollment_pins::VerifiedHead {
             log: [1; 16],
             size: 4,
-            root: id(0x31),
+            root: TypedId::sha384_filled(0x31),
         },
         pqvcs_server_hosted::enrollment_pins::VerifiedHead {
             log: [2; 16],
             size: 6,
-            root: id(0x32),
+            root: TypedId::sha384_filled(0x32),
         },
     ]
 }
@@ -212,11 +212,11 @@ fn atc04_at08_land_intent_survives_crash_before_send_and_completion_is_exact() {
     };
     assert!(resumed.resumed);
     assert_eq!(resumed.signed_intent, b"exact signed intent");
-    assert_eq!(resumed.entry, id(0x20));
+    assert_eq!(resumed.entry, TypedId::sha384_filled(0x20));
 
     let report = complete_land(&mut sim, &paths, &ProfileSet::all(), response()).expect("complete");
     assert_eq!(report.main_size, 7);
-    assert_eq!(report.main, id(0x20));
+    assert_eq!(report.main, TypedId::sha384_filled(0x20));
     assert!(!report.recovered);
     let cursor_bytes = sim
         .volatile_bytes(paths.cursor())
@@ -377,7 +377,7 @@ fn hex(bytes: &[u8]) -> Vec<u8> {
 fn atc04_explicit_restore_is_existing_type_five_with_rescue_not_fetch_localop() {
     let cursor = cursor(7, 0x20);
     let revision = FetchedRevisionRef {
-        revision: id(0x20),
+        revision: TypedId::sha384_filled(0x20),
         in_verified_closure: true,
     };
     let plan = plan_explicit_restore(&cursor, &revision, true).expect("restore plan");
@@ -387,7 +387,7 @@ fn atc04_explicit_restore_is_existing_type_five_with_rescue_not_fetch_localop() 
     assert!(plan.uses_real_m2_transaction);
 
     let not_fetched = FetchedRevisionRef {
-        revision: id(0x99),
+        revision: TypedId::sha384_filled(0x99),
         in_verified_closure: false,
     };
     assert!(plan_explicit_restore(&cursor, &not_fetched, false).is_err());
