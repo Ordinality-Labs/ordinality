@@ -173,7 +173,7 @@ pub struct ResolveArgs {
     pub all: bool,
 
     /// Allow resolve during an active Git operation (overrides the Git-operation guard).
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
 
     /// Conflicted paths to inspect or resolve.

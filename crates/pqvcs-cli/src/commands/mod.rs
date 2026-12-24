@@ -397,9 +397,22 @@ impl RunContext {
         }
     }
 
+    /// Writes human-readable `text` directly to stdout unless
+    /// `presentation.quiet` is enabled, ignoring `BrokenPipe` quietly.
+    pub(crate) fn print_human(&self, text: &str) -> Result<(), CliError> {
+        if self.presentation.quiet {
+            return Ok(());
+        }
+        self.print_stdout(text)
+    }
+
     /// Writes `text` through a pager when enabled by [`Self::presentation`] and
     /// writing to real process stdout; otherwise writes directly to the stdout sink.
+    /// Suppressed when `presentation.quiet` is true.
     pub fn print_paged(&self, text: &str) -> Result<(), CliError> {
+        if self.presentation.quiet || text.is_empty() {
+            return Ok(());
+        }
         if !matches!(self.stdout, OutputSink::Stdout) || !self.presentation.pager {
             return self.print_stdout(text);
         }

@@ -662,7 +662,11 @@ pub fn verify(args: &ProofVerifyArgs, ctx: &RunContext) -> Result<(), CliError> 
                 version,
                 args.json,
             );
-            ctx.write_stdout(&output)?;
+            if args.json {
+                ctx.print_stdout(&output)?;
+            } else {
+                ctx.print_human(&output)?;
+            }
             Ok(())
         }
         ProofVerdict::Refused(refusal) => {

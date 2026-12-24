@@ -3,9 +3,10 @@
 //!
 //! The command name is a proposal pending decision D5.
 
+use std::fmt::Write as _;
+
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
-use std::fmt::Write as _;
 
 use super::RunContext;
 use crate::error::CliError;
@@ -119,7 +120,7 @@ fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(github::diff(&args.github, args.number)?)
     };
 
-    let body = if args.json {
+    if args.json {
         let data = Json::Object(vec![
             ("repo", Json::text(&args.github)),
             ("number", Json::Number(view.number)),
@@ -133,7 +134,7 @@ fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
             ("body", Json::text(&view.body)),
             ("diff", diff.as_deref().map_or(Json::Null, Json::text)),
         ]);
-        json::success("rehearse pr", data)
+        ctx.print_stdout(&json::success("rehearse pr", data))
     } else {
         let mut out = String::new();
         let _ = writeln!(out, "PR #{}: {}", view.number, view.title);
@@ -162,10 +163,8 @@ fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
                 }
             }
         }
-        out
-    };
-
-    ctx.write_stdout(&body)
+        ctx.print_human(&out)
+    }
 }
 
 fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -176,12 +175,11 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
         limit: args.limit.clamp(1, MAX_LIMIT),
     };
     let listing = inventory::collect(&repo, &request)?;
-    let body = if args.json {
-        render::json(&listing)
+    if args.json {
+        ctx.print_stdout(&render::json(&listing))
     } else {
-        render::text(&listing)
-    };
-    ctx.write_stdout(&body)
+        ctx.print_human(&render::text(&listing))
+    }
 }
 
 fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -196,10 +194,9 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
         cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
     };
     let result = pairs::rehearse(&repo, &request)?;
-    let body = if args.json {
-        pairs_render::json(&result)
+    if args.json {
+        ctx.print_stdout(&pairs_render::json(&result))
     } else {
-        pairs_render::text(&result)
-    };
-    ctx.write_stdout(&body)
+        ctx.print_human(&pairs_render::text(&result))
+    }
 }

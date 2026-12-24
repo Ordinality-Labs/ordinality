@@ -48,7 +48,7 @@ pub struct ProofCreateArgs {
     #[arg(long, value_name = "PATH")]
     pub warrant: Option<PathBuf>,
     /// Write the proof bundle here instead of the default digest path.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: Option<PathBuf>,
 }
 
@@ -62,7 +62,7 @@ pub struct ProofWarrantArgs {
     #[arg(long, conflicts_with = "run")]
     pub latest: bool,
     /// Write the signed `.acw` warrant to this path.
-    #[arg(long, value_name = "PATH")]
+    #[arg(short = 'o', long, value_name = "PATH")]
     pub output: PathBuf,
     /// Emit JSON output.
     #[arg(long)]
@@ -276,9 +276,9 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
         ])
         .render()
             + "\n";
-        ctx.write_stdout(&output)?;
+        ctx.print_stdout(&output)?;
     } else {
-        ctx.write_stdout(&format!("warrant {}\n", args.output.display()))?;
+        ctx.print_human(&format!("warrant {}\n", args.output.display()))?;
     }
     Ok(())
 }
@@ -1185,7 +1185,13 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             Ok(format!("proof {}\n", proof_path.display()))
         }
     })()
-    .and_then(|rendered| super::save::write_stdout(ctx, &rendered))
+    .and_then(|rendered| {
+        if args.json {
+            ctx.print_stdout(&rendered)
+        } else {
+            ctx.print_human(&rendered)
+        }
+    })
     .map_err(|source| CliError::RecordedThenFailed {
         op: super::save::id_prefix(&save_op),
         source: Box::new(source),

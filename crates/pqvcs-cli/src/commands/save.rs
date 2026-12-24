@@ -344,7 +344,7 @@ fn save_with_terminal(
         Ok(())
     };
     persist_wc_state()
-        .and_then(|()| write_stdout(ctx, &text))
+        .and_then(|()| ctx.print_human(&text))
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -777,9 +777,9 @@ pub(crate) fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport)
     }
 }
 
-/// Writes command output to standard output as one operation.
+/// Writes command output to standard output as one pipe-safe operation.
 pub(crate) fn write_stdout(ctx: &RunContext, text: &str) -> Result<(), CliError> {
-    ctx.write_stdout(text)
+    ctx.print_stdout(text)
 }
 
 /// Converts user paths to repository-relative, `/`-separated byte paths.

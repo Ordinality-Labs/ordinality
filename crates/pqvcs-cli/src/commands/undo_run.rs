@@ -870,7 +870,7 @@ pub(super) fn render_done_with_header(
 }
 
 pub(super) fn write_stdout(ctx: &RunContext, text: &str) -> Result<(), CliError> {
-    ctx.write_stdout(text)
+    ctx.print_stdout(text)
 }
 
 #[cfg(test)]

@@ -23,17 +23,17 @@ pub struct VersionArgs {
 /// also the name of unrelated software; installers must not guess from the
 /// file name alone.
 pub fn version(args: &VersionArgs, ctx: &super::RunContext) -> Result<(), CliError> {
-    let text = if args.json {
-        json::success_stream("version", 256, |w| {
+    if args.json {
+        let text = json::success_stream("version", 256, |w| {
             w.object(|data| {
                 data.field_str("product", "Ordinality");
                 data.field_str("binary", "ord");
                 data.field_str("version", env!("CARGO_PKG_VERSION"));
                 data.field_str("package", env!("CARGO_PKG_NAME"));
             });
-        })
+        });
+        ctx.print_stdout(&text)
     } else {
-        format!("{VERSION_BANNER}\n")
-    };
-    ctx.write_stdout(&text)
+        ctx.print_human(&format!("{VERSION_BANNER}\n"))
+    }
 }

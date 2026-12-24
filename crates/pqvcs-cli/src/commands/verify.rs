@@ -147,7 +147,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
             ctx.write_stderr_line(&format!("ord: {step}"));
         }
     })?;
-    if let Some(warning) = tail_warning(&summary.report) {
+    if let Some(warning) = tail_warning(&summary.report).filter(|_| !args.json) {
         ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
     if args.trusted_only {
@@ -156,7 +156,7 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.json {
         ctx.print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
-        ctx.print_stdout(&render_styled(&summary, ctx.presentation().style()))?;
+        ctx.print_human(&render_styled(&summary, ctx.presentation().style()))?;
     }
     Ok(())
 }

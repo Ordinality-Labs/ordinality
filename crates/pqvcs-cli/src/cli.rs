@@ -5,7 +5,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{ArgAction, Args, Parser, Subcommand};
+use clap::error::ErrorKind;
+use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
 
 mod dispatch;
 #[cfg(test)]
@@ -28,7 +29,7 @@ use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
 use crate::commands::op::{self, OpCommand};
 use crate::commands::proof_show::{self, ProofCommand};
-use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
+use crate::commands::provenance::{self, ProvenanceArgs};
 use crate::commands::range_diff::{self, RangeDiffArgs};
 use crate::commands::rebase::{self, RebaseArgs};
 use crate::commands::redo::{self, RedoArgs};
@@ -86,6 +87,9 @@ struct GlobalArgs {
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
     #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
     time: Option<TimeChoice>,
+    /// Suppress human-readable output on success.
+    #[arg(short = 'q', long = "quiet", global = true)]
+    quiet: bool,
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -293,7 +297,8 @@ fn run_with_sinks(
             let ctx = match sinks {
                 Some((stdout, stderr)) => base.with_output_buffers(stdout, stderr),
                 None => base,
-            };
+            }
+            .with_presentation(Presentation::plain().with_quiet(cli.global.quiet && !a.json));
             return version::version(a, &ctx);
         }
     }
@@ -309,13 +314,15 @@ fn run_with_sinks(
         Some((stdout, stderr)) => resolved.with_output_buffers(stdout, stderr),
         None => resolved,
     };
+    let is_json = json_command(&cli.command).is_some();
     let presentation = Presentation::resolve_with_tty(
         cli.global.color,
         cli.global.no_pager,
         cli.global.time,
-        json_command(&cli.command).is_some(),
+        is_json,
         ctx.stdout_is_terminal(),
-    );
+    )
+    .with_quiet(cli.global.quiet && !is_json);
     let ctx = ctx.with_presentation(presentation);
     match &cli.command {
         Command::Init(a) => init::init(a, &ctx),
@@ -372,7 +379,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
-        Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),
+        Command::Provenance(args) if args.is_json() => Some("provenance"),
         Command::Gc(args) if args.json => Some("gc"),
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
@@ -542,7 +549,7 @@ fn finish_exit_code(
                 return *exit_code;
             }
             if let CliError::ProofVerify { output, exit_code } = &e {
-                let _ = ctx.write_stdout(output);
+                let _ = ctx.print_stdout(output);
                 return *exit_code;
             }
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
@@ -640,6 +647,19 @@ where
 
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli.command);
+    if cli.global.quiet && json_cmd.is_some() {
+        let mut cmd = Cli::command();
+        let err = cmd.error(
+            ErrorKind::ArgumentConflict,
+            "--json can't be combined with --quiet",
+        );
+        base_ctx.write_stderr(&err.to_string());
+        return InProcessOutput {
+            exit_code: err.exit_code(),
+            stdout: stdout_buf.take_bytes(),
+            stderr: stderr_buf.take_bytes(),
+        };
+    }
     let result = run_with_sinks(
         &cli,
         Some(caller_cwd),
@@ -695,6 +715,14 @@ pub fn run_binary() -> ExitCode {
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli.command);
+    if cli.global.quiet && json_cmd.is_some() {
+        let mut cmd = Cli::command();
+        cmd.error(
+            ErrorKind::ArgumentConflict,
+            "--json can't be combined with --quiet",
+        )
+        .exit();
+    }
     let ctx = RunContext::current();
     match ctx {
         Ok(ctx) => ExitCode::from(finish_exit_code(

@@ -79,7 +79,7 @@ fn show(args: &ShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.json {
         super::log::print(&json::success("proof show", projection), ctx)
     } else {
-        super::log::print(&render(&envelope), ctx)
+        ctx.print_human(&render(&envelope))
     }
 }
 

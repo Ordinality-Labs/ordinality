@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -239,7 +239,7 @@ fn finish_snapshot(
             bridge.config(),
         )?);
     }
-    ctx.write_stdout(&text)?;
+    ctx.print_human(&text)?;
     super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
 }
 
