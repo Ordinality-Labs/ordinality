@@ -1,7 +1,7 @@
 //! Hierarchical tree building, flattening, diffing, and patching.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use pqvcs_kernel::encoding::Canonical;
@@ -14,6 +14,7 @@ use pqvcs_kernel::{DecodeError, KernelError};
 use crate::error::CliError;
 use crate::wc::portable::NameFolding;
 use crate::wc::state::Entry;
+use crate::wc::tree_snapshot::BoundedLruMap;
 pub use crate::wc::tree_snapshot::{CachedTrees, SnapshotTreeState};
 
 const MAX_ENTRIES: usize = 1_000_000;
@@ -507,107 +508,6 @@ impl PatchNode {
             Self::Replace(None) => false,
             Self::Dir { children, .. } => children.values().any(Self::has_any_set),
         }
-    }
-}
-
-/// Pure-Rust, zero-panic amortized-O(1) entry-capped LRU map.
-#[derive(Clone)]
-pub(super) struct BoundedLruMap<V> {
-    pub(super) max_entries: usize,
-    tick: u64,
-    pub(super) entries: HashMap<ObjectId, (V, u64)>,
-    order: VecDeque<(ObjectId, u64)>,
-}
-
-impl<V> BoundedLruMap<V> {
-    fn new(max_entries: usize) -> Self {
-        Self {
-            max_entries,
-            tick: 0,
-            entries: HashMap::new(),
-            order: VecDeque::new(),
-        }
-    }
-
-    fn next_tick(&mut self) -> u64 {
-        self.tick = self.tick.wrapping_add(1);
-        self.tick
-    }
-
-    fn get(&mut self, id: &ObjectId) -> Option<&V> {
-        let tick = self.next_tick();
-        if let Some((_, last_used)) = self.entries.get_mut(id) {
-            *last_used = tick;
-            self.order.push_back((id.clone(), tick));
-            self.compact_order_if_needed();
-        }
-        self.entries.get(id).map(|(value, _)| value)
-    }
-
-    fn insert(&mut self, id: ObjectId, value: V) {
-        if self.max_entries == 0 {
-            return;
-        }
-        let tick = self.next_tick();
-        if let Some((slot, last_used)) = self.entries.get_mut(&id) {
-            *slot = value;
-            *last_used = tick;
-            self.order.push_back((id, tick));
-            self.compact_order_if_needed();
-            return;
-        }
-        while self.entries.len() >= self.max_entries {
-            if !self.evict_one() {
-                break;
-            }
-        }
-        self.order.push_back((id.clone(), tick));
-        self.entries.insert(id, (value, tick));
-        self.compact_order_if_needed();
-    }
-
-    fn evict_one(&mut self) -> bool {
-        while let Some((cand_id, cand_tick)) = self.order.pop_front() {
-            if self
-                .entries
-                .get(&cand_id)
-                .is_some_and(|(_, last_used)| *last_used == cand_tick)
-            {
-                self.entries.remove(&cand_id);
-                return true;
-            }
-        }
-        if let Some(oldest_id) = self
-            .entries
-            .iter()
-            .min_by_key(|(_, (_, last_used))| *last_used)
-            .map(|(k, _)| k.clone())
-        {
-            self.entries.remove(&oldest_id);
-            return true;
-        }
-        false
-    }
-
-    fn compact_order_if_needed(&mut self) {
-        let threshold = self.entries.len().saturating_mul(4).max(64);
-        if self.order.len() <= threshold {
-            return;
-        }
-        let mut live: Vec<(u64, ObjectId)> = self
-            .entries
-            .iter()
-            .map(|(id, (_, last_used))| (*last_used, id.clone()))
-            .collect();
-        live.sort_unstable_by_key(|(last_used, _)| *last_used);
-        self.order.clear();
-        for (last_used, id) in live {
-            self.order.push_back((id, last_used));
-        }
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.entries.len()
     }
 }
 
