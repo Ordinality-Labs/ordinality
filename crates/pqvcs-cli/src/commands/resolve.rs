@@ -996,11 +996,7 @@ fn prepare_tool_file(
     } else {
         conflict::render_multi(repo.store(), &conflict)?.unwrap_or_default()
     };
-    let resolved_kind = file_kind::classify_regular_file_for_platform(
-        false,
-        false,
-        ConflictSideKinds::from_multi_conflict(&conflict).preferred_kind(),
-    );
+    let resolved_kind = resolve_tool_entry_kind(&repo, is_wc, path, &conflict)?;
 
     Ok(PreparedToolFile {
         conflict_id,
@@ -1010,6 +1006,71 @@ fn prepare_tool_file(
         initial_output,
         resolved_kind,
     })
+}
+
+fn merge_three_way_file_mode(conflict: &MultiConflict) -> Option<EntryKind> {
+    if let ([base], [ours, theirs]) = (conflict.bases.as_slice(), conflict.adds.as_slice()) {
+        if let (
+            Some(b @ (EntryKind::File | EntryKind::Executable)),
+            Some(o @ (EntryKind::File | EntryKind::Executable)),
+            Some(t @ (EntryKind::File | EntryKind::Executable)),
+        ) = (base.kind, ours.kind, theirs.kind)
+        {
+            return if o == t || t == b {
+                Some(o)
+            } else if o == b {
+                Some(t)
+            } else {
+                None
+            };
+        }
+    }
+    let mut present = conflict
+        .adds
+        .iter()
+        .chain(conflict.bases.iter())
+        .filter_map(|s| s.kind)
+        .filter(|k| matches!(k, EntryKind::File | EntryKind::Executable));
+    let first = present.next()?;
+    if present.all(|k| k == first) {
+        Some(first)
+    } else {
+        None
+    }
+}
+
+fn resolve_tool_entry_kind(
+    repo: &Repo,
+    is_wc: bool,
+    path: &[u8],
+    conflict: &MultiConflict,
+) -> Result<EntryKind, CliError> {
+    if let Some(merged) = merge_three_way_file_mode(conflict) {
+        return Ok(merged);
+    }
+    if is_wc && cfg!(unix) {
+        let abs = disk_path(repo.root(), path)?;
+        match fs::symlink_metadata(&abs) {
+            Ok(meta) if meta.file_type().is_file() => {
+                return Ok(file_kind::classify_regular_file(
+                    &meta,
+                    ConflictSideKinds::from_multi_conflict(conflict).preferred_kind(),
+                ));
+            }
+            Ok(_) => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(source) => return Err(CliError::Io { path: abs, source }),
+        }
+    }
+    Ok(file_kind::classify_regular_file_for_platform(
+        false,
+        false,
+        ConflictSideKinds::from_multi_conflict(conflict).preferred_kind(),
+    ))
 }
 
 fn load_tool_initial_output(
@@ -1325,23 +1386,39 @@ fn select_side<'a>(
             ))
         }),
         ConflictSideArg::BaseIndex(idx) => conflict.bases.get(idx).ok_or_else(|| {
-            CliError::Resolve(format!(
-                "base {} is out of range for {}: conflict has {} bases (use base-1..=base-{})",
-                idx.saturating_add(1),
-                escape(path),
-                conflict.bases.len(),
-                conflict.bases.len(),
-            ))
+            if conflict.bases.is_empty() {
+                CliError::Resolve(format!(
+                    "base {} is out of range for {}: conflict has no bases (use side-1..=side-{})",
+                    idx.saturating_add(1),
+                    escape(path),
+                    conflict.adds.len(),
+                ))
+            } else {
+                CliError::Resolve(format!(
+                    "base {} is out of range for {}: conflict has {} bases (use base-1..=base-{})",
+                    idx.saturating_add(1),
+                    escape(path),
+                    conflict.bases.len(),
+                    conflict.bases.len(),
+                ))
+            }
         }),
         ConflictSideArg::Current | ConflictSideArg::After | ConflictSideArg::Before => {
             if conflict.is_multi_sided() {
+                let index_hint = if conflict.bases.is_empty() {
+                    format!("'side-1'..='side-{}'", conflict.adds.len())
+                } else {
+                    format!(
+                        "'side-1'..='side-{}' or 'base-1'..='base-{}'",
+                        conflict.adds.len(),
+                        conflict.bases.len(),
+                    )
+                };
                 return Err(CliError::Resolve(format!(
-                    "cannot select '{}' on {}-sided conflict at {}: pass an explicit side index ('side-1'..='side-{}' or 'base-1'..='base-{}'), use '--extract <dest> --side side-<i>', or use '--tool <tool>'",
+                    "cannot select '{}' on {}-sided conflict at {}: pass an explicit side index ({index_hint}), use '--extract <dest> --side side-<i>', or use '--tool <tool>'",
                     side.label_for_origin(conflict.origin),
                     conflict.adds.len(),
                     escape(path),
-                    conflict.adds.len(),
-                    conflict.bases.len(),
                 )));
             }
             let selected = match side {
@@ -1414,6 +1491,12 @@ fn validate_tool_conflict(
     if has_non_file_side {
         return Err(CliError::Resolve(format!(
             "cannot launch merge tool for non-file conflict at {}; use 'ord resolve --take <side>' or 'ord resolve --extract <dest> --side <side>' instead",
+            escape(path)
+        )));
+    }
+    if conflict::is_mode_only_conflict(store, conflict)? {
+        return Err(CliError::Resolve(format!(
+            "cannot launch merge tool for mode-only conflict at {}: text merges cleanly and only file modes differ; use 'ord resolve --take <side>' instead",
             escape(path)
         )));
     }

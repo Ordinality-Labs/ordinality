@@ -913,6 +913,22 @@ fn resolve_expr(
     }))
 }
 
+fn merge_file_mode(b_kind: EntryKind, o_kind: EntryKind, t_kind: EntryKind) -> Option<EntryKind> {
+    if !matches!(b_kind, EntryKind::File | EntryKind::Executable)
+        || !matches!(o_kind, EntryKind::File | EntryKind::Executable)
+        || !matches!(t_kind, EntryKind::File | EntryKind::Executable)
+    {
+        return None;
+    }
+    if o_kind == t_kind || t_kind == b_kind {
+        Some(o_kind)
+    } else if o_kind == b_kind {
+        Some(t_kind)
+    } else {
+        None
+    }
+}
+
 fn try_merge_text_sides(
     store: &dyn ObjectStore,
     hash_alg: HashAlgorithm,
@@ -932,12 +948,9 @@ fn try_merge_text_sides(
     else {
         return Ok(None);
     };
-    if o_kind != b_kind
-        || o_kind != t_kind
-        || !matches!(o_kind, EntryKind::File | EntryKind::Executable)
-    {
+    let Some(merged_kind) = merge_file_mode(b_kind, o_kind, t_kind) else {
         return Ok(None);
-    }
+    };
     for id in [b_target, o_target, t_target] {
         let prefix = read_file_prefix(store, id, merge::MERGE_BINARY_SNIFF_LEN)?;
         if !merge::is_utf8_text_prefix(&prefix, prefix.len() == merge::MERGE_BINARY_SNIFF_LEN) {
@@ -957,7 +970,7 @@ fn try_merge_text_sides(
         MergeOutcome::Clean(merged) => {
             let target = store_file(store, hash_alg, &merged, &ChunkerParams::default())?;
             Ok(Some(Entry {
-                kind: o_kind,
+                kind: merged_kind,
                 target,
             }))
         }

@@ -274,3 +274,79 @@ fn renders_and_classifies_multi_sided_conflicts() {
         Some(b"\x00\x02".to_vec())
     );
 }
+
+#[test]
+fn mode_only_conflict_renders_clean_bytes_zero_hunks_and_mode_preview() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let put = |data: &[u8]| {
+        store_file(
+            &store,
+            HashAlgorithm::Sha384,
+            data,
+            &ChunkerParams::default(),
+        )
+        .unwrap()
+    };
+
+    let text = b"#!/bin/sh\necho hello\n";
+    let mode_only = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![ConflictSide::entry(EntryKind::File, put(text))],
+        adds: vec![
+            ConflictSide::entry(EntryKind::Executable, put(text)),
+            ConflictSide::entry(EntryKind::File, put(text)),
+        ],
+    };
+
+    assert!(is_mode_only_conflict(&store, &mode_only).unwrap());
+    // Must return the single merged byte buffer without diff3 marker triplication.
+    let rendered = render_multi(&store, &mode_only).unwrap().unwrap();
+    assert_eq!(rendered, text);
+    assert!(!contains_markers(&rendered));
+
+    // Must report 0 conflicting text hunks.
+    let summary = summarize_multi(&store, &mode_only).unwrap();
+    assert_eq!(summary.kind, ConflictKind::Text);
+    assert_eq!(summary.hunk_count, Some(0));
+
+    // Preview must show a side-kind summary instead of duplicated file lines.
+    let preview = render_preview_multi(&store, &mode_only, 3).unwrap();
+    assert!(preview.contains("mode-only conflict"), "{preview}");
+    assert!(
+        preview.contains("ours:    executable (21 bytes)"),
+        "{preview}"
+    );
+    assert!(preview.contains("base:    file (21 bytes)"), "{preview}");
+    assert!(preview.contains("theirs:  file (21 bytes)"), "{preview}");
+    assert!(!preview.contains("<<<<<<<"), "{preview}");
+}
+
+#[test]
+fn delete_modify_text_conflict_keeps_whole_file_markers_and_one_hunk() {
+    let store = MemoryStore::new(HashAlgorithm::Sha384);
+    let put = |data: &[u8]| {
+        store_file(
+            &store,
+            HashAlgorithm::Sha384,
+            data,
+            &ChunkerParams::default(),
+        )
+        .unwrap()
+    };
+
+    let delete_modify = MultiConflict {
+        origin: ConflictOrigin::Merge,
+        bases: vec![ConflictSide::entry(EntryKind::File, put(b"base\n"))],
+        adds: vec![
+            ConflictSide::entry(EntryKind::Executable, put(b"modified\n")),
+            ConflictSide::absent(),
+        ],
+    };
+
+    assert!(!is_mode_only_conflict(&store, &delete_modify).unwrap());
+    let rendered = render_multi(&store, &delete_modify).unwrap().unwrap();
+    assert!(contains_markers(&rendered));
+    let summary = summarize_multi(&store, &delete_modify).unwrap();
+    assert_eq!(summary.kind, ConflictKind::Text);
+    assert_eq!(summary.hunk_count, Some(1));
+}

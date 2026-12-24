@@ -27,9 +27,20 @@ fn write_out(output: &mut dyn Write, text: &str) -> Result<(), CliError> {
         })
 }
 
-fn wizard_prompt(origin: ConflictOrigin) -> String {
-    let (cur, base, oth) = conflict::side_labels(origin);
-    match origin {
+pub(super) fn wizard_prompt(summary: &conflict::ConflictSummary) -> String {
+    if summary.is_multi_sided() {
+        let base_opt = match summary.bases.len() {
+            0 => String::new(),
+            1 => ", base-1".to_owned(),
+            m => format!(", base-1..=base-{m}"),
+        };
+        return format!(
+            "Action [p=preview, side-1..=side-{}{base_opt}, m=mergetool, r=mark-resolved, s=skip, q=quit]: ",
+            summary.adds.len(),
+        );
+    }
+    let (cur, base, oth) = conflict::side_labels(summary.origin);
+    match summary.origin {
         ConflictOrigin::UndoRun => format!(
             "Action [p=preview, c={cur}, a={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
         ),
@@ -37,6 +48,30 @@ fn wizard_prompt(origin: ConflictOrigin) -> String {
             "Action [p=preview, o={cur}, b={base}, t={oth}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
         ),
     }
+}
+
+fn parse_wizard_take_choice(choice: &str) -> Option<ConflictSideArg> {
+    match choice {
+        "o" | "c" => Some(ConflictSideArg::Current),
+        "b" | "a" => Some(ConflictSideArg::After),
+        "t" | "other" => Some(ConflictSideArg::Before),
+        _ => ConflictSideArg::from_str(choice).ok(),
+    }
+}
+
+fn unrecognized_action_hint(summary: &conflict::ConflictSummary) -> String {
+    if summary.is_multi_sided() {
+        let base_opt = match summary.bases.len() {
+            0 => String::new(),
+            1 => ", base-1".to_owned(),
+            m => format!(", base-1..=base-{m}"),
+        };
+        return format!(
+            "unrecognized action; enter p, side-1..=side-{}{base_opt}, m, r, s, or q\n",
+            summary.adds.len(),
+        );
+    }
+    "unrecognized action; enter p, o/c, b/a, t, m, r, s, or q\n".to_owned()
 }
 
 struct WizardFileSnapshot {
@@ -139,7 +174,7 @@ pub(super) fn resolve_interactive_in(
         );
         write_out(output, &header)?;
 
-        let prompt = wizard_prompt(snapshot.summary.origin);
+        let prompt = wizard_prompt(&snapshot.summary);
         loop {
             write_out(output, &prompt)?;
             let mut line = String::new();
@@ -160,45 +195,6 @@ pub(super) fn resolve_interactive_in(
                 "p" | "preview" => {
                     let preview = load_wizard_preview(ctx, path)?;
                     write_out(output, &preview)?;
-                }
-                "o" | "ours" | "c" | "current" => {
-                    let (how, report) = commit_wizard_resolution(
-                        ctx,
-                        force,
-                        path,
-                        &snapshot.conflict_id,
-                        ResolutionMode::Take(ConflictSideArg::Current),
-                    )?;
-                    let rendered = render_resolved(&[(path.clone(), how)], Some(&report));
-                    write_out(output, &rendered)?;
-                    resolved_count = resolved_count.saturating_add(1);
-                    break;
-                }
-                "b" | "base" | "a" | "after" => {
-                    let (how, report) = commit_wizard_resolution(
-                        ctx,
-                        force,
-                        path,
-                        &snapshot.conflict_id,
-                        ResolutionMode::Take(ConflictSideArg::After),
-                    )?;
-                    let rendered = render_resolved(&[(path.clone(), how)], Some(&report));
-                    write_out(output, &rendered)?;
-                    resolved_count = resolved_count.saturating_add(1);
-                    break;
-                }
-                "t" | "theirs" | "before" | "other" => {
-                    let (how, report) = commit_wizard_resolution(
-                        ctx,
-                        force,
-                        path,
-                        &snapshot.conflict_id,
-                        ResolutionMode::Take(ConflictSideArg::Before),
-                    )?;
-                    let rendered = render_resolved(&[(path.clone(), how)], Some(&report));
-                    write_out(output, &rendered)?;
-                    resolved_count = resolved_count.saturating_add(1);
-                    break;
                 }
                 "r" | "resolve" | "mark-resolved" => {
                     match commit_wizard_resolution(
@@ -252,11 +248,33 @@ pub(super) fn resolve_interactive_in(
                     )?;
                     return Ok(());
                 }
-                _ => {
-                    write_out(
-                        output,
-                        "unrecognized action; enter p, o/c, b/a, t, m, r, s, or q\n",
-                    )?;
+                other => {
+                    if let Some(side_arg) = parse_wizard_take_choice(other) {
+                        match commit_wizard_resolution(
+                            ctx,
+                            force,
+                            path,
+                            &snapshot.conflict_id,
+                            ResolutionMode::Take(side_arg),
+                        ) {
+                            Ok((how, report)) => {
+                                let rendered =
+                                    render_resolved(&[(path.clone(), how)], Some(&report));
+                                write_out(output, &rendered)?;
+                                resolved_count = resolved_count.saturating_add(1);
+                                break;
+                            }
+                            Err(err) => {
+                                if is_conflict_changed_error(&err) {
+                                    return Err(err);
+                                }
+                                write_out(output, &format!("error: {err}\n"))?;
+                            }
+                        }
+                    } else {
+                        let hint = unrecognized_action_hint(&snapshot.summary);
+                        write_out(output, &hint)?;
+                    }
                 }
             }
         }
@@ -335,13 +353,21 @@ fn commit_wizard_resolution(
     crate::commands::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
 
     let pre_wc = load_working_copy(&repo, &idx)?;
-    verify_expected_conflict(&pre_wc.flat, path, expected_conflict_id)?;
+    let pre_entry = verify_expected_conflict(&pre_wc.flat, path, expected_conflict_id)?;
 
-    if let ResolutionMode::MarkResolved {
-        allow_markers: false,
-    } = mode
-    {
-        check_disk_markers(&repo, path)?;
+    match mode {
+        ResolutionMode::Take(side_arg) => {
+            let pre_conflict = load_conflict(&repo, &pre_entry.target)?;
+            let _ = select_side(&pre_conflict, side_arg, path)?;
+        }
+        ResolutionMode::MarkResolved {
+            allow_markers: false,
+        } => {
+            check_disk_markers(&repo, path)?;
+        }
+        ResolutionMode::MarkResolved {
+            allow_markers: true,
+        } => {}
     }
 
     let all_conflict_paths: Vec<Vec<u8>> = conflict_entries(&pre_wc.flat).into_keys().collect();

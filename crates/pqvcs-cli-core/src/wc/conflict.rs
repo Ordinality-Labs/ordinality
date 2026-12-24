@@ -232,10 +232,75 @@ pub fn render(store: &dyn ObjectStore, conflict: &Conflict) -> Result<Option<Vec
     render_multi(store, &MultiConflict::from_v1(conflict))
 }
 
+/// Returns the cleanly merged bytes when `conflict` is a 3-term text conflict
+/// whose three sides are all present regular files (`File` or `Executable`)
+/// with differing modes and cleanly merging text.
+fn mode_only_merged_bytes(
+    conflict: &MultiConflict,
+    loaded_bases: &[Side],
+    loaded_adds: &[Side],
+) -> Option<Vec<u8>> {
+    let ([base_side], [current_side, other_side]) =
+        (conflict.bases.as_slice(), conflict.adds.as_slice())
+    else {
+        return None;
+    };
+    let (
+        Some(b_kind @ (EntryKind::File | EntryKind::Executable)),
+        Some(c_kind @ (EntryKind::File | EntryKind::Executable)),
+        Some(o_kind @ (EntryKind::File | EntryKind::Executable)),
+    ) = (base_side.kind, current_side.kind, other_side.kind)
+    else {
+        return None;
+    };
+    if c_kind == b_kind && c_kind == o_kind {
+        return None;
+    }
+    let ([Side::Bytes(base)], [Side::Bytes(current), Side::Bytes(other)]) =
+        (loaded_bases, loaded_adds)
+    else {
+        return None;
+    };
+    if !(merge::is_utf8_text(current) && merge::is_utf8_text(base) && merge::is_utf8_text(other)) {
+        return None;
+    }
+    match merge::merge_text(current, base, other) {
+        MergeOutcome::Clean(merged) => Some(merged),
+        MergeOutcome::Conflict { .. } => None,
+    }
+}
+
+/// Returns `true` when `conflict` is a 3-term regular-file text conflict whose
+/// text merges cleanly and whose sides differ only in file mode (`File` vs
+/// `Executable`).
+pub fn is_mode_only_conflict(
+    store: &dyn ObjectStore,
+    conflict: &MultiConflict,
+) -> Result<bool, CliError> {
+    if conflict.bases.len() != 1 || conflict.adds.len() != 2 {
+        return Ok(false);
+    }
+    let loaded_bases = conflict
+        .bases
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    let loaded_adds = conflict
+        .adds
+        .iter()
+        .map(|s| Side::load(store, s))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(mode_only_merged_bytes(conflict, &loaded_bases, &loaded_adds).is_some())
+}
+
 /// Renders a 3-term or multi-sided [`MultiConflict`].
 ///
-/// - For 3-term conflicts (`adds.len() == 2 && bases.len() == 1`), delegates to
-///   [`render_sides_for_origin`] for standard hunk-level diff3 rendering.
+/// - For mode-only 3-term regular-file conflicts whose text merges cleanly,
+///   returns the single merged byte buffer without duplicating the file inside
+///   diff3 markers.
+/// - For other 3-term conflicts (`adds.len() == 2 && bases.len() == 1`),
+///   delegates to [`render_sides_for_origin`] for standard hunk-level diff3
+///   rendering.
 /// - For multi-sided conflicts (`adds.len() > 2`), emits stacked diff3 markers
 ///   when every present side is valid UTF-8 text without NUL bytes, and falls
 ///   back to the first added side's raw bytes (or `None` when absent/opaque)
@@ -254,6 +319,10 @@ pub fn render_multi(
         .iter()
         .map(|s| Side::load(store, s))
         .collect::<Result<Vec<_>, _>>()?;
+
+    if let Some(merged) = mode_only_merged_bytes(conflict, &loaded_bases, &loaded_adds) {
+        return Ok(Some(merged));
+    }
 
     if let ([base], [current, other]) = (loaded_bases.as_slice(), loaded_adds.as_slice()) {
         return Ok(render_sides_for_origin(
@@ -472,19 +541,23 @@ pub fn classify_multi(
 
 fn compute_hunk_count(
     kind: ConflictKind,
-    origin: ConflictOrigin,
-    current: &Side,
-    base: &Side,
-    other: &Side,
+    conflict: &MultiConflict,
+    loaded_bases: &[Side],
+    loaded_adds: &[Side],
 ) -> Option<usize> {
     if !kind.is_text() {
         return None;
     }
+    if mode_only_merged_bytes(conflict, loaded_bases, loaded_adds).is_some() {
+        return Some(0);
+    }
+    let current = loaded_adds.first().unwrap_or(&Side::Absent);
+    let base = loaded_bases.first().unwrap_or(&Side::Absent);
+    let other = loaded_adds.get(1).unwrap_or(&Side::Absent);
     if let (Side::Bytes(cur), Side::Bytes(b), Side::Bytes(oth)) = (current, base, other) {
-        let markers = markers_for_origin(origin);
+        let markers = markers_for_origin(conflict.origin);
         return match merge::merge_text_with_markers(cur, b, oth, markers) {
             MergeOutcome::Conflict { hunks, .. } => Some(hunks),
-            // Whole-file fallback (for example, a file-mode mismatch with identical text).
             MergeOutcome::Clean(_) => Some(1),
         };
     }
@@ -522,13 +595,7 @@ pub fn summarize_multi(
     } else if conflict.is_multi_sided() {
         Some(1)
     } else {
-        compute_hunk_count(
-            kind,
-            conflict.origin,
-            loaded_adds.first().unwrap_or(&Side::Absent),
-            loaded_bases.first().unwrap_or(&Side::Absent),
-            loaded_adds.get(1).unwrap_or(&Side::Absent),
-        )
+        compute_hunk_count(kind, conflict, &loaded_bases, &loaded_adds)
     };
     let bases = conflict
         .bases
@@ -602,6 +669,37 @@ pub fn render_preview_multi(
     let kind = classify_loaded_multi(conflict, &loaded_bases, &loaded_adds);
 
     if kind.is_text() {
+        if mode_only_merged_bytes(conflict, &loaded_bases, &loaded_adds).is_some() {
+            let absent_side = ConflictSide::absent();
+            let current_side = conflict.adds.first().unwrap_or(&absent_side);
+            let base_side = conflict.bases.first().unwrap_or(&absent_side);
+            let other_side = conflict.adds.get(1).unwrap_or(&absent_side);
+            let current_sum = summarize_side(
+                store,
+                current_side,
+                loaded_adds.first().unwrap_or(&Side::Absent),
+            )?;
+            let base_sum = summarize_side(
+                store,
+                base_side,
+                loaded_bases.first().unwrap_or(&Side::Absent),
+            )?;
+            let other_sum = summarize_side(
+                store,
+                other_side,
+                loaded_adds.get(1).unwrap_or(&Side::Absent),
+            )?;
+            let (cur_label, base_label, oth_label) = side_labels(conflict.origin);
+            let cur_prefix = format!("{cur_label}:");
+            let base_prefix = format!("{base_label}:");
+            let oth_prefix = format!("{oth_label}:");
+            return Ok(format!(
+                "(mode-only conflict: text merges cleanly, but file modes differ)\n  {cur_prefix:<8} {}\n  {base_prefix:<8} {}\n  {oth_prefix:<8} {}\n",
+                current_sum.render_detailed(),
+                base_sum.render_detailed(),
+                other_sum.render_detailed(),
+            ));
+        }
         if let ([base], [current, other]) = (loaded_bases.as_slice(), loaded_adds.as_slice()) {
             let markers = markers_for_origin(conflict.origin);
             let rendered =
