@@ -67,6 +67,7 @@ use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod format;
+mod json_output;
 mod topo;
 
 pub(super) use format::render_git_operation;
@@ -960,54 +961,18 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         if as_json {
-            let mut items = Vec::with_capacity(ordered.len());
-            for id in ordered {
-                let Some(change) = changes.get(id) else {
-                    continue;
-                };
-                let (time, signer, _tag) = self.revision_origin(id, change);
-                let is_wc = working_copy == Some(id);
-                let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
-                let branches = branch_map.get(id).cloned().unwrap_or_default();
-                let remotes = remote_map.get(id).cloned().unwrap_or_default();
-                let tags = tag_map.get(id).cloned().unwrap_or_default();
-                let parents = effective_parents
-                    .get(id)
-                    .map_or_else(Vec::new, |ps| ps.iter().map(ObjectId::render).collect());
-                items.push(Json::Object(vec![
-                    ("change_id", Json::text(change.id.render())),
-                    ("revision", Json::text(id.render())),
-                    (
-                        "parents",
-                        Json::Array(parents.into_iter().map(Json::text).collect()),
-                    ),
-                    ("time", Json::Number(time)),
-                    ("timestamp", Json::text(format_time(time))),
-                    ("signer", Json::text(signer)),
-                    ("description", Json::text(escape(&change.description))),
-                    ("working_copy", Json::Bool(is_wc)),
-                    ("conflict", Json::Bool(has_conflict)),
-                    (
-                        "branches",
-                        Json::Array(branches.into_iter().map(Json::text).collect()),
-                    ),
-                    (
-                        "remotes",
-                        Json::Array(remotes.into_iter().map(Json::text).collect()),
-                    ),
-                    (
-                        "tags",
-                        Json::Array(tags.into_iter().map(Json::text).collect()),
-                    ),
-                ]));
-            }
-            return Ok(json::success(
-                "log",
-                Json::Object(vec![
-                    ("mode", Json::text("revisions")),
-                    ("revisions", Json::Array(items)),
-                ]),
-            ));
+            return Ok(
+                self.render_revisions_json(&json_output::RevisionsJsonInput {
+                    ordered,
+                    effective_parents,
+                    changes,
+                    conflict_by_rev: &conflict_by_rev,
+                    branch_map: &branch_map,
+                    remote_map: &remote_map,
+                    tag_map: &tag_map,
+                    working_copy,
+                }),
+            );
         }
         if matches!(query.format, LogFormat::Dot | LogFormat::Mermaid) {
             return Ok(render_export_format(&ExportInput {
@@ -1155,83 +1120,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             });
         }
         Ok(log_graph::render_with_options(&nodes, query.render_options))
-    }
-
-    /// Matching Operations in `ordinality.cli.v1` JSON format.
-    fn operations_json(&mut self, query: &OpsQuery<'_>) -> Result<String, CliError> {
-        let want_op_type = query.op_type.map(normalize_op_type);
-        let author_needle = query.author.map(str::to_lowercase);
-        let mut tree_cache = TreeCache::new(self.repo.store());
-        let mut items = Vec::new();
-        for op in self.idx.ops().iter().rev() {
-            if items.len() >= query.limit {
-                break;
-            }
-            let op_type_label = type_name(op.op_type);
-            if let Some(ref want) = want_op_type {
-                if normalize_op_type(&op_type_label) != *want {
-                    continue;
-                }
-            }
-            let time = self.time(op);
-            if let Some(since) = query.since_ms {
-                if time < since {
-                    continue;
-                }
-            }
-            if let Some(until) = query.until_ms {
-                if time > until {
-                    continue;
-                }
-            }
-            let signer = self.signer(op);
-            if let Some(ref needle) = author_needle {
-                let signer_matches = signer.to_lowercase().contains(needle);
-                let run_matches = op
-                    .run
-                    .as_ref()
-                    .is_some_and(|run| hex::encode(run).contains(needle));
-                if !signer_matches && !run_matches {
-                    continue;
-                }
-            }
-            let detail = if matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-                self.ensure_git_metadata()?
-                    .git_operations
-                    .get(&op.position)
-                    .map(|info| render_git_operation(op.op_type, info))
-            } else {
-                let created: &[ObjectId] = if !op.created.is_empty() {
-                    op.created.as_slice()
-                } else {
-                    self.details
-                        .get(op.position)
-                        .and_then(|d| d.outputs.get(1..))
-                        .unwrap_or(&[])
-                };
-                render_local_operation(self.repo, &mut tree_cache, created)
-            };
-            items.push(Json::Object(vec![
-                ("op_id", Json::text(op.op_id.render())),
-                ("time", Json::Number(time)),
-                ("timestamp", Json::text(format_time(time))),
-                ("type", Json::text(op_type_label)),
-                ("signer", Json::text(signer)),
-                ("undone", Json::Bool(op.undone)),
-                ("run_id", Json::opt_text(op.run.as_deref().map(hex::encode))),
-                ("detail", Json::opt_text(detail)),
-            ]));
-        }
-        if query.reverse {
-            items.reverse();
-        }
-        Ok(json::success(
-            "log",
-            Json::Object(vec![
-                ("mode", Json::text("ops")),
-                ("operations", Json::Array(items)),
-            ]),
-        ))
     }
 
     /// Matching Operations, newest first (or oldest first with `--reverse`),

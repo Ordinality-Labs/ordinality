@@ -2,7 +2,9 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
+use super::json_output::emit_conflict_list_json;
 use super::*;
+use crate::json::{self, Json};
 
 pub(super) fn resolve_interactive(
     ctx: &RunContext,

@@ -387,106 +387,91 @@ fn enroll(repo: &Repo, args: &EnrollArgs, ctx: &RunContext) -> Result<(), CliErr
         .map_err(|error| hosted_error(&format!("cannot encode enrollment pin: {error}")))?;
     let path = pin_path(repo);
     if path.exists() {
-        let existing_bytes = read_bounded(&path, MAX_PIN_BYTES)?;
-        match LocalEnrollmentPin::decode(&existing_bytes) {
-            Ok(existing)
-                if existing.preview_digest == pin.preview_digest
-                    && existing.preview == pin.preview =>
-            {
-                if ctx.json() {
-                    print!(
-                        "{}",
-                        json::success(
-                            "hosted enroll",
-                            Json::Object(vec![
-                                ("status", Json::text("already_pinned")),
-                                (
-                                    "preview_digest",
-                                    Json::text(hex::encode(pin.preview_digest))
-                                ),
-                                ("sync_enabled", Json::Bool(existing.sync_enabled)),
-                            ])
-                        )
-                    );
-                } else {
-                    println!("hosted enrollment already pinned");
-                }
-                return Ok(());
-            }
-            Ok(_) if args.replace => {
-                write_atomic(&path, &bytes)?;
-                if ctx.json() {
-                    print!(
-                        "{}",
-                        json::success(
-                            "hosted enroll",
-                            Json::Object(vec![
-                                ("status", Json::text("replaced")),
-                                (
-                                    "preview_digest",
-                                    Json::text(hex::encode(pin.preview_digest))
-                                ),
-                                ("sync_enabled", Json::Bool(true)),
-                            ])
-                        )
-                    );
-                } else {
-                    println!("hosted enrollment replaced; sync enabled");
-                }
-                return Ok(());
-            }
-            Ok(_) => {
-                return Err(hosted_error(
-                    "a different hosted enrollment is already pinned; refusing to replace it; re-run with --replace to replace it",
-                ));
-            }
-            Err(_) if args.replace => {
-                write_atomic(&path, &bytes)?;
-                if ctx.json() {
-                    print!(
-                        "{}",
-                        json::success(
-                            "hosted enroll",
-                            Json::Object(vec![
-                                ("status", Json::text("replaced")),
-                                (
-                                    "preview_digest",
-                                    Json::text(hex::encode(pin.preview_digest))
-                                ),
-                                ("sync_enabled", Json::Bool(true)),
-                            ])
-                        )
-                    );
-                } else {
-                    println!("hosted enrollment replaced; sync enabled");
-                }
-                return Ok(());
-            }
-            Err(error) => {
-                return Err(hosted_error(&format!("invalid enrollment pin: {error}")));
-            }
-        }
+        return enroll_finish_existing(ctx, &path, &bytes, &pin, args.replace);
     }
     write_atomic(&path, &bytes)?;
+    emit_enroll_result(
+        ctx,
+        "pinned",
+        &pin.preview_digest,
+        true,
+        "hosted enrollment pinned; sync enabled",
+    );
+    Ok(())
+}
+
+fn emit_enroll_result(
+    ctx: &RunContext,
+    status: &str,
+    preview_digest: &[u8; 48],
+    sync_enabled: bool,
+    text: &str,
+) {
     if ctx.json() {
         print!(
             "{}",
             json::success(
                 "hosted enroll",
                 Json::Object(vec![
-                    ("status", Json::text("pinned")),
-                    (
-                        "preview_digest",
-                        Json::text(hex::encode(pin.preview_digest))
-                    ),
-                    ("sync_enabled", Json::Bool(true)),
+                    ("status", Json::text(status)),
+                    ("preview_digest", Json::text(hex::encode(preview_digest))),
+                    ("sync_enabled", Json::Bool(sync_enabled)),
                 ])
             )
         );
     } else {
-        println!("hosted enrollment pinned; sync enabled");
+        println!("{text}");
     }
-    Ok(())
+}
+
+fn enroll_finish_existing(
+    ctx: &RunContext,
+    path: &Path,
+    bytes: &[u8],
+    pin: &LocalEnrollmentPin,
+    replace: bool,
+) -> Result<(), CliError> {
+    let existing_bytes = read_bounded(path, MAX_PIN_BYTES)?;
+    match LocalEnrollmentPin::decode(&existing_bytes) {
+        Ok(existing)
+            if existing.preview_digest == pin.preview_digest && existing.preview == pin.preview =>
+        {
+            emit_enroll_result(
+                ctx,
+                "already_pinned",
+                &pin.preview_digest,
+                existing.sync_enabled,
+                "hosted enrollment already pinned",
+            );
+            Ok(())
+        }
+        Ok(_) if replace => {
+            write_atomic(path, bytes)?;
+            emit_enroll_result(
+                ctx,
+                "replaced",
+                &pin.preview_digest,
+                true,
+                "hosted enrollment replaced; sync enabled",
+            );
+            Ok(())
+        }
+        Ok(_) => Err(hosted_error(
+            "a different hosted enrollment is already pinned; refusing to replace it; re-run with --replace to replace it",
+        )),
+        Err(_) if replace => {
+            write_atomic(path, bytes)?;
+            emit_enroll_result(
+                ctx,
+                "replaced",
+                &pin.preview_digest,
+                true,
+                "hosted enrollment replaced; sync enabled",
+            );
+            Ok(())
+        }
+        Err(error) => Err(hosted_error(&format!("invalid enrollment pin: {error}"))),
+    }
 }
 
 fn unenroll(repo: &Repo, args: &UnenrollArgs, ctx: &RunContext) -> Result<(), CliError> {
