@@ -1594,6 +1594,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
                 [".github/workflows/check.yml"],
                 [
                     "test_ci_scope",
+                    "test_configure_windows_lld_link",
                     "test_docs_static_scope",
                     "test_required_checks",
                     "test_workflow_cache_keys",
@@ -1663,6 +1664,7 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
             (["scripts/sccache-probe.sh"], ["test_ci_runner"]),
             (["actions/setup-rust-toolchain/action.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
             (["actions/cargo-registry-cache/action.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
+            (["actions/configure-windows-lld-link/action.yml"], ["test_configure_windows_lld_link"]),
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
