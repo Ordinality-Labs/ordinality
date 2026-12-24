@@ -683,7 +683,7 @@ fn write_stat_changes(out: &mut String, diffs: &[FileDiff], style: Style) {
     render_stat_summary_styled(out, diffs, style);
 }
 
-fn write_op_metadata_fields<S: json::JsonSink>(
+pub(super) fn write_op_metadata_fields<S: json::JsonSink>(
     obj: &mut json::JsonObject<'_, S>,
     listing: &mut Listing<'_>,
     op: &IndexedOp,
