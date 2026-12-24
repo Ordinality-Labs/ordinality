@@ -938,6 +938,8 @@ mod tests {
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,
+            amend: false,
+            paths: Vec::new(),
         };
 
         {

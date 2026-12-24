@@ -13,6 +13,7 @@ mod tests;
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::branch::{self, BranchArgs, BranchCommand};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
@@ -34,7 +35,9 @@ use crate::commands::rehearse::{self, RehearseCommand};
 use crate::commands::resolve::{self, ResolveArgs};
 use crate::commands::restore::{self, RestoreArgs};
 use crate::commands::save::{self, SaveArgs};
+use crate::commands::stash::{self, StashArgs, StashCommand};
 use crate::commands::status::{self, StatusArgs};
+use crate::commands::switch::{self, SwitchArgs};
 use crate::commands::tag::{self, TagCommand};
 use crate::commands::undo::{self, UndoArgs};
 use crate::commands::verify::VerifyArgs;
@@ -110,6 +113,14 @@ enum Command {
     Diff(DiffArgs),
     /// Describe the current change and start a new one.
     Save(SaveArgs),
+    /// List, create, move, or delete named branches.
+    #[command(visible_alias = "bookmark")]
+    Branch(BranchArgs),
+    /// Switch the working copy onto a branch or revision.
+    #[command(visible_alias = "checkout")]
+    Switch(SwitchArgs),
+    /// Stash, list, pop, or drop uncommitted working-copy edits.
+    Stash(StashArgs),
     /// Rebase revisions onto a new destination, preserving conflicts.
     Rebase(RebaseArgs),
     /// Merge two or more revisions into a multi-parent change.
@@ -282,6 +293,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Status(a) => status::status(a, &ctx),
         Command::Diff(a) => diff::diff(a, &ctx),
         Command::Save(a) => save::save(a, &ctx),
+        Command::Branch(a) => branch::branch(a, &ctx),
+        Command::Switch(a) => switch::switch(a, &ctx),
+        Command::Stash(a) => stash::stash(a, &ctx),
         Command::Rebase(a) => rebase::rebase(a, &ctx),
         Command::Merge(a) => merge::merge(a, &ctx),
         Command::Duplicate(a) => duplicate::duplicate(a, &ctx),
@@ -354,6 +368,14 @@ fn json_command(command: &Command) -> Option<&'static str> {
             _ => None,
         },
         Command::Blame(args) if args.json => Some("file annotate"),
+        Command::Branch(args) => match &args.subcommand {
+            Some(BranchCommand::List(list_args)) if list_args.json => Some("branch list"),
+            _ => None,
+        },
+        Command::Stash(args) => match &args.subcommand {
+            Some(StashCommand::List(list_args)) if list_args.json => Some("stash list"),
+            _ => None,
+        },
         Command::Tag(TagCommand::List(args)) if args.json => Some("tag list"),
         Command::Key(KeyCommand::List(args)) if args.json => Some("key list"),
         Command::Rehearse(RehearseCommand::Inventory(args)) if args.json => {

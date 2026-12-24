@@ -24,6 +24,7 @@ use super::objects::{
     CatFileCheck, GitTreeEntry, LooseWriter, NewCommit,
 };
 use super::refs::{self, GitState, RefUpdate};
+use crate::bridge_context::DesiredHead;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
@@ -54,6 +55,7 @@ pub fn export(
 /// Keeping the read there ensures a refused ownership check turns the bridge
 /// off before any export object is written, never after the command's own
 /// Operation was recorded.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn export_with_config(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -62,6 +64,21 @@ pub(crate) fn export_with_config(
     git: &Git,
     cfg: &GitConfig,
     observed: Option<GitState>,
+) -> Result<ExportReport, CliError> {
+    export_with_config_and_head(repo, idx, signer, mapping, git, cfg, observed, None)
+}
+
+/// Plans an export with an optional explicit `HEAD` attachment preference.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn export_with_config_and_head(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    mapping: &Mapping,
+    git: &Git,
+    cfg: &GitConfig,
+    observed: Option<GitState>,
+    desired_head: Option<&DesiredHead>,
 ) -> Result<ExportReport, CliError> {
     let observed = match observed {
         Some(state) => state,
@@ -116,6 +133,7 @@ pub(crate) fn export_with_config(
         &view,
         wc.parents.first(),
         &exporter.resolved,
+        desired_head,
         &mut report,
     )?;
     for revision in wc.parents.iter().skip(1) {
@@ -1200,6 +1218,7 @@ fn plan_refs(
     view: &View,
     head_parent: Option<&ObjectId>,
     resolved: &Resolved,
+    desired_head: Option<&DesiredHead>,
     report: &mut ExportReport,
 ) -> Result<(), CliError> {
     let mut branches = BTreeMap::new();
@@ -1282,7 +1301,13 @@ fn plan_refs(
         ),
         Some(revision) => match planned(resolved, revision)? {
             Ok(git) => (
-                Some(target_head(&report.observed, mapping, &branches, git)),
+                Some(target_head(
+                    &report.observed,
+                    mapping,
+                    &branches,
+                    git,
+                    desired_head,
+                )),
                 Some(git.clone()),
             ),
             Err(reason) => {

@@ -91,7 +91,7 @@ pub(crate) fn branch_for_ref(name: &[u8]) -> Option<Vec<u8>> {
 
 /// The Managed_Ref for a View branch. A well-formed Parked_Branch is exported
 /// under `refs/ord/parked/`; every other branch is a head ref.
-pub(crate) fn ref_for_branch(branch: &[u8]) -> Vec<u8> {
+pub fn ref_for_branch(branch: &[u8]) -> Vec<u8> {
     if let Some((name, number)) = parked_parts(branch) {
         return parked_ref_for(name, number);
     }

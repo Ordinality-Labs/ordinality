@@ -2077,6 +2077,7 @@ mod export {
             &view,
             wc.parents.first(),
             &resolved,
+            None,
             &mut reftable_report,
         )
         .unwrap();
@@ -2133,6 +2134,7 @@ mod export {
             &view,
             wc.parents.first(),
             &resolved,
+            None,
             &mut report,
         )
         .unwrap();

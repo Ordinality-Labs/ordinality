@@ -136,7 +136,7 @@ pub(crate) fn apply_undo_operation(
 
     // Every writing command starts with `prepare`; `ord undo` uses recovery
     // preparation so an unexportable pending Git export cannot block recovery.
-    let (report, _) = match kind {
+    let (report, mut bridge) = match kind {
         UndoTargetKind::LatestUndo | UndoTargetKind::OpPrefix(_) => {
             prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?
         }
@@ -148,7 +148,7 @@ pub(crate) fn apply_undo_operation(
 
     // `prepare` may have appended a Snapshot; a failure before the undo/redo
     // itself is appended must still name it (Requirement 18.4).
-    let (target, view, from, to) = (|| -> Result<_, CliError> {
+    let (target, before_id, view, from, to) = (|| -> Result<_, CliError> {
         let (target, nothing_err) = match kind {
             UndoTargetKind::OpPrefix(prefix) => {
                 (resolve_op(&idx, prefix)?, CliError::NothingToUndo)
@@ -169,7 +169,7 @@ pub(crate) fn apply_undo_operation(
         let from = working_copy_tree(repo.store(), &current_view)?;
         let to = working_copy_tree(repo.store(), &view)?;
         checkout::begin(&repo, &from, &to)?;
-        Ok((target, view, from, to))
+        Ok((target, before, view, from, to))
     })()
     .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
@@ -182,8 +182,11 @@ pub(crate) fn apply_undo_operation(
         &[],
         Some(&target.op_id),
     )?;
+    if let Some(selection) = super::branch::lookup_head_selection(&repo, &before_id) {
+        bridge.set_desired_head(selection.to_desired_head());
+    }
     checkout::checkout(&repo, &mut idx, &signer, &from, &to)
-        .and_then(|_| super::finish(&repo, &mut idx, &signer))
+        .and_then(|_| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),

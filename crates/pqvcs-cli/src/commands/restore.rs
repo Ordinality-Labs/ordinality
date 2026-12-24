@@ -229,7 +229,7 @@ fn plan_restore(
 /// On volumes that fold case or Unicode normalization, prefers an exact match
 /// in `source` or `current`; otherwise falls back to an unambiguous folded
 /// match, erroring if no path matches or if multiple distinct spellings match.
-fn resolve_restore_path(
+pub(crate) fn resolve_restore_path(
     cache: &mut TreeCache<'_>,
     current_root: &ObjectId,
     source_root: &ObjectId,
@@ -454,7 +454,7 @@ fn collect_case_matches_at(
 /// Applies `resolved_paths` from `source_root` onto `current_root` via
 /// incremental tree splicing, reusing `source_root` directly if any path is
 /// empty (`.`).
-fn apply_restore_paths(
+pub(crate) fn apply_restore_paths(
     cache: &mut TreeCache<'_>,
     current_root: &ObjectId,
     source_root: &ObjectId,

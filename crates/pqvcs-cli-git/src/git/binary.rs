@@ -309,6 +309,33 @@ impl Git {
         Ok(())
     }
 
+    /// Runs `git clone` with inherited stdio from `cwd` without `--git-dir` or
+    /// `--work-tree`, keeping [`REMOVED_ENVIRONMENT`] scrubbing and
+    /// [`HOOKS_OVERRIDE`] active.
+    pub fn run_clone_interactive(&self, cwd: &Path, args: &[&OsStr]) -> Result<(), CliError> {
+        let stdin_is_tty = io::stdin().is_terminal();
+        let mut command = Command::new(&self.exe);
+        command
+            .args(["-c", HOOKS_OVERRIDE])
+            .args(args)
+            .current_dir(cwd)
+            .stdin(Stdio::inherit())
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit());
+        pqvcs_cli_core::env::apply_to_command(&mut command);
+        scrub_environment_interactive(&mut command, stdin_is_tty);
+        let name = command_name(args);
+        let mut child =
+            spawn_command(&mut command).map_err(|e| git_error(&name, None, e.to_string()))?;
+        let status = child
+            .wait()
+            .map_err(|e| git_error(&name, None, e.to_string()))?;
+        if !status.success() {
+            return Err(git_error(&name, status.code(), "see Git output above"));
+        }
+        Ok(())
+    }
+
     /// Runs one Git command, writing `stdin` and returning its standard output.
     pub fn run(&self, args: &[&OsStr], stdin: &[u8]) -> Result<Vec<u8>, CliError> {
         let mut command = self.command(args);

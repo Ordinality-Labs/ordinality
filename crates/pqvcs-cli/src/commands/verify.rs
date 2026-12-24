@@ -826,6 +826,12 @@ impl<'a> Verify<'a> {
                     self.fail(k, "undo by agent run doesn't name a run start operation");
                     return;
                 }
+                op_type::STASH_POP | op_type::STASH_DROP
+                    if !target.is_some_and(|t| t.rec.operation_type == op_type::STASH_PUSH) =>
+                {
+                    self.fail(k, "stash operation doesn't name an earlier stash push");
+                    return;
+                }
                 op_type::RUN_CLOSED => {
                     let state = target_run
                         .and_then(|t| t.rec.agent_run.as_ref())
@@ -1097,7 +1103,11 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
         op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
             (1, CreatedCount::AtLeast(1), None)
         }
-        op_type::TAG => (1, CreatedCount::Exact(&[0]), None),
+        op_type::TAG | op_type::BRANCH => (1, CreatedCount::Exact(&[0]), None),
+        op_type::SWITCH => (1, CreatedCount::Exact(&[1]), None),
+        op_type::STASH_PUSH => (1, CreatedCount::Exact(&[2]), None),
+        op_type::STASH_POP => (2, CreatedCount::Exact(&[1]), None),
+        op_type::STASH_DROP => (2, CreatedCount::Exact(&[0]), None),
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != (t == op_type::INIT) {
@@ -1122,7 +1132,11 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     }
     let same_view = matches!(
         t,
-        op_type::RUN_START | op_type::RUN_END | op_type::RESCUE | op_type::GIT_EXPORT
+        op_type::RUN_START
+            | op_type::RUN_END
+            | op_type::RESCUE
+            | op_type::GIT_EXPORT
+            | op_type::STASH_DROP
     );
     if same_view && rec.inputs.first() != rec.outputs.first() {
         return Err(format!("operation type {t} must keep the view unchanged"));

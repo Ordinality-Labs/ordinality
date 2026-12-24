@@ -14,6 +14,7 @@ use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
+use crate::commands::branch::BranchArgs;
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
@@ -24,7 +25,7 @@ use crate::commands::file::{
     FileAnnotateArgs, FileCommand, FileListArgs, FileSearchArgs, FileShowArgs,
 };
 use crate::commands::gc::GcArgs;
-use crate::commands::git::{FetchArgs, GitCommand, MappingArgs, PushArgs};
+use crate::commands::git::{CloneArgs, FetchArgs, GitCommand, MappingArgs, PullArgs, PushArgs};
 use crate::commands::hosted::{
     EnrollArgs, HostedCommand, PolicyImportArgs, PreviewArgs, StatusArgs as HostedStatusArgs,
     TrustPublisherArgs, UnenrollArgs,
@@ -47,7 +48,9 @@ use crate::commands::rehearse::{InventoryArgs, PairsArgs, RehearseCommand};
 use crate::commands::resolve::ResolveArgs;
 use crate::commands::restore::RestoreArgs;
 use crate::commands::save::SaveArgs;
+use crate::commands::stash::StashArgs;
 use crate::commands::status::StatusArgs;
+use crate::commands::switch::SwitchArgs;
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::undo::UndoArgs;
 use crate::commands::verify::VerifyArgs;
@@ -60,6 +63,9 @@ pub(super) enum TopCommand {
     Status,
     Diff,
     Save,
+    Branch,
+    Switch,
+    Stash,
     Rebase,
     Merge,
     Duplicate,
@@ -95,6 +101,9 @@ impl TopCommand {
             "status" => Some(Self::Status),
             "diff" => Some(Self::Diff),
             "save" => Some(Self::Save),
+            "branch" => Some(Self::Branch),
+            "switch" => Some(Self::Switch),
+            "stash" => Some(Self::Stash),
             "rebase" => Some(Self::Rebase),
             "merge" => Some(Self::Merge),
             "duplicate" => Some(Self::Duplicate),
@@ -131,6 +140,9 @@ impl TopCommand {
             Self::Status => "status",
             Self::Diff => "diff",
             Self::Save => "save",
+            Self::Branch => "branch",
+            Self::Switch => "switch",
+            Self::Stash => "stash",
             Self::Rebase => "rebase",
             Self::Merge => "merge",
             Self::Duplicate => "duplicate",
@@ -188,6 +200,17 @@ impl TopCommand {
                 .long_about(None),
             Self::Save => cmd
                 .about("Describe the current change and start a new one")
+                .long_about(None),
+            Self::Branch => cmd
+                .about("List, create, move, or delete named branches")
+                .long_about(None)
+                .visible_alias("bookmark"),
+            Self::Switch => cmd
+                .about("Switch the working copy onto a branch or revision")
+                .long_about(None)
+                .visible_alias("checkout"),
+            Self::Stash => cmd
+                .about("Stash, list, pop, or drop uncommitted working-copy edits")
                 .long_about(None),
             Self::Rebase => cmd
                 .about("Rebase revisions onto a new destination, preserving conflicts")
@@ -294,7 +317,9 @@ pub(super) enum NestedChild {
     HostedEnableSync,
     GitColocate,
     GitSync,
+    GitClone,
     GitFetch,
+    GitPull,
     GitPush,
     GitMapping,
     FileAnnotate,
@@ -339,7 +364,9 @@ impl NestedChild {
             (TopCommand::Hosted, "enable-sync") => Some(Self::HostedEnableSync),
             (TopCommand::Git, "colocate") => Some(Self::GitColocate),
             (TopCommand::Git, "sync") => Some(Self::GitSync),
+            (TopCommand::Git, "clone") => Some(Self::GitClone),
             (TopCommand::Git, "fetch") => Some(Self::GitFetch),
+            (TopCommand::Git, "pull") => Some(Self::GitPull),
             (TopCommand::Git, "push") => Some(Self::GitPush),
             (TopCommand::Git, "mapping") => Some(Self::GitMapping),
             (TopCommand::File, "annotate") => Some(Self::FileAnnotate),
@@ -389,7 +416,9 @@ impl NestedChild {
             Self::HostedEnableSync => ClapCommand::new("enable-sync"),
             Self::GitColocate => ClapCommand::new("colocate"),
             Self::GitSync => ClapCommand::new("sync"),
+            Self::GitClone => CloneArgs::augment_args(ClapCommand::new("clone")),
             Self::GitFetch => FetchArgs::augment_args(ClapCommand::new("fetch")),
+            Self::GitPull => PullArgs::augment_args(ClapCommand::new("pull")),
             Self::GitPush => PushArgs::augment_args(ClapCommand::new("push")),
             Self::GitMapping => MappingArgs::augment_args(ClapCommand::new("mapping")),
             Self::FileAnnotate => FileAnnotateArgs::augment_args(ClapCommand::new("annotate")),
@@ -466,9 +495,13 @@ impl NestedChild {
             Self::HostedEnableSync => Command::Hosted(Box::new(HostedCommand::EnableSync)),
             Self::GitColocate => Command::Git(GitCommand::Colocate),
             Self::GitSync => Command::Git(GitCommand::Sync),
+            Self::GitClone => {
+                Command::Git(GitCommand::Clone(CloneArgs::from_arg_matches(matches)?))
+            }
             Self::GitFetch => {
                 Command::Git(GitCommand::Fetch(FetchArgs::from_arg_matches(matches)?))
             }
+            Self::GitPull => Command::Git(GitCommand::Pull(PullArgs::from_arg_matches(matches)?)),
             Self::GitPush => Command::Git(GitCommand::Push(PushArgs::from_arg_matches(matches)?)),
             Self::GitMapping => {
                 Command::Git(GitCommand::Mapping(MappingArgs::from_arg_matches(matches)?))
@@ -618,6 +651,9 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Status => StatusArgs::augment_args(base),
             TopCommand::Diff => DiffArgs::augment_args(base),
             TopCommand::Save => SaveArgs::augment_args(base),
+            TopCommand::Branch => BranchArgs::augment_args(base),
+            TopCommand::Switch => SwitchArgs::augment_args(base),
+            TopCommand::Stash => StashArgs::augment_args(base),
             TopCommand::Rebase => RebaseArgs::augment_args(base),
             TopCommand::Merge => MergeArgs::augment_args(base),
             TopCommand::Duplicate => DuplicateArgs::augment_args(base),
@@ -673,7 +709,11 @@ pub(super) fn build_scoped_command(stage_one: StageOneMatch) -> ClapCommand {
         .arg_required_else_help(true)
         .subcommand_required(true);
     let can_disable_help_subcommand = stage_one.child.is_some()
-        || (!stage_one.top.is_group() && stage_one.top != TopCommand::Agent);
+        || (!stage_one.top.is_group()
+            && !matches!(
+                stage_one.top,
+                TopCommand::Agent | TopCommand::Branch | TopCommand::Stash
+            ));
     if can_disable_help_subcommand {
         root = root.disable_help_subcommand(true);
     }
@@ -696,6 +736,9 @@ fn extract_top_command(
         TopCommand::Status => Command::Status(StatusArgs::from_arg_matches(sub_matches)?),
         TopCommand::Diff => Command::Diff(DiffArgs::from_arg_matches(sub_matches)?),
         TopCommand::Save => Command::Save(SaveArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Branch => Command::Branch(BranchArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Switch => Command::Switch(SwitchArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Stash => Command::Stash(StashArgs::from_arg_matches(sub_matches)?),
         TopCommand::Rebase => Command::Rebase(RebaseArgs::from_arg_matches(sub_matches)?),
         TopCommand::Merge => Command::Merge(MergeArgs::from_arg_matches(sub_matches)?),
         TopCommand::Duplicate => Command::Duplicate(DuplicateArgs::from_arg_matches(sub_matches)?),

@@ -124,6 +124,16 @@ pub mod op_type {
     pub const DUPLICATE: u64 = 15;
     /// 16: `ord tag`.
     pub const TAG: u64 = 16;
+    /// 17: `ord branch`.
+    pub const BRANCH: u64 = 17;
+    /// 18: `ord switch`.
+    pub const SWITCH: u64 = 18;
+    /// 19: `ord stash push`.
+    pub const STASH_PUSH: u64 = 19;
+    /// 20: `ord stash pop`.
+    pub const STASH_POP: u64 = 20;
+    /// 21: `ord stash drop`.
+    pub const STASH_DROP: u64 = 21;
 }
 
 /// The Op_ID of `op`: `alg` applied to its signed payload only, written as an

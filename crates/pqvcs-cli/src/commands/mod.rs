@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod apply;
+pub mod branch;
 pub mod config;
 pub mod diff;
 pub(crate) mod dry_run;
@@ -36,7 +37,9 @@ pub mod rehearse;
 pub mod resolve;
 pub mod restore;
 pub mod save;
+pub mod stash;
 pub mod status;
+pub mod switch;
 pub mod tag;
 pub(crate) use crate::tree_path;
 pub mod undo;
@@ -431,6 +434,9 @@ fn export_needed(
     if crate::git::sync::marks_need_update_with_cache(repo, wc_state, bridge_marked)? {
         return Ok(true);
     }
+    if ctx.and_then(BridgeContext::desired_head).is_some() {
+        return Ok(true);
+    }
     let view: View = load_object(repo, current_id)?;
     mapping_lacks_exportable_revision(repo, idx, mapping, &view)
 }
@@ -464,7 +470,17 @@ pub(crate) fn finish_with_context(
     };
     if export_needed(repo, idx, &mapping, ctx.as_deref())? {
         let observed = ctx.as_deref_mut().and_then(BridgeContext::take_git_state);
-        crate::git::sync::export_with_observed(repo, idx, signer, &mapping, observed)?;
+        let desired_head = ctx
+            .as_deref_mut()
+            .and_then(BridgeContext::take_desired_head);
+        crate::git::sync::export_with_observed_and_head(
+            repo,
+            idx,
+            signer,
+            &mapping,
+            observed,
+            desired_head.as_ref(),
+        )?;
         if let Some(ctx) = ctx {
             ctx.invalidate_after_export();
         }

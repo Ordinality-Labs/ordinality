@@ -161,6 +161,15 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord branch` failed.
+    #[error("{0}")]
+    Branch(String),
+    /// `ord switch` failed.
+    #[error("{0}")]
+    Switch(String),
+    /// `ord stash` failed.
+    #[error("{0}")]
+    Stash(String),
     /// `ord key` or local trust store handling failed.
     #[error("{0}")]
     Key(String),
@@ -330,6 +339,9 @@ impl CliError {
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Branch(_) => "branch_error",
+            Self::Switch(_) => "switch_error",
+            Self::Stash(_) => "stash_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
             Self::Rehearse(_) => "rehearse_error",

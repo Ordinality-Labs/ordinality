@@ -32,6 +32,7 @@ use super::mapping::Mapping;
 use super::objects::{loose_object_exists, CatFile, CatFileCheck};
 use super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
 use super::MAX_EXPORT_MARKER_BYTES;
+use crate::bridge_context::DesiredHead;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
@@ -1561,6 +1562,7 @@ enum AttemptOutcome {
 }
 
 /// Runs export steps 3 to 6 for a planned export.
+#[allow(clippy::too_many_arguments)]
 fn export_once(
     repo: &Repo,
     idx: &mut OpIndex,
@@ -1569,6 +1571,7 @@ fn export_once(
     expected: Option<&GitState>,
     observed: Option<GitState>,
     carried_deletions: &BTreeSet<Vec<u8>>,
+    desired_head: Option<&DesiredHead>,
 ) -> Result<AttemptOutcome, AttemptError> {
     super::colocate::validate_dot_git(repo.root())?;
     let (git, cfg) = match config::find_and_read(repo) {
@@ -1585,8 +1588,16 @@ fn export_once(
     };
     let interrupted_export = marker_exists(repo);
     let initial_state = if interrupted_export { None } else { observed };
-    let report =
-        super::export::export_with_config(repo, idx, signer, mapping, &git, &cfg, initial_state)?;
+    let report = super::export::export_with_config_and_head(
+        repo,
+        idx,
+        signer,
+        mapping,
+        &git,
+        &cfg,
+        initial_state,
+        desired_head,
+    )?;
     for warning in &report.warnings {
         print_warning(warning);
     }
@@ -1805,6 +1816,19 @@ pub fn export_with_observed(
     mapping: &Mapping,
     observed: Option<GitState>,
 ) -> Result<ExportSummary, CliError> {
+    export_with_observed_and_head(repo, idx, signer, mapping, observed, None)
+}
+
+/// Export bookmarks and HEAD to Git, reusing an already-observed `GitState` and
+/// honoring an optional explicit `HEAD` attachment preference.
+pub fn export_with_observed_and_head(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    mapping: &Mapping,
+    observed: Option<GitState>,
+    desired_head: Option<&DesiredHead>,
+) -> Result<ExportSummary, CliError> {
     if idx.take_git_recovery_interference() {
         return Ok(ExportSummary::default());
     }
@@ -1817,6 +1841,7 @@ pub fn export_with_observed(
         expected.as_ref(),
         observed,
         &BTreeSet::new(),
+        desired_head,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
             let format = mapping
@@ -1844,6 +1869,7 @@ pub fn export_with_observed(
                 published_sync,
                 deletions,
                 super::import::ImportSummary::default(),
+                desired_head,
             )
         }
         Err(AttemptError::Cli(error)) => Err(error),
@@ -1866,6 +1892,7 @@ fn reimport_and_export(
     published_sync: Option<ObjectId>,
     mut carried_deletions: BTreeSet<Vec<u8>>,
     mut reimported: super::import::ImportSummary,
+    desired_head: Option<&DesiredHead>,
 ) -> Result<ExportSummary, CliError> {
     if imports_left == 0 {
         restore_sync_point(repo, idx, signer, published_sync.as_ref())?;
@@ -1899,6 +1926,7 @@ fn reimport_and_export(
         expected.as_ref(),
         observed_for_retry,
         &carried_deletions,
+        desired_head,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
             carried_deletions.extend(deletions);
@@ -1917,6 +1945,7 @@ fn reimport_and_export(
                     published_sync,
                     carried_deletions,
                     reimported,
+                    desired_head,
                 )
             }
         }
