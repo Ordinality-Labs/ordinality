@@ -11,7 +11,7 @@ mod common {
     use std::process::{Command, Output};
 
     #[cfg(unix)]
-    pub use pqvcs_sign::test_utils::{StandInGh, TestDir};
+    pub use pqvcs_sign_test_support::{StandInGh, TestDir};
 
     /// The `pqvcs-sign` binary Cargo built for this test run.
     pub fn binary() -> PathBuf {
@@ -22,11 +22,11 @@ mod common {
     }
 
     /// Runs `pqvcs-sign` in an isolated environment inside one [`TestDir`].
-    pub struct Tool(pqvcs_sign::test_utils::Tool);
+    pub struct Tool(pqvcs_sign_test_support::Tool);
 
     impl Tool {
         pub fn new(name: &str) -> Self {
-            Self(pqvcs_sign::test_utils::Tool::with_binary(name, binary()))
+            Self(pqvcs_sign_test_support::Tool::with_binary(name, binary()))
         }
 
         pub fn dir(&self) -> &Path {
