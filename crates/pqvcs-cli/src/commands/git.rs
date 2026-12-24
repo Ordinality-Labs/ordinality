@@ -292,7 +292,7 @@ fn resolve_push_plan(repo: &Repo, idx: &OpIndex, args: &PushArgs) -> Result<Push
 }
 
 fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     if !crate::git::colocate::is_colocated(&repo) {
         return Err(CliError::NotColocated);
