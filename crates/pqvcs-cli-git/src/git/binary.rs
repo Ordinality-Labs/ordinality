@@ -269,27 +269,57 @@ impl Git {
         &self.work_tree
     }
 
-    /// Runs one remote Git transport command (`fetch` or `push`) with inherited
-    /// stdio so progress, remote hooks, pull request links, and interactive
-    /// authentication prompts reach the user.
+    /// Runs one remote Git transport command (`fetch`, `push`, `lfs`, or
+    /// `submodule`) with inherited stdio so progress, remote hooks, pull
+    /// request links, and interactive authentication prompts reach the user.
     ///
     /// Keeps [`REMOVED_ENVIRONMENT`] scrubbing and [`HOOKS_OVERRIDE`] active,
     /// and only disables `GIT_TERMINAL_PROMPT` when standard input is not a
     /// terminal.
     pub fn run_interactive(&self, args: &[&OsStr]) -> Result<(), CliError> {
-        self.run_interactive_with_tty(args, io::stdin().is_terminal())
+        self.run_interactive_inner(args, io::stdin().is_terminal(), false)
     }
 
+    /// Runs one interactive Git command (specifically `ord git push` when push
+    /// hooks are enabled) with inherited stdio and [`REMOVED_ENVIRONMENT`]
+    /// scrubbing, omitting [`HOOKS_OVERRIDE`] so repository hooks such as
+    /// `pre-push` and `git-lfs pre-push` execute normally.
+    pub fn run_interactive_with_hooks(&self, args: &[&OsStr]) -> Result<(), CliError> {
+        self.run_interactive_inner(args, io::stdin().is_terminal(), true)
+    }
+
+    #[cfg(all(test, unix))]
     pub(crate) fn run_interactive_with_tty(
         &self,
         args: &[&OsStr],
         stdin_is_tty: bool,
     ) -> Result<(), CliError> {
+        self.run_interactive_inner(args, stdin_is_tty, false)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn run_interactive_with_hooks_and_tty(
+        &self,
+        args: &[&OsStr],
+        stdin_is_tty: bool,
+    ) -> Result<(), CliError> {
+        self.run_interactive_inner(args, stdin_is_tty, true)
+    }
+
+    fn run_interactive_inner(
+        &self,
+        args: &[&OsStr],
+        stdin_is_tty: bool,
+        allow_hooks: bool,
+    ) -> Result<(), CliError> {
         let mut command = Command::new(&self.exe);
         command
             .arg(prefixed_os("--git-dir=", &self.git_dir))
-            .arg(prefixed_os("--work-tree=", &self.work_tree))
-            .args(["-c", HOOKS_OVERRIDE])
+            .arg(prefixed_os("--work-tree=", &self.work_tree));
+        if !allow_hooks {
+            command.args(["-c", HOOKS_OVERRIDE]);
+        }
+        command
             .args(args)
             .current_dir(&self.work_tree)
             .stdin(Stdio::inherit())
@@ -517,10 +547,20 @@ impl Git {
     }
 }
 
+/// Seeds the in-process selected-executable cache for the current environment
+/// selection key when warm `config-cache` validation confirms `exe`.
+pub(crate) fn cache_selected_executable(exe: PathBuf) {
+    let key = ExecutableEnvKey::current();
+    SELECTED_EXECUTABLES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, exe);
+}
+
 /// The Git executable the next lookup would use, resolved like [`Git::find`]
 /// resolves it, without starting the executable. Positive results are cached
 /// per environment selection key for this process.
-pub(crate) fn selected_executable() -> Option<PathBuf> {
+pub fn selected_executable() -> Option<PathBuf> {
     let key = ExecutableEnvKey::current();
     if let Some(cached) = SELECTED_EXECUTABLES
         .lock()
@@ -700,7 +740,7 @@ fn scrub_environment_interactive(command: &mut Command, stdin_is_tty: bool) {
 }
 
 /// The variable holding the real work tree for commands from [`Git::run_in`].
-pub const WORK_TREE_ENV: &str = "ORD_WORK_TREE";
+pub(crate) const WORK_TREE_ENV: &str = "ORD_WORK_TREE";
 
 /// The command name used in errors: the first plumbing argument, after any
 /// leading `-c <setting>` pairs.

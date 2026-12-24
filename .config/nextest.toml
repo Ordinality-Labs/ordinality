@@ -21,16 +21,20 @@ store-failure-output = true
 # never occupy the last runner slots alone.
 # Overrides are evaluated in order (first match wins).
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index))::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index)|prop_undo)::/)'
 priority = 100
 
 [[profile.default.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|ignore|no_panic|smudge|undo)|prop_no_escape|prop_undo|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo)|prop_undo_run)::/)'
 priority = 95
 
 [[profile.default.overrides]]
 filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_checkout_safety|prop_git_(clean|objects|verify|wc)|prop_roundtrip|prop_unmaterialized|prop_verify)::/)'
 priority = 90
+
+[[profile.default.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(ignore|no_panic)|prop_no_escape)::/)'
+priority = 85
 
 [[profile.default.overrides]]
 filter = 'package(=pqvcs-cli) & test(/^(backend_prop_agent|prop_display|prop_ignore|prop_portable)::/)'
@@ -79,11 +83,11 @@ slow-timeout = { period = "30s", terminate-after = 10, grace-period = "10s" }
 leak-timeout = "500ms"
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index))::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(export|import|index)|prop_undo)::/)'
 priority = 100
 
 [[profile.ci.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|ignore|no_panic|smudge|undo)|prop_no_escape|prop_undo|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(agent|drift|smudge|undo)|prop_undo_run)::/)'
 priority = 95
 
 # Schedule M6 offline integration tests, slow pqvcs-server-sim tail modules,
@@ -103,6 +107,10 @@ priority = 90
 
 [[profile.ci.overrides]]
 filter = 'package(=pqvcs-kernel) & test(/^(backend_prop_oplog|backend_prop_log|backend_prop_verify|backend_prop_identity)::/)'
+priority = 85
+
+[[profile.ci.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(prop_git_(ignore|no_panic)|prop_no_escape)::/)'
 priority = 85
 
 [[profile.ci.overrides]]
@@ -131,11 +139,16 @@ store-success-output = false
 store-failure-output = true
 
 # Dedicated CI profile for the Windows FaultTests lane and the feature
-# qualification adapter FaultInjection lane; inherits `threads-required = 1`
-# from `profile.ci` and reports per-shard pass lines.
+# qualification adapter FaultInjection lane; pairs bounded intra-shard workers
+# (default ORD_TEST_WORKERS=2) with `threads-required = 2` for the sharded
+# fault property modules and reports per-shard pass lines.
 [profile.ci-fault]
 inherits = "ci"
 status-level = "pass"
+
+[[profile.ci-fault.overrides]]
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_checkout_safety)::/)'
+threads-required = 2
 
 [test-groups]
 windows-subprocess-heavy = { max-threads = 3 }
@@ -153,7 +166,7 @@ inherits = "ci"
 # Promote late-finishing heavy property modules to top priority on Windows
 # shards so they start immediately instead of queueing behind shorter tests.
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(prop_git_index|prop_no_escape)::/)'
+filter = 'package(=pqvcs-cli) & test(/^prop_no_escape::/)'
 priority = 100
 
 # Start heavy non-sharded Git import tests early in their assigned shard so
@@ -167,7 +180,7 @@ filter = 'package(=pqvcs-cli) & test(/^(backend_prop_git_crash|prop_git_(agent|c
 test-group = "windows-subprocess-heavy"
 
 [[profile.ci-windows-shard.overrides]]
-filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_undo|prop_undo_run)::/)'
+filter = 'package(=pqvcs-cli) & test(/^(backend_prop_no_panic|prop_no_escape|prop_undo|prop_undo_run)::/)'
 test-group = "windows-ord-property"
 
 [[profile.ci-windows-shard.overrides]]

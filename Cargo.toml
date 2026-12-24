@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli-core", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli", "crates/pqvcs-hosted-client", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-dev-feature-unify", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-test-support", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-proofs", "crates/pqvcs-server-sim", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-test-git-shim"]
+members = ["crates/pqvcs-kernel", "crates/pqvcs-bench", "crates/pqvcs-sign", "crates/pqvcs-cli-core", "crates/pqvcs-cli-wc", "crates/pqvcs-cli-git", "crates/pqvcs-cli", "crates/pqvcs-hosted-client", "crates/pqvcs-keystore", "crates/pqvcs-build-firewall", "crates/pqvcs-dev-feature-unify", "crates/pqvcs-server-error", "crates/pqvcs-server-qualification", "crates/pqvcs-wire", "crates/pqvcs-wire-test-support", "crates/pqvcs-server-admission", "crates/pqvcs-server-concealment", "crates/pqvcs-server-foundation", "crates/pqvcs-server-governance", "crates/pqvcs-server-hosted", "crates/pqvcs-server-identity", "crates/pqvcs-server-ops", "crates/pqvcs-server-proofs", "crates/pqvcs-server-sim", "crates/pqvcs-nextest-adapter-common", "crates/pqvcs-e5-test-adapter", "crates/pqvcs-feature-qualification-adapter", "crates/pqvcs-evidence-gate-adapter", "crates/pqvcs-hosted-store", "crates/pqvcs-hosted-net", "crates/pqvcs-hosted-service", "crates/pqvcs-m8-production-adapter", "crates/pqvcs-m8-production-service", "crates/pqvcs-test-git-shim"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,7 @@ aws-lc-sys = { version = "=0.47.0", default-features = false, features = ["prebu
 fastcdc = { version = "=5.0.0", default-features = false }
 thiserror = "=2.0.21"
 hex = "=0.4.3"
+serde = { version = "=1.0.230", default-features = false, features = ["std"] }
 serde_json = "=1.0.157"
 crc32c = "=0.6.9"
 lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
@@ -44,6 +45,7 @@ native-tls = "=0.2.18"
 rustls = { version = "=0.23.48", default-features = false, features = ["aws_lc_rs", "std"] }
 # Test-only certificate minting for transport fixtures; cryptography stays in aws-lc-rs.
 rcgen = { version = "=0.14.12", default-features = false }
+unicode-width = "=0.2.3"
 pqvcs-kernel = { path = "crates/pqvcs-kernel" }
 pqvcs-dev-feature-unify = { path = "crates/pqvcs-dev-feature-unify" }
 pqvcs-wire = { path = "crates/pqvcs-wire" }
@@ -67,9 +69,10 @@ pqvcs-hosted-store = { path = "crates/pqvcs-hosted-store", default-features = fa
 # default panic = "unwind" because pqvcs-hosted-net and integration tests rely
 # on std::panic::catch_unwind. Use `--profile release-debug` for local
 # profiling or symbolized crash analysis (inherits fast relinking from
-# `release`), and use `--profile release-dist` for packaging builds (such as
-# Dockerfile) that want thin LTO and a single codegen unit for maximum binary
-# compaction.
+# `release`), and use `--profile release-dist` for standalone CLI distribution
+# builds (`ord`, `pqvcs-sign`, Dockerfile, and install scripts) that never call
+# `std::panic::catch_unwind` and want thin LTO, a single codegen unit, and
+# `panic = "abort"` for maximum binary compaction.
 [profile.release]
 strip = "symbols"
 
@@ -82,6 +85,7 @@ strip = "none"
 inherits = "release"
 lto = "thin"
 codegen-units = 1
+panic = "abort"
 
 # Workspace dev builds keep debug assertions and overflow checks active while
 # keeping pqvcs-cli and pqvcs-build-firewall at opt-level = 0 for fast dev and
@@ -90,12 +94,18 @@ codegen-units = 1
 # Line-tables-only keeps file/line info for panic backtraces while skipping full
 # DWARF variable info; set CARGO_PROFILE_DEV_DEBUG=2 when attaching a debugger
 # to inspect locals.
-# On Linux, scripts/cargo-env.sh exports CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked
-# and CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=unpacked when unset (override with `=off`
-# for embedded DWARF); split-debuginfo is intentionally not set here because
-# Windows MSVC only supports `packed` and Windows GNU only supports `off`.
+# On x86_64-unknown-linux-gnu, .cargo/config.toml enables
+# `-C split-debuginfo=unpacked` for direct Cargo runs, and scripts/cargo-env.sh
+# exports CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=unpacked and
+# CARGO_PROFILE_TEST_SPLIT_DEBUGINFO=unpacked when unset (override with `=off`
+# for embedded DWARF); split-debuginfo is intentionally not set globally here
+# because Windows MSVC only supports `packed` and Windows GNU only supports `off`.
+# Capping codegen-units trims `.rcgu.o` linker inputs while keeping incremental
+# caching; override with CARGO_PROFILE_DEV_CODEGEN_UNITS or
+# CARGO_PROFILE_TEST_CODEGEN_UNITS if higher intra-crate parallelism is needed.
 [profile.dev]
 debug = "line-tables-only"
+codegen-units = 16
 debug-assertions = true
 overflow-checks = true
 
@@ -137,6 +147,8 @@ opt-level = 3
 opt-level = 3
 
 # Test binaries keep file/line tables for panic backtraces while skipping full
-# DWARF variable info, cutting link time and target/ disk usage.
+# DWARF variable info, and pin codegen-units = 16 so test links stay fast even
+# if [profile.dev] changes later.
 [profile.test]
 debug = "line-tables-only"
+codegen-units = 16
