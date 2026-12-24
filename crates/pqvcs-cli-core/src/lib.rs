@@ -18,10 +18,13 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod diag;
+pub(crate) mod diagnostic;
 pub mod display;
 pub mod env;
 pub mod error;
 pub mod executable;
+pub mod head;
 pub mod helpers;
 pub mod keys;
 pub mod ops;
@@ -45,7 +48,7 @@ pub mod test_env {
 #[cfg(any(test, debug_assertions))]
 pub mod test_tmp;
 
-pub use error::CliError;
+pub use error::{CliDiagnostic, CliError};
 
 /// Creates a Unix FIFO at `path` with the given `mkfifo -m` mode for test
 /// fixtures.

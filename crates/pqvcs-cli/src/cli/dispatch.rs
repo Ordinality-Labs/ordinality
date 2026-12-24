@@ -1,7 +1,7 @@
 //! Two-stage lazy `clap` subcommand dispatch for `ord`.
 //!
 //! Stage one scans `expanded_args` past leading global flags to identify the
-//! top-level subcommand (and optional nested child subcommand for the 9
+//! top-level subcommand (and optional nested child subcommand for the 10
 //! subcommand groups). Stage two builds a scoped `clap::Command` containing
 //! only [`GlobalArgs`] and the selected subcommand, falling back to full
 //! [`Cli::try_parse_from`] whenever top-level help/version, unknown flags, or
@@ -15,7 +15,9 @@ use super::{Cli, Command, GlobalArgs};
 use crate::commands::abandon::AbandonArgs;
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
+use crate::commands::branch::{BranchCommand, BranchDeleteArgs, BranchListArgs, BranchSetArgs};
 use crate::commands::bugreport::BugreportArgs;
+use crate::commands::completions::CompletionsArgs;
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
@@ -64,6 +66,7 @@ use crate::commands::show::ShowArgs;
 use crate::commands::split::SplitArgs;
 use crate::commands::squash::SquashArgs;
 use crate::commands::status::StatusArgs;
+use crate::commands::switch::SwitchArgs;
 use crate::commands::tag::{TagCommand, TagDeleteArgs, TagListArgs, TagSetArgs};
 use crate::commands::undo::UndoArgs;
 use crate::commands::verify::VerifyArgs;
@@ -107,9 +110,12 @@ pub(super) enum TopCommand {
     Git,
     File,
     Blame,
+    Branch,
+    Switch,
     Tag,
     Key,
     Rehearse,
+    Completions,
     Bugreport,
 }
 
@@ -151,9 +157,12 @@ impl TopCommand {
             "git" => Some(Self::Git),
             "file" => Some(Self::File),
             "blame" => Some(Self::Blame),
+            "branch" => Some(Self::Branch),
+            "switch" => Some(Self::Switch),
             "tag" => Some(Self::Tag),
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
+            "completions" => Some(Self::Completions),
             "bugreport" => Some(Self::Bugreport),
             _ => None,
         }
@@ -196,9 +205,12 @@ impl TopCommand {
             Self::Git => "git",
             Self::File => "file",
             Self::Blame => "blame",
+            Self::Branch => "branch",
+            Self::Switch => "switch",
             Self::Tag => "tag",
             Self::Key => "key",
             Self::Rehearse => "rehearse",
+            Self::Completions => "completions",
             Self::Bugreport => "bugreport",
         }
     }
@@ -213,6 +225,7 @@ impl TopCommand {
                 | Self::Hosted
                 | Self::Git
                 | Self::File
+                | Self::Branch
                 | Self::Tag
                 | Self::Key
                 | Self::Rehearse
@@ -298,7 +311,7 @@ impl TopCommand {
                 .about("Pack loose objects into compressed packfiles and clean up stale files")
                 .long_about(None),
             Self::Doctor => cmd
-                .about("Inspect stranded local work, interrupted operations, and stale locks (read-only)")
+                .about("Check local environment, repository health, stranded work, and stale locks (read-only)")
                 .long_about(None),
             Self::Config => cmd
                 .about("Inspect or update repository configuration in `.ord/config`")
@@ -324,6 +337,12 @@ impl TopCommand {
             Self::Blame => cmd
                 .about("Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`)")
                 .long_about(None),
+            Self::Branch => cmd
+                .about("Create, list, move, or delete local branches")
+                .long_about(None),
+            Self::Switch => cmd
+                .about("Switch branches or detach HEAD at a revision")
+                .long_about(None),
             Self::Tag => cmd
                 .about("Create, list, or delete lightweight tags")
                 .long_about(None),
@@ -332,6 +351,9 @@ impl TopCommand {
                 .long_about(None),
             Self::Rehearse => cmd
                 .about("Rehearse integrating several candidates without changing anything")
+                .long_about(None),
+            Self::Completions => cmd
+                .about("Generate shell completion scripts for bash, zsh, fish, or powershell")
                 .long_about(None),
             Self::Bugreport => cmd
                 .about("Generate a sanitized diagnostic bundle for bug reports (read-only)")
@@ -375,6 +397,9 @@ pub(super) enum NestedChild {
     FileShow,
     FileList,
     FileSearch,
+    BranchList,
+    BranchSet,
+    BranchDelete,
     TagList,
     TagSet,
     TagDelete,
@@ -432,6 +457,9 @@ impl NestedChild {
             (TopCommand::File, "show") => Some(Self::FileShow),
             (TopCommand::File, "list") => Some(Self::FileList),
             (TopCommand::File, "search") => Some(Self::FileSearch),
+            (TopCommand::Branch, "list") => Some(Self::BranchList),
+            (TopCommand::Branch, "set") => Some(Self::BranchSet),
+            (TopCommand::Branch, "delete") => Some(Self::BranchDelete),
             (TopCommand::Tag, "list") => Some(Self::TagList),
             (TopCommand::Tag, "set") => Some(Self::TagSet),
             (TopCommand::Tag, "delete") => Some(Self::TagDelete),
@@ -494,6 +522,9 @@ impl NestedChild {
             Self::FileShow => FileShowArgs::augment_args(ClapCommand::new("show")),
             Self::FileList => FileListArgs::augment_args(ClapCommand::new("list")),
             Self::FileSearch => FileSearchArgs::augment_args(ClapCommand::new("search")),
+            Self::BranchList => BranchListArgs::augment_args(ClapCommand::new("list")),
+            Self::BranchSet => BranchSetArgs::augment_args(ClapCommand::new("set")),
+            Self::BranchDelete => BranchDeleteArgs::augment_args(ClapCommand::new("delete")),
             Self::TagList => TagListArgs::augment_args(ClapCommand::new("list")),
             Self::TagSet => TagSetArgs::augment_args(ClapCommand::new("set")),
             Self::TagDelete => TagDeleteArgs::augment_args(ClapCommand::new("delete")),
@@ -601,6 +632,15 @@ impl NestedChild {
             Self::FileSearch => Command::File(FileCommand::Search(
                 FileSearchArgs::from_arg_matches(matches)?,
             )),
+            Self::BranchList => Command::Branch(BranchCommand::List(
+                BranchListArgs::from_arg_matches(matches)?,
+            )),
+            Self::BranchSet => Command::Branch(BranchCommand::Set(
+                BranchSetArgs::from_arg_matches(matches)?,
+            )),
+            Self::BranchDelete => Command::Branch(BranchCommand::Delete(
+                BranchDeleteArgs::from_arg_matches(matches)?,
+            )),
             Self::TagList => {
                 Command::Tag(TagCommand::List(TagListArgs::from_arg_matches(matches)?))
             }
@@ -679,11 +719,14 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
         if text == "--" || text == "-h" || text == "--help" || text == "-V" || text == "--version" {
             return None;
         }
-        if matches!(text, "--no-pager" | "-q" | "--quiet") {
+        if matches!(text, "--no-pager" | "-q" | "--quiet" | "-v" | "--verbose") {
             idx = idx.saturating_add(1);
             continue;
         }
-        if matches!(text, "-C" | "-R" | "--repository" | "--color" | "--time") {
+        if matches!(
+            text,
+            "-C" | "-R" | "--repository" | "--color" | "--time" | "--lock-timeout"
+        ) {
             let next = args.get(idx.saturating_add(1))?;
             if is_hyphen_prefixed(next) {
                 return None;
@@ -695,6 +738,7 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
             .strip_prefix("--repository=")
             .or_else(|| text.strip_prefix("--color="))
             .or_else(|| text.strip_prefix("--time="))
+            .or_else(|| text.strip_prefix("--lock-timeout="))
         {
             let _ = rest;
             idx = idx.saturating_add(1);
@@ -806,6 +850,10 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
             TopCommand::Blame => FileAnnotateArgs::augment_args(base),
+            TopCommand::Branch => BranchCommand::augment_subcommands(
+                base.subcommand_required(true).arg_required_else_help(true),
+            ),
+            TopCommand::Switch => SwitchArgs::augment_args(base),
             TopCommand::Tag => TagCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
@@ -815,6 +863,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Rehearse => RehearseCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Completions => CompletionsArgs::augment_args(base),
             TopCommand::Bugreport => BugreportArgs::augment_args(base),
         }
     };
@@ -885,9 +934,14 @@ fn extract_top_command(
         TopCommand::Git => Command::Git(GitCommand::from_arg_matches(sub_matches)?),
         TopCommand::File => Command::File(FileCommand::from_arg_matches(sub_matches)?),
         TopCommand::Blame => Command::Blame(FileAnnotateArgs::from_arg_matches(sub_matches)?),
+        TopCommand::Branch => Command::Branch(BranchCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Switch => Command::Switch(SwitchArgs::from_arg_matches(sub_matches)?),
         TopCommand::Tag => Command::Tag(TagCommand::from_arg_matches(sub_matches)?),
         TopCommand::Key => Command::Key(KeyCommand::from_arg_matches(sub_matches)?),
         TopCommand::Rehearse => Command::Rehearse(RehearseCommand::from_arg_matches(sub_matches)?),
+        TopCommand::Completions => {
+            Command::Completions(CompletionsArgs::from_arg_matches(sub_matches)?)
+        }
         TopCommand::Bugreport => Command::Bugreport(BugreportArgs::from_arg_matches(sub_matches)?),
     };
     Ok(Some(command))

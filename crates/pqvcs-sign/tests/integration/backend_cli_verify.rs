@@ -83,6 +83,17 @@ fn assert_setup_error(out: &Output, reason: &str) {
 }
 
 #[test]
+fn success_prints_length_zero_for_empty_artifact() {
+    let s = signed(Profile::Default, "empty.bin", b"", &[]);
+    let out = s.verify("empty.bin", &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    let digest = format!("sha384:{}", hex::encode(HashAlgorithm::Sha384.digest(b"")));
+    let expected_head = format!("verified empty.bin\n  digest     {digest}\n  length     0\n");
+    assert!(text.starts_with(&expected_head), "{text}");
+}
+
+#[test]
 fn success_prints_digest_key_profile_statement_and_labelled_claims() {
     let s = signed(
         Profile::Default,
@@ -103,7 +114,7 @@ fn success_prints_digest_key_profile_statement_and_labelled_claims() {
         "pqvcs-interim-MLDSA87-ECDSA-P384-SHA512"
     };
     let expected_head = format!(
-        "verified app.tar.gz\n  digest     {digest}\n  key        {}\n  profile    default ({alg})\n  \
+        "verified app.tar.gz\n  digest     {digest}\n  length     5\n  key        {}\n  profile    default ({alg})\n  \
          statement  sha384:",
         s.key_id
     );
@@ -228,6 +239,7 @@ fn a_missing_signature_file_is_rejected() {
 #[test]
 fn sig_names_another_signature_file() {
     let s = signed(Profile::Strict, "a", b"a", &[]);
+    #[allow(clippy::disallowed_methods)]
     std::fs::rename(s.tool.dir().join("a.pqsig"), s.tool.dir().join("elsewhere")).unwrap();
     let out = s.verify("a", &["--sig", "elsewhere"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -237,7 +249,9 @@ fn sig_names_another_signature_file() {
 fn a_renamed_file_is_rejected_unless_name_is_given() {
     let s = signed(Profile::Strict, "app-1.0.zip", b"old release", &[]);
     let dir = s.tool.dir();
+    #[allow(clippy::disallowed_methods)]
     std::fs::rename(dir.join("app-1.0.zip"), dir.join("app-2.0.zip")).unwrap();
+    #[allow(clippy::disallowed_methods)]
     std::fs::rename(dir.join("app-1.0.zip.pqsig"), dir.join("app-2.0.zip.pqsig")).unwrap();
     assert_not_verified(&s.verify("app-2.0.zip", &[]), "name mismatch");
     let out = s.verify("app-2.0.zip", &["--name", "app-1.0.zip"]);

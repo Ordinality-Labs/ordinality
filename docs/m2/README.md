@@ -107,7 +107,7 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 - `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord apply --check`, `ord apply --dry-run`, and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
-`ord version`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (the latter two can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
+`ord version`, `ord completions`, `ord doctor`, `ord proof show`, `ord proof verify`, and `ord proof protect` do not require a repository write lock (`ord doctor` reads a repository read-only when present, and `ord proof verify` and `ord proof protect` can read an explicit `--repo` or `--object-root` read-only without modifying repository state).
 
 Commands can run in a subdirectory. `ord` walks upward until it finds the nearest `.ord` directory.
 
@@ -168,6 +168,7 @@ Human-readable output is for people and may change between releases. Machine con
 The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 
 - `ord version --json`: positive product and binary identification;
+- `ord doctor --json`: environment, device key store, preferences, Git binary/colocation, and read-only repository health checks;
 - `ord status --json`: working-copy status, changed paths, conflicts, rescues, warnings, and colocated Git state;
 - `ord diff --json`: read-only line-level unified diffs or per-file stats between revisions or for the live working copy (`from`, `to`, `files`, `summary`);
 - `ord verify --json`: verification counts, signer kinds and operation-log tail state;
@@ -233,6 +234,13 @@ Every command accepts these global options before or after the subcommand:
 - `--time <format>`: timestamp format for human-readable output: `relative` (human-friendly relative ages such as `5m ago`, `3h ago`, or `YYYY-MM-DD`) or `utc` (exact UTC RFC 3339 timestamps `YYYY-MM-DDTHH:MM:SSZ`). Defaults to `relative` on interactive terminals and `utc` when output is redirected.
 
 Passing both `-C` and `-R`/`--repository` is a usage error (exit status `2`).
+
+Every command also accepts mutually exclusive verbosity flags:
+
+- `-q` / `--quiet`: suppress non-error warnings and advisory output.
+- `-v` / `--verbose`: emit additional diagnostic context on standard error.
+
+Passing both `-q`/`--quiet` and `-v`/`--verbose` is a usage error (exit status `2`).
 
 ### `ord init [--git | --no-git] [--strict] [--sha512] [<directory>]`
 
@@ -769,7 +777,7 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `git_hooks`: resets to `false`;
   - `git_pre_push_hook`: resets to `false`.
 
-Layered user preferences (`core.editor`, `merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`, `agent.default_name`, `agent.default_hours`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`core.editor`, `merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`, `user.name`, `user.email`, `agent.default_name`, `agent.default_hours`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 Subcommands:
 
@@ -818,16 +826,18 @@ See [What `verify` proves](#what-verify-proves).
 
 ### `ord doctor [--json]`
 
-Runs a strictly read-only, non-blocking diagnostic scan across the repository and reports any stranded local work or active recovery markers without acquiring an exclusive write lock, taking a snapshot, or modifying `.ord`:
+Runs strictly read-only, non-blocking environment and repository health checks without acquiring an exclusive write lock, taking a snapshot, or modifying `.ord` (works both inside and outside an `.ord` repository):
 
-- Dead agent runs (`dead_agent_run`) whose `RUN_START` is open while `.ord/runs/<run>/active` is not locked;
-- Unsaved working-copy edits (`unsaved_files`) scanned through an ephemeral in-memory overlay;
-- Unpublished revisions (`unpublished_revision`) not reachable from exported Git refs or current Views;
-- Interrupted checkouts (`interrupted_checkout`, `.ord/checkout-pending`) and interrupted Git exports (`interrupted_git_export`, `.ord/git/export-pending`);
-- Parked Git commits (`parked_git_commit`) under `parked:<branch>:<n>` or `refs/ord/parked/...`;
-- Contended or stale locks and missing, moved, or foreign workspace roots (`stale_lock_or_root`).
+- Environment checks: `keystore` (device key store path via `PQVCS_KEY_DIR` or platform default), `repository` (read-only repository discovery, key store outside repo, and operation index health, or informational status outside a repository), `preferences` (user-global and repository-local preference validation plus `user.name`/`user.email` status), and `git` (Git binary availability and colocation status).
+- Repository orphan scan (when inside an `.ord` repository):
+  - Dead agent runs (`dead_agent_run`) whose `RUN_START` is open while `.ord/runs/<run>/active` is not locked;
+  - Unsaved working-copy edits (`unsaved_files`) scanned through an ephemeral in-memory overlay;
+  - Unpublished revisions (`unpublished_revision`) not reachable from exported Git refs or current Views;
+  - Interrupted checkouts (`interrupted_checkout`, `.ord/checkout-pending`) and interrupted Git exports (`interrupted_git_export`, `.ord/git/export-pending`);
+  - Parked Git commits (`parked_git_commit`) under `parked:<branch>:<n>` or `refs/ord/parked/...`;
+  - Contended or stale locks and missing, moved, or foreign workspace roots (`stale_lock_or_root`).
 
-Each reported item includes whether it is reachable elsewhere (`reachable_elsewhere` and `reachability_locations`), whether it blocks `ord gc`, and the exact forward-op recovery command to run next. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"doctor"`, payload schema `"ordinality.doctor.v1"`).
+Each reported orphan item includes whether it is reachable elsewhere (`reachable_elsewhere` and `reachability_locations`), whether it blocks `ord gc`, and the exact forward-op recovery command to run next. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"doctor"`, payload schema `"ordinality.doctor.v1"`) with `healthy`, `in_repository`, `checks`, and (inside a repository) `blocking_gc`, `root`, `colocated`, `counts`, and `orphans`.
 
 ### `ord gc [--dry-run] [--keep-discarded-days <days>] [--force] [--json]`
 
@@ -848,6 +858,18 @@ Identifies this binary as Ordinality's `ord` without opening or locking a reposi
 
 - Without `--json`, prints `ord <version> (Ordinality)`.
 - With `--json`, emits an `ordinality.cli.v1` JSON envelope containing `product`, `binary`, `version`, and `package`. Installers use this interface to avoid overwriting unrelated `ord` binaries on `PATH`.
+
+### `ord completions <bash | zsh | fish | powershell>`
+
+Generates a shell completion script for `ord` on standard output without opening or requiring a repository.
+
+Supported shells: `bash`, `zsh`, `fish`, and `powershell`.
+
+Example:
+
+```console
+ord completions bash > ~/.local/share/bash-completion/completions/ord
+```
 
 ### `ord file <annotate | show | list | search>`
 
@@ -881,6 +903,29 @@ Subcommands:
 - `ord tag delete <name>`: opens with an exclusive write lock (`LockMode::Write`), removes an existing tag from the current view, records a signed `tag` operation, and syncs with colocated Git `refs/tags/*`.
 
 Tags can be referenced in revsets by exact name (when a branch and tag share a name, the branch takes precedence) or unambiguously as `tag:<name>`. `ord log` displays tag badges alongside branch badges.
+
+### `ord branch <list | set | delete>`
+
+Creates, lists, moves, or deletes local named branches stored in the repository view and synced with colocated Git `refs/heads/*`.
+
+Subcommands:
+
+- `ord branch list [--json]`: opens the repository with a shared read lock (`LockMode::Read`), takes no snapshot, and lists all local branches in the current view, marking the active branch (from local `.ord/head` or colocated Git `HEAD`) with `*`. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"branch list"`) with `data.active_branch` and `data.branches`.
+- `ord branch set <name> [-r <revision> | --revision <revision>] [-f | --force] [--json]`: opens with an exclusive write lock (`LockMode::Write`) and creates or moves a local branch pointing to a saved revision (defaults to `@-`; pointing a branch at the working-copy change `@` is refused). `<name>` must be a valid Git ref name under `refs/heads/`, cannot begin with `-`, cannot be `@` or `HEAD`, and cannot collide as a path prefix with an existing branch (for example `feat` and `feat/a`). Pass `-f` / `--force` to move an existing branch. Records a signed operation and syncs with colocated Git `refs/heads/*`.
+- `ord branch delete <name> [-f | --force] [--json]`: opens with an exclusive write lock (`LockMode::Write`), removes an existing branch from the current view, records a signed operation, and syncs with colocated Git `refs/heads/*`. Deleting the currently active branch is refused unless `-f` / `--force` is passed (which detaches local `.ord/head`).
+
+### `ord switch <target> [-c | --create] [--detach] [-r <revision>] [-n | --dry-run] [-f | --force] [--json]`
+
+Switches the active local branch (tracked in local-only `.ord/head`) or detaches `HEAD` at a revision, snapshotting working-copy changes first, materializing the target tree crash-safely, creating a new working-copy change parented on the target revision, and syncing colocated Git `HEAD` in one step.
+
+- `ord switch <branch>`: switches to an existing local branch `<branch>` and attaches `.ord/head` (and colocated Git `HEAD`) to it.
+- `ord switch -c <branch> [-r <revision> | --revision <revision>]` (or `--create`): creates a new local branch `<branch>` at `<revision>` (defaults to `@-`; `@` is refused) and switches to it.
+- `ord switch --detach [<revision>]`: detaches `.ord/head` (and colocated Git `HEAD`) at `<revision>` (defaults to `@-`; `@` is refused).
+- `-n` / `--dry-run`: previews the planned branch, HEAD, and working-copy changes under a shared read lock without mutating `.ord/`, `.git/`, or the working copy.
+- `-f` / `--force`: allows switching during an active Git merge or rebase (otherwise refused).
+- `--json`: emits the `ordinality.cli.v1` envelope (`"command":"switch"`).
+
+Subsequent `ord save` commands advance the active branch recorded in `.ord/head` (or leave HEAD detached when detached), and `ord undo` / `ord redo` reconcile `.ord/head` against the restored view.
 
 ### `ord key <export | list | label | trust | untrust>`
 

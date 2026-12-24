@@ -5,7 +5,9 @@ pub mod abandon;
 pub mod agent;
 pub mod apply;
 pub(crate) mod auto_pack;
+pub mod branch;
 pub(crate) mod bugreport;
+pub(crate) mod completions;
 pub(crate) mod config;
 pub mod describe;
 pub mod diff;
@@ -53,9 +55,12 @@ pub mod show;
 pub mod split;
 pub mod squash;
 pub mod status;
+pub mod switch;
 pub mod tag;
 pub(crate) use crate::tree_path;
 pub mod undo;
+pub(crate) mod undo_engine;
+pub(crate) mod undo_revision;
 pub mod undo_run;
 pub(crate) mod undo_selective;
 pub mod verify;
@@ -69,6 +74,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_core::keys::{
+    signer_with_credentials, AgentCredentials, LazySigner, Signer, SignerProvider,
+};
+use pqvcs_cli_git::git::binary::{override_executable, GitExecutableGuard};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -83,16 +92,18 @@ use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync::ExportSummary;
 use crate::git::GitUnavailablePolicy;
-use crate::keys::SignerProvider;
 use crate::ops::OpIndex;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
-use crate::repo::Repo;
+use std::time::Duration;
+
+use crate::repo::{LockMode, Repo};
 use crate::term::Presentation;
 use crate::wc;
 use crate::wc::scan::SnapshotReport;
 
-/// Explicit directory context for running an `ord` command without mutating the
-/// process working directory (`std::env::set_current_dir`).
+/// Explicit directory, key-store, agent-credential, and Git-executable context
+/// for running an `ord` command without mutating the process working directory
+/// (`std::env::set_current_dir`) or process-global environment variables.
 ///
 /// - Default (neither `-C` nor `-R`): `repo_dir` and `external_dir` both equal
 ///   the caller's current directory; child commands inherit the caller's cwd.
@@ -105,13 +116,22 @@ use crate::wc::scan::SnapshotReport;
 ///   while preserving the caller's current directory for external paths (such
 ///   as proof bundle outputs and `PQVCS_KEY_DIR`) and `ord agent` child
 ///   working directory.
+/// - Key store, agent credentials, and Git executable default to `None`, which
+///   falls back to [`KeyStore::device_default`], process-global `ORD_AGENT_RUN`
+///   / `ORD_AGENT_KEY`, and `ORD_GIT` / `PATH` lookup. Explicit agent
+///   credentials are redacted in `Debug` output and keep secret key text in
+///   [`zeroize::Zeroizing`] buffers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunContext {
     repo_dir: PathBuf,
     external_dir: PathBuf,
     child_dir: Option<PathBuf>,
     presentation: Presentation,
+    lock_timeout: Option<Duration>,
+    command_label: Option<&'static str>,
     key_store_dir: Option<PathBuf>,
+    agent_credentials: Option<AgentCredentials>,
+    git_executable: Option<PathBuf>,
 }
 
 impl RunContext {
@@ -166,7 +186,11 @@ impl RunContext {
                 external_dir: effective.clone(),
                 child_dir: Some(effective),
                 presentation: Presentation::plain(),
+                lock_timeout: None,
+                command_label: None,
                 key_store_dir: None,
+                agent_credentials: None,
+                git_executable: None,
             });
         }
         if let Some(repo_path) = repository {
@@ -185,7 +209,11 @@ impl RunContext {
                 external_dir: caller_abs,
                 child_dir: None,
                 presentation: Presentation::plain(),
+                lock_timeout: None,
+                command_label: None,
                 key_store_dir: None,
+                agent_credentials: None,
+                git_executable: None,
             });
         }
         Ok(Self {
@@ -193,7 +221,11 @@ impl RunContext {
             external_dir: caller_abs,
             child_dir: None,
             presentation: Presentation::plain(),
+            lock_timeout: None,
+            command_label: None,
             key_store_dir: None,
+            agent_credentials: None,
+            git_executable: None,
         })
     }
 
@@ -239,10 +271,45 @@ impl RunContext {
         self.presentation
     }
 
+    /// Attaches an optional CLI `--lock-timeout` override to this run context.
+    pub const fn with_lock_timeout(mut self, lock_timeout: Option<Duration>) -> Self {
+        self.lock_timeout = lock_timeout;
+        self
+    }
+
+    /// CLI `--lock-timeout` override, if provided.
+    pub const fn lock_timeout(&self) -> Option<Duration> {
+        self.lock_timeout
+    }
+
+    /// Attaches the invoked CLI command label (recorded in `.ord/lock.info` on write locks).
+    pub const fn with_command_label(mut self, label: &'static str) -> Self {
+        self.command_label = Some(label);
+        self
+    }
+
+    /// Invoked CLI command label, if attached.
+    pub const fn command_label(&self) -> Option<&'static str> {
+        self.command_label
+    }
+
+    /// Opens the repository at [`Self::repo_dir`] using this context's lock
+    /// timeout override and command label.
+    pub fn open_repo(&self, mode: LockMode) -> Result<Repo, CliError> {
+        Repo::open_with_options(self.repo_dir(), mode, self.lock_timeout, self.command_label)
+    }
+
     /// Attaches an explicit device key-store directory, bypassing
     /// [`KeyStore::device_default`] environment lookup.
     pub fn with_key_store_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.key_store_dir = Some(dir.into());
+        self
+    }
+
+    /// Attaches an explicit [`KeyStore`] by recording its directory, bypassing
+    /// [`KeyStore::device_default`] environment lookup.
+    pub fn with_key_store(mut self, store: &KeyStore) -> Self {
+        self.key_store_dir = Some(store.dir().to_path_buf());
         self
     }
 
@@ -259,6 +326,72 @@ impl RunContext {
             Some(dir) => Ok(KeyStore::file(dir.clone())),
             None => Ok(KeyStore::device_default()?),
         }
+    }
+    /// Attaches explicit agent credentials, bypassing process-global
+    /// `ORD_AGENT_RUN` and `ORD_AGENT_KEY` environment lookup.
+    pub fn with_agent_credentials(mut self, credentials: AgentCredentials) -> Self {
+        self.agent_credentials = Some(credentials);
+        self
+    }
+
+    /// Forces device-only signing for this run context, ignoring any
+    /// process-global `ORD_AGENT_RUN` or `ORD_AGENT_KEY` environment variables.
+    pub fn without_agent_credentials(self) -> Self {
+        self.with_agent_credentials(AgentCredentials::device_only())
+    }
+
+    /// Explicit agent-credential override, if configured.
+    pub fn agent_credentials(&self) -> Option<&AgentCredentials> {
+        self.agent_credentials.as_ref()
+    }
+
+    /// Returns whether this run context is inside an agent run, consulting
+    /// explicit [`Self::agent_credentials`] when set and falling back to
+    /// `ORD_AGENT_RUN` / `ORD_AGENT_KEY` environment variables otherwise.
+    pub(crate) fn in_agent_run(&self) -> bool {
+        match &self.agent_credentials {
+            Some(creds) => creds.has_agent_credentials(),
+            None => [crate::keys::AGENT_RUN_VAR, crate::keys::AGENT_KEY_VAR]
+                .iter()
+                .any(|name| crate::env::var_os(name).is_some_and(|value| !value.is_empty())),
+        }
+    }
+
+    /// Builds a [`LazySigner`] using this run context's explicit agent
+    /// credentials when configured, falling back to process environment
+    /// variables otherwise.
+    pub fn lazy_signer<'a>(
+        &self,
+        repo: &'a Repo,
+        key_store: &'a KeyStore,
+        now: u64,
+    ) -> Result<LazySigner<'a>, CliError> {
+        LazySigner::with_credentials(repo, key_store, now, self.agent_credentials.as_ref())
+    }
+
+    /// Resolves a [`Signer`] using this run context's explicit agent
+    /// credentials when configured, falling back to process environment
+    /// variables otherwise.
+    pub fn signer(&self, repo: &Repo, key_store: &KeyStore, now: u64) -> Result<Signer, CliError> {
+        signer_with_credentials(repo, key_store, now, self.agent_credentials.as_ref())
+    }
+
+    /// Attaches an explicit Git executable path override, bypassing `ORD_GIT`
+    /// and `PATH` lookup for the duration of commands executed with this context.
+    pub fn with_git_executable(mut self, exe: impl Into<PathBuf>) -> Self {
+        self.git_executable = Some(exe.into());
+        self
+    }
+
+    /// Explicit Git executable override, if configured.
+    pub fn git_executable(&self) -> Option<&Path> {
+        self.git_executable.as_deref()
+    }
+
+    /// Installs a thread-local Git executable override guard for this context's
+    /// [`Self::git_executable`], returning `None` when no override is configured.
+    pub fn scope_git_executable(&self) -> Option<GitExecutableGuard> {
+        self.git_executable.clone().map(override_executable)
     }
 }
 
@@ -388,6 +521,21 @@ pub fn prepare(
 ) -> Result<(SnapshotReport, BridgeContext), CliError> {
     let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
     let report = wc::scan::snapshot_with_context(repo, idx, signer, include, &mut ctx)?;
+    Ok((report, ctx))
+}
+
+/// Same pre-command preparation as [`prepare`], tailored for `ord status`:
+/// skips the snapshot's `portability_warnings` pass because `collect_status`
+/// computes full-repository portability warnings once over the working-copy
+/// tree.
+pub(crate) fn prepare_for_status(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    key_store: &KeyStore,
+) -> Result<(SnapshotReport, BridgeContext), CliError> {
+    let mut ctx = prepare_before_snapshot(repo, idx, signer, key_store)?;
+    let report = wc::scan::snapshot_with_context_options(repo, idx, signer, &[], &mut ctx, false)?;
     Ok((report, ctx))
 }
 

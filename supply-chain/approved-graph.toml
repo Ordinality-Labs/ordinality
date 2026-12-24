@@ -141,7 +141,7 @@ version = "4.6.10"
 kind = "registry"
 checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
 license = "MIT OR Apache-2.0"
-features = ["derive", "error-context", "help", "std", "usage"]
+features = ["derive", "error-context", "help", "std", "suggestions", "usage"]
 
 [[package]]
 name = "clap_builder"
@@ -149,7 +149,15 @@ version = "4.6.10"
 kind = "registry"
 checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
 license = "MIT OR Apache-2.0"
-features = ["error-context", "help", "std", "usage"]
+features = ["error-context", "help", "std", "suggestions", "usage"]
+
+[[package]]
+name = "clap_complete"
+version = "4.6.10"
+kind = "registry"
+checksum = "78ab9a1a7094014a0d0813f8e7c5a0058ad8fe6cf7475b9151364259f5a35d0f"
+license = "MIT OR Apache-2.0"
+features = ["default"]
 
 [[package]]
 name = "clap_derive"
@@ -672,14 +680,6 @@ license = "MIT OR Apache-2.0"
 features = []
 
 [[package]]
-name = "ppv-lite86"
-version = "0.2.21"
-kind = "registry"
-checksum = "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9"
-license = "MIT OR Apache-2.0"
-features = ["simd", "std"]
-
-[[package]]
 name = "pqvcs-bench"
 version = "0.1.0"
 kind = "workspace"
@@ -979,14 +979,6 @@ license = "MIT OR Apache-2.0"
 features = ["alloc", "default", "std", "std_rng", "sys_rng", "thread_rng"]
 
 [[package]]
-name = "rand_chacha"
-version = "0.10.0"
-kind = "registry"
-checksum = "3e6af7f3e25ded52c41df4e0b1af2d047e45896c2f3281792ed68a1c243daedb"
-license = "MIT OR Apache-2.0"
-features = ["default", "std"]
-
-[[package]]
 name = "rand_core"
 version = "0.10.1"
 kind = "registry"
@@ -1171,12 +1163,12 @@ license = "MIT/Apache-2.0"
 features = []
 
 [[package]]
-name = "syn"
-version = "2.0.119"
+name = "strsim"
+version = "0.11.1"
 kind = "registry"
-checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
-license = "MIT OR Apache-2.0"
-features = ["clone-impls", "default", "derive", "full", "parsing", "printing", "proc-macro"]
+checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
+license = "MIT"
+features = []
 
 [[package]]
 name = "syn"
@@ -1432,22 +1424,6 @@ version = "0.57.1"
 kind = "registry"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 license = "Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT"
-features = []
-
-[[package]]
-name = "zerocopy"
-version = "0.8.66"
-kind = "registry"
-checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
-license = "BSD-2-Clause OR Apache-2.0 OR MIT"
-features = ["simd"]
-
-[[package]]
-name = "zerocopy-derive"
-version = "0.8.66"
-kind = "registry"
-checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
-license = "BSD-2-Clause OR Apache-2.0 OR MIT"
 features = []
 
 [[package]]

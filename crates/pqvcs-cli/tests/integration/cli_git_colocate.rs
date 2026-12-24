@@ -11,6 +11,7 @@ use crate::common::fixture::Hist;
 pub(super) use crate::common::git::{git_ok, git_sync_ids, ok, ord_command, GitProbe};
 use crate::common::OrdHarness;
 
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
@@ -920,8 +921,7 @@ mod tests {
         let ord = OrdHarness::new("colocate-git-core-editor");
         ok(ord_command(&ord, &["init"]));
 
-        // Remove any config-cache written by `ord init` so we can verify
-        // read-only editor lookup does not recreate it on abort.
+        // Remove any config-cache written by `ord init` to verify read-only editor lookup.
         let cache_path = ord.work().join(".ord/git/config-cache");
         let _ = fs::remove_file(&cache_path);
         assert!(!cache_path.exists());
@@ -946,7 +946,6 @@ mod tests {
         );
         fs::write(ord.work().join("hello.txt"), b"hi\n").unwrap();
         let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
-
         let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
         let key_store = KeyStore::file(ord.key_dir());
         let args = SaveArgs {
@@ -954,10 +953,10 @@ mod tests {
             include: Vec::new(),
             allow_empty: false,
             no_verify: false,
+            verbose: false,
             json: false,
             paths: Vec::new(),
         };
-
         {
             let mut env = EnvGuard::new();
             env.set("ORD_CONFIG_HOME", helper_dir.path().as_os_str());

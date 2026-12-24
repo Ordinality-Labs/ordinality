@@ -98,10 +98,10 @@ fn exact_include_does_not_pull_in_case_clash_sibling() {
     let entries = list_dir(&root(&f)).unwrap();
     let has_both = entries
         .iter()
-        .any(|(n, _)| n.as_deref() == Some(b"Big.bin"))
+        .any(|e| e.name.as_deref() == Some(b"Big.bin"))
         && entries
             .iter()
-            .any(|(n, _)| n.as_deref() == Some(b"big.bin"));
+            .any(|e| e.name.as_deref() == Some(b"big.bin"));
     if !has_both {
         return;
     }
@@ -424,6 +424,31 @@ fn incremental_edit_and_freshness_flip_append_journal_without_base_rewrite() {
         "1-file edit journal should be small, got {jlen_after_edit}"
     );
 
+    // Ensure f000.txt is not yet fresh in the journal (on Unix with sub-second
+    // timestamps, the 1 ms fingerprint fast-path margin can already be
+    // satisfied by the time the edit snapshot finishes). Rewind the journal's
+    // written_ms to right at f000.txt's mtime via a timestamp-only delta frame
+    // so the next scan genuinely flips freshness without rewriting the base.
+    let mut after_edit = state(&f);
+    let rec = after_edit.records.get(&b"f000.txt"[..]).unwrap().clone();
+    let stale_ms = rec.mtime_ns / 1_000_000;
+    after_edit.written_ms = stale_ms;
+    assert!(!after_edit.is_fresh(&rec, rec.size, rec.mtime_ns, rec.fingerprint));
+    after_edit
+        .save_with_delta(
+            &f.repo,
+            Some(&crate::wc::state::WcStateDelta::TimestampOnly {
+                written_ms: stale_ms,
+            }),
+        )
+        .unwrap();
+    let jlen_before_flip = fs::metadata(&jpath).unwrap().len();
+    assert_eq!(
+        jlen_before_flip,
+        jlen_after_edit + 17,
+        "stale timestamp-only frame must be 17 bytes"
+    );
+
     // Wait past FAST_PATH_MARGIN_NS (2s) and run a clean scan: must append a
     // 17-byte timestamp-only delta frame with zero base rewrites and zero
     // `.ord` directory flushes (journal already exists).
@@ -439,7 +464,7 @@ fn incremental_edit_and_freshness_flip_append_journal_without_base_rewrite() {
     let jlen_after_flip = fs::metadata(&jpath).unwrap().len();
     assert_eq!(
         jlen_after_flip,
-        jlen_after_edit + 17,
+        jlen_before_flip + 17,
         "timestamp-only frame must be 17 bytes"
     );
 
@@ -788,6 +813,8 @@ fn add_excludes_uses_pre_resolved_excludes_and_falls_back_when_unset() {
     assert!(!t.contains_key("c.frominfo"));
     assert!(t.contains_key("d.keep"));
 }
+
+mod dirent_and_allocs;
 
 #[test]
 fn scan_honors_pre_resolved_excludes_file_from_git_wc_rules() {

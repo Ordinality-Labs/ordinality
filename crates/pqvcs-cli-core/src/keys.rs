@@ -26,6 +26,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
 use pqvcs_kernel::crypto::{
     default_composite_algorithm, KeyId, KeyPair, Profile, PublicKey, SecretKey, SigAlgorithm,
 };
@@ -133,6 +134,78 @@ impl SignerProvider for Signer {
     }
 }
 
+/// Explicit agent-credential override for in-process command execution.
+///
+/// Secret key text is stored in a [`Zeroizing`] buffer and redacted in
+/// [`fmt::Debug`] output (Requirement 7.9).
+#[derive(Clone, PartialEq, Eq)]
+pub enum AgentCredentials {
+    /// Explicitly sign as the device key, ignoring process-global
+    /// [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] environment variables.
+    DeviceOnly,
+    /// Explicitly sign as an agent with the supplied [`AGENT_RUN_VAR`] and
+    /// [`AGENT_KEY_VAR`] values.
+    Agent {
+        /// The `ORD_AGENT_RUN` value (32-digit hex `Run_ID`).
+        run: String,
+        /// The `ORD_AGENT_KEY` value (`Secret_Key_Text`), zeroized on drop and
+        /// never printed in [`fmt::Debug`] output.
+        key: Zeroizing<String>,
+    },
+}
+
+impl AgentCredentials {
+    /// Creates explicit agent credentials from a `Run_ID` hex string and a
+    /// zeroizing `Secret_Key_Text` buffer.
+    pub fn new(run: impl Into<String>, key: Zeroizing<String>) -> Self {
+        Self::Agent {
+            run: run.into(),
+            key,
+        }
+    }
+
+    /// Creates explicit agent credentials from string slices, immediately
+    /// storing `key` in a [`Zeroizing`] buffer.
+    pub fn from_str_pair(run: impl Into<String>, key: &str) -> Self {
+        Self::new(run, Zeroizing::new(key.to_owned()))
+    }
+
+    /// Explicitly selects the device signer and ignores process-global
+    /// `ORD_AGENT_*` environment variables.
+    pub const fn device_only() -> Self {
+        Self::DeviceOnly
+    }
+
+    /// Returns the explicit `Run_ID` string when configured for an agent run.
+    pub fn run(&self) -> Option<&str> {
+        match self {
+            Self::DeviceOnly => None,
+            Self::Agent { run, .. } => Some(run.as_str()),
+        }
+    }
+
+    /// Returns whether these explicit credentials represent an active agent run.
+    pub fn has_agent_credentials(&self) -> bool {
+        match self {
+            Self::DeviceOnly => false,
+            Self::Agent { run, key } => !run.is_empty() || !key.is_empty(),
+        }
+    }
+}
+
+impl fmt::Debug for AgentCredentials {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DeviceOnly => f.write_str("AgentCredentials::DeviceOnly"),
+            Self::Agent { run, key: _ } => f
+                .debug_struct("AgentCredentials::Agent")
+                .field("run", run)
+                .field("key", &"<redacted>")
+                .finish(),
+        }
+    }
+}
+
 enum LazySignerMode {
     Device,
     Agent {
@@ -168,7 +241,60 @@ impl<'a> LazySigner<'a> {
     /// and valid UTF-8 if set. Does not read or create the device key file or
     /// expand any cryptographic key pair until [`Self::resolve`] is called.
     pub fn new(repo: &'a Repo, store: &'a KeyStore, now: u64) -> Result<Self, CliError> {
-        Self::from_env(repo, store, now, crate::env::var_os)
+        Self::with_credentials(repo, store, now, None)
+    }
+
+    /// Like [`Self::new`], using explicit `credentials` when provided and
+    /// falling back to process-global [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`]
+    /// when `credentials` is `None`.
+    pub fn with_credentials(
+        repo: &'a Repo,
+        store: &'a KeyStore,
+        now: u64,
+        credentials: Option<&AgentCredentials>,
+    ) -> Result<Self, CliError> {
+        match credentials {
+            None => Self::from_env(repo, store, now, crate::env::var_os),
+            Some(AgentCredentials::DeviceOnly) => {
+                let verified = verify_key_store_outside_repo(repo.root(), store)?;
+                Ok(Self {
+                    repo,
+                    store,
+                    verified,
+                    now,
+                    mode: LazySignerMode::Device,
+                    resolved: OnceCell::new(),
+                })
+            }
+            Some(AgentCredentials::Agent { run, key }) => {
+                let verified = verify_key_store_outside_repo(repo.root(), store)?;
+                let mode = match (run.is_empty(), key.is_empty()) {
+                    (true, true) => LazySignerMode::Device,
+                    (false, false) => LazySignerMode::Agent {
+                        run: OsString::from(run),
+                        key_text: RefCell::new(Some(key.clone())),
+                    },
+                    (false, true) => {
+                        return Err(CliError::AgentEnv(
+                            "ORD_AGENT_RUN is set but ORD_AGENT_KEY is not",
+                        ));
+                    }
+                    (true, false) => {
+                        return Err(CliError::AgentEnv(
+                            "ORD_AGENT_KEY is set but ORD_AGENT_RUN is not",
+                        ));
+                    }
+                };
+                Ok(Self {
+                    repo,
+                    store,
+                    verified,
+                    now,
+                    mode,
+                    resolved: OnceCell::new(),
+                })
+            }
+        }
     }
 
     /// Like [`Self::new`], reading variables through `env`.
@@ -259,7 +385,42 @@ impl SignerProvider for LazySigner<'_> {
 /// [`AGENT_KEY_VAR`] are both set, else the Device_Key from `store`, created
 /// if missing. `now` is the current time in milliseconds since the Unix epoch.
 pub fn current_signer(repo: &Repo, store: &KeyStore, now: u64) -> Result<Signer, CliError> {
-    signer_from(repo, store, now, crate::env::var_os, &mut io::stderr())
+    signer_with_credentials(repo, store, now, None)
+}
+
+/// Resolves the signer using explicit `credentials` when provided, falling back
+/// to process-global [`AGENT_RUN_VAR`] and [`AGENT_KEY_VAR`] when `credentials`
+/// is `None`.
+pub fn signer_with_credentials(
+    repo: &Repo,
+    store: &KeyStore,
+    now: u64,
+    credentials: Option<&AgentCredentials>,
+) -> Result<Signer, CliError> {
+    signer_with_credentials_and_notice(repo, store, now, credentials, &mut io::stderr())
+}
+
+fn signer_with_credentials_and_notice(
+    repo: &Repo,
+    store: &KeyStore,
+    now: u64,
+    credentials: Option<&AgentCredentials>,
+    notice: &mut dyn Write,
+) -> Result<Signer, CliError> {
+    match credentials {
+        None => signer_from(repo, store, now, crate::env::var_os, notice),
+        Some(AgentCredentials::DeviceOnly) => device_signer(repo, store, notice),
+        Some(AgentCredentials::Agent { run, key }) => match (run.is_empty(), key.is_empty()) {
+            (true, true) => device_signer(repo, store, notice),
+            (false, false) => agent_signer(repo, now, &OsString::from(run), key.clone()),
+            (false, true) => Err(CliError::AgentEnv(
+                "ORD_AGENT_RUN is set but ORD_AGENT_KEY is not",
+            )),
+            (true, false) => Err(CliError::AgentEnv(
+                "ORD_AGENT_KEY is set but ORD_AGENT_RUN is not",
+            )),
+        },
+    }
 }
 
 /// [`current_signer`], reading variables through `env` and writing the
@@ -492,18 +653,15 @@ pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> 
         Err(source) => return Err(CliError::io(path, source)),
     }
 
-    let (temp, mut file) = make_temp_file(repo.dir(), "signer.tmp")?;
-    if let Err(source) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(temp, source));
-    }
-    drop(file);
-
-    if let Err(source) = fs::rename(&temp, &path) {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(path, source));
-    }
+    atomic_publish_file(
+        &path,
+        &bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix("signer.tmp")
+            .with_temp_dir(repo.dir())
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| CliError::io(err.path, err.source))?;
     match path.parent() {
         Some(dir) => flush_dir(dir),
         None => Ok(()),
@@ -559,31 +717,11 @@ pub fn publish_delegation(
         let _ = fs::remove_dir_all(&staging);
         return Err(err);
     }
-    if let Err(source) = fs::rename(&staging, &dir) {
+    if let Err(source) = rename_with_retry(&staging, &dir) {
         let _ = fs::remove_dir_all(&staging);
         return Err(CliError::io(dir, source));
     }
     flush_dir(&runs)
-}
-
-/// Creates a unique staging file in `repo_dir`.
-fn make_temp_file(repo_dir: &Path, prefix: &str) -> Result<(PathBuf, File), CliError> {
-    for _ in 0..TEMP_TRIES {
-        let random = hex::encode(ChangeId::random()?.0);
-        let path = repo_dir.join(format!("{prefix}-{}-{random}", std::process::id()));
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(CliError::io(path, source)),
-        }
-    }
-    Err(CliError::io(
-        repo_dir,
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary staging file name",
-        ),
-    ))
 }
 
 /// Creates a unique staging directory in `repo_dir`.
@@ -619,7 +757,7 @@ fn corrupt_signer(path: &Path) -> CliError {
 /// Refuses to use `store` if it resolves inside `repo_root`.
 ///
 /// The error carries display-escaped paths and a full copyable
-/// `PQVCS_KEY_DIR` setting pointing to a safe platform default outside the
+/// `ORD_KEY_DIR` setting pointing to a safe platform default outside the
 /// repository (or a placeholder when no platform default lies outside it).
 pub fn ensure_key_store_outside_repo(repo_root: &Path, store: &KeyStore) -> Result<(), CliError> {
     let cwd = std::env::current_dir().map_err(|source| CliError::Io {
@@ -648,8 +786,9 @@ fn ensure_key_store_outside_repo_in(
     ))
 }
 
-/// Platform default key-store candidates (ignoring `PQVCS_KEY_DIR`), returning
-/// the first one that resolves outside `resolved_root`.
+/// Platform default key-store candidates (ignoring `ORD_KEY_DIR` and legacy
+/// `PQVCS_KEY_DIR`), returning the first one that resolves outside
+/// `resolved_root`.
 fn safe_default_outside(
     resolved_root: &Path,
     cwd: &Path,
@@ -743,11 +882,11 @@ fn ps_single_quote(text: &str) -> String {
 fn env_setting_placeholder() -> &'static str {
     #[cfg(windows)]
     {
-        "$env:PQVCS_KEY_DIR = 'C:\\path\\outside\\repo'"
+        "$env:ORD_KEY_DIR = 'C:\\path\\outside\\repo'"
     }
     #[cfg(not(windows))]
     {
-        "export PQVCS_KEY_DIR=/path/outside/repo"
+        "export ORD_KEY_DIR=/path/outside/repo"
     }
 }
 

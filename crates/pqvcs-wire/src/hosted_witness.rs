@@ -4,12 +4,11 @@ use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
-use aws_lc_rs::digest;
-
 use crate::error::StorageFailure;
 use crate::rec_codec::{
     put_b, put_n, put_u64, HashAlg, Reader, RecordError, RecordErrorKind, TypedId,
 };
+use crate::sha384;
 
 /// Maximum client-selected witness request ID bytes.
 pub const MAX_WITNESS_REQUEST_ID_BYTES: usize = 128;
@@ -42,13 +41,6 @@ pub const RECEIPT_TAG: &[u8] = b"pqvcs/hosted-witness/receipt/v1\0";
 pub const MAX_REQUEST_BYTES: usize = 16_384;
 #[doc(hidden)]
 pub const MAX_RECEIPT_BYTES: usize = 1_048_576;
-
-fn sha384(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
 
 fn put_typed_id(out: &mut Vec<u8>, id: &TypedId) -> Result<(), RecordError> {
     put_b(out, id.alg.name())?;

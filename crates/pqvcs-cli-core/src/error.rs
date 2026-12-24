@@ -4,9 +4,12 @@
 //! never contain key bytes or Secret_Key_Text (Requirement 7.9).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStoreError;
+
+pub use crate::diagnostic::CliDiagnostic;
 
 /// Everything an `ord` command can fail with.
 #[derive(thiserror::Error, Debug)]
@@ -40,9 +43,26 @@ pub enum CliError {
         /// Why the key cannot change after initialization.
         reason: &'static str,
     },
-    /// Another `ord` process held the repository lock for 30 seconds.
-    #[error("the repository is locked by another ord process")]
-    Locked,
+    /// Another `ord` process held the repository lock past the configured timeout.
+    #[error(
+        "{}",
+        format_locked(
+            *.waited,
+            *.holder_pid,
+            .holder_command.as_deref(),
+            *.holder_timestamp
+        )
+    )]
+    Locked {
+        /// How long this process waited before timing out.
+        waited: Duration,
+        /// PID of the process holding the write lock, if known.
+        holder_pid: Option<u32>,
+        /// Command name of the process holding the write lock, if known (raw, escaped on display).
+        holder_command: Option<String>,
+        /// Unix timestamp (seconds) when the holder acquired the lock, if known.
+        holder_timestamp: Option<u64>,
+    },
     /// A kernel operation failed.
     #[error(transparent)]
     Kernel(#[from] KernelError),
@@ -56,7 +76,7 @@ pub enum CliError {
         key_dir: String,
         /// The escaped working copy root.
         repo_root: String,
-        /// Actionable `PQVCS_KEY_DIR` setting to fix the configuration.
+        /// Actionable `ORD_KEY_DIR` setting to fix the configuration.
         guidance: String,
     },
     /// `ord save` found no change against the parent Revision.
@@ -125,6 +145,9 @@ pub enum CliError {
     /// A revset expression could not be parsed.
     #[error("invalid revset: {0}")]
     InvalidRevset(String),
+    /// A CLI log template (`-T` / `--template`) could not be parsed.
+    #[error("invalid log template: {0}")]
+    InvalidTemplate(String),
     /// A revision prefix names more than one Revision.
     #[error("ambiguous revision {prefix}: {}", .candidates.join(", "))]
     AmbiguousRevision {
@@ -150,6 +173,23 @@ pub enum CliError {
         /// The escaped path already holding a conflict.
         path: String,
     },
+    /// A path requested for `ord undo --revision` was not changed by that revision.
+    #[error("path {} was not changed by revision {revision}", crate::display::escape(.path))]
+    PathNotChangedByRevision {
+        /// The repository-relative path that was requested.
+        path: Vec<u8>,
+        /// The revision expression or ID prefix being undone.
+        revision: String,
+    },
+    /// `ord undo --revision` met an existing conflict entry it cannot nest.
+    #[error("undo --revision refused at {path}; resolve the conflict, then run 'ord save'")]
+    UndoRevisionExistingConflict {
+        /// The escaped path already holding a conflict.
+        path: String,
+    },
+    /// `ord undo --revision` could not select a valid parent for the target revision.
+    #[error("{0}")]
+    UndoRevision(String),
     /// `ord resolve` was given a path that is not currently conflicted.
     #[error("{}", format_not_conflicted(.path, .conflicted))]
     NotConflicted {
@@ -173,6 +213,12 @@ pub enum CliError {
     /// `ord tag` failed.
     #[error("{0}")]
     Tag(String),
+    /// `ord branch` failed.
+    #[error("{0}")]
+    Branch(String),
+    /// `ord switch` failed.
+    #[error("{0}")]
+    Switch(String),
     /// `ord shelve` failed.
     #[error("{0}")]
     Shelve(String),
@@ -315,6 +361,12 @@ pub enum CliError {
 }
 
 impl CliError {
+    /// Builds a structured user-facing [`CliDiagnostic`] with a plain-language
+    /// summary and optional recovery hint.
+    pub fn diagnostic(&self) -> CliDiagnostic {
+        crate::diagnostic::format_cli_diagnostic(self)
+    }
+
     /// Constructs a [`CliError::Io`] from a path-like value and underlying I/O error.
     pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
         Self::Io {
@@ -335,7 +387,7 @@ impl CliError {
             Self::Config { .. } => "invalid_config",
             Self::ConfigUnknownKey(_) => "unknown_config_key",
             Self::ConfigImmutable { .. } => "immutable_config_key",
-            Self::Locked => "locked",
+            Self::Locked { .. } => "locked",
             Self::Kernel(_) => "kernel_error",
             Self::KeyStore(_) => "key_store_error",
             Self::KeyStoreInWorkingCopy { .. } => "key_store_in_working_copy",
@@ -354,16 +406,22 @@ impl CliError {
             Self::UnknownRevision(_) => "unknown_revision",
             Self::InvalidPattern(_) => "invalid_pattern",
             Self::InvalidRevset(_) => "invalid_revset",
+            Self::InvalidTemplate(_) => "invalid_template",
             Self::AmbiguousRevision { .. } => "ambiguous_revision",
             Self::UnknownRun(_) => "unknown_run",
             Self::PathNotChangedByRun { .. } => "path_not_changed_by_run",
             Self::UndoRunExistingConflict { .. } => "undo_run_existing_conflict",
+            Self::PathNotChangedByRevision { .. } => "path_not_changed_by_revision",
+            Self::UndoRevisionExistingConflict { .. } => "undo_revision_existing_conflict",
+            Self::UndoRevision(_) => "undo_revision_error",
             Self::NotConflicted { .. } => "not_conflicted",
             Self::Resolve(_) => "resolve_error",
             Self::Integrate(_) => "integration_error",
             Self::Apply(_) => "apply_error",
             Self::Editor(_) => "editor_error",
             Self::Tag(_) => "tag_error",
+            Self::Branch(_) => "branch_error",
+            Self::Switch(_) => "switch_error",
             Self::Shelve(_) => "shelve_error",
             Self::Key(_) => "key_error",
             Self::UntrustedSigner { .. } => "untrusted_signer",
@@ -397,6 +455,40 @@ impl CliError {
 /// The directory that holds `path` (the path itself if it has no parent).
 fn containing_dir(path: &Path) -> &Path {
     path.parent().unwrap_or(path)
+}
+
+fn format_locked(
+    waited: Duration,
+    holder_pid: Option<u32>,
+    holder_command: Option<&str>,
+    holder_timestamp: Option<u64>,
+) -> String {
+    let waited_text = if waited < Duration::from_secs(1) {
+        format!("{}ms", waited.as_millis())
+    } else {
+        format!("{:.1}s", waited.as_secs_f64())
+    };
+    let mut holder_parts = Vec::new();
+    if let Some(pid) = holder_pid {
+        holder_parts.push(format!("pid {pid}"));
+    }
+    if let Some(cmd) = holder_command.filter(|c| !c.is_empty()) {
+        holder_parts.push(format!(
+            "command '{}'",
+            crate::display::escape(cmd.as_bytes())
+        ));
+    }
+    if let Some(ts) = holder_timestamp {
+        holder_parts.push(format!("since unix {ts}"));
+    }
+    if holder_parts.is_empty() {
+        format!("the repository is locked by another ord process (waited {waited_text})")
+    } else {
+        format!(
+            "the repository is locked by another ord process (waited {waited_text}; held by {})",
+            holder_parts.join(", ")
+        )
+    }
 }
 
 fn format_not_conflicted(path: &str, conflicted: &[String]) -> String {
@@ -590,6 +682,38 @@ mod tests {
         assert!(shown.contains("--from @-"), "{shown}");
         assert!(shown.contains("omit '--from'"), "{shown}");
         assert_eq!(err.stable_kind(), "restore_from_working_copy");
+    }
+
+    #[test]
+    fn locked_formats_wait_and_escapes_holder_command_with_stable_kind() {
+        let bare = CliError::Locked {
+            waited: Duration::from_millis(250),
+            holder_pid: None,
+            holder_command: None,
+            holder_timestamp: None,
+        };
+        assert_eq!(
+            bare.to_string(),
+            "the repository is locked by another ord process (waited 250ms)"
+        );
+        assert_eq!(bare.stable_kind(), "locked");
+
+        let rich = CliError::Locked {
+            waited: Duration::from_millis(1500),
+            holder_pid: Some(4242),
+            holder_command: Some("save\x1b[31m\n--evil".to_owned()),
+            holder_timestamp: Some(1_735_030_000),
+        };
+        let shown = rich.to_string();
+        assert!(shown.contains("waited 1.5s"), "{shown}");
+        assert!(shown.contains("pid 4242"), "{shown}");
+        assert!(
+            shown.contains("command 'save\\x1b[31m\\x0a--evil'"),
+            "{shown}"
+        );
+        assert!(shown.contains("since unix 1735030000"), "{shown}");
+        assert!(!shown.contains(['\x1b', '\n']));
+        assert_eq!(rich.stable_kind(), "locked");
     }
 
     #[test]

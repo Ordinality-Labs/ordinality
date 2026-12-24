@@ -49,7 +49,7 @@ use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
-use crate::prefs::{LayeredPreferences, LogPlaceholder, LogTemplate, PrefKey, TemplateSegment};
+use crate::prefs::{LayeredPreferences, LogTemplate, PrefKey};
 use crate::repo::{LockMode, Repo};
 use crate::revset::{self, DateBound, RevsetContext};
 use crate::term::{
@@ -61,15 +61,20 @@ use crate::wc::state::Entry;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
 mod format;
+mod template;
 mod topo;
 
+use template::LOG_AFTER_HELP;
+
 pub(crate) use format::format_stat_bar;
-use format::{
-    classify_node, collect_conflicts, empty_format_output, load_git_operations, normalize_op_type,
-    render_export_format, render_local_operation, resolve_render_options, CachedReadStore,
-    ExportInput, ObservedIdentity,
+pub(super) use format::{
+    classify_node, collect_conflicts, empty_format_output, render_export_format,
+    render_git_operation, resolve_render_options, ExportInput, GitOperationInfo,
 };
-pub(super) use format::{render_git_operation, GitOperationInfo};
+use format::{
+    load_git_operations, normalize_op_type, render_local_operation, CachedReadStore,
+    ObservedIdentity,
+};
 pub use format::{GraphStyleArg, LogFormat};
 
 use topo::{
@@ -85,6 +90,7 @@ const MAX_STAT_BLOB_BYTES: usize = 1024 * 1024;
 
 /// Arguments of `ord log`.
 #[derive(Debug, Args)]
+#[command(after_help = LOG_AFTER_HELP)]
 pub struct LogArgs {
     /// Show at most this many entries.
     #[arg(short = 'n')]
@@ -182,7 +188,7 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
     let diff_filter = DiffFilter::compile(args.pickaxe.as_deref(), args.diff_regex.as_deref())?;
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let prefs = LayeredPreferences::load(Some(repo.dir()))?;
     let paths: Vec<Vec<Vec<u8>>> = args
         .paths
@@ -255,9 +261,12 @@ pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {
             let configured_template = prefs
                 .configured_get(&PrefKey::LogTemplate)
                 .map(|(v, _)| v.to_owned());
-            match args.template.as_deref().or(configured_template.as_deref()) {
-                Some(raw) => Some(LogTemplate::parse(raw)?),
-                None => None,
+            match args.template.as_deref() {
+                Some(raw) => Some(LogTemplate::parse_cli(raw)?),
+                None => match configured_template.as_deref() {
+                    Some(raw) => Some(LogTemplate::parse(raw)?),
+                    None => None,
+                },
             }
         };
         let query = RevisionQuery {
@@ -534,6 +543,11 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// The resolved terminal presentation settings for this listing.
     pub(crate) fn presentation(&self) -> Presentation {
         self.presentation
+    }
+
+    /// Reference timestamp in milliseconds since Unix epoch for relative times.
+    pub(crate) fn now_ms(&self) -> u64 {
+        self.now_ms
     }
 
     fn get_git_object(&mut self, id: &ObjectId) -> Result<Vec<u8>, CliError> {
@@ -1065,10 +1079,22 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     continue;
                 };
                 let is_wc = working_copy == Some(id);
+                let change_u = change_id_strings
+                    .get(id)
+                    .and_then(|s| change_unique.get(s))
+                    .copied()
+                    .unwrap_or(MIN_UNIQUE_PREFIX);
+                let rev_u = rev_hex_strings
+                    .get(id)
+                    .and_then(|s| rev_unique.get(s))
+                    .copied()
+                    .unwrap_or(MIN_UNIQUE_PREFIX);
                 if let Some(template) = query.template {
                     let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
                     let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
-                    let row = self.render_template(template, id, change, branches, tags, is_wc)?;
+                    let row = self.render_template(
+                        template, id, change, branches, tags, is_wc, change_u, rev_u,
+                    )?;
                     let _ = writeln!(out, "{row}");
                 } else {
                     let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
@@ -1081,16 +1107,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     } else {
                         " ".to_owned()
                     };
-                    let change_u = change_id_strings
-                        .get(id)
-                        .and_then(|s| change_unique.get(s))
-                        .copied()
-                        .unwrap_or(MIN_UNIQUE_PREFIX);
-                    let rev_u = rev_hex_strings
-                        .get(id)
-                        .and_then(|s| rev_unique.get(s))
-                        .copied()
-                        .unwrap_or(MIN_UNIQUE_PREFIX);
                     let row = self.revision_row_with_prefixes(
                         id,
                         change,
@@ -1140,34 +1156,32 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             let branches = branch_map.get(id).map_or(&[][..], Vec::as_slice);
             let remotes = remote_map.get(id).map_or(&[][..], Vec::as_slice);
             let tags = tag_map.get(id).map_or(&[][..], Vec::as_slice);
+            let change_u = change_id_strings
+                .get(id)
+                .and_then(|s| change_unique.get(s))
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX);
+            let rev_u = rev_hex_strings
+                .get(id)
+                .and_then(|s| rev_unique.get(s))
+                .copied()
+                .unwrap_or(MIN_UNIQUE_PREFIX);
             let row = match query.template {
-                Some(template) => {
-                    self.render_template(template, id, change, branches, tags, is_wc)?
-                }
-                None => {
-                    let change_u = change_id_strings
-                        .get(id)
-                        .and_then(|s| change_unique.get(s))
-                        .copied()
-                        .unwrap_or(MIN_UNIQUE_PREFIX);
-                    let rev_u = rev_hex_strings
-                        .get(id)
-                        .and_then(|s| rev_unique.get(s))
-                        .copied()
-                        .unwrap_or(MIN_UNIQUE_PREFIX);
-                    self.revision_row_with_prefixes(
-                        id,
-                        change,
-                        RowDecorations {
-                            branches,
-                            remotes,
-                            tags,
-                            has_conflict,
-                        },
-                        change_u,
-                        rev_u,
-                    )?
-                }
+                Some(template) => self.render_template(
+                    template, id, change, branches, tags, is_wc, change_u, rev_u,
+                )?,
+                None => self.revision_row_with_prefixes(
+                    id,
+                    change,
+                    RowDecorations {
+                        branches,
+                        remotes,
+                        tags,
+                        has_conflict,
+                    },
+                    change_u,
+                    rev_u,
+                )?,
             };
             let parents = if query.reverse {
                 effective_children.get(id).cloned().unwrap_or_default()
@@ -1405,68 +1419,6 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             Some(op) => self.signer(op),
             None => "unknown signer".to_owned(),
         }
-    }
-
-    /// Renders a revision using a parsed [`LogTemplate`], escaping all
-    /// untrusted revision fields with [`crate::display::escape`].
-    fn render_template(
-        &mut self,
-        template: &LogTemplate,
-        id: &ObjectId,
-        change: &Change,
-        branches: &[String],
-        tags: &[String],
-        is_working_copy: bool,
-    ) -> Result<String, CliError> {
-        let (time, signer, raw_tag) = self.revision_origin(id, change);
-        let change_full = change.id.render();
-        let rev_full = hex::encode(id.digest());
-        let mut out = String::new();
-        for segment in template.segments() {
-            match segment {
-                TemplateSegment::Literal(lit) => out.push_str(lit),
-                TemplateSegment::Placeholder(placeholder) => match placeholder {
-                    LogPlaceholder::ChangeId => out.push_str(&change_full),
-                    LogPlaceholder::ChangeIdShort => {
-                        out.push_str(prefix(&change_full, CHANGE_PREFIX));
-                    }
-                    LogPlaceholder::Revision => out.push_str(&rev_full),
-                    LogPlaceholder::RevisionShort => {
-                        out.push_str(prefix(&rev_full, HEX_PREFIX));
-                    }
-                    LogPlaceholder::Time => out.push_str(&format_time(time)),
-                    LogPlaceholder::Signer => out.push_str(&escape(signer.as_bytes())),
-                    LogPlaceholder::Description => out.push_str(&escape(&change.description)),
-                    LogPlaceholder::Branches => out.push_str(&branches.join(", ")),
-                    LogPlaceholder::Tags => out.push_str(&tags.join(", ")),
-                    LogPlaceholder::Git => {
-                        if let Some(git) = self.ensure_git_mapping()?.git_for_revision(id) {
-                            out.push_str(&hex_prefix(git.bytes(), HEX_PREFIX));
-                        }
-                    }
-                    LogPlaceholder::GitAuthor => {
-                        if let Some(identity) = self.observed_identity(id)? {
-                            out.push_str(&escape(&identity.author));
-                        }
-                    }
-                    LogPlaceholder::GitCommitter => {
-                        if let Some(identity) = self.observed_identity(id)? {
-                            out.push_str(&escape(&identity.committer));
-                        }
-                    }
-                    LogPlaceholder::OpTag => {
-                        let trimmed = raw_tag.trim().trim_matches(['[', ']']);
-                        out.push_str(trimmed);
-                    }
-                    LogPlaceholder::WorkingCopy => {
-                        if is_working_copy {
-                            out.push('@');
-                        }
-                    }
-                },
-            }
-        }
-        Ok(out)
     }
 
     /// The time, signer and tag of a Revision: its own time, and the signer

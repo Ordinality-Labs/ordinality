@@ -67,22 +67,22 @@ pub(crate) enum ShelveCommand {
 #[derive(Debug, Args)]
 pub(crate) struct ShelvePushArgs {
     /// Name for the new local shelf.
-    pub name: String,
+    pub(crate) name: String,
     /// Optional human-readable description for the shelf.
     #[arg(short = 'm', long = "message", value_name = "TEXT")]
-    pub message: Option<String>,
+    pub(crate) message: Option<String>,
     /// Allow shelving during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
-    pub force: bool,
+    pub(crate) force: bool,
     /// Preview what would be shelved without writing a shelf or modifying the working copy.
     #[arg(short = 'n', long)]
-    pub dry_run: bool,
+    pub(crate) dry_run: bool,
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
     /// Optional paths to shelve (default: all modified paths).
     #[arg(value_name = "PATH")]
-    pub paths: Vec<PathBuf>,
+    pub(crate) paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord shelve list`.
@@ -90,17 +90,17 @@ pub(crate) struct ShelvePushArgs {
 pub(crate) struct ShelveListArgs {
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord shelve show`.
 #[derive(Debug, Args)]
 pub(crate) struct ShelveShowArgs {
     /// Name of the shelf to inspect.
-    pub name: String,
+    pub(crate) name: String,
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
-    pub stat: bool,
+    pub(crate) stat: bool,
     /// Number of unchanged context lines around each unified diff hunk.
     #[arg(
         short = 'U',
@@ -108,58 +108,58 @@ pub(crate) struct ShelveShowArgs {
         value_name = "N",
         default_value_t = DEFAULT_CONTEXT_LINES
     )]
-    pub context: usize,
+    pub(crate) context: usize,
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord shelve apply`.
 #[derive(Debug, Args)]
 pub(crate) struct ShelveApplyArgs {
     /// Name of the shelf to apply.
-    pub name: String,
+    pub(crate) name: String,
     /// Allow applying during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
-    pub force: bool,
+    pub(crate) force: bool,
     /// Preview the 3-way merge without modifying the repository or working copy.
     #[arg(short = 'n', long)]
-    pub dry_run: bool,
+    pub(crate) dry_run: bool,
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord shelve pop`.
 #[derive(Debug, Args)]
 pub(crate) struct ShelvePopArgs {
     /// Name of the shelf to pop.
-    pub name: String,
+    pub(crate) name: String,
     /// Allow popping during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
-    pub force: bool,
+    pub(crate) force: bool,
     /// Preview the 3-way merge without modifying the repository, working copy, or shelf.
     #[arg(short = 'n', long)]
-    pub dry_run: bool,
+    pub(crate) dry_run: bool,
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Arguments of `ord shelve drop`.
 #[derive(Debug, Args)]
 pub(crate) struct ShelveDropArgs {
     /// Name of the shelf to delete.
-    pub name: String,
+    pub(crate) name: String,
     /// Allow dropping during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
-    pub force: bool,
+    pub(crate) force: bool,
     /// Preview dropping the shelf without deleting the manifest.
     #[arg(short = 'n', long)]
-    pub dry_run: bool,
+    pub(crate) dry_run: bool,
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
-    pub json: bool,
+    pub(crate) json: bool,
 }
 
 /// Dispatches an `ord shelve` subcommand.
@@ -257,7 +257,7 @@ fn push(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError> {
         return push_dry_run(args, ctx);
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     if shelf_exists(&repo, &args.name)? {
         return Err(CliError::Shelve(format!(
@@ -414,7 +414,7 @@ fn push_dry_run(args: &ShelvePushArgs, ctx: &RunContext) -> Result<(), CliError>
 }
 
 fn list(args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let shelves = load_all_shelves(&repo)?;
 
     if args.json {
@@ -445,7 +445,7 @@ fn list(args: &ShelveListArgs, ctx: &RunContext) -> Result<(), CliError> {
 
 fn show(args: &ShelveShowArgs, ctx: &RunContext) -> Result<(), CliError> {
     validate_shelf_name(&args.name)?;
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let shelf = load_shelf(&repo, &args.name)?;
 
     let include_patch = !args.stat;
@@ -525,7 +525,7 @@ fn apply_or_pop(
         return apply_or_pop_dry_run(name, force, as_json, drop_on_clean, cmd_name, ctx);
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, force)?;
     let shelf = load_shelf(&repo, name)?;
 
@@ -746,7 +746,7 @@ fn apply_or_pop_dry_run(
 fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
     validate_shelf_name(&args.name)?;
     if args.dry_run {
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+        let repo = ctx.open_repo(LockMode::Read)?;
         refuse_git_in_progress(&repo, args.force)?;
         let shelf = load_shelf(&repo, &args.name)?;
         let output = if args.json {
@@ -764,7 +764,7 @@ fn drop_shelf(args: &ShelveDropArgs, ctx: &RunContext) -> Result<(), CliError> {
         return write_stdout(&output);
     }
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     // Verify the shelf exists (and report a clear error if missing).
     let _ = load_shelf(&repo, &args.name)?;

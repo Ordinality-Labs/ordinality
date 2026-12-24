@@ -188,11 +188,10 @@ fn restore_output_escapes_printed_path_names() {
     let missing = ord.run(["restore", "line\nfeed"]);
     assert_eq!(missing.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&missing.stderr);
-    assert!(
-        stderr.contains("path not found: line\\x0afeed"),
-        "stderr: {stderr}"
-    );
-    assert!(!stderr.trim_end().contains('\n'), "stderr: {stderr}");
+    let lines: Vec<&str> = stderr.lines().collect();
+    assert_eq!(lines.len(), 2, "stderr: {stderr}");
+    assert_eq!(lines[0], "ord: path not found: line\\x0afeed");
+    assert!(lines[1].starts_with("hint: "), "stderr: {stderr}");
 }
 
 #[test]
@@ -690,6 +689,64 @@ fn restore_from_working_copy_fails_on_deleted_symlink_with_parent_hint() {
     assert_eq!(
         fs::read_link(ord.work().join("link.txt")).unwrap(),
         std::path::PathBuf::from("target.txt")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_readonly_directory_fails_fast_without_marking_in_use() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+
+    struct RestoreMode(std::path::PathBuf);
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let ord = OrdHarness::shared("restore-readonly-dir-fail-fast");
+    init_repo(&ord);
+    write(&ord, "ro/a.txt", b"clean-a\n");
+    write(&ord, "ro/b.txt", b"clean-b\n");
+    save(&ord, "seed");
+
+    write(&ord, "ro/a.txt", b"dirty-a\n");
+    write(&ord, "ro/b.txt", b"dirty-b\n");
+
+    let ro_dir = ord.work().join("ro");
+    let _guard = RestoreMode(ro_dir.clone());
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let started = Instant::now();
+    let out = ord.run(["restore", "ro/a.txt", "ro/b.txt"]);
+    let elapsed = started.elapsed();
+
+    drop(_guard);
+
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "expected I/O permission failure on chmod 0555 dir, got stdout={:?} stderr={:?}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(
+        elapsed < Duration::from_millis(1_500),
+        "ord restore stalled for {elapsed:?} on read-only directory (expected fail-fast without 1.55s/path backoff)"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+    assert!(
+        stderr.contains("permission denied"),
+        "expected permission denied error, got: {stderr}"
+    );
+    assert!(
+        !stderr.contains("in use") && !stderr.contains("pending"),
+        "read-only directory failure must not be classified as pending/in-use: {stderr}"
     );
 }
 

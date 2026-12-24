@@ -53,9 +53,16 @@ use self::lazy::{
 use self::lazy::{ImportCaches, LazyCatFile, LazyParkedNumbering};
 pub use self::overlay_tree::{convert_git_tree, Converted};
 #[cfg(test)]
-use self::probe::{attribute_probe_tree, take_attribute_probe_tree_reads};
-use self::probe::{attribute_probe_tree_inner, probe_attributes, ProbeOutcome};
-pub(in crate::git) use self::probe::{probe_attributes_for_rescue, ProbeCache};
+use self::probe::{
+    attribute_probe_tree, record_conversion_dir_enter, take_attribute_probe_tree_reads,
+    take_conversion_dir_enters,
+};
+use self::probe::{
+    attribute_probe_tree_inner, probe_attributes, probe_attributes_with_filter, ProbeOutcome,
+};
+pub(in crate::git) use self::probe::{
+    probe_attributes_for_rescue, probe_attributes_for_rescue_with_filter, ProbeCache,
+};
 #[cfg(test)]
 use tree_budget::take_tree_budget_reads;
 use tree_budget::{validate_git_tree_budget, TreeBudgetCache};
@@ -625,6 +632,8 @@ impl Conversion<'_> {
         parent_ord: Option<&ObjectId>,
         ancestor_attr_changed: bool,
     ) -> Result<ConvertFrame, CliError> {
+        #[cfg(test)]
+        record_conversion_dir_enter();
         let entries = self
             .tree_cache
             .get_or_parse(self.reader, self.cfg.object_format, tree_id)?;
@@ -728,10 +737,12 @@ impl Conversion<'_> {
                                 AttrReuse::Check { parent_attrs, .. } => {
                                     if entry.mode == 0o040000 {
                                         !frame.ancestor_attr_changed
-                                            && !self.attrs.has_delegated_rules()
+                                            && !self.attrs.has_delegated_rules_in_subtree(&path)
                                     } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
                                         if !frame.ancestor_attr_changed
-                                            && !self.attrs.has_delegated_rules()
+                                            && !self
+                                                .attrs
+                                                .has_delegated_rules_for_dir(&frame.prefix)
                                         {
                                             true
                                         } else {
@@ -1398,29 +1409,32 @@ fn prepare_import(
                 } else {
                     None
                 };
-                if probe.pruned
-                    && (attrs.has_delegated_rules()
+                let dir_has_delegated = |dir: &[u8]| {
+                    attrs.has_delegated_rules_in_subtree(dir)
                         || parent_attrs
                             .as_deref()
-                            .is_some_and(Attributes::has_delegated_rules))
-                {
-                    let full_probe = probe_attributes(
+                            .is_some_and(|parent| parent.has_delegated_rules_in_subtree(dir))
+                };
+                if probe.pruned_dirs.iter().any(|dir| dir_has_delegated(dir)) {
+                    let scoped_probe = probe_attributes_with_filter(
                         repo,
                         object_store,
                         cat_file,
                         cfg.object_format,
                         &parsed.tree,
-                        None,
-                        None,
+                        parent_git_tree.as_ref(),
+                        parent_tree.as_ref(),
                         &mut caches.probe_cache,
                         &mut caches.tree_cache,
                         false,
+                        &dir_has_delegated,
                     )?;
-                    let full_attrs_tree =
-                        full_probe.tree.unwrap_or_else(|| caches.empty_tree.clone());
+                    let scoped_attrs_tree = scoped_probe
+                        .tree
+                        .unwrap_or_else(|| caches.empty_tree.clone());
                     attrs = caches
                         .attrs_loader
-                        .load_in(object_store, &full_attrs_tree)?;
+                        .load_in(object_store, &scoped_attrs_tree)?;
                 }
                 let mut conversion = Conversion {
                     repo,
@@ -1842,7 +1856,7 @@ fn import_impl(
     let sync_id = store(&batch, &sync)?;
     store(&batch, &prepared.view)?;
     batch.finish()?;
-    record(
+    let op_id = record(
         repo,
         idx,
         signer.resolve()?,
@@ -1851,6 +1865,9 @@ fn import_impl(
         std::slice::from_ref(&sync_id),
         None,
     )?;
+    if publish.is_none() && baseline.is_none() {
+        reconcile_local_head_after_import(repo, &op_id, &state.head, &prepared.view)?;
+    }
     if let Some(wc_state) = prepared.wc_state {
         wc_state.save(repo)?;
         if let Some(ctx) = ctx.as_deref_mut() {
@@ -1878,6 +1895,34 @@ fn outcome_to_summary(outcome: ImportOutcome) -> ImportSummary {
         },
         ImportOutcome::Synced(_, summary) => summary,
     }
+}
+
+fn reconcile_local_head_after_import(
+    repo: &Repo,
+    op_id: &ObjectId,
+    git_head: &HeadState,
+    view: &View,
+) -> Result<(), CliError> {
+    use pqvcs_cli_core::head::{self, LocalHead};
+
+    let Some(current) = head::read(repo)? else {
+        return Ok(());
+    };
+    let desired = match git_head {
+        HeadState::Attached(ref_name) => match branch_for_ref(ref_name) {
+            Some(branch) if view.branch(&branch).is_some() => LocalHead::Attached(branch),
+            _ => LocalHead::Detached,
+        },
+        HeadState::Detached(_) => LocalHead::Detached,
+        HeadState::Unborn(ref_name) => match branch_for_ref(ref_name) {
+            Some(branch) => LocalHead::Attached(branch),
+            None => LocalHead::Detached,
+        },
+    };
+    if current != desired {
+        head::write_transition(repo, op_id, Some(current), &desired)?;
+    }
+    Ok(())
 }
 
 /// Imports Git-side changes using the command's signer.
