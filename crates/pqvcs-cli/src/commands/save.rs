@@ -119,7 +119,7 @@ fn save_with_terminal(
         && is_terminal
     {
         let (editor_spec, template, repo_dir, repo_root, config, colocated, signer_kind, pre_scan) = {
-            let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+            let repo = ctx.open_repo(LockMode::Read)?;
             let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
             if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
@@ -245,7 +245,7 @@ fn save_with_terminal(
             (final_message, draft_guard, hooks_ran)
         };
         let pre_editor_scan = (!hooks_ran).then_some(pre_scan);
-        let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let repo = ctx.open_repo(LockMode::Write)?;
         (
             Some(final_message),
             repo,
@@ -254,7 +254,7 @@ fn save_with_terminal(
             pre_editor_scan,
         )
     } else {
-        let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+        let mut repo = ctx.open_repo(LockMode::Write)?;
         let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
         let mut resolved_message = args.message.clone();
         if args.no_verify {
@@ -290,7 +290,7 @@ fn save_with_terminal(
                 if !final_msg.is_empty() || resolved_message.is_some() {
                     resolved_message = Some(final_msg);
                 }
-                repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+                repo = ctx.open_repo(LockMode::Write)?;
             }
         }
         (resolved_message, repo, None, signer_kind, None)

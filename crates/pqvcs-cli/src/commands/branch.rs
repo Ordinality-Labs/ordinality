@@ -152,7 +152,7 @@ pub(crate) fn effective_active_branch(
 }
 
 fn list(_args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let view = match idx.current_view() {
         Some(view_id) => Some(load_view(repo.store(), view_id)?),
@@ -224,7 +224,7 @@ fn list(_args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
 fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
     validate_branch_name(&args.name)?;
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
@@ -327,7 +327,7 @@ fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;

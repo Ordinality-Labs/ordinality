@@ -130,7 +130,7 @@ pub fn gc(args: &GcArgs, ctx: &RunContext) -> Result<(), CliError> {
     } else {
         LockMode::Write
     };
-    let repo = Repo::open(ctx.repo_dir(), lock_mode)?;
+    let repo = ctx.open_repo(lock_mode)?;
     let summary = gc_repo_with_key_store(&repo, args, SystemClock.now(), ctx.key_store_dir())?;
     if ctx.is_json() {
         crate::term::print_direct(&json::success("gc", summary_json(&summary)))?;

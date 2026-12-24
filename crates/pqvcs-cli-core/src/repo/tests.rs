@@ -2,6 +2,7 @@
 use super::owner_tests::{current_token_is_admin_member, owner_sid_is};
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 /// A temporary directory, removed on drop (no `tempfile` crate is pinned).
 pub(super) struct TestDir(pub(super) PathBuf);
@@ -44,6 +45,7 @@ fn sample() -> Config {
         git_hooks: false,
         git_pre_push_hook: false,
         hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
+        lock_timeout_ms: None,
         auto_pack_loose_objects: DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
         auto_pack_loose_bytes: DEFAULT_AUTO_PACK_LOOSE_BYTES,
     }
@@ -198,9 +200,13 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
     let inner = dir.0.join("inner");
     fs::create_dir(&inner).unwrap();
     let uid = rustix::process::geteuid().as_raw().wrapping_add(1);
-    let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, meta| {
-        require_owner(path, meta, uid)
-    });
+    let result = Repo::open_checked(
+        &inner,
+        LockMode::Write,
+        Some(Duration::ZERO),
+        None,
+        |path, meta| require_owner(path, meta, uid),
+    );
     assert!(matches!(
         result,
         Err(CliError::Io { path, source })
@@ -217,9 +223,13 @@ fn discovery_refuses_a_parent_repository_owned_by_another_user() {
     fs::create_dir(&inner).unwrap();
     let wrong_user = wrong_user_sid();
     let mut checker = WindowsOwnerChecker::new(wrong_user);
-    let result = Repo::open_checked(&inner, LockMode::Write, Duration::ZERO, |path, file| {
-        checker.check_handle(path, file)
-    });
+    let result = Repo::open_checked(
+        &inner,
+        LockMode::Write,
+        Some(Duration::ZERO),
+        None,
+        |path, file| checker.check_handle(path, file),
+    );
     assert!(matches!(
         result,
         Err(CliError::Io { path, source })
@@ -296,9 +306,15 @@ fn init_assigns_the_current_user_as_metadata_owner() {
 
 #[test]
 fn lock_wait_defaults_to_30_seconds_and_the_test_variable_shortens_it() {
-    assert_eq!(lock_wait(None), Duration::from_secs(30));
-    assert_eq!(lock_wait(Some("x")), Duration::from_secs(30));
-    assert_eq!(lock_wait(Some("1500")), Duration::from_millis(1500));
+    assert_eq!(resolve_lock_wait(None, None, None), Duration::from_secs(30));
+    assert_eq!(
+        resolve_lock_wait(None, Some("x"), None),
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        resolve_lock_wait(None, Some("1500"), None),
+        Duration::from_millis(1500)
+    );
 }
 
 #[test]
@@ -383,15 +399,15 @@ fn a_second_writer_gives_up_with_locked_and_readers_share() {
     let dir = TestDir::new();
     let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let wait = Duration::from_millis(30);
-    let started = Instant::now();
+    let started = std::time::Instant::now();
     assert!(matches!(
         Repo::open_with(&dir.0, LockMode::Write, wait),
-        Err(CliError::Locked)
+        Err(CliError::Locked { .. })
     ));
     assert!(started.elapsed() >= wait);
     assert!(matches!(
         Repo::open_with(&dir.0, LockMode::Read, wait),
-        Err(CliError::Locked)
+        Err(CliError::Locked { .. })
     ));
     drop(writer);
 
@@ -399,7 +415,7 @@ fn a_second_writer_gives_up_with_locked_and_readers_share() {
     let r2 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
     assert!(matches!(
         Repo::open_with(&dir.0, LockMode::Write, wait),
-        Err(CliError::Locked)
+        Err(CliError::Locked { .. })
     ));
     drop((r1, r2));
     assert!(Repo::open_with(&dir.0, LockMode::Write, wait).is_ok());
@@ -757,10 +773,16 @@ fn discover_dir_nested_and_non_repo_skips_owner_check_when_absent() {
     );
 
     let mut open_owner_checks = 0usize;
-    let opened = Repo::open_checked(&nested_no_repo, LockMode::Read, Duration::ZERO, |_, _| {
-        open_owner_checks += 1;
-        Ok(())
-    });
+    let opened = Repo::open_checked(
+        &nested_no_repo,
+        LockMode::Read,
+        Some(Duration::ZERO),
+        None,
+        |_, _| {
+            open_owner_checks += 1;
+            Ok(())
+        },
+    );
     assert!(matches!(opened, Err(CliError::NoRepository)));
     assert_eq!(
         open_owner_checks, 0,

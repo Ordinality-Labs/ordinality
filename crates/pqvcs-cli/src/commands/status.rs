@@ -83,7 +83,7 @@ fn status_with_output(
         return status_read_only(ctx, emit);
     }
     let is_json = ctx.is_json();
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let (mut idx, open_report) = OpIndex::open(&repo)?;
     let mut warnings = Vec::new();
     if open_report.discarded_tail_bytes != 0 {
@@ -145,7 +145,7 @@ fn status_read_only(
     mut emit: impl FnMut(&str) -> Result<(), CliError>,
 ) -> Result<(), CliError> {
     let is_json = ctx.is_json();
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = open_index_read_only(&repo)?;
     let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
     let scan = scan::scan_revision_with_store(&repo, &idx, &[], &overlay)?;

@@ -4,6 +4,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args, CommandFactory, Parser, Subcommand};
@@ -210,6 +211,14 @@ struct GlobalArgs {
     /// Write one minified JSON envelope (`ordinality.cli.v1`) instead of human prose.
     #[arg(long = "json", global = true, help_heading = "Global Options")]
     json: bool,
+    /// Maximum time to wait for the repository lock (e.g. 500ms, 10s, 2m, or milliseconds).
+    #[arg(
+        long = "lock-timeout",
+        value_name = "DURATION",
+        value_parser = parse_lock_timeout,
+        global = true
+    )]
+    lock_timeout: Option<Duration>,
     /// Suppress human-readable output on success and non-error warnings.
     #[arg(
         short = 'q',
@@ -228,6 +237,40 @@ struct GlobalArgs {
         help_heading = "Global Options"
     )]
     verbose: bool,
+}
+
+fn parse_lock_timeout(raw: &str) -> Result<Duration, String> {
+    if raw.is_empty() {
+        return Err("lock timeout cannot be empty".to_owned());
+    }
+    if let Some(ms_str) = raw.strip_suffix("ms") {
+        let ms = parse_unsigned_digits(ms_str, raw)?;
+        return Ok(Duration::from_millis(ms));
+    }
+    if let Some(sec_str) = raw.strip_suffix('s') {
+        let secs = parse_unsigned_digits(sec_str, raw)?;
+        return Ok(Duration::from_secs(secs));
+    }
+    if let Some(min_str) = raw.strip_suffix('m') {
+        let mins = parse_unsigned_digits(min_str, raw)?;
+        let secs = mins
+            .checked_mul(60)
+            .ok_or_else(|| format!("lock timeout '{raw}' is too large"))?;
+        return Ok(Duration::from_secs(secs));
+    }
+    let ms = parse_unsigned_digits(raw, raw)?;
+    Ok(Duration::from_millis(ms))
+}
+
+fn parse_unsigned_digits(digits: &str, raw: &str) -> Result<u64, String> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!(
+            "invalid lock timeout '{raw}': expected milliseconds or a duration like 500ms, 10s, or 2m"
+        ));
+    }
+    digits
+        .parse::<u64>()
+        .map_err(|_| format!("lock timeout '{raw}' is too large"))
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -431,7 +474,11 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
             RunContext::current().and_then(|ctx| {
                 let presentation =
                     Presentation::resolve(ColorChoice::Auto, false, None, json, Verbosity::Normal);
-                status::status(&StatusArgs::default(), &ctx.with_presentation(presentation))
+                status::status(
+                    &StatusArgs::default(),
+                    &ctx.with_presentation(presentation)
+                        .with_command_label("status"),
+                )
             }),
             json.then_some("status"),
         ),
@@ -442,7 +489,7 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
                         global: false,
                         local: false,
                     }),
-                    &ctx.with_json(json),
+                    &ctx.with_json(json).with_command_label("config list"),
                 )
             }),
             json.then_some("config list"),
@@ -454,7 +501,7 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
                         global: false,
                         local: false,
                     }),
-                    &ctx.with_json(json),
+                    &ctx.with_json(json).with_command_label("config path"),
                 )
             }),
             json.then_some("config path"),
@@ -647,7 +694,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         verbosity,
     );
     let ctx = RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?
-        .with_presentation(presentation);
+        .with_presentation(presentation)
+        .with_lock_timeout(cli.global.lock_timeout)
+        .with_command_label(command_label(&cli.command));
     presentation.verbose(&format!(
         "working directory: {}",
         crate::display::escape(ctx.repo_dir().as_os_str().as_encoded_bytes())
@@ -697,6 +746,53 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
         Command::Completions(a) => completions::completions(a, &ctx),
         Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
+    }
+}
+
+fn command_label(command: &Command) -> &'static str {
+    match command {
+        Command::Init(_) => "init",
+        Command::Status(_) => "status",
+        Command::Diff(_) => "diff",
+        Command::Show(_) => "show",
+        Command::RangeDiff(_) => "range-diff",
+        Command::Save(_) => "save",
+        Command::Describe(_) => "describe",
+        Command::Squash(_) => "squash",
+        Command::Split(_) => "split",
+        Command::Abandon(_) => "abandon",
+        Command::Rebase(_) => "rebase",
+        Command::Merge(_) => "merge",
+        Command::Duplicate(_) => "duplicate",
+        Command::Resolve(_) => "resolve",
+        Command::Restore(_) => "restore",
+        Command::Apply(_) => "apply",
+        Command::Undo(_) => "undo",
+        Command::Redo(_) => "redo",
+        Command::Log(_) => "log",
+        Command::Evolog(_) => "evolog",
+        Command::Op(_) => "op",
+        Command::Who(_) => "who",
+        Command::Verify(_) => "verify",
+        Command::Provenance(_) => "provenance",
+        Command::Gc(_) => "gc",
+        Command::Config(_) => "config",
+        Command::Proof(_) => "proof",
+        Command::Version(_) => "version",
+        Command::Agent(_) => "agent",
+        Command::Hosted(_) => "hosted",
+        Command::Git(_) => "git",
+        Command::File(_) => "file",
+        Command::Blame(_) => "blame",
+        Command::Branch(_) => "branch",
+        Command::Switch(_) => "switch",
+        Command::Tag(_) => "tag",
+        Command::Key(_) => "key",
+        Command::Rehearse(_) => "rehearse",
+        Command::Shelve(_) => "shelve",
+        Command::Doctor(_) => "doctor",
+        Command::Completions(_) => "completions",
+        Command::Bugreport(_) => "bugreport",
     }
 }
 
@@ -763,14 +859,17 @@ fn scan_leading_for_alias(raw_args: &[OsString]) -> Option<AliasScan> {
             idx = idx.saturating_add(1);
             continue;
         }
-        if text == "--color" || text == "--time" {
+        if text == "--color" || text == "--time" || text == "--lock-timeout" {
             if raw_args.get(idx.saturating_add(1)).is_some() {
                 idx = idx.saturating_add(2);
                 continue;
             }
             return None;
         }
-        if text.starts_with("--color=") || text.starts_with("--time=") {
+        if text.starts_with("--color=")
+            || text.starts_with("--time=")
+            || text.starts_with("--lock-timeout=")
+        {
             idx = idx.saturating_add(1);
             continue;
         }

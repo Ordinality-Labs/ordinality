@@ -30,7 +30,7 @@ use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, load_change_from_store, load_view};
 use crate::ops::{record, IndexedOp, OpIndex};
-use crate::repo::{LockMode, Repo};
+use crate::repo::LockMode;
 use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
@@ -55,7 +55,7 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if ctx.is_json() && !args.yes {
         return Err(CliError::NeedsYes);
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let exclude = paths_for_repo(&repo, ctx.work_dir(), &args.exclude)?;
