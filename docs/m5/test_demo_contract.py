@@ -335,13 +335,15 @@ class HarnessValidationTests(unittest.TestCase):
             root = Path(temp_name)
             path_dir = root / "bin"
             path_dir.mkdir()
-            path_ord = path_dir / "ord"
+            host_is_windows = os.name == "nt" or sys.platform == "win32"
+            path_ord = path_dir / ("ord.exe" if host_is_windows else "ord")
             path_ord.write_text("#!/bin/sh\n", encoding="utf-8")
-            path_ord.chmod(0o755)
+            if not host_is_windows:
+                path_ord.chmod(0o755)
             selected = demo_contract.select_ord_bin(
                 None,
                 env={"PATH": str(path_dir)},
-                is_windows=False,
+                is_windows=host_is_windows,
                 base_dir=root,
             )
             self.assertEqual(selected, str(path_ord))
@@ -681,6 +683,8 @@ class HarnessArtifactTests(unittest.TestCase):
     def test_documentation_freezes_required_contract_terms(self) -> None:
         text = DOC_PATH.read_text(encoding="utf-8")
         for required in (
+            "ord proof warrant",
+            "ord proof create --json --warrant <issued warrant_path>",
             "ERR_ACW_SCOPE",
             "zero-mutation",
             "network access actually removed",
@@ -737,6 +741,7 @@ class HarnessArtifactTests(unittest.TestCase):
             "1. Fresh repository and disposable key store: passed",
             "2. Positive in-scope agent change: passed",
             "3. Proof-producing save/sync flow: passed",
+            "Inside the same agent run: ord proof create --json --warrant <issued warrant_path>",
             "4. Fresh-process proof verification: passed",
             "5. Out-of-scope refusal with zero mutations: passed",
             "6. Copied-bundle verification with network unavailable: passed",
