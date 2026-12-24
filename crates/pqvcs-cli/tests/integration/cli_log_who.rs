@@ -884,34 +884,34 @@ fn reader_outputs(ord: &OrdHarness) -> Vec<String> {
 #[test]
 fn log_and_who_work_on_a_read_only_repository() {
     let h = history();
-    let sor_dir = h.ord.work().join(".ord");
+    let ord_dir = h.ord.work().join(".ord");
     let expected = reader_outputs(&h.ord);
-    let before = listing(&sor_dir);
-    let oplog = std::fs::read(sor_dir.join("oplog")).unwrap();
+    let before = listing(&ord_dir);
+    let oplog = std::fs::read(ord_dir.join("oplog")).unwrap();
     {
-        let _read_only = ReadOnlyTree::new(&sor_dir);
+        let _read_only = ReadOnlyTree::new(&ord_dir);
         for (args, want) in READERS.iter().zip(&expected) {
             let out = ok(h.ord.run(*args));
             assert_eq!(&text(&out), want, "ord {args:?}");
             assert!(out.stderr.is_empty(), "ord {args:?}");
         }
     }
-    assert_eq!(listing(&sor_dir), before);
-    assert_eq!(std::fs::read(sor_dir.join("oplog")).unwrap(), oplog);
+    assert_eq!(listing(&ord_dir), before);
+    assert_eq!(std::fs::read(ord_dir.join("oplog")).unwrap(), oplog);
 }
 
 #[test]
 fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
     let h = history();
-    let sor_dir = h.ord.work().join(".ord");
-    let oplog = sor_dir.join("oplog");
+    let ord_dir = h.ord.work().join(".ord");
+    let oplog = ord_dir.join("oplog");
     let expected = reader_outputs(&h.ord);
     // The start of a frame whose write never finished.
     let mut torn = std::fs::read(&oplog).unwrap();
     let start: Vec<u8> = torn.iter().take(40).copied().collect();
     torn.extend_from_slice(&start);
     std::fs::write(&oplog, &torn).unwrap();
-    let before = listing(&sor_dir);
+    let before = listing(&ord_dir);
     let check = || {
         for (args, want) in READERS.iter().zip(&expected) {
             let out = ok(h.ord.run(*args));
@@ -922,11 +922,11 @@ fn a_torn_tail_is_not_shown_and_is_left_for_the_next_writer() {
             assert_eq!(warned, *args != ["who"], "ord {args:?}: {stderr}");
         }
         assert_eq!(std::fs::read(&oplog).unwrap(), torn);
-        assert_eq!(listing(&sor_dir), before, "no sidecar, nothing truncated");
+        assert_eq!(listing(&ord_dir), before, "no sidecar, nothing truncated");
     };
     check();
     {
-        let _read_only = ReadOnlyTree::new(&sor_dir);
+        let _read_only = ReadOnlyTree::new(&ord_dir);
         check();
     }
     // A writer, under the exclusive lock, recovers the tail.
@@ -2205,7 +2205,9 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
         "{revset_agent:?}"
     );
 
-    // 9. Revset `diff_contains("TODO", "src/lib.rs")` matches r1 and r3.
+    // 9. Revset `diff_contains("TODO", "src/lib.rs")` matches r1 and r3,
+    // and Windows backslash separators work identically in `files(...)` and
+    // `diff_contains(..., path)` while absolute, drive, and `..` paths fail.
     let revset_file = lines(&ok(ord.run([
         "log",
         "--no-graph",
@@ -2213,6 +2215,29 @@ fn log_diff_search_pickaxe_regex_and_revset_diff_contains() {
         r#"diff_contains("TODO", "src/lib.rs")"#,
     ])));
     assert_eq!(revset_file.len(), 2, "{revset_file:?}");
+
+    let log_r = |rev: &str| lines(&ok(ord.run(["log", "--no-graph", "-r", rev])));
+    assert_eq!(
+        log_r(r#"diff_contains("TODO", "src\\lib.rs")"#),
+        revset_file
+    );
+    let files_slash = log_r(r#"files("src/lib.rs")"#);
+    assert!(!files_slash.is_empty());
+    assert_eq!(log_r(r#"files("src\\lib.rs")"#), files_slash);
+    assert_eq!(log_r(r"files(src\lib.rs)"), files_slash);
+
+    for bad in [
+        r#"files("\\abs")"#,
+        r#"files("C:\\abs")"#,
+        r#"files("..\\escape")"#,
+    ] {
+        let out = ord.run(["log", "--no-graph", "-r", bad]);
+        assert!(
+            !out.status.success(),
+            "expected {bad} to fail: {}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
 
     // 10. Read-only guarantee: `.ord/` was not mutated.
     assert_eq!(listing(&ord.work().join(".ord")), ord_dir_before);

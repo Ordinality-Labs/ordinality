@@ -58,6 +58,8 @@ use crate::wc::portable::{is_hfs_repository_alias, NameFolding, Problem};
 use crate::wc::state::fingerprint_of_metadata;
 #[cfg(any(unix, windows))]
 use crate::wc::state::WcFingerprint;
+#[cfg(test)]
+use crate::wc::state::WcRecords;
 use crate::wc::state::{self, mtime_ns, Entry, PathState, WcRecord, WcState};
 #[cfg(test)]
 use crate::wc::tree::{build_tree, flatten};
@@ -654,7 +656,7 @@ fn descendant_bounds(path: &[u8]) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[cfg(test)]
-fn drop_records(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) {
+fn drop_records(records: &mut WcRecords, path: &[u8]) {
     if legacy_drop::enabled() {
         legacy_drop::drop_records(records, path);
         return;
@@ -662,16 +664,13 @@ fn drop_records(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) {
     note_key_probe();
     records.remove(path);
     let (start, end) = descendant_bounds(path);
-    let below: Vec<Vec<u8>> = records
-        .range((Included(start), Excluded(end)))
-        .map(|(k, _)| {
-            note_key_scan();
-            k.clone()
-        })
-        .collect();
-    for k in below {
+    let range = records.range_indices((Included(start.as_slice()), Excluded(end.as_slice())));
+    for _ in range.clone() {
+        note_key_scan();
         note_key_probe();
-        records.remove(&k);
+    }
+    if !range.is_empty() {
+        records.drain_indices(range);
     }
     for a in ancestors(path) {
         note_key_probe();
@@ -680,11 +679,7 @@ fn drop_records(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) {
 }
 
 #[cfg(test)]
-fn drop_records_keeping(
-    records: &mut BTreeMap<Vec<u8>, WcRecord>,
-    path: &[u8],
-    keep: impl Fn(&WcRecord) -> bool,
-) {
+fn drop_records_keeping(records: &mut WcRecords, path: &[u8], keep: impl Fn(&WcRecord) -> bool) {
     if legacy_drop::enabled() {
         legacy_drop::drop_records_keeping(records, path, keep);
         return;
@@ -692,16 +687,15 @@ fn drop_records_keeping(
     note_key_probe();
     records.remove(path);
     let (start, end) = descendant_bounds(path);
-    let below: Vec<Vec<u8>> = records
-        .range((Included(start), Excluded(end)))
-        .inspect(|_| note_key_scan())
-        .filter(|(_, r)| !keep(r))
-        .map(|(k, _)| k.clone())
-        .collect();
-    for k in below {
-        note_key_probe();
-        records.remove(&k);
-    }
+    let range = records.range_indices((Included(start.as_slice()), Excluded(end.as_slice())));
+    records.retain_in_indices(range, |_, r| {
+        note_key_scan();
+        let kept = keep(r);
+        if !kept {
+            note_key_probe();
+        }
+        kept
+    });
     for a in ancestors(path) {
         note_key_probe();
         if records.get(a).is_some_and(|r| !keep(r)) {
@@ -787,9 +781,8 @@ mod drop_probe {
 #[cfg(test)]
 mod legacy_drop {
     use std::cell::Cell;
-    use std::collections::BTreeMap;
 
-    use crate::wc::state::WcRecord;
+    use crate::wc::state::{WcRecord, WcRecords};
 
     use super::{ancestors, is_below};
 
@@ -805,7 +798,7 @@ mod legacy_drop {
         ENABLED.with(Cell::get)
     }
 
-    pub(super) fn drop_records(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) {
+    pub(super) fn drop_records(records: &mut WcRecords, path: &[u8]) {
         let below: Vec<Vec<u8>> = records
             .keys()
             .filter(|k| {
@@ -825,7 +818,7 @@ mod legacy_drop {
     }
 
     pub(super) fn drop_records_keeping(
-        records: &mut BTreeMap<Vec<u8>, WcRecord>,
+        records: &mut WcRecords,
         path: &[u8],
         keep: impl Fn(&WcRecord) -> bool,
     ) {
@@ -1933,16 +1926,15 @@ impl<'a> Ctx<'a> {
     /// Applies the recorded delta overlay onto `old` in place and returns the
     /// checkout report together with the resulting [`WcState`].
     fn into_report_and_state(mut self) -> (CheckoutReport, WcState) {
+        let mut upserts = Vec::new();
+        let mut deletes = Vec::new();
         for (path, change) in self.next_delta {
             match change {
-                Some(record) => {
-                    self.old.records.insert(path, record);
-                }
-                None => {
-                    self.old.records.remove(&path);
-                }
+                Some(record) => upserts.push((path, record)),
+                None => deletes.push(path),
             }
         }
+        self.old.records.apply_delta(&upserts, &deletes);
         (self.report, self.old)
     }
 
@@ -1996,7 +1988,7 @@ impl<'a> Ctx<'a> {
         let old_below: Vec<Vec<u8>> = self
             .old
             .records
-            .range((Included(start), Excluded(end)))
+            .range((Included(start.as_slice()), Excluded(end.as_slice())))
             .inspect(|_| note_key_scan())
             .filter(|(k, r)| !self.next_delta.contains_key(*k) && !keep(r))
             .map(|(k, _)| k.clone())

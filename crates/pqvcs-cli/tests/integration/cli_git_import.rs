@@ -38,8 +38,8 @@ mod tests {
     }
 
     #[test]
-    fn sor_alias_paths_import_as_foreign_entries_with_warnings() {
-        let ord = colocated_repo("git-import-sor-aliases");
+    fn ord_alias_paths_import_as_foreign_entries_with_warnings() {
+        let ord = colocated_repo("git-import-ord-aliases");
         fs::write(ord.work().join("payload.tmp"), b"reserved path payload\n").unwrap();
         let blob = git_ok(&ord, &["hash-object", "-w", "payload.tmp"]);
         let blob = std::str::from_utf8(&blob).unwrap().trim().to_owned();

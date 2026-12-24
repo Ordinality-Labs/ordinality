@@ -17,13 +17,6 @@ use pqvcs_server_governance::request_index::RequestToken;
 use pqvcs_server_hosted::prepare::{HeadPosition, IfMatch};
 use pqvcs_server_ops::envelope_v2::NativeHash;
 
-fn typed_id(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; HashAlg::Sha384.width()],
-    }
-}
-
 fn head(index: u64, fill: u8) -> HeadPosition {
     HeadPosition {
         index,
@@ -54,13 +47,13 @@ fn domain() -> [u8; 16] {
 fn accepted_head(head_position: HeadPosition, receipt_fill: u8) -> ResponseObservation {
     let mut outcome = ResponseObservation::accepted(200);
     outcome.head = Some(head_position);
-    outcome.receipt = Some(typed_id(receipt_fill));
+    outcome.receipt = Some(TypedId::sha384_filled(receipt_fill));
     outcome
 }
 
 fn accepted_receipt(receipt_fill: u8) -> ResponseObservation {
     let mut outcome = ResponseObservation::accepted(200);
-    outcome.receipt = Some(typed_id(receipt_fill));
+    outcome.receipt = Some(TypedId::sha384_filled(receipt_fill));
     outcome
 }
 
@@ -106,7 +99,7 @@ fn hold_operation(token: u64, hold_fill: u8, generation: u64) -> InvocationOpera
         class: OperationClass::HoldTransition,
         idempotency: Some(RequestToken::from_u64(token)),
         conditional_head: None,
-        hold: Some(typed_id(hold_fill)),
+        hold: Some(TypedId::sha384_filled(hold_fill)),
         expected_generation: Some(generation),
         operation_label: Vec::new(),
     }
@@ -526,10 +519,9 @@ fn capture_unresolved<S: StorageFs + ?Sized>(
     )
 }
 
-/// Captures the pre-fault portion of the restart case. If the armed fault does not fire,
-/// the final response is captured and the parent-side verifier rejects the row, so a
-/// missing process kill cannot masquerade as fault evidence.
-pub fn capture_restart_fault_writer<S: StorageFs + ?Sized>(
+/// Captures the pre-fault prefix (versions 1 and 2) of the restart case so tests can
+/// pre-seed committed version 2 before spawning an armed writer for version 3.
+pub fn capture_restart_fault_writer_prefix<S: StorageFs + ?Sized>(
     recorder: &mut RealProcessRecorder,
     storage: &mut S,
 ) -> Result<(), String> {
@@ -543,16 +535,25 @@ pub fn capture_restart_fault_writer<S: StorageFs + ?Sized>(
             token: 9701,
             payload: b"restart/base",
             expected: Some(HeadPosition::genesis()),
-            result: first.clone(),
+            result: first,
             receipt: 0x91,
         },
-    )?;
+    )
+}
+
+/// Captures the armed target write (version 3) and trailing guard response (version 4)
+/// of the restart case after committed version 2 is already present.
+pub fn capture_restart_fault_writer_suffix<S: StorageFs + ?Sized>(
+    recorder: &mut RealProcessRecorder,
+    storage: &mut S,
+) -> Result<(), String> {
+    let first = head(1, 0x37);
     invoke(
         recorder,
         storage,
         2,
         30,
-        land(9702, Some(first.clone())),
+        land(9702, Some(first)),
         b"restart/uncertain",
     )?;
     respond(
@@ -563,6 +564,17 @@ pub fn capture_restart_fault_writer<S: StorageFs + ?Sized>(
         accepted_head(head(2, 0x38), 0x92),
         b"restart/late-response",
     )
+}
+
+/// Captures the pre-fault portion of the restart case. If the armed fault does not fire,
+/// the final response is captured and the parent-side verifier rejects the row, so a
+/// missing process kill cannot masquerade as fault evidence.
+pub fn capture_restart_fault_writer<S: StorageFs + ?Sized>(
+    recorder: &mut RealProcessRecorder,
+    storage: &mut S,
+) -> Result<(), String> {
+    capture_restart_fault_writer_prefix(recorder, storage)?;
+    capture_restart_fault_writer_suffix(recorder, storage)
 }
 
 /// Captures the independent recovery process for the restart/fault case.
