@@ -240,10 +240,9 @@ impl OpIndex {
         ))
     }
 
-    /// Replays `.ord/oplog` without changing it, for readers holding the
-    /// shared lock: the same Operations [`open`](Self::open) would give, but a
-    /// torn tail is left in place and reported, a missing log is
-    /// [`CliError::Io`], and [`record`] on the result fails without writing.
+    /// Replays `.ord/oplog` without changing it, for readers holding the shared lock: the same
+    /// Operations [`open`](Self::open) would give, but a torn tail is left in place and reported,
+    /// a missing log is [`CliError::Io`], and [`record`] on the result fails without writing.
     pub fn open_read_only(repo: &Repo) -> Result<(Self, ReadReport), CliError> {
         repo.verify_oplog_owner()?;
         let _oplog_lock = repo.lock_oplog(LockMode::Read)?;
