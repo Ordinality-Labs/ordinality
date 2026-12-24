@@ -1,0 +1,102 @@
+# Self-Hosted Single-Tenant Ordinality Governance Appliance
+
+This directory packages the self-hosted single-tenant Ordinality governance
+appliance with PostgreSQL 16, mutual-TLS 1.3 transport, witness operators,
+backup custody, redacted telemetry, and the `pqvcs-appliance` bootstrap and
+operations CLI.
+
+## Security Guarantees
+
+- **Zero-network offline `ord` by default**: Default `ord` builds do not link
+  any networking crate. Online sync commands (`policy-pull`, `proof-push`,
+  `sync-status`) are strictly opt-in via `--features hosted-client`.
+- **Production service & daemon subcommands**: The container image builds
+  `pqvcs-m8-production-service`, `pqvcs-hosted-service` (invoked solely via
+  `daemon witness-operator`, `daemon backup-custody`, and
+  `daemon telemetry-server` subcommands), and `pqvcs-appliance` with
+  `--features postgres`. The `hosted-service` entrypoint runs
+  `pqvcs-m8-production-service`, never `--echo` mode.
+- **Mutual TLS 1.3 + Pinned Digests**: Every service-to-service and
+  client-to-service connection enforces TLS 1.3 mutual authentication,
+  certificate leaf SHA-384 pinning, and scoped peer credentials.
+- **Local Sync Gate**: Running `ord hosted disable-sync` blocks every online
+  command locally with `SyncDisabled` before any socket is opened.
+- **Portable Offline Exit**: All `.ocp` proofs remain independently verifiable
+  offline via `ord proof verify`, even after the appliance is stopped or
+  decommissioned.
+
+## Quick Start
+
+1. Copy `.env.example` to `.env` and set a strong `POSTGRES_PASSWORD`:
+
+   ```sh
+   cp deploy/appliance/.env.example deploy/appliance/.env
+   ```
+
+2. Build and start the appliance stack:
+
+   ```sh
+   docker compose -f deploy/appliance/docker-compose.yml up -d --build
+   ```
+
+   On first boot, `appliance-bootstrap` initializes PostgreSQL, mints the
+   appliance CA and mTLS certificates, generates post-quantum ML-DSA-87 keys
+   for policy publishing and witnesses, signs admission inputs, and writes:
+   - `/var/lib/ordinality/enrollment-bundle.txt` (signed enrollment bundle)
+   - `/var/lib/ordinality/keys/publisher.pub` (trusted publisher public key)
+   - `/var/lib/ordinality/client-credentials.conf` (mTLS client credentials)
+
+3. Extract the signed enrollment bundle and client credentials for developers:
+
+   ```sh
+   docker compose -f deploy/appliance/docker-compose.yml cp \
+     hosted-service:/var/lib/ordinality/enrollment-bundle.txt ./enrollment-bundle.txt
+   docker compose -f deploy/appliance/docker-compose.yml cp \
+     hosted-service:/var/lib/ordinality/client-credentials.conf ./client-credentials.conf
+   ```
+
+4. Build `ord` with opt-in online sync (`hosted-client`) and enroll a repo:
+
+   ```sh
+   cargo build --release -p pqvcs-cli --features hosted-client
+
+   # Inspect the signed bundle locally (no network I/O for local files):
+   ord hosted preview --from-bundle ./enrollment-bundle.txt
+
+   # Enroll with explicit approval of the preview digest:
+   ord hosted enroll \
+     --from-bundle ./enrollment-bundle.txt \
+     --client-credentials ./client-credentials.conf \
+     --approve-digest <48-BYTE-PREVIEW-DIGEST-HEX>
+   ```
+
+5. Publish a policy release from the appliance and pull it from a developer repo:
+
+   ```sh
+   docker compose -f deploy/appliance/docker-compose.yml exec hosted-service \
+     pqvcs-appliance policy-publish \
+       --bundle /var/lib/ordinality/enrollment-bundle.txt \
+       --credentials /var/lib/ordinality/operator-credentials.conf \
+       --publisher-key /var/lib/ordinality/keys/publisher.key \
+       --policy-file /path/to/policy.json \
+       --endpoint 127.0.0.1:8443
+
+   ord hosted policy-pull
+   ord hosted sync-status
+   ord hosted proof-push ./change.ocp
+   ```
+
+6. Export all archived `.ocp` proofs and audit manifests before decommissioning:
+
+   ```sh
+   docker compose -f deploy/appliance/docker-compose.yml exec hosted-service \
+     pqvcs-appliance export \
+       --bundle /var/lib/ordinality/enrollment-bundle.txt \
+       --credentials /var/lib/ordinality/operator-credentials.conf \
+       --proof-id <48-BYTE-PROOF-ID-HEX> \
+       --out-dir /var/lib/ordinality/export \
+       --endpoint 127.0.0.1:8443
+   ```
+
+   After stopping the appliance (`docker compose down`), every exported `.ocp`
+   proof continues to verify offline using `ord proof verify`.

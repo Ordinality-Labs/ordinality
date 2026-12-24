@@ -25,6 +25,9 @@ pub(crate) mod file_search;
 pub mod gc;
 pub mod git;
 pub(crate) mod hosted;
+pub(crate) mod hosted_bundle;
+#[cfg(feature = "hosted-client")]
+pub(crate) mod hosted_online;
 pub mod init;
 pub(crate) mod integrate;
 pub mod key;
