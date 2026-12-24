@@ -387,14 +387,25 @@ if [[ "$sub" == "run" ]]; then
         echo "warm_done" >> "{self.podman_log}"
         exit 0
     fi
+    sleep_pid=""
+    cleanup_sleep() {{
+        if [[ -n "$sleep_pid" ]]; then
+            kill "$sleep_pid" 2>/dev/null || true
+            wait "$sleep_pid" 2>/dev/null || true
+        fi
+    }}
     if [[ -n "$cname" ]]; then
         echo "$$" > "{self.state_dir}/pid_$cname"
-        trap 'rm -f "{self.state_dir}/pid_$cname"; exit 143' TERM
+        trap 'cleanup_sleep; rm -f "{self.state_dir}/pid_$cname"; exit 143' TERM INT
+    else
+        trap 'cleanup_sleep; exit 143' TERM INT
     fi
     sleep_secs="$(cat "{self.container_sleep_file}")"
     if [[ "$sleep_secs" != "0" ]]; then
-        sleep "$sleep_secs" &
-        wait $! || true
+        sleep "$sleep_secs" </dev/null >/dev/null 2>&1 &
+        sleep_pid=$!
+        wait "$sleep_pid" || true
+        sleep_pid=""
     fi
     if [[ -n "$cname" ]]; then
         rm -f "{self.state_dir}/pid_$cname"
