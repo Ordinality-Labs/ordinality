@@ -282,4 +282,148 @@ mod tests {
             topic_before
         );
     }
+
+    #[test]
+    fn drifted_git_tag_is_parked_with_warning_and_avoids_same_name_branch_collision() {
+        let ord = colocated_with_save_repo("git-import-drifted-tag");
+
+        // Create both a branch `v1` and a tag `v1` at the same synced base commit.
+        let checkout = git(&ord, ["checkout", "-q", "-b", "v1"]);
+        assert!(checkout.status.success(), "{checkout:?}");
+        ok(ord_command(&ord, &["tag", "set", "v1"]));
+        ok(ord_command(&ord, &["git", "sync"]));
+        let base_oid = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+
+        // Advance branch `v1` and tag `v1` in Ordinality without exporting to Git.
+        fs::write(ord.work().join("ord-v1.txt"), "ord v1\n").unwrap();
+        let mut ord_save = ord_command(&ord, &["save", "-m", "ord v1"]);
+        ord_save.env("ORD_GIT", ord.dir().join("missing-git"));
+        ok(ord_save);
+        let mut ord_tag = ord_command(&ord, &["tag", "set", "--force", "v1"]);
+        ord_tag.env("ORD_GIT", ord.dir().join("missing-git"));
+        ok(ord_tag);
+
+        // On the Git side, create a diverging commit for tag `v1` and another for branch `v1`.
+        assert!(git(&ord, ["checkout", "-q", "--detach", &base_oid])
+            .status
+            .success());
+        fs::write(ord.work().join("git-tag-v1.txt"), "git tag v1\n").unwrap();
+        assert!(git(&ord, ["add", "git-tag-v1.txt"]).status.success());
+        assert!(git(&ord, ["commit", "-q", "-m", "git tag v1 commit"])
+            .status
+            .success());
+        let git_tag_oid = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        assert!(git(&ord, ["tag", "-f", "v1", &git_tag_oid])
+            .status
+            .success());
+
+        assert!(git(&ord, ["checkout", "-q", "v1"]).status.success());
+        fs::write(ord.work().join("git-branch-v1.txt"), "git branch v1\n").unwrap();
+        assert!(git(&ord, ["add", "git-branch-v1.txt"]).status.success());
+        assert!(git(&ord, ["commit", "-q", "-m", "git branch v1 commit"])
+            .status
+            .success());
+        let git_branch_oid = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+
+        let sync = ok(ord_command(&ord, &["git", "sync"]));
+        let out = stdout(&sync);
+        let err = stderr(&sync);
+
+        // Both the drifted branch and drifted tag are parked under distinct refs.
+        assert!(out.contains("Parked refs:\n"), "{out}");
+        assert!(out.contains("  refs/ord/parked/v1/1\n"), "{out}");
+        assert!(out.contains("  refs/ord/parked/tags%2Fv1/1\n"), "{out}");
+
+        let tag_warn = err
+            .lines()
+            .find(|line| line.starts_with("parked parked:tags/v1:1 "))
+            .unwrap_or_else(|| panic!("missing parked tag warning on stderr:\n{err}"));
+        assert!(
+            tag_warn.contains("(git ref refs/ord/parked/tags%2Fv1/1): git tag v1 commit;"),
+            "{tag_warn}"
+        );
+        assert!(tag_warn.contains("ord restore --from "), "{tag_warn}");
+        assert!(
+            tag_warn.contains("git cherry-pick ")
+                && tag_warn.contains("refs/ord/parked/tags%2Fv1/1"),
+            "{tag_warn}"
+        );
+
+        let parked_tag =
+            String::from_utf8(git_ok(&ord, &["rev-parse", "refs/ord/parked/tags%2Fv1/1"]))
+                .unwrap()
+                .trim()
+                .to_owned();
+        let parked_branch = String::from_utf8(git_ok(&ord, &["rev-parse", "refs/ord/parked/v1/1"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+        assert_eq!(parked_tag, git_tag_oid);
+        assert_eq!(parked_branch, git_branch_oid);
+
+        // Ordinality's branch `v1` and tag `v1` win after export.
+        assert_eq!(
+            git_ok(&ord, &["show", "refs/tags/v1:ord-v1.txt"]),
+            b"ord v1\n"
+        );
+        assert_eq!(
+            git_ok(&ord, &["show", "refs/heads/v1:ord-v1.txt"]),
+            b"ord v1\n"
+        );
+    }
+
+    #[test]
+    fn tag_drift_skips_parking_when_git_deletes_tag_or_ord_reaches_git_commit() {
+        let ord = colocated_with_save_repo("git-import-tag-drift-edge-cases");
+
+        // Create two synced tags `v-del` and `v-anc` at the base commit.
+        ok(ord_command(&ord, &["tag", "set", "v-del"]));
+        ok(ord_command(&ord, &["tag", "set", "v-anc"]));
+        ok(ord_command(&ord, &["git", "sync"]));
+
+        // Create a synced commit A on main so it's in the mapping, then advance Ordinality
+        // to commit B (a child of A) without exporting to Git.
+        save(&ord, "a.txt", "a\n", "commit A");
+        let commit_a = String::from_utf8(git_ok(&ord, &["rev-parse", "HEAD"]))
+            .unwrap()
+            .trim()
+            .to_owned();
+
+        fs::write(ord.work().join("b.txt"), "b\n").unwrap();
+        let mut ord_save = ord_command(&ord, &["save", "-m", "commit B"]);
+        ord_save.env("ORD_GIT", ord.dir().join("missing-git"));
+        ok(ord_save);
+
+        // In Ordinality (without Git), move both tags to commit B.
+        for tag_name in ["v-del", "v-anc"] {
+            let mut ord_tag = ord_command(&ord, &["tag", "set", "--force", tag_name]);
+            ord_tag.env("ORD_GIT", ord.dir().join("missing-git"));
+            ok(ord_tag);
+        }
+
+        // In Git, delete `v-del` and move `v-anc` to commit A (an ancestor of commit B).
+        assert!(git(&ord, ["tag", "-d", "v-del"]).status.success());
+        assert!(git(&ord, ["tag", "-f", "v-anc", &commit_a])
+            .status
+            .success());
+
+        let sync = ok(ord_command(&ord, &["git", "sync"]));
+        let out = stdout(&sync);
+        let err = stderr(&sync);
+        assert!(!out.contains("Parked refs:"), "{out}");
+        assert!(!err.contains("parked "), "{err}");
+
+        // Both tags point to commit B in Git after export.
+        assert_eq!(git_ok(&ord, &["show", "refs/tags/v-del:b.txt"]), b"b\n");
+        assert_eq!(git_ok(&ord, &["show", "refs/tags/v-anc:b.txt"]), b"b\n");
+    }
 }

@@ -126,9 +126,16 @@ pub fn base_for_parked_branch(branch: &[u8]) -> Option<&[u8]> {
     parked_parts(branch).map(|(base, _)| base)
 }
 
+/// The base name used to park displaced commits for a ref: `<branch>` for
+/// `refs/heads/<branch>`, `tags/<tag>` for `refs/tags/<tag>`, or the parked
+/// ref's own base for `refs/ord/parked/<encoded-base>/<n>`. `HEAD` is handled
+/// by the caller because it is not a key in the ref map.
 pub(crate) fn base_for_ref(name: &[u8]) -> Option<Vec<u8>> {
     if let Some(branch) = name.strip_prefix(b"refs/heads/") {
         return (!branch.is_empty()).then(|| branch.to_vec());
+    }
+    if let Some(tag) = name.strip_prefix(b"refs/tags/") {
+        return (!tag.is_empty()).then(|| [b"tags/", tag].concat());
     }
     let (branch, _) = parse_parked_ref(name)?;
     Some(branch)
@@ -454,6 +461,36 @@ mod tests {
             !message.contains("git cherry-pick refs/ord/parked/main/'$(id)/1"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn base_for_ref_maps_tags_to_distinct_namespace_without_branch_collision() {
+        assert_eq!(base_for_ref(b"refs/heads/v1"), Some(b"v1".to_vec()));
+        assert_eq!(base_for_ref(b"refs/tags/v1"), Some(b"tags/v1".to_vec()));
+        assert_eq!(
+            base_for_ref(b"refs/tags/release/v1"),
+            Some(b"tags/release/v1".to_vec())
+        );
+        assert_eq!(base_for_ref(b"refs/tags/"), None);
+
+        let mut numbering = ParkedNumbering::default();
+        let branch_parked = numbering.allocate(&base_for_ref(b"refs/heads/v1").unwrap());
+        let tag_parked = numbering.allocate(&base_for_ref(b"refs/tags/v1").unwrap());
+        assert_eq!(branch_parked.branch, b"parked:v1:1");
+        assert_eq!(branch_parked.git_ref, b"refs/ord/parked/v1/1");
+        assert_eq!(tag_parked.branch, b"parked:tags/v1:1");
+        assert_eq!(tag_parked.git_ref, b"refs/ord/parked/tags%2Fv1/1");
+        assert_ne!(branch_parked.branch, tag_parked.branch);
+        assert_ne!(branch_parked.git_ref, tag_parked.git_ref);
+        assert_eq!(
+            branch_for_ref(&tag_parked.git_ref),
+            Some(tag_parked.branch.clone())
+        );
+        assert_eq!(
+            ref_for_branch(&tag_parked.branch),
+            tag_parked.git_ref.clone()
+        );
+        assert_eq!(base_for_ref(&tag_parked.git_ref), Some(b"tags/v1".to_vec()));
     }
 
     #[test]
