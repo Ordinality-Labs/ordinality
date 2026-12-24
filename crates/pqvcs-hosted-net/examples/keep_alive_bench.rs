@@ -4,7 +4,9 @@
 //! `cargo run --release -p pqvcs-hosted-net --example keep_alive_bench`
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -92,6 +94,168 @@ fn mint_leaf(
 fn percentile_us(sorted: &[u128], numerator: usize, denominator: usize) -> u128 {
     let idx = (sorted.len().saturating_sub(1) * numerator) / denominator;
     sorted[idx]
+}
+
+fn measure_upstream_wire_bytes(
+    upstream_addr: SocketAddr,
+    client_cred: PeerCredential,
+    client_mat: &TlsIdentityMaterial,
+    trust: TlsTrust,
+    scope: &HostedScope,
+    payload_bytes: usize,
+    rpcs: usize,
+) -> u64 {
+    let proxy = TcpListener::bind(("127.0.0.1", 0)).expect("proxy bind");
+    let proxy_addr = proxy.local_addr().expect("proxy addr");
+    let tx_bytes = Arc::new(AtomicU64::new(0));
+    let tx_counter = Arc::clone(&tx_bytes);
+    let forwarder = std::thread::spawn(move || {
+        let (mut client_side, _) = proxy.accept().expect("proxy accept");
+        let mut server_side = TcpStream::connect(upstream_addr).expect("proxy connect");
+        let _ = client_side.set_nodelay(true);
+        let _ = server_side.set_nodelay(true);
+        let mut c_read = client_side.try_clone().expect("clone c_read");
+        let mut s_write = server_side.try_clone().expect("clone s_write");
+        let tx = Arc::clone(&tx_counter);
+        let c2s = std::thread::spawn(move || {
+            let mut buf = [0u8; 32 * 1024];
+            loop {
+                match c_read.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        tx.fetch_add(n as u64, Ordering::Relaxed);
+                        if s_write.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = s_write.shutdown(std::net::Shutdown::Write);
+        });
+        let mut buf = [0u8; 32 * 1024];
+        loop {
+            match server_side.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if client_side.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = client_side.shutdown(std::net::Shutdown::Write);
+        let _ = c2s.join();
+    });
+
+    let client =
+        TlsClient::new(proxy_addr, client_cred, client_mat, trust, SERVICE).expect("proxy client");
+    // Warm up the TLS handshake on the pooled connection so handshake bytes are excluded.
+    let warmup = HostedRequest {
+        scope: scope.clone(),
+        operation: "status".into(),
+        request_id: b"wire-warmup".to_vec(),
+        expected_revision: 0,
+        payload: b"w".to_vec(),
+    };
+    let resp = client
+        .exchange(
+            warmup,
+            Deadline::after(Duration::from_secs(5)),
+            &CancellationToken::new(),
+        )
+        .expect("warmup");
+    assert_eq!(resp.outcome, "host-accepted");
+
+    let before = tx_bytes.load(Ordering::Relaxed);
+    let payload = vec![0xA5u8; payload_bytes];
+    for idx in 0..rpcs {
+        let req = HostedRequest {
+            scope: scope.clone(),
+            operation: "status".into(),
+            request_id: format!("wire-{payload_bytes}-{idx}").into_bytes(),
+            expected_revision: 0,
+            payload: payload.clone(),
+        };
+        let resp = client
+            .exchange(
+                req,
+                Deadline::after(Duration::from_secs(5)),
+                &CancellationToken::new(),
+            )
+            .expect("wire exchange");
+        assert_eq!(resp.outcome, "host-accepted");
+    }
+    let after = tx_bytes.load(Ordering::Relaxed);
+    drop(client);
+    forwarder.join().expect("forwarder");
+    (after - before) / (rpcs as u64)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_large_payload_bench(
+    label: &str,
+    addr: SocketAddr,
+    listener: &TlsServiceListener<
+        impl Fn(PeerRole, HostedRequest) -> Result<HostedResponse, pqvcs_hosted_net::TransportError>
+            + Send
+            + Sync
+            + 'static,
+    >,
+    client: &TlsClient,
+    client_cred: PeerCredential,
+    client_mat: &TlsIdentityMaterial,
+    trust: TlsTrust,
+    scope: &HostedScope,
+    payload_bytes: usize,
+    rpcs: usize,
+) {
+    let before_conns = listener.accepted_connections();
+    let payload = vec![0x5Au8; payload_bytes];
+    let mut latencies_us = Vec::with_capacity(rpcs);
+    let wall_start = Instant::now();
+    for idx in 0..rpcs {
+        let req = HostedRequest {
+            scope: scope.clone(),
+            operation: "status".into(),
+            request_id: format!("{label}-{idx}").into_bytes(),
+            expected_revision: 0,
+            payload: payload.clone(),
+        };
+        let t0 = Instant::now();
+        let resp = client
+            .exchange(
+                req,
+                Deadline::after(Duration::from_secs(5)),
+                &CancellationToken::new(),
+            )
+            .expect("large exchange");
+        assert_eq!(resp.outcome, "host-accepted");
+        latencies_us.push(t0.elapsed().as_micros());
+    }
+    let wall = wall_start.elapsed();
+    let handshakes = listener.accepted_connections() - before_conns;
+    latencies_us.sort_unstable();
+    let p50 = percentile_us(&latencies_us, 50, 100);
+    let p95 = percentile_us(&latencies_us, 95, 100);
+    let rpcs_per_sec = (rpcs as f64) / wall.as_secs_f64();
+    let mib_per_sec = ((rpcs * payload_bytes) as f64) / (1024.0 * 1024.0) / wall.as_secs_f64();
+    let upstream_wire_bytes = measure_upstream_wire_bytes(
+        addr,
+        client_cred,
+        client_mat,
+        trust,
+        scope,
+        payload_bytes,
+        10,
+    );
+    println!(
+        "{label:<28} rpcs={rpcs:<3} handshakes={handshakes:<3} wall={:>7.2}ms p50={:>6}us p95={:>6}us thr={:>7.1} rpc/s ({:>6.1} MiB/s) tx_wire={upstream_wire_bytes} B/rpc",
+        wall.as_secs_f64() * 1_000.0,
+        p50,
+        p95,
+        rpcs_per_sec,
+        mib_per_sec,
+    );
 }
 
 fn run_client_bench(
@@ -279,8 +443,14 @@ fn main() {
     )
     .expect("client")
     .with_pool_config(ClientPoolConfig::disabled());
-    let pooled_client =
-        TlsClient::new(addr, client_cred, &client_mat, trust.clone(), SERVICE).expect("client");
+    let pooled_client = TlsClient::new(
+        addr,
+        client_cred.clone(),
+        &client_mat,
+        trust.clone(),
+        SERVICE,
+    )
+    .expect("client");
 
     let (_, _, _, unpooled_hs) = run_client_bench(
         "TlsClient (unpooled)",
@@ -298,6 +468,31 @@ fn main() {
     );
     assert_eq!(unpooled_hs, RPC_COUNT);
     assert_eq!(pooled_hs, 1);
+
+    run_large_payload_bench(
+        "TlsClient (pooled 64KiB)",
+        addr,
+        &listener,
+        &pooled_client,
+        client_cred.clone(),
+        &client_mat,
+        trust.clone(),
+        &scope,
+        64 * 1024,
+        100,
+    );
+    run_large_payload_bench(
+        "TlsClient (pooled 512KiB)",
+        addr,
+        &listener,
+        &pooled_client,
+        client_cred,
+        &client_mat,
+        trust.clone(),
+        &scope,
+        512 * 1024,
+        100,
+    );
 
     let unpooled_op = TlsOperatorClient::new(
         TlsClient::new(
