@@ -20,4 +20,5 @@ pqvcs-server-proofs.workspace = true
 pqvcs-server-qualification.workspace = true
 pqvcs-wire.workspace = true
 hex.workspace = true
+serde.workspace = true
 serde_json.workspace = true
