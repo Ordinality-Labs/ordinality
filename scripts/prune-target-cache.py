@@ -597,9 +597,15 @@ def discover_clean_tracked_files(
 
 
 def _hash_worker_count(file_count: int) -> int:
-    if file_count <= 1:
-        return 1
-    return max(1, min(8, (os.cpu_count() or 1) * 2, file_count))
+    return 1 if file_count <= 1 else max(1, min(8, (os.cpu_count() or 1) * 2, file_count))
+
+
+def _map_bounded(fn, items):
+    workers = _hash_worker_count(len(items))
+    if workers <= 1:
+        return [fn(item) for item in items]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(fn, items))
 
 
 def sha256_file(path: Path) -> str:
@@ -639,14 +645,7 @@ def write_source_mtimes_manifest(
             return rel_str, None
         return rel_str, {"sha256": digest, "mtime_ns": int(st.st_mtime_ns)}
 
-    workers = _hash_worker_count(len(clean_paths))
-    if workers > 1:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            hashed = list(pool.map(_hash_entry, clean_paths))
-    else:
-        hashed = [_hash_entry(rel_str) for rel_str in clean_paths]
-
-    for rel_str, item in hashed:
+    for rel_str, item in _map_bounded(_hash_entry, clean_paths):
         if item is None:
             skipped += 1
         else:
@@ -733,12 +732,8 @@ def restore_source_mtimes(
         return 0
 
     repo_root, clean_paths, total_tracked, dirty_count = discovered
-    restored = 0
-    mismatched = 0
     uncached = 0
-    skipped = dirty_count
-    errors = 0
-
+    counts = {"restored": 0, "mismatched": 0, "skipped": dirty_count, "error": 0}
     work_items: list[tuple[str, str, int]] = []
     for rel_str in clean_paths:
         entry = manifest_files.get(rel_str)
@@ -746,12 +741,11 @@ def restore_source_mtimes(
             uncached += 1
             continue
         if not isinstance(entry, dict):
-            skipped += 1
+            counts["skipped"] += 1
             continue
-        expected_sha256 = entry.get("sha256")
-        mtime_ns = entry.get("mtime_ns")
+        expected_sha256, mtime_ns = entry.get("sha256"), entry.get("mtime_ns")
         if not isinstance(expected_sha256, str) or type(mtime_ns) is not int or mtime_ns < 0:
-            skipped += 1
+            counts["skipped"] += 1
             continue
         work_items.append((rel_str, expected_sha256, mtime_ns))
 
@@ -769,40 +763,25 @@ def restore_source_mtimes(
         except OSError as exc:
             return "error", rel_str, str(exc)
 
-    workers = _hash_worker_count(len(work_items))
-    if workers > 1:
-        with ThreadPoolExecutor(max_workers=workers) as pool:
-            outcomes = list(pool.map(_restore_one, work_items))
-    else:
-        outcomes = [_restore_one(item) for item in work_items]
-
-    for status, rel_str, err_msg in outcomes:
-        if status == "restored":
-            restored += 1
-        elif status == "mismatched":
-            mismatched += 1
-        elif status == "skipped":
-            skipped += 1
-        else:
-            errors += 1
-            print(
-                f"prune-target-cache: warning: failed to restore mtime for {rel_str}: {err_msg}",
-                file=sys.stderr,
-            )
+    for status, rel_str, err_msg in _map_bounded(_restore_one, work_items):
+        counts[status] += 1
+        if err_msg is not None:
+            print(f"prune-target-cache: warning: failed to restore mtime for {rel_str}: {err_msg}", file=sys.stderr)
 
     elapsed = time.monotonic() - start
-    details: list[str] = []
-    if mismatched:
-        details.append(f"{mismatched} hash-mismatch")
-    if uncached:
-        details.append(f"{uncached} uncached")
-    if skipped:
-        details.append(f"{skipped} skipped")
-    if errors:
-        details.append(f"{errors} errors")
+    details = [
+        f"{count} {label}"
+        for count, label in (
+            (counts["mismatched"], "hash-mismatch"),
+            (uncached, "uncached"),
+            (counts["skipped"], "skipped"),
+            (counts["error"], "errors"),
+        )
+        if count
+    ]
     suffix = f" ({', '.join(details)})" if details else ""
     print(
-        f"prune-target-cache: restored mtimes for {restored}/{total_tracked} tracked files "
+        f"prune-target-cache: restored mtimes for {counts['restored']}/{total_tracked} tracked files "
         f"in {elapsed:.2f}s{suffix}"
     )
     return 0

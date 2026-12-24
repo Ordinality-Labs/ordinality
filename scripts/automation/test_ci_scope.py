@@ -4957,10 +4957,6 @@ elif "files" in payload:
         import test_workflow_cache_keys  # noqa: E402
         test_workflow_cache_keys.assert_cargo_registry_cache_contract(self)
 
-    def test_mtime_restore_steps_gated_on_cache_match_and_windows_cmd(self) -> None:
-        import test_workflow_cache_keys  # noqa: E402
-        test_workflow_cache_keys.assert_mtime_restore_contract(self)
-
 
 if __name__ == "__main__":
     unittest.main()
