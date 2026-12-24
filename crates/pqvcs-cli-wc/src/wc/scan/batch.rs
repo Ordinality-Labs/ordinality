@@ -5,11 +5,12 @@ use std::io::{self, BufReader, Read as _};
 use std::path::Path;
 
 use pqvcs_cli_core::error::CliError;
-use pqvcs_kernel::chunk::store_file_reader;
+use pqvcs_kernel::chunk::{read_file, store_file_reader};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::EntryKind;
 use pqvcs_kernel::KernelError;
 
+use crate::wc::conflict;
 use crate::wc::state::{Entry, PathState, WcFingerprint, WcRecord};
 
 use super::Scan;
@@ -176,12 +177,16 @@ impl<'a> Scan<'a> {
             }
         }
         for (item, id) in items.into_iter().zip(ids) {
-            self.apply_file_outcome(item.outcome, id);
+            self.apply_file_outcome(item.outcome, id)?;
         }
         Ok(())
     }
 
-    pub(super) fn apply_file_outcome(&mut self, outcome: FileOutcome<'a>, id: ObjectId) {
+    pub(super) fn apply_file_outcome(
+        &mut self,
+        outcome: FileOutcome<'a>,
+        id: ObjectId,
+    ) -> Result<(), CliError> {
         let FileOutcome {
             path,
             size,
@@ -211,7 +216,7 @@ impl<'a> Scan<'a> {
                 mtime,
                 None,
             );
-            return;
+            return Ok(());
         }
         match state {
             // Unchanged since Checkout couldn't replace it: keep what it wanted
@@ -253,6 +258,33 @@ impl<'a> Scan<'a> {
                 };
                 self.record(path, carried, entry, size, mtime, fp);
             }
+            // Partially edited conflict file that still contains conflict
+            // markers: keep EntryKind::Conflict and ConflictWritten so
+            // unresolved diff3 markers are never promoted to PathState::Normal.
+            Some(PathState::ConflictWritten { conflict, written }) => {
+                let bytes = read_file(self.batch, &id)?;
+                if conflict::contains_markers(&bytes) {
+                    let entry = Entry {
+                        kind: EntryKind::Conflict,
+                        target: conflict.clone(),
+                    };
+                    let carried = PathState::ConflictWritten {
+                        conflict: conflict.clone(),
+                        written: written.clone(),
+                    };
+                    self.record(path, carried, entry, 0, 0, None);
+                } else {
+                    let entry = Entry { kind, target: id };
+                    self.record(
+                        path,
+                        PathState::Normal(entry.clone()),
+                        entry,
+                        size,
+                        mtime,
+                        fp,
+                    );
+                }
+            }
             // A link written as a plain file reads back as the link (Requirement 10.5).
             Some(PathState::SymlinkAsFile { .. }) => {
                 let entry = Entry {
@@ -280,5 +312,6 @@ impl<'a> Scan<'a> {
                 );
             }
         }
+        Ok(())
     }
 }

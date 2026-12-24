@@ -961,7 +961,7 @@ impl<'a> Scan<'a> {
                         old_state: state,
                     },
                     id.clone(),
-                );
+                )?;
                 return Ok(());
             }
         }
@@ -1039,7 +1039,7 @@ impl<'a> Scan<'a> {
                             old_state: state,
                         },
                         id,
-                    );
+                    )?;
                     return Ok(());
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -1068,7 +1068,7 @@ impl<'a> Scan<'a> {
                 old_state: state,
             },
             id,
-        );
+        )?;
         Ok(())
     }
 
@@ -1117,33 +1117,14 @@ impl<'a> Scan<'a> {
             // deletion. A record already there is kept, but its entry follows
             // the current Tree: the record may have been written for an older
             // submodule commit before a restore that Checkout did not touch.
-            if let Some(rec) = old_state
+            let reason = old_state
                 .records
                 .get(path)
-                .filter(|r| matches!(r.state, PathState::Unmaterialized { .. }))
-            {
-                let kept = self.new.get(path) == Some(e);
-                let displaced = self.put_entry(path.clone(), e.clone());
-                if !kept && (displaced || self.seen.contains(path)) {
-                    self.warn(Warning::UnmaterializedKept { path: path.clone() });
-                }
-                if let PathState::Unmaterialized { reason: why, .. } = &rec.state {
-                    self.record_state_only(
-                        path,
-                        WcRecord {
-                            state: PathState::Unmaterialized {
-                                entry: e.clone(),
-                                reason: why.clone(),
-                            },
-                            size: 0,
-                            mtime_ns: 0,
-                            fingerprint: None,
-                        },
-                    );
-                }
-                continue;
-            }
-            // Already put back as part of a nested repository's kept entries.
+                .and_then(|r| match &r.state {
+                    PathState::Unmaterialized { reason: why, .. } => Some(why.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| reason::UNSUPPORTED_KIND.to_vec());
             let kept = self.new.get(path) == Some(e);
             let displaced = self.put_entry(path.clone(), e.clone());
             if !kept && (displaced || self.seen.contains(path)) {
@@ -1154,7 +1135,7 @@ impl<'a> Scan<'a> {
                 WcRecord {
                     state: PathState::Unmaterialized {
                         entry: e.clone(),
-                        reason: reason::UNSUPPORTED_KIND.to_vec(),
+                        reason,
                     },
                     size: 0,
                     mtime_ns: 0,
