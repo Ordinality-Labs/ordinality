@@ -794,6 +794,8 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
                     print("test result: ok. 2 passed; 0 failed")
                 raise SystemExit(0)
 
+            if args[:1] == ["test"] and "-p" in args and "pqvcs-e5-test-adapter" in args:
+                print("test result: ok. 3 passed; 0 failed")
             raise SystemExit(0)
             """
         )
@@ -824,10 +826,14 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             calls = [json.loads(l) for l in cargo_log.read_text(encoding="utf-8").splitlines() if l.strip()] if cargo_log.exists() else []
             return proc, calls
 
-        # 1. --ci-build with --active-units-file records workspace and adapter units (doctests moved to --ci-doctests).
+        # 1. --ci-build with --active-units-file records workspace and adapter units (doctests moved to --ci-doctests) and excludes adapters from archive/list/workspace units.
         units_build = root / "units-build.jsonl"
-        proc, calls = run_sh(["--ci-build", "--archive-file", str(root / "a.tar.zst"), "--active-units-file", str(units_build)])
+        list_json = root / "nextest-list.json"
+        proc, calls = run_sh(["--ci-build", "--archive-file", str(root / "a.tar.zst"), "--test-list-json", str(list_json), "--active-units-file", str(units_build)])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        for ws_call in [c for c in calls if "--workspace" in c]:
+            self.assertIn("pqvcs-e5-test-adapter", ws_call, ws_call)
+            self.assertIn("pqvcs-feature-qualification-adapter", ws_call, ws_call)
         json_calls = [c for c in calls if "--message-format=json-render-diagnostics" in c]
         self.assertEqual(len(json_calls), 2, calls)
         self.assertEqual(len(units_build.read_text(encoding="utf-8").splitlines()), 2)
@@ -838,13 +844,13 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertEqual(proc_empty.returncode, 0, proc_empty.stdout + proc_empty.stderr)
         self.assertEqual([c for c in calls_empty if "--message-format=json-render-diagnostics" in c], [])
 
-        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE for firewall, 3 clippy passes, and sign.
+        # 3. --ci-static honors CARGO_ACTIVE_UNITS_FILE for firewall, 3 clippy passes, sign, and adapter crates.
         units_static = root / "units-static.jsonl"
         proc_st, calls_st = run_sh(["--ci-static"], {"CARGO_ACTIVE_UNITS_FILE": str(units_static)})
         self.assertEqual(proc_st.returncode, 0, proc_st.stdout + proc_st.stderr)
         st_json = [c for c in calls_st if "--message-format=json-render-diagnostics" in c]
-        self.assertEqual(len(st_json), 5, st_json)
-        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 5)
+        self.assertEqual(len(st_json), 6, st_json)
+        self.assertEqual(len(units_static.read_text(encoding="utf-8").splitlines()), 6)
 
         # 4. Non-zero exit code and stderr diagnostics are preserved on failure.
         proc_fail, _ = run_sh(["--ci-static", "--active-units-file", str(root / "units-fail.jsonl")], {"STUB_FAIL_CLIPPY": "1"})
