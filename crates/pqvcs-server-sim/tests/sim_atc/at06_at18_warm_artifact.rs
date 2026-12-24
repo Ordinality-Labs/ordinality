@@ -89,18 +89,6 @@ fn fake_hash(alg: HashAlg, bytes: &[u8]) -> Option<Vec<u8>> {
 fn hash(bytes: &[u8]) -> Vec<u8> {
     fake_hash(HashAlg::Sha384, bytes).expect("hash")
 }
-fn typed(fill: u8) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest: vec![fill; 48],
-    }
-}
-fn typed_digest(digest: Vec<u8>) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest,
-    }
-}
 fn capsule_id(id: &TypedId) -> Id {
     (id.alg.name().to_vec(), id.digest.clone())
 }
@@ -248,7 +236,7 @@ fn pin_file() -> PinFile {
     let (root_alg, root_public, root_id) = root_material();
     PinFile {
         domain: DOMAIN,
-        genesis: typed(0x10),
+        genesis: TypedId::sha384_filled(0x10),
         root_profile: pqvcs_server_foundation::wire::PROFILE_DEFAULT_ID.to_vec(),
         root_alg,
         root_public,
@@ -427,7 +415,7 @@ fn native_head(log: [u8; 16], kind: CheckpointKind, size: u64, fill: u8) -> Veri
 
 fn native() -> VerifiedNativeRolePaths {
     VerifiedNativeRolePaths {
-        capsule_binding: typed(0x20),
+        capsule_binding: TypedId::sha384_filled(0x20),
         target_cover: native_head(TARGET, CheckpointKind::Artifact, TARGET_COVER_SIZE, 0x38),
         target_anchor: native_head(IDENTITY, CheckpointKind::Identity, TARGET_COVER_SIZE, 0x31),
         journal_cover: native_head(JOURNAL, CheckpointKind::AuthorityJournal, COVER_SIZE, 0x32),
@@ -515,7 +503,7 @@ fn verified_note(role: PublicationNoteRole, tree_size: u64, fill: u8) -> Verifie
 
 fn note_time() -> VerifiedNoteTime {
     VerifiedNoteTime {
-        capsule_binding: typed(0x20),
+        capsule_binding: TypedId::sha384_filled(0x20),
         roster: roster(),
         covering_note: verified_note(PublicationNoteRole::Covering, COVER_SIZE, 0x50),
         prior_note: Some(verified_note(PublicationNoteRole::Prior, PRIOR_SIZE, 0x51)),
@@ -563,7 +551,7 @@ fn publication_leaf(position: u64) -> VerifiedPublicationLeaf {
     VerifiedPublicationLeaf {
         position,
         checkpoint_payload: vec![0x70, position as u8],
-        payload_id: typed(0x70),
+        payload_id: TypedId::sha384_filled(0x70),
         checkpoint,
         signed_checkpoint: vec![0x71, position as u8],
     }
@@ -650,9 +638,9 @@ pub(crate) struct Fixture {
 
 pub(crate) fn fixture() -> Fixture {
     let key = Key::new();
-    let artifact = typed_digest(hash(b"artifact-content"));
+    let artifact = TypedId::sha384(hash(b"artifact-content"));
     let payload = statement(&key, &artifact);
-    let subject_id = typed_digest(hash(&payload));
+    let subject_id = TypedId::sha384(hash(&payload));
     let destination = ArtifactDestination {
         ctx: Ctx {
             domain: DOMAIN,
@@ -907,7 +895,7 @@ fn positive_warm_artifact_extension_exposes_successor_pin() {
 #[test]
 fn swapped_artifact_digest_is_hard_refusal() {
     let mut f = fixture();
-    let swapped = typed_digest(hash(b"different-artifact"));
+    let swapped = TypedId::sha384(hash(b"different-artifact"));
     f.replayed.artifact_object = Some(swapped);
     let error = run(&f).unwrap_err();
     assert_eq!(
@@ -922,7 +910,7 @@ fn swapped_artifact_digest_is_hard_refusal() {
 fn swapped_artifact_digest_inside_statement_is_hard_refusal() {
     let mut f = fixture();
     let mut preimage = PreimageItem::decode(&f.preimage_item).expect("preimage");
-    let wrong = typed_digest(hash(b"wrong-artifact"));
+    let wrong = TypedId::sha384(hash(b"wrong-artifact"));
     preimage.payload = statement(&f.key, &wrong);
     f.preimage_item = preimage.encode().expect("encode");
     let error = run(&f).unwrap_err();
