@@ -334,34 +334,18 @@ fn exchange(
 
 #[test]
 fn daemon_binaries_expose_help_without_secret_material() {
-    for (binary, name) in [
-        (
-            std::env::var_os("NEXTEST_BIN_EXE_backup_custody")
-                .or_else(|| std::env::var_os("CARGO_BIN_EXE_backup_custody"))
-                .unwrap_or_else(|| env!("CARGO_BIN_EXE_backup_custody").into()),
-            "backup_custody",
-        ),
-        (
-            std::env::var_os("NEXTEST_BIN_EXE_telemetry_server")
-                .or_else(|| std::env::var_os("CARGO_BIN_EXE_telemetry_server"))
-                .unwrap_or_else(|| env!("CARGO_BIN_EXE_telemetry_server").into()),
-            "telemetry_server",
-        ),
-        (
-            std::env::var_os("NEXTEST_BIN_EXE_witness_operator")
-                .or_else(|| std::env::var_os("CARGO_BIN_EXE_witness_operator"))
-                .unwrap_or_else(|| env!("CARGO_BIN_EXE_witness_operator").into()),
-            "witness_operator",
-        ),
-    ] {
-        let output = std::process::Command::new(binary)
-            .arg("--help")
+    let binary = std::env::var_os("NEXTEST_BIN_EXE_pqvcs-hosted-service")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_pqvcs-hosted-service"))
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_pqvcs-hosted-service").into());
+    for subcommand in ["backup-custody", "telemetry-server", "witness-operator"] {
+        let output = std::process::Command::new(&binary)
+            .args(["daemon", subcommand, "--help"])
             .output()
             .unwrap();
-        assert!(output.status.success(), "{name}: {:?}", output.status);
+        assert!(output.status.success(), "{subcommand}: {:?}", output.status);
         let stdout = String::from_utf8(output.stdout).unwrap();
-        assert!(stdout.contains("--config"), "{name}: {stdout}");
-        assert!(!stdout.contains("pqvcs-secret-key-v1:"), "{name}");
+        assert!(stdout.contains("--config"), "{subcommand}: {stdout}");
+        assert!(!stdout.contains("pqvcs-secret-key-v1:"), "{subcommand}");
     }
 }
 
