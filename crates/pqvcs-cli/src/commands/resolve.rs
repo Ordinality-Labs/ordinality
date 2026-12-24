@@ -115,7 +115,7 @@ impl ConflictSideArg {
 const PREVIEW_CONTEXT_LINES: usize = 3;
 
 /// Stable schema tag for `ord resolve --json` payloads.
-pub const RESOLVE_JSON_SCHEMA: &str = "pqvcs/resolve/v1";
+pub(crate) const RESOLVE_JSON_SCHEMA: &str = "pqvcs/resolve/v1";
 
 /// Arguments of `ord resolve`.
 #[derive(Debug, Args)]

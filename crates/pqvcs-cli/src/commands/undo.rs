@@ -29,7 +29,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::checkout;
 
 /// Stable schema tag for `ord undo --json` payloads.
-pub const UNDO_JSON_SCHEMA: &str = "pqvcs/undo/v1";
+pub(crate) const UNDO_JSON_SCHEMA: &str = "pqvcs/undo/v1";
 
 /// Arguments of `ord undo`, shared with `ord undo --run` and `ord undo --op <OP> --selective`.
 #[derive(Debug, Args)]

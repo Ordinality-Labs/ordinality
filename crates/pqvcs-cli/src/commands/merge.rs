@@ -39,7 +39,7 @@ use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Stable schema tag for `ord merge --json` payloads.
-pub const MERGE_JSON_SCHEMA: &str = "pqvcs/merge/v1";
+pub(crate) const MERGE_JSON_SCHEMA: &str = "pqvcs/merge/v1";
 
 /// Arguments of `ord merge`.
 #[derive(Debug, Args)]

@@ -13,7 +13,7 @@ use crate::helpers::load_view;
 use crate::json;
 
 /// Stable schema tag for `ord redo --json` payloads.
-pub const REDO_JSON_SCHEMA: &str = "pqvcs/redo/v1";
+pub(crate) const REDO_JSON_SCHEMA: &str = "pqvcs/redo/v1";
 
 /// Arguments of `ord redo`.
 #[derive(Debug, Args)]

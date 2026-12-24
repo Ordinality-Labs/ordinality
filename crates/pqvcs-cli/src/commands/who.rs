@@ -36,7 +36,7 @@ use crate::term::{shortest_unique_prefixes, Presentation, Style, MIN_UNIQUE_PREF
 use crate::trust::TrustStore;
 
 /// Stable schema tag for `ord who --json` payloads.
-pub const WHO_JSON_SCHEMA: &str = "pqvcs/who/v1";
+pub(crate) const WHO_JSON_SCHEMA: &str = "pqvcs/who/v1";
 
 /// Arguments of `ord who`.
 #[derive(Debug, Args)]

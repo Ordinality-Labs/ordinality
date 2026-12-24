@@ -7,13 +7,13 @@ use crate::json::{self, Json};
 use super::FetchArgs;
 
 /// Stable schema tag for `ord git colocate --json` payloads.
-pub const GIT_COLOCATE_JSON_SCHEMA: &str = "pqvcs/git-colocate/v1";
+pub(crate) const GIT_COLOCATE_JSON_SCHEMA: &str = "pqvcs/git-colocate/v1";
 /// Stable schema tag for `ord git sync --json` payloads.
-pub const GIT_SYNC_JSON_SCHEMA: &str = "pqvcs/git-sync/v1";
+pub(crate) const GIT_SYNC_JSON_SCHEMA: &str = "pqvcs/git-sync/v1";
 /// Stable schema tag for `ord git fetch --json` payloads.
-pub const GIT_FETCH_JSON_SCHEMA: &str = "pqvcs/git-fetch/v1";
+pub(crate) const GIT_FETCH_JSON_SCHEMA: &str = "pqvcs/git-fetch/v1";
 /// Stable schema tag for `ord git push --json` payloads.
-pub const GIT_PUSH_JSON_SCHEMA: &str = "pqvcs/git-push/v1";
+pub(crate) const GIT_PUSH_JSON_SCHEMA: &str = "pqvcs/git-push/v1";
 
 pub(super) fn format_mapping_json(entries: Vec<(String, String)>) -> String {
     let entries = entries

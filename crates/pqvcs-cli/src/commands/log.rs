@@ -171,7 +171,7 @@ pub struct LogArgs {
 }
 
 /// Payload schema identifier for `ord log --json`.
-pub const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
+pub(crate) const LOG_JSON_SCHEMA: &str = "pqvcs/log/v1";
 
 /// Lists Revisions or Operations (Requirements 15.1 to 15.3).
 pub fn log(args: &LogArgs, ctx: &RunContext) -> Result<(), CliError> {

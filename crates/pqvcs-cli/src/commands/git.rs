@@ -23,9 +23,6 @@ use crate::wc::tree::{flatten, EmptyDirs};
 use crate::CliError;
 
 use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
-pub use json_output::{
-    GIT_COLOCATE_JSON_SCHEMA, GIT_FETCH_JSON_SCHEMA, GIT_PUSH_JSON_SCHEMA, GIT_SYNC_JSON_SCHEMA,
-};
 
 /// Commands for the colocated Git bridge.
 #[derive(Debug, Subcommand)]

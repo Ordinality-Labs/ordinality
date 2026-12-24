@@ -32,7 +32,7 @@ use crate::wc::tree::{flatten, EmptyDirs};
 const KEY_PREFIX_CHARS: usize = 12;
 
 /// Stable schema tag for `ord init --json` payloads.
-pub const INIT_JSON_SCHEMA: &str = "pqvcs/init/v1";
+pub(crate) const INIT_JSON_SCHEMA: &str = "pqvcs/init/v1";
 
 /// Arguments of `ord init`.
 #[derive(Debug, Args)]

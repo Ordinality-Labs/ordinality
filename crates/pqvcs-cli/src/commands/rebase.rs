@@ -32,7 +32,7 @@ use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Stable schema tag for `ord rebase --json` payloads.
-pub const REBASE_JSON_SCHEMA: &str = "pqvcs/rebase/v1";
+pub(crate) const REBASE_JSON_SCHEMA: &str = "pqvcs/rebase/v1";
 
 /// Arguments of `ord rebase`.
 #[derive(Debug, Args)]

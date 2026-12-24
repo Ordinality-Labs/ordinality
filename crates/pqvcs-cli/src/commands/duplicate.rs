@@ -31,7 +31,7 @@ use crate::wc::tree::TreeCache;
 use crate::wc::tree_merge;
 
 /// Stable schema tag for `ord duplicate --json` payloads.
-pub const DUPLICATE_JSON_SCHEMA: &str = "pqvcs/duplicate/v1";
+pub(crate) const DUPLICATE_JSON_SCHEMA: &str = "pqvcs/duplicate/v1";
 
 /// Arguments of `ord duplicate`.
 #[derive(Debug, Args)]

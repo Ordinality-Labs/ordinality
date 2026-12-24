@@ -939,6 +939,7 @@ mod tests {
             allow_empty: false,
             no_verify: false,
             json: false,
+            paths: Vec::new(),
         };
 
         {
