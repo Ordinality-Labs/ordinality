@@ -621,6 +621,7 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
                 index: 2,
                 total: 4,
             }),
+            shard_weights: None,
             evidence_dir: PathBuf::from("/tmp/evidence"),
             cargo_args: Vec::new(),
         }
@@ -652,6 +653,7 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
                 index: 1,
                 total: 4,
             }),
+            shard_weights: None,
             evidence_dir: PathBuf::from("/tmp/evidence"),
             cargo_args: Vec::new(),
         }
@@ -671,6 +673,7 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
             extracted_archive_dir: Some(PathBuf::from("/tmp/extracted")),
             test_list_json: Some(PathBuf::from("/tmp/list.json")),
             partition: None,
+            shard_weights: None,
             evidence_dir: PathBuf::from("/tmp/evidence"),
             cargo_args: Vec::new(),
         }
@@ -690,6 +693,7 @@ fn cli_parser_supports_default_single_lane_and_verify_modes() {
             extracted_archive_dir: None,
             test_list_json: None,
             partition: None,
+            shard_weights: None,
             evidence_dir: PathBuf::from("/tmp/evidence"),
             cargo_args: strings(&["--config", RUSTC_WRAPPER_OVERRIDE]),
         }
@@ -751,7 +755,7 @@ fn cli_parser_refuses_invalid_flag_combinations_and_partitions() {
             "--lane",
             "DefaultWorkspace",
             "--partition",
-            "weighted:1/4",
+            "unknown:1/4",
             "--write-evidence",
             "/tmp/evidence",
         ]),
@@ -1647,8 +1651,8 @@ fn nextest_program_uses_cargo_nextest_directly_for_archive_runs() {
 }
 
 #[test]
-fn sharded_default_workspace_pins_build_firewall_to_shard_one_and_verifies_evidence() {
-    let dir = temp_evidence_dir("pinned-firewall-sharded");
+fn sharded_default_workspace_includes_build_firewall_in_balanced_plan_and_verifies_evidence() {
+    let dir = temp_evidence_dir("unpinned-firewall-sharded");
     let extract_dir = dir.join("extracted");
     let status = success_exit_status();
 
@@ -1694,28 +1698,25 @@ fn sharded_default_workspace_pins_build_firewall_to_shard_one_and_verifies_evide
                     .map(|w| w[1].as_str())
                     .unwrap();
                 seen_run_cmds.push(cmd.clone());
-                if selector.contains("!package(=pqvcs-build-firewall)") {
-                    assert!(cmd
-                        .windows(2)
-                        .any(|w| w[0] == "--partition" && w[1] == format!("hash:{shard_index}/4")));
-                    let mut out = execution_json(&[shard_tests[(shard_index - 1) as usize]]);
-                    out.push_str(
-                                "{\"type\":\"test\",\"event\":\"started\",\"name\":\"pqvcs-server-core::pqvcs_server_core$sharded::ignored_t5\"}\n\
-                                 {\"type\":\"test\",\"event\":\"ignored\",\"name\":\"pqvcs-server-core::pqvcs_server_core$sharded::ignored_t5\"}\n",
-                            );
-                    out
-                } else if selector.contains("package(=pqvcs-build-firewall)") {
-                    assert_eq!(
-                        shard_index, 1,
-                        "only shard 1 may run pinned pqvcs-build-firewall"
-                    );
-                    assert!(!cmd.iter().any(|arg| arg == "--partition"));
-                    assert!(!cmd.iter().any(|arg| arg == "--archive-file"));
-                    assert!(cmd.iter().any(|arg| arg == "--cargo-metadata"));
-                    execution_json(&firewall_tests)
-                } else {
-                    panic!("unexpected selector in sharded run: {selector}");
+                assert!(
+                    !selector.contains("pqvcs-build-firewall"),
+                    "pqvcs-build-firewall must not be excluded or pinned to shard 1: {selector}"
+                );
+                assert!(cmd
+                    .windows(2)
+                    .any(|w| w[0] == "--partition" && w[1] == format!("hash:{shard_index}/4")));
+                let mut ran = vec![shard_tests[(shard_index - 1) as usize]];
+                if shard_index == 2 {
+                    ran.push(firewall_tests[0]);
+                } else if shard_index == 3 {
+                    ran.push(firewall_tests[1]);
                 }
+                let mut out = execution_json(&ran);
+                out.push_str(
+                    "{\"type\":\"test\",\"event\":\"started\",\"name\":\"pqvcs-server-core::pqvcs_server_core$sharded::ignored_t5\"}\n\
+                     {\"type\":\"test\",\"event\":\"ignored\",\"name\":\"pqvcs-server-core::pqvcs_server_core$sharded::ignored_t5\"}\n",
+                );
+                out
             };
             Ok(Output {
                 status,
@@ -1745,24 +1746,11 @@ fn sharded_default_workspace_pins_build_firewall_to_shard_one_and_verifies_evide
         .unwrap();
 
         assert_eq!(summary.listed_tests, all_default_entries.len());
-        if shard_index == 1 {
-            assert_eq!(
-                seen_run_cmds.len(),
-                2,
-                "shard 1 should run partitioned + pinned firewall"
-            );
-            assert_eq!(
-                summary.outcomes, 4,
-                "shard 1 should merge 1 partitioned + 1 ignored + 2 firewall outcomes"
-            );
-        } else {
-            assert_eq!(
-                seen_run_cmds.len(),
-                1,
-                "shards 2..4 should run partitioned pass only"
-            );
-            assert_eq!(summary.outcomes, 2);
-        }
+        assert_eq!(
+            seen_run_cmds.len(),
+            1,
+            "all shards (including shard 1) should run a single partitioned pass"
+        );
     }
 
     for lane in [
@@ -1832,6 +1820,7 @@ fn hash_partition_cli_parsing_and_nextest_arg_rendering() {
             extracted_archive_dir: None,
             test_list_json: None,
             partition: Some(expected_spec),
+            shard_weights: None,
             evidence_dir: PathBuf::from("/tmp/evidence"),
             cargo_args: Vec::new(),
         }
@@ -1906,8 +1895,21 @@ fn lane_evidence_roundtrips_hash_strategy_and_defaults_missing_strategy_to_count
         })
     );
 
-    // Unknown strategy must be rejected.
+    // Weighted strategy must roundtrip cleanly.
     parsed_json["partition"]["strategy"] = Value::String("weighted".to_owned());
+    let weighted_text = serde_json::to_string(&parsed_json).unwrap();
+    let weighted = parse_lane_evidence(&weighted_text, Path::new("weighted.json")).unwrap();
+    assert_eq!(
+        weighted.partition,
+        Some(PartitionSpec {
+            strategy: PartitionStrategy::Weighted,
+            index: 2,
+            total: 4,
+        })
+    );
+
+    // Unknown strategy must be rejected.
+    parsed_json["partition"]["strategy"] = Value::String("unknown".to_owned());
     let bad_text = serde_json::to_string(&parsed_json).unwrap();
     let err = parse_lane_evidence(&bad_text, Path::new("bad.json")).unwrap_err();
     assert!(matches!(

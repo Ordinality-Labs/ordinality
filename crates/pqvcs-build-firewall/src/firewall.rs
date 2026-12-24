@@ -1,6 +1,8 @@
 //! Build-firewall policy evaluation.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod feature_graph;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,6 +18,7 @@ use crate::toml_input::{
 };
 use crate::{FirewallError, QualificationReport};
 
+use self::feature_graph::FeatureGraph;
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
 const DEV_ONLY_SUPPORT_CRATES: [&str; 2] = ["pqvcs-wire-test-support", "pqvcs-dev-feature-unify"];
 const TEST_DOUBLE_FEATURES: [&str; 6] = [
@@ -264,30 +267,45 @@ pub(crate) fn check_workspace_with_options(
         path: root.display().to_string(),
         source,
     })?;
-    let workspace_toml = read_string(&root.join("Cargo.toml"), regular_file::MAX_MANIFEST_BYTES)?;
-    let cargo_lock = read_string(&root.join("Cargo.lock"), regular_file::MAX_MANIFEST_BYTES)?;
-    let approved_policy = read_string(
-        &root.join("supply-chain").join("approved-graph.toml"),
-        regular_file::MAX_MANIFEST_BYTES,
-    )?;
-    let cargo_deny = read_string(&root.join("deny.toml"), regular_file::MAX_MANIFEST_BYTES)?;
-    // `--all-features` is the conservative feature universe matching cargo-deny.
-    let (metadata_json, bundle_root) = match (precomputed_bundle, metadata_path) {
-        (Some(path), _) => crate::precomputed::load_metadata_for_lock(path, cargo_lock.as_bytes())?,
-        (None, Some(path)) => (read_string(path, regular_file::MAX_METADATA_BYTES)?, None),
-        (None, None) => (cargo_metadata(&root, true, offline)?, None),
-    };
-    let (qualification, mut metadata) = qualify_locked_graph_with_metadata(
-        &cargo_lock,
-        &metadata_json,
-        &approved_policy,
-        &cargo_deny,
-    )?;
-    if let Some(from_root) = bundle_root.as_deref() {
-        crate::precomputed::remap_workspace_manifests(&mut metadata, from_root, &root)?;
-    }
-    let sources = load_sources(&metadata)?;
-    let mut report = analyze_metadata(&workspace_toml, &metadata, &sources);
+    let (workspace_toml, qualification, metadata, preloaded) = std::thread::scope(|scope| {
+        let preload_handle = scope.spawn(|| preload_workspace_crates_sources(&root));
+        let inputs_and_qual = (|| -> Result<_, FirewallError> {
+            let workspace_toml =
+                read_string(&root.join("Cargo.toml"), regular_file::MAX_MANIFEST_BYTES)?;
+            let cargo_lock =
+                read_string(&root.join("Cargo.lock"), regular_file::MAX_MANIFEST_BYTES)?;
+            let approved_policy = read_string(
+                &root.join("supply-chain").join("approved-graph.toml"),
+                regular_file::MAX_MANIFEST_BYTES,
+            )?;
+            let cargo_deny =
+                read_string(&root.join("deny.toml"), regular_file::MAX_MANIFEST_BYTES)?;
+            // `--all-features` is the conservative feature universe matching cargo-deny.
+            let (metadata_json, bundle_root) = match (precomputed_bundle, metadata_path) {
+                (Some(path), _) => {
+                    crate::precomputed::load_metadata_for_lock(path, cargo_lock.as_bytes())?
+                }
+                (None, Some(path)) => (read_string(path, regular_file::MAX_METADATA_BYTES)?, None),
+                (None, None) => (cargo_metadata(&root, true, offline)?, None),
+            };
+            let (qualification, mut metadata) = qualify_locked_graph_with_metadata(
+                &cargo_lock,
+                &metadata_json,
+                &approved_policy,
+                &cargo_deny,
+            )?;
+            if let Some(from_root) = bundle_root.as_deref() {
+                crate::precomputed::remap_workspace_manifests(&mut metadata, from_root, &root)?;
+            }
+            Ok((workspace_toml, qualification, metadata))
+        })();
+        let preloaded = preload_handle.join().unwrap_or_default();
+        let (workspace_toml, qualification, metadata) = inputs_and_qual?;
+        Ok::<_, FirewallError>((workspace_toml, qualification, metadata, preloaded))
+    })?;
+    let sources = load_sources_indexed_with_preload(&metadata, preloaded)?;
+    let mut report =
+        analyze_metadata_with_sources(&workspace_toml, &metadata, SourceLookup::Indexed(&sources));
     report.qualification = Some(qualification);
     Ok(report)
 }
@@ -305,8 +323,151 @@ fn is_source_scan_target(name: &str) -> bool {
         || DEV_ONLY_SUPPORT_CRATES.contains(&name)
 }
 
-fn load_sources(metadata: &Metadata) -> Result<Vec<SourceFile>, FirewallError> {
-    let mut files = Vec::new();
+struct LoadedSources {
+    files: Vec<SourceFile>,
+    scans: Vec<FileDoubleScan>,
+    by_package: BTreeMap<String, (PathBuf, Vec<usize>)>,
+}
+
+#[derive(Clone, Copy)]
+enum SourceLookup<'a> {
+    Indexed(&'a LoadedSources),
+    Slice(&'a [SourceFile]),
+}
+
+const PRODUCTION_SCAN_TARGETS: [&str; 23] = [
+    "pqvcs-path-guard",
+    "pqvcs-kernel",
+    "pqvcs-keystore",
+    "pqvcs-sign",
+    "pqvcs-cli-core",
+    "pqvcs-cli-git",
+    "pqvcs-cli-wc",
+    "pqvcs-cli",
+    "pqvcs-hosted-client",
+    "pqvcs-server-admission",
+    "pqvcs-server-concealment",
+    "pqvcs-server-error",
+    "pqvcs-server-foundation",
+    "pqvcs-server-governance",
+    "pqvcs-server-hosted",
+    "pqvcs-server-identity",
+    "pqvcs-server-ops",
+    "pqvcs-server-proofs",
+    "pqvcs-server-qualification",
+    "pqvcs-server",
+    "pqvcs-client",
+    "pqvcs-witness",
+    "pqvcs-wire",
+];
+
+type PreloadedCrateSources =
+    HashMap<PathBuf, Result<Vec<(SourceFile, FileDoubleScan)>, FirewallError>>;
+
+fn load_and_scan_src_dir(
+    src_dir: &Path,
+) -> Result<Vec<(SourceFile, FileDoubleScan)>, FirewallError> {
+    let mut pkg_paths = Vec::new();
+    match fs::metadata(src_dir) {
+        Ok(meta) if meta.is_dir() => collect_rs_files(src_dir, &mut pkg_paths)?,
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(FirewallError::Io {
+                path: src_dir.display().to_string(),
+                source,
+            });
+        }
+    }
+    pkg_paths.sort();
+    pkg_paths.dedup();
+    let mut out = Vec::with_capacity(pkg_paths.len());
+    for path in pkg_paths {
+        let text = read_string(&path, regular_file::MAX_SOURCE_BYTES)?;
+        let file = SourceFile { path, text };
+        let scan = scan_source_for_test_doubles(&file);
+        out.push((file, scan));
+    }
+    Ok(out)
+}
+
+fn preload_workspace_crates_sources(root: &Path) -> PreloadedCrateSources {
+    let crates_dir = root.join("crates");
+    if !crates_dir.is_dir() {
+        return HashMap::new();
+    }
+    let mut src_dirs = Vec::with_capacity(
+        PRODUCTION_SCAN_TARGETS
+            .len()
+            .saturating_add(DEV_ONLY_SUPPORT_CRATES.len())
+            .saturating_add(1),
+    );
+    for name in PRODUCTION_SCAN_TARGETS
+        .iter()
+        .chain(std::iter::once(&"pqvcs-server-sim"))
+        .chain(DEV_ONLY_SUPPORT_CRATES.iter())
+    {
+        let crate_dir = crates_dir.join(name);
+        if crate_dir.is_dir() {
+            src_dirs.push(canonical_or_original(&crate_dir).join("src"));
+        }
+    }
+    if src_dirs.is_empty() {
+        return HashMap::new();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(2)
+        .min(src_dirs.len());
+    if workers <= 1 {
+        let mut map = HashMap::with_capacity(src_dirs.len());
+        for src_dir in src_dirs {
+            let res = load_and_scan_src_dir(&src_dir);
+            map.insert(src_dir, res);
+        }
+        return map;
+    }
+    let next_idx = std::sync::atomic::AtomicUsize::new(0);
+    let src_dirs_ref = &src_dirs;
+    let next_idx_ref = &next_idx;
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(move || {
+                let mut part = Vec::new();
+                loop {
+                    let idx = next_idx_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(src_dir) = src_dirs_ref.get(idx) else {
+                        break;
+                    };
+                    part.push((src_dir.clone(), load_and_scan_src_dir(src_dir)));
+                }
+                part
+            }));
+        }
+        let mut map = HashMap::with_capacity(src_dirs.len());
+        for handle in handles {
+            if let Ok(part) = handle.join() {
+                for (dir, res) in part {
+                    map.insert(dir, res);
+                }
+            }
+        }
+        map
+    })
+}
+
+fn load_sources_indexed_with_preload(
+    metadata: &Metadata,
+    mut preloaded: PreloadedCrateSources,
+) -> Result<LoadedSources, FirewallError> {
+    let mut files: Vec<SourceFile> = Vec::new();
+    let mut scans: Vec<FileDoubleScan> = Vec::new();
+    let mut path_to_index: HashMap<PathBuf, usize> = HashMap::new();
+    let mut by_package = BTreeMap::new();
+    let mut missing_packages: Vec<(String, PathBuf)> = Vec::new();
+
     for package in workspace_packages(metadata) {
         if !is_source_scan_target(&package.name) {
             continue;
@@ -315,28 +476,85 @@ fn load_sources(metadata: &Metadata) -> Result<Vec<SourceFile>, FirewallError> {
             continue;
         };
         let src_dir = canonical_or_original(dir).join("src");
-        match fs::metadata(&src_dir) {
-            Ok(meta) if meta.is_dir() => collect_rs_files(&src_dir, &mut files)?,
-            Ok(_) => continue,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(source) => {
-                return Err(FirewallError::Io {
-                    path: src_dir.display().to_string(),
-                    source,
-                });
+        if let Some(preloaded_res) = preloaded.remove(&src_dir) {
+            let loaded_entries = preloaded_res?;
+            let mut indices = Vec::with_capacity(loaded_entries.len());
+            for (file, scan) in loaded_entries {
+                let idx = if let Some(&existing) = path_to_index.get(&file.path) {
+                    existing
+                } else {
+                    let idx = files.len();
+                    path_to_index.insert(file.path.clone(), idx);
+                    files.push(file);
+                    scans.push(scan);
+                    idx
+                };
+                indices.push(idx);
             }
+            by_package.insert(package.id.clone(), (src_dir, indices));
+        } else {
+            missing_packages.push((package.id.clone(), src_dir));
         }
     }
-    files.sort();
-    files.dedup();
-    let mut sources = Vec::with_capacity(files.len());
-    for path in files {
-        sources.push(SourceFile {
-            text: read_string(&path, regular_file::MAX_SOURCE_BYTES)?,
-            path,
-        });
+
+    if !missing_packages.is_empty() {
+        let mut unique_paths: Vec<PathBuf> = Vec::new();
+        let mut pending_by_pkg: Vec<(String, PathBuf, Vec<usize>)> =
+            Vec::with_capacity(missing_packages.len());
+        let base_idx = files.len();
+        for (pkg_id, src_dir) in missing_packages {
+            let mut pkg_paths = Vec::new();
+            match fs::metadata(&src_dir) {
+                Ok(meta) if meta.is_dir() => collect_rs_files(&src_dir, &mut pkg_paths)?,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => {
+                    return Err(FirewallError::Io {
+                        path: src_dir.display().to_string(),
+                        source,
+                    });
+                }
+            }
+            pkg_paths.sort();
+            pkg_paths.dedup();
+            let mut indices = Vec::with_capacity(pkg_paths.len());
+            for path in pkg_paths {
+                let idx = if let Some(&existing) = path_to_index.get(&path) {
+                    existing
+                } else {
+                    let idx = base_idx.saturating_add(unique_paths.len());
+                    path_to_index.insert(path.clone(), idx);
+                    unique_paths.push(path);
+                    idx
+                };
+                indices.push(idx);
+            }
+            pending_by_pkg.push((pkg_id, src_dir, indices));
+        }
+
+        for path in unique_paths {
+            let text = read_string(&path, regular_file::MAX_SOURCE_BYTES)?;
+            let file = SourceFile { path, text };
+            scans.push(scan_source_for_test_doubles(&file));
+            files.push(file);
+        }
+        for (pkg_id, src_dir, indices) in pending_by_pkg {
+            by_package.insert(pkg_id, (src_dir, indices));
+        }
     }
-    Ok(sources)
+
+    Ok(LoadedSources {
+        files,
+        scans,
+        by_package,
+    })
+}
+
+#[cfg(test)]
+fn load_sources(metadata: &Metadata) -> Result<Vec<SourceFile>, FirewallError> {
+    let mut loaded = load_sources_indexed_with_preload(metadata, HashMap::new())?.files;
+    loaded.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(loaded)
 }
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), FirewallError> {
@@ -368,16 +586,36 @@ fn analyze_metadata(
     metadata: &Metadata,
     sources: &[SourceFile],
 ) -> AnalysisReport {
-    let mut violations = Vec::new();
-    violations.extend(check_workspace_pins(workspace_toml));
-    violations.extend(check_dependency_pins(metadata));
-    violations.extend(check_crypto_provider(metadata));
-    violations.extend(check_hosted_database_boundary(metadata));
-    violations.extend(check_trust_boundaries(metadata));
-    violations.extend(check_server_core(metadata, sources));
-    violations.extend(check_server_sim(metadata, sources));
-    violations.extend(check_dev_only_support_crates(metadata, sources));
-    violations.extend(check_test_doubles(metadata, sources));
+    analyze_metadata_with_sources(workspace_toml, metadata, SourceLookup::Slice(sources))
+}
+
+fn analyze_metadata_with_sources(
+    workspace_toml: &str,
+    metadata: &Metadata,
+    sources: SourceLookup<'_>,
+) -> AnalysisReport {
+    let (mut violations, test_double_violations) = std::thread::scope(|scope| {
+        let td_handle = scope.spawn(|| check_test_doubles(metadata, sources));
+        let reachability = compute_workspace_reachability(metadata);
+        let mut violations = Vec::new();
+        violations.extend(check_workspace_pins(workspace_toml));
+        violations.extend(check_dependency_pins(metadata));
+        violations.extend(check_crypto_provider(metadata, &reachability));
+        violations.extend(check_hosted_database_boundary(metadata));
+        violations.extend(check_trust_boundaries(metadata, &reachability));
+        violations.extend(check_server_core(metadata, &reachability, sources));
+        violations.extend(check_server_sim(metadata, &reachability, sources));
+        violations.extend(check_dev_only_support_crates(
+            metadata,
+            &reachability,
+            sources,
+        ));
+        let td = td_handle
+            .join()
+            .unwrap_or_else(|_| check_test_doubles(metadata, sources));
+        (violations, td)
+    });
+    violations.extend(test_double_violations);
     AnalysisReport {
         violations,
         workspace_crates: metadata.workspace_members.len(),
@@ -527,14 +765,14 @@ fn is_secondary_crypto(name: &str) -> bool {
         )
 }
 
-fn reachable_normal_build(metadata: &Metadata, root: &str) -> BTreeSet<String> {
-    let mut seen = BTreeSet::from([root.to_owned()]);
-    let mut stack = vec![root.to_owned()];
+fn reachable_normal_build<'a>(metadata: &'a Metadata, root: &'a str) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::from([root]);
+    let mut stack = vec![root];
     while let Some(id) = stack.pop() {
-        if let Some(node) = metadata.nodes.get(&id) {
+        if let Some(node) = metadata.nodes.get(id) {
             for dep in &node.deps {
-                if dep.kinds & (KIND_NORMAL | KIND_BUILD) != 0 && seen.insert(dep.pkg.clone()) {
-                    stack.push(dep.pkg.clone());
+                if dep.kinds & (KIND_NORMAL | KIND_BUILD) != 0 && seen.insert(dep.pkg.as_str()) {
+                    stack.push(dep.pkg.as_str());
                 }
             }
         }
@@ -542,44 +780,51 @@ fn reachable_normal_build(metadata: &Metadata, root: &str) -> BTreeSet<String> {
     seen
 }
 
-fn reachable_names(metadata: &Metadata, root: &Package) -> BTreeMap<String, String> {
-    reachable_normal_build(metadata, &root.id)
-        .into_iter()
-        .filter_map(|id| {
+fn compute_workspace_reachability(metadata: &Metadata) -> BTreeMap<&str, BTreeSet<&str>> {
+    let mut map = BTreeMap::new();
+    for id in &metadata.workspace_members {
+        map.insert(id.as_str(), reachable_normal_build(metadata, id.as_str()));
+    }
+    map
+}
+
+fn reachable_names_from<'a>(
+    metadata: &'a Metadata,
+    reachable: &BTreeSet<&'a str>,
+) -> BTreeMap<&'a str, &'a str> {
+    reachable
+        .iter()
+        .filter_map(|&id| {
             metadata
                 .packages
-                .get(&id)
-                .map(|package| (package.name.clone(), id))
+                .get(id)
+                .map(|package| (package.name.as_str(), id))
         })
         .collect()
 }
 
 fn allowed_trust_workspace_dependency(trust: &str, dependency: &str) -> bool {
-    match trust {
-        "pqvcs-kernel" => dependency == trust || dependency == "pqvcs-path-guard",
-        "pqvcs-keystore" => {
-            dependency == trust || dependency == "pqvcs-kernel" || dependency == "pqvcs-path-guard"
-        }
-        "pqvcs-sign" => {
-            dependency == trust
-                || dependency == "pqvcs-kernel"
-                || dependency == "pqvcs-keystore"
-                || dependency == "pqvcs-path-guard"
-        }
-        _ => false,
-    }
+    TRUST_CRATES.contains(&trust)
+        && (dependency == trust
+            || dependency == "pqvcs-path-guard"
+            || (trust != "pqvcs-kernel" && dependency == "pqvcs-kernel")
+            || (trust == "pqvcs-sign" && dependency == "pqvcs-keystore"))
 }
 
-fn check_trust_boundaries(metadata: &Metadata) -> Vec<Violation> {
+fn check_trust_boundaries(
+    metadata: &Metadata,
+    reachability: &BTreeMap<&str, BTreeSet<&str>>,
+) -> Vec<Violation> {
     let mut out = Vec::new();
     for trust in TRUST_CRATES {
         let Some(root) = workspace_package(metadata, trust) else {
             out.push(Violation::MissingBoundaryCrate { package: trust });
             continue;
         };
-        let reachable = reachable_normal_build(metadata, &root.id);
+        let empty = BTreeSet::new();
+        let reachable = reachability.get(root.id.as_str()).unwrap_or(&empty);
         let mut forbidden_workspace = BTreeSet::new();
-        for id in &reachable {
+        for &id in reachable {
             let Some(package) = metadata.packages.get(id) else {
                 continue;
             };
@@ -597,12 +842,12 @@ fn check_trust_boundaries(metadata: &Metadata) -> Vec<Violation> {
                 category: "workspace layering",
             });
         }
-        for (name, _) in reachable_names(metadata, root) {
-            if let Some(category) = forbidden_trust_category(&name) {
+        for (name, _) in reachable_names_from(metadata, reachable) {
+            if let Some(category) = forbidden_trust_category(name) {
                 out.push(Violation::ForbiddenDependency {
                     rule: BoundaryRule::TrustCrate,
                     dependent: trust.to_owned(),
-                    dependency: name,
+                    dependency: name.to_owned(),
                     category,
                 });
             }
@@ -630,7 +875,7 @@ fn scoped_postgres_crypto_parents(name: &str) -> Option<&'static [&'static str]>
 /// remains a secondary-cryptography violation.
 fn is_inert_webpki_ring(
     metadata: &Metadata,
-    production_reachable: &BTreeSet<String>,
+    production_reachable: &BTreeSet<&str>,
     package_id: &str,
     name: &str,
 ) -> bool {
@@ -639,7 +884,7 @@ fn is_inert_webpki_ring(
     }
     let mut inbound = 0_usize;
     for (parent_id, node) in &metadata.nodes {
-        if !production_reachable.contains(parent_id)
+        if !production_reachable.contains(parent_id.as_str())
             || !node.deps.iter().any(|edge| edge.pkg == package_id)
         {
             continue;
@@ -657,7 +902,7 @@ fn is_inert_webpki_ring(
 
 fn is_scoped_postgres_crypto(
     metadata: &Metadata,
-    production_reachable: &BTreeSet<String>,
+    production_reachable: &BTreeSet<&str>,
     package_id: &str,
     name: &str,
 ) -> bool {
@@ -666,7 +911,7 @@ fn is_scoped_postgres_crypto(
     };
     let mut inbound = 0_usize;
     for (parent_id, node) in &metadata.nodes {
-        if !production_reachable.contains(parent_id)
+        if !production_reachable.contains(parent_id.as_str())
             || !node.deps.iter().any(|edge| edge.pkg == package_id)
         {
             continue;
@@ -722,7 +967,10 @@ fn check_hosted_database_boundary(metadata: &Metadata) -> Vec<Violation> {
     out
 }
 
-fn check_crypto_provider(metadata: &Metadata) -> Vec<Violation> {
+fn check_crypto_provider(
+    metadata: &Metadata,
+    reachability: &BTreeMap<&str, BTreeSet<&str>>,
+) -> Vec<Violation> {
     let mut out = Vec::new();
     for (package, expected) in [("aws-lc-rs", "1.19.0"), ("aws-lc-sys", "0.47.0")] {
         let versions: BTreeSet<&str> = metadata
@@ -750,21 +998,22 @@ fn check_crypto_provider(metadata: &Metadata) -> Vec<Violation> {
         }
     }
 
+    let empty = BTreeSet::new();
     for root in workspace_packages(metadata) {
         if root.name == "pqvcs-server-sim" {
             continue;
         }
-        let production_reachable = reachable_normal_build(metadata, &root.id);
-        for (name, id) in reachable_names(metadata, root) {
-            let controlled_crypto = is_secondary_crypto(&name) || name == "chacha20";
+        let production_reachable = reachability.get(root.id.as_str()).unwrap_or(&empty);
+        for (name, id) in reachable_names_from(metadata, production_reachable) {
+            let controlled_crypto = is_secondary_crypto(name) || name == "chacha20";
             let allowed_crypto =
-                is_scoped_postgres_crypto(metadata, &production_reachable, &id, &name)
-                    || is_inert_webpki_ring(metadata, &production_reachable, &id, &name)
+                is_scoped_postgres_crypto(metadata, production_reachable, id, name)
+                    || is_inert_webpki_ring(metadata, production_reachable, id, name)
                     || (name == "chacha20" && root.name == "pqvcs-bench");
             if controlled_crypto && !allowed_crypto {
                 out.push(Violation::SecondaryCrypto {
                     dependent: root.name.clone(),
-                    dependency: name,
+                    dependency: name.to_owned(),
                 });
             }
         }
@@ -841,6 +1090,7 @@ fn dependency_key(dep: &PackageDep) -> &str {
     dep.rename.as_deref().unwrap_or(&dep.package)
 }
 
+#[cfg(test)]
 fn release_dependency<'a>(package: &'a Package, key: &str) -> Option<&'a PackageDep> {
     package
         .dependencies
@@ -874,225 +1124,22 @@ fn resolved_dependency_package<'a>(
         .get(&resolved_edge(metadata, package, dep)?.pkg)
 }
 
-#[derive(Debug, Default)]
-struct FeatureActivation {
-    packages: BTreeMap<String, BTreeSet<String>>,
-    features: BTreeMap<(String, String), BTreeSet<String>>,
-    dependencies: BTreeMap<(String, String), BTreeSet<String>>,
-}
-
-fn insert_activation<K>(
-    map: &mut BTreeMap<K, BTreeSet<String>>,
-    key: K,
-    evidence: &BTreeSet<String>,
-) -> bool
-where
-    K: Ord,
-{
-    let existed = map.contains_key(&key);
-    let values = map.entry(key).or_default();
-    let before = values.len();
-    values.extend(evidence.iter().cloned());
-    !existed || values.len() != before
-}
-
-fn activate_dependency(
-    metadata: &Metadata,
-    activation: &mut FeatureActivation,
-    package: &Package,
-    key: &str,
-    evidence: &BTreeSet<String>,
-) -> bool {
-    let Some(dep) = release_dependency(package, key) else {
-        return false;
-    };
-    if resolved_dependency_package(metadata, package, dep).is_none() {
-        return false;
-    }
-    insert_activation(
-        &mut activation.dependencies,
-        (package.id.clone(), key.to_owned()),
-        evidence,
-    )
-}
-
-fn dependency_edge_evidence(
-    activation: &FeatureActivation,
-    root: &Package,
-    package: &Package,
-    dep: &PackageDep,
-) -> BTreeSet<String> {
-    if package.id == root.id {
-        BTreeSet::from([format!("normal/build dependency {}", dep.package)])
-    } else {
-        activation
-            .packages
-            .get(&package.id)
-            .cloned()
-            .unwrap_or_default()
-    }
-}
-
-fn expand_active_features(metadata: &Metadata, activation: &mut FeatureActivation) -> bool {
-    let mut changed = false;
-    let active_features = activation
-        .features
-        .iter()
-        .map(|(key, evidence)| (key.clone(), evidence.clone()))
-        .collect::<Vec<_>>();
-    for ((package_id, feature), evidence) in active_features {
-        let Some(package) = metadata.packages.get(&package_id) else {
-            continue;
-        };
-        let Some(items) = package.features.get(&feature) else {
-            continue;
-        };
-        for item in items {
-            if let Some((dependency, dep_feature)) = item.split_once('/') {
-                let (key, weak) = dependency
-                    .strip_suffix('?')
-                    .map_or((dependency, false), |key| (key, true));
-                if !weak {
-                    changed |= activate_dependency(metadata, activation, package, key, &evidence);
-                }
-                let active = activation
-                    .dependencies
-                    .contains_key(&(package.id.clone(), key.to_owned()));
-                let target = if !weak || active {
-                    release_dependency(package, key)
-                        .and_then(|dep| resolved_dependency_package(metadata, package, dep))
-                } else {
-                    None
-                };
-                if let Some(target) = target {
-                    changed |= insert_activation(
-                        &mut activation.features,
-                        (target.id.clone(), dep_feature.to_owned()),
-                        &evidence,
-                    );
-                }
-            } else if let Some(key) = item.strip_prefix("dep:") {
-                changed |= activate_dependency(metadata, activation, package, key, &evidence);
-            } else {
-                changed |= insert_activation(
-                    &mut activation.features,
-                    (package.id.clone(), item.clone()),
-                    &evidence,
-                );
-            }
+fn production_source_slice(text: &str) -> &str {
+    let bytes = text.as_bytes();
+    let mut search_from = 0_usize;
+    while let Some(rel) = text.get(search_from..).and_then(|s| s.find("#[cfg(test)]")) {
+        let pos = search_from.saturating_add(rel);
+        let line_start = bytes
+            .get(..pos)
+            .and_then(|prefix| prefix.iter().rposition(|&b| b == b'\n'))
+            .map_or(0, |nl| nl.saturating_add(1));
+        let before = text.get(line_start..pos).unwrap_or("");
+        if before.trim_start().is_empty() {
+            return text.get(..line_start).unwrap_or(text);
         }
+        search_from = pos.saturating_add("#[cfg(test)]".len());
     }
-    changed
-}
-
-fn apply_active_dependencies(metadata: &Metadata, activation: &mut FeatureActivation) -> bool {
-    let mut changed = false;
-    let active_dependencies = activation
-        .dependencies
-        .iter()
-        .map(|(key, evidence)| (key.clone(), evidence.clone()))
-        .collect::<Vec<_>>();
-    for ((package_id, key), evidence) in active_dependencies {
-        let Some(package) = metadata.packages.get(&package_id) else {
-            continue;
-        };
-        let Some(dep) = release_dependency(package, &key) else {
-            continue;
-        };
-        let Some(target) = resolved_dependency_package(metadata, package, dep) else {
-            continue;
-        };
-        changed |= insert_activation(&mut activation.packages, target.id.clone(), &evidence);
-        for feature in &dep.features {
-            changed |= insert_activation(
-                &mut activation.features,
-                (target.id.clone(), feature.clone()),
-                &evidence,
-            );
-        }
-        if dep.uses_default_features && target.features.contains_key("default") {
-            changed |= insert_activation(
-                &mut activation.features,
-                (target.id.clone(), "default".to_owned()),
-                &evidence,
-            );
-        }
-    }
-    changed
-}
-
-fn activate_nonoptional_dependencies(
-    metadata: &Metadata,
-    root: &Package,
-    activation: &mut FeatureActivation,
-) -> bool {
-    let mut changed = false;
-    let active_packages = activation.packages.keys().cloned().collect::<Vec<_>>();
-    for package_id in active_packages {
-        let Some(package) = metadata.packages.get(&package_id) else {
-            continue;
-        };
-        for dep in package
-            .dependencies
-            .iter()
-            .filter(|dep| dep.kind & (KIND_NORMAL | KIND_BUILD) != 0 && !dep.optional)
-        {
-            let evidence = dependency_edge_evidence(activation, root, package, dep);
-            changed |= activate_dependency(
-                metadata,
-                activation,
-                package,
-                dependency_key(dep),
-                &evidence,
-            );
-        }
-    }
-    changed
-}
-
-fn resolve_feature_activation(metadata: &Metadata, root: &Package) -> FeatureActivation {
-    let mut activation = FeatureActivation::default();
-    insert_activation(&mut activation.packages, root.id.clone(), &BTreeSet::new());
-    if root.features.contains_key("default") {
-        insert_activation(
-            &mut activation.features,
-            (root.id.clone(), "default".to_owned()),
-            &BTreeSet::from(["default feature closure".to_owned()]),
-        );
-    }
-    loop {
-        let changed = activate_nonoptional_dependencies(metadata, root, &mut activation)
-            | expand_active_features(metadata, &mut activation)
-            | apply_active_dependencies(metadata, &mut activation);
-        if !changed {
-            break;
-        }
-    }
-    activation
-}
-
-fn feature_test_double_hits(metadata: &Metadata, root: &Package) -> BTreeMap<String, String> {
-    let activation = resolve_feature_activation(metadata, root);
-    let mut hits = BTreeMap::new();
-    for ((_, feature), evidence) in activation.features {
-        if is_test_double_feature(&feature) {
-            if let Some(evidence) = evidence.iter().next() {
-                hits.entry(feature).or_insert_with(|| evidence.clone());
-            }
-        }
-    }
-    hits
-}
-
-fn production_source_lines(text: &str) -> Vec<(usize, &str)> {
-    let mut out = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        if line.trim_start().starts_with("#[cfg(test)]") {
-            break;
-        }
-        out.push((index.saturating_add(1), line));
-    }
-    out
+    text
 }
 
 fn has_nearby_test_gate(lines: &[(usize, &str)], position: usize) -> bool {
@@ -1108,54 +1155,140 @@ fn canonical_or_original(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn crate_source_files<'a>(package: &Package, sources: &'a [SourceFile]) -> Vec<&'a SourceFile> {
-    let Some(dir) = Path::new(&package.manifest_path).parent() else {
-        return Vec::new();
-    };
-    let src_dir = canonical_or_original(dir).join("src");
-    sources
-        .iter()
-        .filter(|source| source.path.starts_with(&src_dir))
-        .collect()
+fn crate_source_files<'a>(package: &Package, sources: SourceLookup<'a>) -> Vec<&'a SourceFile> {
+    match sources {
+        SourceLookup::Indexed(loaded) => loaded
+            .by_package
+            .get(&package.id)
+            .map(|(_, indices)| {
+                indices
+                    .iter()
+                    .filter_map(|&idx| loaded.files.get(idx))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        SourceLookup::Slice(slice) => {
+            let Some(dir) = Path::new(&package.manifest_path).parent() else {
+                return Vec::new();
+            };
+            let src_dir = canonical_or_original(dir).join("src");
+            slice
+                .iter()
+                .filter(|source| source.path.starts_with(&src_dir))
+                .collect()
+        }
+    }
 }
 
 fn is_production_scan_target(name: &str) -> bool {
-    matches!(
-        name,
-        "pqvcs-path-guard"
-            | "pqvcs-kernel"
-            | "pqvcs-keystore"
-            | "pqvcs-sign"
-            | "pqvcs-cli-core"
-            | "pqvcs-cli-git"
-            | "pqvcs-cli-wc"
-            | "pqvcs-cli"
-            | "pqvcs-hosted-client"
-            | "pqvcs-server-admission"
-            | "pqvcs-server-concealment"
-            | "pqvcs-server-error"
-            | "pqvcs-server-foundation"
-            | "pqvcs-server-governance"
-            | "pqvcs-server-hosted"
-            | "pqvcs-server-identity"
-            | "pqvcs-server-ops"
-            | "pqvcs-server-proofs"
-            | "pqvcs-server-qualification"
-            | "pqvcs-server"
-            | "pqvcs-client"
-            | "pqvcs-witness"
-            | "pqvcs-wire"
-    )
+    PRODUCTION_SCAN_TARGETS.contains(&name)
 }
 
-fn check_test_doubles(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
+struct FileDoubleScan {
+    found: [bool; TEST_DOUBLES.len()],
+    ungated_lines: [Vec<usize>; TEST_DOUBLES.len()],
+}
+
+fn contains_any_test_double_candidate(text: &str) -> bool {
+    // Every entry in TEST_DOUBLES ("TestRootSigner", "SimFs", "SimSigner") contains "Si".
+    // Using str::find('S') delegates to libcore's compiled memchr even in debug builds.
+    let bytes = text.as_bytes();
+    let mut pos = 0_usize;
+    let mut rest = text;
+    while let Some(rel) = rest.find('S') {
+        let abs = pos.saturating_add(rel);
+        let next_pos = abs.saturating_add(1);
+        if bytes.get(next_pos) == Some(&b'i') {
+            if let Some(tail) = bytes.get(abs..) {
+                if tail.starts_with(b"SimFs") || tail.starts_with(b"SimSigner") {
+                    return true;
+                }
+            }
+            if abs >= 8
+                && bytes
+                    .get(abs.saturating_sub(8)..)
+                    .is_some_and(|tail| tail.starts_with(b"TestRootSigner"))
+            {
+                return true;
+            }
+        }
+        pos = next_pos;
+        let Some(next_rest) = rest.get(rel.saturating_add(1)..) else {
+            break;
+        };
+        rest = next_rest;
+    }
+    false
+}
+
+fn scan_source_for_test_doubles(source: &SourceFile) -> FileDoubleScan {
+    let mut found = [false; TEST_DOUBLES.len()];
+    let mut ungated_lines: [Vec<usize>; TEST_DOUBLES.len()] = std::array::from_fn(|_| Vec::new());
+
+    if !contains_any_test_double_candidate(&source.text) {
+        return FileDoubleScan {
+            found,
+            ungated_lines,
+        };
+    }
+
+    let prod = production_source_slice(&source.text);
+    if !contains_any_test_double_candidate(prod) {
+        return FileDoubleScan {
+            found,
+            ungated_lines,
+        };
+    }
+
+    let has_test_root = prod.contains("TestRootSigner");
+    let has_sim_fs = prod.contains("SimFs");
+    let has_sim_signer = prod.contains("SimSigner");
+    let matched = [has_test_root, has_sim_fs, has_sim_signer];
+    let lines: Vec<(usize, &str)> = prod
+        .lines()
+        .enumerate()
+        .map(|(index, line)| (index.saturating_add(1), line))
+        .collect();
+    for (position, (line_number, line)) in lines.iter().enumerate() {
+        if line.trim_start().starts_with("//") {
+            continue;
+        }
+        for (((double, is_matched), found_slot), ungated_slot) in TEST_DOUBLES
+            .iter()
+            .zip(matched)
+            .zip(found.iter_mut())
+            .zip(ungated_lines.iter_mut())
+        {
+            if !is_matched || !line.contains(double) {
+                continue;
+            }
+            *found_slot = true;
+            if !has_nearby_test_gate(&lines, position) {
+                ungated_slot.push(*line_number);
+            }
+        }
+    }
+
+    FileDoubleScan {
+        found,
+        ungated_lines,
+    }
+}
+
+fn check_test_doubles(metadata: &Metadata, sources: SourceLookup<'_>) -> Vec<Violation> {
     let mut out = Vec::new();
+    let feature_graph = FeatureGraph::build(metadata);
+    let pre_scanned = match sources {
+        SourceLookup::Indexed(loaded) => Some(loaded.scans.as_slice()),
+        SourceLookup::Slice(_) => None,
+    };
+
     for package in workspace_packages(metadata) {
         if !is_production_scan_target(&package.name) {
             continue;
         }
 
-        for (feature, evidence) in feature_test_double_hits(metadata, package) {
+        for (feature, evidence) in feature_graph.feature_test_double_hits(package) {
             out.push(Violation::TestDoubleFeatureInRelease {
                 package: package.name.clone(),
                 feature,
@@ -1168,34 +1301,55 @@ fn check_test_doubles(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violat
         let mut ungated_by_double: [Vec<Violation>; TEST_DOUBLES.len()] =
             std::array::from_fn(|_| Vec::new());
 
-        for source in &crate_sources {
-            if !TEST_DOUBLES
-                .iter()
-                .any(|double| source.text.contains(double))
-            {
-                continue;
-            }
-            let lines = production_source_lines(&source.text);
-            for ((double, found), ungated) in TEST_DOUBLES
-                .iter()
-                .zip(found_doubles.iter_mut())
-                .zip(ungated_by_double.iter_mut())
-            {
-                if !source.text.contains(double) {
-                    continue;
-                }
-                for (position, (line_number, line)) in lines.iter().enumerate() {
-                    if line.trim_start().starts_with("//") || !line.contains(double) {
-                        continue;
+        match (sources, pre_scanned) {
+            (SourceLookup::Indexed(loaded), Some(scans)) => {
+                if let Some((_, indices)) = loaded.by_package.get(&package.id) {
+                    for &idx in indices {
+                        let (Some(source), Some(scan)) = (loaded.files.get(idx), scans.get(idx))
+                        else {
+                            continue;
+                        };
+                        for (((double, &found_here), found_slot), (lines, ungated)) in TEST_DOUBLES
+                            .iter()
+                            .zip(scan.found.iter())
+                            .zip(found_doubles.iter_mut())
+                            .zip(scan.ungated_lines.iter().zip(ungated_by_double.iter_mut()))
+                        {
+                            if found_here {
+                                *found_slot = true;
+                            }
+                            for &line_number in lines {
+                                ungated.push(Violation::UngatedTestDouble {
+                                    package: package.name.clone(),
+                                    double,
+                                    path: source.path.clone(),
+                                    line: line_number,
+                                });
+                            }
+                        }
                     }
-                    *found = true;
-                    if !has_nearby_test_gate(&lines, position) {
-                        ungated.push(Violation::UngatedTestDouble {
-                            package: package.name.clone(),
-                            double,
-                            path: source.path.clone(),
-                            line: *line_number,
-                        });
+                }
+            }
+            _ => {
+                for source in &crate_sources {
+                    let scan = scan_source_for_test_doubles(source);
+                    for (((double, &found_here), found_slot), (lines, ungated)) in TEST_DOUBLES
+                        .iter()
+                        .zip(scan.found.iter())
+                        .zip(found_doubles.iter_mut())
+                        .zip(scan.ungated_lines.iter().zip(ungated_by_double.iter_mut()))
+                    {
+                        if found_here {
+                            *found_slot = true;
+                        }
+                        for &line_number in lines {
+                            ungated.push(Violation::UngatedTestDouble {
+                                package: package.name.clone(),
+                                double,
+                                path: source.path.clone(),
+                                line: line_number,
+                            });
+                        }
                     }
                 }
             }
@@ -1232,7 +1386,11 @@ fn check_test_doubles(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violat
     out
 }
 
-fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
+fn check_server_sim(
+    metadata: &Metadata,
+    reachability: &BTreeMap<&str, BTreeSet<&str>>,
+    sources: SourceLookup<'_>,
+) -> Vec<Violation> {
     let mut out = Vec::new();
     let Some(sim) = workspace_package(metadata, "pqvcs-server-sim") else {
         return out;
@@ -1241,7 +1399,10 @@ fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violatio
         if package.name == "pqvcs-server-sim" {
             continue;
         }
-        if reachable_normal_build(metadata, &package.id).contains(&sim.id) {
+        if reachability
+            .get(package.id.as_str())
+            .is_some_and(|set| set.contains(sim.id.as_str()))
+        {
             out.push(Violation::ServerSimInProduction {
                 dependent: package.name.clone(),
             });
@@ -1259,7 +1420,11 @@ fn check_server_sim(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violatio
     out
 }
 
-fn check_dev_only_support_crates(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
+fn check_dev_only_support_crates(
+    metadata: &Metadata,
+    reachability: &BTreeMap<&str, BTreeSet<&str>>,
+    sources: SourceLookup<'_>,
+) -> Vec<Violation> {
     let mut out = Vec::new();
     for dev_crate_name in DEV_ONLY_SUPPORT_CRATES {
         let Some(dev_crate) = workspace_package(metadata, dev_crate_name) else {
@@ -1269,7 +1434,10 @@ fn check_dev_only_support_crates(metadata: &Metadata, sources: &[SourceFile]) ->
             if package.name == dev_crate_name {
                 continue;
             }
-            if reachable_normal_build(metadata, &package.id).contains(&dev_crate.id) {
+            if reachability
+                .get(package.id.as_str())
+                .is_some_and(|set| set.contains(dev_crate.id.as_str()))
+            {
                 out.push(Violation::DevOnlyCrateInProduction {
                     dependent: package.name.clone(),
                     dependency: dev_crate_name.to_owned(),
@@ -1289,8 +1457,13 @@ fn check_dev_only_support_crates(metadata: &Metadata, sources: &[SourceFile]) ->
     out
 }
 
-fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
+fn check_server_core(
+    metadata: &Metadata,
+    reachability: &BTreeMap<&str, BTreeSet<&str>>,
+    sources: SourceLookup<'_>,
+) -> Vec<Violation> {
     let mut out = Vec::new();
+    let empty = BTreeSet::new();
     for crate_name in [
         "pqvcs-path-guard",
         "pqvcs-server-admission",
@@ -1308,61 +1481,77 @@ fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violati
         let Some(core) = workspace_package(metadata, crate_name) else {
             continue;
         };
-        for (name, _) in reachable_names(metadata, core) {
-            if is_database_or_rpc(&name) {
+        let reachable = reachability.get(core.id.as_str()).unwrap_or(&empty);
+        for (name, _) in reachable_names_from(metadata, reachable) {
+            if is_database_or_rpc(name) {
                 out.push(Violation::ForbiddenDependency {
                     rule: BoundaryRule::AuthoritativePath,
                     dependent: core.name.clone(),
-                    dependency: name.clone(),
+                    dependency: name.to_owned(),
                     category: "database/HTTP3/gRPC",
                 });
-            } else if let Some(category) = forbidden_server_core_category(&name) {
+            } else if let Some(category) = forbidden_server_core_category(name) {
                 out.push(Violation::ForbiddenDependency {
                     rule: BoundaryRule::ServerCore,
                     dependent: core.name.clone(),
-                    dependency: name,
+                    dependency: name.to_owned(),
                     category,
                 });
             }
         }
 
         let mut roots = Vec::new();
-        let core_dir = Path::new(&core.manifest_path)
-            .parent()
-            .map(canonical_or_original);
-        if let Some(dir) = &core_dir {
+        let src_dir = match sources {
+            SourceLookup::Indexed(loaded) => loaded
+                .by_package
+                .get(&core.id)
+                .map(|(dir, _)| dir.clone())
+                .or_else(|| {
+                    Path::new(&core.manifest_path)
+                        .parent()
+                        .map(|dir| canonical_or_original(dir).join("src"))
+                }),
+            SourceLookup::Slice(_) => Path::new(&core.manifest_path)
+                .parent()
+                .map(|dir| canonical_or_original(dir).join("src")),
+        };
+        let crate_sources = crate_source_files(core, sources);
+        if let Some(dir) = &src_dir {
             for name in ["lib.rs", "main.rs"] {
-                let path = dir.join("src").join(name);
-                if let Some(source) = sources.iter().find(|source| source.path == path) {
+                let path = dir.join(name);
+                if let Some(&source) = crate_sources.iter().find(|source| source.path == path) {
                     roots.push((path, source));
                 }
             }
         }
         if roots.is_empty() {
-            if let Some(dir) = &core_dir {
+            if let Some(dir) = &src_dir {
                 out.push(Violation::ServerCoreUnsafe {
-                    path: dir.join("src").join("lib.rs"),
+                    path: dir.join("lib.rs"),
                 });
             }
         }
         for (path, source) in roots {
-            let compact: String = source
-                .text
-                .chars()
-                .filter(|ch| !ch.is_whitespace())
-                .collect();
-            if !compact.contains("#![forbid(unsafe_code)]") {
-                out.push(Violation::ServerCoreUnsafe { path });
+            if !source.text.contains("#![forbid(unsafe_code)]") {
+                let compact: String = source
+                    .text
+                    .chars()
+                    .filter(|ch| !ch.is_whitespace())
+                    .collect();
+                if !compact.contains("#![forbid(unsafe_code)]") {
+                    out.push(Violation::ServerCoreUnsafe { path });
+                }
             }
         }
     }
     if let Some(server) = workspace_package(metadata, "pqvcs-server") {
-        for (name, _) in reachable_names(metadata, server) {
-            if is_database_or_rpc(&name) {
+        let reachable = reachability.get(server.id.as_str()).unwrap_or(&empty);
+        for (name, _) in reachable_names_from(metadata, reachable) {
+            if is_database_or_rpc(name) {
                 out.push(Violation::ForbiddenDependency {
                     rule: BoundaryRule::AuthoritativePath,
                     dependent: server.name.clone(),
-                    dependency: name,
+                    dependency: name.to_owned(),
                     category: "database/HTTP3/gRPC",
                 });
             }
@@ -1372,812 +1561,4 @@ fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violati
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::metadata::{Node, NodeDep, PackageDep, KIND_DEV};
-
-    fn package(id: String, name: &str, version: &str) -> Package {
-        let registry = id.starts_with("registry+");
-        Package {
-            id,
-            name: name.to_owned(),
-            version: version.to_owned(),
-            manifest_path: format!("/workspace/crates/{name}/Cargo.toml"),
-            source: registry
-                .then(|| "registry+https://github.com/rust-lang/crates.io-index".to_owned()),
-            license: Some("Apache-2.0".to_owned()),
-            dependencies: Vec::new(),
-            features: BTreeMap::new(),
-        }
-    }
-
-    fn workspace_package(name: &str) -> Package {
-        package(
-            format!("path+file:///workspace/crates/{name}#0.1.0"),
-            name,
-            "0.1.0",
-        )
-    }
-
-    fn registry_package(name: &str, version: &str) -> Package {
-        package(
-            format!("registry+https://github.com/rust-lang/crates.io-index#{name}@{version}"),
-            name,
-            version,
-        )
-    }
-
-    fn add_workspace(metadata: &mut Metadata, name: &str) -> String {
-        let package = workspace_package(name);
-        let id = package.id.clone();
-        metadata.workspace_members.insert(id.clone());
-        metadata.nodes.insert(
-            id.clone(),
-            Node {
-                deps: Vec::new(),
-                features: Vec::new(),
-            },
-        );
-        metadata.packages.insert(id.clone(), package);
-        id
-    }
-
-    fn add_registry(metadata: &mut Metadata, name: &str, version: &str) -> String {
-        let package = registry_package(name, version);
-        let id = package.id.clone();
-        metadata.nodes.insert(
-            id.clone(),
-            Node {
-                deps: Vec::new(),
-                features: Vec::new(),
-            },
-        );
-        metadata.packages.insert(id.clone(), package);
-        id
-    }
-
-    fn fixture() -> Metadata {
-        let mut metadata = Metadata {
-            packages: BTreeMap::new(),
-            workspace_members: BTreeSet::new(),
-            nodes: BTreeMap::new(),
-        };
-        for name in TRUST_CRATES {
-            add_workspace(&mut metadata, name);
-        }
-        for (name, version) in [("aws-lc-rs", "1.19.0"), ("aws-lc-sys", "0.47.0")] {
-            add_registry(&mut metadata, name, version);
-        }
-        metadata
-    }
-
-    fn add_edge_named(metadata: &mut Metadata, from: &str, to: &str, kinds: u8, edge_name: &str) {
-        let from_id = format!("path+file:///workspace/crates/{from}#0.1.0");
-        if let Some(node) = metadata.nodes.get_mut(&from_id) {
-            node.deps.push(NodeDep {
-                name: edge_name.to_owned(),
-                pkg: to.to_owned(),
-                kinds,
-            });
-        }
-    }
-
-    fn add_edge(metadata: &mut Metadata, from: &str, to: &str, kinds: u8) {
-        let edge_name = metadata
-            .packages
-            .get(to)
-            .map(|package| package.name.replace('-', "_"))
-            .unwrap_or_else(|| to.to_owned());
-        add_edge_named(metadata, from, to, kinds, &edge_name);
-    }
-
-    fn workspace_dep(package: &str, features: &[&str]) -> PackageDep {
-        PackageDep {
-            package: package.to_owned(),
-            rename: None,
-            req: "*".to_owned(),
-            source: None,
-            kind: KIND_NORMAL,
-            optional: false,
-            uses_default_features: false,
-            features: features
-                .iter()
-                .map(|feature| (*feature).to_owned())
-                .collect(),
-        }
-    }
-
-    fn workspace_id(name: &str) -> String {
-        format!("path+file:///workspace/crates/{name}#0.1.0")
-    }
-
-    fn analyze(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violation> {
-        analyze_metadata(
-            "[workspace]\n[workspace.dependencies]\npqvcs-kernel = { path = \"crates/pqvcs-kernel\" }\n",
-            metadata,
-            sources,
-        )
-        .violations
-    }
-
-    fn forbidden(
-        rule: BoundaryRule,
-        dependent: &str,
-        dependency: &str,
-        category: &'static str,
-    ) -> Violation {
-        Violation::ForbiddenDependency {
-            rule,
-            dependent: dependent.to_owned(),
-            dependency: dependency.to_owned(),
-            category,
-        }
-    }
-
-    fn assert_has(violations: &[Violation], expected: Violation) {
-        assert!(
-            violations.contains(&expected),
-            "{expected:?} not in {violations:?}"
-        );
-    }
-
-    fn core_source(text: &str) -> SourceFile {
-        SourceFile {
-            path: PathBuf::from("/workspace/crates/pqvcs-server-foundation/src/lib.rs"),
-            text: text.to_owned(),
-        }
-    }
-
-    #[test]
-    fn at_c20_mutant_forbidden_dependency_in_every_trust_crate_is_typed() {
-        for (dependency, category) in [
-            ("tokio", "networking/async runtime"),
-            ("serde", "general serialization"),
-            ("rusqlite", "database"),
-        ] {
-            for trust in TRUST_CRATES {
-                let mut metadata = fixture();
-                let id = add_registry(&mut metadata, dependency, "1.0.0");
-                add_edge(&mut metadata, trust, &id, KIND_NORMAL);
-                assert_has(
-                    &analyze(&metadata, &[]),
-                    forbidden(BoundaryRule::TrustCrate, trust, dependency, category),
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn at_c20_positive_trust_workspace_layering_is_exact() {
-        let mut metadata = fixture();
-        let kernel = workspace_id("pqvcs-kernel");
-        let keystore = workspace_id("pqvcs-keystore");
-        add_edge(&mut metadata, "pqvcs-sign", &keystore, KIND_NORMAL);
-        add_edge(&mut metadata, "pqvcs-keystore", &kernel, KIND_NORMAL);
-        let violations = analyze(&metadata, &[]);
-        assert!(
-            !violations.iter().any(|violation| matches!(
-                violation,
-                Violation::ForbiddenDependency {
-                    rule: BoundaryRule::TrustCrate,
-                    category: "workspace layering",
-                    ..
-                }
-            )),
-            "allowed on-ramp -> keystore -> kernel layering was refused: {violations:?}"
-        );
-    }
-
-    #[test]
-    fn at_c20_mutant_reversed_trust_workspace_layering_is_typed() {
-        for (trust, dependency) in [
-            ("pqvcs-kernel", "pqvcs-keystore"),
-            ("pqvcs-kernel", "pqvcs-sign"),
-            ("pqvcs-keystore", "pqvcs-sign"),
-        ] {
-            let mut metadata = fixture();
-            let dependency_id = workspace_id(dependency);
-            add_edge(&mut metadata, trust, &dependency_id, KIND_NORMAL);
-            assert_has(
-                &analyze(&metadata, &[]),
-                forbidden(
-                    BoundaryRule::TrustCrate,
-                    trust,
-                    dependency,
-                    "workspace layering",
-                ),
-            );
-        }
-    }
-
-    #[test]
-    fn at_c20_mutant_transitive_workspace_layering_is_typed() {
-        let mut metadata = fixture();
-        let helper = add_workspace(&mut metadata, "pqvcs-helper");
-        let sign = workspace_id("pqvcs-sign");
-        add_edge(&mut metadata, "pqvcs-kernel", &helper, KIND_NORMAL);
-        add_edge(&mut metadata, "pqvcs-helper", &sign, KIND_NORMAL);
-        let violations = analyze(&metadata, &[]);
-        for dependency in ["pqvcs-helper", "pqvcs-sign"] {
-            assert_has(
-                &violations,
-                forbidden(
-                    BoundaryRule::TrustCrate,
-                    "pqvcs-kernel",
-                    dependency,
-                    "workspace layering",
-                ),
-            );
-        }
-    }
-
-    #[test]
-    fn at_c20_dev_only_workspace_layering_edge_is_not_release_evidence() {
-        let mut metadata = fixture();
-        let sign = workspace_id("pqvcs-sign");
-        add_edge(&mut metadata, "pqvcs-kernel", &sign, KIND_DEV);
-        let violations = analyze(&metadata, &[]);
-        assert!(
-            !violations.iter().any(|violation| matches!(
-                violation,
-                Violation::ForbiddenDependency {
-                    rule: BoundaryRule::TrustCrate,
-                    category: "workspace layering",
-                    ..
-                }
-            )),
-            "dev-only edge must not count as release evidence: {violations:?}"
-        );
-    }
-
-    #[test]
-    fn at_c20_mutant_secondary_crypto_is_typed() {
-        for dependency in [
-            "sha2",
-            "pqcrypto-dilithium",
-            "libcrux-ml-dsa",
-            "aes",
-            "sha1",
-            "oqs",
-            "hmac",
-        ] {
-            let mut metadata = fixture();
-            let id = add_registry(&mut metadata, dependency, "1.0.0");
-            add_edge(&mut metadata, "pqvcs-kernel", &id, KIND_NORMAL);
-            assert_has(
-                &analyze(&metadata, &[]),
-                Violation::SecondaryCrypto {
-                    dependent: "pqvcs-kernel".to_owned(),
-                    dependency: dependency.to_owned(),
-                },
-            );
-        }
-    }
-
-    #[test]
-    fn at_c20_chacha20_is_scoped_to_the_benchmark_rng_exception() {
-        for (root, expect_violation) in [("pqvcs-kernel", true), ("pqvcs-bench", false)] {
-            let mut metadata = fixture();
-            if root == "pqvcs-bench" {
-                add_workspace(&mut metadata, root);
-            }
-            let id = add_registry(&mut metadata, "chacha20", "0.10.2");
-            add_edge(&mut metadata, root, &id, KIND_NORMAL);
-            let violations = analyze(&metadata, &[]);
-            assert_eq!(
-                violations.iter().any(|violation| matches!(
-                    violation,
-                    Violation::SecondaryCrypto { dependent, dependency }
-                        if dependent == root && dependency == "chacha20"
-                )),
-                expect_violation
-            );
-        }
-    }
-
-    #[test]
-    fn at_c20_mutant_nonexact_pins_have_exact_type_and_position() {
-        let metadata = fixture();
-        let violations = analyze_metadata(
-            "[workspace]\n[workspace.dependencies]\nhex = \"0.4.3\"\n",
-            &metadata,
-            &[],
-        )
-        .violations;
-        assert_eq!(
-            violations,
-            vec![Violation::NonExactWorkspacePin {
-                dependency: "hex".to_owned(),
-                requirement: "0.4.3".to_owned(),
-                line: 3,
-            }]
-        );
-
-        let mut metadata = fixture();
-        let kernel_id = "path+file:///workspace/crates/pqvcs-kernel#0.1.0";
-        if let Some(kernel) = metadata.packages.get_mut(kernel_id) {
-            kernel.dependencies.push(PackageDep {
-                package: "hex".to_owned(),
-                rename: None,
-                req: "^0.4.3".to_owned(),
-                source: Some("registry+https://github.com/rust-lang/crates.io-index".to_owned()),
-                kind: KIND_NORMAL,
-                optional: false,
-                uses_default_features: true,
-                features: Vec::new(),
-            });
-        }
-        assert_has(
-            &analyze(&metadata, &[]),
-            Violation::NonExactDependencyPin {
-                package: "pqvcs-kernel".to_owned(),
-                dependency: "hex".to_owned(),
-                requirement: "^0.4.3".to_owned(),
-            },
-        );
-    }
-
-    #[test]
-    fn at_c20_mutant_aws_lc_mismatch_or_duplicate_is_typed() {
-        for (package, expected) in [("aws-lc-rs", "1.19.0"), ("aws-lc-sys", "0.47.0")] {
-            let mut metadata = fixture();
-            for resolved in metadata.packages.values_mut() {
-                if resolved.name == package {
-                    resolved.version = "0.0.0".to_owned();
-                }
-            }
-            assert_has(
-                &analyze(&metadata, &[]),
-                Violation::CryptoProviderVersion {
-                    package,
-                    expected,
-                    actual: "0.0.0".to_owned(),
-                },
-            );
-        }
-
-        let mut metadata = fixture();
-        add_registry(&mut metadata, "aws-lc-rs", "1.18.0");
-        assert_has(
-            &analyze(&metadata, &[]),
-            Violation::DuplicateCryptoProvider {
-                package: "aws-lc-rs",
-                versions: vec!["1.18.0".to_owned(), "1.19.0".to_owned()],
-            },
-        );
-    }
-
-    #[test]
-    fn at_c20_mutant_test_signer_release_activation_is_typed() {
-        let mut metadata = fixture();
-        let kernel_id = "path+file:///workspace/crates/pqvcs-kernel#0.1.0";
-        if let Some(kernel) = metadata.packages.get_mut(kernel_id) {
-            kernel.features.insert(
-                "default".to_owned(),
-                vec!["mldsa-context".to_owned(), "test-utils".to_owned()],
-            );
-            kernel.features.insert("test-utils".to_owned(), Vec::new());
-        }
-        assert_has(
-            &analyze(&metadata, &[]),
-            Violation::TestDoubleFeatureInRelease {
-                package: "pqvcs-kernel".to_owned(),
-                feature: "test-utils".to_owned(),
-                evidence: "default feature closure".to_owned(),
-            },
-        );
-    }
-
-    #[test]
-    fn at_c20_mutant_transitive_dependency_feature_reaches_test_signer() {
-        let mut metadata = fixture();
-        let kernel_id = workspace_id("pqvcs-kernel");
-        if let Some(kernel) = metadata.packages.get_mut(&kernel_id) {
-            kernel
-                .features
-                .insert("interop".to_owned(), vec!["test-utils".to_owned()]);
-            kernel.features.insert("test-utils".to_owned(), Vec::new());
-        }
-        let sign_id = workspace_id("pqvcs-sign");
-        if let Some(sign) = metadata.packages.get_mut(&sign_id) {
-            sign.dependencies
-                .push(workspace_dep("pqvcs-kernel", &["interop"]));
-        }
-        add_edge(&mut metadata, "pqvcs-sign", &kernel_id, KIND_NORMAL);
-        assert_has(
-            &analyze(&metadata, &[]),
-            Violation::TestDoubleFeatureInRelease {
-                package: "pqvcs-sign".to_owned(),
-                feature: "test-utils".to_owned(),
-                evidence: "normal/build dependency pqvcs-kernel".to_owned(),
-            },
-        );
-    }
-
-    #[test]
-    fn at_c20_mutant_renamed_weak_feature_path_reaches_test_signer() {
-        let mut metadata = fixture();
-        let kernel_id = workspace_id("pqvcs-kernel");
-        if let Some(kernel) = metadata.packages.get_mut(&kernel_id) {
-            kernel
-                .features
-                .insert("interop".to_owned(), vec!["test-utils".to_owned()]);
-            kernel.features.insert("test-utils".to_owned(), Vec::new());
-        }
-        let sign_id = workspace_id("pqvcs-sign");
-        if let Some(sign) = metadata.packages.get_mut(&sign_id) {
-            let mut dependency = workspace_dep("pqvcs-kernel", &[]);
-            dependency.rename = Some("kernel-alias".to_owned());
-            sign.dependencies.push(dependency);
-            sign.features.insert(
-                "default".to_owned(),
-                vec!["kernel-alias?/interop".to_owned()],
-            );
-        }
-        add_edge_named(
-            &mut metadata,
-            "pqvcs-sign",
-            &kernel_id,
-            KIND_NORMAL,
-            "kernel_alias",
-        );
-        assert_has(
-            &analyze(&metadata, &[]),
-            Violation::TestDoubleFeatureInRelease {
-                package: "pqvcs-sign".to_owned(),
-                feature: "test-utils".to_owned(),
-                evidence: "default feature closure".to_owned(),
-            },
-        );
-    }
-
-    #[test]
-    fn at_c20_mutant_test_signer_source_is_typed_and_inputs_are_unchanged() {
-        let metadata = fixture();
-        let source = SourceFile {
-            path: PathBuf::from("/workspace/crates/pqvcs-kernel/src/root.rs"),
-            text: "pub struct TestRootSigner;\n".to_owned(),
-        };
-        assert_has(
-            &analyze(&metadata, std::slice::from_ref(&source)),
-            Violation::UngatedTestDouble {
-                package: "pqvcs-kernel".to_owned(),
-                double: "TestRootSigner",
-                path: source.path.clone(),
-                line: 1,
-            },
-        );
-        assert_eq!(source.text, "pub struct TestRootSigner;\n");
-    }
-
-    #[test]
-    fn at_c20_missing_compile_time_release_refusal_is_typed() {
-        let mut metadata = fixture();
-        let kernel_id = "path+file:///workspace/crates/pqvcs-kernel#0.1.0";
-        if let Some(kernel) = metadata.packages.get_mut(kernel_id) {
-            kernel.features.insert("test-utils".to_owned(), Vec::new());
-        }
-        let source = SourceFile {
-            path: PathBuf::from("/workspace/crates/pqvcs-kernel/src/root.rs"),
-            text: "#[cfg(all(debug_assertions, any(test, feature = \"test-utils\")))]\npub struct TestRootSigner;\n".to_owned(),
-        };
-        assert_has(
-            &analyze(&metadata, std::slice::from_ref(&source)),
-            Violation::MissingReleaseRefusal {
-                package: "pqvcs-kernel".to_owned(),
-                double: "TestRootSigner".to_owned(),
-            },
-        );
-    }
-
-    #[test]
-    fn at_c20_mutant_server_sim_release_path_is_typed_but_dev_edges_are_allowed() {
-        for (kind, expect_violation) in [(KIND_NORMAL, true), (KIND_DEV, false)] {
-            let mut metadata = fixture();
-            let sim_id = add_workspace(&mut metadata, "pqvcs-server-sim");
-            add_edge(&mut metadata, "pqvcs-sign", &sim_id, kind);
-            let violations = analyze(&metadata, &[]);
-            assert_eq!(
-                violations
-                    .iter()
-                    .any(|v| matches!(v, Violation::ServerSimInProduction { .. })),
-                expect_violation
-            );
-            if expect_violation {
-                assert_has(
-                    &violations,
-                    Violation::ServerSimInProduction {
-                        dependent: "pqvcs-sign".to_owned(),
-                    },
-                );
-                assert_has(
-                    &violations,
-                    Violation::MissingReleaseRefusal {
-                        package: "pqvcs-server-sim".to_owned(),
-                        double: "pqvcs-server-sim".to_owned(),
-                    },
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn at_c20_dev_only_support_crates_refuse_normal_build_edges_and_allow_dev_edges() {
-        for crate_name in DEV_ONLY_SUPPORT_CRATES {
-            for (kind, expect_violation) in
-                [(KIND_NORMAL, true), (KIND_BUILD, true), (KIND_DEV, false)]
-            {
-                let mut metadata = fixture();
-                let support_id = add_workspace(&mut metadata, crate_name);
-                add_edge(&mut metadata, "pqvcs-sign", &support_id, kind);
-                let guard_source = SourceFile {
-                    path: PathBuf::from(format!("/workspace/crates/{crate_name}/src/lib.rs")),
-                    text: "#[cfg(not(debug_assertions))]\ncompile_error!(\"dev-only\");\n"
-                        .to_owned(),
-                };
-                let violations = analyze(&metadata, std::slice::from_ref(&guard_source));
-                assert_eq!(
-                    violations
-                        .iter()
-                        .any(|v| matches!(v, Violation::DevOnlyCrateInProduction { .. })),
-                    expect_violation
-                );
-                if expect_violation {
-                    assert_has(
-                        &violations,
-                        Violation::DevOnlyCrateInProduction {
-                            dependent: "pqvcs-sign".to_owned(),
-                            dependency: crate_name.to_owned(),
-                        },
-                    );
-                } else {
-                    assert!(
-                        violations.is_empty(),
-                        "unexpected violations for dev edge to {crate_name}: {violations:?}"
-                    );
-                }
-                let missing_guard_violations = analyze(&metadata, &[]);
-                assert_has(
-                    &missing_guard_violations,
-                    Violation::MissingReleaseRefusal {
-                        package: crate_name.to_owned(),
-                        double: crate_name.to_owned(),
-                    },
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn at_c20_forward_server_core_boundary_mutants_are_typed() {
-        let safe = core_source("#![forbid(unsafe_code)]\n");
-        for (dependency, expected) in [
-            (
-                "tokio",
-                forbidden(
-                    BoundaryRule::ServerCore,
-                    "pqvcs-server-foundation",
-                    "tokio",
-                    "Tokio/async runtime",
-                ),
-            ),
-            (
-                "rusqlite",
-                forbidden(
-                    BoundaryRule::AuthoritativePath,
-                    "pqvcs-server-foundation",
-                    "rusqlite",
-                    "database/HTTP3/gRPC",
-                ),
-            ),
-        ] {
-            let mut metadata = fixture();
-            add_workspace(&mut metadata, "pqvcs-server-foundation");
-            let id = add_registry(&mut metadata, dependency, "1.0.0");
-            add_edge(&mut metadata, "pqvcs-server-foundation", &id, KIND_NORMAL);
-            assert_has(&analyze(&metadata, std::slice::from_ref(&safe)), expected);
-        }
-
-        let mut metadata = fixture();
-        add_workspace(&mut metadata, "pqvcs-server-foundation");
-        let unsafe_root = core_source("pub fn core() {}\n");
-        assert_has(
-            &analyze(&metadata, std::slice::from_ref(&unsafe_root)),
-            Violation::ServerCoreUnsafe {
-                path: unsafe_root.path.clone(),
-            },
-        );
-
-        for crate_name in [
-            "pqvcs-path-guard",
-            "pqvcs-server-error",
-            "pqvcs-server-qualification",
-            "pqvcs-wire",
-        ] {
-            let safe_root = SourceFile {
-                path: PathBuf::from(format!("/workspace/crates/{crate_name}/src/lib.rs")),
-                text: "#![forbid(unsafe_code)]\n".to_owned(),
-            };
-            let mut metadata = fixture();
-            add_workspace(&mut metadata, crate_name);
-            let tokio_id = add_registry(&mut metadata, "tokio", "1.0.0");
-            add_edge(&mut metadata, crate_name, &tokio_id, KIND_NORMAL);
-            assert_has(
-                &analyze(&metadata, std::slice::from_ref(&safe_root)),
-                forbidden(
-                    BoundaryRule::ServerCore,
-                    crate_name,
-                    "tokio",
-                    "Tokio/async runtime",
-                ),
-            );
-
-            let mut metadata = fixture();
-            add_workspace(&mut metadata, crate_name);
-            let unsafe_root = SourceFile {
-                path: PathBuf::from(format!("/workspace/crates/{crate_name}/src/lib.rs")),
-                text: "pub fn helper() {}\n".to_owned(),
-            };
-            assert_has(
-                &analyze(&metadata, std::slice::from_ref(&unsafe_root)),
-                Violation::ServerCoreUnsafe {
-                    path: unsafe_root.path.clone(),
-                },
-            );
-        }
-    }
-
-    #[test]
-    fn test_double_scan_ignores_comments_and_cfg_test_blocks() {
-        let mut metadata = fixture();
-        let kernel_id = workspace_id("pqvcs-kernel");
-        if let Some(kernel) = metadata.packages.get_mut(&kernel_id) {
-            kernel.features.insert("test-utils".to_owned(), Vec::new());
-        }
-        let source = SourceFile {
-            path: PathBuf::from("/workspace/crates/pqvcs-kernel/src/root.rs"),
-            text: concat!(
-                "// TestRootSigner and SimFs are only mentioned in comments.\n",
-                "pub fn production_fn() {}\n",
-                "#[cfg(test)]\n",
-                "mod tests {\n",
-                "    struct TestRootSigner;\n",
-                "    struct SimSigner;\n",
-                "}\n",
-            )
-            .to_owned(),
-        };
-        let violations = analyze(&metadata, std::slice::from_ref(&source));
-        assert!(
-            violations.is_empty(),
-            "comments and #[cfg(test)] references must not trigger test-double violations: {violations:?}"
-        );
-    }
-
-    #[test]
-    fn test_double_scan_reports_multiple_doubles_in_single_file_deterministically() {
-        let mut metadata = fixture();
-        let kernel_id = workspace_id("pqvcs-kernel");
-        if let Some(kernel) = metadata.packages.get_mut(&kernel_id) {
-            kernel.features.insert("test-utils".to_owned(), Vec::new());
-        }
-        let source = SourceFile {
-            path: PathBuf::from("/workspace/crates/pqvcs-kernel/src/multi.rs"),
-            text: concat!(
-                "pub struct SimSigner;\n",
-                "pub fn spacer_one() {}\n",
-                "pub fn spacer_two() {}\n",
-                "pub fn spacer_three() {}\n",
-                "pub fn spacer_four() {}\n",
-                "pub fn spacer_five() {}\n",
-                "#[cfg(all(debug_assertions, any(test, feature = \"test-utils\")))]\n",
-                "pub struct TestRootSigner;\n",
-                "pub fn spacer_six() {}\n",
-                "pub fn spacer_seven() {}\n",
-                "pub fn spacer_eight() {}\n",
-                "pub fn spacer_nine() {}\n",
-                "pub fn spacer_ten() {}\n",
-                "pub struct SimFs;\n",
-            )
-            .to_owned(),
-        };
-        let violations = analyze(&metadata, std::slice::from_ref(&source));
-        assert_eq!(
-            violations,
-            vec![
-                Violation::MissingReleaseRefusal {
-                    package: "pqvcs-kernel".to_owned(),
-                    double: "TestRootSigner".to_owned(),
-                },
-                Violation::UngatedTestDouble {
-                    package: "pqvcs-kernel".to_owned(),
-                    double: "SimFs",
-                    path: source.path.clone(),
-                    line: 14,
-                },
-                Violation::MissingReleaseRefusal {
-                    package: "pqvcs-kernel".to_owned(),
-                    double: "SimFs".to_owned(),
-                },
-                Violation::UngatedTestDouble {
-                    package: "pqvcs-kernel".to_owned(),
-                    double: "SimSigner",
-                    path: source.path.clone(),
-                    line: 1,
-                },
-                Violation::MissingReleaseRefusal {
-                    package: "pqvcs-kernel".to_owned(),
-                    double: "SimSigner".to_owned(),
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn scoped_load_sources_reads_only_target_src_dirs_and_handles_missing_src() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let temp_root = std::env::temp_dir().join(format!(
-            "pqvcs-build-firewall-scoped-sources-{}-{nonce}",
-            std::process::id()
-        ));
-        let kernel_dir = temp_root.join("crates/pqvcs-kernel");
-        let sim_dir = temp_root.join("crates/pqvcs-server-sim");
-        let core_dir = temp_root.join("crates/pqvcs-server-foundation");
-        let bench_dir = temp_root.join("crates/pqvcs-bench");
-
-        fs::create_dir_all(kernel_dir.join("src")).unwrap();
-        fs::create_dir_all(kernel_dir.join("tests")).unwrap();
-        fs::create_dir_all(sim_dir.join("src")).unwrap();
-        fs::create_dir_all(&core_dir).unwrap();
-        fs::create_dir_all(bench_dir.join("src")).unwrap();
-
-        fs::write(kernel_dir.join("src/lib.rs"), "pub fn k() {}\n").unwrap();
-        fs::write(
-            kernel_dir.join("tests/it.rs"),
-            "pub struct TestRootSigner;\n",
-        )
-        .unwrap();
-        fs::write(
-            sim_dir.join("src/lib.rs"),
-            "#[cfg(not(debug_assertions))] compile_error!(\"sim\");\n",
-        )
-        .unwrap();
-        fs::write(bench_dir.join("src/lib.rs"), "pub struct SimFs;\n").unwrap();
-
-        let mut metadata = fixture();
-        add_workspace(&mut metadata, "pqvcs-server-sim");
-        add_workspace(&mut metadata, "pqvcs-server-foundation");
-        add_workspace(&mut metadata, "pqvcs-bench");
-
-        for (name, dir) in [
-            ("pqvcs-kernel", &kernel_dir),
-            ("pqvcs-server-sim", &sim_dir),
-            ("pqvcs-server-foundation", &core_dir),
-            ("pqvcs-bench", &bench_dir),
-        ] {
-            let id = workspace_id(name);
-            if let Some(pkg) = metadata.packages.get_mut(&id) {
-                pkg.manifest_path = dir.join("Cargo.toml").display().to_string();
-            }
-        }
-
-        let loaded = load_sources(&metadata).unwrap();
-        let expected_kernel = canonical_or_original(&kernel_dir).join("src/lib.rs");
-        let expected_sim = canonical_or_original(&sim_dir).join("src/lib.rs");
-        let loaded_paths: Vec<PathBuf> = loaded.iter().map(|s| s.path.clone()).collect();
-        assert_eq!(loaded_paths, vec![expected_kernel, expected_sim]);
-
-        let violations = analyze(&metadata, &loaded);
-        assert_has(
-            &violations,
-            Violation::ServerCoreUnsafe {
-                path: canonical_or_original(&core_dir).join("src/lib.rs"),
-            },
-        );
-
-        let _ = fs::remove_dir_all(&temp_root);
-    }
-}
+mod tests;
