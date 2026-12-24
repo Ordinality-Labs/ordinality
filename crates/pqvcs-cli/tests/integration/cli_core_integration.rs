@@ -2,10 +2,12 @@
 
 mod cli_agent_inspect;
 mod cli_apply;
+mod cli_branch_switch;
 mod cli_config_discovery;
 mod cli_context_and_config;
 mod cli_diff;
 mod cli_doctor_gc;
+mod cli_dsl_diagnostics;
 mod cli_evolog_op;
 mod cli_file;
 mod cli_file_annotate;
@@ -42,6 +44,8 @@ mod cli_resolve_parity;
 mod cli_resolve_symlink;
 mod cli_restore;
 mod cli_save;
+#[cfg(unix)]
+mod cli_save_editor;
 mod cli_shelve;
 mod cli_show_range_diff;
 mod cli_status;
@@ -85,11 +89,13 @@ mod prop_no_escape;
 mod prop_portable;
 mod prop_roundtrip;
 mod prop_undo;
+mod prop_undo_revision;
 mod prop_undo_run;
 mod prop_unmaterialized;
 mod prop_verify;
 #[allow(dead_code)]
 mod reference;
+mod undo_revision;
 mod undo_run;
 mod undo_run_preview;
 mod unit_git_binary;
