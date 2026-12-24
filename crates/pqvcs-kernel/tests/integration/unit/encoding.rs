@@ -32,6 +32,7 @@ fn tag_table_matches_design() {
         (DomainTag::CHANGE, "pqvcs/change/v1"),
         (DomainTag::VIEW, "pqvcs/view/v1"),
         (DomainTag::VIEW_V2, "pqvcs/view/v2"),
+        (DomainTag::VIEW_V3, "pqvcs/view/v3"),
         (DomainTag::CONFLICT, "pqvcs/conflict/v1"),
         (DomainTag::CONFLICT_V2, "pqvcs/conflict/v2"),
         (DomainTag::STORED_RECORD, "pqvcs/storedrecord/v1"),

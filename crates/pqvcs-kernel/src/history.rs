@@ -342,15 +342,18 @@ impl Canonical for Change {
     }
 }
 
-/// The Repository's state after an Operation (`pqvcs/view/v1` or
-/// `pqvcs/view/v2`): the Working_Copy_Change's Revision, named branches, and
-/// optional lightweight tags, each sorted by name with no repeats.
+/// The Repository's state after an Operation (`pqvcs/view/v1`,
+/// `pqvcs/view/v2`, or `pqvcs/view/v3`): the default workspace's
+/// Working_Copy_Change Revision, named branches, optional lightweight tags,
+/// and optional named secondary workspaces, each sorted by name with no
+/// repeats.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct View {
-    /// The Working_Copy_Change's Revision.
+    /// The `default` workspace's Working_Copy_Change Revision.
     pub working_copy: ObjectId,
-    branches: Vec<(Vec<u8>, ObjectId)>,
-    tags: Vec<(Vec<u8>, ObjectId)>,
+    pub(crate) branches: Vec<(Vec<u8>, ObjectId)>,
+    pub(crate) tags: Vec<(Vec<u8>, ObjectId)>,
+    pub(crate) workspaces: Vec<(Vec<u8>, ObjectId)>,
 }
 
 fn check_branches(branches: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
@@ -373,9 +376,16 @@ fn check_tags(tags: &[(Vec<u8>, ObjectId)]) -> Result<(), DecodeError> {
     }
 }
 
+use crate::history_workspace::check_workspaces;
+
 impl View {
-    /// A View with `branches` in any order and no tags. Branches are sorted by
-    /// name bytes; a repeated name is [`DecodeError::InvalidValue`].
+    /// The implicit primary workspace name (`default`), whose revision is
+    /// always stored in [`Self::working_copy`].
+    pub const DEFAULT_WORKSPACE: &'static [u8] = b"default";
+
+    /// A View with `branches` in any order and no tags or secondary workspaces.
+    /// Branches are sorted by name bytes; a repeated name is
+    /// [`DecodeError::InvalidValue`].
     pub fn new(
         working_copy: ObjectId,
         branches: Vec<(Vec<u8>, ObjectId)>,
@@ -383,21 +393,38 @@ impl View {
         Self::new_with_tags(working_copy, branches, Vec::new())
     }
 
-    /// A View with `branches` and `tags` in any order. Both lists are sorted by
-    /// name bytes; a repeated name in either list is [`DecodeError::InvalidValue`].
+    /// A View with `branches` and `tags` in any order and no secondary
+    /// workspaces. Both lists are sorted by name bytes; a repeated name in
+    /// either list is [`DecodeError::InvalidValue`].
     pub fn new_with_tags(
+        working_copy: ObjectId,
+        branches: Vec<(Vec<u8>, ObjectId)>,
+        tags: Vec<(Vec<u8>, ObjectId)>,
+    ) -> Result<Self, KernelError> {
+        Self::new_with_workspaces(working_copy, branches, tags, Vec::new())
+    }
+
+    /// A View with `branches`, `tags`, and secondary `workspaces` in any order.
+    /// All lists are sorted by name bytes; repeated names, empty workspace
+    /// names, or a secondary workspace named `default` are
+    /// [`DecodeError::InvalidValue`].
+    pub fn new_with_workspaces(
         working_copy: ObjectId,
         mut branches: Vec<(Vec<u8>, ObjectId)>,
         mut tags: Vec<(Vec<u8>, ObjectId)>,
+        mut workspaces: Vec<(Vec<u8>, ObjectId)>,
     ) -> Result<Self, KernelError> {
         branches.sort_by(|a, b| a.0.cmp(&b.0));
         check_branches(&branches)?;
         tags.sort_by(|a, b| a.0.cmp(&b.0));
         check_tags(&tags)?;
+        workspaces.sort_by(|a, b| a.0.cmp(&b.0));
+        check_workspaces(&workspaces)?;
         Ok(Self {
             working_copy,
             branches,
             tags,
+            workspaces,
         })
     }
 
@@ -434,10 +461,12 @@ impl Canonical for View {
     const TAG: DomainTag = DomainTag::VIEW;
 
     fn encode(&self) -> Result<Vec<u8>, KernelError> {
-        let tag = if self.tags.is_empty() {
-            DomainTag::VIEW
-        } else {
+        let tag = if !self.workspaces.is_empty() {
+            DomainTag::VIEW_V3
+        } else if !self.tags.is_empty() {
             DomainTag::VIEW_V2
+        } else {
+            DomainTag::VIEW
         };
         let mut e = Encoder::new(tag);
         self.working_copy.encode_into(&mut e);
@@ -445,8 +474,14 @@ impl Canonical for View {
             e.bytes(name);
             id.encode_into(e);
         });
-        if !self.tags.is_empty() {
+        if tag == DomainTag::VIEW_V2 || tag == DomainTag::VIEW_V3 {
             e.list(&self.tags, |e, (name, id)| {
+                e.bytes(name);
+                id.encode_into(e);
+            });
+        }
+        if tag == DomainTag::VIEW_V3 {
+            e.list(&self.workspaces, |e, (name, id)| {
                 e.bytes(name);
                 id.encode_into(e);
             });
@@ -454,13 +489,20 @@ impl Canonical for View {
         e.finish()
     }
 
-    /// Decodes both `pqvcs/view/v1` (empty tag list) and `pqvcs/view/v2`.
-    /// [`DecodeError::InvalidValue`] if branch or tag names aren't strictly ascending.
+    /// Decodes `pqvcs/view/v1` (empty tags and workspaces), `pqvcs/view/v2`
+    /// (empty workspaces), and `pqvcs/view/v3` (non-empty secondary
+    /// workspaces). [`DecodeError::InvalidValue`] if branch, tag, or workspace
+    /// names aren't strictly ascending or if a secondary workspace is empty or
+    /// named `default`.
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let is_v2 = bytes
-            .strip_prefix(DomainTag::VIEW_V2.name().as_bytes())
-            .is_some_and(|rest| rest.first() == Some(&0));
-        let tag = if is_v2 {
+        let has_tag = |tag: DomainTag| {
+            bytes
+                .strip_prefix(tag.name().as_bytes())
+                .is_some_and(|rest| rest.first() == Some(&0))
+        };
+        let tag = if has_tag(DomainTag::VIEW_V3) {
+            DomainTag::VIEW_V3
+        } else if has_tag(DomainTag::VIEW_V2) {
             DomainTag::VIEW_V2
         } else {
             DomainTag::VIEW
@@ -471,20 +513,33 @@ impl Canonical for View {
         let branches = d.list(item_len, |d| {
             Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
         })?;
-        let tags = if is_v2 {
+        let tags = if tag == DomainTag::VIEW_V2 || tag == DomainTag::VIEW_V3 {
             d.list(item_len, |d| {
                 Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
             })?
         } else {
             Vec::new()
         };
+        let workspaces = if tag == DomainTag::VIEW_V3 {
+            let ws = d.list(item_len, |d| {
+                Ok((d.bytes()?.to_vec(), ObjectId::decode_from(d)?))
+            })?;
+            if ws.is_empty() {
+                return Err(invalid("view v3 empty workspaces"));
+            }
+            ws
+        } else {
+            Vec::new()
+        };
         d.finish()?;
         check_branches(&branches)?;
         check_tags(&tags)?;
+        check_workspaces(&workspaces)?;
         Ok(Self {
             working_copy,
             branches,
             tags,
+            workspaces,
         })
     }
 }
