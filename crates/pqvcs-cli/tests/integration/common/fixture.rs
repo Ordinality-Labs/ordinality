@@ -631,19 +631,19 @@ pub(crate) type FileState = BTreeMap<Vec<u8>, Vec<u8>>;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum DiskSkip {
     /// Skip `.ord` at the working-copy root only.
-    RootSor,
+    RootOrd,
     /// Skip `.ord` and `.git` at the working-copy root.
-    RootSorAndGit,
+    RootOrdAndGit,
     /// Skip `.ord` and `.git` at any depth.
-    AnySorAndGit,
+    AnyOrdAndGit,
 }
 
 impl DiskSkip {
     fn should_skip(self, prefix: &[u8], name: &[u8]) -> bool {
         match self {
-            Self::RootSor => prefix.is_empty() && name == b".ord",
-            Self::RootSorAndGit => prefix.is_empty() && matches!(name, b".ord" | b".git"),
-            Self::AnySorAndGit => matches!(name, b".ord" | b".git"),
+            Self::RootOrd => prefix.is_empty() && name == b".ord",
+            Self::RootOrdAndGit => prefix.is_empty() && matches!(name, b".ord" | b".git"),
+            Self::AnyOrdAndGit => matches!(name, b".ord" | b".git"),
         }
     }
 }

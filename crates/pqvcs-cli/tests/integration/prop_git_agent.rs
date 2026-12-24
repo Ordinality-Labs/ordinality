@@ -232,7 +232,7 @@ enum PlanStep {
     Write { path: String, bytes: Vec<u8> },
     Remove { path: String },
     Commit { message: String, needs_add: bool },
-    SorStatus,
+    OrdStatus,
 }
 
 fn plan_steps(case: u64, scenario: &Scenario) -> Vec<PlanStep> {
@@ -254,7 +254,7 @@ fn plan_steps(case: u64, scenario: &Scenario) -> Vec<PlanStep> {
             needs_add: commit.needs_add,
         });
         if commit.sor_after {
-            out.push(PlanStep::SorStatus);
+            out.push(PlanStep::OrdStatus);
         }
     }
     out
@@ -281,7 +281,7 @@ fn write_plan(path: &Path, steps: &[PlanStep]) {
                 text.push_str(&hex::encode(message.as_bytes()));
                 text.push('\n');
             }
-            PlanStep::SorStatus => text.push_str("S\n"),
+            PlanStep::OrdStatus => text.push_str("S\n"),
         }
     }
     fs::write(path, text).unwrap();
@@ -438,7 +438,7 @@ fn agent_command(ord: &OrdHarness, plan: &Path) -> Command {
 }
 
 fn disk_files(root: &Path) -> FileState {
-    read_disk_files(root, DiskSkip::RootSorAndGit)
+    read_disk_files(root, DiskSkip::RootOrdAndGit)
 }
 
 fn edit_work(ord: &OrdHarness, before: &FileState, after: &FileState) {

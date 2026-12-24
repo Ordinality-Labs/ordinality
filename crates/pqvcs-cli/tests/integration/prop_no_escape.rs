@@ -167,7 +167,7 @@ const NO_ESCAPE_SHARD_SEEDS: [u64; 8] = [
 enum LinkTarget {
     Bytes(Vec<u8>),
     OutsideDir,
-    SorDir,
+    OrdDir,
 }
 
 #[derive(Debug, Clone)]
@@ -345,7 +345,7 @@ fn target_spec(case: &HostileCase) -> BTreeMap<Vec<u8>, LeafSpec> {
         &mut map,
         b"made-link",
         LeafSpec::Link(if case.made_link_to_sor {
-            LinkTarget::SorDir
+            LinkTarget::OrdDir
         } else {
             LinkTarget::OutsideDir
         }),
@@ -474,7 +474,7 @@ fn materialize(f: &Fixture, spec: &BTreeMap<Vec<u8>, LeafSpec>) -> BTreeMap<Vec<
                     match target {
                         LinkTarget::Bytes(b) => b.clone(),
                         LinkTarget::OutsideDir => path_bytes(&f.outside),
-                        LinkTarget::SorDir => path_bytes(f.repo.dir()),
+                        LinkTarget::OrdDir => path_bytes(f.repo.dir()),
                     },
                 ),
             };

@@ -2364,7 +2364,7 @@ class GitHooksTest(unittest.TestCase):
 
     WORKER_EXPECTED_UNSCOPED_STATIC_CALLS = {
         ("scripts/check_fmt.py",),
-        ("scripts/check-legacy-names.py",),
+        ("scripts/naming-guard.py",),
         ("scripts/check-no-path-attrs.py",),
         ("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100"),
         ("scripts/check-wildcard-reexports.py",),
@@ -2396,7 +2396,7 @@ class GitHooksTest(unittest.TestCase):
             f"#!/usr/bin/env bash\n"
             f"if [ -n \"${{WORKER_TEST_STATIC_LOG_DIR:-}}\" ]; then\n"
             f"  case \"${{1:-}}\" in\n"
-            f"    scripts/check_fmt.py|scripts/check-legacy-names.py|scripts/check-no-path-attrs.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py)\n"
+            f"    scripts/check_fmt.py|scripts/naming-guard.py|scripts/check-no-path-attrs.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py)\n"
             f"      out_file=\"$(mktemp \"$WORKER_TEST_STATIC_LOG_DIR/call-XXXXXX\")\"\n"
             f"      printf '%s\\0' \"$@\" > \"$out_file\"\n"
             f"      exit 0\n"
@@ -2477,7 +2477,7 @@ class GitHooksTest(unittest.TestCase):
         # 1. Single-crate edit outside fault & no_default closures.
         proc, calls, _ = run_worker("crates/pqvcs-server-ops/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("OK: 1 tracked files checked", proc.stdout)
+        self.assertIn("Naming guard passed (1 specified files checked).", proc.stdout)
         self.assertIn("ok: scanned 1 Rust files", proc.stdout)
         self.assertIn("1 production files checked", proc.stdout)
         self.assertIn("across 1 Rust source files", proc.stdout)
@@ -2519,7 +2519,7 @@ class GitHooksTest(unittest.TestCase):
             needs_deps="0",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("OK: 1 tracked files checked", proc.stdout)
+        self.assertIn("Naming guard passed (1 specified files checked).", proc.stdout)
         self.assertIn("ok: scanned 1 Rust files", proc.stdout)
 
     @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")

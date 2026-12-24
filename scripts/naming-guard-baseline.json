@@ -2,6 +2,10 @@
   "schema_version": 1,
   "description": "Ratchet baseline for remaining post-migration legacy naming references. Counts may only decrease as legacy files are cleaned up.",
   "brand_exemptions": {
+    "crates/pqvcs-sign/tests/fixtures/cross-platform.txt": {
+      "count": 1,
+      "reason": "Signed cross-platform test fixture verified against committed .pqsig signatures; bytes cannot be modified."
+    },
     "docs/prototypes/action-log-workbench/prototype_audit.py": {
       "count": 2,
       "reason": "Static prototype audit regex that detects and blocks forbidden legacy brand tokens."
@@ -12,7 +16,6 @@
     }
   },
   "files": {
-    "crates/pqvcs-cli-core/src/keys.rs": 1,
     "crates/pqvcs-cli-core/src/ops.rs": 1,
     "crates/pqvcs-cli-core/src/repo/tests.rs": 12,
     "crates/pqvcs-cli-core/src/tree_path.rs": 2,
@@ -24,7 +27,7 @@
     "crates/pqvcs-cli-git/src/git/export.rs": 24,
     "crates/pqvcs-cli-git/src/git/export/rehydrate.rs": 1,
     "crates/pqvcs-cli-git/src/git/export/tests.rs": 8,
-    "crates/pqvcs-cli-git/src/git/import.rs": 21,
+    "crates/pqvcs-cli-git/src/git/import.rs": 17,
     "crates/pqvcs-cli-git/src/git/import/probe.rs": 38,
     "crates/pqvcs-cli-git/src/git/import/tests.rs": 4,
     "crates/pqvcs-cli-git/src/git/index/lock.rs": 5,
@@ -40,21 +43,21 @@
     "crates/pqvcs-cli/tests/integration/cli_context_and_config.rs": 14,
     "crates/pqvcs-cli/tests/integration/cli_evolog_op.rs": 73,
     "crates/pqvcs-cli/tests/integration/cli_file.rs": 21,
-    "crates/pqvcs-cli/tests/integration/cli_gc.rs": 49,
-    "crates/pqvcs-cli/tests/integration/cli_git_colocate.rs": 45,
+    "crates/pqvcs-cli/tests/integration/cli_gc.rs": 48,
+    "crates/pqvcs-cli/tests/integration/cli_git_colocate.rs": 34,
     "crates/pqvcs-cli/tests/integration/cli_git_import.rs": 2,
     "crates/pqvcs-cli/tests/integration/cli_init.rs": 2,
     "crates/pqvcs-cli/tests/integration/cli_integrate.rs": 108,
     "crates/pqvcs-cli/tests/integration/cli_key.rs": 36,
     "crates/pqvcs-cli/tests/integration/cli_log_who.rs": 11,
     "crates/pqvcs-cli/tests/integration/cli_preferences.rs": 73,
-    "crates/pqvcs-cli/tests/integration/cli_provenance.rs": 50,
+    "crates/pqvcs-cli/tests/integration/cli_provenance.rs": 47,
     "crates/pqvcs-cli/tests/integration/cli_resolve.rs": 73,
     "crates/pqvcs-cli/tests/integration/cli_restore.rs": 13,
     "crates/pqvcs-cli/tests/integration/cli_undo.rs": 53,
     "crates/pqvcs-cli/tests/integration/common/lib_fixture.rs": 3,
     "crates/pqvcs-cli/tests/integration/export_fault_env.rs": 14,
-    "crates/pqvcs-cli/tests/integration/git_commands.rs": 59,
+    "crates/pqvcs-cli/tests/integration/git_commands.rs": 57,
     "crates/pqvcs-cli/tests/integration/proof_verify.rs": 2,
     "crates/pqvcs-cli/tests/integration/prop_git_agent.rs": 4,
     "crates/pqvcs-cli/tests/integration/prop_git_clean.rs": 2,

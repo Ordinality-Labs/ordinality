@@ -3,10 +3,12 @@
 regressions using a committed ratchet baseline.
 
 Modes:
-    python3 scripts/naming-guard.py
+    python3 scripts/naming-guard.py [path ...]
         Default tracked-tree mode (for CI and `.githooks/pre-push`): scans
         tracked paths and text file contents in HEAD against the committed
-        baseline manifest (`scripts/naming-guard-baseline.json`).
+        baseline manifest (`scripts/naming-guard-baseline.json`). When one or
+        more positional paths are supplied (used by worker-scoped checks in
+        `scripts/check.sh` and `scripts/check.ps1`), scans only those files.
 
     python3 scripts/naming-guard.py --staged
         Staged mode (for `.githooks/pre-commit`): scans staged paths and staged
@@ -51,31 +53,50 @@ SCHEMA_VERSION = 1
 MAX_REPORTED_ERRORS = 50
 MAX_REPORTED_STALE = 25
 
+# Build legacy tokens dynamically so this guard script contains no literal
+# legacy identifiers and remains self-clean.
+_LEGACY_LOWER = "s" + "or"
+_LEGACY_UPPER = "S" + "OR"
+_LEGACY_CAMEL = "S" + "or"
+_BRAND_PRIMARY = "succ" + "essor[- ]+ord" + "inal"
+_BRAND_LABS = "ordinality" + "labs"
+
 BRAND_TOKEN_RE = re.compile(
-    r"(?P<successor_ordinal>successor-ordinal)"
-    r"|(?P<ordinalitylabs>ordinalitylabs)",
+    rf"(?P<successor_ordinal>{_BRAND_PRIMARY})"
+    rf"|(?P<legacy_org>{_BRAND_LABS})",
     re.IGNORECASE,
 )
 
-# Build legacy tokens dynamically so scripts/check-legacy-names.py does not
-# flag literal legacy identifiers in this guard script.
-_LEGACY_LOWER = "s" + "or"
-
-LEGACY_TOKEN_RE = re.compile(
-    rf"(?P<refs_legacy>refs/{_LEGACY_LOWER}/)"
-    rf"|(?P<legacy_change>(?<![A-Za-z0-9]){_LEGACY_LOWER}-change(?![A-Za-z0-9]))"
-    rf"|(?P<dot_legacy>(?<![A-Za-z0-9_])\.{_LEGACY_LOWER}(?![A-Za-z0-9]))"
-    rf"|(?P<legacy_token>(?<![A-Za-z0-9]){_LEGACY_LOWER}(?![A-Za-z0-9]))",
+# Zero-tolerance wire-format tokens (never allowed in the ratchet baseline).
+WIRE_TOKEN_RE = re.compile(
+    rf"(?P<refs_legacy>refs/{_LEGACY_LOWER}(?:/|(?![A-Za-z0-9_])))"
+    rf"|(?P<legacy_change>{_LEGACY_LOWER}[-_]change)"
+    rf"|(?P<dot_legacy>\.{_LEGACY_LOWER}(?:-init-|-tmp-|(?![A-Za-z0-9_])))"
+    rf"|(?P<legacy_alias>{_LEGACY_UPPER}~)",
     re.IGNORECASE,
+)
+
+# Ratchetable legacy identifier tokens.
+LEGACY_TOKEN_RE = re.compile(
+    rf"(?P<legacy_token>(?<![A-Za-z0-9]){_LEGACY_LOWER}(?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
+
+# Case-sensitive CamelCase legacy identifier rule (avoids English words like
+# SortOrder, Source, Cursor, advisory, processor, sponsor, sensor).
+CAMEL_LEGACY_RE = re.compile(
+    rf"(?P<legacy_camel>(?<![A-Z]){_LEGACY_CAMEL}(?![a-z]))",
 )
 
 REPLACEMENT_HINTS: dict[str, str] = {
     "successor_ordinal": "ordinality / Ordinality",
-    "ordinalitylabs": "danielrwhitaker/ordinality / Ordinality",
+    "legacy_org": "danielrwhitaker/ordinality / Ordinality",
     "refs_legacy": "refs/ord/",
     "legacy_change": "ord-change",
     "dot_legacy": ".ord",
+    "legacy_alias": "ORD~",
     "legacy_token": "ord",
+    "legacy_camel": "Ord",
 }
 
 
@@ -93,6 +114,7 @@ class TokenHit:
 @dataclass(frozen=True)
 class ContentScan:
     brand_hits: tuple[TokenHit, ...]
+    wire_hits: tuple[TokenHit, ...]
     legacy_hits: tuple[TokenHit, ...]
 
 
@@ -117,6 +139,10 @@ def is_binary_content(raw: bytes) -> bool:
     return b"\x00" in raw[:8192]
 
 
+def _spans_overlap(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start < other_end and end > other_start for other_start, other_end in spans)
+
+
 def check_path(rel_path: str) -> list[str]:
     normalized = normalize_rel_path(rel_path)
     errors: list[str] = []
@@ -126,8 +152,28 @@ def check_path(rel_path: str) -> list[str]:
             f"forbidden legacy brand token '{match.group(0)}' in path {normalized} "
             f"(use '{REPLACEMENT_HINTS[kind]}' instead)"
         )
+    occupied_spans: list[tuple[int, int]] = []
+    for match in WIRE_TOKEN_RE.finditer(normalized):
+        occupied_spans.append(match.span())
+        kind = match.lastgroup or "dot_legacy"
+        errors.append(
+            f"forbidden legacy wire token '{match.group(0)}' in path {normalized} "
+            f"(use '{REPLACEMENT_HINTS[kind]}' instead)"
+        )
     for match in LEGACY_TOKEN_RE.finditer(normalized):
-        kind = match.lastgroup or "sor"
+        if _spans_overlap(match.start(), match.end(), occupied_spans):
+            continue
+        occupied_spans.append(match.span())
+        kind = match.lastgroup or "legacy_token"
+        errors.append(
+            f"forbidden legacy token '{match.group(0)}' in path {normalized} "
+            f"(use '{REPLACEMENT_HINTS[kind]}' instead)"
+        )
+    for match in CAMEL_LEGACY_RE.finditer(normalized):
+        if _spans_overlap(match.start(), match.end(), occupied_spans):
+            continue
+        occupied_spans.append(match.span())
+        kind = match.lastgroup or "legacy_camel"
         errors.append(
             f"forbidden legacy token '{match.group(0)}' in path {normalized} "
             f"(use '{REPLACEMENT_HINTS[kind]}' instead)"
@@ -138,12 +184,13 @@ def check_path(rel_path: str) -> list[str]:
 def scan_content(rel_path: str, raw: bytes) -> ContentScan:
     normalized = normalize_rel_path(rel_path)
     if normalized in SELF_PATHS:
-        return ContentScan(brand_hits=(), legacy_hits=())
+        return ContentScan(brand_hits=(), wire_hits=(), legacy_hits=())
     if is_binary_content(raw):
-        return ContentScan(brand_hits=(), legacy_hits=())
+        return ContentScan(brand_hits=(), wire_hits=(), legacy_hits=())
 
     text = raw.decode("utf-8", errors="ignore")
     brand_hits: list[TokenHit] = []
+    wire_hits: list[TokenHit] = []
     legacy_hits: list[TokenHit] = []
     for line_no, line in enumerate(text.splitlines(), 1):
         for match in BRAND_TOKEN_RE.finditer(line):
@@ -154,16 +201,41 @@ def scan_content(rel_path: str, raw: bytes) -> ContentScan:
                     kind=match.lastgroup or "successor_ordinal",
                 )
             )
+        occupied_spans: list[tuple[int, int]] = []
+        for match in WIRE_TOKEN_RE.finditer(line):
+            occupied_spans.append(match.span())
+            wire_hits.append(
+                TokenHit(
+                    line=line_no,
+                    token=match.group(0),
+                    kind=match.lastgroup or "dot_legacy",
+                )
+            )
         for match in LEGACY_TOKEN_RE.finditer(line):
+            if _spans_overlap(match.start(), match.end(), occupied_spans):
+                continue
+            occupied_spans.append(match.span())
             legacy_hits.append(
                 TokenHit(
                     line=line_no,
                     token=match.group(0),
-                    kind=match.lastgroup or "sor",
+                    kind=match.lastgroup or "legacy_token",
+                )
+            )
+        for match in CAMEL_LEGACY_RE.finditer(line):
+            if _spans_overlap(match.start(), match.end(), occupied_spans):
+                continue
+            occupied_spans.append(match.span())
+            legacy_hits.append(
+                TokenHit(
+                    line=line_no,
+                    token=match.group(0),
+                    kind=match.lastgroup or "legacy_camel",
                 )
             )
     return ContentScan(
         brand_hits=tuple(brand_hits),
+        wire_hits=tuple(wire_hits),
         legacy_hits=tuple(legacy_hits),
     )
 
@@ -484,6 +556,12 @@ def evaluate_file_scan(
             f"{rel_path}: brand exemption allows {allowed_brand}, found {actual_brand}"
         )
 
+    for hit in scan.wire_hits:
+        errors.append(
+            f"{rel_path}:{hit.line}: forbidden legacy wire token '{hit.token}' "
+            f"(use '{hit.replacement}' instead)"
+        )
+
     allowed_legacy = baseline.files.get(rel_path, 0)
     actual_legacy = len(scan.legacy_hits)
     if actual_legacy > allowed_legacy:
@@ -570,6 +648,49 @@ def run_rev_ranges(
     return len(targets), errors, stale
 
 
+def resolve_target_path(repo_root: Path, raw_path: str) -> tuple[Path, str]:
+    candidate = Path(raw_path)
+    if candidate.is_absolute():
+        file_path = candidate
+    else:
+        cwd_candidate = Path.cwd() / candidate
+        file_path = cwd_candidate if cwd_candidate.exists() else repo_root / candidate
+    try:
+        rel_path = file_path.resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError:
+        rel_path = normalize_rel_path(raw_path)
+        while rel_path.startswith("./"):
+            rel_path = rel_path[2:]
+    return file_path, rel_path
+
+
+def run_paths(
+    repo_root: Path,
+    raw_paths: list[str],
+    baseline: BaselineManifest,
+) -> tuple[int, list[str], list[str]]:
+    errors: list[str] = []
+    stale: list[str] = []
+    resolved: list[tuple[Path, str]] = [
+        resolve_target_path(repo_root, raw_path) for raw_path in raw_paths
+    ]
+    for _, rel_path in resolved:
+        errors.extend(check_path(rel_path))
+    for file_path, rel_path in resolved:
+        if rel_path in SELF_PATHS:
+            continue
+        try:
+            raw = file_path.read_bytes()
+        except OSError as exc:
+            errors.append(f"{rel_path}: unable to read file: {exc}")
+            continue
+        scan = scan_content(rel_path, raw)
+        file_errors, file_stale = evaluate_file_scan(rel_path, scan, baseline)
+        errors.extend(file_errors)
+        stale.extend(file_stale)
+    return len(resolved), errors, stale
+
+
 def run_tracked(
     repo_root: Path,
     baseline: BaselineManifest,
@@ -644,6 +765,12 @@ def update_baseline(
                 reason=exemption.reason,
             )
 
+        for hit in scan.wire_hits:
+            errors.append(
+                f"{rel_path}:{hit.line}: forbidden legacy wire token '{hit.token}' "
+                f"(use '{hit.replacement}' instead)"
+            )
+
         actual_legacy = len(scan.legacy_hits)
         if actual_legacy > 0:
             if existing.exists:
@@ -709,6 +836,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="PATH",
         help=f"Path to baseline JSON manifest (default: {DEFAULT_BASELINE_REL_PATH}).",
     )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        metavar="PATH",
+        help="Optional file paths to scan instead of all tracked files.",
+    )
     args = parser.parse_args(argv)
     if args.staged and args.update_baseline:
         parser.error("--staged cannot be combined with --update-baseline")
@@ -718,6 +851,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--rev-range cannot be combined with --update-baseline")
     if args.strict_baseline and args.update_baseline:
         parser.error("--strict-baseline cannot be combined with --update-baseline")
+    if args.paths and args.staged:
+        parser.error("positional paths cannot be combined with --staged")
+    if args.paths and args.rev_range:
+        parser.error("positional paths cannot be combined with --rev-range")
+    if args.paths and args.update_baseline:
+        parser.error("positional paths cannot be combined with --update-baseline")
     return args
 
 
@@ -759,6 +898,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.staged:
         checked_count, errors, stale = run_staged(repo_root, baseline)
         scope_label = "staged"
+    elif args.paths:
+        checked_count, errors, stale = run_paths(repo_root, args.paths, baseline)
+        scope_label = "specified"
     elif args.rev_range and not args.strict_baseline:
         rev_result = run_rev_ranges(repo_root, args.rev_range, baseline)
         if rev_result is not None:
