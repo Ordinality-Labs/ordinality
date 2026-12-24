@@ -3204,3 +3204,34 @@ fn settled_prepass_skips_step3_read_and_falls_back_on_racy_or_modified_or_missin
         "record without fingerprint must read in Step 3 (and reuse in Step 4): {c6:?}"
     );
 }
+
+#[test]
+fn macos_rejects_non_utf8_names_as_not_utf8_while_linux_allows_raw_bytes() {
+    assert_eq!(
+        name_problem_for_platform(b"nonutf8-\xff", false, true),
+        Some(Problem::NotUtf8)
+    );
+    assert_eq!(
+        name_problem_for_platform(b"nonutf8-\xff", false, false),
+        None
+    );
+    assert_eq!(
+        name_problem_for_platform(b"nonutf8-\xff", true, false),
+        Some(Problem::NotUtf8)
+    );
+    assert_eq!(name_problem_for_platform(b"CON", false, true), None);
+    assert_eq!(
+        name_problem_for_platform(b"CON", true, false),
+        Some(Problem::ReservedName)
+    );
+    assert_eq!(name_problem_for_platform(b"valid.txt", false, true), None);
+
+    #[cfg(unix)]
+    {
+        assert!(os_name_for_unix(b"nonutf8-\xff", true).is_none());
+        assert!(os_name_for_unix(b"nonutf8-\xff", false).is_some());
+        assert!(os_name_for_unix(b"valid.txt", true).is_some());
+        assert!(os_name_for_unix(b".git", true).is_none());
+        assert!(os_name_for_unix(b".git", false).is_none());
+    }
+}

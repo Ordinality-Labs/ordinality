@@ -4716,7 +4716,7 @@ elif "files" in payload:
         macos_body = macos_match.group(1)
         self.assertIn("runs-on: macos-15", macos_body)
         self.assertIn(
-            "if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.skip != 'true'",
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'",
             macos_body,
         )
         self.assertNotIn("mold", macos_body)

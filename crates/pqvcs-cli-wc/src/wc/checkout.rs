@@ -600,6 +600,19 @@ fn has_at_or_below(set: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
         .is_some_and(|k| k.starts_with(&prefix))
 }
 
+/// Platform-specific name problem for a single Tree component.
+fn name_problem_for_platform(name: &[u8], is_windows: bool, is_macos: bool) -> Option<Problem> {
+    if is_windows {
+        windows_name_problem(name)
+    } else if is_macos {
+        std::str::from_utf8(name)
+            .is_err()
+            .then_some(Problem::NotUtf8)
+    } else {
+        None
+    }
+}
+
 /// Walks the target Tree `tree` against the source Tree `from` at the same
 /// path, splitting the entries that differ into writable leaves and
 /// Unmaterialized_Paths (Requirements 3.4, 3.6, 10.1, 10.2). Names are
@@ -634,11 +647,8 @@ fn plan_tree(
             plan.unmat.insert(path, (entry, REPOSITORY_ALIAS.to_vec()));
             continue;
         }
-        let name_problem = if cfg!(windows) {
-            windows_name_problem(&e.name)
-        } else {
-            None
-        };
+        let name_problem =
+            name_problem_for_platform(&e.name, cfg!(windows), cfg!(target_os = "macos"));
         let problem = name_problem.or_else(|| losers.contains(&i).then_some(Problem::CaseClash));
         if let Some(p) = problem {
             plan.unmat.insert(path, (entry, reason_of(p)));
@@ -946,12 +956,21 @@ fn dirs_of<'a>(paths: impl Iterator<Item = &'a Vec<u8>>) -> BTreeSet<Vec<u8>> {
     dirs
 }
 
-/// One component as an OS name: raw bytes on Unix; elsewhere UTF-8 that
+/// One component as an OS name: raw bytes on non-macOS Unix; valid UTF-8 on
+/// macOS (APFS rejects non-UTF-8 with `EILSEQ`); elsewhere UTF-8 that
 /// Windows can hold as written (Requirement 10.2), else `None`.
 #[cfg(unix)]
-fn os_name(c: &[u8]) -> Option<&OsStr> {
+fn os_name_for_unix(c: &[u8], is_macos: bool) -> Option<&OsStr> {
     use std::os::unix::ffi::OsStrExt;
-    (!is_hfs_repository_alias(c)).then(|| OsStr::from_bytes(c))
+    if is_hfs_repository_alias(c) || (is_macos && std::str::from_utf8(c).is_err()) {
+        return None;
+    }
+    Some(OsStr::from_bytes(c))
+}
+
+#[cfg(unix)]
+fn os_name(c: &[u8]) -> Option<&OsStr> {
+    os_name_for_unix(c, cfg!(target_os = "macos"))
 }
 
 #[cfg(not(unix))]

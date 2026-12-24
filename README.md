@@ -164,10 +164,10 @@ and Git colocation.
 - Neither the default composite profile nor the strict ML-DSA-87 profile is
   represented as CNSA 2.0 compliant, and no FIPS-validated build or
   cryptographic certification is offered.
-- Native source builds are validated in CI on Linux (`x86_64`) and Windows
-  (`x86_64`). macOS is not a supported platform in this preview (the `macos-15`
-  workflow job runs only on manual dispatch, and prebuilt binaries, notarized
-  packages, and Homebrew formulae are not published); macOS evaluators should
+- Native source builds are validated in CI on Linux (`x86_64`), Windows
+  (`x86_64`), and Apple Silicon macOS (`aarch64-apple-darwin`, `macos-15`).
+  Intel macOS (`x86_64-apple-darwin`), prebuilt binaries, notarized packages,
+  and Homebrew formulae are not published in this preview; evaluators can also
   run the Linux CLI inside the evaluation container or Dev Container below, and
   this remains early developer preview software.
 - No binaries, release tags, packages, Marketplace listings, or production
@@ -175,11 +175,11 @@ and Git colocation.
 
 ## Evaluate in a container
 
-If you are evaluating `ord` and `pqvcs-sign` on macOS — or on Linux or Windows
-without installing Rust 1.100.1 or MSVC Build Tools locally — build and run the
-Linux evaluation container from the repository root. Because macOS is not a
-supported native platform in this preview, macOS evaluators should use this
-Linux evaluation container or the Dev Container below.
+If you want to evaluate `ord` and `pqvcs-sign` on macOS, Linux, or Windows
+without installing Rust 1.100.1, Xcode Command Line Tools, or MSVC Build Tools
+locally, build and run the Linux evaluation container from the repository root.
+Apple Silicon macOS users can also build and run `ord` and `pqvcs-sign`
+natively from source using the instructions below.
 
 ```console
 docker build -t ordinality-eval .
@@ -208,9 +208,8 @@ Prerequisites:
 - Git 2.34 or newer for Git colocation.
 - Python 3 (`python3` or `python`) for the Linux quickstart JSON parsing,
   local validation scripts, and tracked Git hooks.
-- On Linux, Bash for source builds, `scripts/install-ord.sh`, and
-  `scripts/check.sh`. (macOS is not a supported native platform in this preview;
-  use the Linux evaluation container or Dev Container above.)
+- On Linux and Apple Silicon macOS, Bash (and Xcode Command Line Tools on
+  macOS) for source builds, `scripts/install-ord.sh`, and `scripts/check.sh`.
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
   plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
@@ -228,8 +227,8 @@ cargo build --locked --release -p pqvcs-cli -p pqvcs-sign
 The binaries are then:
 
 ```text
-target/release/ord              # Linux
-target/release/pqvcs-sign       # Linux
+target/release/ord              # Linux / macOS
+target/release/pqvcs-sign       # Linux / macOS
 target\release\ord.exe          # Windows
 target\release\pqvcs-sign.exe   # Windows
 ```
@@ -239,7 +238,7 @@ the freshly built binary by path, or use the collision-aware installer. The
 installer never overwrites or shadows an unrelated `ord`; it can install only
 the explicit `ordinality` invocation name:
 
-On Linux:
+On Linux / macOS (POSIX):
 
 ```console
 scripts/install-ord.sh --alias-only

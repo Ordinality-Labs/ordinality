@@ -351,8 +351,8 @@ class DocHonestyRepositoryTests(unittest.TestCase):
             self.assertRegex(combined, CNSA_NEGATION_RE, rel)
             self.assertRegex(combined, FIPS_NEGATION_RE, rel)
 
-    def test_check_workflow_macos_gate_is_detected(self) -> None:
-        self.assertTrue(repo_macos_ci_is_manual_only(REPO))
+    def test_check_workflow_macos_job_is_continuous(self) -> None:
+        self.assertFalse(repo_macos_ci_is_manual_only(REPO))
 
 
 class DocHonestySyntheticTests(unittest.TestCase):

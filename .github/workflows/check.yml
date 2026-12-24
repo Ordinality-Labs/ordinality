@@ -1642,8 +1642,7 @@ jobs:
   macos:
     name: check (macos apple silicon)
     needs: [scope]
-    # shortcut: macOS is not a supported platform yet, so this job runs only on manual dispatch, upgrade when macOS support lands
-    if: github.event_name == 'workflow_dispatch' && needs.scope.outputs.skip != 'true'
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.macos_rust == 'true'
     runs-on: macos-15
     timeout-minutes: 60
     env:
