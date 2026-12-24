@@ -8,6 +8,7 @@
 //! Chunk boundaries are part of the format, so `fastcdc` is pinned exactly and
 //! a golden vector (`vectors/chunking/`) pins the boundaries for a fixed input.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read as _};
 
@@ -541,6 +542,8 @@ enum FileReaderState<'a> {
         manifest_id: ObjectId,
         manifest: FileManifest,
         next_chunk: usize,
+        prefetched: VecDeque<Vec<u8>>,
+        prefix_limit: Option<u64>,
         current_encoded: Vec<u8>,
         end: usize,
         pos: usize,
@@ -608,6 +611,8 @@ impl FileReader<'_> {
                 manifest_id,
                 manifest,
                 next_chunk,
+                prefetched,
+                prefix_limit,
                 current_encoded,
                 end,
                 pos,
@@ -623,7 +628,44 @@ impl FileReader<'_> {
                     }
                     return Err(bad());
                 };
-                let encoded = store.get(chunk_id)?;
+                let encoded = if let Some(cached) = prefetched.pop_front() {
+                    cached
+                } else if *next_chunk == 0 {
+                    store.get(chunk_id)?
+                } else {
+                    let remaining = manifest.chunks.get(*next_chunk..).unwrap_or_default();
+                    let bounded = match *prefix_limit {
+                        Some(limit) => {
+                            let need = limit.saturating_sub(*bytes_read);
+                            let mut cover: u64 = 0;
+                            let mut count: usize = 0;
+                            for (_, len) in remaining {
+                                cover = cover.saturating_add(*len);
+                                count = count.saturating_add(1);
+                                if cover >= need {
+                                    break;
+                                }
+                            }
+                            remaining.get(..count).unwrap_or_default()
+                        }
+                        None => remaining,
+                    };
+                    let take = next_window_len(bounded, |(_, len)| *len);
+                    let Some(window) = bounded.get(..take) else {
+                        return Err(bad());
+                    };
+                    let ids: Vec<&ObjectId> = window.iter().map(|(cid, _)| cid).collect();
+                    let fetched = store.get_batch(&ids)?;
+                    if fetched.len() != window.len() {
+                        return Err(bad());
+                    }
+                    let mut queue = VecDeque::from(fetched);
+                    let Some(first) = queue.pop_front() else {
+                        return Err(bad());
+                    };
+                    *prefetched = queue;
+                    first
+                };
                 let (start, payload_end) = content_bounds(&encoded, Chunk::TAG)?;
                 let content_len = payload_end.saturating_sub(start);
                 if u64::try_from(content_len).ok() != Some(*expected_len) {
@@ -729,6 +771,8 @@ pub fn open_file<'a>(
                 manifest_id: id.clone(),
                 manifest,
                 next_chunk: 0,
+                prefetched: VecDeque::new(),
+                prefix_limit: None,
                 current_encoded: Vec::new(),
                 end: 0,
                 pos: 0,
@@ -771,6 +815,8 @@ pub fn open_file<'a>(
                     manifest_id: id.clone(),
                     manifest,
                     next_chunk: 0,
+                    prefetched: VecDeque::new(),
+                    prefix_limit: None,
                     current_encoded: Vec::new(),
                     end: 0,
                     pos: 0,
@@ -893,6 +939,9 @@ pub fn read_file_prefix(
     let mut reader = open_file(store, id)?;
     if max_bytes == 0 {
         return Ok(Vec::new());
+    }
+    if let FileReaderState::Manifest { prefix_limit, .. } = &mut reader.state {
+        *prefix_limit = Some(u64::try_from(max_bytes).unwrap_or(u64::MAX));
     }
     let mut out = Vec::new();
     while out.len() < max_bytes {

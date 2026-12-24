@@ -169,6 +169,26 @@ impl FsStore {
         self.pack_cache.snapshot()
     }
 
+    fn get_with_snapshot(
+        &self,
+        id: &ObjectId,
+        snapshot: &PackIndexSnapshot,
+    ) -> Result<Vec<u8>, KernelError> {
+        match read_object(&self.object_path(id)) {
+            Ok(bytes) => verified(id, bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if let Some((pack_path, hit)) = snapshot.lookup(id)? {
+                    return self.pack_cache.read_hit(id, &pack_path, hit);
+                }
+                match self.pack_cache.get(id)? {
+                    Some(bytes) => Ok(bytes),
+                    None => Err(KernelError::NotFound(id.clone())),
+                }
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
     #[cfg(test)]
     fn pack_cache(&self) -> &PackCache {
         &self.pack_cache
@@ -695,18 +715,23 @@ impl FsStoreBatch<'_> {
         &self,
         id: &ObjectId,
         staged_path: Option<&Path>,
+        snapshot: Option<&PackIndexSnapshot>,
     ) -> Result<Vec<u8>, KernelError> {
+        let read_store = || match snapshot {
+            Some(snap) => self.store.get_with_snapshot(id, snap),
+            None => self.store.get(id),
+        };
         if let Some(temp) = staged_path {
             #[cfg(test)]
             batch_get_hook::run();
             let bytes = match read_object(temp) {
                 Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.store.get(id),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return read_store(),
                 Err(e) => return Err(e.into()),
             };
             return verified(id, bytes);
         }
-        self.store.get(id)
+        read_store()
     }
 }
 
@@ -729,7 +754,7 @@ impl ObjectStore for FsStoreBatch<'_> {
             .staged_paths
             .get(id)
             .cloned();
-        self.read_staged_or_store(id, staged_path.as_deref())
+        self.read_staged_or_store(id, staged_path.as_deref(), None)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
@@ -804,8 +829,9 @@ impl ObjectStore for FsStoreBatch<'_> {
                 .map(|id| (*id, state.staged_paths.get(*id).cloned()))
                 .collect()
         };
+        let pack_snapshot = self.store.pack_index_snapshot()?;
         try_map_parallel(&lookups, |(id, staged_path)| {
-            self.read_staged_or_store(id, staged_path.as_deref())
+            self.read_staged_or_store(id, staged_path.as_deref(), Some(&pack_snapshot))
         })
     }
 }
@@ -1288,7 +1314,8 @@ impl ObjectStore for FsStore {
             [single] => return Ok(vec![self.get(single)?]),
             _ => {}
         }
-        try_map_parallel(ids, |id| self.get(id))
+        let pack_snapshot = self.pack_index_snapshot()?;
+        try_map_parallel(ids, |id| self.get_with_snapshot(id, &pack_snapshot))
     }
 }
 
