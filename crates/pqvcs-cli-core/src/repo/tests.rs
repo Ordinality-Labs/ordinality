@@ -1,12 +1,14 @@
+#[cfg(windows)]
+use super::owner_tests::{current_token_is_admin_member, owner_sid_is};
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// A temporary directory, removed on drop (no `tempfile` crate is pinned).
-struct TestDir(PathBuf);
+pub(super) struct TestDir(pub(super) PathBuf);
 
 impl TestDir {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let p =
             crate::test_tmp::temp_root().join(format!("pqvcs-cli-repo-{}-{n}", std::process::id()));
@@ -44,6 +46,8 @@ fn sample() -> Config {
         git_pre_push_hook: false,
         hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
         lock_timeout_ms: None,
+        auto_pack_loose_objects: DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
+        auto_pack_loose_bytes: DEFAULT_AUTO_PACK_LOOSE_BYTES,
     }
 }
 
@@ -251,7 +255,7 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
         ord.join("oplog"),
     ];
     for path in &paths {
-        if let Err(error) = set_owner(path, &administrators) {
+        if let Err(error) = set_owner(path, administrators) {
             println!(
                 "SKIP administrators ownership: cannot assign BUILTIN\\Administrators to {} without elevation: {error}",
                 path.display()
@@ -261,7 +265,7 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
     }
     for path in &paths {
         assert!(
-            owner_sid_is(path, &administrators).unwrap(),
+            owner_sid_is(path, administrators).unwrap(),
             "{} is not Administrators-owned",
             path.display()
         );
@@ -394,80 +398,27 @@ fn open_refuses_an_unknown_config_value_without_waiting_for_the_lock() {
 fn a_second_writer_gives_up_with_locked_and_readers_share() {
     let dir = TestDir::new();
     let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let lock_info_path = dir.0.join(".ord").join(LOCK_INFO_FILE);
-    assert!(
-        lock_info_path.is_file(),
-        "write lock should create .ord/lock.info"
-    );
     let wait = Duration::from_millis(30);
-    let started = Instant::now();
-    let err = Repo::open_with(&dir.0, LockMode::Write, wait).unwrap_err();
+    let started = std::time::Instant::now();
+    assert!(matches!(
+        Repo::open_with(&dir.0, LockMode::Write, wait),
+        Err(CliError::Locked { .. })
+    ));
     assert!(started.elapsed() >= wait);
-    match err {
-        CliError::Locked {
-            waited,
-            holder_pid,
-            holder_command,
-            holder_timestamp,
-        } => {
-            assert!(waited >= wait, "waited={waited:?}");
-            assert_eq!(holder_pid, Some(std::process::id()));
-            assert_eq!(holder_command.as_deref(), Some("init"));
-            assert!(holder_timestamp.is_some());
-        }
-        other => panic!("expected CliError::Locked, got {other:?}"),
-    }
     assert!(matches!(
         Repo::open_with(&dir.0, LockMode::Read, wait),
         Err(CliError::Locked { .. })
     ));
     drop(writer);
-    assert!(
-        !lock_info_path.exists(),
-        "dropping write Repo should remove .ord/lock.info"
-    );
 
     let r1 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
     let r2 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
-    let err = Repo::open_with(&dir.0, LockMode::Write, wait).unwrap_err();
-    match err {
-        CliError::Locked {
-            holder_pid,
-            holder_command,
-            holder_timestamp,
-            ..
-        } => {
-            assert_eq!(holder_pid, None);
-            assert_eq!(holder_command, None);
-            assert_eq!(holder_timestamp, None);
-        }
-        other => panic!("expected CliError::Locked without holder metadata, got {other:?}"),
-    }
+    assert!(matches!(
+        Repo::open_with(&dir.0, LockMode::Write, wait),
+        Err(CliError::Locked { .. })
+    ));
     drop((r1, r2));
     assert!(Repo::open_with(&dir.0, LockMode::Write, wait).is_ok());
-}
-
-#[test]
-fn config_lock_timeout_ms_round_trips_and_validates() {
-    let mut cfg = sample();
-    assert!(!cfg.render().contains("lock_timeout_ms"));
-
-    cfg.lock_timeout_ms = Some(2500);
-    let rendered = cfg.render();
-    assert!(rendered.contains("lock_timeout_ms = 2500\n"), "{rendered}");
-    assert_eq!(Config::parse(rendered.as_bytes()).unwrap(), cfg);
-
-    let bad_val = format!("{}lock_timeout_ms = -5\n", sample().render());
-    assert!(matches!(
-        Config::parse(bad_val.as_bytes()),
-        Err(CliError::Config { ref key, .. }) if key == "lock_timeout_ms"
-    ));
-
-    let dup_val = format!("{rendered}lock_timeout_ms = 100\n");
-    assert!(matches!(
-        Config::parse(dup_val.as_bytes()),
-        Err(CliError::Config { ref key, .. }) if key == "lock_timeout_ms"
-    ));
 }
 
 #[test]
@@ -972,4 +923,48 @@ fn discover_dir_windows_ignores_reparse_point_repo_dir() {
 
     assert_eq!(discovered, None);
     assert!(matches!(opened, Err(CliError::NoRepository)));
+}
+
+struct LazyAdminCache<S> {
+    administrators: Option<S>,
+    is_admin_member: Option<bool>,
+}
+
+impl<S: PartialEq> LazyAdminCache<S> {
+    fn new() -> Self {
+        Self {
+            administrators: None,
+            is_admin_member: None,
+        }
+    }
+
+    fn is_trusted(
+        &mut self,
+        owner: &S,
+        user: &S,
+        get_administrators: impl FnOnce() -> io::Result<S>,
+        get_admin_member: impl FnOnce(&S) -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        if owner == user {
+            return Ok(true);
+        }
+        let administrators = match &self.administrators {
+            Some(sid) => sid,
+            None => self.administrators.insert(get_administrators()?),
+        };
+        let is_admin = owner == administrators;
+        if let Some(cached) = self.is_admin_member {
+            return owner_is_trusted(false, is_admin, || Ok(cached));
+        }
+        let mut queried = None;
+        let trusted = owner_is_trusted(false, is_admin, || {
+            let member = get_admin_member(administrators)?;
+            queried = Some(member);
+            Ok(member)
+        })?;
+        if let Some(member) = queried {
+            self.is_admin_member = Some(member);
+        }
+        Ok(trusted)
+    }
 }

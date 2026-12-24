@@ -169,3 +169,83 @@ fn open_with_options_records_command_label_and_uses_config_lock_timeout_ms() {
     }
     drop(holder);
 }
+
+#[test]
+fn write_lock_records_and_cleans_lock_info_while_readers_leave_it_absent() {
+    let dir = TempDir::new();
+    let writer = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let lock_info_path = dir.0.join(".ord").join(LOCK_INFO_FILE);
+    assert!(
+        lock_info_path.is_file(),
+        "write lock should create .ord/lock.info"
+    );
+    let wait = Duration::from_millis(30);
+    let started = Instant::now();
+    let err = Repo::open_with(&dir.0, LockMode::Write, wait).unwrap_err();
+    assert!(started.elapsed() >= wait);
+    match err {
+        CliError::Locked {
+            waited,
+            holder_pid,
+            holder_command,
+            holder_timestamp,
+        } => {
+            assert!(waited >= wait, "waited={waited:?}");
+            assert_eq!(holder_pid, Some(std::process::id()));
+            assert_eq!(holder_command.as_deref(), Some("init"));
+            assert!(holder_timestamp.is_some());
+        }
+        other => panic!("expected CliError::Locked, got {other:?}"),
+    }
+    drop(writer);
+    assert!(
+        !lock_info_path.exists(),
+        "dropping write Repo should remove .ord/lock.info"
+    );
+
+    let r1 = Repo::open_with(&dir.0, LockMode::Read, wait).unwrap();
+    let err = Repo::open_with(&dir.0, LockMode::Write, wait).unwrap_err();
+    match err {
+        CliError::Locked {
+            holder_pid,
+            holder_command,
+            holder_timestamp,
+            ..
+        } => {
+            assert_eq!(holder_pid, None);
+            assert_eq!(holder_command, None);
+            assert_eq!(holder_timestamp, None);
+        }
+        other => panic!("expected CliError::Locked without holder metadata, got {other:?}"),
+    }
+    drop(r1);
+}
+
+#[test]
+fn config_lock_timeout_ms_round_trips_and_validates() {
+    let dir = TempDir::new();
+    let repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    let base_cfg = repo.config().clone();
+    assert!(!base_cfg.render().contains("lock_timeout_ms"));
+
+    let mut cfg = base_cfg.clone();
+    cfg.lock_timeout_ms = Some(2500);
+    let rendered = cfg.render();
+    assert!(rendered.contains("lock_timeout_ms = 2500\n"), "{rendered}");
+    assert_eq!(
+        crate::repo::Config::parse(rendered.as_bytes()).unwrap(),
+        cfg
+    );
+
+    let bad_val = format!("{}lock_timeout_ms = -5\n", base_cfg.render());
+    assert!(matches!(
+        crate::repo::Config::parse(bad_val.as_bytes()),
+        Err(CliError::Config { ref key, .. }) if key == "lock_timeout_ms"
+    ));
+
+    let dup_val = format!("{rendered}lock_timeout_ms = 100\n");
+    assert!(matches!(
+        crate::repo::Config::parse(dup_val.as_bytes()),
+        Err(CliError::Config { ref key, .. }) if key == "lock_timeout_ms"
+    ));
+}

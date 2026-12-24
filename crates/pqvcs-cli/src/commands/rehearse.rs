@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use clap::builder::TypedValueParser as _;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 
 use super::RunContext;
 use crate::error::CliError;
@@ -20,17 +20,17 @@ use crate::rehearse::inventory::{self, Request, DEFAULT_LIMIT, MAX_LIMIT};
 use crate::rehearse::package::{self, PackageRequest};
 use crate::rehearse::package_render;
 use crate::rehearse::pairs::{self, PairsRequest};
-use crate::rehearse::pairs_render;
 use crate::rehearse::pairs_types::{Completion, PairClass};
 use crate::rehearse::plan::{self, PlanRequest};
 use crate::rehearse::plan_render;
 use crate::rehearse::plan_types::{GroupBudget, GroupClass};
-use crate::rehearse::render;
+use crate::rehearse::{pairs_export, pairs_matrix, pairs_render, render};
 use crate::repo::LockMode;
+use crate::term;
 
 /// Subcommands of `ord rehearse`.
 #[derive(Debug, Subcommand)]
-pub enum RehearseCommand {
+pub(crate) enum RehearseCommand {
     /// List integration candidates and their availability. Writes nothing.
     Inventory(InventoryArgs),
     /// Merge every candidate onto one base, then every pair, in memory.
@@ -48,7 +48,7 @@ pub enum RehearseCommand {
 
 /// Arguments of `ord rehearse pr`.
 #[derive(Debug, Args)]
-pub struct PrArgs {
+pub(crate) struct PrArgs {
     /// Pull request number on GitHub.
     #[arg(value_name = "NUMBER")]
     pub number: u64,
@@ -65,7 +65,7 @@ pub struct PrArgs {
 
 /// Arguments of `ord rehearse inventory`.
 #[derive(Debug, Args)]
-pub struct InventoryArgs {
+pub(crate) struct InventoryArgs {
     /// Add a revision or Git commit to the listing. May be repeated.
     #[arg(long = "candidate", value_name = "REV")]
     pub candidates: Vec<String>,
@@ -87,9 +87,23 @@ pub struct InventoryArgs {
     pub json: bool,
 }
 
+/// Output format for `ord rehearse pairs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub(crate) enum PairsFormat {
+    /// Human-readable summary and non-disjoint pair details.
+    #[default]
+    Text,
+    /// Symmetric terminal conflict matrix with legend, index key, and details.
+    Matrix,
+    /// Graphviz DOT graph export.
+    Dot,
+    /// Mermaid flowchart export.
+    Mermaid,
+}
+
 /// Arguments of `ord rehearse pairs`.
 #[derive(Debug, Args)]
-pub struct PairsArgs {
+pub(crate) struct PairsArgs {
     /// Add a revision or Git commit to the candidates. May be repeated.
     #[arg(long = "candidate", value_name = "REV")]
     pub candidates: Vec<String>,
@@ -112,6 +126,14 @@ pub struct PairsArgs {
     /// Stop with an incomplete result after this many MiB of new objects.
     #[arg(long, value_name = "MIB", default_value_t = DEFAULT_CAP_BYTES >> 20, value_parser = clap::value_parser!(u32).range(1..=65536).map(u64::from))]
     pub overlay_cap_mib: u64,
+    /// Output format (`text`, `matrix`, `dot`, or `mermaid`).
+    #[arg(
+        long = "format",
+        value_enum,
+        default_value_t = PairsFormat::Text,
+        conflicts_with = "json"
+    )]
+    pub format: PairsFormat,
     /// Emit machine-readable JSON (`pqvcs/rehearsal/v1` in the
     /// `ordinality.cli.v1` envelope).
     #[arg(long)]
@@ -120,7 +142,7 @@ pub struct PairsArgs {
 
 /// Arguments of `ord rehearse plan`.
 #[derive(Debug, Args)]
-pub struct PlanArgs {
+pub(crate) struct PlanArgs {
     /// Add a revision or Git commit to the candidates. May be repeated.
     #[arg(long = "candidate", value_name = "REV")]
     pub candidates: Vec<String>,
@@ -179,7 +201,7 @@ pub struct PlanArgs {
 
 /// Arguments of `ord rehearse package`.
 #[derive(Debug, Args)]
-pub struct PackageArgs {
+pub(crate) struct PackageArgs {
     /// Conflicted candidate to emit a repair package for (`source:name`, `name`,
     /// short branch name, or pinned head).
     #[arg(long, value_name = "CANDIDATE")]
@@ -246,7 +268,7 @@ pub struct PackageArgs {
 }
 
 /// Dispatches an `ord rehearse` subcommand.
-pub fn rehearse(command: &RehearseCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn rehearse(command: &RehearseCommand, ctx: &RunContext) -> Result<(), CliError> {
     match command {
         RehearseCommand::Inventory(args) => inventory(args, ctx),
         RehearseCommand::Pairs(args) => pairs(args, ctx),
@@ -320,9 +342,12 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let listing = inventory::collect(&repo, &request)?;
     if args.json {
-        crate::term::print_direct(&render::json(&listing))
+        let body = render::json(&listing);
+        term::print_direct(&body)
     } else {
-        crate::term::print_human(&render::text(&listing), ctx.presentation())
+        let presentation = ctx.presentation();
+        let body = render::text(&listing, presentation.style());
+        term::print_paged(&body, presentation)
     }
 }
 
@@ -339,9 +364,28 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     let result = pairs::rehearse(&repo, &request)?;
     if args.json {
-        crate::term::print_direct(&pairs_render::json(&result))?;
+        let body = pairs_render::json(&result);
+        term::print_direct(&body)?;
     } else {
-        crate::term::print_human(&pairs_render::text(&result), ctx.presentation())?;
+        let presentation = ctx.presentation();
+        match args.format {
+            PairsFormat::Text => {
+                let body = pairs_render::text(&result, presentation.style());
+                term::print_paged(&body, presentation)?;
+            }
+            PairsFormat::Matrix => {
+                let body = pairs_matrix::render(&result, presentation.style());
+                term::print_paged(&body, presentation)?;
+            }
+            PairsFormat::Dot => {
+                let body = pairs_export::render_dot(&result);
+                term::print_direct(&body)?;
+            }
+            PairsFormat::Mermaid => {
+                let body = pairs_export::render_mermaid(&result);
+                term::print_direct(&body)?;
+            }
+        }
     }
     rehearsal_exit(&result)
 }

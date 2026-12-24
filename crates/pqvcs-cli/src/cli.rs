@@ -346,9 +346,11 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
 
 fn run(cli: &Cli) -> Result<(), CliError> {
     if let Command::Version(a) = &cli.command {
-        if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
-            return version::version_with_quiet(a, cli.global.quiet && !a.json);
+        if !cli.global.change_dir.is_empty() || cli.global.repository.is_some() {
+            let _ctx =
+                RunContext::resolve(&cli.global.change_dir, cli.global.repository.as_deref())?;
         }
+        return version::version_with_quiet(a, cli.global.quiet && !a.json);
     }
     let is_json = json_command(&cli.command).is_some();
     let presentation = Presentation::resolve(
