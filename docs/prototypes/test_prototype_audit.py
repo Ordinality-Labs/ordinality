@@ -120,7 +120,13 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_live_announcer_wired_across_all_four_prototypes(self) -> None:
         self.assertTrue((PROTOTYPES_DIR / "live-announcer.js").exists())
-        for name in ("Home.html", "HowItWorks.html", "TryIt.html", "index.html"):
+        for name in (
+            "Home.html",
+            "HowItWorks.html",
+            "TryIt.html",
+            "index.html",
+            "action-log-workbench/index.html",
+        ):
             html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
             self.assertIn("live-announcer.js", html, f"{name} must include live-announcer.js")
         report = audit()
