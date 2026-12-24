@@ -52,6 +52,7 @@ impl ScratchRepo {
             .expect("write fixture empty tree");
         let first = write_fixture_commit(&writer, empty_tree.clone(), &[], 0x31);
         let second = write_fixture_commit(&writer, empty_tree, std::slice::from_ref(&first), 0x32);
+        writer.flush().expect("flush fixture objects");
         Self {
             ord,
             format,
@@ -184,10 +185,13 @@ impl Drop for TempDirCleanup {
 }
 
 fn write_loose(repo: &ScratchRepo, ty: GitObjectType, body: &[u8]) -> Result<Written, String> {
-    let id = repo
-        .writer()
+    let writer = repo.writer();
+    let id = writer
         .write(ty, body)
         .map_err(|error| format!("LooseWriter::write {} failed: {error:?}", ty.as_str()))?;
+    writer
+        .flush()
+        .map_err(|error| format!("LooseWriter::flush {} failed: {error:?}", ty.as_str()))?;
     let kernel_id = git_object_id(repo.format, ty, body);
     if id != kernel_id {
         return Err(format!(
@@ -375,7 +379,10 @@ fn check_second_write_does_not_replace(repo: &ScratchRepo, object: &Written) -> 
     fs::write(&path, &sentinel)
         .map_err(|error| format!("replace object with sentinel {}: {error}", path.display()))?;
 
-    let second = repo.writer().write(object.ty, &object.body);
+    let writer = repo.writer();
+    let second = writer
+        .write(object.ty, &object.body)
+        .and_then(|id| writer.flush().map(|()| id));
     let after = fs::read(&path);
     let restore = fs::write(&path, &original);
     if let Err(error) = restore {

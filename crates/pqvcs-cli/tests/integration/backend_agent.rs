@@ -42,7 +42,7 @@ fn set_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: u32) {}
 
-fn ord_with_private_key_dir(name: &str) -> OrdHarness {
+pub(crate) fn ord_with_private_key_dir(name: &str) -> OrdHarness {
     let ord = OrdHarness::new(name);
     set_mode(&ord.key_dir(), 0o700);
     ord
@@ -51,7 +51,7 @@ fn ord_with_private_key_dir(name: &str) -> OrdHarness {
 /// Builds a repository in `ord`'s working directory. Its init Operation is
 /// signed by the same Device_Key the CLI will load from `PQVCS_KEY_DIR`, as a
 /// real `ord init` leaves it.
-fn init_repository(ord: &OrdHarness) {
+pub(crate) fn init_repository(ord: &OrdHarness) {
     let keys = KeyStore::file(ord.key_dir());
     let (secret, _) = keys
         .load_or_create(
@@ -86,14 +86,14 @@ fn init_repository(ord: &OrdHarness) {
 }
 
 /// Every Operation as indexed.
-fn indexed_ops(work: &Path) -> Vec<IndexedOp> {
+pub(crate) fn indexed_ops(work: &Path) -> Vec<IndexedOp> {
     let repo = Repo::open(work, LockMode::Read).unwrap();
     let (idx, _) = OpIndex::open_read_only(&repo).unwrap();
     idx.ops().to_vec()
 }
 
 /// Every Local_Operation_Record in the Operation_Log.
-fn operation_records(work: &Path) -> Vec<LocalOperationRecord> {
+pub(crate) fn operation_records(work: &Path) -> Vec<LocalOperationRecord> {
     // Polling must not recover a partially appended frame while the agent
     // holds the write lock. Read a stable snapshot without changing the log.
     let repo = Repo::open(work, LockMode::Read).unwrap();
@@ -599,10 +599,13 @@ fn proof_wrong_delegator_child(work: &Path) {
         !out.status.success(),
         "warrant signed by substitute delegator unexpectedly succeeded"
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stderr.contains("ERR_ACW_KEY_MISMATCH") || stderr.contains("delegatorKeyId"),
-        "expected key mismatch error, got: {stderr}"
+        stdout.contains("\"schema\":\"pqvcs/proof-refusal/v1\"")
+            && (stdout.contains("\"code\":\"ERR_ACW_KEY_MISMATCH\"")
+                || stdout.contains("delegatorKeyId")),
+        "expected key mismatch refusal JSON on stdout, got stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
     );
     assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
@@ -657,10 +660,13 @@ fn proof_tampered_signature_child(work: &Path) {
         !out.status.success(),
         "warrant with tampered signature unexpectedly succeeded"
     );
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stderr.contains("ERR_ACW_SIGNATURE_INVALID") || stderr.contains("warrant.signature"),
-        "expected signature invalid error, got: {stderr}"
+        stdout.contains("\"schema\":\"pqvcs/proof-refusal/v1\"")
+            && (stdout.contains("\"code\":\"ERR_ACW_SIGNATURE_INVALID\"")
+                || stdout.contains("warrant.signature")),
+        "expected signature invalid refusal JSON on stdout, got stdout={stdout} stderr={}",
+        String::from_utf8_lossy(&out.stderr)
     );
     assert!(!work.join(".ord/proofs").exists());
     assert_eq!(mutation_oracle(work), before);
