@@ -9,6 +9,7 @@ use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::history::{ChangeId, EntryKind, Tree, TreeEntry};
 use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 struct IndexRetryWaitGuard;
