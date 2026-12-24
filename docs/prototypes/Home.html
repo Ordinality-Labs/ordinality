@@ -20,7 +20,6 @@
       background-color: var(--canvas);
       color: var(--ink);
       font-family: var(--font-sans);
-      font-size: 13px;
       line-height: 1.45;
       -webkit-font-smoothing: antialiased;
     }
@@ -30,6 +29,7 @@
       flex-direction: column;
       align-items: center;
       padding: 14px;
+      font-size: 0.8125rem;
     }
 
     button,
@@ -635,7 +635,8 @@
     .dag-svg {
       display: block;
       width: 100%;
-      height: 130px;
+      min-width: 72rem;
+      height: 8.125rem;
       user-select: none;
     }
 
@@ -840,7 +841,7 @@
         </span>
       </div>
 
-      <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container">
+      <div class="svg-dag-container wb-2d-scroll" data-purpose="svg-dag-container" tabindex="0" role="region" aria-label="Revision Action Graph timeline">
         <svg aria-label="Revision Action Graph" class="dag-svg" id="dag-svg" role="group" viewBox="0 0 1200 130">
           <!-- Connector Edges -->
           <line stroke="var(--graph-edge, #64748B)" stroke-width="2" x1="150" x2="450" y1="45" y2="45"></line>
