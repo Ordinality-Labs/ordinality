@@ -53,7 +53,15 @@ RUN printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' 'exec /opt/ordinalit
         /usr/local/bin/ordinality \
         /usr/local/bin/pqvcs-sign \
         /usr/local/bin/ord-demo \
-        /opt/ordinality/scripts/m5-demo-contract.sh
+        /opt/ordinality/scripts/m5-demo-contract.sh \
+    && printf '%s\n' \
+      'case $- in *i*)' \
+      '  printf "\nOrdinality Evaluation Container (early developer preview)\n"' \
+      '  printf "Local-first preview only: no server, draft unfrozen file formats, no CNSA 2.0/FIPS certification.\n"' \
+      '  printf "Try: ord --version | pqvcs-sign --version | ord-demo | ord init\n\n"' \
+      ';; esac' \
+      >> /home/dev/.bashrc \
+    && chown dev:dev /home/dev/.bashrc
 
 USER dev
 WORKDIR /workspace
