@@ -13,7 +13,8 @@ body:
         **Security vulnerabilities:** Do **not** open a public issue for a
         security vulnerability. Report it privately through
         [GitHub Security Advisories](https://github.com/Ordinality-Labs/ordinality/security/advisories/new)
-        as described in `SECURITY.md`.
+        as described in `SECURITY.md`. For usage questions and recovery guidance,
+        see `SUPPORT.md`.
   - type: dropdown
     id: component
     attributes:
@@ -68,8 +69,8 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Relevant output or logs
-      description: Paste relevant terminal output with secrets, private keys, and personal file paths removed.
+      label: Diagnostic bundle (`ord bugreport`) or relevant logs
+      description: Run `ord bugreport` (or `ord bugreport --output bugreport.md`) to generate a redacted diagnostic bundle and paste it here, along with any additional relevant terminal output.
       render: text
   - type: checkboxes
     id: checks
@@ -78,5 +79,5 @@ body:
       options:
         - label: This is not a security vulnerability (security reports belong in GitHub Security Advisories).
           required: true
-        - label: I removed secrets, private keys, and personal paths from any pasted output.
+        - label: I used `ord bugreport` or verified that secrets, private keys, and personal paths are removed from any pasted output.
           required: true

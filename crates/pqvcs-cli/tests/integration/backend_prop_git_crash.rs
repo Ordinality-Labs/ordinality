@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
-use crate::common::git::{append_git_config, git_ok, ord_ok, RepoTemplate};
+use crate::common::git::{git_ok, init_git_on_branch, ord_ok, RepoTemplate};
 use crate::common::{self, OrdHarness};
 use pqvcs_cli::commands::save::record_save_commit;
 use pqvcs_cli::commands::verify::verify_repo;
@@ -425,11 +425,12 @@ fn interrupt_export(
 fn interfere_while_marked(ord: &OrdHarness, seed: u64) -> bool {
     // Optional Git interference while the marker is present. One class moves
     // only HEAD; the other creates a real commit that recovery must preserve
-    // by the drift rule rather than overwrite.
+    // by the drift rule rather than overwrite. Returns `true` only when the
+    // interference can write Git objects.
     match (seed / 8) % 4 {
         0 => {
             git_ok(ord, &["symbolic-ref", "HEAD", "refs/heads/topic"]);
-            true
+            false
         }
         1 => {
             git_ok(
@@ -620,18 +621,7 @@ fn bridge_crash_loses_nothing_on_either_side_shard(shard: usize) {
     let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
     let smoke_case = (shard == 0).then(|| cases[0]);
     let template = RepoTemplate::new("git-crash-template", |ord| {
-        git_ok(
-            ord,
-            &[
-                "init",
-                "--quiet",
-                "--template=",
-                "--object-format=sha1",
-                "-b",
-                "main",
-            ],
-        );
-        append_git_config(ord, "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
+        init_git_on_branch(ord, "main");
         init_repo_in_process(ord, &signer);
     });
     common::run_parallel(
