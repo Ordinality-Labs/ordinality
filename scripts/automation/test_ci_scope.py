@@ -16,8 +16,8 @@ _AUTOMATION_DIR = str(Path(__file__).resolve().parent)
 if _AUTOMATION_DIR not in sys.path:
     sys.path.insert(0, _AUTOMATION_DIR)
 
+from ci_scope_worker_plan_test import CiScopeWorkerPlanMixin  # noqa: E402
 from harness_helpers import git as _harness_git, write_executable  # noqa: E402
-
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
 # Resolve bash through PATH: on Windows a bare "bash" resolves to System32 (WSL), which cannot read C:/ paths.
@@ -132,7 +132,7 @@ def expected_check_outputs(
     shutil.which("git") and shutil.which("bash"),
     "ci-scope.sh tests need git and bash",
 )
-class CiScopeTest(unittest.TestCase):
+class CiScopeTest(CiScopeWorkerPlanMixin, unittest.TestCase):
     _template_tmp: tempfile.TemporaryDirectory[str]
     _template_repo: Path
     _template_head_sha: str
