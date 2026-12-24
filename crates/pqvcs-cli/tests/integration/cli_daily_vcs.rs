@@ -107,7 +107,7 @@ fn standalone_branch_and_switch_lifecycle_aliases_json_dry_run_undo_and_verify()
         "{json_text}"
     );
     assert!(json_text.contains("\"name\":\"main\""), "{json_text}");
-    assert!(json_text.contains("\"current\":true"), "{json_text}");
+    assert!(json_text.contains("\"active\":true"), "{json_text}");
 
     // Invalid branch name and `@` target are rejected.
     let bad_name = run_ord(&ord, &["branch", "create", "bad..name"]);
@@ -176,10 +176,10 @@ fn standalone_branch_and_switch_lifecycle_aliases_json_dry_run_undo_and_verify()
     ok(ord_command(&ord, &["switch", "main"]));
     assert!(!ord.work().join("detached.txt").exists());
 
-    // `branch set` moves `feature` to `main`.
+    // `branch set --force` moves `feature` to `main`.
     ok(ord_command(
         &ord,
-        &["branch", "set", "feature", "-r", "main"],
+        &["branch", "set", "feature", "-r", "main", "--force"],
     ));
     ok(ord_command(&ord, &["switch", "feature"]));
     assert!(!ord.work().join("feat.txt").exists());

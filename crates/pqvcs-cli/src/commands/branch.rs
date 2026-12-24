@@ -1,12 +1,7 @@
-//! `ord branch {list, create, set, delete}` (alias `ord bookmark`): named
-//! branches stored in `View.branches` and synced with colocated Git
-//! `refs/heads/*`.
+//! `ord branch {list, set, delete}`: local named branches stored in `View`
+//! and synced with colocated Git `refs/heads/*`.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs;
-use std::io::{self, Write};
-use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
@@ -15,51 +10,28 @@ use pqvcs_kernel::git::{GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
-use pqvcs_kernel::regular_file::read_bounded;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+use super::integrate::after_snapshot;
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
-use super::save::print_snapshot_warnings;
+use super::save::{id_prefix, print_snapshot_warnings, write_stdout};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::git::refs::valid_ref_name;
+use crate::head::{self, LocalHead};
+use crate::helpers::load_view;
 use crate::json::{self, Json};
-use crate::keys::current_signer;
-use crate::repo::{flush_dir, LockMode, Repo};
+use crate::keys::LazySigner;
+use crate::ops::{record, OpIndex};
+use crate::repo::{LockMode, Repo};
 use crate::revset;
-use pqvcs_cli_core::ops::{record, OpIndex};
-use pqvcs_cli_git::bridge_context::DesiredHead;
-use pqvcs_cli_git::git::drift::ref_for_branch;
-
-const BRANCH_STATE_FILE: &str = "branch-state";
-const MAX_BRANCH_STATE_BYTES: u64 = 256 * 1024;
-const MAX_BRANCH_STATE_ENTRIES: usize = 2048;
-
-/// Local advisory active-branch selection for a `View`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum HeadSelection {
-    /// Attached to the named branch (without `refs/heads/`).
-    Attached(Vec<u8>),
-    /// Explicitly detached (not attached to any branch).
-    Detached,
-}
-
-impl HeadSelection {
-    /// Converts this local selection into a colocated Git [`DesiredHead`].
-    pub(crate) fn to_desired_head(&self) -> DesiredHead {
-        match self {
-            Self::Attached(name) => DesiredHead::Attached(ref_for_branch(name)),
-            Self::Detached => DesiredHead::Detached,
-        }
-    }
-}
 
 /// Top-level arguments of `ord branch` (and `ord bookmark`).
 #[derive(Debug, Args)]
-pub(crate) struct BranchArgs {
+pub struct BranchArgs {
     /// Branch subcommand (defaults to `list` when omitted).
     #[command(subcommand)]
     pub subcommand: Option<BranchCommand>,
@@ -67,20 +39,20 @@ pub(crate) struct BranchArgs {
 
 /// Subcommands of `ord branch`.
 #[derive(Debug, Subcommand)]
-pub(crate) enum BranchCommand {
+pub enum BranchCommand {
     /// List local branches in the current view.
     List(BranchListArgs),
-    /// Create a new branch pointing to a saved revision.
+    /// Create a new local branch pointing to a saved revision.
     Create(BranchCreateArgs),
-    /// Create or move a branch to point to a saved revision.
+    /// Create or move a local branch pointing to a saved revision.
     Set(BranchSetArgs),
-    /// Delete a branch from the current view.
+    /// Delete a local branch from the current view.
     Delete(BranchDeleteArgs),
 }
 
 /// Arguments of `ord branch list`.
 #[derive(Debug, Args)]
-pub(crate) struct BranchListArgs {
+pub struct BranchListArgs {
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
@@ -88,50 +60,80 @@ pub(crate) struct BranchListArgs {
 
 /// Arguments of `ord branch create`.
 #[derive(Debug, Args)]
-pub(crate) struct BranchCreateArgs {
-    /// Branch name (must be a valid Git branch ref name under `refs/heads/*`).
+pub struct BranchCreateArgs {
+    /// Branch name (must be a valid Git branch ref name).
     pub name: String,
     /// Target revision (defaults to `@-`).
     #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
+    /// Emit machine-readable JSON (`ordinality.cli.v1`).
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments of `ord branch set`.
 #[derive(Debug, Args)]
-pub(crate) struct BranchSetArgs {
-    /// Branch name (must be a valid Git branch ref name under `refs/heads/*`).
+pub struct BranchSetArgs {
+    /// Branch name (must be a valid Git branch ref name).
     pub name: String,
     /// Target revision (defaults to `@-`).
     #[arg(short = 'r', long = "revision", value_name = "REV")]
     pub revision: Option<String>,
-    /// Allow moving an existing branch (accepted for compatibility; `set` moves by default).
+    /// Move an existing branch with the same name.
     #[arg(short = 'f', long)]
     pub force: bool,
+    /// Emit machine-readable JSON (`ordinality.cli.v1`).
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments of `ord branch delete`.
 #[derive(Debug, Args)]
-pub(crate) struct BranchDeleteArgs {
+pub struct BranchDeleteArgs {
     /// Name of the branch to delete.
     pub name: String,
+    /// Allow deleting the currently active branch (detaches local HEAD).
+    #[arg(short = 'f', long)]
+    pub force: bool,
+    /// Emit machine-readable JSON (`ordinality.cli.v1`).
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Dispatches an `ord branch` invocation.
-pub(crate) fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub fn branch(args: &BranchArgs, ctx: &RunContext) -> Result<(), CliError> {
     match &args.subcommand {
         None => list(&BranchListArgs { json: false }, ctx),
-        Some(BranchCommand::List(a)) => list(a, ctx),
-        Some(BranchCommand::Create(a)) => create(a, ctx),
-        Some(BranchCommand::Set(a)) => set(a, ctx),
-        Some(BranchCommand::Delete(a)) => delete(a, ctx),
+        Some(BranchCommand::List(list_args)) => list(list_args, ctx),
+        Some(BranchCommand::Create(create_args)) => set_branch(
+            &create_args.name,
+            create_args.revision.as_deref(),
+            false,
+            create_args.json,
+            "branch create",
+            ctx,
+        ),
+        Some(BranchCommand::Set(set_args)) => set_branch(
+            &set_args.name,
+            set_args.revision.as_deref(),
+            set_args.force,
+            set_args.json,
+            "branch set",
+            ctx,
+        ),
+        Some(BranchCommand::Delete(del_args)) => delete(del_args, ctx),
     }
 }
 
-fn branch_path_collides(a: &[u8], b: &[u8]) -> bool {
+/// Returns `true` when two branch names collide as a directory/file prefix
+/// (for example `feat` and `feat/a`), which Git's ref namespace forbids.
+pub(crate) fn branch_path_collides(a: &[u8], b: &[u8]) -> bool {
     (a.starts_with(b) && a.get(b.len()) == Some(&b'/'))
         || (b.starts_with(a) && b.get(a.len()) == Some(&b'/'))
 }
 
+/// Finds an existing branch in `branches` whose name has a path-prefix
+/// collision with `candidate`.
 pub(crate) fn find_branch_conflict<'a>(
     branches: &'a [(Vec<u8>, ObjectId)],
     candidate: &[u8],
@@ -142,10 +144,10 @@ pub(crate) fn find_branch_conflict<'a>(
         .map(|(existing, _)| existing.as_slice())
 }
 
-/// Validates a local branch name against Git ref naming rules under `refs/heads/*`.
+/// Validates a local branch name against Git ref rules.
 pub(crate) fn validate_branch_name(name: &str) -> Result<(), CliError> {
     let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.first() == Some(&b'-') || bytes == b"HEAD" {
+    if bytes.is_empty() || bytes.first() == Some(&b'-') || bytes == b"HEAD" || bytes == b"@" {
         return Err(CliError::Branch(format!(
             "invalid branch name '{}'",
             escape(bytes)
@@ -161,36 +163,82 @@ pub(crate) fn validate_branch_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+/// Resolves the currently active attached branch name, if any.
+///
+/// Prefers `.ord/head` when present; otherwise falls back to the latest
+/// colocated Git sync point (in colocated repos) or `main` when `main` matches
+/// the working copy's first parent (in standalone repos).
+pub(crate) fn effective_active_branch(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    view: &View,
+) -> Result<Option<Vec<u8>>, CliError> {
+    if let Some(local_head) = head::read(repo)? {
+        return Ok(match local_head {
+            LocalHead::Attached(name) if view.branch(&name).is_some() => Some(name),
+            LocalHead::Attached(_) | LocalHead::Detached => None,
+        });
+    }
+    if crate::git::colocate::is_colocated(repo) {
+        if let Some(sync_id) = idx.git_syncs().last() {
+            let sync = GitSyncRecord::decode(&store.get(sync_id)?).map_err(KernelError::from)?;
+            if let HeadState::Attached(ref_name) = sync.head {
+                if let Some(branch) = ref_name.strip_prefix(b"refs/heads/") {
+                    if !branch.is_empty() && view.branch(branch).is_some() {
+                        return Ok(Some(branch.to_vec()));
+                    }
+                }
+            }
+            return Ok(None);
+        }
+    }
+    let wc = load_change(store, &view.working_copy)?;
+    if !wc.parents.is_empty() && view.branch(b"main") == wc.parents.first() {
+        return Ok(Some(b"main".to_vec()));
+    }
+    Ok(None)
+}
+
 fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
-    let current_view_id = idx.current_view().cloned();
-    let view = match &current_view_id {
-        Some(view_id) => Some(load_view(&repo, view_id)?),
+    let view = match idx.current_view() {
+        Some(view_id) => Some(load_view(repo.store(), view_id)?),
         None => None,
     };
-    let active = match (&view, &current_view_id) {
-        (Some(v), Some(vid)) => active_branch_for_view(&repo, &idx, v, vid),
-        _ => None,
+    let active = match &view {
+        Some(view) => effective_active_branch(&repo, repo.store(), &idx, view)?,
+        None => None,
     };
 
     if args.json {
         let mut items = Vec::new();
         if let Some(view) = &view {
             for (name, rev) in view.branches() {
-                let change = load_change(&repo, rev)?;
-                let is_current = active.as_deref() == Some(name.as_slice());
+                let change = load_change(repo.store(), rev)?;
+                let is_active = active.as_deref() == Some(name.as_slice());
                 items.push(Json::Object(vec![
                     ("name", Json::text(escape(name))),
                     ("revision", Json::text(format_object_id(rev))),
                     ("change_id", Json::text(change.id.render())),
-                    ("current", Json::Bool(is_current)),
+                    ("active", Json::Bool(is_active)),
                 ]));
             }
         }
+        let head_json = match &active {
+            Some(name) => Json::Object(vec![
+                ("state", Json::text("attached")),
+                ("branch", Json::text(escape(name))),
+            ]),
+            None => Json::Object(vec![
+                ("state", Json::text("detached")),
+                ("branch", Json::Null),
+            ]),
+        };
         let body = json::success(
             "branch list",
-            Json::Object(vec![("branches", Json::Array(items))]),
+            Json::Object(vec![("head", head_json), ("branches", Json::Array(items))]),
         );
         return write_stdout(&body);
     }
@@ -198,7 +246,7 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut out = String::new();
     if let Some(view) = &view {
         for (name, rev) in view.branches() {
-            let change = load_change(&repo, rev)?;
+            let change = load_change(repo.store(), rev)?;
             let marker = if active.as_deref() == Some(name.as_slice()) {
                 "* "
             } else {
@@ -206,7 +254,8 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
             };
             let _ = write!(
                 out,
-                "{marker}{}  {} {}",
+                "{}{}  {} {}",
+                marker,
                 escape(name),
                 prefix(&change.id.render(), CHANGE_PREFIX),
                 hex_prefix(rev.digest(), HEX_PREFIX),
@@ -221,18 +270,12 @@ fn list(args: &BranchListArgs, ctx: &RunContext) -> Result<(), CliError> {
     write_stdout(&out)
 }
 
-fn create(args: &BranchCreateArgs, ctx: &RunContext) -> Result<(), CliError> {
-    set_branch_impl(&args.name, args.revision.as_deref(), false, ctx)
-}
-
-fn set(args: &BranchSetArgs, ctx: &RunContext) -> Result<(), CliError> {
-    set_branch_impl(&args.name, args.revision.as_deref(), true, ctx)
-}
-
-fn set_branch_impl(
+fn set_branch(
     name: &str,
     revision: Option<&str>,
-    allow_overwrite: bool,
+    force: bool,
+    as_json: bool,
+    json_cmd: &'static str,
     ctx: &RunContext,
 ) -> Result<(), CliError> {
     validate_branch_name(name)?;
@@ -240,83 +283,101 @@ fn set_branch_impl(
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "branch requires the init operation first",
-        ))?;
-    let view = load_view(&repo, &view_id)?;
+    let (target, target_change, previous, next_view) = (|| -> Result<_, CliError> {
+        let view_id = idx
+            .current_view()
+            .cloned()
+            .ok_or(KernelError::InvalidParams(
+                "branch requires the init operation first",
+            ))?;
+        let view = load_view(repo.store(), &view_id)?;
 
-    let rev_expr = revision.unwrap_or("@-");
-    let target = revset::resolve(&repo, &idx, rev_expr)?;
-    if target == view.working_copy {
-        return Err(CliError::Branch(
-            "cannot point a branch to the working-copy change '@'; save it first or target a saved revision such as '@-'"
-                .to_owned(),
-        ));
-    }
+        let rev_expr = revision.unwrap_or("@-");
+        let target = revset::resolve(&repo, &idx, rev_expr)?;
+        if target == view.working_copy {
+            return Err(CliError::Branch(
+                "cannot point a branch at the working-copy change '@'; save it first or target a saved revision such as '@-'"
+                    .to_owned(),
+            ));
+        }
 
-    let name_bytes = name.as_bytes();
-    if let Some(conflict) = find_branch_conflict(view.branches(), name_bytes) {
-        return Err(CliError::Branch(format!(
-            "cannot create branch '{}': conflicts with existing branch '{}'; delete '{}' or choose a different name",
-            escape(name_bytes),
-            escape(conflict),
-            escape(conflict),
-        )));
-    }
-    let existed = view.branch(name_bytes).is_some();
-    if existed && !allow_overwrite {
-        return Err(CliError::Branch(format!(
-            "branch '{}' already exists; use 'ord branch set {}' to move it",
-            escape(name_bytes),
-            escape(name_bytes),
-        )));
-    }
+        let name_bytes = name.as_bytes();
+        if let Some(conflict) = find_branch_conflict(view.branches(), name_bytes) {
+            return Err(CliError::Branch(format!(
+                "cannot create branch '{}': conflicts with existing branch '{}'; delete '{}' or choose a different name",
+                escape(name_bytes),
+                escape(conflict),
+                escape(conflict),
+            )));
+        }
+        let previous = view.branch(name_bytes).cloned();
+        if previous.is_some() && !force {
+            return Err(CliError::Branch(format!(
+                "branch '{}' already exists; pass --force to move it",
+                escape(name_bytes)
+            )));
+        }
 
-    let prev_selection = current_head_selection(&repo, &idx, &view, &view_id);
-
-    let mut branches = view.branches().to_vec();
-    branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
-    branches.push((name_bytes.to_vec(), target.clone()));
-    let next_view = View::new_with_tags(view.working_copy.clone(), branches, view.tags().to_vec())?;
-    let next_view_id = repo.store().put(&next_view.encode()?)?;
+        let mut branches = view.branches().to_vec();
+        branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
+        branches.push((name_bytes.to_vec(), target.clone()));
+        let next_view = View::new_with_tags(
+            view.working_copy.clone(),
+            branches,
+            view.tags().to_vec(),
+        )?;
+        let target_change = load_change(repo.store(), &target)?;
+        Ok((target, target_change, previous, next_view))
+    })()
+    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::BRANCH,
         &next_view,
         &[],
         None,
     )?;
 
-    if let Some(sel) = &prev_selection {
-        let _ = record_head_selection(&repo, &next_view_id, sel);
-    }
-
-    let target_change = load_change(&repo, &target)?;
-    let verb = if existed {
-        "moved branch"
+    let name_bytes = name.as_bytes();
+    let created = previous.is_none();
+    let output = if as_json {
+        json::success(
+            json_cmd,
+            Json::Object(vec![
+                ("name", Json::text(escape(name_bytes))),
+                ("revision", Json::text(format_object_id(&target))),
+                ("change_id", Json::text(target_change.id.render())),
+                ("created", Json::Bool(created)),
+                (
+                    "previous_revision",
+                    previous
+                        .as_ref()
+                        .map_or(Json::Null, |id| Json::text(format_object_id(id))),
+                ),
+                ("op_id", Json::text(format_object_id(&op))),
+            ]),
+        )
     } else {
-        "created branch"
+        let verb = if created { "created" } else { "moved" };
+        format!(
+            "{verb} branch {} -> {} {}\n",
+            escape(name_bytes),
+            prefix(&target_change.id.render(), CHANGE_PREFIX),
+            hex_prefix(target.digest(), HEX_PREFIX),
+        )
     };
-    let text = format!(
-        "{verb} {} -> {} {}\n",
-        escape(name_bytes),
-        prefix(&target_change.id.render(), CHANGE_PREFIX),
-        hex_prefix(target.digest(), HEX_PREFIX),
-    );
-    write_stdout(&text)
-        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
+
+    super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
+        .and_then(|()| write_stdout(&output))
         .map_err(|source| CliError::RecordedThenFailed {
-            op: hex_prefix(op.digest(), HEX_PREFIX),
+            op: id_prefix(&op),
             source: Box::new(source),
         })
 }
@@ -325,239 +386,102 @@ fn delete(args: &BranchDeleteArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
-    let signer = current_signer(&repo, &key_store, SystemClock.now())?;
+    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
     let (report, mut bridge) =
         super::prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
     print_snapshot_warnings(&report);
 
-    let view_id = idx
-        .current_view()
-        .cloned()
-        .ok_or(KernelError::InvalidParams(
-            "branch requires the init operation first",
-        ))?;
-    let view = load_view(&repo, &view_id)?;
+    let (previous, was_active, before_head, next_view) = (|| -> Result<_, CliError> {
+        let view_id = idx
+            .current_view()
+            .cloned()
+            .ok_or(KernelError::InvalidParams(
+                "branch requires the init operation first",
+            ))?;
+        let view = load_view(repo.store(), &view_id)?;
 
-    let name_bytes = args.name.as_bytes();
-    if view.branch(name_bytes).is_none() {
-        return Err(CliError::Branch(format!(
-            "branch '{}' does not exist",
-            escape(name_bytes)
-        )));
-    }
+        let name_bytes = args.name.as_bytes();
+        let Some(previous) = view.branch(name_bytes).cloned() else {
+            return Err(CliError::Branch(format!(
+                "branch '{}' does not exist",
+                escape(name_bytes)
+            )));
+        };
 
-    let prev_selection = current_head_selection(&repo, &idx, &view, &view_id);
-    let deleting_active =
-        matches!(&prev_selection, Some(HeadSelection::Attached(b)) if b.as_slice() == name_bytes);
+        let active = effective_active_branch(&repo, repo.store(), &idx, &view)?;
+        let was_active = active.as_deref() == Some(name_bytes);
+        if was_active && !args.force {
+            return Err(CliError::Branch(format!(
+                "cannot delete the currently active branch '{}'; switch to another branch, detach first, or pass --force",
+                escape(name_bytes)
+            )));
+        }
+        let before_head = head::read(&repo)?;
 
-    let mut branches = view.branches().to_vec();
-    branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
-    let next_view = View::new_with_tags(view.working_copy.clone(), branches, view.tags().to_vec())?;
-    let next_view_id = repo.store().put(&next_view.encode()?)?;
+        let mut branches = view.branches().to_vec();
+        branches.retain(|(existing, _)| existing.as_slice() != name_bytes);
+        let next_view = View::new_with_tags(
+            view.working_copy.clone(),
+            branches,
+            view.tags().to_vec(),
+        )?;
+        Ok((previous, was_active, before_head, next_view))
+    })()
+    .map_err(|error| after_snapshot(report.op.as_ref(), error))?;
 
     let op = record(
         &repo,
         &mut idx,
-        &signer,
+        signer.resolve()?,
         op_type::BRANCH,
         &next_view,
         &[],
         None,
     )?;
 
-    if deleting_active {
-        if let Some(prev) = &prev_selection {
-            let _ = record_head_selection(&repo, &view_id, prev);
-        }
-        let _ = record_head_selection(&repo, &next_view_id, &HeadSelection::Detached);
-        bridge.set_desired_head(DesiredHead::Detached);
-    } else if let Some(sel) = &prev_selection {
-        let _ = record_head_selection(&repo, &next_view_id, sel);
-    }
+    let name_bytes = args.name.as_bytes();
+    let detached_head = was_active
+        || matches!(
+            &before_head,
+            Some(LocalHead::Attached(current)) if current.as_slice() == name_bytes
+        );
 
-    let text = format!("deleted branch {}\n", escape(name_bytes));
-    write_stdout(&text)
-        .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: hex_prefix(op.digest(), HEX_PREFIX),
-            source: Box::new(source),
-        })
-}
-
-/// Loads all saved `view_id -> HeadSelection` entries from `.ord/branch-state`.
-fn load_branch_state(repo: &Repo) -> BTreeMap<String, HeadSelection> {
-    let path = repo.dir().join(BRANCH_STATE_FILE);
-    let Ok(pqvcs_kernel::regular_file::BoundedFile::Bytes(bytes)) =
-        read_bounded(&path, MAX_BRANCH_STATE_BYTES)
-    else {
-        return BTreeMap::new();
-    };
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return BTreeMap::new();
-    };
-    let mut map = BTreeMap::new();
-    for line in text.lines() {
-        let mut parts = line.split_whitespace();
-        let Some(view_key) = parts.next() else {
-            continue;
-        };
-        let Some(kind) = parts.next() else {
-            continue;
-        };
-        match kind {
-            "attached" => {
-                if let Some(hex_name) = parts.next() {
-                    if let Ok(name) = hex::decode(hex_name) {
-                        if !name.is_empty() {
-                            map.insert(view_key.to_owned(), HeadSelection::Attached(name));
-                        }
-                    }
-                }
-            }
-            "detached" => {
-                map.insert(view_key.to_owned(), HeadSelection::Detached);
-            }
-            _ => {}
-        }
-    }
-    map
-}
-
-/// Persists a `view_id -> HeadSelection` mapping in `.ord/branch-state`.
-pub(crate) fn record_head_selection(
-    repo: &Repo,
-    view_id: &ObjectId,
-    selection: &HeadSelection,
-) -> Result<(), CliError> {
-    let mut map = load_branch_state(repo);
-    let key = view_id.render();
-    map.insert(key, selection.clone());
-    // Trim oldest entries lexicographically if the map ever grows huge.
-    while map.len() > MAX_BRANCH_STATE_ENTRIES {
-        if let Some(first_key) = map.keys().next().cloned() {
-            map.remove(&first_key);
-        } else {
-            break;
-        }
-    }
-    let mut out = String::new();
-    for (view_key, sel) in &map {
-        match sel {
-            HeadSelection::Attached(name) => {
-                let _ = writeln!(out, "{view_key} attached {}", hex::encode(name));
-            }
-            HeadSelection::Detached => {
-                let _ = writeln!(out, "{view_key} detached");
-            }
-        }
-    }
-    let path = repo.dir().join(BRANCH_STATE_FILE);
-    let temp = repo
-        .dir()
-        .join(format!("{BRANCH_STATE_FILE}.tmp-{}", std::process::id()));
-    let write_res = fs::File::create(&temp).and_then(|mut file| {
-        file.write_all(out.as_bytes())
-            .and_then(|()| file.sync_all())
-    });
-    if let Err(source) = write_res {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::Io { path: temp, source });
-    }
-    if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &path) {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::Io { path, source });
-    }
-    flush_dir(repo.dir())
-}
-
-/// Looks up the recorded [`HeadSelection`] for a specific `view_id`.
-pub(crate) fn lookup_head_selection(repo: &Repo, view_id: &ObjectId) -> Option<HeadSelection> {
-    let map = load_branch_state(repo);
-    map.get(&view_id.render()).cloned()
-}
-
-/// Resolves the current [`HeadSelection`] for `view_id`, combining `.ord/branch-state`
-/// with the latest non-undone Git sync record (in colocated repos) and defaulting
-/// to `main` when present.
-pub(crate) fn current_head_selection(
-    repo: &Repo,
-    idx: &OpIndex,
-    view: &View,
-    view_id: &ObjectId,
-) -> Option<HeadSelection> {
-    let state_map = load_branch_state(repo);
-    if let Some(sel) = state_map.get(&view_id.render()) {
-        return Some(sel.clone());
-    }
-    // Walk backwards through non-undone operations to find the most recent
-    // explicit head selection or Git sync head.
-    let colocated = crate::git::colocate::is_colocated(repo);
-    let mut sync_iter = idx.git_sync_entries().iter().rev().peekable();
-    for op in idx.ops().iter().rev() {
-        if op.undone {
-            continue;
-        }
-        if let Some(sel) = state_map.get(&op.output_view.render()) {
-            return Some(sel.clone());
-        }
-        if colocated && matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT) {
-            if let Some((_, sync_id)) = sync_iter.next() {
-                if let Ok(bytes) = repo.store().get(sync_id) {
-                    if let Ok(sync) = GitSyncRecord::decode(&bytes) {
-                        match sync.head {
-                            HeadState::Detached(_) => return Some(HeadSelection::Detached),
-                            HeadState::Attached(head) | HeadState::Unborn(head) => {
-                                if let Some(branch) = head.strip_prefix(b"refs/heads/") {
-                                    if !branch.is_empty() {
-                                        return Some(HeadSelection::Attached(branch.to_vec()));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if view.branch(b"main").is_some() {
-        Some(HeadSelection::Attached(b"main".to_vec()))
+    let output = if args.json {
+        json::success(
+            "branch delete",
+            Json::Object(vec![
+                ("name", Json::text(escape(name_bytes))),
+                ("previous_revision", Json::text(format_object_id(&previous))),
+                ("detached_head", Json::Bool(detached_head)),
+                ("op_id", Json::text(format_object_id(&op))),
+            ]),
+        )
+    } else if detached_head {
+        format!(
+            "deleted branch {} (HEAD is now detached)\n",
+            escape(name_bytes)
+        )
     } else {
-        None
-    }
+        format!("deleted branch {}\n", escape(name_bytes))
+    };
+
+    let post = (|| -> Result<(), CliError> {
+        if detached_head {
+            head::write_transition(&repo, &op, before_head, &LocalHead::Detached)?;
+        }
+        super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
+        write_stdout(&output)
+    })();
+    post.map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
+    })
 }
 
-/// Returns the active branch name (without `refs/heads/`) for `view`, if attached
-/// and present in `view.branches()`.
-pub(crate) fn active_branch_for_view(
-    repo: &Repo,
-    idx: &OpIndex,
-    view: &View,
-    view_id: &ObjectId,
-) -> Option<Vec<u8>> {
-    match current_head_selection(repo, idx, view, view_id) {
-        Some(HeadSelection::Attached(name)) if view.branch(&name).is_some() => Some(name),
-        _ => None,
-    }
-}
-
-fn load_view(repo: &Repo, id: &ObjectId) -> Result<View, CliError> {
-    Ok(View::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
-}
-
-fn load_change(repo: &Repo, id: &ObjectId) -> Result<Change, CliError> {
-    Ok(Change::decode(&repo.store().get(id)?).map_err(KernelError::from)?)
+fn load_change(store: &dyn ObjectStore, id: &ObjectId) -> Result<Change, CliError> {
+    Ok(Change::decode(&store.get(id)?).map_err(KernelError::from)?)
 }
 
 fn format_object_id(id: &ObjectId) -> String {
     format!("{}:{}", id.alg().name(), hex::encode(id.digest()))
-}
-
-fn write_stdout(text: &str) -> Result<(), CliError> {
-    let mut out = io::stdout().lock();
-    out.write_all(text.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
 }

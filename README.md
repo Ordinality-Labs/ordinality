@@ -316,7 +316,7 @@ and Git colocation.
 | `ord diff` | Show line-level changes in the working copy or between revisions. |
 | `ord save` | Describe the current change and start a new one (supports `--amend` and path-scoped saves). |
 | `ord branch` | Create, list, move, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `delete`; alias `bookmark`). |
-| `ord switch` | Switch the working copy to a branch or revision (alias `checkout`). |
+| `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
 | `ord stash` | Save, list, reapply, or drop uncommitted working-copy changes as signed stashes (`push`, `list`, `pop`, `drop`). |
 | `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |

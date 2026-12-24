@@ -14,7 +14,6 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use super::branch::{current_head_selection, record_head_selection};
 use super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::integrate::{after_snapshot, load_change};
 use super::log::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
@@ -201,7 +200,7 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
-    let (view_id, view, prev_selection, current, parent_tree) = (|| -> Result<_, CliError> {
+    let (view, current, parent_tree) = (|| -> Result<_, CliError> {
         let view_id = idx
             .current_view()
             .cloned()
@@ -209,7 +208,6 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "stash requires the init operation first",
             ))?;
         let view = load_view(repo.store(), &view_id)?;
-        let prev_selection = current_head_selection(&repo, &idx, &view, &view_id);
         let current = load_change(repo.store(), &view.working_copy)?;
         let empty_tree = ObjectId::of_encoded(repo.config().hash, &Tree::empty().encode()?);
         let parent_tree = match current.parents.first() {
@@ -219,7 +217,7 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
         if current.tree == parent_tree {
             return Err(CliError::Stash("no local changes to stash".to_owned()));
         }
-        Ok((view_id, view, prev_selection, current, parent_tree))
+        Ok((view, current, parent_tree))
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
@@ -242,7 +240,7 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
         time: now,
     };
 
-    let (stashed_rev, new_wc_rev, next_view, next_view_id) = repo
+    let (stashed_rev, new_wc_rev, next_view) = repo
         .with_store_batch(|batch| {
             let stashed_rev = batch.put(&stashed_change.encode()?)?;
             let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
@@ -251,8 +249,7 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
                 view.branches().to_vec(),
                 view.tags().to_vec(),
             )?;
-            let next_view_id = batch.put(&next_view.encode()?)?;
-            Ok((stashed_rev, new_wc_rev, next_view, next_view_id))
+            Ok((stashed_rev, new_wc_rev, next_view))
         })
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
@@ -272,11 +269,6 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
         None,
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-
-    if let Some(prev) = &prev_selection {
-        let _ = record_head_selection(&repo, &view_id, prev);
-        let _ = record_head_selection(&repo, &next_view_id, prev);
-    }
 
     checkout::checkout(&repo, &mut idx, &signer, &current.tree, &parent_tree).map_err(
         |source| CliError::RecordedThenFailed {
@@ -370,7 +362,7 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
-    let (view_id, view, prev_selection, plan) = (|| -> Result<_, CliError> {
+    let (view, plan) = (|| -> Result<_, CliError> {
         let view_id = idx
             .current_view()
             .cloned()
@@ -378,10 +370,9 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
                 "stash requires the init operation first",
             ))?;
         let view = load_view(repo.store(), &view_id)?;
-        let prev_selection = current_head_selection(&repo, &idx, &view, &view_id);
         let plan = repo
             .with_store_batch(|batch| plan_pop(&repo, batch, &idx, &view, args.stash.as_deref()))?;
-        Ok((view_id, view, prev_selection, plan))
+        Ok((view, plan))
     })()
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
@@ -393,7 +384,7 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
         description: plan.current_wc.description.clone(),
         time: SystemClock.now(),
     };
-    let (new_wc_rev, next_view, next_view_id) = repo
+    let (new_wc_rev, next_view) = repo
         .with_store_batch(|batch| {
             let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
             let next_view = View::new_with_tags(
@@ -401,8 +392,7 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
                 view.branches().to_vec(),
                 view.tags().to_vec(),
             )?;
-            let next_view_id = batch.put(&next_view.encode()?)?;
-            Ok((new_wc_rev, next_view, next_view_id))
+            Ok((new_wc_rev, next_view))
         })
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
 
@@ -425,11 +415,6 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
         Some(&plan.entry.op_id),
     )
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
-
-    if let Some(prev) = &prev_selection {
-        let _ = record_head_selection(&repo, &view_id, prev);
-        let _ = record_head_selection(&repo, &next_view_id, prev);
-    }
 
     if needs_checkout {
         checkout::checkout(

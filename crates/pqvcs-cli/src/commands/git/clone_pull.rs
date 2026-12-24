@@ -12,7 +12,6 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
-use super::super::branch::{record_head_selection, HeadSelection};
 use super::super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::super::init::InitArgs;
 use super::super::integrate::load_change;
@@ -26,6 +25,7 @@ use crate::bridge_context::DesiredHead;
 use crate::display::escape;
 use crate::git::binary::Git;
 use crate::git::drift::ref_for_branch;
+use crate::head::{self, LocalHead};
 use crate::helpers::load_view;
 use crate::keys::LazySigner;
 use crate::ops::record;
@@ -290,12 +290,12 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
         let mut branches = view.branches().to_vec();
         branches.retain(|(name, _)| name.as_slice() != current_branch.as_bytes());
         branches.push((current_branch.as_bytes().to_vec(), upstream_rev.clone()));
-        let (new_wc_rev, next_view, next_view_id) = repo.with_store_batch(|batch| {
+        let before_head = head::read(&repo)?;
+        let (new_wc_rev, next_view) = repo.with_store_batch(|batch| {
             let new_wc_rev = batch.put(&new_wc_change.encode()?)?;
             let next_view =
                 View::new_with_tags(new_wc_rev.clone(), branches, view.tags().to_vec())?;
-            let next_view_id = batch.put(&next_view.encode()?)?;
-            Ok((new_wc_rev, next_view, next_view_id))
+            Ok((new_wc_rev, next_view))
         })?;
 
         let needs_checkout = current_wc.tree != upstream_change.tree;
@@ -311,9 +311,12 @@ pub(super) fn pull(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
             std::slice::from_ref(&new_wc_rev),
             None,
         )?;
-        let sel = HeadSelection::Attached(current_branch.as_bytes().to_vec());
-        let _ = record_head_selection(&repo, &view_id, &sel);
-        let _ = record_head_selection(&repo, &next_view_id, &sel);
+        head::write_transition(
+            &repo,
+            &op,
+            before_head,
+            &LocalHead::Attached(current_branch.as_bytes().to_vec()),
+        )?;
         bridge.set_desired_head(DesiredHead::Attached(ref_for_branch(
             current_branch.as_bytes(),
         )));

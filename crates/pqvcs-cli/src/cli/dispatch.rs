@@ -1,7 +1,7 @@
 //! Two-stage lazy `clap` subcommand dispatch for `ord`.
 //!
 //! Stage one scans `expanded_args` past leading global flags to identify the
-//! top-level subcommand (and optional nested child subcommand for the 9
+//! top-level subcommand (and optional nested child subcommand for the 10
 //! subcommand groups). Stage two builds a scoped `clap::Command` containing
 //! only [`GlobalArgs`] and the selected subcommand, falling back to full
 //! [`Cli::try_parse_from`] whenever top-level help/version, unknown flags, or

@@ -2,7 +2,6 @@
 
 use std::path::Path;
 
-use super::TreeDiffSummary;
 use crate::display::escape;
 use crate::term::Style;
 
@@ -59,26 +58,4 @@ pub(super) fn format_save_confirmation_with_verb(
     }
     text.push('\n');
     text
-}
-
-pub(super) fn save_editor_template(diff: &TreeDiffSummary) -> String {
-    let mut out = String::from(
-        "\n# Please enter the description for your change. Lines starting\n\
-         # with '#' will be ignored, and an empty message aborts the save.\n#\n\
-         # Changes to be saved:\n",
-    );
-    if diff.added.is_empty() && diff.modified.is_empty() && diff.deleted.is_empty() {
-        out.push_str("#   (no file changes)\n");
-    } else {
-        for path in &diff.added {
-            out.push_str(&format!("#   A {}\n", escape(path)));
-        }
-        for path in &diff.modified {
-            out.push_str(&format!("#   M {}\n", escape(path)));
-        }
-        for path in &diff.deleted {
-            out.push_str(&format!("#   D {}\n", escape(path)));
-        }
-    }
-    out
 }

@@ -462,6 +462,7 @@ mod tests {
     #[test]
     fn verify_works_offline_on_a_colocated_repo_without_running_the_bridge() {
         let ord = colocated_repo("colocate-offline-verify");
+        #[allow(clippy::disallowed_methods)]
         fs::rename(ord.work().join(".git"), ord.dir().join("offline-git")).unwrap();
         let probe = GitProbe::new(&ord);
         let oplog = ord.work().join(".ord/oplog");
@@ -799,6 +800,7 @@ mod tests {
 
         // 2. Replacing .git with a gitfile fails closed.
         let backup = ord.dir().join("git-backup");
+        #[allow(clippy::disallowed_methods)]
         fs::rename(ord.work().join(".git"), &backup).unwrap();
         fs::write(
             ord.work().join(".git"),
@@ -893,15 +895,12 @@ mod tests {
         use std::os::unix::fs::symlink;
 
         let ord = colocated_with_save_repo("runtime-symlink-parent");
-
         let link_work = ord.dir().join("work-link");
         symlink(ord.work(), &link_work).unwrap();
-
         fs::write(link_work.join("a.txt"), b"two\n").unwrap();
         let mut status_cmd = ord_command(&ord, &["status"]);
         status_cmd.current_dir(&link_work);
         ok(status_cmd);
-
         let mut save_cmd = ord_command(&ord, &["save", "-m", "via symlink parent"]);
         save_cmd.current_dir(&link_work);
         ok(save_cmd);
@@ -919,13 +918,11 @@ mod tests {
 
         let ord = OrdHarness::new("colocate-git-core-editor");
         ok(ord_command(&ord, &["init"]));
-
         // Remove any config-cache written by `ord init` so we can verify
         // read-only editor lookup does not recreate it on abort.
         let cache_path = ord.work().join(".ord/git/config-cache");
         let _ = fs::remove_file(&cache_path);
         assert!(!cache_path.exists());
-
         let helper_dir = crate::common::TestDir::new("colocate-git-editor-helper");
         let abort_editor = helper_dir.path().join("git-abort-editor.sh");
         fs::write(&abort_editor, "#!/bin/sh\nexit 1\n").unwrap();
@@ -955,6 +952,7 @@ mod tests {
             allow_empty: false,
             no_verify: false,
             amend: false,
+            verbose: false,
             json: false,
             paths: Vec::new(),
         };
