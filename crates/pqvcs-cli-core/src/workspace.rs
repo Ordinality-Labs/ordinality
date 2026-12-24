@@ -569,13 +569,6 @@ pub fn is_workspace_branch(branch: &[u8]) -> bool {
     branch.starts_with(WORKSPACE_BRANCH_PREFIX_BYTES)
 }
 
-/// Extracts the workspace name from a `workspace:<name>` branch.
-pub fn workspace_name_from_branch(branch: &[u8]) -> Option<&str> {
-    let rest = branch.strip_prefix(WORKSPACE_BRANCH_PREFIX_BYTES)?;
-    let name = std::str::from_utf8(rest).ok()?;
-    (!name.is_empty()).then_some(name)
-}
-
 /// Formats the reserved View branch name `workspace:<name>`.
 pub fn workspace_branch_name(name: &str) -> String {
     format!("{WORKSPACE_BRANCH_PREFIX}{name}")
@@ -631,18 +624,6 @@ pub fn validate_workspace_name(name: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Rejects user-supplied branch names that use the reserved `workspace:` prefix.
-pub fn reject_reserved_branch_name(branch: &[u8]) -> Result<(), CliError> {
-    if is_workspace_branch(branch) {
-        return Err(CliError::Workspace(format!(
-            "branch name '{}' is reserved for native workspaces (prefix '{}')",
-            escape(branch),
-            WORKSPACE_BRANCH_PREFIX
-        )));
-    }
-    Ok(())
-}
-
 /// Path to `<shared>/.ord/workspaces`.
 pub(crate) fn workspaces_dir(shared_ord_dir: &Path) -> PathBuf {
     shared_ord_dir.join(WORKSPACES_DIR)
@@ -661,11 +642,6 @@ pub fn workspace_state_path(shared_ord_dir: &Path, id: WorkspaceId) -> PathBuf {
 /// Path to `<shared>/.ord/workspaces/<id-hex>/lock`.
 pub fn workspace_lock_path(shared_ord_dir: &Path, id: WorkspaceId) -> PathBuf {
     workspace_state_dir(shared_ord_dir, id).join(WORKSPACE_LOCK_FILE)
-}
-
-/// Path to `<shared>/.ord/recovery/<id-hex>`.
-pub fn recovery_journal_path(shared_ord_dir: &Path, id: WorkspaceId) -> PathBuf {
-    shared_ord_dir.join(RECOVERY_DIR).join(id.to_hex())
 }
 
 /// Default workspace owner string derived from the current OS environment.
