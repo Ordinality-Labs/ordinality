@@ -21,7 +21,7 @@ Everything uses the M1 canonical encoding ([01-encoding.md](../format-spec/01-en
 
 ## 2. Domain tags
 
-M2 adds nine tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding.md#13-domain-tags)), after the on-ramp's three (Requirement 2.1):
+M2 adds ten tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encoding.md#13-domain-tags)), after the on-ramp's three (Requirement 2.1):
 
 | Tag | Kind | Hashed? | Where it lives |
 | --- | --- | --- | --- |
@@ -29,13 +29,14 @@ M2 adds nine tags to M1's table ([01-encoding.md, 1.3](../format-spec/01-encodin
 | `pqvcs/change/v1` | Object (one Revision of a Change) | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/view/v1` | Object | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/view/v2` | Object (View with lightweight tags) | Yes: Object_ID | `.ord/objects/` |
+| `pqvcs/view/v3` | Object (View with secondary workspaces) | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/conflict/v1` | Object | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/conflict/v2` | Object (multi-sided Conflict) | Yes: Object_ID | `.ord/objects/` |
 | `pqvcs/storedrecord/v1` | Container, like M1's `pqvcs/storedentry/v1` | No | each Operation_Log frame; `.ord/runs/<Run_ID hex>/delegation` |
 | `pqvcs/publickey/v1` | Container | No | `.ord/signers/<Key_ID hex>` |
 | `pqvcs/wcstate/v1` | Container for a local cache, never exchanged | No | `.ord/wc-state` |
 
-The object store accepts Trees (`pqvcs/tree/v1`), Changes (`pqvcs/change/v1`), Views (`pqvcs/view/v1`, `pqvcs/view/v2`) and Conflicts (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`) as M2 object kinds in addition to M1's blobs, chunks and file manifests, and chooses the decoder by tag (Requirement 2.11). Unrecognized tags—including the three M2 containers and unsupported future versions such as `pqvcs/tree/v2`—return `UnknownRecord` from the object store. That is how an M2 reader fails cleanly on an unknown object kind (section 4).
+The object store accepts Trees (`pqvcs/tree/v1`), Changes (`pqvcs/change/v1`), Views (`pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3`) and Conflicts (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`) as M2 object kinds in addition to M1's blobs, chunks and file manifests, and chooses the decoder by tag (Requirement 2.11). Unrecognized tags—including the three M2 containers and unsupported future versions such as `pqvcs/tree/v2`—return `UnknownRecord` from the object store. That is how an M2 reader fails cleanly on an unknown object kind (section 4).
 
 None of the four object kinds is signed. Signed Operations (section 8) name them by Object_ID.
 
@@ -222,9 +223,9 @@ Vector `change.txt`, case `with-parent`: Change_ID `f0 f1 ... ff`, parent `root`
 kzkykxkwkvkuktkskrkqkpkoknkmklkk
 ```
 
-## 6. View (`pqvcs/view/v1`, `pqvcs/view/v2`)
+## 6. View (`pqvcs/view/v1`, `pqvcs/view/v2`, `pqvcs/view/v3`)
 
-The repository's state after an Operation. A View holds the working-copy Revision, a sorted list of named branches, and optionally a sorted list of lightweight tags.
+The repository's state after an Operation. A View holds the `default` workspace's working-copy Revision, a sorted list of named branches, optionally a sorted list of lightweight tags, and optionally a non-empty sorted list of named secondary workspaces.
 
 ### `pqvcs/view/v1`
 
@@ -243,7 +244,17 @@ The repository's state after an Operation. A View holds the working-copy Revisio
 | 2 | branches | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats (Requirement 2.7) |
 | 3 | tags | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats |
 
-**Minimal `v1`/`v2` encoding rule.** A writer encodes a View as `pqvcs/view/v1` (omitting field 3) whenever `tags` is empty, and as `pqvcs/view/v2` whenever `tags` is non-empty. A reader (`View::decode`) accepts both tags: `pqvcs/view/v1` decodes with an empty `tags` list, and `pqvcs/view/v2` decodes field 3 as `tags` (checking strict ascending order on both `branches` and `tags`).
+### `pqvcs/view/v3`
+
+| # | Field | Encoding | Decoder checks |
+| --- | --- | --- | --- |
+| — | domain tag | `"pqvcs/view/v3"` then `0x00` | |
+| 1 | working-copy Revision | Object_ID | well-formed. The `default` workspace's Working_Copy_Change Revision |
+| 2 | branches | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats (Requirement 2.7) |
+| 3 | tags | `list` of (name `bytes`, Revision Object_ID) | names strictly ascending by unsigned byte comparison, so no repeats |
+| 4 | workspaces | `list` of (name `bytes`, Revision Object_ID) | non-empty; names non-empty, not `"default"`, and strictly ascending by unsigned byte comparison, so no repeats |
+
+**Minimal `v1`/`v2`/`v3` encoding rule.** A writer encodes a View as `pqvcs/view/v3` whenever `workspaces` is non-empty, as `pqvcs/view/v2` (omitting field 4) when `workspaces` is empty and `tags` is non-empty, and as `pqvcs/view/v1` (omitting fields 3 and 4) when both `workspaces` and `tags` are empty. A reader (`View::decode`) accepts all three tags: `pqvcs/view/v1` decodes with empty `tags` and `workspaces` lists, `pqvcs/view/v2` decodes field 3 as `tags` with an empty `workspaces` list, and `pqvcs/view/v3` decodes field 3 as `tags` and field 4 as non-empty `workspaces` (checking strict ascending order on `branches`, `tags`, and `workspaces`, and rejecting empty `workspaces`, empty workspace names, or a secondary workspace named `"default"`).
 
 M2 writes only the branch `main` by default, which `ord save` moves, but a reader accepts any number of branches and tags. Equal states have equal View IDs, which is why undo names the undone Operation by its Op_ID (section 8) rather than by a View.
 
@@ -312,6 +323,55 @@ Its SHA-384 Object_ID digest:
 
 ```hex view-v2.txt no-branches-one-tag sha384
 73ba89654df8333b76d46d46eaff6308ecdd2731f3083180a1812649533612ea4e2e88fe0f315036526845030e141768
+```
+
+Vector `view-v3.txt`, case `with-main-tags-and-workspaces`: `main` and tag `v0.1.0` point at `root`, and two secondary workspaces (`agent-a` at `root` and `agent-b` at `with-parent`) are present, so the View encodes as `pqvcs/view/v3`.
+
+```hex view-v3.txt with-main-tags-and-workspaces encoding
+70717663732f766965772f763300   ; domain tag "pqvcs/view/v3", then 0x00
+00000006 736861333834          ; 1 working copy: enc("sha384")
+00000030 {working_copy_digest} ; 1 working copy: enc(digest), with-parent
+00000001                       ; 2 branches: list of 1
+00000004 6d61696e              ;   name enc("main")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {branch_digest}       ;   Revision: enc(digest), root
+00000001                       ; 3 tags: list of 1
+00000006 76302e312e30          ;   name enc("v0.1.0")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {tag_digest}          ;   Revision: enc(digest), root
+00000002                       ; 4 workspaces: list of 2
+00000007 6167656e742d61        ;   name enc("agent-a")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {workspace_digest[0]} ;   Revision: enc(digest), root
+00000007 6167656e742d62        ;   name enc("agent-b")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {workspace_digest[1]} ;   Revision: enc(digest), with-parent
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex view-v3.txt with-main-tags-and-workspaces sha384
+0831319bf3ed2f4ddaf4de23f1818ad4404c01bdc4606b62c8b13c8c7bec0e35163a7a7a56aab817bd1ab12e957a3d85
+```
+
+Vector `view-v3.txt`, case `no-branches-or-tags-one-workspace`: zero branches, zero tags, and one secondary workspace `review` pointing at `with-parent`.
+
+```hex view-v3.txt no-branches-or-tags-one-workspace encoding
+70717663732f766965772f763300   ; domain tag "pqvcs/view/v3", then 0x00
+00000006 736861333834          ; 1 working copy: enc("sha384")
+00000030 {working_copy_digest} ; 1 working copy: enc(digest), root
+00000000                       ; 2 branches: list of 0
+00000000                       ; 3 tags: list of 0
+00000001                       ; 4 workspaces: list of 1
+00000006 726576696577          ;   name enc("review")
+00000006 736861333834          ;   Revision: enc("sha384")
+00000030 {workspace_digest}    ;   Revision: enc(digest), with-parent
+```
+
+Its SHA-384 Object_ID digest:
+
+```hex view-v3.txt no-branches-or-tags-one-workspace sha384
+eb6403c776a46d5806a9073bcdd4a69b37109ac532fce620013749e54089cf3a11599ab43a8a54f4feeb5084e084c0fe
 ```
 
 ## 7. Conflict (`pqvcs/conflict/v1`, `pqvcs/conflict/v2`)
@@ -878,4 +938,4 @@ Every `hex` and `text` worked example above is verified on every `cargo test` ru
 3. requires every `.txt` file in `crates/pqvcs-kernel/vectors/history/` to appear in at least one verified worked example block;
 4. asserts that every M2 domain tag in `DomainTag::ALL` is documented in section 2's domain tag table and that every `ConflictOrigin` code is documented in section 7.
 
-Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints) against `WcState::decode` and `WcState::encode`.
+Separately, `crates/pqvcs-kernel/tests/integration/backend_golden_history.rs` verifies the kernel and reference encoders against all history object and operation vectors (`tree.txt`, `change.txt`, `view.txt`, `view-v2.txt`, `view-v3.txt`, `conflict.txt`, `conflict-v2.txt`, `operations.txt`, `stored-record.txt`, `public-key.txt`), and `crates/pqvcs-cli/tests/integration/golden_wc_state.rs` verifies `wc-state.txt` (including Unix fingerprints) against `WcState::decode` and `WcState::encode`.

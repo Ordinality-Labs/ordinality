@@ -14,7 +14,7 @@ pub use pqvcs_cli_inspect::commands::{
 };
 pub use pqvcs_cli_mutate::commands::{
     abandon, apply, branch, describe, duplicate, init, merge, rebase, redo, resolve, restore,
-    shelve, split, squash, switch,
+    shelve, split, squash, switch, workspace,
 };
 pub use pqvcs_cli_proof::commands::{proof_create, proof_protect, proof_show, proof_verify};
 pub use pqvcs_cli_rehearse::commands::rehearse;

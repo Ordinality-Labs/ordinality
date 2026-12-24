@@ -18,7 +18,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-core": {
-      "unreferenced_pub": 114,
+      "unreferenced_pub": 112,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-engine": {
@@ -26,7 +26,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-git": {
-      "unreferenced_pub": 123,
+      "unreferenced_pub": 122,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-hosted": {
@@ -38,7 +38,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-cli-mutate": {
-      "unreferenced_pub": 29,
+      "unreferenced_pub": 34,
       "own_test_only_pub": 0
     },
     "pqvcs-cli-proof": {
@@ -134,7 +134,7 @@
       "own_test_only_pub": 0
     },
     "pqvcs-server-identity": {
-      "unreferenced_pub": 125,
+      "unreferenced_pub": 123,
       "own_test_only_pub": 0
     },
     "pqvcs-server-ops": {
@@ -142,11 +142,11 @@
       "own_test_only_pub": 0
     },
     "pqvcs-server-proofs": {
-      "unreferenced_pub": 393,
+      "unreferenced_pub": 389,
       "own_test_only_pub": 0
     },
     "pqvcs-server-qualification": {
-      "unreferenced_pub": 115,
+      "unreferenced_pub": 114,
       "own_test_only_pub": 0
     },
     "pqvcs-server-sim": {
