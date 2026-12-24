@@ -218,9 +218,11 @@ fn atc17_crash_matrix_retries_identical_pair_without_double_leaf_or_old_head() {
             .expect("deterministic initial publication");
     };
     let runs = seed
-        .enumerate_crashes(operation)
+        .enumerate_distinct_crashes(operation)
         .expect("enumerate crashes");
-    assert!(runs.len() >= 20);
+    assert!(runs.len() >= 2);
+    let mut saw_published = false;
+    let mut saw_duplicate = false;
     for run in runs {
         let plan = run.plan();
         let mut crashed = run.into_fs();
@@ -234,8 +236,13 @@ fn atc17_crash_matrix_retries_identical_pair_without_double_leaf_or_old_head() {
             )
         };
         match outcome.expect("exact retry must recover") {
-            PublicationOutcome::Published(report) => assert_eq!(report.head.tree_size, 2),
-            PublicationOutcome::Duplicate => {}
+            PublicationOutcome::Published(report) => {
+                saw_published = true;
+                assert_eq!(report.head.tree_size, 2);
+            }
+            PublicationOutcome::Duplicate => {
+                saw_duplicate = true;
+            }
         }
         let leaf_count = crashed
             .volatile_snapshot()
@@ -256,6 +263,10 @@ fn atc17_crash_matrix_retries_identical_pair_without_double_leaf_or_old_head() {
         );
         assert!(crashed.volatile_bytes(paths().head()).is_some());
     }
+    assert!(
+        saw_published && saw_duplicate,
+        "distinct crash matrix must cover both pre-commit and post-commit states"
+    );
 }
 
 #[test]
