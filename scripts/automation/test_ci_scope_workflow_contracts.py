@@ -673,12 +673,8 @@ class CiScopeWorkflowContractsTest(CiScopeTestBase):
     def test_compile_jobs_disable_debuginfo(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         compile_jobs = (
-            "linux_build",
-            "linux_static",
-            "linux_secondary",
-            "windows_build",
-            "windows_static",
-            "windows_secondary",
+            "linux_build", "linux_static", "linux_secondary", "linux_sentry_sidecar",
+            "windows_build", "windows_static", "windows_secondary", "windows_sentry_sidecar",
             "macos",
         )
         for job_name in compile_jobs:

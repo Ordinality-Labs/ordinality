@@ -697,6 +697,7 @@ class CiScopeSecondaryLanesTest(CiScopeTestBase):
         self.run_gate_script_cases(
             windows_gate_script,
             [(label, env_overrides, expected_rc, None) for label, env_overrides, expected_rc in windows_cases],
+            base_env={"SCOPE_SENTRY_SIDECAR": "false", "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped"},
             use_github_output=False,
             subtest_key="windows_gate_case",
         )
