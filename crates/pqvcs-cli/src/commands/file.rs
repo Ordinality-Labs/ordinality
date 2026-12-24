@@ -14,11 +14,13 @@
 //!   binary blobs cleanly.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 mod blob_cache;
 
@@ -29,7 +31,7 @@ use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{EntryKind, Tree};
+use pqvcs_kernel::history::{Change, EntryKind, Tree};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
@@ -40,7 +42,7 @@ use super::log::{
     format_time, hex_prefix, io_err, prefix, print, print_paged, warn_unreadable_key, Listing,
     CHANGE_PREFIX, HEX_PREFIX,
 };
-use super::tree_path;
+use super::tree_path::{self, TreeEntry};
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -49,7 +51,7 @@ use crate::repo::{LockMode, Repo};
 use crate::revset;
 use crate::term::{format_timestamp, shortest_unique_prefixes, Style, MIN_UNIQUE_PREFIX};
 use crate::wc::state::Entry;
-use crate::wc::tree::{flatten, EmptyDirs};
+use crate::wc::tree::{flatten, EmptyDirs, TreeCache};
 
 /// Subcommands of `ord file`.
 #[derive(Debug, Subcommand)]
@@ -179,9 +181,15 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
     as_json: bool,
 ) -> Result<String, CliError> {
     let rev_id = resolve_revision(repo, idx, revision)?;
-    let target_change = listing.change(&rev_id)?;
+    let mut change_cache: HashMap<ObjectId, Rc<Change>> = HashMap::new();
+    let mut tree_cache = TreeCache::new(repo.store());
 
-    let Some((kind, target_blob_id)) = tree_path::lookup(repo, &target_change.tree, names)? else {
+    let target_change = Rc::new(listing.change(&rev_id)?);
+    change_cache.insert(rev_id.clone(), Rc::clone(&target_change));
+
+    let Some((kind, target_blob_id)) =
+        tree_path::lookup_cached(&mut tree_cache, &target_change.tree, names)?
+    else {
         return Err(CliError::PathNotFound(join_names(names)));
     };
     if kind == EntryKind::Conflict {
@@ -191,7 +199,7 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
         return Err(KernelError::InvalidParams("path is not a regular file").into());
     }
 
-    let target_bytes = read_file(repo.store(), &target_blob_id)?;
+    let target_bytes = Rc::new(read_file(repo.store(), &target_blob_id)?);
     if is_binary_content(&target_bytes) {
         return Err(CliError::BinaryFile(join_names(names)));
     }
@@ -214,7 +222,17 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
     let attributed = if start_idx >= end_exclusive {
         Vec::new()
     } else {
-        blame_dag(repo, listing, &rev_id, names, start_idx..end_exclusive)?
+        let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
+        blob_cache.insert(target_blob_id, Rc::clone(&target_bytes));
+        blame_dag(
+            repo.store(),
+            &mut change_cache,
+            &mut tree_cache,
+            &mut blob_cache,
+            &rev_id,
+            names,
+            start_idx..end_exclusive,
+        )?
     };
 
     // Cache revision metadata (Change_ID, time, signer) per originating revision.
@@ -227,7 +245,14 @@ pub(crate) fn annotate_with_listing<S: ObjectStore>(
             .and_then(|opt| opt.as_ref())
             .unwrap_or(&rev_id);
         if !rev_meta.contains_key(origin_id) {
-            let change = listing.change(origin_id)?;
+            let change = match change_cache.get(origin_id) {
+                Some(cached) => Rc::clone(cached),
+                None => {
+                    let loaded = Rc::new(listing.change(origin_id)?);
+                    change_cache.insert(origin_id.clone(), Rc::clone(&loaded));
+                    loaded
+                }
+            };
             let (time, signer, _tag) = listing.revision_origin(origin_id, &change);
             rev_meta.insert(
                 origin_id.clone(),
@@ -569,12 +594,36 @@ struct BlameNode {
     blob_id: ObjectId,
 }
 
-/// Walks the revision DAG in reverse topological order (children before parents)
+#[derive(Eq, PartialEq)]
+struct QueueItem {
+    time: u64,
+    rev_id: ObjectId,
+}
+
+impl Ord for QueueItem {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.time
+            .cmp(&other.time)
+            .then_with(|| self.rev_id.digest().cmp(other.rev_id.digest()))
+            .then_with(|| self.rev_id.alg().name().cmp(other.rev_id.alg().name()))
+    }
+}
+
+impl PartialOrd for QueueItem {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Walks the revision DAG lazily in descending `(change.time, rev_id)` order
 /// to attribute every line in `target_range` of `names` at `target_rev` to the
-/// revision that introduced it.
-fn blame_dag<S: ObjectStore>(
-    repo: &Repo,
-    listing: &Listing<'_, S>,
+/// revision that introduced it, memoizing `Change`, `Tree`, and `BlameNode`
+/// lookups across the invocation.
+fn blame_dag(
+    store: &dyn ObjectStore,
+    change_cache: &mut HashMap<ObjectId, Rc<Change>>,
+    tree_cache: &mut TreeCache<'_>,
+    blob_cache: &mut BlobCache,
     target_rev: &ObjectId,
     names: &[Vec<u8>],
     target_range: Range<usize>,
@@ -584,43 +633,12 @@ fn blame_dag<S: ObjectStore>(
         return Ok(Vec::new());
     }
 
-    // Phase 1: discover reachable ancestor subgraph where `names` exists as a regular file.
+    let target_change = get_or_load_change(store, change_cache, target_rev)?;
+
+    let mut entry_cache: HashMap<ObjectId, TreeEntry> = HashMap::new();
     let mut nodes: HashMap<ObjectId, BlameNode> = HashMap::new();
-    let mut in_degree: HashMap<ObjectId, usize> = HashMap::new();
-    let mut discover_queue: VecDeque<ObjectId> = VecDeque::new();
-    let mut seen: HashSet<ObjectId> = HashSet::new();
+    let mut popped: HashSet<ObjectId> = HashSet::new();
 
-    if seen.insert(target_rev.clone()) {
-        discover_queue.push_back(target_rev.clone());
-    }
-
-    while let Some(rev_id) = discover_queue.pop_front() {
-        let change = listing.change(&rev_id)?;
-        let Some((kind, blob_id)) = tree_path::lookup(repo, &change.tree, names)? else {
-            continue;
-        };
-        if !matches!(kind, EntryKind::File | EntryKind::Executable) {
-            continue;
-        }
-        let valid_parents = resolve_file_parents(repo, listing, &rev_id, &change.parents, names)?;
-        for parent_id in &valid_parents {
-            let deg = in_degree.entry(parent_id.clone()).or_insert(0);
-            *deg = deg.saturating_add(1);
-            if seen.insert(parent_id.clone()) {
-                discover_queue.push_back(parent_id.clone());
-            }
-        }
-        in_degree.entry(rev_id.clone()).or_insert(0);
-        nodes.insert(
-            rev_id,
-            BlameNode {
-                parents: valid_parents,
-                blob_id,
-            },
-        );
-    }
-
-    // Phase 2: Kahn's topological traversal propagating unattributed lines to parents.
     let mut active: HashMap<ObjectId, BTreeMap<usize, Vec<usize>>> = HashMap::new();
     let mut initial_lines: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for line_idx in target_range.clone() {
@@ -629,29 +647,20 @@ fn blame_dag<S: ObjectStore>(
     active.insert(target_rev.clone(), initial_lines);
 
     let mut blame: Vec<Option<ObjectId>> = vec![None; blame_len];
-    let mut blob_cache = BlobCache::new(BLAME_BLOB_CACHE_BUDGET_BYTES);
 
-    let mut ready: VecDeque<ObjectId> = VecDeque::new();
-    for (id, &deg) in &in_degree {
-        if deg == 0 {
-            ready.push_back(id.clone());
-        }
-    }
+    let mut heap: BinaryHeap<QueueItem> = BinaryHeap::new();
+    let mut in_heap: HashSet<ObjectId> = HashSet::new();
+    in_heap.insert(target_rev.clone());
+    heap.push(QueueItem {
+        time: target_change.time,
+        rev_id: target_rev.clone(),
+    });
 
-    while let Some(rev_id) = ready.pop_front() {
+    while let Some(item) = heap.pop() {
+        let rev_id = item.rev_id;
+        in_heap.remove(&rev_id);
         if active.is_empty() {
             break;
-        }
-        let Some(node) = nodes.get(&rev_id) else {
-            continue;
-        };
-        for parent_id in &node.parents {
-            if let Some(deg) = in_degree.get_mut(parent_id) {
-                *deg = deg.saturating_sub(1);
-                if *deg == 0 {
-                    ready.push_back(parent_id.clone());
-                }
-            }
         }
 
         let Some(mut pending) = active.remove(&rev_id) else {
@@ -661,48 +670,94 @@ fn blame_dag<S: ObjectStore>(
             continue;
         }
 
+        if !nodes.contains_key(&rev_id) {
+            let change = get_or_load_change(store, change_cache, &rev_id)?;
+            let Some((kind, blob_id)) =
+                get_or_lookup_entry(tree_cache, &mut entry_cache, &rev_id, &change.tree, names)?
+            else {
+                continue;
+            };
+            if !matches!(kind, EntryKind::File | EntryKind::Executable) {
+                continue;
+            }
+            let valid_parents = resolve_file_parents(
+                store,
+                change_cache,
+                tree_cache,
+                &mut entry_cache,
+                &rev_id,
+                &change.parents,
+                names,
+            )?;
+            nodes.insert(
+                rev_id.clone(),
+                BlameNode {
+                    parents: valid_parents,
+                    blob_id,
+                },
+            );
+        }
+        popped.insert(rev_id.clone());
+
+        let Some(node) = nodes.get(&rev_id) else {
+            continue;
+        };
+
         // Fast path: if any parent has the exact same blob ObjectId, this revision
         // did not touch the file relative to that parent; forward all lines directly.
         if let Some(same_parent) = node.parents.iter().find(|parent_id| {
-            nodes
+            entry_cache
                 .get(*parent_id)
-                .is_some_and(|p_node| p_node.blob_id == node.blob_id)
+                .and_then(|entry| entry.as_ref())
+                .is_some_and(|(_, p_blob_id)| *p_blob_id == node.blob_id)
         }) {
-            let entry = active.entry(same_parent.clone()).or_default();
-            for (line_idx, targets) in pending {
-                entry.entry(line_idx).or_default().extend(targets);
+            if !is_cycle_edge(&nodes, &popped, &rev_id, same_parent) {
+                let entry = active.entry(same_parent.clone()).or_default();
+                for (line_idx, targets) in pending {
+                    entry.entry(line_idx).or_default().extend(targets);
+                }
+                enqueue_if_needed(&mut heap, &mut in_heap, change_cache, same_parent);
             }
             continue;
         }
 
         // Diff against each parent in order; lines matching a parent pass to it.
         if !node.parents.is_empty() {
-            let child_bytes = blob_cache.get_or_load(repo.store(), &node.blob_id)?;
+            let child_bytes = blob_cache.get_or_load(store, &node.blob_id)?;
             if !is_binary_content(&child_bytes) {
                 let child_lines = split_lines(&child_bytes);
                 for parent_id in &node.parents {
                     if pending.is_empty() {
                         break;
                     }
-                    let Some(p_node) = nodes.get(parent_id) else {
+                    let Some(Some((_, p_blob_id))) = entry_cache.get(parent_id) else {
                         continue;
                     };
-                    let parent_bytes = blob_cache.get_or_load(repo.store(), &p_node.blob_id)?;
+                    let parent_bytes = blob_cache.get_or_load(store, p_blob_id)?;
                     if is_binary_content(&parent_bytes) {
                         continue;
                     }
                     let parent_lines = split_lines(&parent_bytes);
                     let matched = match_lines(&parent_lines, &child_lines);
+                    let parent_is_cycle = is_cycle_edge(&nodes, &popped, &rev_id, parent_id);
+                    let mut forwarded = false;
 
                     for (parent_line_idx, child_line_idx) in matched {
                         if let Some(targets) = pending.remove(&child_line_idx) {
-                            active
-                                .entry(parent_id.clone())
-                                .or_default()
-                                .entry(parent_line_idx)
-                                .or_default()
-                                .extend(targets);
+                            if !parent_is_cycle {
+                                active
+                                    .entry(parent_id.clone())
+                                    .or_default()
+                                    .entry(parent_line_idx)
+                                    .or_default()
+                                    .extend(targets);
+                                forwarded = true;
+                            }
                         }
+                    }
+
+                    if forwarded {
+                        enqueue_if_needed(&mut heap, &mut in_heap, change_cache, parent_id);
                     }
                 }
             }
@@ -729,12 +784,88 @@ fn blame_dag<S: ObjectStore>(
     Ok(blame)
 }
 
+fn get_or_load_change(
+    store: &dyn ObjectStore,
+    change_cache: &mut HashMap<ObjectId, Rc<Change>>,
+    rev_id: &ObjectId,
+) -> Result<Rc<Change>, CliError> {
+    if let Some(cached) = change_cache.get(rev_id) {
+        return Ok(Rc::clone(cached));
+    }
+    let loaded = Rc::new(load_change(store, rev_id)?);
+    change_cache.insert(rev_id.clone(), Rc::clone(&loaded));
+    Ok(loaded)
+}
+
+fn get_or_lookup_entry(
+    tree_cache: &mut TreeCache<'_>,
+    entry_cache: &mut HashMap<ObjectId, TreeEntry>,
+    rev_id: &ObjectId,
+    tree_id: &ObjectId,
+    names: &[Vec<u8>],
+) -> Result<TreeEntry, CliError> {
+    if let Some(cached) = entry_cache.get(rev_id) {
+        return Ok(cached.clone());
+    }
+    let entry = tree_path::lookup_cached(tree_cache, tree_id, names)?;
+    entry_cache.insert(rev_id.clone(), entry.clone());
+    Ok(entry)
+}
+
+fn enqueue_if_needed(
+    heap: &mut BinaryHeap<QueueItem>,
+    in_heap: &mut HashSet<ObjectId>,
+    change_cache: &HashMap<ObjectId, Rc<Change>>,
+    rev_id: &ObjectId,
+) {
+    if in_heap.insert(rev_id.clone()) {
+        let time = change_cache.get(rev_id).map_or(0, |c| c.time);
+        heap.push(QueueItem {
+            time,
+            rev_id: rev_id.clone(),
+        });
+    }
+}
+
+/// Returns `true` when forwarding from `child_rev` to `parent_rev` would close
+/// a revision cycle in the already-expanded subgraph. Legitimate diamond merges
+/// with skewed commit timestamps return `false` because `child_rev` is never
+/// reachable from `parent_rev` in an acyclic DAG.
+fn is_cycle_edge(
+    nodes: &HashMap<ObjectId, BlameNode>,
+    popped: &HashSet<ObjectId>,
+    child_rev: &ObjectId,
+    parent_rev: &ObjectId,
+) -> bool {
+    if !popped.contains(parent_rev) {
+        return false;
+    }
+    let mut visited: HashSet<&ObjectId> = HashSet::new();
+    let mut stack: Vec<&ObjectId> = vec![parent_rev];
+    while let Some(curr) = stack.pop() {
+        if curr == child_rev {
+            return true;
+        }
+        if !visited.insert(curr) {
+            continue;
+        }
+        if let Some(node) = nodes.get(curr) {
+            for next in &node.parents {
+                stack.push(next);
+            }
+        }
+    }
+    false
+}
+
 /// Resolves the nearest ancestor revisions where `names` is a regular or
 /// executable file, bridging transparently through `EntryKind::Conflict`
 /// ancestors while deduplicating parent edges.
-fn resolve_file_parents<S: ObjectStore>(
-    repo: &Repo,
-    listing: &Listing<'_, S>,
+fn resolve_file_parents(
+    store: &dyn ObjectStore,
+    change_cache: &mut HashMap<ObjectId, Rc<Change>>,
+    tree_cache: &mut TreeCache<'_>,
+    entry_cache: &mut HashMap<ObjectId, TreeEntry>,
     child_rev: &ObjectId,
     direct_parents: &[ObjectId],
     names: &[Vec<u8>],
@@ -748,8 +879,10 @@ fn resolve_file_parents<S: ObjectStore>(
         if &cand_id == child_rev {
             continue;
         }
-        let cand_change = listing.change(&cand_id)?;
-        let Some((p_kind, _)) = tree_path::lookup(repo, &cand_change.tree, names)? else {
+        let cand_change = get_or_load_change(store, change_cache, &cand_id)?;
+        let Some((p_kind, _)) =
+            get_or_lookup_entry(tree_cache, entry_cache, &cand_id, &cand_change.tree, names)?
+        else {
             continue;
         };
         match p_kind {
