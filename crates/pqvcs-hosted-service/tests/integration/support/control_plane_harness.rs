@@ -29,23 +29,19 @@ use pqvcs_wire::hosted_enrollment::{
     RetentionTerms, TransferChoices, TransferKind,
 };
 
-#[allow(dead_code)]
 fn unavailable() -> StorageFailure {
     StorageFailure::Backend(BackendError::new(BackendErrorKind::Unavailable))
 }
 
-#[allow(dead_code)]
 type PendingFile = ([u8; 48], u8, Vec<u8>);
 
 /// File-backed control-plane state and archive store with generation/fence and
 /// pending-request semantics matching the production store port.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct FileStore {
     path: PathBuf,
 }
 
-#[allow(dead_code)]
 impl FileStore {
     pub(crate) fn new(path: PathBuf) -> Self {
         fs::create_dir_all(&path).unwrap();
@@ -454,7 +450,6 @@ impl HostedArchiveStore for FileStore {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) struct SharedControlPlane(pub(crate) Arc<ControlPlaneService<FileStore>>);
 
 impl ServiceHandler for SharedControlPlane {
@@ -476,7 +471,6 @@ impl ServiceHandler for SharedControlPlane {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) struct Server {
     pub(crate) addr: SocketAddr,
     pub(crate) service: Arc<ControlPlaneService<FileStore>>,
@@ -484,7 +478,6 @@ pub(crate) struct Server {
     thread: Option<std::thread::JoinHandle<Result<(), TransportError>>>,
 }
 
-#[allow(dead_code)]
 impl Server {
     pub(crate) fn stop(mut self) {
         self.cancel.cancel();
@@ -492,7 +485,6 @@ impl Server {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn start_with_service(service: Arc<ControlPlaneService<FileStore>>) -> Server {
     let peers = vec![
         PeerCredential::client("alice", vec![b'a'; 32]),
@@ -517,13 +509,11 @@ pub(crate) fn start_with_service(service: Arc<ControlPlaneService<FileStore>>) -
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn start(dir: &Path) -> Server {
     let service = Arc::new(ControlPlaneService::open(FileStore::new(dir.to_path_buf())).unwrap());
     start_with_service(service)
 }
 
-#[allow(dead_code)]
 pub(crate) fn client(server: &Server, identity: &str) -> AuthenticatedClient {
     let secret = if identity == "alice" {
         vec![b'a'; 32]
@@ -533,7 +523,6 @@ pub(crate) fn client(server: &Server, identity: &str) -> AuthenticatedClient {
     AuthenticatedClient::new(server.addr, PeerCredential::client(identity, secret))
 }
 
-#[allow(dead_code)]
 pub(crate) fn exchange_with_timeout(
     client: &AuthenticatedClient,
     scope: WireScope,
@@ -555,7 +544,6 @@ pub(crate) fn exchange_with_timeout(
     )
 }
 
-#[allow(dead_code)]
 pub(crate) fn exchange(
     client: &AuthenticatedClient,
     scope: WireScope,
@@ -574,7 +562,6 @@ pub(crate) fn exchange(
     .unwrap()
 }
 
-#[allow(dead_code)]
 pub(crate) fn scope_for_proof(proof_bytes: &[u8]) -> HostedScope {
     let envelope = proof_decode(proof_bytes).unwrap();
     let header = envelope.record(RecordKind::Header).unwrap();
@@ -595,7 +582,6 @@ pub(crate) fn scope_for_proof(proof_bytes: &[u8]) -> HostedScope {
     .unwrap()
 }
 
-#[allow(dead_code)]
 pub(crate) fn wire(scope: &HostedScope) -> WireScope {
     WireScope::new(
         scope.team_id,
@@ -607,7 +593,6 @@ pub(crate) fn wire(scope: &HostedScope) -> WireScope {
     .unwrap()
 }
 
-#[allow(dead_code)]
 pub(crate) fn preview(key: &KeyPair, scope: &HostedScope) -> EnrollmentPreview {
     let transfers = TransferChoices::none()
         .with(TransferKind::PolicyDistribution)
@@ -636,7 +621,6 @@ pub(crate) fn preview(key: &KeyPair, scope: &HostedScope) -> EnrollmentPreview {
     .unwrap()
 }
 
-#[allow(dead_code)]
 pub(crate) fn enroll(server: &Server, scope: &HostedScope, key: &KeyPair) {
     let preview = preview(key, scope).encode_vec().unwrap();
     let response = server

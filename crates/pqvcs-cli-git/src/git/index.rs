@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use pqvcs_kernel::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::HashAlgorithm;
 
@@ -940,43 +940,8 @@ tree = {}
     Ok(())
 }
 
-fn state_path(repo: &Repo) -> PathBuf {
-    repo.dir().join("git").join(SKIP_WORKTREE_FILE)
-}
-
-/// Reads the remembered skip-worktree set; empty when the file is missing.
-/// NUL-separated paths have no invalid encoding, so any content parses.
-fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
-        Err(e) => return Err(CliError::io(path, e)),
-    };
-    Ok(bytes
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .map(<[u8]>::to_vec)
-        .collect())
-}
-
-/// Writes the remembered skip-worktree set, NUL-separated and sorted,
-/// through a temporary file renamed into place.
-fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError> {
-    let parent = path
-        .parent()
-        .ok_or(CliError::GitData("skip-worktree state path"))?;
-    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
-    let bytes = nul_join(marked);
-    atomic_publish_file(
-        path,
-        &bytes,
-        AtomicPublishOptions::default()
-            .with_temp_prefix(&format!("{SKIP_WORKTREE_FILE}.tmp"))
-            .with_sync_parent_dir(false),
-    )
-    .map_err(|err| CliError::io(err.path, err.source))?;
-    flush_dir(parent)
-}
+mod state;
+use state::{read_marked, state_path, write_marked};
 
 mod refresh;
 

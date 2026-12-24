@@ -9,6 +9,7 @@
 //! fabricated PASS result for real evidence.
 
 #![forbid(unsafe_code)]
+#![cfg(feature = "postgres")]
 
 mod m8_adapter;
 
