@@ -575,32 +575,26 @@ fn split_df_swap_deletions(
     updates: &[RefUpdate],
 ) -> Option<(Vec<RefUpdate>, Vec<RefUpdate>)> {
     let ignorecase = refs::files_ignorecase(cfg);
-    let has_swap = updates.iter().any(|del| {
-        del.new.is_none()
+    let is_blocking_delete = |u: &RefUpdate| {
+        u.new.is_none()
             && updates.iter().any(|cre| {
                 cre.new.is_some()
                     && cre.old.is_none()
-                    && ref_update_collides(&del.name, &cre.name, ignorecase)
+                    && ref_update_collides(&u.name, &cre.name, ignorecase)
             })
-    });
-    if !has_swap {
+    };
+    if !updates.iter().any(is_blocking_delete) {
         return None;
     }
     let mut deletes = Vec::new();
     let mut rest = Vec::new();
     for update in updates {
-        let is_blocking_delete = update.new.is_none()
-            && updates.iter().any(|cre| {
-                cre.new.is_some()
-                    && cre.old.is_none()
-                    && ref_update_collides(&update.name, &cre.name, ignorecase)
-            });
         let cloned = RefUpdate {
             name: update.name.clone(),
             old: update.old.clone(),
             new: update.new.clone(),
         };
-        if is_blocking_delete {
+        if is_blocking_delete(update) {
             deletes.push(cloned);
         } else {
             rest.push(cloned);
@@ -2141,22 +2135,14 @@ fn finish_interrupted_refs(
     let mut head_update = None;
     let mut barrier_head = false;
     if current.head != planned.head {
+        let before_head = marker
+            .before_head
+            .as_ref()
+            .or_else(|| previous.map(|sync| &sync.head));
         let can_replay = head_ref_ready
-            && marker.before_head.as_ref().map_or_else(
-                || {
-                    previous.is_none()
-                        || previous.is_some_and(|sync| {
-                            head_matches_before_during_recovery(
-                                &current.head,
-                                &sync.head,
-                                &planned_refs,
-                            )
-                        })
-                },
-                |before_head| {
-                    head_matches_before_during_recovery(&current.head, before_head, &planned_refs)
-                },
-            );
+            && before_head.is_none_or(|before| {
+                head_matches_before_during_recovery(&current.head, before, &planned_refs)
+            });
         if can_replay {
             head_update = Some(HeadUpdate {
                 new: planned.head.clone(),
