@@ -19,13 +19,12 @@
 //! response bytes remain authoritative through the task-6.1 digests.
 
 use std::collections::BTreeMap;
-use std::error::Error;
-use std::fmt;
 
 use crate::real_process_recorder::{
     InvocationOperation, OperationClass, PostRecoveryReadKind, RealProcessEvent,
     RealProcessEventKind, RealProcessHistory, RealProcessRequestId, ResponseOutcomeClass,
 };
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_foundation::rec_codec::TypedId;
 use pqvcs_server_governance::request_index::RequestToken;
 use pqvcs_server_hosted::prepare::HeadPosition;
@@ -117,15 +116,28 @@ pub enum HistoryCheckerErrorKind {
     BoundExceeded,
 }
 
-/// Exact checker input refusal with stable field and zero-based event position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HistoryCheckerError {
-    /// Failure family.
-    pub kind: HistoryCheckerErrorKind,
-    /// Responsible field.
-    pub field: &'static str,
-    /// Zero-based event position, or zero for configuration.
-    pub position: usize,
+impl HistoryCheckerErrorKind {
+    /// Stable machine-readable refusal code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::MalformedInput => "history-checker/malformed-input",
+            Self::BoundExceeded => "history-checker/bounds-exceeded",
+        }
+    }
+}
+
+define_positioned_error! {
+    /// Exact checker input refusal with stable field and zero-based event position.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct HistoryCheckerError {
+        /// Failure family.
+        pub kind: HistoryCheckerErrorKind,
+        /// Responsible field.
+        pub field: &'static str,
+        /// Zero-based event position, or zero for configuration.
+        pub position: usize,
+    }
+    format: "{} at {} position {}",
 }
 
 impl HistoryCheckerError {
@@ -136,29 +148,7 @@ impl HistoryCheckerError {
             position,
         }
     }
-
-    /// Stable machine-readable refusal code.
-    pub const fn code(&self) -> &'static str {
-        match self.kind {
-            HistoryCheckerErrorKind::MalformedInput => "history-checker/malformed-input",
-            HistoryCheckerErrorKind::BoundExceeded => "history-checker/bounds-exceeded",
-        }
-    }
 }
-
-impl fmt::Display for HistoryCheckerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} at {} position {}",
-            self.code(),
-            self.field,
-            self.position
-        )
-    }
-}
-
-impl Error for HistoryCheckerError {}
 
 /// Dimension that made the check inconclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1328,13 +1318,6 @@ mod tests {
         RequestToken::from_u64(value)
     }
 
-    fn digest(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; HashAlg::Sha384.width()],
-        }
-    }
-
     fn head(index: u64, fill: u8) -> HeadPosition {
         HeadPosition {
             index,
@@ -1368,7 +1351,7 @@ mod tests {
                         policy_generation: 0,
                     }),
                 ),
-                request_digest: digest(payload_fill),
+                request_digest: TypedId::sha384_filled(payload_fill),
                 request_bytes: vec![payload_fill, 1],
                 client_pin: None,
             },
@@ -1383,7 +1366,7 @@ mod tests {
     ) -> RealProcessEvent {
         let mut outcome = ResponseObservation::accepted(200);
         outcome.head = Some(head_position);
-        outcome.receipt = Some(digest(receipt_fill));
+        outcome.receipt = Some(TypedId::sha384_filled(receipt_fill));
         RealProcessEvent {
             sequence,
             monotonic_ns: sequence,
@@ -1392,7 +1375,7 @@ mod tests {
             kind: RealProcessEventKind::Response {
                 request_id: RealProcessRequestId::from_u64(request),
                 outcome,
-                response_digest: digest(receipt_fill),
+                response_digest: TypedId::sha384_filled(receipt_fill),
                 response_bytes: vec![receipt_fill, 2],
                 client_pin: None,
             },
@@ -1505,7 +1488,7 @@ mod tests {
                 after_restart: 1,
                 kind: PostRecoveryReadKind::FinalState,
                 outcome: final_outcome,
-                read_digest: digest(0x99),
+                read_digest: TypedId::sha384_filled(0x99),
                 read_bytes: vec![0x99],
                 client_pin: None,
             },

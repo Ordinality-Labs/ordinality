@@ -112,7 +112,7 @@ class CheckPs1SecondaryShardingTest(unittest.TestCase):
             '$faultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")',
             text,
         )
-        self.assertIn('$env:ORD_TEST_WORKERS = "1"', text)
+        self.assertIn("$env:ORD_TEST_WORKERS = $faultTestWorkers", text)
 
     @unittest.skipUnless(
         shutil.which("pwsh"),
@@ -374,6 +374,7 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
             "SCOPE_RESULT": "success",
             "SCOPE_SKIP": "false",
             "SCOPE_WINDOWS_RUST": "true",
+            "SCOPE_SENTRY_SIDECAR": "false",
             "SCOPE_FAULT": "false",
             "SCOPE_NO_DEFAULT": "false",
             "SCOPE_E5": "false",
@@ -382,8 +383,8 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
             "WINDOWS_STATIC_RESULT": "success",
             "WINDOWS_SECONDARY_BUILD_RESULT": "skipped",
             "WINDOWS_SECONDARY_SHARD_RESULT": "skipped",
-            "WINDOWS_SECONDARY_RESULT": "skipped",
             "WINDOWS_SHARD_RESULT": "success",
+            "WINDOWS_SENTRY_SIDECAR_RESULT": "skipped",
         }
         cases = (
             (
@@ -411,7 +412,6 @@ class WindowsSecondaryScopeAndGateTest(unittest.TestCase):
                     "SCOPE_E5": "true",
                     "WINDOWS_SECONDARY_BUILD_RESULT": "success",
                     "WINDOWS_SECONDARY_SHARD_RESULT": "success",
-                    "WINDOWS_SECONDARY_RESULT": "success",
                 },
                 0,
             ),

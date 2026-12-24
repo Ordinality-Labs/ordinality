@@ -768,14 +768,14 @@ name = "pqvcs-hosted-service"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = ["default", "mldsa-context"]
+features = ["default", "mldsa-context", "postgres"]
 
 [[package]]
 name = "pqvcs-hosted-store"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
-features = []
+features = ["default", "postgres"]
 
 [[package]]
 name = "pqvcs-kernel"
@@ -790,6 +790,20 @@ version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
 features = ["default", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-m8-production-adapter"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "mldsa-context", "postgres"]
+
+[[package]]
+name = "pqvcs-m8-production-service"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "mldsa-context", "postgres"]
 
 [[package]]
 name = "pqvcs-nextest-adapter-common"
@@ -1262,6 +1276,14 @@ kind = "registry"
 checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
 license = "(MIT OR Apache-2.0) AND Unicode-3.0"
 features = ["default", "emoji", "general-category"]
+
+[[package]]
+name = "unicode-width"
+version = "0.2.3"
+kind = "registry"
+checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+license = "MIT OR Apache-2.0"
+features = ["cjk", "default"]
 
 [[package]]
 name = "vcpkg"

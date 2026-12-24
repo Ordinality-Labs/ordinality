@@ -9,6 +9,7 @@ use pqvcs_kernel::chunk::{store_file, ChunkerParams};
 use pqvcs_kernel::git::ObjectFormat;
 use pqvcs_kernel::history::{ChangeId, EntryKind, Tree, TreeEntry};
 use std::fs;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 struct IndexRetryWaitGuard;
@@ -3565,3 +3566,86 @@ fn rescue_unborn_and_unmapped_fallback_reads_each_git_tree_at_most_once() {
     );
     assert_eq!(blob_reads, 5);
 }
+
+#[test]
+fn drift_import_and_export_avoids_case_colliding_parked_ref_on_ignorecase_files_backend() {
+    let mut scratch = Scratch::new();
+    let git_str =
+        |s: &Scratch, args: &[&str]| String::from_utf8(s.git(args)).unwrap().trim().to_owned();
+    scratch.git(&["config", "core.ignorecase", "true"]);
+
+    // Verify the test repo is using the case-insensitive `files` ref backend.
+    let git = Git::find(scratch.fixture.repo.root()).unwrap();
+    let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
+    assert!(matches!(cfg.ref_storage, config::RefStorage::Files) && cfg.ignorecase);
+
+    // Initial ord save + export establishes `refs/heads/main`.
+    scratch.save_file(1, b"a.txt", b"base\n");
+    scratch.export().unwrap();
+
+    // Pre-populate an existing parked ref with differing branch casing.
+    let base_tree = git_str(&scratch, &["rev-parse", "main^{tree}"]);
+    let old_parked_oid = git_str(
+        &scratch,
+        &["commit-tree", &base_tree, "-m", "older parked commit"],
+    );
+    scratch.git(&["update-ref", "refs/ord/parked/Main/1", &old_parked_oid]);
+
+    // Drift `main` on both sides: an ord save and a divergent Git commit.
+    scratch.save_file(2, b"a.txt", b"ord-side\n");
+    scratch.git(&["commit", "--allow-empty", "-qm", "git-side drift"]);
+    let git_drift_oid = scratch.main().unwrap();
+
+    // Import parks the displaced commit under slot 2 rather than colliding with `Main/1`.
+    crate::git::import::import(
+        &scratch.fixture.repo,
+        &mut scratch.fixture.idx,
+        &scratch.fixture.device,
+    )
+    .unwrap();
+
+    let view: View = load(
+        &scratch.fixture.repo,
+        scratch.fixture.idx.current_view().unwrap(),
+    )
+    .unwrap();
+    let branches = view.branches();
+    assert!(
+        branches.iter().any(|(n, _)| n == b"parked:main:2"),
+        "{branches:?}"
+    );
+    assert!(
+        !branches.iter().any(|(n, _)| n == b"parked:main:1"),
+        "{branches:?}"
+    );
+
+    // Export writes `refs/ord/parked/main/2` with zero case-collision warnings.
+    let map = mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
+    let exported = export(
+        &scratch.fixture.repo,
+        &mut scratch.fixture.idx,
+        &scratch.fixture.device,
+        &map,
+    )
+    .unwrap();
+    assert!(exported.warnings.is_empty(), "{:?}", exported.warnings);
+    assert!(
+        exported
+            .updates
+            .iter()
+            .any(|u| u.name == b"refs/ord/parked/main/2"),
+        "{:?}",
+        exported.updates
+    );
+
+    // Confirm both refs resolve in Git to their distinct commits.
+    let resolved_old = git_str(&scratch, &["rev-parse", "refs/ord/parked/Main/1"]);
+    let resolved_new = git_str(&scratch, &["rev-parse", "refs/ord/parked/main/2"]);
+    assert_eq!(resolved_old, old_parked_oid);
+    assert_eq!(resolved_new, git_drift_oid);
+    assert_ne!(resolved_new, resolved_old);
+}
+
+mod annotated_tag_recovery_tests;
+mod case_fold_tests;
+mod recovery_baseline_tests;
