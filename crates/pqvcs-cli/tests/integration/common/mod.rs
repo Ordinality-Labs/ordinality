@@ -147,6 +147,14 @@ impl OrdHarness {
         Self { dir, keys: None }
     }
 
+    fn with_shared_keys(dir: TestDir, keys: (PathBuf, PathBuf)) -> Self {
+        std::fs::create_dir_all(dir.path().join("work")).unwrap();
+        Self {
+            dir,
+            keys: Some(keys),
+        }
+    }
+
     /// A fresh environment with a Device_Key already created in it, for
     /// property tests to share through [`OrdHarness::sharing_keys`]. Creating the key
     /// once, before any case runs, means parallel cases never race to create
@@ -166,9 +174,10 @@ impl OrdHarness {
     /// A fresh environment that uses `holder`'s key directories. Everything
     /// else (the working directory, the Repository) is its own.
     pub fn sharing_keys(name: &str, holder: &OrdHarness) -> Self {
-        let mut ord = Self::new(name);
-        ord.keys = Some((holder.key_dir(), holder.sign_key_dir()));
-        ord
+        Self::with_shared_keys(
+            TestDir::new(name),
+            (holder.key_dir(), holder.sign_key_dir()),
+        )
     }
 
     /// A fresh environment sharing the process-wide read-only key directories
@@ -240,6 +249,15 @@ impl OrdHarness {
     {
         self.command(args).output().unwrap()
     }
+}
+
+/// Builds a [`pqvcs_cli::commands::RunContext`] targeting `ord.work()` with
+/// `ord`'s isolated device key store.
+#[allow(dead_code)]
+pub fn run_context(ord: &OrdHarness) -> pqvcs_cli::commands::RunContext {
+    pqvcs_cli::commands::RunContext::resolve_from(&ord.work(), &[], None)
+        .unwrap()
+        .with_key_store_dir(ord.key_dir())
 }
 
 /// Asserts that `output` succeeded for `program` with `args` and returns its
@@ -700,10 +718,11 @@ pub fn workers_from(
 }
 
 /// Threads [`run_parallel`] and property test worker pools use:
-/// `ORD_TEST_WORKERS` when set, else 1 under `cargo-nextest` (matching
-/// `threads-required = 1` in `.config/nextest.toml` so nextest schedules one
-/// shard per CPU slot without internal thread oversubscription), else the
-/// machine's parallelism capped at 8.
+/// `ORD_TEST_WORKERS` when set (e.g. `2` under `[profile.ci-fault]` matching
+/// `threads-required = 2`, or a caller override), else 1 under `cargo-nextest`
+/// (matching `threads-required = 1` in `[profile.default]` and `[profile.ci]`
+/// so nextest schedules one shard per CPU slot without internal thread
+/// oversubscription), else the machine's parallelism capped at 8.
 pub fn workers() -> usize {
     workers_from(
         std::env::var_os("ORD_TEST_WORKERS").as_deref(),

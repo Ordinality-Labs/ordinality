@@ -4,8 +4,8 @@
 # checks when action_pins=true, path-targeted automation unit tests when
 # automation=true, M8 lab unit tests when m8_lab=true, rustfmt --check on
 # staged .rs files, cargo clippy on changed crates only, and build-firewall +
-# cargo-deny only when deps=true. Fails open on any classification error,
-# initial commit, or detached HEAD. Exits non-zero on the first failure.
+# cargo-deny only when deps=true. Fails open on any classification error or
+# initial commit. Exits non-zero on the first failure.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -132,8 +132,8 @@ is_windows_host() {
     esac
 }
 
-# Fail open by default so initial commits, detached HEAD, or classification
-# errors never silently skip a required guardrail.
+# Fail open by default so initial commits or classification errors never
+# silently skip a required guardrail.
 rust=true
 deps=true
 action_pins=true
@@ -143,11 +143,17 @@ binary_replay=true
 staged_files=""
 fail_open=true
 
-if git rev-parse --verify HEAD >/dev/null 2>&1 \
-    && git symbolic-ref -q HEAD >/dev/null 2>&1; then
-    if staged_files="$(git diff --cached --name-only --no-renames --diff-filter=ACMRD 2>/dev/null)" \
-        && [ -n "$staged_files" ]; then
-        if scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
+if git rev-parse --verify -q HEAD >/dev/null 2>&1; then
+    if staged_files="$(git diff --cached --name-only --no-renames --diff-filter=ACMRD 2>/dev/null)"; then
+        if [ -z "$staged_files" ]; then
+            rust=false
+            deps=false
+            action_pins=false
+            automation=false
+            m8_lab=false
+            binary_replay=false
+            fail_open=false
+        elif scope_out="$(printf '%s\n' "$staged_files" | bash "$repo_root/scripts/ci-scope.sh" --classify-stdin 2>/dev/null | tr -d '\r')"; then
             parsed_rust=""
             parsed_linux_rust=""
             parsed_windows_rust=""
@@ -190,10 +196,112 @@ if ! python_bin="$(resolve_python)"; then
     exit 1
 fi
 
+export PYTHONDONTWRITEBYTECODE=1
+
+pre_commit_tmp=""
+pre_commit_bg_pids=""
+deps_metadata_json=""
+
+cleanup_pre_commit_tmp() {
+    for _pid in $pre_commit_bg_pids; do
+        kill "$_pid" 2>/dev/null || true
+        wait "$_pid" 2>/dev/null || true
+    done
+    pre_commit_bg_pids=""
+    if [ -n "${pre_commit_tmp:-}" ] && [ -d "$pre_commit_tmp" ]; then
+        if command -v rm >/dev/null 2>&1; then
+            rm -rf "$pre_commit_tmp"
+        elif [ -n "${python_bin:-}" ]; then
+            "$python_bin" -c 'import shutil, sys; shutil.rmtree(sys.argv[1], ignore_errors=True)' "$pre_commit_tmp" 2>/dev/null || true
+        fi
+    fi
+    if [ -n "${deps_metadata_json:-}" ]; then
+        if [ -n "${python_bin:-}" ]; then
+            "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || rm -f "$deps_metadata_json" 2>/dev/null || true
+        else
+            rm -f "$deps_metadata_json" 2>/dev/null || true
+        fi
+        deps_metadata_json=""
+    fi
+}
+
+trap cleanup_pre_commit_tmp EXIT
+trap 'cleanup_pre_commit_tmp; trap - INT; kill -INT $$' INT
+trap 'cleanup_pre_commit_tmp; trap - TERM; kill -TERM $$' TERM
+
+ensure_pre_commit_tmp() {
+    if [ -z "$pre_commit_tmp" ]; then
+        if command -v mktemp >/dev/null 2>&1; then
+            _tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+            _tmp_base="${_tmp_base%/}"
+            pre_commit_tmp="$(mktemp -d "${_tmp_base}/ord-pre-commit-XXXXXX")"
+        else
+            pre_commit_tmp="$("$python_bin" -c 'import tempfile; print(tempfile.mkdtemp(prefix="ord-pre-commit-"))')"
+        fi
+    fi
+}
+
+run_bg_step() {
+    _prefix="$1"
+    shift
+    _rc=0
+    "$@" >"${_prefix}.out" 2>"${_prefix}.err" || _rc=$?
+    printf '%s\n' "$_rc" >"${_prefix}.rc"
+    return "$_rc"
+}
+
+flush_bg_step() {
+    _name="$1"
+    _prefix="$2"
+    _wait_rc="$3"
+    printf '==> [pre-commit] %s\n' "$_name"
+    if [ -s "${_prefix}.out" ]; then
+        cat "${_prefix}.out"
+    fi
+    if [ -s "${_prefix}.err" ]; then
+        cat "${_prefix}.err" >&2
+    fi
+    _rc="$_wait_rc"
+    if [ -f "${_prefix}.rc" ]; then
+        _file_rc=""
+        IFS= read -r _file_rc < "${_prefix}.rc" || true
+        case "$_file_rc" in
+            ''|*[!0-9]*) ;;
+            *) _rc="$_file_rc" ;;
+        esac
+    fi
+    if [ "$_rc" -ne 0 ]; then
+        printf 'FAILED [pre-commit]: %s\n' "$_name" >&2
+        return "$_rc"
+    fi
+    return 0
+}
+
 # Preserve GIT_INDEX_FILE (and other hook Git env) so partial commits
 # (`git commit <path>`, `git add -p`) scan the exact staged index.
-step "privacy and hygiene guard" "$python_bin" scripts/privacy-guard.py --staged
-step "naming hygiene guard" "$python_bin" scripts/naming-guard.py --staged
+ensure_pre_commit_tmp
+run_bg_step "$pre_commit_tmp/privacy" "$python_bin" scripts/privacy-guard.py --staged &
+pid_privacy=$!
+run_bg_step "$pre_commit_tmp/naming" "$python_bin" scripts/naming-guard.py --staged &
+pid_naming=$!
+pre_commit_bg_pids="$pid_privacy $pid_naming"
+
+rc_privacy=0
+wait "$pid_privacy" || rc_privacy=$?
+rc_naming=0
+wait "$pid_naming" || rc_naming=$?
+pre_commit_bg_pids=""
+
+hygiene_rc=0
+flush_bg_step "privacy and hygiene guard" "$pre_commit_tmp/privacy" "$rc_privacy" || hygiene_rc=$?
+naming_flush_rc=0
+flush_bg_step "naming hygiene guard" "$pre_commit_tmp/naming" "$rc_naming" || naming_flush_rc=$?
+if [ "$hygiene_rc" -eq 0 ] && [ "$naming_flush_rc" -ne 0 ]; then
+    hygiene_rc="$naming_flush_rc"
+fi
+if [ "$hygiene_rc" -ne 0 ]; then
+    exit "$hygiene_rc"
+fi
 
 if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" ] && [ "$automation" = "false" ] && [ "$m8_lab" = "false" ] && [ "$binary_replay" = "false" ]; then
     printf '==> [pre-commit] no Rust, dependency, workflow, automation, M8 lab, or binary replay files changed; skipping remaining checks\n'
@@ -201,18 +309,97 @@ if [ "$rust" = "false" ] && [ "$deps" = "false" ] && [ "$action_pins" = "false" 
 fi
 
 if [ "$action_pins" = "true" ] || [ "$automation" = "true" ] || [ "$m8_lab" = "true" ] || [ "$binary_replay" = "true" ]; then
+    py_guard_count=0
     if [ "$action_pins" = "true" ]; then
-        step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
+        py_guard_count=$((py_guard_count + 1))
     fi
     if [ "$automation" = "true" ]; then
-        if [ "$fail_open" = "false" ]; then
-            step "automation unit tests" run_automation_tests_for_staged_paths
-        else
-            step "automation unit tests" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py
-        fi
+        py_guard_count=$((py_guard_count + 1))
     fi
     if [ "$m8_lab" = "true" ]; then
-        step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+        py_guard_count=$((py_guard_count + 1))
+    fi
+
+    if [ "$py_guard_count" -gt 1 ]; then
+        ensure_pre_commit_tmp
+        pid_action_pins=""
+        pid_automation=""
+        pid_m8_lab=""
+        pre_commit_bg_pids=""
+
+        if [ "$action_pins" = "true" ]; then
+            run_bg_step "$pre_commit_tmp/action_pins" without_hook_git_environment "$python_bin" scripts/check-action-pins.py &
+            pid_action_pins=$!
+            pre_commit_bg_pids="$pre_commit_bg_pids $pid_action_pins"
+        fi
+        if [ "$automation" = "true" ]; then
+            if [ "$fail_open" = "false" ]; then
+                run_bg_step "$pre_commit_tmp/automation" run_automation_tests_for_staged_paths &
+            else
+                run_bg_step "$pre_commit_tmp/automation" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py &
+            fi
+            pid_automation=$!
+            pre_commit_bg_pids="$pre_commit_bg_pids $pid_automation"
+        fi
+        if [ "$m8_lab" = "true" ]; then
+            run_bg_step "$pre_commit_tmp/m8_lab" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py' &
+            pid_m8_lab=$!
+            pre_commit_bg_pids="$pre_commit_bg_pids $pid_m8_lab"
+        fi
+
+        rc_action_pins=0
+        if [ -n "$pid_action_pins" ]; then
+            wait "$pid_action_pins" || rc_action_pins=$?
+        fi
+        rc_automation=0
+        if [ -n "$pid_automation" ]; then
+            wait "$pid_automation" || rc_automation=$?
+        fi
+        rc_m8_lab=0
+        if [ -n "$pid_m8_lab" ]; then
+            wait "$pid_m8_lab" || rc_m8_lab=$?
+        fi
+        pre_commit_bg_pids=""
+
+        py_batch_rc=0
+        if [ -n "$pid_action_pins" ]; then
+            _step_rc=0
+            flush_bg_step "GitHub Actions SHA pinning" "$pre_commit_tmp/action_pins" "$rc_action_pins" || _step_rc=$?
+            if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+                py_batch_rc="$_step_rc"
+            fi
+        fi
+        if [ -n "$pid_automation" ]; then
+            _step_rc=0
+            flush_bg_step "automation unit tests" "$pre_commit_tmp/automation" "$rc_automation" || _step_rc=$?
+            if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+                py_batch_rc="$_step_rc"
+            fi
+        fi
+        if [ -n "$pid_m8_lab" ]; then
+            _step_rc=0
+            flush_bg_step "M8 lab unit tests" "$pre_commit_tmp/m8_lab" "$rc_m8_lab" || _step_rc=$?
+            if [ "$py_batch_rc" -eq 0 ] && [ "$_step_rc" -ne 0 ]; then
+                py_batch_rc="$_step_rc"
+            fi
+        fi
+        if [ "$py_batch_rc" -ne 0 ]; then
+            exit "$py_batch_rc"
+        fi
+    else
+        if [ "$action_pins" = "true" ]; then
+            step "GitHub Actions SHA pinning" without_hook_git_environment "$python_bin" scripts/check-action-pins.py
+        fi
+        if [ "$automation" = "true" ]; then
+            if [ "$fail_open" = "false" ]; then
+                step "automation unit tests" run_automation_tests_for_staged_paths
+            else
+                step "automation unit tests" without_hook_git_environment "$python_bin" scripts/automation/run_tests.py
+            fi
+        fi
+        if [ "$m8_lab" = "true" ]; then
+            step "M8 lab unit tests" without_hook_git_environment "$python_bin" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
+        fi
     fi
     if [ "$binary_replay" = "true" ] && has_existing_binary_replay_files; then
         step "binary replay syntax check" run_staged_binary_replay_syntax_check
@@ -672,8 +859,18 @@ if [ "$rust" = "true" ]; then
     fi
 fi
 
+generate_deps_cargo_metadata() {
+    _out_path="$1"
+    if cargo metadata --locked --format-version 1 --all-features --offline > "$_out_path" 2>/dev/null; then
+        return 0
+    fi
+    cargo metadata --locked --format-version 1 --all-features > "$_out_path"
+}
+
 if [ "$deps" = "true" ]; then
-    step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+    deps_metadata_json="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-commit-metadata-", suffix=".json", delete=False); f.close(); print(f.name)' | tr -d '\r')"
+    step "cargo metadata (shared dependency graph)" generate_deps_cargo_metadata "$deps_metadata_json"
+    step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- --metadata-path "$deps_metadata_json" .
 fi
 
 if [ "$rust" = "true" ]; then
@@ -707,5 +904,5 @@ if [ "$deps" = "true" ]; then
         exit 1
     fi
 
-    step "cargo deny check" cargo deny --locked --all-features check
+    step "cargo deny check" cargo deny --metadata-path "$deps_metadata_json" --locked --all-features check
 fi
