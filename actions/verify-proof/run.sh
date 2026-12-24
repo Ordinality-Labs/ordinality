@@ -16,8 +16,48 @@
 #   GITHUB_STEP_SUMMARY         optional step summary markdown file
 set -euo pipefail
 
+escape_cmd_data() {
+    local s="$1"
+    local cr=$'\r'
+    local lf=$'\n'
+    s="${s//%/%25}"
+    s="${s//$cr/%0D}"
+    s="${s//$lf/%0A}"
+    printf '%s' "$s"
+}
+
+escape_cmd_property() {
+    local s="$1"
+    local cr=$'\r'
+    local lf=$'\n'
+    s="${s//%/%25}"
+    s="${s//$cr/%0D}"
+    s="${s//$lf/%0A}"
+    s="${s//:/%3A}"
+    s="${s//,/%2C}"
+    printf '%s' "$s"
+}
+
+format_markdown_code_cell() {
+    local s="$1"
+    local cr=$'\r'
+    local lf=$'\n'
+    s="${s//$cr/ }"
+    s="${s//$lf/ }"
+    s="${s//|/\\|}"
+    local fence='`'
+    while [[ "$s" == *"$fence"* ]]; do
+        fence+='`'
+    done
+    if [[ "$s" == '`'* || "$s" == *'`' || "$s" == ' '* || "$s" == *' ' ]]; then
+        printf '%s %s %s' "$fence" "$s" "$fence"
+    else
+        printf '%s%s%s' "$fence" "$s" "$fence"
+    fi
+}
+
 fail() {
-    echo "::error::$*" >&2
+    printf '::error::%s\n' "$(escape_cmd_data "$*")" >&2
     exit 1
 }
 
@@ -36,6 +76,7 @@ esac
 json_mode="${INPUT_JSON:-false}"
 cache_mode="${INPUT_CACHE:-true}"
 build_from_source="${INPUT_BUILD_FROM_SOURCE:-false}"
+verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
 repo_path="${INPUT_REPO-}"
 object_roots_raw="${INPUT_OBJECT_ROOTS-}"
 witness_trust_anchors="${INPUT_WITNESS_TRUST_ANCHORS-}"
@@ -44,6 +85,7 @@ evaluation_time="${INPUT_EVALUATION_TIME-}"
 case "$json_mode" in true | false) ;; *) fail "json must be true or false, not '$json_mode'" ;; esac
 case "$cache_mode" in true | false) ;; *) fail "cache must be true or false, not '$cache_mode'" ;; esac
 case "$build_from_source" in true | false) ;; *) fail "build-from-source must be true or false, not '$build_from_source'" ;; esac
+case "$verify_attestation" in true | false) ;; *) fail "verify-attestation must be true or false, not '$verify_attestation'" ;; esac
 
 if [ -n "$evaluation_time" ]; then
     case "$evaluation_time" in
@@ -114,6 +156,8 @@ while IFS= read -r pattern || [ -n "$pattern" ]; do
     [ "$matched" = 1 ] || fail "the pattern '$pattern' matches no regular file"
 done <<< "${INPUT_FILES-}"
 [ "${#files[@]}" -gt 0 ] || fail "the files input is empty"
+
+command -v jq >/dev/null 2>&1 || fail "required tool 'jq' is not executable on PATH: install jq before running this action"
 
 if [ "$validate_only" = true ]; then
     exit 0
@@ -212,9 +256,11 @@ for f in "${files[@]}"; do
         fi
     else
         if [ "$rc" -eq 0 ]; then
-            echo "accepted: $f"
+            printf 'accepted: %s\n' "$(escape_cmd_data "$f")"
         else
-            echo "::error file=$f::proof verification $file_status (exit $rc): $f" >&2
+            printf '::error file=%s::%s\n' \
+                "$(escape_cmd_property "$f")" \
+                "$(escape_cmd_data "proof verification $file_status (exit $rc): $f")" >&2
             if [ -s "$err_file" ]; then
                 cat "$err_file" >&2
             elif [ -s "$out_file" ]; then
@@ -223,7 +269,7 @@ for f in "${files[@]}"; do
         fi
     fi
 
-    summary_rows+=("| \`$f\` | **$file_status** | \`$rc\` |")
+    summary_rows+=("| $(format_markdown_code_cell "$f") | **$file_status** | \`$rc\` |")
 done
 
 overall_status="accepted"

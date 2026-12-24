@@ -3,26 +3,29 @@ use std::sync::Arc;
 use super::*;
 use crate::clock::{Clock, FixedClock};
 use crate::crypto::{KeyPair, Signature};
-use crate::error::DelegationError;
-use crate::identity::MAX_DELEGATION_MS;
-use crate::log::{ActionLog, LogConfig, LogKind, LogStorage, MemoryLogStorage};
+use crate::encoding::Canonical;
+use crate::error::{DelegationError, SigError};
+use crate::identity::{KeyState, MAX_DELEGATION_MS};
+use crate::log::{ActionLog, LogConfig, LogKind, LogStorage, MemoryLogStorage, ServerEnvelope};
+use crate::merkle::MerkleTree;
 use crate::record::{
-    ActionRecord, ActionScope, ActionType, ApproverRole, DelegationScope, IdentityChange, Signable,
+    ActionRecord, ActionScope, ActionType, ApproverRole, DelegationRecord, DelegationScope,
+    IdentityChange, Signable,
 };
 
 const P: Profile = Profile::Default;
-const ALG: HashAlgorithm = HashAlgorithm::Sha384;
-const T0: u64 = 1_000_000;
+pub(super) const ALG: HashAlgorithm = HashAlgorithm::Sha384;
+pub(super) const T0: u64 = 1_000_000;
 
-fn key() -> KeyPair {
+pub(super) fn key() -> KeyPair {
     KeyPair::generate(P).unwrap()
 }
 
-fn signed<T: Signable>(rec: &T, k: &KeyPair) -> SignedRecord<T> {
+pub(super) fn signed<T: Signable>(rec: &T, k: &KeyPair) -> SignedRecord<T> {
     SignedRecord::sign(rec, k, P).unwrap()
 }
 
-fn verifier() -> Verifier {
+pub(super) fn verifier() -> Verifier {
     Verifier::new(P, ALG)
 }
 
@@ -47,11 +50,16 @@ fn open(kind: LogKind) -> (ActionLog<MemoryLogStorage>, Arc<FixedClock>) {
 
 use crate::test_helpers::{approval, identity_rec};
 
-fn entries<S: LogStorage>(log: &ActionLog<S>) -> Vec<StoredEntry> {
+pub(super) fn entries<S: LogStorage>(log: &ActionLog<S>) -> Vec<StoredEntry> {
     (0..log.len()).map(|i| log.get(i).unwrap()).collect()
 }
 
-fn action(actor: KeyId, delegation: Option<Vec<u8>>, path: &[u8], t: u64) -> ActionRecord {
+pub(super) fn action(
+    actor: KeyId,
+    delegation: Option<Vec<u8>>,
+    path: &[u8],
+    t: u64,
+) -> ActionRecord {
     ActionRecord {
         action_type: ActionType::Land,
         actor,
@@ -94,7 +102,7 @@ fn delegation(delegator: &KeyPair, agent: &KeyPair, length: u64) -> DelegationRe
 /// Stored entries for `items` (payload, signature, server time,
 /// Identity_Position) with envelopes that chain correctly, as a log owner
 /// who skipped the append checks would write them.
-fn chained(items: &[(Vec<u8>, Signature, u64, u64)]) -> Vec<StoredEntry> {
+pub(super) fn chained(items: &[(Vec<u8>, Signature, u64, u64)]) -> Vec<StoredEntry> {
     let mut prev = ALG.zero();
     let mut out = Vec::new();
     for (i, (payload, signature, server_time, identity_position)) in items.iter().enumerate() {
@@ -119,12 +127,16 @@ fn chained(items: &[(Vec<u8>, Signature, u64, u64)]) -> Vec<StoredEntry> {
     out
 }
 
-fn item<T>(s: &SignedRecord<T>, t: u64, position: u64) -> (Vec<u8>, Signature, u64, u64) {
+pub(super) fn item<T>(
+    s: &SignedRecord<T>,
+    t: u64,
+    position: u64,
+) -> (Vec<u8>, Signature, u64, u64) {
     (s.payload.clone(), s.signature.clone(), t, position)
 }
 
 /// Entries re-read as (payload, signature, server time, Identity_Position).
-fn items(entries: &[StoredEntry]) -> Vec<(Vec<u8>, Signature, u64, u64)> {
+pub(super) fn items(entries: &[StoredEntry]) -> Vec<(Vec<u8>, Signature, u64, u64)> {
     entries
         .iter()
         .map(|e| {
@@ -140,16 +152,16 @@ fn items(entries: &[StoredEntry]) -> Vec<(Vec<u8>, Signature, u64, u64)> {
 }
 
 /// An identity log with two admins (threshold 2) and alice enrolled at index 0.
-struct World {
-    identity: ActionLog<MemoryLogStorage>,
-    policy: RecoveryPolicy,
-    alice: KeyPair,
+pub(super) struct World {
+    pub(super) identity: ActionLog<MemoryLogStorage>,
+    pub(super) policy: RecoveryPolicy,
+    pub(super) alice: KeyPair,
     admins: [KeyPair; 2],
     /// The identity log's clock.
     clock: Arc<FixedClock>,
 }
 
-fn world() -> World {
+pub(super) fn world() -> World {
     let admins = [key(), key()];
     let policy = RecoveryPolicy::new(
         &[admins[0].public().clone(), admins[1].public().clone()],
@@ -182,18 +194,18 @@ fn world() -> World {
 }
 
 impl World {
-    fn append<T>(&mut self, s: &SignedRecord<T>) -> ServerEnvelope {
+    pub(super) fn append<T>(&mut self, s: &SignedRecord<T>) -> ServerEnvelope {
         self.identity
             .append(&s.payload, &s.signature, &KeyStateModel::new(), 0)
             .unwrap()
     }
 
-    fn model(&self) -> &KeyStateModel {
+    pub(super) fn model(&self) -> &KeyStateModel {
         self.identity.key_state_model().unwrap()
     }
 }
 
-fn failure(report: &LogVerificationReport) -> (u64, &VerifyFailure) {
+pub(super) fn failure(report: &LogVerificationReport) -> (u64, &VerifyFailure) {
     let (i, f) = report.first_failure.as_ref().expect("a failure");
     (*i, f)
 }
@@ -822,7 +834,7 @@ fn the_first_local_operation_has_a_zero_previous_hash() {
     ));
 }
 
-fn corrupt_sig(sig: &Signature) -> Signature {
+pub(super) fn corrupt_sig(sig: &Signature) -> Signature {
     let mut bytes = sig.bytes().to_vec();
     bytes[3] ^= 1;
     Signature::new(sig.alg(), bytes)

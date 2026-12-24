@@ -1,6 +1,6 @@
 # Ordinality `verify-proof` GitHub Action
 
-Verifies portable Ordinality `.ocp` proof bundles offline in GitHub Actions using `ord proof verify`. On `ubuntu-latest`, it downloads and SHA-256 verifies the matching `v0.1.0-preview.N` Linux binary before execution, and falls back to building `pqvcs-cli` (`ord`) from this repository's own source (`cargo build --release --locked -p pqvcs-cli --bin ord`) when running from an untagged commit, when no matching preview asset exists, or when `build-from-source: "true"` is set.
+Verifies portable Ordinality `.ocp` proof bundles offline in GitHub Actions using `ord proof verify`. By default, it downloads and verifies a prebuilt `ord` binary (`v0.1.0-preview.N` preview archives verified against `SHA256SUMS.txt` or standard GitHub Release archives verified against `SHA256SUMS` and GitHub build provenance attestation via `gh attestation verify`), and runs verification offline without compiling Rust crates. Set `build-from-source: "true"` to compile `pqvcs-cli` (`ord`) from this repository's own source (`cargo build --release --locked -p pqvcs-cli --bin ord`) on forks or unreleased commits.
 
 > **Early developer preview.** Ordinality is a local-first early developer preview with no server, no daemon, no multi-user landing service, no numbered stable release, and no GitHub Marketplace listings. Preview prereleases (`v0.1.0-preview.N`) ship checksummed Linux and Windows binaries, while file formats remain drafts and not frozen, Git author and committer identities remain unverified claims, and neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. No FIPS-validated build, hardware-backed keys, or cryptographic certification is offered.
 
@@ -45,8 +45,11 @@ Pin this action—and every external action in your workflow—to a full 40-char
 | `witness-trust-anchors` | empty | Optional path to a pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`). |
 | `evaluation-time` | empty | Optional logical evaluation time in milliseconds for warrant predicates (`--evaluation-time`). |
 | `json` | `false` | `true` prints the raw `ord proof verify --json` output for each file to step logs; `false` prints a concise status line per file. |
-| `cache` | `true` | `true` caches the compiled `ord` release binary (and, if not already installed, the pinned Rust toolchain) using SHA-pinned `actions/cache` during source-build fallback. Set to `false` to disable caching during source builds. |
-| `build-from-source` | `false` | `true` skips preview binary download and compiles `ord` from source with the pinned Rust `1.100.1` toolchain. |
+| `version` | empty | Ordinality release tag to download (for example `v0.1.0` or `latest`). Empty uses this action's semver tag ref when present, else `latest`. |
+| `build-from-source` | `false` | `true` compiles `ord` from this repository's source with the pinned Rust `1.100.1` toolchain instead of downloading a prebuilt GitHub Release binary (useful for forks or unreleased commits). |
+| `verify-attestation` | `true` | `true` verifies the downloaded release archive's GitHub build provenance attestation via `gh attestation verify`. |
+| `token` | `${{ github.token }}` | GitHub token used when verifying build provenance attestations via `gh`. |
+| `cache` | `true` | `true` caches the compiled `ord` release binary (and, if not already installed, the pinned Rust toolchain) using SHA-pinned `actions/cache` when `build-from-source: "true"`. |
 
 ## Outputs
 
@@ -60,9 +63,9 @@ The action also writes a Markdown summary table with per-file verification statu
 
 ## What it does
 
-1. Validates all inputs (`files`, `repo`, `object-roots`, `witness-trust-anchors`, `evaluation-time`, `json`, `cache`, `build-from-source`) before downloading or building, failing immediately if any check fails.
-2. On `ubuntu-latest`, when `build-from-source: "false"` (default) and a matching `v0.1.0-preview.N` prerelease asset exists, downloads the Linux archive and `SHA256SUMS.txt`, strictly verifies the SHA-256 digest before extraction (aborting immediately on any mismatch), and runs the verified `ord` binary without installing Rust.
-3. When `build-from-source: "true"`, on an untagged commit, or when no matching preview asset exists, falls back to building `ord` (`cargo build --release --locked -p pqvcs-cli --bin ord`). When `cache: "true"` (default), restores and saves the compiled `ord` release binary and pinned Rust toolchain via SHA-pinned `actions/cache` so repeat fallback runs skip cold Rust compilation.
+1. Validates all inputs and required tools (`files`, `repo`, `object-roots`, `witness-trust-anchors`, `evaluation-time`, `json`, `cache`, `build-from-source`, `verify-attestation`, and `jq` on `PATH`) before downloading or building, failing immediately if any check fails.
+2. By default (`build-from-source: "false"`), downloads the matching `ord` archive from GitHub Releases (supporting `v0.1.0-preview.N` preview archives verified against `SHA256SUMS.txt` or standard release archives verified against `SHA256SUMS` and GitHub build provenance attestation), fails closed on any checksum or attestation mismatch, and extracts `ord` without invoking `cargo build`.
+3. When `build-from-source: "true"`, restores the compiled `ord` release binary (when `cache: "true"`, keyed by `runner.os`, `runner.arch`, `rust-toolchain.toml`, `Cargo.lock`, and the `pqvcs-cli` transitive workspace crate source hashes, and restores the pinned Rust toolchain only when the binary cache misses and the toolchain is not already installed) or compiles `ord` (`cargo build --release --locked -p pqvcs-cli --bin ord`) and saves the cache.
 4. Runs `ord proof verify --json` offline against every matched `.ocp` file (without network access and without taking a repository write lock), records outputs and the step summary, and fails the step on exit codes `1` (refused/malformed), `2` (incomplete proof or usage error), or `74` (I/O error).
 
 ## Permissions

@@ -1,4 +1,4 @@
-use crate::common::{b, fill_id as typed, list};
+use crate::common::{b, list};
 // Feature: m4-server-core, Property AT-C18: HTTP proof export parity is established by independently verified closure, hashes, interruption behavior and exact retry bytes, not by returned HTTP status alone.
 
 use aws_lc_rs::digest;
@@ -43,8 +43,8 @@ fn selector(kind: SubjectKind, profile: Profile) -> HttpExportSelector {
     HttpExportSelector {
         subject_kind: kind,
         repo: [0xa0; 16],
-        subject: capsule_id(&typed(0x10)),
-        result: capsule_id(&typed(0x11)),
+        subject: capsule_id(&TypedId::sha384_filled(0x10)),
+        result: capsule_id(&TypedId::sha384_filled(0x11)),
         seq: 41,
         index: 6,
         profile,
@@ -136,7 +136,7 @@ fn fixture(kind: SubjectKind, profile: Profile) -> ExportFixture {
     let preimage = PreimageItem {
         seq: selector.seq,
         form: PreimageForm::PbClosure,
-        subject: typed(0x71),
+        subject: TypedId::sha384_filled(0x71),
         payload: closure_payload,
         envelope: Vec::new(),
         packages: Vec::new(),

@@ -64,11 +64,11 @@ pub fn binary() -> PathBuf {
 
 /// Isolated `ord` execution environment with dedicated device and signing key
 /// directories and a scratch working tree.
-pub struct Sor {
+pub struct OrdHarness {
     dir: TestDir,
 }
 
-impl Sor {
+impl OrdHarness {
     pub fn new(name: &str) -> Self {
         let dir = TestDir::new(name);
         for sub in ["device-keys", "sign-keys", "work"] {
@@ -120,18 +120,18 @@ pub mod git {
 
     /// Isolates Git configuration for a Git command or an `ord` command that
     /// invokes Git.
-    pub fn isolate_git(command: &mut Command, sor: &Sor) {
+    pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
         command
-            .env("HOME", sor.dir())
-            .env("USERPROFILE", sor.dir())
-            .env("XDG_CONFIG_HOME", sor.dir().join(".config"))
+            .env("HOME", ord.dir())
+            .env("USERPROFILE", ord.dir())
+            .env("XDG_CONFIG_HOME", ord.dir().join(".config"))
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_ATTR_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("LC_ALL", "C")
-            .env("GIT_AUTHOR_NAME", "Sor Test Author")
+            .env("GIT_AUTHOR_NAME", "Ord Test Author")
             .env("GIT_AUTHOR_EMAIL", "author@ord.invalid")
-            .env("GIT_COMMITTER_NAME", "Sor Test Committer")
+            .env("GIT_COMMITTER_NAME", "Ord Test Committer")
             .env("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
         for variable in [
             "GIT_DIR",
@@ -161,20 +161,20 @@ pub mod git {
         }
     }
 
-    fn run_git(sor: &Sor, args: &[&str]) -> Output {
+    fn run_git(ord: &OrdHarness, args: &[&str]) -> Output {
         let mut command = Command::new("git");
-        command.current_dir(sor.work()).args(args);
-        isolate_git(&mut command, sor);
+        command.current_dir(ord.work()).args(args);
+        isolate_git(&mut command, ord);
         command.output().expect("run Git in the scratch repository")
     }
 
     /// Initializes the scratch Git repository and sets its local `core.autocrlf`.
-    pub fn init_git(sor: &Sor, autocrlf: &str) {
+    pub fn init_git(ord: &OrdHarness, autocrlf: &str) {
         for args in [
             &["init", "--quiet", "--template=", "-b", "main"][..],
             &["config", "--local", "core.autocrlf", autocrlf],
         ] {
-            let out = run_git(sor, args);
+            let out = run_git(ord, args);
             assert!(out.status.success(), "git {args:?}: {out:?}");
         }
     }
