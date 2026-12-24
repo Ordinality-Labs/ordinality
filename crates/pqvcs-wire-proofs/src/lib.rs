@@ -20,6 +20,7 @@
 #![warn(missing_docs, missing_debug_implementations)]
 
 pub mod change_proof;
+mod change_proof_decode;
 mod change_proof_verify;
 pub mod offline_bundle;
 pub mod proof_composition;
