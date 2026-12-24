@@ -8,7 +8,7 @@ Checks:
      - Zero legacy naming mentions.
      - Zero unsupported compliance claims.
      - Zero decorative clutter patterns (gradients, box-shadow, backdrop-filter, animations, emojis).
-     - 100% (5/5) core view prototype coverage across `ord` workflows.
+     - 100% (10/10) core view prototype coverage across all `ord` CLI workflow families.
      - Baseline accessibility landmarks and semantic attributes.
 
 Usage:
@@ -139,6 +139,11 @@ CORE_VIEWS = (
     ("conflict-resolver", 'data-view-panel="conflict-resolver"'),
     ("offline-proofs", 'data-view-panel="offline-proofs"'),
     ("git-bridge", 'data-view-panel="git-bridge"'),
+    ("rehearsal-matrix", 'data-view-panel="rehearsal-matrix"'),
+    ("agent-guardrails", 'data-view-panel="agent-guardrails"'),
+    ("op-diff-evolog", 'data-view-panel="op-diff-evolog"'),
+    ("key-trust-blame", 'data-view-panel="key-trust-blame"'),
+    ("hosted-policy-gates", 'data-view-panel="hosted-policy-gates"'),
     ("cli-command-drawer", 'id="cli-drawer"'),
 )
 

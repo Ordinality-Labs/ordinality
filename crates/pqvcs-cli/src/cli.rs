@@ -144,9 +144,10 @@ EXAMPLES
 /// Local-first signed, undoable version control with Git colocation,
 /// coding-agent attribution, and offline proof verification.
 ///
-/// Early developer preview: runs entirely locally with no remote server
-/// or daemon. Every change is recorded as a signed operation, and
-/// `ord undo` takes it back.
+/// Early developer preview: runs locally with no remote server or daemon,
+/// contacting the network only for `ord git fetch`, `ord git push`, and
+/// `ord rehearse --github`. Every change is recorded as a signed operation,
+/// and `ord undo` takes it back.
 #[derive(Debug, Parser)]
 #[command(
     name = "ord",
@@ -249,7 +250,7 @@ enum Command {
     /// These subcommands manage local pins and policy state and never contact a remote host.
     #[command(subcommand)]
     Hosted(Box<HostedCommand>),
-    /// Set up or sync a colocated Git repository.
+    /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
     Git(GitCommand),
     /// Inspect files at any revision without modifying the working copy.

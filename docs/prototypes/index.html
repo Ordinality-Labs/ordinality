@@ -19,6 +19,11 @@
           <button type="button" class="nav-tab" data-view="conflict-resolver" aria-current="page">Conflict Resolver</button>
           <button type="button" class="nav-tab" data-view="offline-proofs">Offline Proofs</button>
           <button type="button" class="nav-tab" data-view="git-bridge">Git Bridge</button>
+          <button type="button" class="nav-tab" data-view="rehearsal-matrix">Rehearsal Matrix</button>
+          <button type="button" class="nav-tab" data-view="agent-guardrails">Agent Guardrails</button>
+          <button type="button" class="nav-tab" data-view="op-diff-evolog">Op Diff &amp; Evolog</button>
+          <button type="button" class="nav-tab" data-view="key-trust-blame">Key Trust &amp; Blame</button>
+          <button type="button" class="nav-tab" data-view="hosted-policy-gates">Hosted Policy</button>
         </nav>
       </div>
       <div class="topbar-right wb-topbar-group">
@@ -195,6 +200,10 @@
                     <div class="stat-box-val" id="bridge-drift-count">0 drift</div>
                   </div>
                 </div>
+                <div class="drift-controls-row">
+                  <button type="button" class="btn btn-sm drift-toggle-btn" id="simulate-drift-btn" aria-pressed="false">Simulate Drift</button>
+                  <button type="button" class="btn btn-sm" id="resolve-drift-btn">Resolve Drift</button>
+                </div>
               </div>
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
@@ -214,33 +223,51 @@
               </div>
             </aside>
 
-            <!-- 2. Center Parked & Diverged Revisions Table -->
-            <section class="card" aria-label="Parked and Diverged Revisions">
-              <div class="card-header">
-                <div class="file-header-left">
-                  <h2 class="panel-heading">Parked &amp; Diverged Revisions</h2>
-                  <span class="badge" id="bridge-revisions-count">3 revisions</span>
+            <!-- 2. Center Parked & Diverged Revisions Table + Unified Tree Diff -->
+            <div class="bridge-center-col">
+              <section class="card" aria-label="Parked and Diverged Revisions">
+                <div class="card-header">
+                  <div class="file-header-left">
+                    <h2 class="panel-heading">Parked &amp; Diverged Revisions</h2>
+                    <span class="badge" id="bridge-revisions-count">3 revisions</span>
+                  </div>
+                  <div id="bridge-filter-slot">
+                    <span class="mono text-muted" style="font-size: 11px;">ord git mapping</span>
+                  </div>
                 </div>
-                <span class="mono text-muted" style="font-size: 11px;">ord log --bridge</span>
-              </div>
-              <div class="wb-2d-scroll" style="overflow-x: auto;">
-                <table class="data-table">
-                  <thead>
-                    <tr>
-                      <th>Change ID</th>
-                      <th>Git Commit SHA</th>
-                      <th>Status</th>
-                      <th class="text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody id="bridge-revisions-tbody"></tbody>
-                </table>
-              </div>
-              <div class="card-footer">
-                <span id="bridge-table-summary">Showing 3 of 3 tracked bridge revisions</span>
-                <span>Click any row to inspect tree &amp; ref state</span>
-              </div>
-            </section>
+                <div class="wb-2d-scroll" style="overflow-x: auto;">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Change ID</th>
+                        <th>Git Commit SHA</th>
+                        <th>Status</th>
+                        <th class="text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="bridge-revisions-tbody"></tbody>
+                  </table>
+                </div>
+                <div class="card-footer">
+                  <span id="bridge-table-summary">Showing 3 of 3 tracked bridge revisions</span>
+                  <span>Click any row to inspect tree &amp; ref state</span>
+                </div>
+              </section>
+
+              <section class="card" id="bridge-diff-card" aria-label="Unified Tree Diff">
+                <div class="card-header">
+                  <h2 class="panel-heading">Unified Tree Diff</h2>
+                  <span class="mono text-muted" style="font-size: 11px;" id="bridge-diff-meta">ord diff · ord-change-7c1b</span>
+                </div>
+                <div class="bridge-diff-tabs" id="bridge-diff-tabs" role="tablist" aria-label="Affected files in revision"></div>
+                <div class="bridge-diff-drift-banner" id="bridge-diff-drift-banner" hidden></div>
+                <div class="bridge-diff-subheader" id="bridge-diff-subheader">
+                  <span class="bridge-diff-tree-label" id="bridge-diff-git-label">--- .git tree 9f2e10a4c8b1</span>
+                  <span class="bridge-diff-tree-label is-focused-tree" id="bridge-diff-ord-label">+++ .ord tree 4c8b19f2e10a</span>
+                </div>
+                <div class="bridge-diff-body" id="bridge-diff-body" tabindex="0" role="region" aria-label="Unified tree diff" data-focus-side="ord"></div>
+              </section>
+            </div>
 
             <!-- 3. Right Side-by-Side Ref & Tree Inspector (420px) -->
             <aside class="card" aria-label="Ref and Tree Inspector">
@@ -254,22 +281,22 @@
               <div class="card-section">
                 <div class="section-label mb-2">.GIT VS .ORD TREE COMPARISON</div>
                 <div class="stat-grid-2">
-                  <div class="tree-card">
+                  <button type="button" class="tree-card tree-card-btn" id="tree-card-git" data-tree-side="git" aria-pressed="false">
                     <div class="tree-card-head">
-                      <span style="font-weight: 500;">.git tree</span>
+                      <span class="tree-card-title">.git tree</span>
                       <span class="text-muted">HEAD</span>
                     </div>
                     <div class="tree-hash text-muted" id="git-tree-hash">tree 9f2e10a4c8b1</div>
                     <div class="tree-ref" id="git-tree-ref">refs/heads/main</div>
-                  </div>
-                  <div class="tree-card">
+                  </button>
+                  <button type="button" class="tree-card tree-card-btn is-active" id="tree-card-ord" data-tree-side="ord" aria-pressed="true">
                     <div class="tree-card-head">
-                      <span class="text-accent" style="font-weight: 500;">.ord tree</span>
+                      <span class="tree-card-title text-accent">.ord tree</span>
                       <span class="text-muted">working</span>
                     </div>
                     <div class="tree-hash" id="ord-tree-hash">tree 4c8b19f2e10a</div>
                     <div class="tree-ref" id="ord-tree-ref">refs/ord/heads/main</div>
-                  </div>
+                  </button>
                 </div>
               </div>
               <div class="card-section">
@@ -281,11 +308,11 @@
               </div>
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 6px; border-bottom: none;">
-                  <span class="section-label" id="inspector-preview-label">DRY-RUN PREVIEW</span>
+                  <span class="section-label" id="inspector-preview-label">CLI SYNC PREVIEW</span>
                   <span class="mono text-muted" style="font-size: 11px;">ord git sync</span>
                 </div>
                 <div class="dry-run-box">
-                  <div class="dry-run-cmd" id="dry-run-cmd">$ ord git sync --dry-run</div>
+                  <div class="dry-run-cmd" id="dry-run-cmd">$ ord git push --dry-run origin main</div>
                   <div class="dry-run-out" id="dry-run-output"></div>
                 </div>
                 <div class="action-row-end">
@@ -323,16 +350,42 @@
                   <h2 class="panel-heading" id="proof-detail-title">pcc_8f2a9c41</h2>
                   <span class="code-chip">ord proof verify --offline</span>
                 </div>
-                <span class="badge badge-accent badge-mono" id="proof-detail-verdict">VERIFIED (OFFLINE)</span>
+                <span class="badge badge-accent badge-mono" id="proof-detail-verdict">ACCEPTED (EXIT 0)</span>
               </div>
               <div class="kv-table" id="proof-detail-meta"></div>
+
+              <!-- Fault & Tamper Simulator Toolbar -->
+              <div class="card-section fault-simulator-bar" id="proof-fault-simulator" aria-label="Fault and Tamper Simulator">
+                <div class="fault-simulator-head">
+                  <span class="section-label">FAULT SIMULATOR</span>
+                  <button type="button" class="link-btn" id="reset-faults-btn">Reset</button>
+                </div>
+                <div class="fault-chip-group" role="group" aria-label="Simulated verification faults">
+                  <button type="button" class="fault-chip" data-fault="digest" aria-pressed="false">Corrupt BLAKE3 digest</button>
+                  <button type="button" class="fault-chip" data-fault="signer" aria-pressed="false">Untrusted signer</button>
+                  <button type="button" class="fault-chip" data-fault="scope" aria-pressed="false">Out-of-scope path</button>
+                  <button type="button" class="fault-chip" data-fault="parent" aria-pressed="false">Missing parent object</button>
+                </div>
+              </div>
+
+              <!-- Live Warrant Scope Path Tester -->
+              <div class="card-section warrant-tester-bar" id="warrant-scope-tester" aria-label="Warrant Scope Path Tester">
+                <div class="warrant-tester-row">
+                  <label class="section-label" for="scope-path-input">WARRANT SCOPE TESTER</label>
+                  <input type="text" class="warrant-input" id="scope-path-input" placeholder="e.g. src/auth/token.rs" aria-label="Test file path against warrant scope">
+                  <button type="button" class="btn btn-sm" id="test-path-btn">Test Path</button>
+                </div>
+                <div class="warrant-result" id="scope-test-result" role="status" aria-live="polite"></div>
+              </div>
+
+              <!-- Verification Checklist -->
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
                   <span class="section-label">VERIFICATION CHECKLIST</span>
                   <button type="button" class="btn btn-sm btn-primary" id="rerun-proof-verify-btn">Re-verify Offline</button>
                 </div>
                 <div id="proof-checks-list"></div>
-                <div class="save-feedback" id="proof-verify-feedback" aria-live="polite"></div>
+                <div class="save-feedback" id="proof-verify-feedback" role="status" aria-live="polite"></div>
               </div>
             </section>
 
@@ -343,7 +396,11 @@
                 <span class="mono text-muted" style="font-size: 11px;">ord proof show --json</span>
               </div>
               <div class="card-section">
-                <pre class="json-viewer" id="proof-json-viewer"></pre>
+                <div class="diagnostic-banner" id="proof-diagnostic-banner">
+                  <span class="mono">diagnosticOnly: true</span>
+                  <span>Unverified until <code class="mono">ord proof verify --offline</code> runs</span>
+                </div>
+                <div class="json-viewer" id="proof-json-viewer" role="region" aria-label="Diagnostic JSON projection" tabindex="0"></div>
               </div>
               <div class="card-footer">
                 <span>Draft schema (not frozen)</span>
@@ -432,6 +489,371 @@
                   <button type="button" class="btn btn-primary" id="log-undo-preview-btn">Preview ord undo</button>
                 </div>
                 <div class="save-feedback" id="log-undo-feedback" aria-live="polite"></div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: Multi-Candidate Rehearsal Matrix (ord rehearse inventory / pairs) -->
+      <section class="view-panel" id="view-rehearsal-matrix" data-view-panel="rehearsal-matrix" aria-label="Multi-Candidate Rehearsal Matrix">
+        <div class="workbench-container">
+          <div class="rehearsal-grid wb-grid">
+            <!-- Left 220px Candidate Rail -->
+            <aside class="card" aria-label="Rehearsal Candidate Inventory">
+              <div class="card-header">
+                <h2 class="section-label" id="rehearsal-candidates-heading">CANDIDATES · 4 local</h2>
+                <button type="button" class="btn btn-sm" id="rehearsal-refresh-inventory-btn">Inventory</button>
+              </div>
+              <ul class="candidate-list" id="rehearsal-candidate-list"></ul>
+              <div class="card-section">
+                <div class="inline-controls" style="justify-content: space-between;">
+                  <label class="section-label" for="rehearsal-base-select">BASE</label>
+                  <select id="rehearsal-base-select" class="compact-select" aria-label="Rehearsal base revision">
+                    <option value="main">main</option>
+                    <option value="release/1.4">release/1.4</option>
+                  </select>
+                </div>
+              </div>
+              <div class="card-footer">
+                <span class="mono" id="rehearsal-cap-summary" style="font-size: 11px;">Base: main · Cap: 12 / 64 MiB</span>
+              </div>
+            </aside>
+
+            <!-- Center Pairwise Compatibility Matrix -->
+            <section class="card" aria-label="Pairwise Rehearsal Matrix">
+              <div class="card-header">
+                <div class="file-header-left">
+                  <h2 class="section-label">PAIRWISE REHEARSAL MATRIX</h2>
+                  <span class="code-chip">ord rehearse pairs --json</span>
+                </div>
+                <span class="mono text-muted" id="rehearsal-matrix-dims" style="font-size: 11px;">3 × 3 active</span>
+              </div>
+              <div class="matrix-wrap wb-2d-scroll" tabindex="0" role="region" aria-label="Pairwise compatibility matrix grid">
+                <table class="matrix-table" id="rehearsal-matrix-table"></table>
+              </div>
+              <div class="card-footer">
+                <span id="rehearsal-matrix-summary">Read-only in-memory merge rehearsal (0 objects written)</span>
+                <span class="mono">pqvcs/rehearsal/v1</span>
+              </div>
+            </section>
+
+            <!-- Right Pair Inspector -->
+            <aside class="card" aria-label="Pair Conflict Inspector">
+              <div class="card-header">
+                <h2 class="section-label" id="rehearsal-inspector-title">PAIR INSPECTOR · #4091 × #4093</h2>
+                <span class="badge badge-danger" id="rehearsal-inspector-badge">1 conflict</span>
+              </div>
+              <div class="card-section" id="rehearsal-inspector-body"></div>
+              <div class="card-section">
+                <div class="kv-table" style="border-bottom: none;" id="rehearsal-overlay-stats"></div>
+              </div>
+              <div class="card-section">
+                <div class="action-row-end" style="margin-top: 0;">
+                  <button type="button" class="btn btn-primary" id="rehearsal-open-resolver-btn">Open in Conflict Resolver</button>
+                  <button type="button" class="btn" id="rehearsal-copy-cmd-btn">Copy ord Command</button>
+                </div>
+                <div class="save-feedback" id="rehearsal-feedback" aria-live="polite"></div>
+              </div>
+            </aside>
+          </div>
+
+          <!-- Bottom CLI JSON Output Strip -->
+          <div class="rehearsal-cli-strip" aria-label="Rehearsal CLI JSON Output">
+            <div class="cli-strip-head">
+              <div class="file-header-left">
+                <span class="section-label">CLI COMMAND OUTPUT</span>
+                <span class="mono text-accent" id="rehearsal-cli-cmd" style="font-size: 11px;">$ ord rehearse pairs --base main --json</span>
+              </div>
+              <span class="mono badge badge-ok">exit 0</span>
+            </div>
+            <pre class="cli-strip-json" id="rehearsal-cli-json" tabindex="0" aria-label="Rehearsal JSON output"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 6: Agent Guardrails (ord agent list / show / diff / policy / close) -->
+      <section class="view-panel" id="view-agent-guardrails" data-view-panel="agent-guardrails" aria-label="Agent Guardrails and Run Audit">
+        <div class="workbench-container">
+          <div class="agent-grid wb-grid">
+            <!-- Left Filterable Run Rail -->
+            <aside class="card" aria-label="Agent Runs List">
+              <div class="card-header">
+                <h2 class="panel-heading">Agent Runs</h2>
+                <span class="mono text-muted" style="font-size: 11px;">ord agent list</span>
+              </div>
+              <div class="card-section">
+                <div class="section-label mb-2">FILTER BY STATUS</div>
+                <div class="status-filter-row" id="agent-status-filters">
+                  <button type="button" class="status-chip-btn is-active" data-run-status="all">All</button>
+                  <button type="button" class="status-chip-btn" data-run-status="active">active</button>
+                  <button type="button" class="status-chip-btn" data-run-status="ended">ended</button>
+                  <button type="button" class="status-chip-btn" data-run-status="closed">closed</button>
+                  <button type="button" class="status-chip-btn" data-run-status="dead">dead</button>
+                </div>
+              </div>
+              <ul class="queue-list" id="agent-run-list"></ul>
+              <div class="card-footer">
+                <span id="agent-run-count">4 runs</span>
+                <span class="mono">ordinality.cli.v1</span>
+              </div>
+            </aside>
+
+            <!-- Center Run Diff & File-Stat Pane -->
+            <section class="card" aria-label="Agent Run Diff and File Stats">
+              <div class="card-header">
+                <div class="file-header-left">
+                  <h2 class="panel-heading" id="agent-detail-heading">dc1b867b · local:coder</h2>
+                  <span class="badge badge-accent" id="agent-detail-status">active</span>
+                </div>
+                <div class="inline-controls">
+                  <button type="button" class="btn btn-sm btn-primary" id="agent-mode-diff-btn" data-agent-pane="diff">Unified Diff</button>
+                  <button type="button" class="btn btn-sm" id="agent-mode-stat-btn" data-agent-pane="stat">File Stat</button>
+                </div>
+              </div>
+              <div class="kv-table" id="agent-detail-meta"></div>
+              <div class="card-section">
+                <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
+                  <span class="section-label" id="agent-pane-label">UNIFIED DIFF</span>
+                  <span class="code-chip" id="agent-pane-cmd">ord agent diff dc1b867b --json</span>
+                </div>
+                <div id="agent-pane-body"></div>
+              </div>
+            </section>
+
+            <!-- Right Layered Policy Inspector & Dead-Run Close -->
+            <aside class="card" aria-label="Layered Agent Policy Inspector">
+              <div class="card-header">
+                <h2 class="panel-heading">Effective Guardrails</h2>
+                <span class="mono text-muted" style="font-size: 11px;">ord agent policy</span>
+              </div>
+              <div class="card-section">
+                <div class="inline-controls" style="justify-content: space-between;">
+                  <label class="section-label" for="agent-profile-select">PROFILE</label>
+                  <select id="agent-profile-select" class="compact-select" aria-label="Agent guardrail profile">
+                    <option value="default">(default)</option>
+                    <option value="strict-auth">strict-auth</option>
+                  </select>
+                </div>
+              </div>
+              <div class="kv-table" id="agent-policy-meta"></div>
+              <div class="card-section">
+                <div class="section-label mb-2">DENY PATH RULES (ADDITIVE)</div>
+                <div id="agent-policy-denies"></div>
+              </div>
+              <div class="card-section">
+                <button type="button" class="btn btn-primary btn-full" id="agent-close-dead-btn">Close Dead Run (ord agent close)</button>
+                <div class="save-feedback" id="agent-action-feedback" aria-live="polite"></div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 7: Op Diff and Evolog (ord op log / diff --stat / evolog / redo) -->
+      <section class="view-panel" id="view-op-diff-evolog" data-view-panel="op-diff-evolog" aria-label="Operation Diff and Change Evolution">
+        <div class="workbench-container">
+          <div class="opdiff-grid wb-grid">
+            <!-- Left Operation Log Rail -->
+            <aside class="card" aria-label="Signed Operation Log">
+              <div class="card-header">
+                <h2 class="panel-heading">Operation Log</h2>
+                <span class="mono text-muted" style="font-size: 11px;">ord op log</span>
+              </div>
+              <ul class="queue-list" id="opdiff-op-list"></ul>
+              <div class="card-section">
+                <div class="notice-bar">
+                  Read-only inspection of <code class="mono">.ord/ops</code>. No working-copy snapshot is created.
+                </div>
+              </div>
+            </aside>
+
+            <!-- Center Cross-Operation Diff & Redo Pane -->
+            <section class="card" aria-label="Cross-Operation State Diff">
+              <div class="card-header">
+                <div class="file-header-left">
+                  <h2 class="panel-heading">Op State Diff</h2>
+                  <span class="code-chip">ord op diff --stat</span>
+                </div>
+                <div class="inline-controls">
+                  <select id="opdiff-range-select" class="compact-select" aria-label="Operation diff range">
+                    <option value="op_91f1d0..op_91f4c2">op_91f1d0 .. op_91f4c2</option>
+                    <option value="op_91e902..op_91f3a8">op_91e902 .. op_91f3a8</option>
+                  </select>
+                  <button type="button" class="btn btn-sm btn-primary" id="opdiff-redo-btn">Run ord redo</button>
+                </div>
+              </div>
+              <div class="kv-table" id="opdiff-summary-meta"></div>
+              <div class="card-section">
+                <div class="section-label mb-2">BRANCH REF DELTAS</div>
+                <div id="opdiff-branch-deltas"></div>
+              </div>
+              <div class="card-section">
+                <div class="section-label mb-2">WORKING-COPY PATH STAT (--stat)</div>
+                <div id="opdiff-path-stats"></div>
+                <div class="save-feedback" id="opdiff-feedback" aria-live="polite"></div>
+              </div>
+            </section>
+
+            <!-- Right Change Evolution (ord evolog) Pane -->
+            <aside class="card" aria-label="Change Evolution Timeline">
+              <div class="card-header">
+                <div>
+                  <h2 class="panel-heading">Change Evolution</h2>
+                  <span class="mono text-muted" style="font-size: 11px;">ord evolog --stat --json</span>
+                </div>
+                <select id="evolog-rev-select" class="compact-select" aria-label="Evolution revision">
+                  <option value="@">@ (working copy)</option>
+                  <option value="ord-change-4092">ord-change-4092</option>
+                </select>
+              </div>
+              <div id="evolog-timeline-list"></div>
+              <div class="card-footer">
+                <span id="evolog-count-label">3 predecessor snapshots</span>
+                <span class="mono">read-only</span>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 8: Key Trust and Blame (ord key / provenance / blame) -->
+      <section class="view-panel" id="view-key-trust-blame" data-view-panel="key-trust-blame" aria-label="Key Trust, Blame, and Provenance">
+        <div class="workbench-container">
+          <div class="keytrust-grid wb-grid">
+            <!-- Left Local Signer Keys Rail -->
+            <aside class="card" aria-label="Local Signer Key Store">
+              <div class="card-header">
+                <h2 class="panel-heading">Signer Keys</h2>
+                <span class="mono text-muted" style="font-size: 11px;">ord key list</span>
+              </div>
+              <div class="card-section">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="key-local-scope-checkbox" checked>
+                  <span>Apply trust edits with <code class="mono">--local</code> scope</span>
+                </label>
+              </div>
+              <div id="key-trust-list"></div>
+              <div class="card-section">
+                <div class="save-feedback" id="key-trust-feedback" aria-live="polite" style="margin-top: 0;"></div>
+              </div>
+            </aside>
+
+            <!-- Center Line Blame Attribution Pane -->
+            <section class="card" aria-label="Line Attribution Blame">
+              <div class="card-header">
+                <div class="file-header-left">
+                  <h2 class="panel-heading">Line Blame</h2>
+                  <span class="code-chip">ord blame --json</span>
+                </div>
+                <select id="blame-file-select" class="compact-select" aria-label="File to blame">
+                  <option value="src/auth/token.rs">src/auth/token.rs</option>
+                  <option value="src/session/store.rs">src/session/store.rs</option>
+                  <option value="src/git/bridge.rs">src/git/bridge.rs</option>
+                </select>
+              </div>
+              <div class="wb-2d-scroll" tabindex="0" role="region" aria-label="Blame line attribution table">
+                <table class="blame-table">
+                  <thead>
+                    <tr>
+                      <th>Ln</th>
+                      <th>Rev</th>
+                      <th>Signer</th>
+                      <th>Source</th>
+                    </tr>
+                  </thead>
+                  <tbody id="blame-tbody"></tbody>
+                </table>
+              </div>
+              <div class="card-footer">
+                <span id="blame-file-summary">src/auth/token.rs · 6 annotated lines</span>
+                <span class="mono">signed attribution</span>
+              </div>
+            </section>
+
+            <!-- Right Offline-Verified Provenance Pane -->
+            <aside class="card" aria-label="Offline Provenance Summary">
+              <div class="card-header">
+                <div>
+                  <h2 class="panel-heading">Provenance</h2>
+                  <span class="mono text-muted" style="font-size: 11px;">ord provenance --format json</span>
+                </div>
+                <select id="provenance-revset-select" class="compact-select" aria-label="Provenance revset">
+                  <option value="main..@">main..@</option>
+                  <option value="HEAD~3..@">HEAD~3..@</option>
+                </select>
+              </div>
+              <div class="card-section" id="provenance-summary-body"></div>
+              <div class="card-section">
+                <div class="notice-bar" id="provenance-advisory-note"></div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 9: Hosted Policy Gates (ord hosted preview / status / policy-import / enable-sync / disable-sync) -->
+      <section class="view-panel" id="view-hosted-policy-gates" data-view-panel="hosted-policy-gates" aria-label="Local Hosted Policy Gates">
+        <div class="workbench-container">
+          <div class="hosted-grid wb-grid">
+            <!-- Left Enrollment Pin & Offline Sync Gate Rail -->
+            <aside class="card" aria-label="Local Enrollment Pin and Sync Gate">
+              <div class="card-header">
+                <h2 class="panel-heading">Enrollment Pin</h2>
+                <span class="badge badge-ok" id="hosted-sync-badge">sync enabled</span>
+              </div>
+              <div class="kv-table" id="hosted-status-meta"></div>
+              <div class="card-section">
+                <button type="button" class="btn btn-primary btn-full" id="hosted-toggle-sync-btn">Disable Sync (disable-sync)</button>
+                <div class="save-feedback" id="hosted-sync-feedback" aria-live="polite"></div>
+              </div>
+              <div class="card-section">
+                <div class="notice-bar">
+                  Strictly local pin management. <code class="mono">ord hosted</code> never contacts a remote server and never relaxes offline proof verification.
+                </div>
+              </div>
+            </aside>
+
+            <!-- Center Enrollment Scope Preview Pane -->
+            <section class="card" aria-label="Enrollment Scope Preview">
+              <div class="card-header">
+                <div class="file-header-left">
+                  <h2 class="panel-heading">Enrollment Preview</h2>
+                  <span class="code-chip">ord hosted preview --json</span>
+                </div>
+                <select id="hosted-preset-select" class="compact-select" aria-label="Hosted enrollment preview preset">
+                  <option value="strict-evidence">Strict Evidence Only</option>
+                  <option value="full-audit">Full Team Audit</option>
+                </select>
+              </div>
+              <div class="kv-table" id="hosted-preview-meta"></div>
+              <div class="card-section" id="hosted-preview-lists"></div>
+            </section>
+
+            <!-- Right Signed Policy Import Pane -->
+            <aside class="card" aria-label="Signed Policy Release Import">
+              <div class="card-header">
+                <div>
+                  <h2 class="panel-heading">Policy Import</h2>
+                  <span class="mono text-muted" style="font-size: 11px;">ord hosted policy-import</span>
+                </div>
+                <select id="hosted-release-select" class="compact-select" aria-label="Signed policy release file">
+                  <option value="policy-release-v4-draft.rec">policy-release-v4-draft.rec</option>
+                  <option value="policy-release-v3.rec">policy-release-v3.rec</option>
+                </select>
+              </div>
+              <div class="kv-table" id="hosted-release-meta"></div>
+              <div class="card-section">
+                <div class="section-label mb-2">RULE DELTA PREVIEW</div>
+                <div class="dry-run-box">
+                  <div class="dry-run-cmd" id="hosted-release-cmd">$ ord hosted policy-import policy-release-v4-draft.rec --dry-run --json</div>
+                  <div class="dry-run-out" id="hosted-release-deltas"></div>
+                </div>
+                <div class="action-row-end">
+                  <button type="button" class="btn" id="hosted-dry-run-btn">Dry-Run Verify</button>
+                  <button type="button" class="btn btn-primary" id="hosted-activate-policy-btn">Activate Policy</button>
+                </div>
+                <div class="save-feedback" id="hosted-policy-feedback" aria-live="polite"></div>
               </div>
             </aside>
           </div>

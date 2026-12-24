@@ -2,10 +2,12 @@
 """Prune superseded GitHub Actions cache entries on `main` and stale PR refs.
 
 Queries the GitHub Actions Caches API via `gh api`, groups managed entries on
-the target git ref (default: `refs/heads/main`) across three cache families:
+the target git ref (default: `refs/heads/main`) across five cache families:
   - `rust-target-<lane>-<os>-<arch>-*`
   - `v0-rust-<prefix>-<os>[-<arch>]-*` (`cargo-registry`, `shard`, `codeql`, `bench`)
   - `codeql-rust-target-<os>-<arch>-*`
+  - `ord-verify-proof-build-<os>-<arch>-*`
+  - `ord-verify-proof-toolchain-<os>-<arch>-*`
 
 Keeps the newest `--keep` entry/entries per lane or prefix (default: 1),
 deletes all older superseded entries, and expires retained managed entries on
@@ -43,9 +45,18 @@ V0_RUST_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 CODEQL_TARGET_KEY_RE = re.compile(r"^(codeql-rust-target-[^-]+-[^-]+)-")
+ORD_VERIFY_PROOF_BUILD_KEY_RE = re.compile(r"^(ord-verify-proof-build-[^-]+-[^-]+)-")
+ORD_VERIFY_PROOF_TOOLCHAIN_KEY_RE = re.compile(r"^(ord-verify-proof-toolchain-[^-]+-[^-]+)-")
 PR_REF_RE = re.compile(r"^refs/pull/(\d+)/merge$")
 
-FAMILY_ORDER = ("rust-target", "v0-rust", "codeql-rust-target", "stale-pr")
+FAMILY_ORDER = (
+    "rust-target",
+    "v0-rust",
+    "codeql-rust-target",
+    "ord-verify-proof-build",
+    "ord-verify-proof-toolchain",
+    "stale-pr",
+)
 
 
 @dataclass(frozen=True)
@@ -92,6 +103,12 @@ def classify_cache_key(cache_key: str) -> tuple[str, str] | None:
     if cache_key.startswith("codeql-rust-target-"):
         match = CODEQL_TARGET_KEY_RE.match(cache_key)
         return ("codeql-rust-target", match.group(1)) if match else None
+    if cache_key.startswith("ord-verify-proof-build-"):
+        match = ORD_VERIFY_PROOF_BUILD_KEY_RE.match(cache_key)
+        return ("ord-verify-proof-build", match.group(1)) if match else None
+    if cache_key.startswith("ord-verify-proof-toolchain-"):
+        match = ORD_VERIFY_PROOF_TOOLCHAIN_KEY_RE.match(cache_key)
+        return ("ord-verify-proof-toolchain", match.group(1)) if match else None
     return None
 
 
@@ -370,7 +387,8 @@ def _delete_cache_result(repo: str, cache_id: int) -> tuple[bool, str, str | Non
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Delete superseded or stale rust-target-*, v0-rust-*, and codeql-rust-target-* "
+            "Delete superseded or stale rust-target-*, v0-rust-*, codeql-rust-target-*, "
+            "ord-verify-proof-build-*, and ord-verify-proof-toolchain-* "
             "GitHub Actions caches on main, plus all caches on stale PR refs."
         )
     )
