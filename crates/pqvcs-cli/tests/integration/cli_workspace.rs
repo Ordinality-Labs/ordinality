@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+#[cfg(unix)]
 use std::thread;
 
 use pqvcs_cli::ops::OpIndex;
