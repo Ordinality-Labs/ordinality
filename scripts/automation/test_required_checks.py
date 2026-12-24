@@ -274,6 +274,24 @@ class RequiredChecksContractTest(unittest.TestCase):
                     f"{workflow_path.name} job {job_id!r} must not have a job-level if condition",
                 )
 
+    def test_gitleaks_workflow_scopes_pull_request_and_push_scans(self) -> None:
+        text = GITLEAKS_WORKFLOW.read_text(encoding="utf-8")
+        job_block = "\n".join(extract_workflow_job_block(text, "gitleaks"))
+
+        self.assertIn("PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}", job_block)
+        self.assertIn("PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}", job_block)
+        self.assertIn("PUSH_BEFORE_SHA: ${{ github.event.before }}", job_block)
+        self.assertIn("PUSH_HEAD_SHA: ${{ github.sha }}", job_block)
+
+        self.assertIn('if [ "${EVENT_NAME}" = "pull_request" ]; then', job_block)
+        self.assertIn('args+=(--log-opts "${PR_BASE_SHA}..${PR_HEAD_SHA}")', job_block)
+
+        self.assertIn('elif [ "${EVENT_NAME}" = "push" ]; then', job_block)
+        self.assertIn("0000000000000000000000000000000000000000", job_block)
+        self.assertIn('git cat-file -e "${PUSH_BEFORE_SHA}^{commit}"', job_block)
+        self.assertIn('args+=(--log-opts "${PUSH_BEFORE_SHA}..${PUSH_HEAD_SHA}")', job_block)
+        self.assertNotIn('EVENT_NAME}" = "workflow_dispatch"', job_block)
+
     def test_target_cache_jobs_use_daily_bucket_and_hash_unit_pruner(self) -> None:
         check_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
         key_re = re.compile(r"^\s+key:\s*(?P<value>rust-target-.+?)\s*$")
