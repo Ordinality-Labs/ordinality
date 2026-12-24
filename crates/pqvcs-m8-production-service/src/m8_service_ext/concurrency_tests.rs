@@ -16,10 +16,12 @@ use super::concurrency_harness::{
     test_ops_adapter, ConcurrencyStore, HookedCoverage, NoopHandler,
 };
 use super::w3_life_exit::LifecycleExitHandler;
-use crate::admission::{ControlCredential, FixtureControlDomain};
-use crate::ingress::{with_control_plane_scope_admission, ControlPlaneAdmissionContext};
-use crate::{payload, ControlPlaneOperationsAudit, ControlPlaneService};
 use pqvcs_hosted_net::{HostedRequest, PeerRole, ServiceHandler};
+use pqvcs_hosted_service::admission::{ControlCredential, FixtureControlDomain};
+use pqvcs_hosted_service::ingress::{
+    with_control_plane_scope_admission, ControlPlaneAdmissionContext,
+};
+use pqvcs_hosted_service::{payload, ControlPlaneOperationsAudit, ControlPlaneService};
 use pqvcs_hosted_store::transaction::TransactionCoordinator;
 use pqvcs_server_foundation::time::TimeIntervalMs;
 

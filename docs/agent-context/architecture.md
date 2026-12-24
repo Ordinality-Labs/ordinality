@@ -28,6 +28,8 @@
 - `crates/pqvcs-hosted-net/` - mTLS 1.3 hosted transport layer.
 - `crates/pqvcs-hosted-store/` - fenced PostgreSQL hosted store and custody adapters.
 - `crates/pqvcs-hosted-service/` - hosted service dispatch, admission, and standalone daemon binaries.
+- `crates/pqvcs-m8-production-adapter/` - standalone M8 production qualification adapter executable.
+- `crates/pqvcs-m8-production-service/` - standalone M8 production TLS hosted-service executable.
 - `crates/pqvcs-nextest-adapter-common/` - shared cargo-nextest subprocess runner and JSON evidence parsers for qualification adapters.
 - `crates/pqvcs-evidence-gate-adapter/` - strict JSON evidence and handoff adapters.
 - `crates/pqvcs-feature-qualification-adapter/` - feature qualification executable adapter.
