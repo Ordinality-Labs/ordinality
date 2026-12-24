@@ -93,46 +93,33 @@ def verify_core_suite(browser, port: int, screenshots_dir: Path | None) -> None:
     first_conflict = page.locator("#conflict-queue-list .queue-item-btn").nth(0)
     activate_with_keyboard(page, first_conflict, "Enter")
 
-    # Flow 2: Non-active .hunk-card editor preserves focus and caret offset
-    editor_1 = page.locator('[data-hunk-editor="1"]')
-    assert editor_1.count() == 1, "Expected second hunk editor in Conflict Resolver"
+    # Flow 2: Non-active .hunk-card textarea editor preserves focus and caret offset across re-render
+    editor_1 = page.locator('textarea[data-hunk-editor="1"]')
+    assert editor_1.count() == 1, "Expected second hunk textarea editor in Conflict Resolver"
     caret_before = page.evaluate(
         """() => {
-            const editor = document.querySelector('[data-hunk-editor="1"]');
+            const editor = document.querySelector('textarea[data-hunk-editor="1"]');
             editor.focus();
-            const textNode = editor.firstChild;
-            const offset = textNode && textNode.nodeValue ? Math.min(5, textNode.nodeValue.length) : 0;
-            const range = document.createRange();
-            if (textNode) {
-                range.setStart(textNode, offset);
-                range.setEnd(textNode, offset);
-            } else {
-                range.setStart(editor, 0);
-                range.setEnd(editor, 0);
-            }
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
+            const offset = Math.min(5, (editor.value || '').length);
+            editor.setSelectionRange(offset, offset);
             return offset;
         }"""
     )
-    editor_1.dispatch_event("click")
+    page.locator('.hunk-card[data-hunk-card-index="1"]').dispatch_event("click")
     info = get_active_info(page)
     assert not info["isBody"], f"Conflict Resolver hunk switch dropped focus to BODY: {info}"
-    assert info["dataHunkEditor"] == "1", f"Expected focus on [data-hunk-editor='1'], got {info}"
+    assert info["tag"] == "TEXTAREA" and info["dataHunkEditor"] == "1", (
+        f"Expected focus on textarea[data-hunk-editor='1'], got {info}"
+    )
     caret_after = page.evaluate(
         """() => {
-            const editor = document.querySelector('[data-hunk-editor="1"]');
-            const sel = window.getSelection();
-            if (!sel || sel.rangeCount === 0) return null;
-            const r = sel.getRangeAt(0);
-            const pre = document.createRange();
-            pre.selectNodeContents(editor);
-            pre.setEnd(r.startContainer, r.startOffset);
-            return pre.toString().length;
+            const editor = document.querySelector('textarea[data-hunk-editor="1"]');
+            return editor ? { start: editor.selectionStart, end: editor.selectionEnd } : null;
         }"""
     )
-    assert caret_after == caret_before, f"Expected caret offset {caret_before}, got {caret_after}"
+    assert caret_after == {"start": caret_before, "end": caret_before}, (
+        f"Expected caret offset {caret_before}, got {caret_after}"
+    )
 
     # Flow 3: Git Bridge row actions (preview-import, re-park -> preview-import fallback, inspect-diff)
     page.locator('button.nav-tab[data-view="git-bridge"]').click()

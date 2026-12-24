@@ -142,8 +142,34 @@
     }
   }
 
+  function isTextControl(el) {
+    if (!el || !el.tagName) {
+      return false;
+    }
+    var tag = el.tagName.toUpperCase();
+    return tag === 'TEXTAREA' || tag === 'INPUT';
+  }
+
   function captureSelection(el) {
-    if (!el || !el.isContentEditable) {
+    if (!el) {
+      return null;
+    }
+    if (isTextControl(el)) {
+      try {
+        if (typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+          return {
+            kind: 'textControl',
+            start: el.selectionStart,
+            end: el.selectionEnd,
+            direction: el.selectionDirection || 'none',
+          };
+        }
+      } catch (_err) {
+        return null;
+      }
+      return null;
+    }
+    if (!el.isContentEditable) {
       return null;
     }
     if (typeof global.getSelection !== 'function') {
@@ -162,7 +188,7 @@
     if (start === null || end === null) {
       return null;
     }
-    return { start: start, end: end };
+    return { kind: 'contentEditable', start: start, end: end };
   }
 
   function resolveTextPosition(root, charOffset) {
@@ -187,7 +213,24 @@
   }
 
   function restoreSelection(el, selectionSnapshot) {
-    if (!el || !el.isContentEditable || !selectionSnapshot) {
+    if (!el || !selectionSnapshot) {
+      return;
+    }
+    if (selectionSnapshot.kind === 'textControl') {
+      if (!isTextControl(el) || typeof el.setSelectionRange !== 'function') {
+        return;
+      }
+      try {
+        var len = typeof el.value === 'string' ? el.value.length : 0;
+        var start = Math.max(0, Math.min(selectionSnapshot.start, len));
+        var end = Math.max(0, Math.min(selectionSnapshot.end, len));
+        el.setSelectionRange(start, end, selectionSnapshot.direction || 'none');
+      } catch (_err) {
+        // Ignore selection restoration errors on unsupported input types.
+      }
+      return;
+    }
+    if (!el.isContentEditable) {
       return;
     }
     if (typeof global.getSelection !== 'function') {
@@ -430,7 +473,7 @@
       var fallback = options.resolveFallback(container, snapshot);
       var focusedFallback = moveFocusSafely(fallback, options);
       if (focusedFallback) {
-        if (snapshot.selection && focusedFallback.isContentEditable) {
+        if (snapshot.selection) {
           restoreSelection(focusedFallback, snapshot.selection);
         }
         return focusedFallback;
