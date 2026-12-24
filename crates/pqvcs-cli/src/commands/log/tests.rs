@@ -78,3 +78,26 @@ fn env_guard_controls_no_color_detection() {
     guard.set("NO_COLOR", "1");
     assert!(crate::env::var_os("NO_COLOR").is_some());
 }
+
+#[test]
+fn format_stat_bar_styles_added_and_deleted_segments() {
+    assert_eq!(format_stat_bar(0, 0, Style::plain()), "");
+    assert_eq!(format_stat_bar(0, 0, Style::colored()), "");
+
+    let plain = format_stat_bar(3, 2, Style::plain());
+    assert_eq!(plain, "+++--");
+    assert!(!plain.as_bytes().contains(&0x1b));
+
+    let colored = format_stat_bar(3, 2, Style::colored());
+    assert_eq!(colored, "\x1b[32m+++\x1b[0m\x1b[31m--\x1b[0m");
+
+    let add_only = format_stat_bar(2, 0, Style::colored());
+    assert_eq!(add_only, "\x1b[32m++\x1b[0m");
+
+    let del_only = format_stat_bar(0, 4, Style::colored());
+    assert_eq!(del_only, "\x1b[31m----\x1b[0m");
+
+    let scaled = format_stat_bar(100, 1, Style::colored());
+    assert!(scaled.contains("\x1b[32m"));
+    assert!(scaled.contains("\x1b[31m-\x1b[0m"));
+}

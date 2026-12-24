@@ -1,4 +1,4 @@
-use pqvcs_kernel::crypto::{KeyPair, Profile as KernelProfile};
+use crate::common::test_keys::{load_key_pair, TEST_ONLY_STRICT_UNRELATED_KEY};
 use pqvcs_server_foundation::config::{Profile, ProfileSet};
 use pqvcs_server_foundation::rec_codec::{
     put_b, put_id, put_u64, Ctx, HashAlg, SignedHeader, TypedId,
@@ -57,7 +57,7 @@ fn typed(bytes: &[u8]) -> TypedId {
 }
 
 fn generated_header() -> SignedHeader {
-    let pair = KeyPair::generate(KernelProfile::Strict).expect("runtime ML-DSA test key");
+    let pair = load_key_pair(TEST_ONLY_STRICT_UNRELATED_KEY);
     SignedHeader {
         profile: Profile::Strict,
         algorithm: SIG_ALG.to_vec(),
@@ -249,13 +249,6 @@ fn action_payload(header: &SignedHeader, original: &TypedId) -> Vec<u8> {
     .unwrap()
 }
 
-fn typed_digest(digest: Vec<u8>) -> TypedId {
-    TypedId {
-        alg: HashAlg::Sha384,
-        digest,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn marker_and_item(
     header: &SignedHeader,
@@ -274,7 +267,7 @@ fn marker_and_item(
         original: original.clone(),
         original_jseq: ORIGINAL_JSEQ,
         original_header: original_header.clone(),
-        redaction_authorization: typed_digest(authorization_digest.to_vec()),
+        redaction_authorization: TypedId::sha384(authorization_digest.to_vec()),
         tombstone_generation: generation,
         status,
         reason_code: reason,
