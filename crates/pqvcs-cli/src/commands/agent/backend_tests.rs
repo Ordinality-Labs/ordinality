@@ -18,6 +18,12 @@ fn agent_delegated_by(
     not_before: u64,
     expiry: u64,
 ) -> Signer {
+    let (not_before, expiry) = if not_before == 0 && expiry == u64::MAX {
+        let now = SystemClock.now();
+        (now.saturating_sub(1_000), now.saturating_add(3_600_000))
+    } else {
+        (not_before, expiry)
+    };
     let key = KeyPair::generate(Profile::Default).unwrap();
     let record = DelegationRecord {
         delegator: device.key().key_id(),

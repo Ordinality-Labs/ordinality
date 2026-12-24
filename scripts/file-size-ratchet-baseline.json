@@ -22,7 +22,7 @@
     "crates/pqvcs-cli/src/commands/proof_create.rs": 1229,
     "crates/pqvcs-cli/src/commands/resolve.rs": 2268,
     "crates/pqvcs-cli/src/commands/status.rs": 1082,
-    "crates/pqvcs-cli/src/commands/verify.rs": 1152,
+    "crates/pqvcs-cli/src/commands/verify.rs": 1158,
     "crates/pqvcs-cli/src/proof.rs": 1962,
     "crates/pqvcs-cli/src/revset.rs": 2102,
     "crates/pqvcs-evidence-gate-adapter/src/portable.rs": 1837,
