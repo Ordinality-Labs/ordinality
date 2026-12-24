@@ -29,6 +29,10 @@ use super::fill_id;
 pub const ALG: &[u8] = b"ML-DSA-87";
 pub const SIG_LEN: usize = 4_627;
 
+/// Public `TEST_ONLY_*` ML-DSA-87 seed for release-closure test fixtures.
+/// Zero security value — never use outside tests.
+pub const TEST_ONLY_RELEASE_KEY_SEED: [u8; 32] = [0x41; 32];
+
 pub struct ReleaseKey {
     pub pair: PqdsaKeyPair,
     pub public: Vec<u8>,
@@ -37,8 +41,8 @@ pub struct ReleaseKey {
 }
 
 impl ReleaseKey {
-    pub fn new() -> Self {
-        let pair = PqdsaKeyPair::generate(&ML_DSA_87_SIGNING).unwrap();
+    pub fn from_seed(seed: &[u8; 32]) -> Self {
+        let pair = PqdsaKeyPair::from_seed(&ML_DSA_87_SIGNING, seed).unwrap();
         let public = pair.public_key().as_ref().to_vec();
         let (typed_id, components) =
             pqvcs_server_identity::certificate_lifecycle::typed_key_ids(ALG, &public).unwrap();
@@ -48,6 +52,10 @@ impl ReleaseKey {
             typed_id,
             signer: components.first().copied().unwrap(),
         }
+    }
+
+    pub fn new() -> Self {
+        Self::from_seed(&TEST_ONLY_RELEASE_KEY_SEED)
     }
 
     pub fn sign(&self, input: &[u8]) -> Vec<u8> {
