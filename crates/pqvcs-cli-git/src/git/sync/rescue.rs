@@ -17,7 +17,10 @@ use super::super::attributes::{Attributes, AttributesLoader};
 use super::super::binary::Git;
 use super::super::config::GitConfig;
 use super::super::convert::{self, AttributeScratch, Smudged};
-use super::super::import::{probe_attributes_for_rescue, ParsedGitTreeCache, ProbeCache};
+use super::super::import::{
+    probe_attributes_for_rescue, probe_attributes_for_rescue_with_filter, ParsedGitTreeCache,
+    ProbeCache,
+};
 use super::super::objects::{CatFile, GitTreeEntry};
 use super::{
     current_view, fault, print_warning, store_in, write_marker, Marker, MarkerRescue,
@@ -189,7 +192,7 @@ impl RescueTreeImporter<'_> {
                             let can_reuse = if entry.mode == 0o040000 {
                                 base_ord_entry.kind == EntryKind::Directory
                                     && !frame.ancestor_attr_changed
-                                    && !self.attrs.has_delegated_rules()
+                                    && !self.attrs.has_delegated_rules_in_subtree(&path)
                             } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
                                 let expected_kind = if entry.mode == 0o100755 {
                                     EntryKind::Executable
@@ -199,7 +202,7 @@ impl RescueTreeImporter<'_> {
                                 if base_ord_entry.kind != expected_kind {
                                     false
                                 } else if !frame.ancestor_attr_changed
-                                    && !self.attrs.has_delegated_rules()
+                                    && !self.attrs.has_delegated_rules_for_dir(&frame.prefix)
                                 {
                                     true
                                 } else {
@@ -441,26 +444,33 @@ pub(super) fn ensure_rescue(
             } else {
                 None
             };
-        if probe.pruned
-            && (attrs.has_delegated_rules()
+        let pruned_has_delegated = probe.pruned_dirs.iter().any(|dir| {
+            attrs.has_delegated_rules_in_subtree(dir)
                 || parent_attrs
                     .as_deref()
-                    .is_some_and(Attributes::has_delegated_rules))
-        {
-            let full_probe = probe_attributes_for_rescue(
+                    .is_some_and(|parent| parent.has_delegated_rules_in_subtree(dir))
+        });
+        if pruned_has_delegated {
+            let scoped_probe = probe_attributes_for_rescue_with_filter(
                 repo,
                 batch,
                 &mut reader,
                 cfg.object_format,
                 staged_tree,
-                None,
-                None,
+                base_git,
+                base_ord,
                 &mut probe_cache,
                 &mut tree_cache,
                 false,
+                &|dir| {
+                    attrs.has_delegated_rules_in_subtree(dir)
+                        || parent_attrs
+                            .as_deref()
+                            .is_some_and(|parent| parent.has_delegated_rules_in_subtree(dir))
+                },
             )?;
-            let full_attrs_tree = full_probe.tree.unwrap_or(empty_tree);
-            attrs = attrs_loader.load_in(batch, &full_attrs_tree)?;
+            let scoped_attrs_tree = scoped_probe.tree.unwrap_or(empty_tree);
+            attrs = attrs_loader.load_in(batch, &scoped_attrs_tree)?;
         }
         let (tree, warnings) = {
             let mut importer = RescueTreeImporter {

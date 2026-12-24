@@ -5,7 +5,10 @@ use clap::{Command as ClapCommand, CommandFactory, Parser};
 use super::dispatch::{
     build_scoped_command, parse_cli_from, scan_stage_one, NestedChild, TopCommand,
 };
-use super::{help_topic_text, match_fast_path, Cli, FastPath};
+use super::{
+    expand_cli_aliases, help_topic_text, match_fast_path, parse_lock_timeout,
+    scan_leading_for_alias, Cli, FastPath,
+};
 
 fn os_args(items: &[&str]) -> Vec<OsString> {
     items.iter().map(OsString::from).collect()
@@ -296,6 +299,12 @@ fn differential_global_flags_conflicts_fallbacks_and_valid_commands() {
         &["--repository=.", "status"],
         &["--color", "never", "--no-pager", "--time", "iso", "status"],
         &["--color=always", "--time=relative", "status", "--no-pager"],
+        &["--lock-timeout", "500ms", "status"],
+        &["--lock-timeout=10s", "status"],
+        &["status", "--lock-timeout", "2m"],
+        &["--lock-timeout", "250", "config", "get", "lock_timeout_ms"],
+        &["--lock-timeout"],
+        &["--lock-timeout", "bad", "status"],
         &["-q", "version"],
         &["--quiet", "version"],
         &["-v", "version"],
@@ -412,6 +421,100 @@ fn non_fast_path_commands_build_scoped_tree_not_full_tree() {
             "expected scoped tree of {expected_subcommands} subcommands for {args:?}, got {scoped_count} (full={full_count})"
         );
     }
+}
+
+#[test]
+fn parse_lock_timeout_supports_ms_s_m_and_plain_milliseconds() {
+    use std::time::Duration;
+
+    assert_eq!(parse_lock_timeout("0").unwrap(), Duration::from_millis(0));
+    assert_eq!(
+        parse_lock_timeout("250").unwrap(),
+        Duration::from_millis(250)
+    );
+    assert_eq!(
+        parse_lock_timeout("500ms").unwrap(),
+        Duration::from_millis(500)
+    );
+    assert_eq!(parse_lock_timeout("10s").unwrap(), Duration::from_secs(10));
+    assert_eq!(parse_lock_timeout("2m").unwrap(), Duration::from_secs(120));
+
+    for bad in [
+        "",
+        "-5",
+        "5msx",
+        "ms",
+        "s",
+        "m",
+        "1.5s",
+        "abc",
+        "999999999999999999999m",
+    ] {
+        assert!(
+            parse_lock_timeout(bad).is_err(),
+            "expected error for {bad:?}"
+        );
+    }
+}
+
+#[test]
+fn expand_cli_aliases_skips_lock_timeout_flag() {
+    use pqvcs_kernel::crypto::keys::Profile;
+    use pqvcs_kernel::hash::HashAlgorithm;
+    use std::fs;
+
+    let tmp = pqvcs_cli_core::test_tmp::temp_root().join(format!(
+        "pqvcs-cli-alias-lock-timeout-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let repo = crate::repo::Repo::init(&tmp, HashAlgorithm::Sha384, Profile::Default).unwrap();
+    fs::write(
+        crate::prefs::local_preferences_path(repo.dir()),
+        "alias.st = status --json\n",
+    )
+    .unwrap();
+    drop(repo);
+
+    let tmp_str = tmp.to_str().unwrap();
+    let expanded = expand_cli_aliases(os_args(&[
+        "ord",
+        "-C",
+        tmp_str,
+        "--lock-timeout",
+        "500ms",
+        "st",
+    ]))
+    .unwrap();
+    assert_eq!(
+        expanded,
+        os_args(&[
+            "ord",
+            "-C",
+            tmp_str,
+            "--lock-timeout",
+            "500ms",
+            "status",
+            "--json"
+        ])
+    );
+
+    let expanded_eq =
+        expand_cli_aliases(os_args(&["ord", "--lock-timeout=2s", "-C", tmp_str, "st"])).unwrap();
+    assert_eq!(
+        expanded_eq,
+        os_args(&[
+            "ord",
+            "--lock-timeout=2s",
+            "-C",
+            tmp_str,
+            "status",
+            "--json"
+        ])
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
 }
 
 #[test]
@@ -583,4 +686,171 @@ fn builtin_commands_matches_clap_subcommands_without_duplicates() {
         builtin_commands, clap_commands,
         "prefs::BUILTIN_COMMANDS drifted from clap top-level subcommands"
     );
+}
+
+#[test]
+fn alias_prescanner_skips_every_clap_global_flag() {
+    let mut cmd = Cli::command();
+    cmd.build();
+
+    let mut global_count = 0usize;
+    for arg in cmd.get_arguments().filter(|a| a.is_global_set()) {
+        global_count += 1;
+        let takes_values = arg.get_action().takes_values();
+        let sample_val = arg
+            .get_possible_values()
+            .into_iter()
+            .next()
+            .map(|v| v.get_name().to_owned())
+            .unwrap_or_else(|| "sample".to_owned());
+
+        if let Some(long) = arg.get_long() {
+            let flag = format!("--{long}");
+            if takes_values {
+                let sep = os_args(&["ord", &flag, &sample_val, "my-alias"]);
+                let scan = scan_leading_for_alias(&sep).unwrap_or_else(|| {
+                    panic!("alias pre-scanner failed to skip global flag {flag} <val>")
+                });
+                assert_eq!(
+                    scan.candidate_idx, 3,
+                    "unexpected candidate index for {flag} <val>"
+                );
+
+                let attached = format!("{flag}={sample_val}");
+                let eq = os_args(&["ord", &attached, "my-alias"]);
+                let scan = scan_leading_for_alias(&eq).unwrap_or_else(|| {
+                    panic!("alias pre-scanner failed to skip global flag {attached}")
+                });
+                assert_eq!(
+                    scan.candidate_idx, 2,
+                    "unexpected candidate index for {attached}"
+                );
+
+                let missing = os_args(&["ord", &flag]);
+                assert_eq!(
+                    scan_leading_for_alias(&missing),
+                    None,
+                    "missing value for {flag} must short-circuit so clap reports usage error"
+                );
+            } else {
+                let args = os_args(&["ord", &flag, "my-alias"]);
+                let scan = scan_leading_for_alias(&args).unwrap_or_else(|| {
+                    panic!("alias pre-scanner failed to skip global flag {flag}")
+                });
+                assert_eq!(
+                    scan.candidate_idx, 2,
+                    "unexpected candidate index for {flag}"
+                );
+            }
+        }
+
+        if let Some(short) = arg.get_short() {
+            let flag = format!("-{short}");
+            if takes_values {
+                let sep = os_args(&["ord", &flag, &sample_val, "my-alias"]);
+                let scan = scan_leading_for_alias(&sep).unwrap_or_else(|| {
+                    panic!("alias pre-scanner failed to skip global flag {flag} <val>")
+                });
+                assert_eq!(
+                    scan.candidate_idx, 3,
+                    "unexpected candidate index for {flag} <val>"
+                );
+
+                let attached = format!("-{short}{sample_val}");
+                let att = os_args(&["ord", &attached, "my-alias"]);
+                let scan = scan_leading_for_alias(&att).unwrap_or_else(|| {
+                    panic!("alias pre-scanner failed to skip global flag {attached}")
+                });
+                assert_eq!(
+                    scan.candidate_idx, 2,
+                    "unexpected candidate index for {attached}"
+                );
+
+                let missing = os_args(&["ord", &flag]);
+                assert_eq!(
+                    scan_leading_for_alias(&missing),
+                    None,
+                    "missing value for {flag} must short-circuit so clap reports usage error"
+                );
+            } else {
+                let args = os_args(&["ord", &flag, "my-alias"]);
+                let scan = scan_leading_for_alias(&args).unwrap_or_else(|| {
+                    panic!("alias pre-scanner failed to skip global flag {flag}")
+                });
+                assert_eq!(
+                    scan.candidate_idx, 2,
+                    "unexpected candidate index for {flag}"
+                );
+            }
+        }
+    }
+
+    assert!(
+        global_count >= 6,
+        "expected at least 6 global flags on Cli, found {global_count}"
+    );
+}
+
+#[test]
+fn alias_prescanner_handles_mixed_globals_and_short_circuits() {
+    let mixed = os_args(&[
+        "ord",
+        "--no-pager",
+        "-q",
+        "-C",
+        "dir-a",
+        "--color=never",
+        "--time",
+        "utc",
+        "-Cdir-b",
+        "st",
+        "--json",
+    ]);
+    let scan = scan_leading_for_alias(&mixed).expect("mixed globals should reach candidate");
+    assert_eq!(scan.candidate_idx, 9);
+    assert_eq!(
+        scan.change_dir,
+        vec![
+            std::path::PathBuf::from("dir-a"),
+            std::path::PathBuf::from("dir-b")
+        ]
+    );
+    assert_eq!(scan.repository, None);
+
+    let with_repo = os_args(&[
+        "ord",
+        "--quiet",
+        "--color",
+        "never",
+        "--repository=repo-path",
+        "--time=utc",
+        "--no-pager",
+        "st",
+    ]);
+    let scan = scan_leading_for_alias(&with_repo).expect("repo + globals should reach candidate");
+    assert_eq!(scan.candidate_idx, 7);
+    assert!(scan.change_dir.is_empty());
+    assert_eq!(scan.repository, Some(std::path::PathBuf::from("repo-path")));
+
+    for short_circuit in [
+        &["ord"][..],
+        &["ord", "--", "st"],
+        &["ord", "-h", "st"],
+        &["ord", "--help", "st"],
+        &["ord", "-V", "st"],
+        &["ord", "--version", "st"],
+        &["ord", "--unknown-flag", "st"],
+        &["ord", "--no-pager", "--unknown-flag", "st"],
+        &["ord", "--color"],
+        &["ord", "--time"],
+        &["ord", "-C"],
+        &["ord", "-R"],
+        &["ord", "--repository"],
+    ] {
+        assert_eq!(
+            scan_leading_for_alias(&os_args(short_circuit)),
+            None,
+            "expected short-circuit for {short_circuit:?}"
+        );
+    }
 }
