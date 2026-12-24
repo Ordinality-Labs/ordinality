@@ -912,41 +912,52 @@ cat "{caches_file.as_posix()}"
         self.assertEqual(err_proc.returncode, 1, err_proc.stdout + err_proc.stderr)
         self.assertIn("failed to delete cache 6003", err_proc.stderr)
 
-    def test_classify_and_prune_ord_verify_proof_caches(self) -> None:
+    def test_classify_and_prune_action_build_caches(self) -> None:
         mod = _load_prune_gha_module()
-        self.assertEqual(
-            mod.classify_cache_key("ord-verify-proof-build-Linux-X64-tc1-lock1-src1"),
-            ("ord-verify-proof-build", "ord-verify-proof-build-Linux-X64"),
-        )
-        self.assertEqual(
-            mod.classify_cache_key("ord-verify-proof-build-macOS-ARM64-tc1-lock1-src1"),
-            ("ord-verify-proof-build", "ord-verify-proof-build-macOS-ARM64"),
-        )
-        self.assertEqual(
-            mod.classify_cache_key("ord-verify-proof-toolchain-Linux-X64-tc1"),
-            ("ord-verify-proof-toolchain", "ord-verify-proof-toolchain-Linux-X64"),
-        )
-        self.assertIsNone(mod.classify_cache_key("ord-verify-proof-build-Linux-X64"))
-        self.assertIsNone(mod.classify_cache_key("ord-verify-proof-toolchain-Linux-X64"))
-        self.assertIsNone(mod.classify_cache_key("rust-toolchain-Linux-X64-1.100.1"))
-        self.assertIn("ord-verify-proof-build", mod.FAMILY_ORDER)
-        self.assertIn("ord-verify-proof-toolchain", mod.FAMILY_ORDER)
+        for key, expected_group in (
+            ("ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "ord-verify-proof-build-Linux-X64"),
+            ("ord-verify-proof-build-macOS-ARM64-tc1-lock1-src1", "ord-verify-proof-build-macOS-ARM64"),
+            ("pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "pqvcs-sign-build-Linux-X64"),
+            ("pqvcs-build-firewall-Linux-X64-hash1", "pqvcs-build-firewall-Linux-X64"),
+        ):
+            self.assertEqual(mod.classify_cache_key(key), ("action-build", expected_group))
+        for unmanaged in (
+            "ord-verify-proof-build-Linux-X64",
+            "pqvcs-sign-build-Linux-X64",
+            "pqvcs-build-firewall-Linux-X64",
+            "ord-verify-proof-toolchain-Linux-X64-tc1",
+            "rust-toolchain-Linux-X64-1.100.1",
+            "mold-Linux-X64-3.0.0",
+            "cargo-deny-Linux-X64-0.22.3",
+            "gitleaks-cache-Linux-X64-8.24.3",
+            "cargo-nextest-Linux-X64-0.9.152",
+        ):
+            self.assertIsNone(mod.classify_cache_key(unmanaged), unmanaged)
+        self.assertIn("action-build", mod.FAMILY_ORDER)
+        self.assertNotIn("ord-verify-proof-toolchain", mod.FAMILY_ORDER)
 
         def entry(cid: int, ref: str, key: str, ts: str, size: int) -> dict[str, object]:
             return {"id": cid, "ref": ref, "key": key, "created_at": ts, "last_accessed_at": ts, "size_in_bytes": size}
 
         caches = [
             # Three ord-verify-proof-build-Linux-X64-* on main -> keep newest (7003), delete 7001 and 7002
-            entry(7001, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", 68_000_000),
-            entry(7002, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src2", "2026-12-20T01:00:00Z", 68_000_000),
-            entry(7003, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src3", "2026-12-21T01:00:00Z", 12_000_000),
-            # Two ord-verify-proof-toolchain-Linux-X64-* on main: 7101 superseded, 7102 > 5d stale -> both deleted
-            entry(7101, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc1", "2026-12-10T01:00:00Z", 209_000_000),
+            entry(7001, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", 69_000_000),
+            entry(7002, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src2", "2026-12-20T01:00:00Z", 69_000_000),
+            entry(7003, "refs/heads/main", "ord-verify-proof-build-Linux-X64-tc1-lock1-src3", "2026-12-21T01:00:00Z", 69_000_000),
+            # Two pqvcs-sign-build-Linux-X64-* on main -> keep newest (7012), delete 7011
+            entry(7011, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src1", "2026-12-19T01:00:00Z", 45_000_000),
+            entry(7012, "refs/heads/main", "pqvcs-sign-build-Linux-X64-tc1-lock1-src2", "2026-12-21T01:00:00Z", 45_000_000),
+            # Two pqvcs-build-firewall-Linux-X64-* on main -> keep newest (7022), delete 7021
+            entry(7021, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash1", "2026-12-19T01:00:00Z", 20_000_000),
+            entry(7022, "refs/heads/main", "pqvcs-build-firewall-Linux-X64-hash2", "2026-12-21T01:00:00Z", 20_000_000),
+            # Single stale pqvcs-sign-build-macOS-ARM64-* (> 5d inactive) -> expired by --main-max-age-days
+            entry(7031, "refs/heads/main", "pqvcs-sign-build-macOS-ARM64-tc1-lock1-src1", "2026-12-14T01:00:00Z", 40_000_000),
+            # Pinned ord-verify-proof-toolchain-* and rust-toolchain-* on main -> NEVER deleted (even if old)
+            entry(7101, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc1", "2026-11-20T01:00:00Z", 209_000_000),
             entry(7102, "refs/heads/main", "ord-verify-proof-toolchain-Linux-X64-tc2", "2026-12-14T01:00:00Z", 209_000_000),
-            # Closed PR verify-proof build cache -> deleted as stale-pr
-            entry(7201, "refs/pull/555/merge", "ord-verify-proof-build-Linux-X64-tc1-lock1-prsrc", "2026-12-21T00:00:00Z", 68_000_000),
-            # Canonical rust-toolchain-* on main -> never deleted
             entry(7301, "refs/heads/main", "rust-toolchain-Linux-X64-1.100.1", "2026-11-20T00:00:00Z", 209_000_000),
+            # Closed PR verify-proof build cache -> deleted as stale-pr
+            entry(7201, "refs/pull/555/merge", "ord-verify-proof-build-Linux-X64-tc1-lock1-prsrc", "2026-12-21T00:00:00Z", 69_000_000),
         ]
 
         env, deleted_log = self.make_gh_stub(caches, pr_states={555: "closed"})
@@ -954,19 +965,20 @@ cat "{caches_file.as_posix()}"
 
         dry = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--dry-run", "--now", now_iso)
         self.assertEqual(dry.returncode, 0, dry.stdout + dry.stderr)
-        self.assertIn("family=ord-verify-proof-build:", dry.stdout)
-        self.assertIn("family=ord-verify-proof-toolchain:", dry.stdout)
+        self.assertIn("family=action-build: keeping 3 (", dry.stdout)
+        self.assertIn("pruning 5 (", dry.stdout)
         self.assertIn("family=stale-pr:", dry.stdout)
-        for expected_id in (7001, 7002, 7101, 7102, 7201):
+        self.assertIn("stale main cache in pqvcs-sign-build-macOS-ARM64", dry.stdout)
+        for expected_id in (7001, 7002, 7011, 7021, 7031, 7201):
             self.assertIn(f"[dry-run] would delete id={expected_id}", dry.stdout)
-        self.assertNotIn("id=7003", dry.stdout)
-        self.assertNotIn("id=7301", dry.stdout)
+        for kept_id in (7003, 7012, 7022, 7101, 7102, 7301):
+            self.assertNotIn(f"id={kept_id}", dry.stdout)
         self.assertEqual(deleted_log.read_text(encoding="utf-8").strip(), "")
 
         live = self.run_script(env, "--ref", "refs/heads/main", "--keep", "1", "--now", now_iso)
         self.assertEqual(live.returncode, 0, live.stdout + live.stderr)
         deleted_ids = [line.strip() for line in deleted_log.read_text(encoding="utf-8").splitlines() if line.strip()]
-        self.assertEqual(set(deleted_ids), {"7001", "7002", "7101", "7102", "7201"})
+        self.assertEqual(set(deleted_ids), {"7001", "7002", "7011", "7021", "7031", "7201"})
 
 
 if __name__ == "__main__":
