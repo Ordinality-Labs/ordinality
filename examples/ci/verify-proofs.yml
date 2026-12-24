@@ -43,6 +43,8 @@ jobs:
           # repo: "."
           # object-roots: |
           #   .ord/objects
+          # trust-anchors: |
+          #   .ord/signers
           # witness-trust-anchors: trust-anchors.bin
           # evaluation-time: "1766400000000"
           # json: "false"

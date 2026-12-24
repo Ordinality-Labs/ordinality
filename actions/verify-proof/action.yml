@@ -25,6 +25,10 @@ inputs:
     description: Optional read-only content-addressed object roots, one per line, passed as repeatable `--object-root` flags.
     required: false
     default: ""
+  trust-anchors:
+    description: Optional trusted signer public key files or directories (such as `.ord/signers`), one per line, passed as repeatable `--trust-anchors` flags.
+    required: false
+    default: ""
   witness-trust-anchors:
     description: Optional path to a pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`).
     required: false
@@ -78,6 +82,7 @@ runs:
         INPUT_FILES: ${{ inputs.files }}
         INPUT_REPO: ${{ inputs.repo }}
         INPUT_OBJECT_ROOTS: ${{ inputs.object-roots }}
+        INPUT_TRUST_ANCHORS: ${{ inputs.trust-anchors }}
         INPUT_WITNESS_TRUST_ANCHORS: ${{ inputs.witness-trust-anchors }}
         INPUT_EVALUATION_TIME: ${{ inputs.evaluation-time }}
         INPUT_JSON: ${{ inputs.json }}
@@ -272,6 +277,7 @@ runs:
         INPUT_FILES: ${{ inputs.files }}
         INPUT_REPO: ${{ inputs.repo }}
         INPUT_OBJECT_ROOTS: ${{ inputs.object-roots }}
+        INPUT_TRUST_ANCHORS: ${{ inputs.trust-anchors }}
         INPUT_WITNESS_TRUST_ANCHORS: ${{ inputs.witness-trust-anchors }}
         INPUT_EVALUATION_TIME: ${{ inputs.evaluation-time }}
         INPUT_JSON: ${{ inputs.json }}

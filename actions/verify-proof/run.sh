@@ -7,6 +7,7 @@
 #   INPUT_FILES                 glob patterns or paths of `.ocp` files, one per line
 #   INPUT_REPO                  optional read-only repo path (`--repo`)
 #   INPUT_OBJECT_ROOTS          optional newline-separated object roots (`--object-root`)
+#   INPUT_TRUST_ANCHORS         optional newline-separated signer trust anchors (`--trust-anchors`)
 #   INPUT_WITNESS_TRUST_ANCHORS optional pinned witness trust anchors file
 #   INPUT_EVALUATION_TIME       optional logical evaluation time in milliseconds
 #   INPUT_JSON                  true | false
@@ -79,6 +80,7 @@ build_from_source="${INPUT_BUILD_FROM_SOURCE:-false}"
 verify_attestation="${INPUT_VERIFY_ATTESTATION:-true}"
 repo_path="${INPUT_REPO-}"
 object_roots_raw="${INPUT_OBJECT_ROOTS-}"
+trust_anchors_raw="${INPUT_TRUST_ANCHORS-}"
 witness_trust_anchors="${INPUT_WITNESS_TRUST_ANCHORS-}"
 evaluation_time="${INPUT_EVALUATION_TIME-}"
 
@@ -110,6 +112,19 @@ if [ -n "$object_roots_raw" ]; then
         [ -d "$root_entry" ] || fail "object-root path does not exist or is not a directory: '$root_entry'"
         object_roots+=("$root_entry")
     done <<< "$object_roots_raw"
+fi
+
+trust_anchors=()
+if [ -n "$trust_anchors_raw" ]; then
+    while IFS= read -r anchor_entry || [ -n "$anchor_entry" ]; do
+        anchor_entry="${anchor_entry#"${anchor_entry%%[![:space:]]*}"}"
+        anchor_entry="${anchor_entry%"${anchor_entry##*[![:space:]]}"}"
+        [ -n "$anchor_entry" ] || continue
+        if [ ! -f "$anchor_entry" ] && [ ! -d "$anchor_entry" ]; then
+            fail "trust-anchors path does not exist or is not a regular file or directory: '$anchor_entry'"
+        fi
+        trust_anchors+=("$anchor_entry")
+    done <<< "$trust_anchors_raw"
 fi
 
 if [ -n "$witness_trust_anchors" ] && [ ! -f "$witness_trust_anchors" ]; then
@@ -176,6 +191,9 @@ base_args=(proof verify --json)
 [ -n "$repo_path" ] && base_args+=("--repo=$repo_path")
 for root_entry in "${object_roots[@]}"; do
     base_args+=("--object-root=$root_entry")
+done
+for anchor_entry in "${trust_anchors[@]}"; do
+    base_args+=("--trust-anchors=$anchor_entry")
 done
 [ -n "$witness_trust_anchors" ] && base_args+=("--witness-trust-anchors=$witness_trust_anchors")
 [ -n "$evaluation_time" ] && base_args+=("--evaluation-time=$evaluation_time")

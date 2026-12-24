@@ -1169,6 +1169,7 @@ jobs:
             printf 'ordinality verify-proof smoke fixture\n' > hello.txt
             HOME="$smoke_home" "$ord_bin" proof create -m "smoke test" --output "$smoke_dir/valid.ocp" --json >/dev/null
           )
+          cp -R "$smoke_repo/.ord/signers" "$smoke_dir/signers"
           cp "$smoke_dir/valid.ocp" "$smoke_dir/refused.ocp"
           python3 - "$smoke_dir/refused.ocp" <<'PY'
           from pathlib import Path
@@ -1187,6 +1188,8 @@ jobs:
         uses: ./actions/verify-proof
         with:
           files: ${{ steps.prepare.outputs.fixture-dir }}/valid.ocp
+          trust-anchors: ${{ steps.prepare.outputs.fixture-dir }}/signers
+          evaluation-time: "150"
           build-from-source: "true"
       - name: Run actions/verify-proof (refused path)
         id: verify_refuse
@@ -1194,6 +1197,8 @@ jobs:
         uses: ./actions/verify-proof
         with:
           files: ${{ steps.prepare.outputs.fixture-dir }}/refused.ocp
+          trust-anchors: ${{ steps.prepare.outputs.fixture-dir }}/signers
+          evaluation-time: "150"
           build-from-source: "true"
       - name: Verify accepted and refused action outcomes
         shell: bash
@@ -1248,6 +1253,8 @@ jobs:
           rc=0
           ORD_BIN="$ord_bin" \
           INPUT_FILES="${special_dir}/*.ocp" \
+          INPUT_TRUST_ANCHORS="${FIXTURE_DIR}/signers" \
+          INPUT_EVALUATION_TIME="150" \
           GITHUB_WORKSPACE="$PWD" \
           GITHUB_OUTPUT="$out_file" \
           GITHUB_STEP_SUMMARY="$summary_file" \

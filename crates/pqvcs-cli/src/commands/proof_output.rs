@@ -633,5 +633,4 @@ pub(crate) fn verify_error(output: String, exit_code: u8) -> CliError {
 }
 
 #[cfg(test)]
-#[path = "proof_output_tests.rs"]
 mod tests;

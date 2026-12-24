@@ -382,6 +382,8 @@ fn audited_commands_exit_zero_on_broken_pipe() {
             &proof_path_str,
             "--repo",
             ord.work().to_str().unwrap(),
+            "--evaluation-time",
+            "150",
         ],
     );
 

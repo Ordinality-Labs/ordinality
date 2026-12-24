@@ -994,7 +994,7 @@ pub type CustomSignatureVerifier<'a> =
     dyn Fn(&[u8], &[u8], &[u8], &[u8]) -> bool + Send + Sync + 'a;
 
 /// Built-in `aws-lc-rs` cryptographic verifier implementation for protected v2 witness replay.
-pub struct AwsLcWitnessVerifiers<'a> {
+pub(crate) struct AwsLcWitnessVerifiers<'a> {
     anchors: &'a WitnessTrustAnchors,
     custom_sig: Option<&'a CustomSignatureVerifier<'a>>,
 }
