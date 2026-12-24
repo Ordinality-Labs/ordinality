@@ -77,6 +77,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_ci_scope",
         "test_configure_windows_lld_link",
         "test_docs_static_scope",
+        "test_gha_sccache_and_scoped_caches",
         "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
@@ -93,13 +94,15 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_githooks",
         "test_naming_guard",
     ),
-    "scripts/ci-scope-graph.py": ("test_ci_scope", "test_repro_paths"),
-    "scripts/sccache-probe.sh": ("test_ci_runner",),
+    "scripts/ci-scope-graph.py": ("test_ci_scope", "test_gha_sccache_and_scoped_caches", "test_repro_paths"),
+    "scripts/sccache-probe.sh": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
+    "scripts/sccache-probe.ps1": ("test_ci_runner", "test_gha_sccache_and_scoped_caches"),
     "Dockerfile": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks"),
     "scripts/check.sh": (
         "test_check_static_workers",
         "test_generate_firewall_graph",
+        "test_gha_sccache_and_scoped_caches",
         "test_githooks",
         "test_sparse_registry_config",
     ),
@@ -126,7 +129,10 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/naming-guard-baseline.json": ("test_naming_guard",),
     "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune_target_cache_units.py": ("test_check_ps1", "test_prune_target_cache"),
-    "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
+    "scripts/prune-gha-target-caches.py": (
+        "test_gha_sccache_and_scoped_caches",
+        "test_prune_gha_target_caches",
+    ),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     "actions/cargo-registry-cache/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
@@ -145,6 +151,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/automation/resolve_registry.py": ("test_resolve_registry",),
     "scripts/automation/stitch_snapshot.py": ("test_stitch_snapshot",),
     "scripts/automation/ci_scope_conformance_test.py": ("test_ci_scope",),
+    "scripts/automation/ci_scope_pulumi_test.py": ("test_ci_scope",),
     "scripts/stitch_loop_sync.py": ("test_stitch_loop_sync",),
     "scripts/automation/storefront_audit.py": ("test_storefront_audit",),
     "scripts/automation/check_ps1_fault_workers_test.py": ("test_check_ps1",),
@@ -170,6 +177,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (".githooks/", ("test_githooks", "test_githooks_zero_diff")),
+    ("actions/export-gha-cache-env/", ("test_gha_sccache_and_scoped_caches", "test_workflow_cache_keys")),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
 )

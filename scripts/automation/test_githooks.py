@@ -827,6 +827,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
             ("test_required_checks.py", "RequiredChecksStub"),
             ("test_workflow_concurrency.py", "WorkflowConcurrencyStub"),
             ("test_ci_scope.py", "CiScopeStub"),
+            ("test_gha_sccache_and_scoped_caches.py", "GhaSccacheStub"),
             ("test_repro_paths.py", "ReproPathsStub"),
         )
         for filename, cls_name in ok_stubs:
@@ -886,7 +887,7 @@ class GitHooksTest(BinaryReplayHooksMixin, ParallelPreCommitHooksMixin, unittest
 
         # Multi-ref push accumulates paths across pushed refs and runs all owning modules.
         scope_sha = commit_branch("scope-branch", "scripts/ci-scope-graph.py", "GRAPH = True\n", "update ci-scope-graph")
-        assert_targeted(f"{wf_ref}refs/heads/scope-branch {scope_sha} refs/heads/scope-branch {stubs_sha}\n", 4)
+        assert_targeted(f"{wf_ref}refs/heads/scope-branch {scope_sha} refs/heads/scope-branch {stubs_sha}\n", 5)
 
         # Unmapped automation file, ORD_FULL_PREPUSH=1, and empty stdin fail open to the full suite.
         unknown_sha = commit_branch("unknown-branch", "scripts/automation/unknown_helper.py", "VALUE = 1\n", "add unknown automation helper")
