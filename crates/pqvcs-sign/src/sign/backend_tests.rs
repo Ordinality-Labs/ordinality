@@ -402,3 +402,219 @@ fn batch_directory_sync_failure_marks_all_dir_files_uncertain() {
         fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[test]
+fn plan_rejects_batch_output_collisions() {
+    let dir = std::env::temp_dir().join(format!("pqvcs-sign-plan-collide-{}", std::process::id()));
+    let dir_a = dir.join("a");
+    let dir_b = dir.join("b");
+    let out_dir = dir.join("out");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir_a).unwrap();
+    fs::create_dir_all(&dir_b).unwrap();
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let file_a = dir_a.join("release.tar.gz");
+    let file_b = dir_b.join("release.tar.gz");
+    let sig_named_input = dir_a.join("release.tar.gz.pqsig");
+    fs::write(&file_a, b"a").unwrap();
+    fs::write(&file_b, b"b").unwrap();
+    fs::write(&sig_named_input, b"existing-input").unwrap();
+
+    // Two inputs with the same file name targeting a shared out_dir collide.
+    let shared_args = SignArgs {
+        files: vec![file_a.clone(), file_b],
+        out_dir: Some(out_dir.clone()),
+        ..args(false)
+    };
+    let err = match plan(&shared_args) {
+        Ok(_) => panic!("expected OutputCollision for shared out_dir"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, ToolError::OutputCollision(ref o) if o == &out_dir.join("release.tar.gz.pqsig")),
+        "{err:?}"
+    );
+
+    // Same file referenced with different path spellings collides.
+    let dot_file_a = dir_a.join(".").join("release.tar.gz");
+    let dup_args = SignArgs {
+        files: vec![file_a.clone(), dot_file_a],
+        ..args(false)
+    };
+    let err = match plan(&dup_args) {
+        Ok(_) => panic!("expected OutputCollision for duplicate input"),
+        Err(err) => err,
+    };
+    assert!(matches!(err, ToolError::OutputCollision(_)), "{err:?}");
+
+    // An output path colliding with another input in the batch is rejected.
+    let input_collide_args = SignArgs {
+        files: vec![file_a, sig_named_input.clone()],
+        ..args(false)
+    };
+    let err = match plan(&input_collide_args) {
+        Ok(_) => panic!("expected OutputCollision with input file"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, ToolError::OutputCollision(ref o) if o == &sig_named_input),
+        "{err:?}"
+    );
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn plan_caches_shared_out_dir_and_parent_directories() {
+    let dir = std::env::temp_dir().join(format!("pqvcs-sign-plan-shared-{}", std::process::id()));
+    let dir_a = dir.join("a");
+    let dir_b = dir.join("b");
+    let out_dir = dir.join("sigs");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir_a).unwrap();
+    fs::create_dir_all(&dir_b).unwrap();
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let a1 = dir_a.join("one.bin");
+    let a2 = dir_a.join("two.bin");
+    let b1 = dir_b.join("three.bin");
+    fs::write(&a1, b"1").unwrap();
+    fs::write(&a2, b"2").unwrap();
+    fs::write(&b1, b"3").unwrap();
+
+    // Shared out_dir: all plans share the canonical out_dir.
+    let shared_args = SignArgs {
+        files: vec![a1.clone(), a2.clone(), b1.clone()],
+        out_dir: Some(out_dir.clone()),
+        ..args(false)
+    };
+    let plans = plan(&shared_args).unwrap();
+    let expected_out_dir = fs::canonicalize(&out_dir).unwrap();
+    assert_eq!(plans.len(), 3);
+    for (bp, expected_name) in
+        plans
+            .iter()
+            .zip(["one.bin.pqsig", "two.bin.pqsig", "three.bin.pqsig"])
+    {
+        assert_eq!(bp.canonical_dir, expected_out_dir);
+        assert_eq!(bp.plan.out, out_dir.join(expected_name));
+    }
+
+    // Without out_dir: sibling directories are cached and canonicalized accurately.
+    let sibling_args = SignArgs {
+        files: vec![a1, a2, b1],
+        ..args(false)
+    };
+    let sibling_plans = plan(&sibling_args).unwrap();
+    let expected_a = fs::canonicalize(&dir_a).unwrap();
+    let expected_b = fs::canonicalize(&dir_b).unwrap();
+    assert_eq!(sibling_plans.len(), 3);
+    assert_eq!(sibling_plans[0].canonical_dir, expected_a);
+    assert_eq!(sibling_plans[1].canonical_dir, expected_a);
+    assert_eq!(sibling_plans[2].canonical_dir, expected_b);
+    assert_eq!(sibling_plans[0].plan.out, dir_a.join("one.bin.pqsig"));
+    assert_eq!(sibling_plans[1].plan.out, dir_a.join("two.bin.pqsig"));
+    assert_eq!(sibling_plans[2].plan.out, dir_b.join("three.bin.pqsig"));
+
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn pre_plan_rejects_non_regular_inputs_and_defers_unreadable_regular_files() {
+    let dir = std::env::temp_dir().join(format!("pqvcs-sign-nonreg-{}", std::process::id()));
+    let subdir = dir.join("subdir");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&subdir).unwrap();
+
+    let (_key, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
+    let secret_text = secret.to_text().unwrap().as_str().to_owned();
+    let env =
+        |name: &str| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text));
+
+    // A directory is rejected as NotRegularFile before planning.
+    let dir_args = SignArgs {
+        files: vec![subdir.clone()],
+        ..args(false)
+    };
+    let err = sign_with_env_and_mode(&dir_args, env, OutputMode::Quiet).unwrap_err();
+    assert!(
+        matches!(err, ToolError::NotRegularFile(ref p) if p == &subdir),
+        "{err:?}"
+    );
+
+    // A missing file fails with Io(NotFound).
+    let missing = dir.join("does-not-exist.bin");
+    let missing_args = SignArgs {
+        files: vec![missing.clone()],
+        ..args(false)
+    };
+    let err = sign_with_env_and_mode(&missing_args, env, OutputMode::Quiet).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ToolError::Io { ref path, ref source }
+                if path == &missing && source.kind() == io::ErrorKind::NotFound
+        ),
+        "{err:?}"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        // A Unix FIFO is rejected immediately without blocking.
+        let fifo = dir.join("named-pipe");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo should be available on unix");
+        assert!(status.success(), "mkfifo failed");
+        let fifo_args = SignArgs {
+            files: vec![fifo.clone()],
+            ..args(false)
+        };
+        let err = sign_with_env_and_mode(&fifo_args, env, OutputMode::Quiet).unwrap_err();
+        assert!(
+            matches!(err, ToolError::NotRegularFile(ref p) if p == &fifo),
+            "{err:?}"
+        );
+
+        // An unreadable regular file passes the pre-plan metadata check, proceeds
+        // to planning (catching OutputExists), and fails on open during signing.
+        let unreadable = dir.join("secret-input.bin");
+        fs::write(&unreadable, b"cant-read-me").unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
+        let actually_unreadable = matches!(
+            File::open(&unreadable),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied
+        );
+        if actually_unreadable {
+            let existing_out = dir.join("secret-input.bin.pqsig");
+            fs::write(&existing_out, b"pre-existing").unwrap();
+            let unreadable_args = SignArgs {
+                files: vec![unreadable.clone()],
+                ..args(false)
+            };
+            let err = sign_with_env_and_mode(&unreadable_args, env, OutputMode::Quiet).unwrap_err();
+            assert!(
+                matches!(err, ToolError::OutputExists(ref o) if o == &existing_out),
+                "expected unreadable regular file to reach plan(): {err:?}"
+            );
+
+            fs::remove_file(&existing_out).unwrap();
+            let err = sign_with_env_and_mode(&unreadable_args, env, OutputMode::Quiet).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    ToolError::Io { ref path, ref source }
+                        if path == &unreadable && source.kind() == io::ErrorKind::PermissionDenied
+                ),
+                "expected unreadable regular file to fail on open during signing: {err:?}"
+            );
+        }
+        let _ = fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o644));
+    }
+
+    fs::remove_dir_all(&dir).unwrap();
+}

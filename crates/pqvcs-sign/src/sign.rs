@@ -20,6 +20,7 @@
 //!    (Requirements 8.7, 8.9). On a failure, stop and list what was signed
 //!    and what was not (Requirement 8.8).
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Seek, Write};
@@ -169,17 +170,9 @@ pub fn sign_with_env_and_mode(
     )?;
     let key = &selected.pair;
     for input in &args.files {
-        match open_regular_file(input) {
-            Ok(_) => {}
-            Err(ToolError::Io { source, .. })
-                if source.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                let meta = fs::metadata(input).map_err(|source| io_error(input, source))?;
-                if !meta.is_file() {
-                    return Err(ToolError::NotRegularFile(input.clone()));
-                }
-            }
-            Err(e) => return Err(e),
+        let meta = fs::metadata(input).map_err(|source| io_error(input, source))?;
+        if !meta.is_file() {
+            return Err(ToolError::NotRegularFile(input.clone()));
         }
     }
     let plans = plan(args)?;
@@ -661,11 +654,18 @@ fn report_partial(signed: &[&Path], uncertain: &[&Path], not_signed: &[&Path]) {
 fn plan(args: &SignArgs) -> Result<Vec<BatchPlan<'_>>, ToolError> {
     let mut plans = Vec::with_capacity(args.files.len());
     // Canonical forms, so `a` and `./a` are seen as one path.
-    let mut seen_outputs: Vec<PathBuf> = Vec::new();
-    let mut inputs: Vec<PathBuf> = Vec::new();
+    let mut seen_outputs: HashSet<PathBuf> = HashSet::with_capacity(args.files.len());
+    let mut inputs: HashSet<PathBuf> = HashSet::with_capacity(args.files.len());
     for input in &args.files {
-        inputs.push(fs::canonicalize(input).map_err(|source| io_error(input, source))?);
+        inputs.insert(fs::canonicalize(input).map_err(|source| io_error(input, source))?);
     }
+    let canonical_out_dir = match &args.out_dir {
+        Some(d) if !args.files.is_empty() => {
+            Some(fs::canonicalize(d).map_err(|source| io_error(d, source))?)
+        }
+        _ => None,
+    };
+    let mut canonical_dirs: HashMap<PathBuf, PathBuf> = HashMap::new();
     for input in &args.files {
         let file_name = input
             .file_name()
@@ -679,12 +679,19 @@ fn plan(args: &SignArgs) -> Result<Vec<BatchPlan<'_>>, ToolError> {
         };
         // shortcut: on case-insensitive filesystems `A` and `a` aren't seen
         // as colliding here; the no-replace move still refuses the second.
-        let canonical_dir = fs::canonicalize(&dir).map_err(|source| io_error(&dir, source))?;
+        let canonical_dir = if let Some(out_dir) = &canonical_out_dir {
+            out_dir.clone()
+        } else if let Some(cached) = canonical_dirs.get(&dir) {
+            cached.clone()
+        } else {
+            let canonical = fs::canonicalize(&dir).map_err(|source| io_error(&dir, source))?;
+            canonical_dirs.insert(dir.clone(), canonical.clone());
+            canonical
+        };
         let canonical_out = canonical_dir.join(&out_name);
-        if seen_outputs.contains(&canonical_out) || inputs.contains(&canonical_out) {
+        if inputs.contains(&canonical_out) || !seen_outputs.insert(canonical_out) {
             return Err(ToolError::OutputCollision(out));
         }
-        seen_outputs.push(canonical_out);
         let name = match &args.name {
             Some(n) => n.as_bytes().to_vec(),
             None => name_bytes(file_name),

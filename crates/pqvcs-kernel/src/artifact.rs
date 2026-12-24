@@ -250,30 +250,12 @@ impl Signable for ArtifactStatement {
 
     fn decode_fields(d: &mut Decoder<'_>) -> Result<Self, DecodeError> {
         let signer = PublicKey::decode_typed_from(d)?;
-        let digest = ArtifactDigest::decode_from(d)?;
-        let length = d.u64()?;
-        let mut claims: [Option<Vec<u8>>; 5] = Default::default();
-        for (claim, field) in claims.iter_mut().zip(CLAIM_FIELDS) {
-            let v = d.optional()?;
-            if v.is_some_and(|v| v.len() > MAX_CLAIM_LEN) {
-                return Err(DecodeError::InvalidValue { field });
-            }
-            *claim = v.map(<[u8]>::to_vec);
-        }
-        let signing_time = d.u64()?;
-        let [name, source_repository, source_revision, release_tag, ci_run] = claims;
+        let (digest, length, claims) = decode_statement_body(d)?;
         Ok(Self {
             signer,
             digest,
             length,
-            claims: Claims {
-                name,
-                source_repository,
-                source_revision,
-                release_tag,
-                ci_run,
-                signing_time,
-            },
+            claims,
         })
     }
 
@@ -335,17 +317,80 @@ impl SignatureFile {
     }
 }
 
-struct DecodedSignatureFile<'a> {
+fn decode_statement_body(
+    d: &mut Decoder<'_>,
+) -> Result<(ArtifactDigest, u64, Claims), DecodeError> {
+    let digest = ArtifactDigest::decode_from(d)?;
+    let length = d.u64()?;
+    let mut claims: [Option<Vec<u8>>; 5] = Default::default();
+    for (claim, field) in claims.iter_mut().zip(CLAIM_FIELDS) {
+        let v = d.optional()?;
+        if v.is_some_and(|v| v.len() > MAX_CLAIM_LEN) {
+            return Err(DecodeError::InvalidValue { field });
+        }
+        *claim = v.map(<[u8]>::to_vec);
+    }
+    let signing_time = d.u64()?;
+    let [name, source_repository, source_revision, release_tag, ci_run] = claims;
+    Ok((
+        digest,
+        length,
+        Claims {
+            name,
+            source_repository,
+            source_revision,
+            release_tag,
+            ci_run,
+            signing_time,
+        },
+    ))
+}
+
+enum DecodedSigner {
+    Cached {
+        key_id: KeyId,
+        profile: Profile,
+        parsed: Arc<ParsedVerifyKey>,
+    },
+    Decoded(PublicKey),
+}
+
+impl DecodedSigner {
+    fn key_id(&self) -> KeyId {
+        match self {
+            Self::Cached { key_id, .. } => *key_id,
+            Self::Decoded(pk) => pk.key_id(),
+        }
+    }
+
+    fn profile(&self) -> Profile {
+        match self {
+            Self::Cached { profile, .. } => *profile,
+            Self::Decoded(pk) => pk.profile(),
+        }
+    }
+}
+
+struct DecodedVerifySignatureFile<'a> {
     payload: &'a [u8],
     alg: SigAlgorithm,
     signature: &'a [u8],
-    statement: Payload<ArtifactStatement>,
+    header: SignedHeader,
+    signer: DecodedSigner,
+    digest: ArtifactDigest,
+    length: u64,
+    claims: Claims,
 }
 
 /// Decodes a `.pqsig` container and its `Payload<ArtifactStatement>` in a
 /// single pass, checking that the container's algorithm ID equals the header's
-/// (Requirement 7.2).
-fn decode_signature_file_parts(bytes: &[u8]) -> Result<DecodedSignatureFile<'_>, DecodeError> {
+/// (Requirement 7.2). When `verifier` is `Some`, probes its raw-key cache using
+/// the borrowed `Typed_Public_Key` slices before calling
+/// [`PublicKey::from_encoded`] and `check_header`.
+fn decode_signature_file_for_verify<'a>(
+    bytes: &'a [u8],
+    verifier: Option<&ArtifactVerifier>,
+) -> Result<DecodedVerifySignatureFile<'a>, DecodeError> {
     let mut d = Decoder::new(bytes, SignatureFile::TAG)?;
     let payload = d.bytes()?;
     let alg_id = d.bytes()?;
@@ -355,15 +400,49 @@ fn decode_signature_file_parts(bytes: &[u8]) -> Result<DecodedSignatureFile<'_>,
         field: "signature algorithm id",
     };
     let alg = SigAlgorithm::from_id(alg_id).ok_or(bad_alg.clone())?;
-    let statement = Payload::<ArtifactStatement>::decode(payload)?;
-    if statement.header.alg != alg {
+
+    let mut pd = Decoder::new(payload, ArtifactStatement::TAG)?;
+    let header = SignedHeader::decode_from(&mut pd)?;
+    let pk_alg = SigAlgorithm::from_id(pd.bytes()?).ok_or(DecodeError::InvalidValue {
+        field: "public key algorithm",
+    })?;
+    let raw_key = pd.bytes()?;
+    let signer = if let Some((key_id, profile, parsed)) =
+        verifier.and_then(|v| v.lookup_by_header(&header, pk_alg, raw_key))
+    {
+        DecodedSigner::Cached {
+            key_id,
+            profile,
+            parsed,
+        }
+    } else {
+        let pk =
+            PublicKey::from_encoded(pk_alg, raw_key).map_err(|_| DecodeError::InvalidValue {
+                field: "public key",
+            })?;
+        DecodedSigner::Decoded(pk)
+    };
+    let (digest, length, claims) = decode_statement_body(&mut pd)?;
+    pd.finish()?;
+    if let DecodedSigner::Decoded(ref pk) = signer {
+        if SignedHeader::for_key(pk) != header {
+            return Err(DecodeError::InvalidValue {
+                field: "signer public key",
+            });
+        }
+    }
+    if header.alg != alg {
         return Err(bad_alg);
     }
-    Ok(DecodedSignatureFile {
+    Ok(DecodedVerifySignatureFile {
         payload,
         alg,
         signature,
-        statement,
+        header,
+        signer,
+        digest,
+        length,
+        claims,
     })
 }
 
@@ -382,7 +461,7 @@ impl Canonical for SignatureFile {
     /// checks), and requires the container's algorithm ID to equal the
     /// header's (Requirement 7.2).
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let decoded = decode_signature_file_parts(bytes)?;
+        let decoded = decode_signature_file_for_verify(bytes, None)?;
         Ok(Self {
             signed: SignedRecord::from_parts(
                 decoded.payload.to_vec(),
@@ -465,8 +544,47 @@ impl ArtifactVerifyScratch {
     }
 }
 
+type HeaderKey = (SigAlgorithm, KeyId, Option<KeyId>);
+
+fn header_cache_key(header: &SignedHeader) -> Option<HeaderKey> {
+    match header.component_key_ids.as_slice() {
+        [mldsa] if !header.alg.is_composite() => Some((header.alg, *mldsa, None)),
+        [mldsa, ecdsa] if header.alg.is_composite() => Some((header.alg, *mldsa, Some(*ecdsa))),
+        _ => None,
+    }
+}
+
+fn public_key_header_key(pk: &PublicKey) -> HeaderKey {
+    let (mldsa, ecdsa) = pk.component_key_id_pair();
+    (pk.alg(), mldsa, ecdsa)
+}
+
+fn matches_raw_key(pk: &PublicKey, alg: SigAlgorithm, raw_key: &[u8]) -> bool {
+    if pk.alg() != alg {
+        return false;
+    }
+    if alg.is_composite() {
+        let Some(ecdsa) = pk.ecdsa() else {
+            return false;
+        };
+        let Some((raw_mldsa, raw_ecdsa)) = raw_key.split_at_checked(pk.mldsa().len()) else {
+            return false;
+        };
+        raw_mldsa == pk.mldsa() && raw_ecdsa == ecdsa
+    } else {
+        raw_key == pk.mldsa()
+    }
+}
+
 #[derive(Debug)]
 struct CachedVerifyKey {
+    public_key: PublicKey,
+    parsed: Arc<ParsedVerifyKey>,
+}
+
+#[derive(Debug)]
+struct CachedHeaderKey {
+    header: SignedHeader,
     public_key: PublicKey,
     parsed: Arc<ParsedVerifyKey>,
 }
@@ -480,6 +598,7 @@ struct CachedVerifyKey {
 #[derive(Debug, Default)]
 pub struct ArtifactVerifier {
     keys: RwLock<HashMap<KeyId, CachedVerifyKey>>,
+    by_header: RwLock<HashMap<HeaderKey, CachedHeaderKey>>,
 }
 
 impl ArtifactVerifier {
@@ -529,6 +648,32 @@ impl ArtifactVerifier {
         )
     }
 
+    /// Looks up a previously verified signer key by its [`SignedHeader`],
+    /// returning the cached [`KeyId`], [`Profile`], and [`ParsedVerifyKey`]
+    /// only when both the full header and exact raw key bytes match.
+    fn lookup_by_header(
+        &self,
+        header: &SignedHeader,
+        alg: SigAlgorithm,
+        raw_key: &[u8],
+    ) -> Option<(KeyId, Profile, Arc<ParsedVerifyKey>)> {
+        let header_key = header_cache_key(header)?;
+        let guard = self
+            .by_header
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entry = guard.get(&header_key)?;
+        if entry.header == *header && matches_raw_key(&entry.public_key, alg, raw_key) {
+            Some((
+                entry.public_key.key_id(),
+                entry.public_key.profile(),
+                Arc::clone(&entry.parsed),
+            ))
+        } else {
+            None
+        }
+    }
+
     /// Verifies signature bytes for a pinned signer key, reusing a cached
     /// [`ParsedVerifyKey`] only when the full [`PublicKey`] matches identically.
     ///
@@ -558,11 +703,26 @@ impl ArtifactVerifier {
         parsed
             .verify_signature_bytes(&mut scratch.inner, payload, alg, sig_bytes)
             .map_err(ArtifactError::BadSignature)?;
-        let mut guard = self.keys.write().unwrap_or_else(PoisonError::into_inner);
-        guard.entry(key_id).or_insert_with(|| CachedVerifyKey {
-            public_key: signer.clone(),
-            parsed,
-        });
+        {
+            let mut guard = self.keys.write().unwrap_or_else(PoisonError::into_inner);
+            guard.entry(key_id).or_insert_with(|| CachedVerifyKey {
+                public_key: signer.clone(),
+                parsed: Arc::clone(&parsed),
+            });
+        }
+        {
+            let header = SignedHeader::for_key(signer);
+            let header_key = public_key_header_key(signer);
+            let mut guard = self
+                .by_header
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.entry(header_key).or_insert_with(|| CachedHeaderKey {
+                header,
+                public_key: signer.clone(),
+                parsed,
+            });
+        }
         Ok(())
     }
 }
@@ -642,19 +802,27 @@ fn verify_artifact_core(
     if sig_file.len() > MAX_SIGNATURE_FILE_LEN {
         return Err(ArtifactError::TooLarge);
     }
-    let DecodedSignatureFile {
+    let verifier = match &strategy {
+        VerifyStrategy::Cached(verifier, _) => Some(*verifier),
+        VerifyStrategy::Direct | VerifyStrategy::Parsed(_, _) => None,
+    };
+    let DecodedVerifySignatureFile {
         payload,
         alg,
         signature: signature_bytes,
-        statement: Payload { header, record },
-    } = decode_signature_file_parts(sig_file).map_err(ArtifactError::Malformed)?;
+        header,
+        signer,
+        digest,
+        length: statement_length,
+        claims,
+    } = decode_signature_file_for_verify(sig_file, verifier).map_err(ArtifactError::Malformed)?;
     // 3.
-    let key_id = record.signer.key_id();
+    let key_id = signer.key_id();
     if !opts.pins.contains(&key_id) {
         return Err(ArtifactError::KeyNotPinned { signer: key_id });
     }
     // 4.
-    let profile = opts.profile.unwrap_or(record.signer.profile());
+    let profile = opts.profile.unwrap_or(signer.profile());
     if header.profile != profile {
         return Err(ArtifactError::ProfileMismatch {
             expected: profile,
@@ -668,71 +836,73 @@ fn verify_artifact_core(
     // 6. Step 2 already checked the domain tag, header algorithm/profile
     // consistency, container algorithm match, and signer-key header binding;
     // step 4 checked the configured profile.
-    match strategy {
-        VerifyStrategy::Cached(verifier, scratch) => {
+    match (strategy, signer) {
+        (VerifyStrategy::Cached(_, scratch), DecodedSigner::Cached { parsed, .. }) => {
+            parsed
+                .verify_signature_bytes(&mut scratch.inner, payload, alg, signature_bytes)
+                .map_err(ArtifactError::BadSignature)?;
+        }
+        (VerifyStrategy::Cached(verifier, scratch), DecodedSigner::Decoded(pk)) => {
             verifier.verify_pinned_signature(
                 scratch,
-                &record.signer,
+                &pk,
                 key_id,
                 payload,
                 alg,
                 signature_bytes,
             )?;
         }
-        VerifyStrategy::Parsed(parsed_key, scratch) if key_id == parsed_key.key_id() => {
+        (VerifyStrategy::Parsed(parsed_key, scratch), _) if key_id == parsed_key.key_id() => {
             parsed_key
                 .verify_signature_bytes(scratch, payload, alg, signature_bytes)
                 .map_err(ArtifactError::BadSignature)?;
         }
-        VerifyStrategy::Direct | VerifyStrategy::Parsed(_, _) => {
-            verify_with_bytes(
-                default_backend(),
-                &record.signer,
-                payload,
-                alg,
-                signature_bytes,
-            )
-            .map_err(ArtifactError::BadSignature)?;
+        (VerifyStrategy::Direct | VerifyStrategy::Parsed(_, _), DecodedSigner::Decoded(pk)) => {
+            verify_with_bytes(default_backend(), &pk, payload, alg, signature_bytes)
+                .map_err(ArtifactError::BadSignature)?;
+        }
+        (VerifyStrategy::Direct | VerifyStrategy::Parsed(_, _), DecodedSigner::Cached { .. }) => {
+            unreachable!("raw-key cache is only probed for VerifyStrategy::Cached");
         }
     }
     // 7.
-    let statement_alg = record.digest.alg();
+    let statement_alg = digest.alg();
     let pin_alg = opts
         .digest_pin
         .map(ArtifactDigest::alg)
         .filter(|a| *a != statement_alg);
     let algs: Vec<HashAlgorithm> = std::iter::once(statement_alg).chain(pin_alg).collect();
     let (digests, length) = digests_reader(&algs, artifact)?;
-    if length != record.length {
+    if length != statement_length {
         return Err(ArtifactError::LengthMismatch {
-            statement: record.length,
+            statement: statement_length,
             artifact: length,
         });
     }
-    if digests.first().map(Vec::as_slice) != Some(record.digest.digest()) {
+    if digests.first().map(Vec::as_slice) != Some(digest.digest()) {
         return Err(ArtifactError::DigestMismatch);
     }
     // 8.
-    if record.claims.name.as_deref() != Some(opts.expected_name) {
+    if claims.name.as_deref() != Some(opts.expected_name) {
         return Err(ArtifactError::NameMismatch);
     }
     if let Some(repo) = opts.expected_repo {
-        if record.claims.source_repository.as_deref() != Some(repo) {
+        if claims.source_repository.as_deref() != Some(repo) {
             return Err(ArtifactError::RepoMismatch);
         }
     }
     if let Some(revision) = opts.expected_revision {
-        if record.claims.source_revision.as_deref() != Some(revision) {
+        if claims.source_revision.as_deref() != Some(revision) {
             return Err(ArtifactError::RevisionMismatch);
         }
     }
     if let Some(tag) = opts.expected_tag {
-        if record.claims.release_tag.as_deref() != Some(tag) {
+        if claims.release_tag.as_deref() != Some(tag) {
             return Err(ArtifactError::TagMismatch);
         }
     }
     if let Some(run) = opts.expected_run {
-        if record.claims.ci_run.as_deref() != Some(run) {
+        if claims.ci_run.as_deref() != Some(run) {
             return Err(ArtifactError::RunMismatch);
         }
     }
@@ -752,10 +922,10 @@ fn verify_artifact_core(
         key_id,
         profile,
         alg,
-        digest: record.digest,
+        digest,
         length,
         statement_id,
-        claims: record.claims,
+        claims,
     })
 }
 
