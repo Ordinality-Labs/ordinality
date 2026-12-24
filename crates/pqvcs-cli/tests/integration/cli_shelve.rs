@@ -251,6 +251,7 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
     write(&ord, "a.txt", b"a-shelved-1\n");
     write(&ord, "b.txt", b"b-dirty-1\n");
     ok(ord.run(["shelve", "push", "keep-me", "a.txt"]));
+    save(&ord, "save b-dirty-1");
 
     let keep_raw = fs::read_to_string(ord.work().join(".ord/shelves/keep-me.json")).unwrap();
     let keep_shelf_tree = ObjectId::parse(&extract_json_str(&keep_raw, "shelf_tree")).unwrap();
@@ -273,7 +274,9 @@ fn shelve_gc_retains_active_shelves_and_reclaims_after_drop() {
 
     // Create a second path-scoped shelf (loose standalone shelf_tree), drop it, then run GC.
     write(&ord, "a.txt", b"a-shelved-2\n");
+    write(&ord, "b.txt", b"b-dirty-2\n");
     ok(ord.run(["shelve", "push", "drop-me", "a.txt"]));
+    save(&ord, "save b-dirty-2");
     let drop_raw = fs::read_to_string(ord.work().join(".ord/shelves/drop-me.json")).unwrap();
     let drop_shelf_tree = ObjectId::parse(&extract_json_str(&drop_raw, "shelf_tree")).unwrap();
     let drop_loose_path = object_path(&ord, &drop_shelf_tree);
