@@ -55,6 +55,61 @@ def run_verification(screenshots_dir: Path | None) -> None:
             overflow = page.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth")
             assert not overflow, "Page has horizontal overflow at 1280x800"
 
+            # Verify skip link on first Tab press and Enter moves focus to main#main-content
+            page.keyboard.press("Tab")
+            skip_info = page.evaluate(
+                """() => {
+                    const el = document.activeElement;
+                    if (!el) return null;
+                    const rect = el.getBoundingClientRect();
+                    return {
+                        tag: el.tagName,
+                        className: el.className,
+                        href: el.getAttribute('href'),
+                        width: rect.width,
+                        height: rect.height,
+                    };
+                }"""
+            )
+            assert skip_info is not None and "skip-link" in skip_info["className"], (
+                f"Expected first Tab to focus .skip-link, got {skip_info}"
+            )
+            assert skip_info["href"] == "#main-content", f"Unexpected skip-link href: {skip_info}"
+            assert skip_info["width"] > 40 and skip_info["height"] > 20, (
+                f"Expected focused .skip-link to be visible, got {skip_info}"
+            )
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(screenshots_dir / "workbench-skip-link.png"), full_page=False)
+
+            page.keyboard.press("Enter")
+            focused_main = page.evaluate(
+                "() => ({ tag: document.activeElement?.tagName, id: document.activeElement?.id })"
+            )
+            assert focused_main == {"tag": "MAIN", "id": "main-content"}, (
+                f"Expected Enter on skip-link to focus main#main-content, got {focused_main}"
+            )
+
+            # Verify structural landmarks, heading order, and button phrasing invariants
+            structure = page.evaluate(
+                """() => ({
+                    asideInMain: document.querySelectorAll('main aside').length,
+                    linklessNavs: Array.from(document.querySelectorAll('nav')).filter(
+                        (n) => n.querySelectorAll('a[href], button').length === 0
+                    ).length,
+                    divInButton: document.querySelectorAll('button div').length,
+                    headings: Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6')).map(
+                        (h) => Number(h.tagName.slice(1))
+                    ),
+                })"""
+            )
+            assert structure["asideInMain"] == 0, f"Unexpected <aside> inside <main>: {structure}"
+            assert structure["linklessNavs"] == 0, f"Unexpected linkless <nav>: {structure}"
+            assert structure["divInButton"] == 0, f"Unexpected <div> inside <button>: {structure}"
+            assert structure["headings"][0] == 1 and structure["headings"].count(1) == 1, (
+                f"Expected single <h1> before all other headings, got {structure['headings']}"
+            )
+
             # Verify default three-column geometry
             widths = page.evaluate(
                 """() => ({
@@ -242,7 +297,21 @@ def run_verification(screenshots_dir: Path | None) -> None:
             assert not page.locator("#empty-stream").is_visible()
             wait_for_live_text(page, "#ord-live-status", "Filters reset. Showing 3 action log events.")
 
-            # 6. Fluid grid reflow across mid-width (1219, 1024, 961) and stacked (960, 320) viewports
+            # 6. Selecting #4090 syncs #topbar-verify-label, and #topbar-verify-btn opens #tab-proof & focuses #tab-btn-proof
+            page.locator(".action-card[data-id='4090']").click()
+            assert page.locator("#topbar-verify-label").text_content() == "Offline Verified · #4090"
+            page.locator("#tab-btn-diffs").click()
+            assert not page.locator("#tab-proof").is_visible()
+            page.locator("#topbar-verify-btn").click()
+            assert page.locator("#tab-proof").is_visible()
+            focused_id = page.evaluate("document.activeElement?.id")
+            assert focused_id == "tab-btn-proof", (
+                f"Expected #topbar-verify-btn click to focus #tab-btn-proof, got {focused_id!r}"
+            )
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "workbench-4090-verify-focus.png"), full_page=False)
+
+            # 7. Fluid grid reflow across mid-width (1219, 1024, 961) and stacked (960, 320) viewports
             for vw in (1219, 1024, 961, 960, 320):
                 rpage = browser.new_page(viewport={"width": vw, "height": 800})
                 rpage.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
@@ -307,7 +376,7 @@ def run_verification(screenshots_dir: Path | None) -> None:
                         )
                 rpage.close()
 
-            # 7. 200% text resize on 1280x800: .topbar and .btn variants must not clip
+            # 8. 200% text resize on 1280x800: .topbar and .btn variants must not clip
             for rel_url in ("action-log-workbench/index.html", "index.html"):
                 tpage = browser.new_page(viewport={"width": 1280, "height": 800})
                 tpage.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)

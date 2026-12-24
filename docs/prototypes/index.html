@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="./walkthrough-chrome.css">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <div class="app-shell wb-shell">
     <!-- Shared Flat 1280px Top Navigation Bar -->
     <header class="topbar wb-topbar">
@@ -56,7 +57,7 @@
     <aside class="cli-drawer" id="cli-drawer" aria-label="ord CLI command log">
       <div class="cli-drawer-head">
         <div class="file-header-left">
-          <span class="section-label">ORD CLI COMMAND LOG</span>
+          <h2 class="section-label">ORD CLI COMMAND LOG</h2>
           <span class="code-chip">local-first</span>
         </div>
         <button type="button" class="btn btn-sm" id="close-cli-btn">Close</button>
@@ -91,7 +92,7 @@
 
     <!-- Preview Honesty / Settings Popover -->
     <div class="settings-popover" id="settings-popover" role="region" aria-label="Prototype scope and preview info">
-      <div class="section-label mb-2">LOCAL-FIRST PREVIEW SCOPE</div>
+      <h2 class="section-label mb-2">LOCAL-FIRST PREVIEW SCOPE</h2>
       <div class="notice-bar">
         Interactive static prototype backed by local JSON fixtures modeled on <code class="mono">ord</code> CLI output. No remote daemon or server is required. Formats are early developer preview drafts.
       </div>
@@ -102,9 +103,10 @@
     </div>
 
     <!-- Main Workbench Views -->
-    <main>
+    <main id="main-content" tabindex="-1">
       <!-- VIEW 1: 3-Way Conflict Resolver & Offline Proof Inspector -->
       <section class="view-panel is-active" id="view-conflict-resolver" data-view-panel="conflict-resolver" aria-label="3-Way Conflict Resolver">
+        <h1 class="sr-only">3-Way Conflict Resolver</h1>
         <div class="resolver-workbench wb-split">
           <!-- 1. Left Conflict Queue Rail (220px) -->
           <aside class="resolver-left wb-rail" aria-label="Conflict Queue">
@@ -116,7 +118,7 @@
               <ul class="queue-list" id="conflict-queue-list"></ul>
             </div>
             <div class="rail-footer">
-              <div class="section-label">.git Bridge</div>
+              <h3 class="section-label">.git Bridge</h3>
               <div class="rail-footer-status">
                 <svg class="icon-svg-sm text-accent" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
                   <circle cx="8" cy="8" r="6"></circle>
@@ -148,11 +150,11 @@
 
             <!-- Per-Hunk Direct Manipulation Toolbar -->
             <div class="hunk-toolbar">
-              <span class="section-label" id="hunk-toolbar-label">Hunk 1 Resolution:</span>
+              <h2 class="section-label" id="hunk-toolbar-label">Hunk 1 Resolution:</h2>
               <div class="hunk-toolbar-actions" id="hunk-actions">
-                <button type="button" class="btn btn-primary" data-choice="ours">Keep Ours</button>
-                <button type="button" class="btn" data-choice="theirs">Keep Theirs</button>
-                <button type="button" class="btn" data-choice="both">Combine Both</button>
+                <button type="button" class="btn btn-primary" data-choice="ours" aria-pressed="true">Keep Ours</button>
+                <button type="button" class="btn" data-choice="theirs" aria-pressed="false">Keep Theirs</button>
+                <button type="button" class="btn" data-choice="both" aria-pressed="false">Combine Both</button>
               </div>
             </div>
 
@@ -160,7 +162,7 @@
             <div class="resolved-pane">
               <div class="resolved-header">
                 <div class="file-header-left">
-                  <span class="section-label">RESOLVED OUTPUT PREVIEW</span>
+                  <h2 class="section-label">RESOLVED OUTPUT PREVIEW</h2>
                   <span class="mono text-muted" style="font-size: 11px;">(editable)</span>
                 </div>
                 <div class="hunk-toolbar-actions" id="resolved-status-badges"></div>
@@ -197,7 +199,7 @@
                 </div>
               </div>
               <div class="attestation-box">
-                <div class="section-label">ATTESTATION SUMMARY</div>
+                <h3 class="section-label">ATTESTATION SUMMARY</h3>
                 <div class="attestation-card">
                   <div class="attestation-row"><span>Signer:</span><strong id="resolver-proof-signer">agent-runner-04</strong></div>
                   <div class="attestation-row"><span>Parent:</span><strong id="resolver-proof-parent">4a91e0c..8f2a</strong></div>
@@ -215,6 +217,7 @@
 
       <!-- VIEW 2: Colocated Git Bridge & Drift Inspector -->
       <section class="view-panel" id="view-git-bridge" data-view-panel="git-bridge" aria-label="Colocated Git Bridge and Drift Inspector">
+        <h1 class="sr-only">Colocated Git Bridge &amp; Drift Inspector</h1>
         <div class="workbench-container">
           <div class="bridge-grid wb-grid">
             <!-- 1. Left Sync Rail (260px) -->
@@ -245,7 +248,7 @@
               </div>
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
-                  <span class="section-label">REF MAPPINGS</span>
+                  <h3 class="section-label">REF MAPPINGS</h3>
                   <span class="mono text-muted" style="font-size: 11px;" id="bridge-ref-count">2 active</span>
                 </div>
                 <div id="bridge-ref-list"></div>
@@ -317,7 +320,7 @@
                 <span class="badge badge-warn" id="inspector-badge">Parked</span>
               </div>
               <div class="card-section">
-                <div class="section-label mb-2">.GIT VS .ORD TREE COMPARISON</div>
+                <h3 class="section-label mb-2">.GIT VS .ORD TREE COMPARISON</h3>
                 <div class="stat-grid-2">
                   <button type="button" class="tree-card tree-card-btn" id="tree-card-git" data-tree-side="git" aria-pressed="false">
                     <div class="tree-card-head">
@@ -339,14 +342,14 @@
               </div>
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
-                  <span class="section-label">AFFECTED FILE PATHS</span>
+                  <h3 class="section-label">AFFECTED FILE PATHS</h3>
                   <span class="mono text-muted" style="font-size: 11px;" id="affected-files-count">2 files</span>
                 </div>
                 <div id="affected-files-list"></div>
               </div>
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 6px; border-bottom: none;">
-                  <span class="section-label" id="inspector-preview-label">CLI SYNC PREVIEW</span>
+                  <h3 class="section-label" id="inspector-preview-label">CLI SYNC PREVIEW</h3>
                   <span class="mono text-muted" style="font-size: 11px;">ord git sync</span>
                 </div>
                 <div class="dry-run-box">
@@ -365,6 +368,7 @@
 
       <!-- VIEW 3: Offline Proofs Inspector (ord proof show / ord proof verify --offline) -->
       <section class="view-panel" id="view-offline-proofs" data-view-panel="offline-proofs" aria-label="Offline Proofs Inspector">
+        <h1 class="sr-only">Offline Proofs Inspector</h1>
         <div class="workbench-container">
           <div class="proofs-grid wb-grid">
             <!-- Left Bundle Queue -->
@@ -395,7 +399,7 @@
               <!-- Fault & Tamper Simulator Toolbar -->
               <div class="card-section fault-simulator-bar" id="proof-fault-simulator" aria-label="Fault and Tamper Simulator">
                 <div class="fault-simulator-head">
-                  <span class="section-label">FAULT SIMULATOR</span>
+                  <h3 class="section-label">FAULT SIMULATOR</h3>
                   <button type="button" class="link-btn" id="reset-faults-btn">Reset</button>
                 </div>
                 <div class="fault-chip-group" role="group" aria-label="Simulated verification faults">
@@ -419,7 +423,7 @@
               <!-- Verification Checklist -->
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
-                  <span class="section-label">VERIFICATION CHECKLIST</span>
+                  <h3 class="section-label">VERIFICATION CHECKLIST</h3>
                   <button type="button" class="btn btn-sm btn-primary" id="rerun-proof-verify-btn">Re-verify Offline</button>
                 </div>
                 <div id="proof-checks-list"></div>
@@ -451,6 +455,7 @@
 
       <!-- VIEW 4: Action Log & Working Copy Timeline (ord log / ord undo) -->
       <section class="view-panel" id="view-action-log" data-view-panel="action-log" aria-label="Action Log and Operation Timeline">
+        <h1 class="sr-only">Action Log &amp; Operation Timeline</h1>
         <div class="workbench-container">
           <div class="log-grid wb-grid">
             <!-- Left Filter Rail -->
@@ -460,7 +465,7 @@
                 <span class="mono text-muted" style="font-size: 11px;">ord log</span>
               </div>
               <div class="card-section">
-                <div class="section-label mb-2">FILTER BY ACTOR</div>
+                <h3 class="section-label mb-2">FILTER BY ACTOR</h3>
                 <div class="filter-pill-list" id="log-filter-list">
                   <button type="button" class="filter-btn is-active" data-actor="all" aria-pressed="true"><span>All operations</span><span class="mono" id="count-actor-all">4</span></button>
                   <button type="button" class="filter-btn" data-actor="human" aria-pressed="false"><span>Human (#4092)</span><span class="mono" id="count-actor-human">1</span></button>
@@ -469,7 +474,7 @@
                 </div>
               </div>
               <div class="card-section">
-                <div class="section-label mb-2">WORKING COPY</div>
+                <h3 class="section-label mb-2">WORKING COPY</h3>
                 <div class="notice-bar">
                   Tracked in <code class="mono">.ord/</code>. Signed operations verify local history; Git author fields remain unverified claims.
                 </div>
@@ -511,14 +516,14 @@
                 <span class="badge" id="log-detail-status">2 conflicts</span>
               </div>
               <div class="card-section">
-                <div class="section-label mb-2">RECORDED COMMAND</div>
+                <h3 class="section-label mb-2">RECORDED COMMAND</h3>
                 <div class="dry-run-box">
                   <div class="dry-run-cmd" id="log-detail-cmd">$ ord agent run --warrant acw_4092_8f2a</div>
                   <div class="dry-run-out" id="log-detail-summary"></div>
                 </div>
               </div>
               <div class="card-section">
-                <div class="section-label mb-2">TOUCHED PATHS</div>
+                <h3 class="section-label mb-2">TOUCHED PATHS</h3>
                 <div id="log-detail-paths"></div>
               </div>
               <div class="card-section">
@@ -535,6 +540,7 @@
 
       <!-- VIEW 5: Multi-Candidate Rehearsal Matrix (ord rehearse inventory / pairs) -->
       <section class="view-panel" id="view-rehearsal-matrix" data-view-panel="rehearsal-matrix" aria-label="Multi-Candidate Rehearsal Matrix">
+        <h1 class="sr-only">Multi-Candidate Rehearsal Matrix</h1>
         <div class="workbench-container">
           <div class="rehearsal-grid wb-grid">
             <!-- Left 220px Candidate Rail -->
@@ -600,7 +606,7 @@
           <div class="rehearsal-cli-strip" aria-label="Rehearsal CLI JSON Output">
             <div class="cli-strip-head">
               <div class="file-header-left">
-                <span class="section-label">CLI COMMAND OUTPUT</span>
+                <h2 class="section-label">CLI COMMAND OUTPUT</h2>
                 <span class="mono text-accent" id="rehearsal-cli-cmd" style="font-size: 11px;">$ ord rehearse pairs --base main --json</span>
               </div>
               <span class="mono badge badge-ok">exit 0</span>
@@ -612,6 +618,7 @@
 
       <!-- VIEW 6: Agent Guardrails (ord agent list / show / diff / policy / close) -->
       <section class="view-panel" id="view-agent-guardrails" data-view-panel="agent-guardrails" aria-label="Agent Guardrails and Run Audit">
+        <h1 class="sr-only">Agent Guardrails &amp; Run Audit</h1>
         <div class="workbench-container">
           <div class="agent-grid wb-grid">
             <!-- Left Filterable Run Rail -->
@@ -621,7 +628,7 @@
                 <span class="mono text-muted" style="font-size: 11px;">ord agent list</span>
               </div>
               <div class="card-section">
-                <div class="section-label mb-2">FILTER BY STATUS</div>
+                <h3 class="section-label mb-2">FILTER BY STATUS</h3>
                 <div class="status-filter-row" id="agent-status-filters">
                   <button type="button" class="status-chip-btn is-active" data-run-status="all">All</button>
                   <button type="button" class="status-chip-btn" data-run-status="active">active</button>
@@ -652,7 +659,7 @@
               <div class="kv-table" id="agent-detail-meta"></div>
               <div class="card-section">
                 <div class="card-header" style="padding: 0 0 8px; border-bottom: none;">
-                  <span class="section-label" id="agent-pane-label">UNIFIED DIFF</span>
+                  <h3 class="section-label" id="agent-pane-label">UNIFIED DIFF</h3>
                   <span class="code-chip" id="agent-pane-cmd">ord agent diff dc1b867b --json</span>
                 </div>
                 <div id="agent-pane-body"></div>
@@ -676,7 +683,7 @@
               </div>
               <div class="kv-table" id="agent-policy-meta"></div>
               <div class="card-section">
-                <div class="section-label mb-2">DENY PATH RULES (ADDITIVE)</div>
+                <h3 class="section-label mb-2">DENY PATH RULES (ADDITIVE)</h3>
                 <div id="agent-policy-denies"></div>
               </div>
               <div class="card-section">
@@ -690,6 +697,7 @@
 
       <!-- VIEW 7: Op Diff and Evolog (ord op log / diff --stat / evolog / redo) -->
       <section class="view-panel" id="view-op-diff-evolog" data-view-panel="op-diff-evolog" aria-label="Operation Diff and Change Evolution">
+        <h1 class="sr-only">Operation Diff &amp; Change Evolution</h1>
         <div class="workbench-container">
           <div class="opdiff-grid wb-grid">
             <!-- Left Operation Log Rail -->
@@ -723,11 +731,11 @@
               </div>
               <div class="kv-table" id="opdiff-summary-meta"></div>
               <div class="card-section">
-                <div class="section-label mb-2">BRANCH REF DELTAS</div>
+                <h3 class="section-label mb-2">BRANCH REF DELTAS</h3>
                 <div id="opdiff-branch-deltas"></div>
               </div>
               <div class="card-section">
-                <div class="section-label mb-2">WORKING-COPY PATH STAT (--stat)</div>
+                <h3 class="section-label mb-2">WORKING-COPY PATH STAT (--stat)</h3>
                 <div id="opdiff-path-stats"></div>
                 <div class="save-feedback" id="opdiff-feedback"></div>
               </div>
@@ -757,6 +765,7 @@
 
       <!-- VIEW 8: Key Trust and Blame (ord key / provenance / blame) -->
       <section class="view-panel" id="view-key-trust-blame" data-view-panel="key-trust-blame" aria-label="Key Trust, Blame, and Provenance">
+        <h1 class="sr-only">Key Trust, Blame &amp; Provenance</h1>
         <div class="workbench-container">
           <div class="keytrust-grid wb-grid">
             <!-- Left Local Signer Keys Rail -->
@@ -832,6 +841,7 @@
 
       <!-- VIEW 9: Hosted Policy Gates (ord hosted preview / status / policy-import / enable-sync / disable-sync) -->
       <section class="view-panel" id="view-hosted-policy-gates" data-view-panel="hosted-policy-gates" aria-label="Local Hosted Policy Gates">
+        <h1 class="sr-only">Hosted Policy Gates</h1>
         <div class="workbench-container">
           <div class="hosted-grid wb-grid">
             <!-- Left Enrollment Pin & Offline Sync Gate Rail -->
@@ -882,7 +892,7 @@
               </div>
               <div class="kv-table" id="hosted-release-meta"></div>
               <div class="card-section">
-                <div class="section-label mb-2">RULE DELTA PREVIEW</div>
+                <h3 class="section-label mb-2">RULE DELTA PREVIEW</h3>
                 <div class="dry-run-box">
                   <div class="dry-run-cmd" id="hosted-release-cmd">$ ord hosted policy-import policy-release-v4-draft.rec --dry-run --json</div>
                   <div class="dry-run-out" id="hosted-release-deltas"></div>
@@ -901,6 +911,8 @@
   </div>
 
   <script src="./live-announcer.js"></script>
+  <script src="./focus-manager.js"></script>
+  <script src="./aria-state.js"></script>
   <script src="./keyboard-widgets.js"></script>
   <script src="./fixtures.js"></script>
   <script src="./app.js"></script>

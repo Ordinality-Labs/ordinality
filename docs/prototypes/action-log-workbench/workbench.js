@@ -143,6 +143,7 @@
     emptyStream: document.getElementById('empty-stream'),
     resetFiltersBtn: document.getElementById('reset-filters-btn'),
     topbarVerifyBtn: document.getElementById('topbar-verify-btn'),
+    topbarVerifyLabel: document.getElementById('topbar-verify-label'),
     previewUndoBtn: document.getElementById('preview-undo-btn'),
     dryRunPanel: document.getElementById('dry-run-panel'),
     dryRunStatus: document.getElementById('dry-run-status'),
@@ -157,6 +158,7 @@
     tabs: Array.from(document.querySelectorAll('.inspector-tab')),
     tabPanels: Array.from(document.querySelectorAll('.tab-panel')),
     tabBtnDiffs: document.getElementById('tab-btn-diffs'),
+    tabBtnProof: document.getElementById('tab-btn-proof'),
     diffFileSwitcher: document.getElementById('diff-file-switcher'),
     diffFilename: document.getElementById('diff-filename'),
     diffStats: document.getElementById('diff-stats'),
@@ -195,6 +197,21 @@
     return `Showing ${visibleCount} action log event${visibleCount === 1 ? '' : 's'}.`;
   }
 
+  function preserveFocus(container, renderFn, options) {
+    if (window.OrdFocusManager && typeof window.OrdFocusManager.preserveFocus === 'function') {
+      return window.OrdFocusManager.preserveFocus(container, renderFn, options);
+    }
+    renderFn();
+    return null;
+  }
+
+  function moveFocusSafely(candidates, options) {
+    if (window.OrdFocusManager && typeof window.OrdFocusManager.moveFocusSafely === 'function') {
+      return window.OrdFocusManager.moveFocusSafely(candidates, options);
+    }
+    return null;
+  }
+
   function renderFilters() {
     el.filterPills.forEach((pill) => {
       const active = pill.dataset.filter === state.filter;
@@ -221,6 +238,9 @@
     });
 
     el.streamCount.textContent = `${visibleIds.length} event${visibleIds.length === 1 ? '' : 's'}`;
+    if (visibleIds.length > 0 && el.emptyStream.contains(document.activeElement)) {
+      moveFocusSafely(() => document.querySelectorAll('.action-card:not(.is-hidden) .action-card-select'));
+    }
     el.emptyStream.classList.toggle('is-hidden', visibleIds.length > 0);
 
     if (visibleIds.length > 0 && !visibleIds.includes(state.selectedId)) {
@@ -241,12 +261,18 @@
   }
 
   function renderUndoPanel() {
+    if (!state.dryRunOpen && el.dryRunPanel.contains(document.activeElement)) {
+      moveFocusSafely([el.previewUndoBtn]);
+    }
     el.dryRunPanel.classList.toggle('is-hidden', !state.dryRunOpen);
     el.previewUndoBtn.setAttribute('aria-expanded', String(state.dryRunOpen));
     el.undoFeedback.classList.toggle('is-hidden', !state.undoConfirmed);
 
     if (state.undoConfirmed) {
       el.dryRunStatus.textContent = 'Undo applied';
+      if (document.activeElement === el.confirmUndoBtn) {
+        moveFocusSafely([el.cancelUndoBtn, el.previewUndoBtn]);
+      }
       el.confirmUndoBtn.disabled = true;
       el.confirmUndoBtn.textContent = 'Undo Confirmed';
       el.card4091Badge.textContent = 'Agent Run #8f2a (Reverted)';
@@ -269,20 +295,26 @@
     el.inspectorTitle.textContent = `${action.title}${titleSuffix}`;
     el.inspectorSubtitle.textContent = action.subtitle;
     el.tabBtnDiffs.textContent = `File Diffs (${action.files.length})`;
+    if (el.topbarVerifyLabel) {
+      el.topbarVerifyLabel.textContent = `Offline Verified · #${action.id}`;
+    }
 
     // File switcher
-    el.diffFileSwitcher.innerHTML = '';
-    action.files.forEach((file, idx) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `diff-file-btn${idx === state.fileIndex ? ' is-active' : ''}`;
-      btn.textContent = file.path;
-      btn.setAttribute('aria-pressed', String(idx === state.fileIndex));
-      btn.addEventListener('click', () => {
-        state.fileIndex = idx;
-        renderInspector();
+    preserveFocus(el.diffFileSwitcher, () => {
+      el.diffFileSwitcher.innerHTML = '';
+      action.files.forEach((file, idx) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `diff-file-btn${idx === state.fileIndex ? ' is-active' : ''}`;
+        btn.dataset.filePath = file.path;
+        btn.textContent = file.path;
+        btn.setAttribute('aria-pressed', String(idx === state.fileIndex));
+        btn.addEventListener('click', () => {
+          state.fileIndex = idx;
+          renderInspector();
+        });
+        el.diffFileSwitcher.appendChild(btn);
       });
-      el.diffFileSwitcher.appendChild(btn);
     });
 
     // Active diff
@@ -417,6 +449,9 @@
   el.topbarVerifyBtn.addEventListener('click', () => {
     state.tab = 'proof';
     renderInspector();
+    if (el.tabBtnProof) {
+      el.tabBtnProof.focus();
+    }
   });
 
   el.previewUndoBtn.addEventListener('click', () => {
