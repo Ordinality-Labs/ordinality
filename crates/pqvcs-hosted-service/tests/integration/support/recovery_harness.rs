@@ -15,14 +15,12 @@ use pqvcs_server_ops::hosted_incident::{
 };
 use pqvcs_server_proofs::change_proof::sha384;
 
-#[allow(dead_code)]
 pub(crate) struct TestKeys {
     pub(crate) active: RefCell<u64>,
     pub(crate) revoked: RefCell<Vec<u64>>,
     pub(crate) keys: HashMap<u64, [u8; 32]>,
 }
 
-#[allow(dead_code)]
 impl TestKeys {
     pub(crate) fn new() -> Self {
         Self {
@@ -118,7 +116,6 @@ impl RecoveryKeyCustody for TestKeys {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) struct TestManifestAuth;
 
 impl RecoveryManifestAuthenticator for TestManifestAuth {
@@ -136,7 +133,6 @@ impl RecoveryManifestAuthenticator for TestManifestAuth {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) struct TestFloorAuth;
 
 impl SafetyFloorAuthenticator for TestFloorAuth {
@@ -147,7 +143,6 @@ impl SafetyFloorAuthenticator for TestFloorAuth {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn sign_floors(scope: [u8; 48], floors: SafetyFloors) -> SignedSafetyFloors {
     let mut statement = SignedSafetyFloors {
         scope,
@@ -160,7 +155,6 @@ pub(crate) fn sign_floors(scope: [u8; 48], floors: SafetyFloors) -> SignedSafety
     statement
 }
 
-#[allow(dead_code)]
 #[derive(Default)]
 pub(crate) struct MemoryCustodian {
     pub(crate) snapshots: RefCell<HashMap<[u8; 48], SealedSnapshot>>,
@@ -169,7 +163,6 @@ pub(crate) struct MemoryCustodian {
     pub(crate) floors: RefCell<Option<SignedSafetyFloors>>,
 }
 
-#[allow(dead_code)]
 impl MemoryCustodian {
     pub(crate) fn set_floors(&self, floors: SignedSafetyFloors) {
         *self.floors.borrow_mut() = Some(floors);
@@ -250,7 +243,6 @@ impl IndependentRecoveryCustodian for MemoryCustodian {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) struct RestoreRow {
     pub(crate) snapshot_id: [u8; 48],
     pub(crate) fence: u64,
@@ -260,7 +252,6 @@ pub(crate) struct RestoreRow {
     pub(crate) evidence: Option<[u8; 48]>,
 }
 
-#[allow(dead_code)]
 pub(crate) struct MemoryRecoveryStore {
     pub(crate) scope: [u8; 48],
     pub(crate) head: RecoveryJournalHead,
@@ -271,7 +262,6 @@ pub(crate) struct MemoryRecoveryStore {
     pub(crate) writer_fence: u64,
 }
 
-#[allow(dead_code)]
 impl MemoryRecoveryStore {
     pub(crate) fn new(scope: [u8; 48]) -> Self {
         Self {
@@ -432,7 +422,6 @@ impl RecoveryStore for MemoryRecoveryStore {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) struct AllowAccess;
 
 impl RestoreAccessControl for AllowAccess {
@@ -441,7 +430,6 @@ impl RestoreAccessControl for AllowAccess {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn rollout_facts(base_byte: u8) -> RolloutControlFacts {
     RolloutControlFacts {
         readers_first: EvidenceState::Present,
@@ -462,7 +450,6 @@ pub(crate) fn rollout_facts(base_byte: u8) -> RolloutControlFacts {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn forward_facts(base_byte: u8) -> ForwardRecoveryFacts {
     ForwardRecoveryFacts {
         legacy_writers_fenced: true,
@@ -473,7 +460,6 @@ pub(crate) fn forward_facts(base_byte: u8) -> ForwardRecoveryFacts {
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn checklist(base_byte: u8) -> Vec<RecoveryChecklistItem> {
     RecoveryChecklistStep::all()
         .iter()
@@ -487,7 +473,6 @@ pub(crate) fn checklist(base_byte: u8) -> Vec<RecoveryChecklistItem> {
         .collect()
 }
 
-#[allow(dead_code)]
 pub(crate) fn approval(
     role: IncidentRole,
     seed: u8,
