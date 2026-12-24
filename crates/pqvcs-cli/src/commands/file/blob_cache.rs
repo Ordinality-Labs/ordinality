@@ -46,9 +46,33 @@ impl BlobCache {
         self.tick
     }
 
-    pub(super) fn get_or_load<S: ObjectStore>(
+    pub(super) fn insert(&mut self, id: ObjectId, bytes: Rc<Vec<u8>>) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            let tick = self.tick.wrapping_add(1);
+            self.tick = tick;
+            entry.last_used = tick;
+            self.order.push_back((id, tick));
+            self.compact_order_if_needed();
+            return;
+        }
+        let len = bytes.len();
+        self.evict_for(len);
+        let tick = self.next_tick();
+        self.total_bytes = self.total_bytes.saturating_add(len);
+        self.order.push_back((id.clone(), tick));
+        self.entries.insert(
+            id,
+            CachedBlob {
+                bytes,
+                last_used: tick,
+            },
+        );
+        self.compact_order_if_needed();
+    }
+
+    pub(super) fn get_or_load(
         &mut self,
-        store: &S,
+        store: &dyn ObjectStore,
         id: &ObjectId,
     ) -> Result<Rc<Vec<u8>>, CliError> {
         if let Some(entry) = self.entries.get_mut(id) {

@@ -53,6 +53,7 @@ use super::log::print as print_stdout;
 pub use super::verify_output::{
     render, render_styled, summary_json, tail_warning, ObjectKindCounts,
 };
+use super::verify_repair::RepairDiagnosis;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -124,11 +125,23 @@ pub struct VerifyArgs {
     /// Fail with exit code 1 if any verified device signer or agent delegator is not locally trusted.
     #[arg(long = "trusted-only")]
     pub trusted_only: bool,
+    /// Salvage a verified operation-log prefix when a mid-file oplog frame is corrupt.
+    #[arg(long)]
+    pub repair: bool,
+    /// Preview what `ord verify --repair` would do without modifying `.ord/` or the working copy.
+    #[arg(short = 'n', long, requires = "repair")]
+    pub dry_run: bool,
+    /// Apply `ord verify --repair` without asking for interactive confirmation.
+    #[arg(long, requires = "repair")]
+    pub yes: bool,
 }
 
 /// Checks the repository around the resolved context directory under the read
 /// lock, without a Snapshot, and prints the summary (Requirement 16).
 pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
+    if args.repair {
+        return super::verify_repair::repair(args, ctx);
+    }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let show_progress = !args.json && io::stderr().is_terminal();
     let summary = verify_repo_with_progress(&repo, &mut |step| {
@@ -170,6 +183,84 @@ fn enforce_trusted_only(summary: &Summary) -> Result<(), CliError> {
     }
     Ok(())
 }
+
+/// Runs all verification checks and classifies whether a mid-file oplog
+/// corruption can be safely salvaged. Strictly read-only.
+pub(crate) fn diagnose_repo_with_len(
+    repo: &Repo,
+    oplog_len: u64,
+) -> Result<RepairDiagnosis, CliError> {
+    let mut v = Verify::new(repo);
+    let OpenedLog {
+        ops,
+        report,
+        corruption: corruption_info,
+    } = v.open_log_with_prefix()?;
+    let corrupted = corruption_info.is_some();
+    let keys = v.load_signers(&ops, corrupted)?;
+    let (signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
+    v.check_chain(&ops);
+    let walk = v.check_objects(&ops)?;
+    v.check_agent_scopes(&ops, &agent_delegations)?;
+    v.check_bridge(&ops, &walk)?;
+
+    if let Some((position, reason)) = v.first {
+        let last_op = ops.last().and_then(|last| {
+            last.rec
+                .outputs
+                .first()
+                .map(|view| (last.id.clone(), view.clone()))
+        });
+        return Ok(super::verify_repair::classify_failure(
+            position,
+            reason,
+            corruption_info,
+            oplog_len,
+            to_u64(ops.len()),
+            last_op,
+        ));
+    }
+
+    Ok(RepairDiagnosis::Healthy(build_summary(
+        repo,
+        ops.len(),
+        signers,
+        walk,
+        report,
+    )?))
+}
+
+fn build_summary(
+    repo: &Repo,
+    ops_len: usize,
+    mut signers: Vec<VerifiedSigner>,
+    walk: Walk,
+    report: ReadReport,
+) -> Result<Summary, CliError> {
+    let global_store = KeyStore::device_default().ok();
+    let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
+    for signer in &mut signers {
+        let trust_key = match signer.kind {
+            SignerKind::Device => signer.key_id,
+            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
+        };
+        signer.trusted = trust.is_trusted(&trust_key);
+        signer.label = trust
+            .label(&signer.key_id)
+            .or_else(|| signer.delegator.and_then(|d| trust.label(&d)))
+            .map(str::to_owned);
+    }
+    let object_counts = ObjectKindCounts::from_kinds(walk.seen.values().map(|obj| obj.kind));
+    Ok(Summary {
+        operations: to_u64(ops_len),
+        signers,
+        objects: to_u64(walk.seen.len()),
+        object_counts,
+        not_decoded: walk.not_decoded,
+        report,
+    })
+}
+
 /// Runs the seven checks on `repo`. [`CliError::Verify`] names the first
 /// failing Operation and the reason; other errors are I/O failures that
 /// stopped the check.
@@ -190,7 +281,7 @@ fn verify_repo_with_progress(
     let keys = v.load_signers(&ops, corrupted)?;
     // Steps 3 and 4.
     progress("verifying signatures...");
-    let (mut signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
+    let (signers, agent_delegations) = v.check_signatures(&ops, &keys)?;
     // Step 5.
     progress("verifying view chain...");
     v.check_chain(&ops);
@@ -209,28 +300,7 @@ fn verify_repo_with_progress(
             reason,
         });
     }
-    let global_store = KeyStore::device_default().ok();
-    let trust = TrustStore::load_merged(Some(repo), global_store.as_ref())?;
-    for signer in &mut signers {
-        let trust_key = match signer.kind {
-            SignerKind::Device => signer.key_id,
-            SignerKind::Agent { .. } => signer.delegator.unwrap_or(signer.key_id),
-        };
-        signer.trusted = trust.is_trusted(&trust_key);
-        signer.label = trust
-            .label(&signer.key_id)
-            .or_else(|| signer.delegator.and_then(|d| trust.label(&d)))
-            .map(str::to_owned);
-    }
-    let object_counts = ObjectKindCounts::from_kinds(walk.seen.values().map(|obj| obj.kind));
-    Ok(Summary {
-        operations: to_u64(ops.len()),
-        signers,
-        objects: to_u64(walk.seen.len()),
-        object_counts,
-        not_decoded: walk.not_decoded,
-        report,
-    })
+    build_summary(repo, ops.len(), signers, walk, report)
 }
 
 /// One decoded Operation.
@@ -244,6 +314,14 @@ impl Op {
     fn is_agent(&self) -> bool {
         self.rec.delegation.is_some() || self.rec.agent_run.is_some()
     }
+}
+
+/// Decoded operation log prefix together with its read report and optional
+/// `(corrupt_index, valid_prefix_bytes)` boundary.
+struct OpenedLog {
+    ops: Vec<Op>,
+    report: ReadReport,
+    corruption: Option<(u64, u64)>,
 }
 
 /// The signer files' keys by Key_ID, and why each Key_ID-named file that
@@ -282,6 +360,13 @@ impl<'a> Verify<'a> {
     /// corruption boundary registered without hiding earlier failures. The
     /// boolean is whether such a boundary is known.
     fn open_log(&mut self) -> Result<(Vec<Op>, ReadReport, bool), CliError> {
+        let opened = self.open_log_with_prefix()?;
+        Ok((opened.ops, opened.report, opened.corruption.is_some()))
+    }
+
+    /// Step 1 variant that also returns `(corrupt_index, valid_prefix_bytes)`
+    /// when a mid-file oplog corruption boundary was encountered.
+    fn open_log_with_prefix(&mut self) -> Result<OpenedLog, CliError> {
         let path = self.repo.dir().join("oplog");
         match fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => {}
@@ -311,7 +396,9 @@ impl<'a> Verify<'a> {
                 }
             }
         }
-        let corrupted = scan.corruption().is_some();
+        let corruption_info = scan
+            .corruption()
+            .map(|idx| (idx, scan.valid_prefix_bytes()));
         if let Some(index) = scan.corruption() {
             self.fail(
                 usize::try_from(index).unwrap_or(usize::MAX),
@@ -320,7 +407,11 @@ impl<'a> Verify<'a> {
         } else if scan.records().is_empty() {
             self.fail(0, "the operation log has no init operation");
         }
-        Ok((ops, scan.report().clone(), corrupted))
+        Ok(OpenedLog {
+            ops,
+            report: scan.report().clone(),
+            corruption: corruption_info,
+        })
     }
 
     /// Step 2: each signer file's key, by Key_ID (Requirement 16.2). A bad
@@ -1099,6 +1190,8 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
             (1, CreatedCount::AtLeast(1), None)
         }
         op_type::TAG => (1, CreatedCount::Exact(&[0]), None),
+        op_type::OP_RESTORE => (2, CreatedCount::Exact(&[0]), None),
+        op_type::UNDO_SELECTIVE => (2, CreatedCount::Exact(&[1]), None),
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != (t == op_type::INIT) {

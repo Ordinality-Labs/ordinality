@@ -5,7 +5,6 @@ use std::fs::{self, Metadata};
 use std::path::Path;
 
 use pqvcs_cli::error::CliError;
-use pqvcs_cli::keys::Signer;
 use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::build_tree;
@@ -13,7 +12,7 @@ use pqvcs_cli::wc::portable::Problem;
 use pqvcs_cli::wc::scan::*;
 use pqvcs_cli::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
 use pqvcs_kernel::chunk::read_file;
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitLink, ObjectFormat};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -26,8 +25,8 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use crate::common::lib_fixture::{
-    blob, init, isolate_git_env, root, setup, snap_report as snap, write, EnvGuard, Fixture,
-    GitTestDir, OpsTestDir as TestDir,
+    blob, init, isolate_git_env, root, setup, shared_device_signer, snap_report as snap, write,
+    EnvGuard, Fixture, GitTestDir, OpsTestDir as TestDir,
 };
 
 const MAX_EXCLUDE_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -61,7 +60,7 @@ fn setup_long_root() -> Fixture {
     fs::create_dir(&root).unwrap();
     let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let device = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
+    let device = shared_device_signer();
     let mut f = Fixture {
         _dir: dir,
         repo,
@@ -104,7 +103,7 @@ fn visible_file_supported(path: &str) -> bool {
 
 fn snap_with(f: &mut Fixture, include: &[&str]) -> SnapshotReport {
     let include: Vec<Vec<u8>> = include.iter().map(|p| p.as_bytes().to_vec()).collect();
-    snapshot_with(&f.repo, &mut f.idx, &f.device, &include).unwrap()
+    snapshot_with(&f.repo, &mut f.idx, f.device, &include).unwrap()
 }
 
 fn current_change(f: &Fixture) -> (ObjectId, Change) {
@@ -165,7 +164,7 @@ fn set_tree(f: &mut Fixture, entries: &[(&str, Entry)]) {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SNAPSHOT,
         &view,
         &[rev],
@@ -292,7 +291,7 @@ fn snapshot_refuses_an_over_budget_tree_without_recording_it() {
     let oplog = f.repo.dir().join("oplog");
     let before = fs::read(&oplog).unwrap();
     assert!(matches!(
-        snapshot_with(&f.repo, &mut f.idx, &f.device, &[]),
+        snapshot_with(&f.repo, &mut f.idx, f.device, &[]),
         Err(CliError::Kernel(KernelError::Decode(
             pqvcs_kernel::DecodeError::InvalidValue {
                 field: "working-copy tree depth limit",
@@ -934,16 +933,14 @@ fn snapshot_preserving_conflicts_keeps_targeted_conflict_while_snapshotting_unre
     // Edit targeted conflict `a.txt` only: preserving `a.txt` records no snapshot.
     write(&f, "a.txt", b"manually edited\n");
     let report =
-        snapshot_preserving_conflicts(&f.repo, &mut f.idx, &f.device, &[b"a.txt".to_vec()])
-            .unwrap();
+        snapshot_preserving_conflicts(&f.repo, &mut f.idx, f.device, &[b"a.txt".to_vec()]).unwrap();
     assert_eq!(report.op, None);
     assert_eq!(tree(&f)["a.txt"].0, EntryKind::Conflict);
 
     // Edit unrelated `u.txt` as well: `u.txt` is snapshotted while `a.txt` stays conflicted.
     write(&f, "u.txt", b"unrelated edit\n");
     let report =
-        snapshot_preserving_conflicts(&f.repo, &mut f.idx, &f.device, &[b"a.txt".to_vec()])
-            .unwrap();
+        snapshot_preserving_conflicts(&f.repo, &mut f.idx, f.device, &[b"a.txt".to_vec()]).unwrap();
     assert!(report.op.is_some());
     let t = tree(&f);
     assert_eq!(t["a.txt"].0, EntryKind::Conflict);
@@ -1038,7 +1035,7 @@ fn a_damaged_cache_stops_the_snapshot() {
     let mut f = setup();
     write(&f, "a", b"x");
     fs::write(pqvcs_cli::wc::state::path(&f.repo), b"junk").unwrap();
-    assert!(snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).is_err());
+    assert!(snapshot_with(&f.repo, &mut f.idx, f.device, &[]).is_err());
     assert_eq!(f.idx.ops().len(), 1);
 }
 
@@ -1317,7 +1314,7 @@ mod git_tests {
         );
         write(&f, "a", b"two");
 
-        let error = snapshot_with(&f.repo, &mut f.idx, &f.device, &[]).unwrap_err();
+        let error = snapshot_with(&f.repo, &mut f.idx, f.device, &[]).unwrap_err();
         match error {
             CliError::Git {
                 command, stderr, ..
