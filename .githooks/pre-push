@@ -5,9 +5,10 @@
 # automation unit tests when relevant paths change, and runs targeted worker
 # checks (scripts/check.sh --worker / pwsh scripts/check.ps1 -Worker with
 # PROPTEST_CASES=16) when Rust paths change. Set ORD_FULL_PREPUSH=1 to run
-# the full automation and workspace validation suite matching CI. Fails open
-# on detached HEAD, ref-resolution errors, empty ranges, or branch creations
-# with no resolvable upstream base.
+# the full automation and workspace validation suite matching CI. Fast-paths
+# verified zero-commit/zero-diff tag and branch pushes, and fails open on
+# detached HEAD, ref-resolution or diff errors, empty stdin, or branch
+# creations with no resolvable upstream base.
 set -eu
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -191,6 +192,7 @@ resolve_upstream_base() {
 
 saw_line=false
 has_non_delete_push=false
+has_new_commits=false
 privacy_fail_open=false
 privacy_ranges=""
 pushed_changed_files=""
@@ -204,6 +206,7 @@ needs_m8_lab=false
 if ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
     fail_open_all
     has_non_delete_push=true
+    has_new_commits=true
     privacy_fail_open=true
 else
     while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
@@ -216,6 +219,7 @@ else
         if [ -z "${local_sha:-}" ] || [ -z "${remote_ref:-}" ] || [ -z "$remote_sha" ]; then
             fail_open_all
             has_non_delete_push=true
+            has_new_commits=true
             privacy_fail_open=true
             break
         fi
@@ -229,6 +233,7 @@ else
 
         if ! git cat-file -e "${local_sha}^{commit}" 2>/dev/null; then
             fail_open_all
+            has_new_commits=true
             privacy_fail_open=true
             break
         fi
@@ -237,21 +242,50 @@ else
             base_sha="$(resolve_upstream_base "$local_sha" || true)"
             if [ -z "$base_sha" ]; then
                 fail_open_all
+                has_new_commits=true
                 privacy_fail_open=true
                 break
             fi
-            privacy_ranges="${privacy_ranges:+${privacy_ranges} }${base_sha}..${local_sha}"
-            changed="$(git diff --name-only --no-renames "$base_sha..$local_sha" 2>/dev/null || true)"
+            compare_base="$base_sha"
+            rev_range="${base_sha}..${local_sha}"
+            diff_spec="${base_sha}..${local_sha}"
         else
             if ! git cat-file -e "${remote_sha}^{commit}" 2>/dev/null; then
                 fail_open_all
+                has_new_commits=true
                 privacy_fail_open=true
                 break
             fi
-            privacy_ranges="${privacy_ranges:+${privacy_ranges} }${remote_sha}..${local_sha}"
-            changed="$(git diff --name-only --no-renames "$remote_sha...$local_sha" 2>/dev/null || true)"
+            compare_base="$remote_sha"
+            rev_range="${remote_sha}..${local_sha}"
+            diff_spec="${remote_sha}...${local_sha}"
         fi
 
+        diff_rc=0
+        changed="$(git diff --name-only --no-renames "$diff_spec" 2>/dev/null)" || diff_rc=$?
+        if [ "$diff_rc" -ne 0 ]; then
+            fail_open_all
+            has_new_commits=true
+            privacy_fail_open=true
+            break
+        fi
+
+        if [ -z "$changed" ]; then
+            # Verified zero-commit/zero-diff push: local commit is already
+            # reachable from the upstream or remote base.
+            if git merge-base --is-ancestor "${local_sha}^{commit}" "${compare_base}^{commit}" 2>/dev/null; then
+                continue
+            fi
+            # New commit(s) with an empty tree diff (e.g. --allow-empty): still
+            # scan commit metadata with privacy/naming guards without failing
+            # open to Cargo or automation checks.
+            has_new_commits=true
+            privacy_ranges="${privacy_ranges:+${privacy_ranges} }${rev_range}"
+            continue
+        fi
+
+        has_new_commits=true
+        privacy_ranges="${privacy_ranges:+${privacy_ranges} }${rev_range}"
         if ! classify_diff "$changed"; then
             fail_open_all
             rust_fail_open=true
@@ -264,6 +298,7 @@ ${changed}"
     if [ "$saw_line" = "false" ]; then
         fail_open_all
         has_non_delete_push=true
+        has_new_commits=true
         privacy_fail_open=true
     fi
 fi
@@ -280,13 +315,16 @@ run_privacy_guard() {
     step "privacy and hygiene guard" without_hook_git_environment "$python_bin" scripts/privacy-guard.py "$@"
 }
 
-if [ "$has_non_delete_push" = "true" ]; then
+if [ "$has_new_commits" = "true" ] || [ "$privacy_fail_open" = "true" ]; then
     if ! python_bin="$(resolve_python)"; then
         printf 'FAILED [pre-push]: Python (python3 or python) is required for privacy, action-pin, automation, and isolated full checks but was not found on PATH.\n' >&2
         exit 1
     fi
     run_privacy_guard
     step "naming hygiene guard" without_hook_git_environment "$python_bin" scripts/naming-guard.py
+elif [ "$has_non_delete_push" = "true" ]; then
+    printf '==> [pre-push] no new commits or file changes in pushed refs; skipping checks\n'
+    exit 0
 fi
 
 if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ]; then
