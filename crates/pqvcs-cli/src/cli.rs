@@ -96,9 +96,10 @@ struct GlobalArgs {
 /// Local-first signed, undoable version control with Git colocation,
 /// coding-agent attribution, and offline proof verification.
 ///
-/// Early developer preview: runs entirely locally with no remote server
-/// or daemon. Every change is recorded as a signed operation, and
-/// `ord undo` takes it back.
+/// Early developer preview: runs locally with no remote server or daemon,
+/// contacting the network only for `ord git fetch`, `ord git push`, and
+/// `ord rehearse --github`. Every change is recorded as a signed operation,
+/// and `ord undo` takes it back.
 #[derive(Debug, Parser)]
 #[command(name = "ord", version = version::CLAP_VERSION, arg_required_else_help = true)]
 struct Cli {
@@ -289,7 +290,7 @@ define_top_commands! {
     Hosted(Box<HostedCommand>) => "hosted",
 
     #[command(subcommand)]
-    @about("Set up or sync a colocated Git repository")
+    @about("Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository")
     @kind(group)
     Git(GitCommand) => "git",
 
