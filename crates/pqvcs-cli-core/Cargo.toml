@@ -25,6 +25,7 @@ pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-wire-proofs.workspace = true
 fs-mac-unicode = "=0.2.1"
+getrandom.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 unicode-normalization = "=0.1.26"

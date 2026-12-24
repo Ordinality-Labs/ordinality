@@ -13,8 +13,9 @@ use pqvcs_kernel::store::FsStore;
 use super::probe_config_regular_metadata;
 use super::{
     check_entry_owner, check_file_owner, check_oplog_owner, io_err, lock_open_file, normalize_cwd,
-    open_file_nofollow, probe_repo_dir, probe_repo_file, read_config_from_file, FileAccess,
-    LockMode, OpenedRepoFiles, OwnerCheckSubject, Repo, REPO_DIR,
+    open_file_nofollow, probe_repo_dir, probe_repo_file, read_config_from_file, resolve_lock_wait,
+    write_lock_info, FileAccess, LockMode, OpenedRepoFiles, OwnerCheckSubject, Repo,
+    LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
 };
 use crate::display::escape;
 use crate::error::CliError;
@@ -118,13 +119,30 @@ impl Repo {
         dir: &Path,
         files: OpenedRepoFiles,
         mode: LockMode,
-        wait: Duration,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
         workspace: Option<WorkspaceHandle>,
     ) -> Result<Self, CliError> {
         // Config first, so a repository that must not run is refused without
         // waiting for its lock.
         let config = read_config_from_file(&files.config_path, files.config_file)?;
-        let lock = lock_open_file(&files.lock_path, files.lock_file, mode, wait)?;
+        let wait = resolve_lock_wait(
+            lock_timeout,
+            std::env::var(LOCK_WAIT_ENV).ok().as_deref(),
+            config.lock_timeout_ms,
+        );
+        let lock_dir = workspace.as_ref().map_or(dir, |ws| ws.state_dir.as_path());
+        let lock_info_path = lock_dir.join(LOCK_INFO_FILE);
+        let lock = lock_open_file(
+            &files.lock_path,
+            &lock_info_path,
+            files.lock_file,
+            mode,
+            wait,
+        )?;
+        if mode == LockMode::Write {
+            write_lock_info(lock_dir, &lock_info_path, command);
+        }
         Ok(Self {
             root: root.to_path_buf(),
             dir: dir.to_path_buf(),
@@ -137,13 +155,15 @@ impl Repo {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn open_linked_workspace(
         linked_root: &Path,
         link_dir: &Path,
         link_path: &Path,
         mode: LockMode,
         lock_access: FileAccess,
-        wait: Duration,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
         check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
     ) -> Result<Self, CliError> {
         let (link_file, link_meta) =
@@ -215,7 +235,8 @@ impl Repo {
                 lock_file: ws_lock_file,
             },
             mode,
-            wait,
+            lock_timeout,
+            command,
             Some(handle),
         )
     }
@@ -277,7 +298,9 @@ impl Repo {
         };
         let (lock_file, _) =
             open_file_nofollow(&lock_path, lock_access).map_err(|e| io_err(&lock_path, e))?;
-        let _shared_guard = lock_open_file(&lock_path, lock_file, mode, self.lock_wait)?;
+        let lock_info_path = self.dir.join(LOCK_INFO_FILE);
+        let _shared_guard =
+            lock_open_file(&lock_path, &lock_info_path, lock_file, mode, self.lock_wait)?;
         f()
     }
 
