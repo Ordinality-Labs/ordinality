@@ -192,6 +192,12 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertIn('"--metadata-path", $metadataPath, "--locked", "--all-features", "check"', local_block)
         self.assertNotIn('if (Test-StepEnabled "CargoDeny") {', text)
 
+    def test_check_scripts_invoke_worker_plan_once_without_inline_reimport(self) -> None:
+        for script_path in (CHECK_SH, CHECK_PS1):
+            text = script_path.read_text(encoding="utf-8")
+            self.assertIn("scripts/ci-scope-graph.py --repo-root . --worker-plan", text)
+            self.assertNotIn('spec_from_file_location("ci_scope_graph"', text)
+
 
 class CheckShCiStaticBehaviorTest(unittest.TestCase):
     def setUp(self) -> None:
