@@ -6,13 +6,13 @@
 //! shown through [`escape`] (Requirement 10.3).
 
 use std::ffi::OsString;
-use std::io::{BufReader, Read};
+use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_kernel::artifact::{
-    read_signature_file, verify_artifact, ArtifactDigest, ArtifactVerifier, ArtifactVerifyScratch,
-    Claims, SignatureFile, VerifiedArtifact, VerifyOptions,
+    verify_artifact, ArtifactDigest, ArtifactVerifier, ArtifactVerifyScratch, Claims,
+    SignatureFile, VerifiedArtifact, VerifyOptions,
 };
 use pqvcs_kernel::crypto::{KeyId, Profile};
 use pqvcs_kernel::encoding::Canonical;
@@ -27,14 +27,14 @@ use crate::oidc::{
     verify_oidc_attestation, OfflineJwks, VerifiedOidcAttestation, DEFAULT_GITHUB_OIDC_ISSUER,
 };
 use crate::output::{self, BatchOut, OutputMode};
-use crate::regular_file::open_regular_file;
+use crate::regular_file::{
+    open_regular_file, read_regular_file_bounded, read_signature_regular_file,
+};
 use crate::revocation::{load_revocation_manifest, RevocationManifest};
 use crate::sign::{name_bytes, SIGNATURE_SUFFIX};
 
 /// Maximum size of a `--key-file`, in bytes (64 KiB).
 const MAX_KEY_FILE_LEN: usize = 64 * 1024;
-/// Read cap for `--key-file`: one byte over [`MAX_KEY_FILE_LEN`].
-const KEY_FILE_READ_CAP: u64 = 65_537;
 /// Minimum number of files in a batch before spawning scoped worker threads.
 const PARALLEL_BATCH_THRESHOLD: usize = 4;
 
@@ -159,38 +159,28 @@ pub(crate) fn load_key_file_public(path: &Path) -> Result<Vec<KeyId>, ToolError>
 
 /// Loads pinned Key_IDs from a regular `--key-file`, capped at 64 KiB.
 fn load_key_file(path: &Path) -> Result<Vec<KeyId>, ToolError> {
-    let mut file = open_regular_file(path).map_err(|err| match err {
-        ToolError::NotRegularFile(p) => ToolError::KeyFile {
-            path: p,
-            reason: "not a regular file".to_owned(),
-        },
-        ToolError::Io { path, source } => ToolError::KeyFile {
-            path,
-            reason: source.to_string(),
-        },
-        other => other,
-    })?;
-    let hinted = file
-        .metadata()
-        .ok()
-        .map(|meta| meta.len())
-        .filter(|&len| len > 0)
-        .map_or(1024, |len| len.saturating_add(32))
-        .min(KEY_FILE_READ_CAP);
-    let initial_cap = usize::try_from(hinted).unwrap_or(1024);
-    let mut bytes = Vec::with_capacity(initial_cap);
-    Read::take(&mut file, KEY_FILE_READ_CAP)
-        .read_to_end(&mut bytes)
-        .map_err(|source| ToolError::KeyFile {
-            path: path.to_path_buf(),
-            reason: source.to_string(),
-        })?;
-    if bytes.len() > MAX_KEY_FILE_LEN {
-        return Err(ToolError::KeyFile {
-            path: path.to_path_buf(),
-            reason: "key file is larger than 64 KiB".to_owned(),
-        });
-    }
+    let bytes = match read_regular_file_bounded(path, MAX_KEY_FILE_LEN as u64) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => {
+            return Err(ToolError::KeyFile {
+                path: path.to_path_buf(),
+                reason: "key file is larger than 64 KiB".to_owned(),
+            });
+        }
+        Err(ToolError::NotRegularFile(p)) => {
+            return Err(ToolError::KeyFile {
+                path: p,
+                reason: "not a regular file".to_owned(),
+            });
+        }
+        Err(ToolError::Io { path, source }) => {
+            return Err(ToolError::KeyFile {
+                path,
+                reason: source.to_string(),
+            });
+        }
+        Err(other) => return Err(other),
+    };
     parse_key_file_bytes(path, &bytes)
 }
 
@@ -246,11 +236,7 @@ fn io_error(path: &Path, source: std::io::Error) -> ToolError {
 
 /// Reads a Signature_File, at most 64 KiB and one byte (Requirement 7.4).
 fn read_sig(path: &Path) -> Result<Vec<u8>, ToolError> {
-    let mut file = open_regular_file(path)?;
-    read_signature_file(&mut file).map_err(|e| match e {
-        ArtifactError::Io(source) => io_error(path, source),
-        other => other.into(),
-    })
+    read_signature_regular_file(path)
 }
 
 /// Computes the `.pqsig` path for `input` according to `--sig` and `--sig-dir`.
