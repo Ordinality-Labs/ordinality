@@ -58,11 +58,13 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ".github/workflows/storefront-drift.yml": ("test_storefront_audit",),
     ".github/workflows/repro.yml": (
         "test_repro_paths",
+        "test_required_checks",
         "test_storefront_audit",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
     ".github/workflows/bencher.yml": (
+        "test_required_checks",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
@@ -76,7 +78,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
-    ".githooks/pre-push": ("test_githooks", "test_naming_guard"),
+    ".githooks/pre-push": ("test_githooks", "test_githooks_zero_diff", "test_naming_guard"),
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks", "test_naming_guard"),
     "scripts/ci-scope-graph.py": ("test_ci_scope", "test_repro_paths"),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
@@ -105,9 +107,11 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "scripts/naming-guard.py": ("test_naming_guard", "test_githooks"),
     "scripts/naming-guard-baseline.json": ("test_naming_guard",),
     "scripts/prune-target-cache.py": ("test_check_ps1", "test_prune_target_cache"),
+    "scripts/prune_target_cache_units.py": ("test_check_ps1", "test_prune_target_cache"),
     "scripts/prune-gha-target-caches.py": ("test_prune_gha_target_caches",),
     "scripts/diff-pe-summary.py": ("test_diff_pe_summary",),
     "actions/setup-rust-toolchain/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
+    "actions/cargo-registry-cache/action.yml": ("test_ci_scope", "test_workflow_cache_keys"),
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
     "actions/sign/action.yml": ("test_workflow_cache_keys",),
     "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
@@ -140,7 +144,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
 }
 
 PREFIX_PATH_MODULES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    (".githooks/", ("test_githooks",)),
+    (".githooks/", ("test_githooks", "test_githooks_zero_diff")),
     ("docs/agent-context/", ("test_stitch_snapshot",)),
     ("scripts/ci-runner/", ("test_ci_runner",)),
 )
