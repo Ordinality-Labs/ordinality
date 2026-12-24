@@ -2252,13 +2252,11 @@ fn recovery_interference_baseline(
     planned: &GitSyncRecord,
 ) -> Result<RecoveryBaseline, CliError> {
     if let Some(exported) = &marker.exported {
-        if let Some(latest) = idx.git_syncs().last() {
-            if latest != exported {
-                return load(repo, latest).map(|sync| RecoveryBaseline {
-                    sync: Some(sync),
-                    reconciled: true,
-                });
-            }
+        if let Some(latest) = idx.git_syncs().last().filter(|latest| *latest != exported) {
+            return load(repo, latest).map(|sync| RecoveryBaseline {
+                sync: Some(sync),
+                reconciled: true,
+            });
         }
         let exported_sync: GitSyncRecord = load(repo, exported)?;
         if same_git_state(&state_from_sync(&exported_sync), &state_from_sync(planned)) {
