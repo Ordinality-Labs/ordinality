@@ -64,22 +64,22 @@ pub enum ShelveCommand {
 #[derive(Debug, Args)]
 pub struct ShelvePushArgs {
     /// Name for the new local shelf.
-    pub name: String,
+    pub(crate) name: String,
     /// Optional human-readable description for the shelf.
     #[arg(short = 'm', long = "message", value_name = "TEXT")]
-    pub message: Option<String>,
+    pub(crate) message: Option<String>,
     /// Allow shelving during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
-    pub force: bool,
+    pub(crate) force: bool,
     /// Preview what would be shelved without writing a shelf or modifying the working copy.
     #[arg(short = 'n', long)]
-    pub dry_run: bool,
+    pub(crate) dry_run: bool,
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
     /// Optional paths to shelve (default: all modified paths).
     #[arg(value_name = "PATH")]
-    pub paths: Vec<PathBuf>,
+    pub(crate) paths: Vec<PathBuf>,
 }
 
 /// Arguments of `ord shelve list`.
@@ -94,10 +94,10 @@ pub struct ShelveListArgs {
 #[derive(Debug, Args)]
 pub struct ShelveShowArgs {
     /// Name of the shelf to inspect.
-    pub name: String,
+    pub(crate) name: String,
     /// Show per-file change kinds and line counts instead of unified hunks.
     #[arg(long)]
-    pub stat: bool,
+    pub(crate) stat: bool,
     /// Number of unchanged context lines around each unified diff hunk.
     #[arg(
         short = 'U',
@@ -105,7 +105,7 @@ pub struct ShelveShowArgs {
         value_name = "N",
         default_value_t = DEFAULT_CONTEXT_LINES
     )]
-    pub context: usize,
+    pub(crate) context: usize,
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
@@ -115,13 +115,13 @@ pub struct ShelveShowArgs {
 #[derive(Debug, Args)]
 pub struct ShelveApplyArgs {
     /// Name of the shelf to apply.
-    pub name: String,
+    pub(crate) name: String,
     /// Allow applying during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
-    pub force: bool,
+    pub(crate) force: bool,
     /// Preview the 3-way merge without modifying the repository or working copy.
     #[arg(short = 'n', long)]
-    pub dry_run: bool,
+    pub(crate) dry_run: bool,
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
@@ -131,13 +131,13 @@ pub struct ShelveApplyArgs {
 #[derive(Debug, Args)]
 pub struct ShelvePopArgs {
     /// Name of the shelf to pop.
-    pub name: String,
+    pub(crate) name: String,
     /// Allow popping during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
-    pub force: bool,
+    pub(crate) force: bool,
     /// Preview the 3-way merge without modifying the repository, working copy, or shelf.
     #[arg(short = 'n', long)]
-    pub dry_run: bool,
+    pub(crate) dry_run: bool,
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,
@@ -147,13 +147,13 @@ pub struct ShelvePopArgs {
 #[derive(Debug, Args)]
 pub struct ShelveDropArgs {
     /// Name of the shelf to delete.
-    pub name: String,
+    pub(crate) name: String,
     /// Allow dropping during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
-    pub force: bool,
+    pub(crate) force: bool,
     /// Preview dropping the shelf without deleting the manifest.
     #[arg(short = 'n', long)]
-    pub dry_run: bool,
+    pub(crate) dry_run: bool,
     /// Emit machine-readable JSON (`ordinality.cli.v1`).
     #[arg(long)]
     pub json: bool,

@@ -3,7 +3,7 @@
 pub use pqvcs_cli_agent::commands::{agent, undo_run};
 pub use pqvcs_cli_engine::commands::{
     finish, finish_sync_with_context, finish_with_context, has_colocated_git, open_index_read_only,
-    open_index_write, save, undo, BridgeContext, RunContext,
+    open_index_write, save, undo, undo_revision, BridgeContext, RunContext,
 };
 pub use pqvcs_cli_hosted::hosted;
 pub use pqvcs_cli_inspect::commands::{
@@ -11,8 +11,8 @@ pub use pqvcs_cli_inspect::commands::{
     range_diff, show, status, tag, verify, version, who,
 };
 pub use pqvcs_cli_mutate::commands::{
-    abandon, apply, describe, duplicate, init, merge, rebase, redo, resolve, restore, shelve,
-    split, squash,
+    abandon, apply, branch, describe, duplicate, init, merge, rebase, redo, resolve, restore,
+    shelve, split, squash, switch,
 };
 pub use pqvcs_cli_proof::commands::{proof_create, proof_protect, proof_show, proof_verify};
 pub use pqvcs_cli_rehearse::commands::rehearse;

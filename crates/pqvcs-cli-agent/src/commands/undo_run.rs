@@ -6,55 +6,47 @@
 //! in the run stay untouched, except the Device-signed run closed Operation,
 //! which the requirement counts as part of the run.
 
-#[cfg(test)]
-use std::collections::BTreeMap;
-
 use pqvcs_kernel::clock::{Clock, SystemClock};
-#[cfg(test)]
-use pqvcs_kernel::encoding::Canonical;
-#[cfg(test)]
-use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::View;
-#[cfg(test)]
-use pqvcs_kernel::history::{EntryKind, Tree};
+use pqvcs_kernel::history::{Change, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-#[cfg(test)]
-use crate::wc::state::Entry;
-#[cfg(test)]
-use crate::wc::tree::build_tree;
-
 use super::integrate::after_snapshot;
 use super::save::{id_prefix, write_stdout};
+use super::undo_engine::{
+    build_target, confirm, plan_changed_paths, render_done_with_header, render_plan_json,
+    render_preview, render_preview_diffs, view_root_tree, Action, Plan, PlanDiffCache, PlanJson,
+    Target,
+};
 use crate::commands::agent::{
     changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,
 };
 use crate::commands::dry_run::run_dry_run;
 use crate::commands::save::{paths_for_repo, print_snapshot_warnings};
-use crate::commands::undo::{UndoArgs, UNDO_JSON_SCHEMA};
+use crate::commands::undo::UndoArgs;
 use crate::commands::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{corrupt, load_change_from_store, load_view};
-use crate::json;
 use crate::keys::LazySigner;
-use crate::ops::{record, OpIndex};
+use crate::ops::{record, IndexedOp, OpIndex};
 use crate::repo::{LockMode, Repo};
+use crate::term::Style;
 use crate::wc::checkout;
 use crate::wc::tree::TreeCache;
 
-#[cfg(test)]
-use super::undo_common::{
-    apply_shape, build_plan_diffs, confirm_in, descendant_prefix, next_collision, shape_entry,
-    FlatTree, Plan,
-};
-use super::undo_common::{
-    build_target, confirm, plan_changed_paths, render_done, render_plan_json, render_preview,
-    render_preview_diffs, view_root_tree, Action, PlanDiffCache, Prepared,
-};
+/// Everything computed before confirmation. Nothing in it owns a repository
+/// lock or borrows the operation index.
+#[derive(Debug)]
+struct Prepared {
+    start: IndexedOp,
+    run_hex: String,
+    plans: Vec<Plan>,
+    current_view: View,
+    current_change: Change,
+}
 
 /// Reverts one agent run's file changes, keeping later work.
 pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -92,17 +84,16 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if prepared.plans.is_empty() {
         if args.json {
-            let out = json::success_stream("undo", 256, |w| {
-                w.object(|obj| {
-                    obj.field_str("schema", UNDO_JSON_SCHEMA);
-                    obj.field_str("mode", "run");
-                    obj.field_bool("dry_run", false);
-                    obj.field_bool("noop", true);
-                    obj.field_null("op_id");
-                    obj.field_str("run_id", &prepared.run_hex);
-                    obj.field_str("target_op_id", &prepared.start.op_id.render());
-                    obj.field_array("plans", |_| {});
-                });
+            let out = render_plan_json(&PlanJson {
+                mode: "run",
+                dry_run: false,
+                op: None,
+                run_id: Some(&prepared.run_hex),
+                target_op_id: Some(&prepared.start.op_id),
+                target_revision_id: None,
+                plans: &prepared.plans,
+                target: None,
+                checkout_report: None,
             });
             return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
         }
@@ -142,8 +133,14 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
         return Ok(());
     }
 
-    let target =
-        build_target(&repo, &prepared).map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
+    let target = build_target(
+        &repo,
+        &prepared.current_view,
+        &prepared.current_change,
+        &prepared.plans,
+        |path| CliError::UndoRunExistingConflict { path },
+    )
+    .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     checkout::begin(&repo, &prepared.current_change.tree, &target.tree)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     let resolved_signer = signer
@@ -174,15 +171,17 @@ pub fn undo_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     bridge.set_wc_state(wc_state);
 
     if args.json {
-        let out = render_plan_json(
-            "run",
-            false,
-            Some(&op),
-            Some(&prepared.run_hex),
-            &prepared,
-            Some(&target),
-            Some(&checkout_report),
-        );
+        let out = render_plan_json(&PlanJson {
+            mode: "run",
+            dry_run: false,
+            op: Some(&op),
+            run_id: Some(&prepared.run_hex),
+            target_op_id: Some(&prepared.start.op_id),
+            target_revision_id: None,
+            plans: &prepared.plans,
+            target: Some(&target),
+            checkout_report: Some(&checkout_report),
+        });
         return super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge))
             .and_then(|()| write_stdout(&out))
             .map_err(|source| CliError::RecordedThenFailed {
@@ -232,15 +231,17 @@ fn undo_run_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
             });
         }
         if args.json {
-            let out = render_plan_json(
-                "run",
-                true,
-                None,
-                Some(&prepared.run_hex),
-                &prepared,
-                None,
-                None,
-            );
+            let out = render_plan_json(&PlanJson {
+                mode: "run",
+                dry_run: true,
+                op: None,
+                run_id: Some(&prepared.run_hex),
+                target_op_id: Some(&prepared.start.op_id),
+                target_revision_id: None,
+                plans: &prepared.plans,
+                target: None,
+                checkout_report: None,
+            });
             return write_stdout(&out);
         }
         if prepared.plans.is_empty() {
@@ -319,6 +320,22 @@ fn prepare(
         current_view,
         current_change,
     })
+}
+
+/// What happened, including Checkout's recovery and follow-up information.
+fn render_done(
+    prepared: &Prepared,
+    target: &Target,
+    report: &checkout::CheckoutReport,
+    style: Style,
+) -> String {
+    render_done_with_header(
+        &format!("undid agent run {}\n", prepared.run_hex),
+        &prepared.plans,
+        target,
+        report,
+        style,
+    )
 }
 
 #[cfg(test)]

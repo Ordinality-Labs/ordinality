@@ -25,8 +25,10 @@
 mod cli;
 pub mod commands;
 
+pub use pqvcs_cli_core::diag;
 pub use pqvcs_cli_core::display;
 pub use pqvcs_cli_core::error;
+pub use pqvcs_cli_core::head;
 pub use pqvcs_cli_core::keys;
 pub use pqvcs_cli_core::ops;
 pub use pqvcs_cli_core::prefs;

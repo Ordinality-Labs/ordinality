@@ -1,6 +1,11 @@
-//! Shared selective-undo planning, 3-way merge, preview, confirmation, and
-//! checkout target building used by both `ord undo --op --selective` and
-//! `ord undo --run`.
+//! Shared 3-way selective-reversal engine used by `ord undo --run`,
+//! `ord undo --revision`, and `ord undo --op --selective`.
+//!
+//! Computes per-path 3-way plans (revert, remove, restore, clean text merge,
+//! first-class `pqvcs/conflict/v1` conflict, or refusal on existing conflicts),
+//! collapses file/directory shape collisions, renders previews and completion
+//! summaries, handles interactive/`--yes` confirmation, and builds the target
+//! working-copy `Tree` and `Change`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,12 +19,12 @@ use pqvcs_kernel::history::{
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
+use crate::commands::diff_core::{collect_matching_paths, resolve_changed_filter};
 use crate::commands::undo::UNDO_JSON_SCHEMA;
 use crate::display::escape;
 use crate::error::CliError;
 use crate::helpers::{load_change_from_store, load_view};
 use crate::json;
-use crate::ops::IndexedOp;
 use crate::repo::Repo;
 use crate::term::Style;
 use crate::wc::checkout;
@@ -30,14 +35,14 @@ use crate::wc::tree::{build_tree, flatten, EmptyDirs, TreeCache};
 /// A Tree's entries by `/`-separated path, with ordinary directories expanded.
 pub type FlatTree = BTreeMap<Vec<u8>, Entry>;
 
-/// What the undo will do to one path.
+/// What a selective undo will do to one path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
-    /// Put the before-run entry back over the after-run entry.
+    /// Put the before entry back over the after entry.
     Revert,
-    /// Remove a path the run added.
+    /// Remove a path the target added.
     Remove,
-    /// Restore a path the run removed.
+    /// Restore a path the target removed.
     Restore,
     /// Cleanly 3-way merge non-overlapping text edits from before and current.
     Merge,
@@ -48,7 +53,8 @@ pub enum Action {
 }
 
 impl Action {
-    pub(super) fn name(self) -> &'static str {
+    /// Short lowercase action name for previews and JSON output.
+    pub fn name(self) -> &'static str {
         match self {
             Self::Revert => "revert",
             Self::Remove => "remove",
@@ -59,7 +65,8 @@ impl Action {
         }
     }
 
-    fn styled_name(self, style: Style) -> String {
+    /// Styled action name for terminal preview output.
+    pub fn styled_name(self, style: Style) -> String {
         let name = self.name();
         match self {
             Self::Revert => style.modified(name),
@@ -74,100 +81,73 @@ impl Action {
 /// One preview line and the entries needed to apply it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
-    /// Repository-relative path affected by this plan item.
+    /// Repository-relative `/`-separated path.
     pub path: Vec<u8>,
-    /// Action to take on `path`.
+    /// Planned reversal action for this path.
     pub action: Action,
-    /// Tree entry before the target operation/run.
+    /// Tree entry before the target operation/run/revision.
     pub before: Option<Entry>,
-    /// Tree entry after the target operation/run.
+    /// Tree entry after the target operation/run/revision.
     pub after: Option<Entry>,
     /// Current working-copy tree entry.
     pub current: Option<Entry>,
-    /// Merged file bytes computed during `prepare` for `Action::Merge`.
+    /// Merged file bytes computed during planning for `Action::Merge`.
     /// Stored in the object store only in `build_target` after confirmation.
     pub merged: Option<Vec<u8>>,
-}
-
-/// Everything computed before confirmation. Nothing in it owns a repository
-/// lock or borrows the operation index.
-#[derive(Debug)]
-pub struct Prepared {
-    /// The starting operation of the undo target.
-    pub start: IndexedOp,
-    /// Short hex identifier of the target run or operation.
-    pub run_hex: String,
-    /// Per-path undo plans computed before confirmation.
-    pub plans: Vec<Plan>,
-    /// Current repository view at preparation time.
-    pub current_view: View,
-    /// Current working-copy change at preparation time.
-    pub current_change: Change,
 }
 
 /// The stored target Revision, ready for the checkout marker and Operation.
 #[derive(Debug)]
 pub struct Target {
-    /// Root tree object ID of the target state.
+    /// Root tree Object_ID of the planned working-copy revision.
     pub tree: ObjectId,
-    /// Target revision object ID.
+    /// Stored revision Object_ID.
     pub revision: ObjectId,
-    /// Target repository view referencing `revision`.
+    /// Updated repository view pointing to `revision`.
     pub view: View,
-    /// Whether any conflict in the target tree is non-text.
+    /// Whether any recorded conflict is non-text.
     pub has_non_text_conflict: bool,
 }
 
-/// Renders the `ord undo --json` payload for selective and agent-run undo modes.
-pub fn render_plan_json(
-    mode: &str,
-    dry_run: bool,
-    op: Option<&ObjectId>,
-    run_id: Option<&str>,
-    prepared: &Prepared,
-    target: Option<&Target>,
-    checkout_report: Option<&checkout::CheckoutReport>,
-) -> String {
-    json::success_stream(
-        "undo",
-        384usize.saturating_add(prepared.plans.len().saturating_mul(64)),
-        |w| {
-            w.object(|obj| {
-                obj.field_str("schema", UNDO_JSON_SCHEMA);
-                obj.field_str("mode", mode);
-                obj.field_bool("dry_run", dry_run);
-                obj.field_bool("noop", prepared.plans.is_empty());
-                match op {
-                    Some(id) => obj.field_str("op_id", &id.render()),
-                    None => obj.field_null("op_id"),
-                }
-                if let Some(run_hex) = run_id {
-                    obj.field_str("run_id", run_hex);
-                }
-                obj.field_str("target_op_id", &prepared.start.op_id.render());
-                if let Some(t) = target {
-                    obj.field_str("working_copy", &t.revision.render());
-                }
-                obj.field_array("plans", |arr| {
-                    for p in &prepared.plans {
-                        arr.object(|item| {
-                            item.field_str("path", &String::from_utf8_lossy(&p.path));
-                            item.field_str("action", p.action.name());
-                        });
-                    }
-                });
-                if let Some(co_report) = checkout_report {
-                    obj.field_object("checkout", |co| {
-                        co.field_u64("written", co_report.written.len() as u64);
-                        co.field_u64("removed", co_report.removed.len() as u64);
-                        co.field_u64("rescued", co_report.rescued.len() as u64);
-                        co.field_u64("unmaterialized", co_report.unmaterialized.len() as u64);
-                        co.field_u64("pending", co_report.pending.len() as u64);
-                    });
-                }
-            });
-        },
-    )
+/// Filters `changed` paths by optional `include` and `exclude` repository-relative
+/// path prefixes, matching both files and directories and respecting
+/// `case_insensitive` repositories consistently with `ord restore`.
+pub fn filter_changed_paths_with(
+    changed: &BTreeSet<Vec<u8>>,
+    include: &[Vec<u8>],
+    exclude: &[Vec<u8>],
+    case_insensitive: bool,
+    missing_error: impl Fn(Vec<u8>) -> CliError,
+) -> Result<BTreeSet<Vec<u8>>, CliError> {
+    if include.is_empty() && exclude.is_empty() {
+        return Ok(changed.clone());
+    }
+
+    let mut selected = if include.is_empty() {
+        changed.clone()
+    } else {
+        let mut matched = BTreeSet::new();
+        for filter in include {
+            let resolved = resolve_changed_filter(changed, filter, case_insensitive)?;
+            let Some(prefix) = resolved else {
+                return Err(missing_error(filter.clone()));
+            };
+            collect_matching_paths(changed, &prefix, &mut matched);
+        }
+        matched
+    };
+
+    for filter in exclude {
+        if let Some(prefix) = resolve_changed_filter(changed, filter, case_insensitive)? {
+            let mut to_remove = BTreeSet::new();
+            collect_matching_paths(&selected, &prefix, &mut to_remove);
+            for path in to_remove {
+                selected.remove(&path);
+            }
+        }
+    }
+
+    Ok(selected)
 }
 
 /// Plans per-path undo actions by inverting `before_tree -> after_tree` onto
@@ -274,8 +254,7 @@ fn is_descendant(path: &[u8], ancestor: &[u8]) -> bool {
         && path.get(ancestor.len()) == Some(&b'/')
 }
 
-/// Returns `path` with a trailing `/` for descendant prefix matching.
-pub fn descendant_prefix(path: &[u8]) -> Vec<u8> {
+fn descendant_prefix(path: &[u8]) -> Vec<u8> {
     let mut prefix = path.to_vec();
     prefix.push(b'/');
     prefix
@@ -297,16 +276,14 @@ fn remove_at_and_below(flat: &mut FlatTree, path: &[u8]) {
     }
 }
 
-/// Applies `entry` at `path` in `flat`, removing any conflicting descendants.
-pub fn apply_shape(flat: &mut FlatTree, path: &[u8], entry: Option<Entry>) {
+fn apply_shape(flat: &mut FlatTree, path: &[u8], entry: Option<Entry>) {
     remove_at_and_below(flat, path);
     if let Some(entry) = entry {
         flat.insert(path.to_vec(), entry);
     }
 }
 
-/// Target entry shape produced by applying `plan`.
-pub fn shape_entry(plan: &Plan) -> Option<Entry> {
+fn shape_entry(plan: &Plan) -> Option<Entry> {
     match plan.action {
         Action::Revert | Action::Remove | Action::Restore => plan.before.clone(),
         Action::Merge => plan.current.clone(),
@@ -393,8 +370,7 @@ fn collapse_collisions(
 /// Finds the lexicographically smallest path that would have both an entry and
 /// a descendant after applying `plans` onto `current_tree`, without flattening
 /// `current_tree`.
-/// Finds the next file/directory path collision in `plans`.
-pub fn next_collision(
+fn next_collision(
     tree_cache: &mut TreeCache<'_>,
     plans: &[Plan],
     current_tree: &ObjectId,
@@ -495,18 +471,24 @@ fn load_flat(store: &dyn ObjectStore, tree: &ObjectId) -> Result<FlatTree, CliEr
 
 mod preview;
 
-pub use preview::{
-    build_plan_diffs, confirm, confirm_in, render_preview, render_preview_diffs, PlanDiffCache,
-};
+#[cfg(test)]
+use preview::{build_plan_diffs, confirm_in};
+pub use preview::{confirm, render_preview, render_preview_diffs, PlanDiffCache};
 
 /// Builds the result Tree and the new Working_Copy Revision. This runs only
 /// after confirmation; before that the preview writes no objects and never
 /// flattens `current_change.tree`.
-pub fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError> {
+pub fn build_target(
+    repo: &Repo,
+    current_view: &View,
+    current_change: &Change,
+    plans: &[Plan],
+    refuse_error: impl Fn(String) -> CliError,
+) -> Result<Target, CliError> {
     repo.with_store_batch(|batch| {
-        let mut target_flat = load_flat(batch, &prepared.current_change.tree)?;
+        let mut target_flat = load_flat(batch, &current_change.tree)?;
         let mut has_non_text_conflict = false;
-        for plan in &prepared.plans {
+        for plan in plans {
             match plan.action {
                 Action::Conflict => {
                     let conflict = Conflict {
@@ -549,26 +531,24 @@ pub fn build_target(repo: &Repo, prepared: &Prepared) -> Result<Target, CliError
                     apply_shape(&mut target_flat, &plan.path, plan.before.clone());
                 }
                 Action::Refuse => {
-                    return Err(CliError::UndoRunExistingConflict {
-                        path: escape(&plan.path),
-                    });
+                    return Err(refuse_error(escape(&plan.path)));
                 }
             }
         }
         let tree = build_tree(batch, &target_flat)?;
         let revision_change = Change {
-            id: prepared.current_change.id,
-            parents: prepared.current_change.parents.clone(),
-            predecessors: vec![prepared.current_view.working_copy.clone()],
+            id: current_change.id,
+            parents: current_change.parents.clone(),
+            predecessors: vec![current_view.working_copy.clone()],
             tree: tree.clone(),
-            description: prepared.current_change.description.clone(),
+            description: current_change.description.clone(),
             time: SystemClock.now(),
         };
         let revision = batch.put(&revision_change.encode()?)?;
         let view = View::new_with_tags(
             revision.clone(),
-            prepared.current_view.branches().to_vec(),
-            prepared.current_view.tags().to_vec(),
+            current_view.branches().to_vec(),
+            current_view.tags().to_vec(),
         )?;
         batch.put(&view.encode()?)?;
         Ok(Target {
@@ -595,36 +575,16 @@ fn conflict_side(entry: Option<&Entry>) -> Result<ConflictSide, CliError> {
     }
 }
 
-/// What happened, including Checkout's recovery and follow-up information.
-pub fn render_done(
-    prepared: &Prepared,
-    target: &Target,
-    report: &checkout::CheckoutReport,
-    style: Style,
-) -> String {
-    render_done_with_header(
-        &format!("undid agent run {}\n", prepared.run_hex),
-        prepared,
-        target,
-        report,
-        style,
-    )
-}
-
 /// Renders a completed undo summary with a custom header line.
 pub fn render_done_with_header(
     header: &str,
-    prepared: &Prepared,
+    plans: &[Plan],
     target: &Target,
     report: &checkout::CheckoutReport,
     style: Style,
 ) -> String {
     let mut out = header.to_owned();
-    if prepared
-        .plans
-        .iter()
-        .any(|plan| plan.action == Action::Conflict)
-    {
+    if plans.iter().any(|plan| plan.action == Action::Conflict) {
         if target.has_non_text_conflict {
             let label = style.conflict("conflicts recorded");
             out.push_str(&format!(
@@ -656,3 +616,78 @@ pub fn render_done_with_header(
     }
     out
 }
+
+/// Parameters for rendering a selective-undo plan/result as `pqvcs/undo/v1` JSON.
+#[derive(Debug)]
+pub struct PlanJson<'a> {
+    /// Undo mode tag (`"run"`, `"selective"`, or `"revision"`).
+    pub mode: &'a str,
+    /// Whether this output was produced in `--dry-run` mode.
+    pub dry_run: bool,
+    /// Recorded undo operation ID, if applied.
+    pub op: Option<&'a ObjectId>,
+    /// Short hex run ID when undoing an agent run.
+    pub run_id: Option<&'a str>,
+    /// Target operation ID when undoing an operation or run.
+    pub target_op_id: Option<&'a ObjectId>,
+    /// Target revision ID when undoing a revision.
+    pub target_revision_id: Option<&'a ObjectId>,
+    /// Per-path undo plans.
+    pub plans: &'a [Plan],
+    /// Built checkout target, if applied.
+    pub target: Option<&'a Target>,
+    /// Checkout report, if applied.
+    pub checkout_report: Option<&'a checkout::CheckoutReport>,
+}
+
+/// Renders a selective-undo plan or applied result under the `pqvcs/undo/v1` JSON schema.
+pub fn render_plan_json(payload: &PlanJson<'_>) -> String {
+    json::success_stream(
+        "undo",
+        384usize.saturating_add(payload.plans.len().saturating_mul(64)),
+        |w| {
+            w.object(|obj| {
+                obj.field_str("schema", UNDO_JSON_SCHEMA);
+                obj.field_str("mode", payload.mode);
+                obj.field_bool("dry_run", payload.dry_run);
+                obj.field_bool("noop", payload.plans.is_empty());
+                match payload.op {
+                    Some(id) => obj.field_str("op_id", &id.render()),
+                    None => obj.field_null("op_id"),
+                }
+                if let Some(run_hex) = payload.run_id {
+                    obj.field_str("run_id", run_hex);
+                }
+                if let Some(target_op) = payload.target_op_id {
+                    obj.field_str("target_op_id", &target_op.render());
+                }
+                if let Some(rev_id) = payload.target_revision_id {
+                    obj.field_str("target_revision_id", &rev_id.render());
+                }
+                if let Some(t) = payload.target {
+                    obj.field_str("working_copy", &t.revision.render());
+                }
+                obj.field_array("plans", |arr| {
+                    for p in payload.plans {
+                        arr.object(|item| {
+                            item.field_str("path", &String::from_utf8_lossy(&p.path));
+                            item.field_str("action", p.action.name());
+                        });
+                    }
+                });
+                if let Some(co_report) = payload.checkout_report {
+                    obj.field_object("checkout", |co| {
+                        co.field_u64("written", co_report.written.len() as u64);
+                        co.field_u64("removed", co_report.removed.len() as u64);
+                        co.field_u64("rescued", co_report.rescued.len() as u64);
+                        co.field_u64("unmaterialized", co_report.unmaterialized.len() as u64);
+                        co.field_u64("pending", co_report.pending.len() as u64);
+                    });
+                }
+            });
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests;

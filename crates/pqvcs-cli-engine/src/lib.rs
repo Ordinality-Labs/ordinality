@@ -23,10 +23,12 @@ pub mod proof;
 pub mod revset;
 pub mod wc;
 
+pub(crate) use pqvcs_cli_core::diag;
 pub(crate) use pqvcs_cli_core::display;
 pub(crate) use pqvcs_cli_core::env;
 pub(crate) use pqvcs_cli_core::error;
 pub(crate) use pqvcs_cli_core::executable;
+pub(crate) use pqvcs_cli_core::head;
 pub(crate) use pqvcs_cli_core::helpers;
 pub(crate) use pqvcs_cli_core::keys;
 pub(crate) use pqvcs_cli_core::ops;

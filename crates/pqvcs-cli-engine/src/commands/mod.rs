@@ -20,7 +20,8 @@ pub mod restore_paths;
 pub mod save;
 pub mod shelve_store;
 pub mod undo;
-pub mod undo_common;
+pub mod undo_engine;
+pub mod undo_revision;
 pub mod undo_selective;
 
 use std::collections::HashSet;
