@@ -36,6 +36,10 @@ jobs:
         with:
           files: |
             proofs/**/*.ocp
+          # Provide at least one of `trust-anchors` or `repo` so signatures are
+          # cryptographically verified against trusted signer public keys.
+          trust-anchors: |
+            .ord/signers
           # Caching is enabled by default (`cache: "true"`) because offline
           # proof verification uses no signing secrets.
           cache: "true"

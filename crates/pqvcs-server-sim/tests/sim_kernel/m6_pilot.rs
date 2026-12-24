@@ -176,13 +176,14 @@ fn negative_replay_variant(
     name: &str,
     mutate: fn(&Path),
     object_root: bool,
+    signers: &Path,
 ) -> Value {
     let variant = TestDir::new(name);
     copy_tree(source, variant.path());
     mutate(variant.path());
     make_read_only(variant.path());
     let before = snapshot(variant.path());
-    let (output, isolation, command) = verify_in_isolated(variant.path(), object_root);
+    let (output, isolation, command) = verify_in_isolated(variant.path(), object_root, signers);
     assert_ne!(
         output.status.code(),
         Some(0),
@@ -359,11 +360,31 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     let verify_dir = dir.path().join("verify-fresh");
     fs::create_dir_all(&verify_dir).unwrap();
     let proof_input = proof_path.to_string_lossy().into_owned();
+    let signers_input = repo
+        .join(".ord")
+        .join("signers")
+        .to_string_lossy()
+        .into_owned();
+    let env = pqvcs_wire::change_proof::decode(&proof_bytes).expect("decode positive proof");
+    let eval_time = env
+        .record(pqvcs_wire::change_proof::RecordKind::Warrant)
+        .and_then(|record| record.uint(pqvcs_wire::change_proof::W_NOT_BEFORE))
+        .unwrap_or(0)
+        .to_string();
     let original_verify = ord_in(
         &verify_dir,
         &keys,
         &sign_keys,
-        &["proof", "verify", &proof_input, "--json"],
+        &[
+            "proof",
+            "verify",
+            &proof_input,
+            "--trust-anchors",
+            &signers_input,
+            "--evaluation-time",
+            &eval_time,
+            "--json",
+        ],
     );
     assert!(
         original_verify.status.success(),
@@ -374,6 +395,7 @@ fn produce_agent_pilot_proof() -> PilotProduction {
     let verify_exit_code = original_verify.status.code().unwrap_or(1);
     let objects = archive_objects_for_proof(&repo, &proof_bytes);
     let trust_anchors = load_repo_trust_anchors(&repo, true);
+    let signer_files = super::m6_export::collect_signer_files(&repo);
 
     let mut stderr_bytes = init.stderr;
     stderr_bytes.extend_from_slice(&agent.stderr);
@@ -383,6 +405,7 @@ fn produce_agent_pilot_proof() -> PilotProduction {
             proof_bytes,
             objects,
             trust_anchors,
+            signer_files,
             original_verify_stdout: original_verify.stdout,
             create_stdout,
             stderr_bytes,
@@ -403,8 +426,12 @@ struct IsolatedVerification {
     command: String,
 }
 
-fn disconnected_verify_in(directory: &Path, object_root: bool) -> IsolatedVerification {
-    let (output, isolation, command) = verify_in_isolated(directory, object_root);
+fn disconnected_verify_in(
+    directory: &Path,
+    object_root: bool,
+    signers: &Path,
+) -> IsolatedVerification {
+    let (output, isolation, command) = verify_in_isolated(directory, object_root, signers);
     IsolatedVerification {
         output,
         isolation,
@@ -804,6 +831,8 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     }));
 
     let replay = TestDir::new("pilot-disconnected-replay");
+    let signers = TestDir::new("pilot-disconnected-signers");
+    super::m6_export::write_signer_files(&pilot.produced.signer_files, signers.path());
     materialize_export(&export_artifact, replay.path());
     let mismatches = inventory_mismatches(&export_artifact, replay.path());
     assert!(
@@ -812,8 +841,8 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     );
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let self_contained = disconnected_verify_in(replay.path(), false);
-    let with_objects = disconnected_verify_in(replay.path(), true);
+    let self_contained = disconnected_verify_in(replay.path(), false, signers.path());
+    let with_objects = disconnected_verify_in(replay.path(), true, signers.path());
     for label in [&self_contained.isolation, &with_objects.isolation] {
         assert!(!label.is_empty());
         assert_ne!(label, "process-environment-only-no-network-namespace");
@@ -840,18 +869,21 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
         "pilot-replay-missing-proof",
         |directory| fs::remove_file(directory.join("change.ocp")).unwrap(),
         false,
+        signers.path(),
     );
     let missing_object = negative_replay_variant(
         replay.path(),
         "pilot-replay-missing-object",
         remove_first_object_root_file,
         true,
+        signers.path(),
     );
     let altered_object = negative_replay_variant(
         replay.path(),
         "pilot-replay-altered-object",
         alter_first_object_root_file,
         true,
+        signers.path(),
     );
 
     let audit_events = reviewed_report

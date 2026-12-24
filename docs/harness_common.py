@@ -373,9 +373,16 @@ def verify_proof_command(
     require_ok: Callable[[CommandResult, str], CommandResult],
     parse_json: Callable[[str, str], dict[str, Any]],
     validate: Callable[[dict[str, Any], str], None],
+    trust_anchors: Path | None = None,
+    evaluation_time: int | None = None,
 ) -> dict[str, Any]:
     cwd.mkdir(parents=True, exist_ok=True)
-    command = [ord_bin, "proof", "verify", str(proof), "--json"]
+    command = [ord_bin, "proof", "verify", str(proof)]
+    if trust_anchors is not None:
+        command.extend(["--trust-anchors", str(trust_anchors)])
+    if evaluation_time is not None:
+        command.extend(["--evaluation-time", str(evaluation_time)])
+    command.append("--json")
     if offline:
         command = offline_command(command)
     result = run(command, cwd, env)

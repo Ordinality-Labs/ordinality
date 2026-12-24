@@ -427,7 +427,9 @@ if test_acw:
         let eval_ms = read_evaluation_time(artifact)?;
         let mut cmd = Command::new(&self.ord_bin);
         cmd.args(["proof", "verify"])
-            .arg(artifact.join("proof.ocp"));
+            .arg(artifact.join("proof.ocp"))
+            .arg("--trust-anchors")
+            .arg(self.work.join(".ord/signers"));
         if let Some(root) = object_root {
             cmd.arg("--object-root").arg(root);
         }

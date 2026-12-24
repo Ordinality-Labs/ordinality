@@ -23,3 +23,4 @@ mod m8_evidence;
 mod m8_protected;
 mod m9_support;
 mod proof_verify;
+mod proof_verify_crypto;

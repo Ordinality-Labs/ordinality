@@ -25,6 +25,8 @@ jobs:
         with:
           files: |
             proofs/**/*.ocp
+          trust-anchors: |
+            .ord/signers
       - name: Show verification status
         if: always()
         env:
@@ -40,7 +42,8 @@ Pin this action—and every external action in your workflow—to a full 40-char
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `files` | (required) | Glob patterns or file paths of `.ocp` proof bundles, one per line, relative to the workspace. `**` matches any depth. Each pattern must match at least one regular file, or the step fails and names the pattern. |
-| `repo` | empty | Optional read-only repository path passed to `ord proof verify --repo`. |
+| `repo` | empty | Optional read-only repository path passed to `ord proof verify --repo` (supplies `.ord/signers` trust anchors). At least one of `trust-anchors` or `repo` is required. |
+| `trust-anchors` | empty | Optional trusted signer public key files or directories (such as `.ord/signers`), one per line, passed as repeatable `--trust-anchors` flags. At least one of `trust-anchors` or `repo` is required. |
 | `object-roots` | empty | Optional read-only content-addressed object roots, one per line, passed as repeatable `--object-root` flags. |
 | `witness-trust-anchors` | empty | Optional path to a pinned witness trust anchors file (`pqvcs/witness-trust-anchors/v1`). |
 | `evaluation-time` | empty | Optional logical evaluation time in milliseconds for warrant predicates (`--evaluation-time`). |
@@ -59,7 +62,7 @@ The action also writes a Markdown summary table with per-file verification statu
 
 ## What it does
 
-1. Validates all inputs (`files`, `repo`, `object-roots`, `witness-trust-anchors`, `evaluation-time`, `json`, `cache`) before building, failing immediately if any check fails.
+1. Validates all inputs (`files`, `repo`, `trust-anchors`, `object-roots`, `witness-trust-anchors`, `evaluation-time`, `json`, `cache`) before building, failing immediately if any check fails or if neither `trust-anchors` nor `repo` is configured.
 2. When `cache: "true"` (default), restores the compiled `ord` release binary keyed by `runner.os`, `runner.arch`, `rust-toolchain.toml`, `Cargo.lock`, and the `pqvcs-cli` transitive workspace crate source hashes (and restores the pinned Rust toolchain only when the binary cache misses and the toolchain is not already installed). Because offline proof verification uses no signing secrets, caching is enabled by default so repeat runs skip cold Rust compilation on cache hit.
 3. Builds `ord` (`cargo build --release --locked -p pqvcs-cli --bin ord`) when the exact cached binary is not already present, then saves the cache.
 4. Runs `ord proof verify --json` offline against every matched `.ocp` file (without network access and without taking a repository write lock), records outputs and the step summary, and fails the step on exit codes `1` (refused/malformed), `2` (incomplete proof or usage error), or `74` (I/O error).

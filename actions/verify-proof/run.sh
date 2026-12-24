@@ -6,6 +6,7 @@
 #   ORD_BIN                     path to the compiled `ord` binary
 #   INPUT_FILES                 glob patterns or paths of `.ocp` files, one per line
 #   INPUT_REPO                  optional read-only repo path (`--repo`)
+#   INPUT_TRUST_ANCHORS         optional newline-separated signer trust-anchor files/dirs (`--trust-anchors`)
 #   INPUT_OBJECT_ROOTS          optional newline-separated object roots (`--object-root`)
 #   INPUT_WITNESS_TRUST_ANCHORS optional pinned witness trust anchors file
 #   INPUT_EVALUATION_TIME       optional logical evaluation time in milliseconds
@@ -36,6 +37,7 @@ esac
 json_mode="${INPUT_JSON:-false}"
 cache_mode="${INPUT_CACHE:-true}"
 repo_path="${INPUT_REPO-}"
+trust_anchors_raw="${INPUT_TRUST_ANCHORS-}"
 object_roots_raw="${INPUT_OBJECT_ROOTS-}"
 witness_trust_anchors="${INPUT_WITNESS_TRUST_ANCHORS-}"
 evaluation_time="${INPUT_EVALUATION_TIME-}"
@@ -55,6 +57,24 @@ cd "${GITHUB_WORKSPACE:-.}"
 
 if [ -n "$repo_path" ] && [ ! -d "$repo_path" ]; then
     fail "repo path does not exist or is not a directory: '$repo_path'"
+fi
+
+trust_anchors=()
+if [ -n "$trust_anchors_raw" ]; then
+    while IFS= read -r anchor_entry || [ -n "$anchor_entry" ]; do
+        anchor_entry="${anchor_entry#"${anchor_entry%%[![:space:]]*}"}"
+        anchor_entry="${anchor_entry%"${anchor_entry##*[![:space:]]}"}"
+        [ -n "$anchor_entry" ] || continue
+        [ ! -L "$anchor_entry" ] || fail "trust-anchors path must not be a symlink: '$anchor_entry'"
+        if [ ! -f "$anchor_entry" ] && [ ! -d "$anchor_entry" ]; then
+            fail "trust-anchors path does not exist or is neither a regular file nor a directory: '$anchor_entry'"
+        fi
+        trust_anchors+=("$anchor_entry")
+    done <<< "$trust_anchors_raw"
+fi
+
+if [ "${#trust_anchors[@]}" -eq 0 ] && [ -z "$repo_path" ]; then
+    fail "at least one of trust-anchors or repo must be configured"
 fi
 
 object_roots=()
@@ -128,6 +148,9 @@ trap cleanup EXIT
 
 base_args=(proof verify --json)
 [ -n "$repo_path" ] && base_args+=("--repo=$repo_path")
+for anchor_entry in "${trust_anchors[@]}"; do
+    base_args+=("--trust-anchors=$anchor_entry")
+done
 for root_entry in "${object_roots[@]}"; do
     base_args+=("--object-root=$root_entry")
 done

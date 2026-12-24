@@ -402,8 +402,25 @@ fn proof_scope_child(work: &Path) {
     let proof = json_string_field(&positive_json, "proof_path")
         .expect("positive proof output carries proof_path")
         .to_owned();
+    let proof_env =
+        pqvcs_wire::change_proof::decode(&fs::read(work.join(&proof)).unwrap()).unwrap();
+    let eval_time = proof_env
+        .record(pqvcs_wire::change_proof::RecordKind::Warrant)
+        .unwrap()
+        .uint(pqvcs_wire::change_proof::W_NOT_BEFORE)
+        .unwrap()
+        .to_string();
     let verified = Command::new(binary())
-        .args(["proof", "verify", &proof, "--json"])
+        .args([
+            "proof",
+            "verify",
+            &proof,
+            "--repo",
+            ".",
+            "--evaluation-time",
+            &eval_time,
+            "--json",
+        ])
         .current_dir(work)
         .output()
         .unwrap();

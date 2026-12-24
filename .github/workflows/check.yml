@@ -717,6 +717,7 @@ jobs:
             printf 'ordinality verify-proof smoke fixture\n' > hello.txt
             HOME="$smoke_home" "$ord_bin" proof create -m "smoke test" --output "$smoke_dir/valid.ocp" --json >/dev/null
           )
+          cp -R "$smoke_repo/.ord/signers" "$smoke_dir/signers"
           cp "$smoke_dir/valid.ocp" "$smoke_dir/refused.ocp"
           python3 - "$smoke_dir/refused.ocp" <<'PY'
           from pathlib import Path
@@ -735,12 +736,14 @@ jobs:
         uses: ./actions/verify-proof
         with:
           files: ${{ steps.prepare.outputs.fixture-dir }}/valid.ocp
+          trust-anchors: ${{ steps.prepare.outputs.fixture-dir }}/signers
       - name: Run actions/verify-proof (refused path)
         id: verify_refuse
         continue-on-error: true
         uses: ./actions/verify-proof
         with:
           files: ${{ steps.prepare.outputs.fixture-dir }}/refused.ocp
+          trust-anchors: ${{ steps.prepare.outputs.fixture-dir }}/signers
       - name: Verify accepted and refused action outcomes
         shell: bash
         env:

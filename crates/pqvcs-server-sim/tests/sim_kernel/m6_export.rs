@@ -156,10 +156,35 @@ pub(crate) struct ProducedProof {
     pub(crate) proof_bytes: Vec<u8>,
     pub(crate) objects: Vec<ArchiveObjectInput>,
     pub(crate) trust_anchors: ProofTrustAnchors,
+    pub(crate) signer_files: Vec<(String, Vec<u8>)>,
     pub(crate) original_verify_stdout: Vec<u8>,
     pub(crate) create_stdout: Vec<u8>,
     pub(crate) stderr_bytes: Vec<u8>,
     pub(crate) ord_invocations: usize,
+}
+
+pub(crate) fn collect_signer_files(repo: &Path) -> Vec<(String, Vec<u8>)> {
+    let signers_dir = repo.join(".ord/signers");
+    let mut files = Vec::new();
+    for entry in fs::read_dir(&signers_dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if path.is_file() {
+            files.push((
+                entry.file_name().to_string_lossy().into_owned(),
+                fs::read(&path).unwrap(),
+            ));
+        }
+    }
+    files.sort_by(|left, right| left.0.cmp(&right.0));
+    files
+}
+
+pub(crate) fn write_signer_files(files: &[(String, Vec<u8>)], directory: &Path) {
+    fs::create_dir_all(directory).unwrap();
+    for (name, bytes) in files {
+        fs::write(directory.join(name), bytes).unwrap();
+    }
 }
 
 fn ord_in(work: &Path, keys: &Path, sign_keys: &Path, args: &[&str]) -> Output {
@@ -296,7 +321,7 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
         &work,
         &keys,
         &sign_keys,
-        &["proof", "verify", &proof_relative, "--json"],
+        &["proof", "verify", &proof_relative, "--repo", ".", "--json"],
     );
     assert!(
         original_verify.status.success(),
@@ -306,6 +331,7 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
     );
     let objects = archive_objects_for_proof(&work, &proof_bytes);
     let trust_anchors = load_repo_trust_anchors(&work, true);
+    let signer_files = collect_signer_files(&work);
     let mut stderr_bytes = init.stderr;
     stderr_bytes.extend_from_slice(&create.stderr);
     stderr_bytes.extend_from_slice(&original_verify.stderr);
@@ -313,6 +339,7 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
         proof_bytes,
         objects,
         trust_anchors,
+        signer_files,
         original_verify_stdout: original_verify.stdout,
         create_stdout: create.stdout,
         stderr_bytes,
@@ -472,6 +499,7 @@ struct RetainedExport {
     artifact: ExportArtifact,
     input: ProofSetInput,
     receipt: ArchiveReceipt,
+    signer_files: Vec<(String, Vec<u8>)>,
     original_verify_stdout: Vec<u8>,
 }
 
@@ -501,6 +529,7 @@ fn retain_and_export() -> RetainedExport {
         artifact,
         input,
         receipt,
+        signer_files: produced.signer_files.clone(),
         original_verify_stdout: produced.original_verify_stdout.clone(),
     }
 }
@@ -816,13 +845,35 @@ where
     }
 }
 
-pub(crate) fn verify_in_isolated(directory: &Path, object_root: bool) -> (Output, String, String) {
+pub(crate) fn verify_in_isolated(
+    directory: &Path,
+    object_root: bool,
+    signers: &Path,
+) -> (Output, String, String) {
     let mut verifier_command = vec![ord_binary().to_string_lossy().into_owned()];
     verifier_command.extend(
-        ["proof", "verify", "change.ocp"]
-            .into_iter()
-            .map(str::to_owned),
+        [
+            "proof",
+            "verify",
+            "change.ocp",
+            "--trust-anchors",
+            &signers.to_string_lossy(),
+        ]
+        .into_iter()
+        .map(str::to_owned),
     );
+    if let Ok(bytes) = fs::read(directory.join("change.ocp")) {
+        if let Ok(envelope) = decode_change_proof(&bytes) {
+            if let Some(warrant) = envelope.record(RecordKind::Warrant) {
+                if warrant.bool(1) == Some(true) {
+                    if let Some(not_before) = warrant.uint(19) {
+                        verifier_command.push("--evaluation-time".to_owned());
+                        verifier_command.push(not_before.to_string());
+                    }
+                }
+            }
+        }
+    }
     if object_root {
         verifier_command.extend(["--object-root", "objects"].into_iter().map(str::to_owned));
     }
@@ -865,8 +916,8 @@ pub(crate) fn verify_in_isolated(directory: &Path, object_root: bool) -> (Output
     (output, label.to_owned(), command_display)
 }
 
-pub(crate) fn verify_in(directory: &Path, object_root: bool) -> Output {
-    verify_in_isolated(directory, object_root).0
+pub(crate) fn verify_in(directory: &Path, object_root: bool, signers: &Path) -> Output {
+    verify_in_isolated(directory, object_root, signers).0
 }
 
 #[test]
@@ -1044,18 +1095,20 @@ fn m6_export_positive_replays_frozen_export_disconnected_without_writes() {
         .any(|object| object.kind == ArchiveObjectKind::Dependency));
 
     let replay = TestDir::new("positive-replay");
+    let signers = TestDir::new("positive-replay-signers");
+    write_signer_files(&retained.signer_files, signers.path());
     materialize_export(&retained.artifact, replay.path());
     assert!(inventory_mismatches(&retained.artifact, replay.path()).is_empty());
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let self_contained = verify_in(replay.path(), false);
+    let self_contained = verify_in(replay.path(), false, signers.path());
     assert!(
         self_contained.status.success(),
         "self-contained verifier failed: {}{}",
         String::from_utf8_lossy(&self_contained.stdout),
         String::from_utf8_lossy(&self_contained.stderr)
     );
-    let with_objects = verify_in(replay.path(), true);
+    let with_objects = verify_in(replay.path(), true, signers.path());
     assert!(
         with_objects.status.success(),
         "object-root verifier failed: {}{}",
@@ -1102,8 +1155,10 @@ fn m6_export_missing_or_mutated_object_is_incomplete_in_disconnected_replay() {
             1,
             "inventory comparison must identify exactly the missing or mutated entry"
         );
+        let signers = TestDir::new("incomplete-replay-signers");
+        write_signer_files(&retained.signer_files, signers.path());
         let victim_hex = victim.file_name().unwrap().to_string_lossy().into_owned();
-        let output = verify_in(replay.path(), true);
+        let output = verify_in(replay.path(), true, signers.path());
         assert_eq!(
             output.status.code(),
             Some(2),
@@ -1132,11 +1187,13 @@ fn m6_export_mutated_embedded_policy_or_witness_evidence_is_refused() {
         (RecordKind::Policy, 4, "ERR_PCC_POLICY_MISMATCH"),
         (RecordKind::Publication, 8, "ERR_PCC_PUBLICATION_MISMATCH"),
     ] {
+        let signers = TestDir::new("mutated-evidence-signers");
+        write_signer_files(&retained.signer_files, signers.path());
         let replay = TestDir::new("mutated-evidence-replay");
         materialize_export(&retained.artifact, replay.path());
         let mutated = mutated_embedded_evidence(&retained.input.proof_bytes, kind, field_id);
         fs::write(replay.path().join("change.ocp"), mutated).unwrap();
-        let output = verify_in(replay.path(), true);
+        let output = verify_in(replay.path(), true, signers.path());
         assert_eq!(
             output.status.code(),
             Some(1),

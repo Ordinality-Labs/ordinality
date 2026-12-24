@@ -38,7 +38,8 @@ use serde_json::{json, Map, Value};
 
 use super::m6_export::{
     cached_real_proof, inventory_mismatches, make_read_only, materialize_export,
-    offline_runner_setting, ord_binary, snapshot, verify_in, ProducedProof, TestDir,
+    offline_runner_setting, ord_binary, snapshot, verify_in, write_signer_files, ProducedProof,
+    TestDir,
 };
 use super::m6_witness::positive_receipt_for_journey;
 
@@ -761,12 +762,14 @@ fn m6_journey_complete_exit_path_rehearsal() {
         ));
 
     let replay = TestDir::new("journey-disconnected-replay");
+    let signers = TestDir::new("journey-disconnected-signers");
+    write_signer_files(&unenrolled.signer_files, signers.path());
     materialize_export(&export_artifact, replay.path());
     assert!(inventory_mismatches(&export_artifact, replay.path()).is_empty());
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let self_contained = verify_in(replay.path(), false);
-    let with_objects = verify_in(replay.path(), true);
+    let self_contained = verify_in(replay.path(), false, signers.path());
+    let with_objects = verify_in(replay.path(), true, signers.path());
     for output in [&self_contained, &with_objects] {
         assert_eq!(
             output.status.code(),

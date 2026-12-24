@@ -12,8 +12,6 @@ use pqvcs_wire::rec_codec::put_b;
 
 use crate::common::{text, OrdHarness};
 
-const POSITIVE_BUNDLE: &[u8] = include_bytes!("../fixtures/positive-agent-change.ocp");
-
 fn hex16(byte: u8) -> String {
     hex::encode([byte; 16])
 }
@@ -199,6 +197,15 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
     enroll.push(digest);
     assert!(ord.run(enroll).status.success());
 
+    fs::write(ord.work().join("hosted-proof.txt"), b"hosted proof\n").unwrap();
+    let created = ord.run(["proof", "create", "--json"]);
+    assert_eq!(created.status.code(), Some(0), "{}", text(&created.stderr));
+    let created_json = text(&created.stdout);
+    let marker = "\"proof_path\":\"";
+    let start = created_json.find(marker).unwrap() + marker.len();
+    let end = created_json[start..].find('"').unwrap() + start;
+    let proof = ord.work().join(&created_json[start..end]);
+
     let verify_before = ord.run(["verify", "--json"]);
     assert_eq!(
         verify_before.status.code(),
@@ -206,8 +213,6 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
         "{}",
         text(&verify_before.stderr)
     );
-    let proof = ord.work().join("positive.ocp");
-    fs::write(&proof, POSITIVE_BUNDLE).unwrap();
 
     let pin_path = ord.work().join(".ord/hosted-enrollment");
     let mut pinned = LocalEnrollmentPin::decode(&fs::read(&pin_path).unwrap()).unwrap();
@@ -254,8 +259,10 @@ fn hosted_disable_sync_preserves_local_cli_and_offline_proof_verification() {
     let proof_verify = ord
         .command_in(
             &unenrolled,
-            ["proof", "verify", "exported-proof.ocp", "--json"],
+            ["proof", "verify", "exported-proof.ocp", "--trust-anchors"],
         )
+        .arg(ord.work().join(".ord/signers"))
+        .arg("--json")
         .output()
         .unwrap();
     assert_eq!(

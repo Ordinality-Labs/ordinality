@@ -30,11 +30,17 @@ fn snapshot(directory: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 #[test]
 fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory() {
-    let producer = TestDir::new_on_disk("proof-producer");
-    let producer_cwd = producer.path().join("producer");
-    fs::create_dir(&producer_cwd).unwrap();
-    let original = producer.path().join("positive.ocp");
-    fs::write(&original, POSITIVE_BUNDLE).unwrap();
+    let ord = crate::common::OrdHarness::shared("proof-producer");
+    assert!(ord.run(["init", "--no-git"]).status.success());
+    fs::write(ord.work().join("copied.txt"), b"copied bundle\n").unwrap();
+    let create = ord.run(["proof", "create", "--json"]);
+    assert!(
+        create.status.success(),
+        "proof create failed: {}",
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let original = ord.work().join(proof_path(&create.stdout));
+    let signers_dir = ord.work().join(".ord").join("signers");
 
     // This process records the producer-side result, then exits before the
     // verifier subprocess is started. The accepted proof's result record and
@@ -42,13 +48,16 @@ fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory()
     let recorded = std::process::Command::new(binary())
         .args(["proof", "verify"])
         .arg(&original)
+        .arg("--trust-anchors")
+        .arg(&signers_dir)
         .arg("--json")
-        .current_dir(&producer_cwd)
+        .current_dir(ord.work())
         .output()
         .expect("run producer-side proof evaluation");
     assert!(
         recorded.status.success(),
-        "producer-side proof evaluation failed: {}",
+        "producer-side proof evaluation failed: {}{}",
+        String::from_utf8_lossy(&recorded.stdout),
         String::from_utf8_lossy(&recorded.stderr)
     );
     let recorded_result = String::from_utf8(recorded.stdout).unwrap();
@@ -56,27 +65,38 @@ fn independent_verifier_accepts_copied_bundle_in_another_process_and_directory()
     assert!(recorded_result.contains("\"code\":\"OK\""));
     assert!(recorded_result.contains("pqvcs/proof-verify-result/v1"));
 
-    let verifier_dir = producer.path().join("verifier-only");
+    let verifier_dir = ord.dir().join("verifier-only");
     fs::create_dir(&verifier_dir).unwrap();
     let copied = verifier_dir.join("copied-proof.ocp");
     fs::copy(&original, &copied).unwrap();
-    let producer_before = snapshot(producer.path());
+    let copied_signers = verifier_dir.join("signers");
+    fs::create_dir(&copied_signers).unwrap();
+    for entry in fs::read_dir(&signers_dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            fs::copy(&path, copied_signers.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let producer_before = snapshot(&ord.work());
     let verifier_before = snapshot(&verifier_dir);
 
     let verified = std::process::Command::new(binary())
         .args(["proof", "verify"])
         .arg(&copied)
+        .arg("--trust-anchors")
+        .arg(&copied_signers)
         .arg("--json")
         .current_dir(&verifier_dir)
         .output()
         .expect("run independent verifier process");
     assert!(
         verified.status.success(),
-        "independent verifier failed: {}",
+        "independent verifier failed: {}{}",
+        String::from_utf8_lossy(&verified.stdout),
         String::from_utf8_lossy(&verified.stderr)
     );
     assert_eq!(verified.stdout, recorded_result.as_bytes());
-    assert_eq!(snapshot(producer.path()), producer_before);
+    assert_eq!(snapshot(&ord.work()), producer_before);
     assert_eq!(snapshot(&verifier_dir), verifier_before);
 }
 
@@ -133,10 +153,16 @@ fn create_colocated_proof(ord: &crate::common::OrdHarness) -> String {
 }
 
 fn verify_proof_output(ord: &crate::common::OrdHarness, proof: &str) {
-    let verified = ord.run(["proof", "verify", proof, "--json"]);
+    let verified = ord
+        .command(["proof", "verify", proof, "--trust-anchors"])
+        .arg(ord.work().join(".ord").join("signers"))
+        .arg("--json")
+        .output()
+        .unwrap();
     assert!(
         verified.status.success(),
-        "proof verify: {}",
+        "proof verify: {}{}",
+        String::from_utf8_lossy(&verified.stdout),
         String::from_utf8_lossy(&verified.stderr)
     );
     assert!(String::from_utf8_lossy(&verified.stdout).contains("\"accepted\":true"));
@@ -163,10 +189,17 @@ fn copied_verify_matches(
     relative_proof: &str,
     label: &str,
 ) -> (Vec<u8>, Vec<u8>) {
-    let original_verify = ord.run(["proof", "verify", relative_proof, "--json"]);
+    let signers = ord.work().join(".ord").join("signers");
+    let original_verify = ord
+        .command(["proof", "verify", relative_proof, "--trust-anchors"])
+        .arg(&signers)
+        .arg("--json")
+        .output()
+        .unwrap();
     assert!(
         original_verify.status.success(),
-        "{label} original verify: {}",
+        "{label} original verify: {}{}",
+        String::from_utf8_lossy(&original_verify.stdout),
         String::from_utf8_lossy(&original_verify.stderr)
     );
     let outside = ord.dir().join(format!("{label}-verifier"));
@@ -176,12 +209,15 @@ fn copied_verify_matches(
     let copied_verify = ord
         .command_in(&outside, ["proof", "verify"])
         .arg(&copied)
+        .arg("--trust-anchors")
+        .arg(&signers)
         .arg("--json")
         .output()
         .unwrap();
     assert!(
         copied_verify.status.success(),
-        "{label} copied verify: {}",
+        "{label} copied verify: {}{}",
+        String::from_utf8_lossy(&copied_verify.stdout),
         String::from_utf8_lossy(&copied_verify.stderr)
     );
     assert_eq!(copied_verify.stdout, original_verify.stdout);
@@ -450,12 +486,15 @@ fn proof_create_json_reports_custom_output_path() {
     let verified = ord
         .command(["proof", "verify"])
         .arg(&custom)
+        .arg("--trust-anchors")
+        .arg(ord.work().join(".ord").join("signers"))
         .arg("--json")
         .output()
         .unwrap();
     assert!(
         verified.status.success(),
-        "verify custom output failed: {}",
+        "verify custom output failed: {}{}",
+        String::from_utf8_lossy(&verified.stdout),
         String::from_utf8_lossy(&verified.stderr)
     );
 }
@@ -615,14 +654,15 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
     );
     assert!(bad_stdout.contains("next action:"), "{bad_stdout}");
 
+    let fixture = create_object_root_fixture("proof-verify-human-incomplete");
     let empty_root = dir.path().join("empty-objects");
     fs::create_dir(&empty_root).unwrap();
-    let positive = dir.path().join("positive.ocp");
-    fs::write(&positive, POSITIVE_BUNDLE).unwrap();
 
     let inc_human = std::process::Command::new(binary())
         .args(["proof", "verify"])
-        .arg(&positive)
+        .arg(&fixture.proof_path)
+        .arg("--trust-anchors")
+        .arg(fixture._sor.work().join(".ord").join("signers"))
         .arg("--object-root")
         .arg(&empty_root)
         .current_dir(dir.path())
@@ -641,7 +681,9 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
     // JSON mode still emits the stable incomplete schema.
     let inc_json = std::process::Command::new(binary())
         .args(["proof", "verify"])
-        .arg(&positive)
+        .arg(&fixture.proof_path)
+        .arg("--trust-anchors")
+        .arg(fixture._sor.work().join(".ord").join("signers"))
         .arg("--object-root")
         .arg(&empty_root)
         .arg("--json")
@@ -870,9 +912,12 @@ fn create_object_root_fixture(label: &str) -> ObjectRootFixture {
     }
 }
 
-fn verify_with_object_roots(proof: &Path, roots: &[&Path]) -> std::process::Output {
+fn verify_with_object_roots(fixture: &ObjectRootFixture, roots: &[&Path]) -> std::process::Output {
     let mut cmd = std::process::Command::new(binary());
-    cmd.args(["proof", "verify"]).arg(proof);
+    cmd.args(["proof", "verify"])
+        .arg(&fixture.proof_path)
+        .arg("--trust-anchors")
+        .arg(fixture._sor.work().join(".ord").join("signers"));
     for root in roots {
         cmd.arg("--object-root").arg(root);
     }
@@ -909,7 +954,7 @@ fn object_root_resolves_flat_and_sharded_layouts() {
         ("one-level shard", shard1_root.as_path()),
         ("two-level shard", shard2_root.as_path()),
     ] {
-        let output = verify_with_object_roots(&fixture.proof_path, &[root]);
+        let output = verify_with_object_roots(&fixture, &[root]);
         assert!(
             output.status.success(),
             "{label} verify failed: stdout={} stderr={}",
@@ -938,7 +983,7 @@ fn object_root_resolves_nested_fallback_layout() {
         fs::write(nested.join(&hex), bytes).unwrap();
     }
 
-    let output = verify_with_object_roots(&fixture.proof_path, &[&root]);
+    let output = verify_with_object_roots(&fixture, &[&root]);
     assert!(
         output.status.success(),
         "nested fallback verify failed: stdout={} stderr={}",
@@ -973,7 +1018,7 @@ fn object_root_rejects_symlinks_to_valid_objects() {
         ("flat symlink", flat_root.as_path()),
         ("nested symlink", nested_root.as_path()),
     ] {
-        let output = verify_with_object_roots(&fixture.proof_path, &[root]);
+        let output = verify_with_object_roots(&fixture, &[root]);
         assert_eq!(
             output.status.code(),
             Some(2),
@@ -1004,13 +1049,13 @@ fn object_root_corrupted_digest_does_not_block_valid_second_root() {
         fs::write(good_root.join(&hex), bytes).unwrap();
     }
 
-    let only_bad = verify_with_object_roots(&fixture.proof_path, &[&bad_root]);
+    let only_bad = verify_with_object_roots(&fixture, &[&bad_root]);
     assert_eq!(only_bad.status.code(), Some(2));
     assert!(
         String::from_utf8_lossy(&only_bad.stdout).contains("\"code\":\"ERR_PCC_MISSING_OBJECT\"")
     );
 
-    let both = verify_with_object_roots(&fixture.proof_path, &[&bad_root, &good_root]);
+    let both = verify_with_object_roots(&fixture, &[&bad_root, &good_root]);
     assert!(
         both.status.success(),
         "verify with fallback root failed: stdout={} stderr={}",
@@ -1038,7 +1083,7 @@ fn object_root_rejects_oversized_required_file() {
         }
     }
 
-    let output = verify_with_object_roots(&fixture.proof_path, &[&root]);
+    let output = verify_with_object_roots(&fixture, &[&root]);
     assert_eq!(
         output.status.code(),
         Some(74),
@@ -1078,7 +1123,7 @@ fn object_root_ignores_many_unrelated_objects() {
         .set_len((256 << 20) + 1)
         .unwrap();
 
-    let output = verify_with_object_roots(&fixture.proof_path, &[&root]);
+    let output = verify_with_object_roots(&fixture, &[&root]);
     assert!(
         output.status.success(),
         "verify with unrelated objects failed: stdout={} stderr={}",
@@ -1158,7 +1203,12 @@ fn proof_create_multi_file_persists_all_objects_via_batch() {
         );
     }
 
-    let verified = ord.run(["proof", "verify", &relative_proof, "--json"]);
+    let verified = ord
+        .command(["proof", "verify", &relative_proof, "--trust-anchors"])
+        .arg(ord.work().join(".ord").join("signers"))
+        .arg("--json")
+        .output()
+        .unwrap();
     assert!(
         verified.status.success(),
         "proof verify failed: stdout={} stderr={}",

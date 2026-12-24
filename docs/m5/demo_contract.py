@@ -677,7 +677,15 @@ class ProductionDriver:
         validate_refusal(value)
         return value
 
-    def verify_proof(self, proof: Path, cwd: Path, offline: bool) -> dict[str, Any]:
+    def verify_proof(
+        self,
+        proof: Path,
+        cwd: Path,
+        offline: bool,
+        *,
+        trust_anchors: Path | None = None,
+        evaluation_time: int | None = None,
+    ) -> dict[str, Any]:
         return harness_common.verify_proof_command(
             self.ord_bin,
             proof,
@@ -689,6 +697,8 @@ class ProductionDriver:
             require_ok=require_success,
             parse_json=parse_json_document,
             validate=validate_verify_result,
+            trust_anchors=trust_anchors,
+            evaluation_time=evaluation_time,
         )
 
     def offline_command(self, command: list[str]) -> list[str]:
@@ -869,7 +879,15 @@ class SelfTestDriver:
         validate_refusal(value)
         return value
 
-    def verify_proof(self, proof: Path, cwd: Path, offline: bool) -> dict[str, Any]:
+    def verify_proof(
+        self,
+        proof: Path,
+        cwd: Path,
+        offline: bool,
+        *,
+        trust_anchors: Path | None = None,
+        evaluation_time: int | None = None,
+    ) -> dict[str, Any]:
         cwd.mkdir(parents=True, exist_ok=True)
         command = [sys.executable, str(Path(__file__).resolve()), "--self-test-verify-bundle", str(proof)]
         result = run_process(command, cwd, self.env)
@@ -1037,7 +1055,16 @@ def run_contract_detailed(mode: str, ord_bin: str, offline_runner: str) -> Contr
             events.append({"step": 2, "name": "positive in-scope agent change", "status": "passed"})
             events.append({"step": 3, "name": "proof-producing save/sync flow", "status": "passed"})
 
-            online_verify = driver.verify_proof(proof, root / "verify-fresh", offline=False)
+            eval_time = int(time.time() * 1000)
+            repo_signers = driver.repo / ".ord" / "signers"
+            online_signers = repo_signers if repo_signers.is_dir() else None
+            online_verify = driver.verify_proof(
+                proof,
+                root / "verify-fresh",
+                offline=False,
+                trust_anchors=online_signers,
+                evaluation_time=eval_time,
+            )
             events.append({"step": 4, "name": "fresh-process proof verification", "status": "passed"})
 
             before = driver.probe()
@@ -1050,7 +1077,17 @@ def run_contract_detailed(mode: str, ord_bin: str, offline_runner: str) -> Contr
             verifier_only.mkdir(parents=True)
             copied = verifier_only / "copied-proof.ocp"
             shutil.copyfile(proof, copied)
-            offline_verify = driver.verify_proof(copied, verifier_only, offline=True)
+            copied_signers = None
+            if online_signers is not None:
+                copied_signers = verifier_only / "signers"
+                shutil.copytree(online_signers, copied_signers, dirs_exist_ok=True)
+            offline_verify = driver.verify_proof(
+                copied,
+                verifier_only,
+                offline=True,
+                trust_anchors=copied_signers,
+                evaluation_time=eval_time,
+            )
             if online_verify != offline_verify:
                 fail(
                     "ERR_M5_OFFLINE_RESULT_DIFFERS",

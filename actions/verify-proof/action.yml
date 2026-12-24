@@ -16,7 +16,11 @@ inputs:
     description: Glob patterns or paths of `.ocp` proof bundles to verify, one per line, relative to the workspace. `**` is allowed.
     required: true
   repo:
-    description: Optional read-only repository path passed to `ord proof verify --repo`.
+    description: Optional read-only repository path passed to `ord proof verify --repo` (supplies `.ord/signers` trust anchors). At least one of `trust-anchors` or `repo` is required.
+    required: false
+    default: ""
+  trust-anchors:
+    description: Optional trusted signer public key files or directories (such as `.ord/signers`), one per line, passed as repeatable `--trust-anchors` flags. At least one of `trust-anchors` or `repo` is required.
     required: false
     default: ""
   object-roots:
@@ -59,6 +63,7 @@ runs:
       env:
         INPUT_FILES: ${{ inputs.files }}
         INPUT_REPO: ${{ inputs.repo }}
+        INPUT_TRUST_ANCHORS: ${{ inputs.trust-anchors }}
         INPUT_OBJECT_ROOTS: ${{ inputs.object-roots }}
         INPUT_WITNESS_TRUST_ANCHORS: ${{ inputs.witness-trust-anchors }}
         INPUT_EVALUATION_TIME: ${{ inputs.evaluation-time }}
@@ -188,6 +193,7 @@ runs:
       env:
         INPUT_FILES: ${{ inputs.files }}
         INPUT_REPO: ${{ inputs.repo }}
+        INPUT_TRUST_ANCHORS: ${{ inputs.trust-anchors }}
         INPUT_OBJECT_ROOTS: ${{ inputs.object-roots }}
         INPUT_WITNESS_TRUST_ANCHORS: ${{ inputs.witness-trust-anchors }}
         INPUT_EVALUATION_TIME: ${{ inputs.evaluation-time }}

@@ -1,0 +1,555 @@
+//! Cryptographic trust-anchor, signature-forgery, bounded-file, and action regression tests
+//! for `ord proof verify` and `actions/verify-proof/run.sh`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use pqvcs_wire::change_proof::{self, PccValue, RecordKind, W_NOT_BEFORE};
+
+use crate::common::{binary, OrdHarness, TestDir};
+
+const AUTH_SIGNATURE_BYTES_FIELD: u64 = 12;
+const WARRANT_DEVICE_SIGNATURE_BYTES_FIELD: u64 = 24;
+const RESULT_TRANSPORT_DIGEST_FIELD: u64 = 6;
+
+fn proof_path(stdout: &[u8]) -> String {
+    let text = std::str::from_utf8(stdout).expect("UTF-8 proof create JSON");
+    let marker = "\"proof_path\":\"";
+    let start = text.find(marker).expect("proof_path field") + marker.len();
+    let end = start + text[start..].find('"').expect("proof_path closing quote");
+    text[start..end].to_owned()
+}
+
+fn create_human_proof(name: &str) -> (OrdHarness, PathBuf, PathBuf) {
+    let ord = OrdHarness::shared(name);
+    assert!(ord.run(["init", "--no-git"]).status.success());
+    fs::write(ord.work().join("hello.txt"), b"authentic change\n").unwrap();
+    let create = ord.run(["proof", "create", "--json"]);
+    assert!(
+        create.status.success(),
+        "proof create failed: {}{}",
+        String::from_utf8_lossy(&create.stdout),
+        String::from_utf8_lossy(&create.stderr)
+    );
+    let proof = ord.work().join(proof_path(&create.stdout));
+    let signers = ord.work().join(".ord").join("signers");
+    (ord, proof, signers)
+}
+
+fn recompute_transport_digest(envelope: &mut change_proof::ProofEnvelope) -> Vec<u8> {
+    let provisional = change_proof::encode(envelope).expect("encode provisional envelope");
+    let decoded = change_proof::decode(&provisional).expect("decode provisional envelope");
+    let result_record = envelope
+        .records
+        .iter_mut()
+        .find(|record| record.kind == RecordKind::Result)
+        .expect("Result record");
+    let transport_field = result_record
+        .fields
+        .iter_mut()
+        .find(|field| field.id == RESULT_TRANSPORT_DIGEST_FIELD)
+        .expect("result.transportDigest field");
+    transport_field.value = PccValue::Bytes(decoded.transport_digest.to_vec());
+    change_proof::encode(envelope).expect("encode forged envelope")
+}
+
+fn forge_signature_field(
+    proof_bytes: &[u8],
+    kind: RecordKind,
+    field_id: u64,
+    mutate: impl FnOnce(&mut Vec<u8>),
+) -> Vec<u8> {
+    let mut envelope = change_proof::decode(proof_bytes).expect("decode valid proof");
+    let record = envelope
+        .records
+        .iter_mut()
+        .find(|record| record.kind == kind)
+        .expect("target record");
+    let field = record
+        .fields
+        .iter_mut()
+        .find(|field| field.id == field_id)
+        .expect("target signature field");
+    let PccValue::Bytes(bytes) = &mut field.value else {
+        panic!("expected bytes field for {kind:?}.{field_id}");
+    };
+    mutate(bytes);
+    recompute_transport_digest(&mut envelope)
+}
+
+fn run_verify(cwd: &Path, args: &[&str]) -> Output {
+    Command::new(binary())
+        .arg("proof")
+        .arg("verify")
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("run ord proof verify")
+}
+
+#[test]
+fn proof_verify_refuses_all_zero_action_signature_with_recomputed_digests() {
+    let (ord, valid_proof, signers) = create_human_proof("proof-verify-zero-sig");
+    let valid_bytes = fs::read(&valid_proof).unwrap();
+    let forged_bytes = forge_signature_field(
+        &valid_bytes,
+        RecordKind::Authorization,
+        AUTH_SIGNATURE_BYTES_FIELD,
+        |sig| sig.fill(0),
+    );
+    let forged_proof = ord.dir().join("forged-zero.ocp");
+    fs::write(&forged_proof, &forged_bytes).unwrap();
+
+    let valid_out = run_verify(
+        ord.dir(),
+        &[
+            valid_proof.to_str().unwrap(),
+            "--repo",
+            ord.work().to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(valid_out.status.code(), Some(0));
+    let valid_text = String::from_utf8(valid_out.stdout).unwrap();
+    assert!(
+        valid_text.contains("\"schema\":\"pqvcs/proof-verify-result/v1\""),
+        "{valid_text}"
+    );
+    assert!(valid_text.contains("\"accepted\":true"), "{valid_text}");
+
+    for extra_args in [
+        vec!["--repo", ord.work().to_str().unwrap()],
+        vec!["--trust-anchors", signers.to_str().unwrap()],
+    ] {
+        let mut args = vec![forged_proof.to_str().unwrap()];
+        args.extend(extra_args);
+        args.push("--json");
+        let forged_out = run_verify(ord.dir(), &args);
+        assert_eq!(
+            forged_out.status.code(),
+            Some(1),
+            "forged all-zero signature must exit 1: stdout={} stderr={}",
+            String::from_utf8_lossy(&forged_out.stdout),
+            String::from_utf8_lossy(&forged_out.stderr)
+        );
+        let text = String::from_utf8(forged_out.stdout).unwrap();
+        assert!(
+            text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+            "{text}"
+        );
+        assert!(text.contains("\"accepted\":false"), "{text}");
+        assert!(
+            text.contains("\"code\":\"ERR_PCC_ACTION_SIGNATURE_INVALID\""),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn proof_verify_refuses_bit_flipped_action_signature_with_recomputed_digests() {
+    let (ord, valid_proof, signers) = create_human_proof("proof-verify-flipped-sig");
+    let valid_bytes = fs::read(&valid_proof).unwrap();
+    let forged_bytes = forge_signature_field(
+        &valid_bytes,
+        RecordKind::Authorization,
+        AUTH_SIGNATURE_BYTES_FIELD,
+        |sig| {
+            assert!(!sig.is_empty());
+            sig[0] ^= 0x01;
+        },
+    );
+    let forged_proof = ord.dir().join("forged-flipped.ocp");
+    fs::write(&forged_proof, &forged_bytes).unwrap();
+
+    let out = run_verify(
+        ord.dir(),
+        &[
+            forged_proof.to_str().unwrap(),
+            "--trust-anchors",
+            signers.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+        "{text}"
+    );
+    assert!(text.contains("\"accepted\":false"), "{text}");
+    assert!(
+        text.contains("\"code\":\"ERR_PCC_ACTION_SIGNATURE_INVALID\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn proof_verify_refuses_untrusted_signer_key() {
+    let (ord_a, valid_proof_a, _signers_a) = create_human_proof("proof-verify-untrusted-a");
+    let ord_b = OrdHarness::new("proof-verify-untrusted-b");
+    assert!(ord_b.run(["init", "--no-git"]).status.success());
+    let signers_b = ord_b.work().join(".ord").join("signers");
+
+    let out = run_verify(
+        ord_a.dir(),
+        &[
+            valid_proof_a.to_str().unwrap(),
+            "--trust-anchors",
+            signers_b.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+        "{text}"
+    );
+    assert!(text.contains("\"accepted\":false"), "{text}");
+    assert!(
+        text.contains("\"code\":\"ERR_PCC_ACTION_SIGNATURE_INVALID\""),
+        "{text}"
+    );
+}
+
+#[test]
+fn proof_verify_fails_closed_without_trust_anchors() {
+    let (_ord, valid_proof, _signers) = create_human_proof("proof-verify-no-anchors");
+    let fresh_dir = TestDir::new("proof-verify-no-anchors-cwd");
+
+    let out = run_verify(fresh_dir.path(), &[valid_proof.to_str().unwrap(), "--json"]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "missing trust anchors must fail closed: stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+        "{text}"
+    );
+    assert!(text.contains("\"accepted\":false"), "{text}");
+    assert!(
+        text.contains("\"code\":\"ERR_PCC_ACTION_SIGNATURE_INVALID\""),
+        "{text}"
+    );
+}
+
+#[test]
+#[ignore]
+fn proof_verify_crypto_warrant_child_helper() {
+    let capture = PathBuf::from(std::env::var("ORD_CRYPTO_TEST_CAPTURE").expect("capture path"));
+    let ord_bin = PathBuf::from(std::env::var("ORD_CRYPTO_TEST_BIN").expect("ord bin"));
+    let run_id = std::env::var("ORD_AGENT_RUN").expect("ORD_AGENT_RUN");
+    let warrant_file = capture.parent().unwrap().join("issued.acw");
+
+    fs::write("agent-change.txt", b"warranted agent change\n").unwrap();
+
+    let issue = Command::new(&ord_bin)
+        .args([
+            "proof",
+            "warrant",
+            "--run",
+            &run_id,
+            "--output",
+            warrant_file.to_str().unwrap(),
+        ])
+        .env_remove("ORD_AGENT_RUN")
+        .env_remove("ORD_AGENT_KEY")
+        .output()
+        .expect("issue warrant");
+    assert!(
+        issue.status.success(),
+        "ord proof warrant failed: {}{}",
+        String::from_utf8_lossy(&issue.stdout),
+        String::from_utf8_lossy(&issue.stderr)
+    );
+
+    let create = Command::new(&ord_bin)
+        .args([
+            "proof",
+            "create",
+            "--json",
+            "--warrant",
+            warrant_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("create warranted proof");
+    fs::write(&capture, &create.stdout).unwrap();
+    assert!(
+        create.status.success(),
+        "ord proof create failed: {}{}",
+        String::from_utf8_lossy(&create.stdout),
+        String::from_utf8_lossy(&create.stderr)
+    );
+}
+
+#[test]
+fn proof_verify_refuses_tampered_warrant_device_signature() {
+    let ord = OrdHarness::shared("proof-verify-warrant-tamper");
+    assert!(ord.run(["init", "--no-git"]).status.success());
+
+    let capture = ord.dir().join("agent-create.json");
+    let current_exe = std::env::current_exe().expect("current test binary");
+    let agent = ord
+        .command(["agent", "--name", "crypto-warrant-test", "--"])
+        .arg(&current_exe)
+        .args([
+            "--exact",
+            "proof_verify_crypto::proof_verify_crypto_warrant_child_helper",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("ORD_CRYPTO_TEST_CAPTURE", &capture)
+        .env("ORD_CRYPTO_TEST_BIN", binary())
+        .output()
+        .expect("run ord agent");
+    assert!(
+        agent.status.success(),
+        "ord agent failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&agent.stdout),
+        String::from_utf8_lossy(&agent.stderr)
+    );
+
+    let create_stdout = fs::read(&capture).expect("read captured proof create output");
+    let valid_proof = ord.work().join(proof_path(&create_stdout));
+    let valid_bytes = fs::read(&valid_proof).unwrap();
+    let signers = ord.work().join(".ord").join("signers");
+
+    let envelope = change_proof::decode(&valid_bytes).expect("decode agent proof");
+    let not_before = envelope
+        .record(RecordKind::Warrant)
+        .and_then(|record| record.uint(W_NOT_BEFORE))
+        .expect("warrant notBefore")
+        .to_string();
+
+    let ok = run_verify(
+        ord.dir(),
+        &[
+            valid_proof.to_str().unwrap(),
+            "--trust-anchors",
+            signers.to_str().unwrap(),
+            "--evaluation-time",
+            &not_before,
+            "--json",
+        ],
+    );
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "valid warranted proof should verify: stdout={} stderr={}",
+        String::from_utf8_lossy(&ok.stdout),
+        String::from_utf8_lossy(&ok.stderr)
+    );
+
+    let forged_bytes = forge_signature_field(
+        &valid_bytes,
+        RecordKind::Warrant,
+        WARRANT_DEVICE_SIGNATURE_BYTES_FIELD,
+        |sig| {
+            assert!(!sig.is_empty());
+            sig[0] ^= 0x80;
+        },
+    );
+    let forged_proof = ord.dir().join("forged-warrant.ocp");
+    fs::write(&forged_proof, &forged_bytes).unwrap();
+
+    let refused = run_verify(
+        ord.dir(),
+        &[
+            forged_proof.to_str().unwrap(),
+            "--trust-anchors",
+            signers.to_str().unwrap(),
+            "--evaluation-time",
+            &not_before,
+            "--json",
+        ],
+    );
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "tampered warrant signature must exit 1: stdout={} stderr={}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    let text = String::from_utf8(refused.stdout).unwrap();
+    assert!(
+        text.contains("\"schema\":\"pqvcs/proof-refusal/v1\""),
+        "{text}"
+    );
+    assert!(text.contains("\"accepted\":false"), "{text}");
+    assert!(
+        text.contains("\"code\":\"ERR_ACW_SIGNATURE_INVALID\""),
+        "{text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn proof_verify_rejects_symlink_and_fifo_bundle_without_blocking() {
+    use std::os::unix::fs::symlink;
+
+    let (ord, valid_proof, signers) = create_human_proof("proof-verify-non-regular");
+
+    let link_path = ord.dir().join("bundle-link.ocp");
+    symlink(&valid_proof, &link_path).unwrap();
+    let link_out = run_verify(
+        ord.dir(),
+        &[
+            link_path.to_str().unwrap(),
+            "--trust-anchors",
+            signers.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(
+        link_out.status.code(),
+        Some(74),
+        "symlink proof bundle must fail with EX_IOERR (74): stdout={} stderr={}",
+        String::from_utf8_lossy(&link_out.stdout),
+        String::from_utf8_lossy(&link_out.stderr)
+    );
+
+    let fifo_path = ord.dir().join("bundle-fifo.ocp");
+    let mkfifo = Command::new("mkfifo")
+        .arg(&fifo_path)
+        .status()
+        .expect("run mkfifo");
+    assert!(mkfifo.success(), "mkfifo failed");
+    let fifo_out = run_verify(
+        ord.dir(),
+        &[
+            fifo_path.to_str().unwrap(),
+            "--trust-anchors",
+            signers.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(
+        fifo_out.status.code(),
+        Some(74),
+        "FIFO proof bundle must fail immediately with EX_IOERR (74): stdout={} stderr={}",
+        String::from_utf8_lossy(&fifo_out.stdout),
+        String::from_utf8_lossy(&fifo_out.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_proof_action_script_enforces_trust_anchors_and_rejects_forgeries() {
+    use std::os::unix::fs::symlink;
+
+    let (ord, valid_proof, signers) = create_human_proof("verify-proof-action-script");
+    let valid_bytes = fs::read(&valid_proof).unwrap();
+    let forged_bytes = forge_signature_field(
+        &valid_bytes,
+        RecordKind::Authorization,
+        AUTH_SIGNATURE_BYTES_FIELD,
+        |sig| sig.fill(0),
+    );
+    let forged_proof = ord.dir().join("forged.ocp");
+    fs::write(&forged_proof, &forged_bytes).unwrap();
+
+    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root");
+    let run_sh = workspace_root.join("actions/verify-proof/run.sh");
+
+    let missing_anchors = Command::new("bash")
+        .arg(&run_sh)
+        .arg("--validate-only")
+        .env("INPUT_FILES", &valid_proof)
+        .env_remove("INPUT_TRUST_ANCHORS")
+        .env_remove("INPUT_REPO")
+        .env_remove("INPUT_OBJECT_ROOTS")
+        .env_remove("INPUT_WITNESS_TRUST_ANCHORS")
+        .env_remove("INPUT_EVALUATION_TIME")
+        .output()
+        .expect("run verify-proof validate-only");
+    assert!(
+        !missing_anchors.status.success(),
+        "validate-only must fail when neither trust-anchors nor repo is provided"
+    );
+
+    let symlink_anchors = ord.dir().join("signers-link");
+    symlink(&signers, &symlink_anchors).unwrap();
+    let bad_symlink = Command::new("bash")
+        .arg(&run_sh)
+        .arg("--validate-only")
+        .env("INPUT_FILES", &valid_proof)
+        .env("INPUT_TRUST_ANCHORS", &symlink_anchors)
+        .env_remove("INPUT_REPO")
+        .env_remove("INPUT_OBJECT_ROOTS")
+        .env_remove("INPUT_WITNESS_TRUST_ANCHORS")
+        .env_remove("INPUT_EVALUATION_TIME")
+        .output()
+        .expect("run verify-proof validate-only symlink");
+    assert!(
+        !bad_symlink.status.success(),
+        "validate-only must reject symlink trust-anchors"
+    );
+
+    let ok_gh_out = ord.dir().join("gh-out-ok.txt");
+    let ok_gh_summary = ord.dir().join("gh-summary-ok.txt");
+    fs::write(&ok_gh_out, b"").unwrap();
+    fs::write(&ok_gh_summary, b"").unwrap();
+    let ok_run = Command::new("bash")
+        .arg(&run_sh)
+        .env("ORD_BIN", binary())
+        .env("INPUT_FILES", &valid_proof)
+        .env("INPUT_TRUST_ANCHORS", &signers)
+        .env_remove("INPUT_REPO")
+        .env_remove("INPUT_OBJECT_ROOTS")
+        .env_remove("INPUT_WITNESS_TRUST_ANCHORS")
+        .env_remove("INPUT_EVALUATION_TIME")
+        .env("GITHUB_OUTPUT", &ok_gh_out)
+        .env("GITHUB_STEP_SUMMARY", &ok_gh_summary)
+        .output()
+        .expect("run verify-proof action on valid proof");
+    assert_eq!(
+        ok_run.status.code(),
+        Some(0),
+        "action must accept valid proof with trust-anchors: stdout={} stderr={}",
+        String::from_utf8_lossy(&ok_run.stdout),
+        String::from_utf8_lossy(&ok_run.stderr)
+    );
+    let ok_outputs = fs::read_to_string(&ok_gh_out).unwrap();
+    assert!(ok_outputs.contains("status=accepted"), "{ok_outputs}");
+    assert!(ok_outputs.contains("verified-count=1"), "{ok_outputs}");
+
+    let bad_gh_out = ord.dir().join("gh-out-forged.txt");
+    let bad_gh_summary = ord.dir().join("gh-summary-forged.txt");
+    fs::write(&bad_gh_out, b"").unwrap();
+    fs::write(&bad_gh_summary, b"").unwrap();
+    let bad_run = Command::new("bash")
+        .arg(&run_sh)
+        .env("ORD_BIN", binary())
+        .env("INPUT_FILES", &forged_proof)
+        .env("INPUT_TRUST_ANCHORS", &signers)
+        .env_remove("INPUT_REPO")
+        .env_remove("INPUT_OBJECT_ROOTS")
+        .env_remove("INPUT_WITNESS_TRUST_ANCHORS")
+        .env_remove("INPUT_EVALUATION_TIME")
+        .env("GITHUB_OUTPUT", &bad_gh_out)
+        .env("GITHUB_STEP_SUMMARY", &bad_gh_summary)
+        .output()
+        .expect("run verify-proof action on forged proof");
+    assert_eq!(
+        bad_run.status.code(),
+        Some(1),
+        "action must refuse forged proof: stdout={} stderr={}",
+        String::from_utf8_lossy(&bad_run.stdout),
+        String::from_utf8_lossy(&bad_run.stderr)
+    );
+    let bad_outputs = fs::read_to_string(&bad_gh_out).unwrap();
+    assert!(bad_outputs.contains("status=refused"), "{bad_outputs}");
+    assert!(bad_outputs.contains("verified-count=0"), "{bad_outputs}");
+    assert!(
+        bad_outputs.contains("ERR_PCC_ACTION_SIGNATURE_INVALID"),
+        "{bad_outputs}"
+    );
+}
