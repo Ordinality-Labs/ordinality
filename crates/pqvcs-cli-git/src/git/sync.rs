@@ -2371,4 +2371,6 @@ fn resume_export_with_policy(
 }
 
 #[cfg(test)]
+mod rescue_reuse_tests;
+#[cfg(test)]
 mod tests;

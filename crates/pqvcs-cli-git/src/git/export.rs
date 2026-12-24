@@ -1321,4 +1321,6 @@ fn warn_unchanged(report: &mut ExportReport, name: &[u8], reason: &str) {
 }
 
 #[cfg(test)]
+mod reuse_tests;
+#[cfg(test)]
 mod tests;

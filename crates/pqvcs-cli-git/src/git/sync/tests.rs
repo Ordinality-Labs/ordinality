@@ -22,13 +22,13 @@ impl IndexRetryWaitGuard {
     }
 }
 
-struct Scratch {
-    fixture: Fixture,
+pub(super) struct Scratch {
+    pub(super) fixture: Fixture,
     _env: EnvGuard,
 }
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut env = EnvGuard::new();
         let mut fixture = fixture();
         let home = fixture.repo.dir().join("test-home");
@@ -48,7 +48,7 @@ impl Scratch {
         scratch
     }
 
-    fn git(&self, args: &[&str]) -> Vec<u8> {
+    pub(super) fn git(&self, args: &[&str]) -> Vec<u8> {
         let out = real_git(self.fixture.repo.root(), args);
         assert!(out.status.success(), "git {args:?}: {out:?}");
         out.stdout
@@ -58,7 +58,7 @@ impl Scratch {
         self.save_tree(tag, &Tree::empty());
     }
 
-    fn save_tree(&mut self, tag: u8, tree: &Tree) -> ObjectId {
+    pub(super) fn save_tree(&mut self, tag: u8, tree: &Tree) -> ObjectId {
         let tree = store(&self.fixture.repo, tree).unwrap();
         let tip = store(
             &self.fixture.repo,
@@ -137,7 +137,7 @@ impl Scratch {
             .then(|| String::from_utf8(out.stdout).unwrap().trim().to_owned())
     }
 
-    fn export(&mut self) -> Result<(), CliError> {
+    pub(super) fn export(&mut self) -> Result<(), CliError> {
         let mapping = mapping::load(&self.fixture.repo, &self.fixture.idx).unwrap();
         export(
             &self.fixture.repo,
@@ -2278,7 +2278,7 @@ fn git_with_stdin(root: &Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     out.stdout
 }
 
-fn empty_marker(sync: ObjectId) -> Marker {
+pub(super) fn empty_marker(sync: ObjectId) -> Marker {
     Marker {
         sync,
         from: None,
@@ -2939,10 +2939,10 @@ fn filter_updates_defers_all_branch_refs_during_git_operation_even_when_detached
     assert_eq!(kept.len(), 2);
 }
 
-type TestFileSpec<'a> = (&'a str, &'a [u8]);
-type TestDirSpec<'a> = (&'a str, &'a [TestFileSpec<'a>]);
+pub(super) type TestFileSpec<'a> = (&'a str, &'a [u8]);
+pub(super) type TestDirSpec<'a> = (&'a str, &'a [TestFileSpec<'a>]);
 
-fn build_nested_tree(repo: &Repo, dirs: &[TestDirSpec<'_>]) -> Tree {
+pub(super) fn build_nested_tree(repo: &Repo, dirs: &[TestDirSpec<'_>]) -> Tree {
     let mut root_entries = Vec::new();
     for (dir_name, files) in dirs {
         let mut dir_entries = Vec::new();
@@ -2972,7 +2972,7 @@ fn build_nested_tree(repo: &Repo, dirs: &[TestDirSpec<'_>]) -> Tree {
     Tree::new(root_entries).unwrap()
 }
 
-fn read_nested_tree_file(repo: &Repo, tree_id: &ObjectId, path: &[&[u8]]) -> Vec<u8> {
+pub(super) fn read_nested_tree_file(repo: &Repo, tree_id: &ObjectId, path: &[&[u8]]) -> Vec<u8> {
     let mut current = tree_id.clone();
     let (last, parents) = path.split_last().expect("non-empty path");
     for dir in parents {
@@ -2985,7 +2985,7 @@ fn read_nested_tree_file(repo: &Repo, tree_id: &ObjectId, path: &[&[u8]]) -> Vec
     pqvcs_kernel::chunk::read_file(repo.store(), &entry.target).unwrap()
 }
 
-fn git_write_tree(scratch: &Scratch) -> GitId {
+pub(super) fn git_write_tree(scratch: &Scratch) -> GitId {
     let hex_id = String::from_utf8(scratch.git(&["write-tree"]))
         .unwrap()
         .trim()
@@ -3564,111 +3564,4 @@ fn rescue_unborn_and_unmapped_fallback_reads_each_git_tree_at_most_once() {
         "fallback rescue with ParsedGitTreeCache must read each of the 6 Git trees once, got {tree_reads}"
     );
     assert_eq!(blob_reads, 5);
-}
-
-#[test]
-fn rescue_reuses_sibling_directories_when_subdir_sets_ident() {
-    let mut scratch = Scratch::new();
-    let root = scratch.fixture.repo.root().to_path_buf();
-
-    let dir_count = 24_usize;
-    let mut dir_names = Vec::with_capacity(dir_count);
-    let mut file_bodies = Vec::with_capacity(dir_count);
-    for i in 0..dir_count {
-        dir_names.push(format!("d{i:02}"));
-        file_bodies.push(format!("sibling {i}\n").into_bytes());
-    }
-    let mut specs = Vec::with_capacity(dir_count + 2);
-    specs.push((
-        "sub",
-        vec![
-            (".gitattributes", b"*.txt ident\n".as_slice()),
-            ("id.txt", b"$Id$\n".as_slice()),
-        ],
-    ));
-    specs.push(("other", vec![("x.txt", b"before\n".as_slice())]));
-    for i in 0..dir_count {
-        specs.push((
-            dir_names[i].as_str(),
-            vec![("f.txt", file_bodies[i].as_slice())],
-        ));
-    }
-    let dirs: Vec<TestDirSpec<'_>> = specs
-        .iter()
-        .map(|(name, files)| (*name, files.as_slice()))
-        .collect();
-    for (d, files) in &dirs {
-        fs::create_dir_all(root.join(d)).unwrap();
-        for (name, bytes) in *files {
-            fs::write(root.join(d).join(name), bytes).unwrap();
-        }
-    }
-    let tree = build_nested_tree(&scratch.fixture.repo, &dirs);
-    scratch.save_tree(10, &tree);
-    scratch.export().unwrap();
-
-    // Stage a change only in other/x.txt so sub/ (delegated ident) and all 24
-    // sibling directories are unchanged.
-    fs::write(root.join("other/x.txt"), b"after\n").unwrap();
-    scratch.git(&["add", "other/x.txt"]);
-    let staged_tree = git_write_tree(&scratch);
-
-    let git = Git::find(&root).unwrap();
-    let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
-    let mapping = crate::git::mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
-    let head_hex = String::from_utf8(scratch.git(&["rev-parse", "HEAD"]))
-        .unwrap()
-        .trim()
-        .to_owned();
-    let head_commit_id = GitId::new(ObjectFormat::Sha1, &hex::decode(head_hex).unwrap()).unwrap();
-    let empty_sync = GitSyncRecord::new(
-        cfg.object_format,
-        HeadState::Unborn(b"refs/heads/main".to_vec()),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    )
-    .unwrap();
-    let base_pair = recorded_rescue_base(
-        &scratch.fixture.repo,
-        &mapping,
-        &empty_sync,
-        true,
-        &head_commit_id,
-    )
-    .unwrap()
-    .expect("exported HEAD should provide a rescue base");
-
-    let sync_id = store(&scratch.fixture.repo, &empty_sync).unwrap();
-    let mut marker = empty_marker(sync_id);
-    let _ = crate::git::objects::take_cat_file_read_counts();
-    ensure_rescue(
-        &scratch.fixture.repo,
-        &mut scratch.fixture.idx,
-        &scratch.fixture.device,
-        &git,
-        &cfg,
-        &staged_tree,
-        Some((&base_pair.0, &base_pair.1)),
-        &mut marker,
-    )
-    .unwrap();
-    let (tree_reads, _blob_reads) = crate::git::objects::take_cat_file_read_counts();
-    assert!(
-        tree_reads < dir_count,
-        "expected rescue to reuse all {dir_count} sibling directories (< {dir_count} tree reads), got {tree_reads}"
-    );
-
-    let rescued_rev = marker.rescue.expect("rescued revision").revision;
-    let rescued_change: Change = load(&scratch.fixture.repo, &rescued_rev).unwrap();
-    let expanded = read_nested_tree_file(
-        &scratch.fixture.repo,
-        &rescued_change.tree,
-        &[b"sub", b"id.txt"],
-    );
-    let expanded_str = String::from_utf8(expanded).unwrap();
-    assert!(
-        expanded_str.starts_with("$Id: ") && expanded_str.ends_with(" $\n"),
-        "expected delegated ident expansion in rescued tree, got: {expanded_str:?}"
-    );
 }
