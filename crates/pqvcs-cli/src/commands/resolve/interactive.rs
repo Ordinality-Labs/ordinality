@@ -29,19 +29,17 @@ fn write_out(output: &mut dyn Write, text: &str) -> Result<(), CliError> {
         })
 }
 
-fn wizard_prompt(summary: &conflict::ConflictSummary) -> String {
+pub(super) fn wizard_prompt(summary: &conflict::ConflictSummary) -> String {
     if summary.is_multi_sided() {
-        let sides = summary.adds.len();
-        let bases = summary.bases.len();
-        return if bases > 0 {
-            format!(
-                "Action [p=preview, side-1..=side-{sides}, base-1..=base-{bases}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
-            )
-        } else {
-            format!(
-                "Action [p=preview, side-1..=side-{sides}, m=mergetool, r=mark-resolved, s=skip, q=quit]: "
-            )
+        let base_opt = match summary.bases.len() {
+            0 => String::new(),
+            1 => ", base-1".to_owned(),
+            m => format!(", base-1..=base-{m}"),
         };
+        return format!(
+            "Action [p=preview, side-1..=side-{}{base_opt}, m=mergetool, r=mark-resolved, s=skip, q=quit]: ",
+            summary.adds.len(),
+        );
     }
     let (cur, base, oth) = conflict::side_labels(summary.origin);
     match summary.origin {
@@ -56,15 +54,15 @@ fn wizard_prompt(summary: &conflict::ConflictSummary) -> String {
 
 fn unrecognized_action_message(summary: &conflict::ConflictSummary) -> String {
     if summary.is_multi_sided() {
-        let sides = summary.adds.len();
-        let bases = summary.bases.len();
-        return if bases > 0 {
-            format!(
-                "unrecognized action; enter p, side-1..=side-{sides}, base-1..=base-{bases}, m, r, s, or q\n"
-            )
-        } else {
-            format!("unrecognized action; enter p, side-1..=side-{sides}, m, r, s, or q\n")
+        let base_opt = match summary.bases.len() {
+            0 => String::new(),
+            1 => ", base-1".to_owned(),
+            m => format!(", base-1..=base-{m}"),
         };
+        return format!(
+            "unrecognized action; enter p, side-1..=side-{}{base_opt}, m, r, s, or q\n",
+            summary.adds.len(),
+        );
     }
     "unrecognized action; enter p, o/c, b/a, t, m, r, s, or q\n".to_owned()
 }
@@ -77,7 +75,6 @@ fn parse_wizard_side(choice: &str) -> Option<ConflictSideArg> {
         _ => ConflictSideArg::from_str(choice).ok(),
     }
 }
-
 struct WizardFileSnapshot {
     conflict_id: ObjectId,
     summary: conflict::ConflictSummary,
