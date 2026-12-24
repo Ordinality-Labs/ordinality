@@ -395,6 +395,10 @@ fn builtin_commands_block_alias_shadowing_and_expansion_for_key_redo_provenance_
             err.to_string().contains("cannot shadow a built-in command"),
             "unexpected error for alias.{name}: {err}"
         );
+        assert!(
+            Preferences::parse(format!("alias.{name} = status\n").as_bytes()).is_err(),
+            "expected Preferences::parse to reject alias.{name}"
+        );
         aliases.insert(name.to_owned(), "status".to_owned());
         assert_eq!(
             expand_command_alias(name, &aliases).unwrap(),
