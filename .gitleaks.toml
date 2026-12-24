@@ -130,3 +130,13 @@ condition = "AND"
 commits = ["41d21ec865572e534d0190ed86181c6d0ab9ef16"]
 paths = ['''^scripts/onramp-action-test\.sh$''']
 regexes = ['''^ABCDEF0123456789$''', '''^0123456789abc$''']
+
+[[rules]]
+id = "private-key"
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic PEM header benchmark regex literals in commit 445d4189"
+condition = "AND"
+commits = ["445d4189c98da84d30e98603f571bc23f6052e30"]
+paths = ['''^crates/pqvcs-server-governance/src/detector_provider_adapter\.rs$''']
+regexes = ['''-----BEGIN RSA PRIVATE KEY-----''']
