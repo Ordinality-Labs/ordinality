@@ -549,3 +549,234 @@ fn deterministic_clean_filter_classification() {
         );
     }
 }
+
+#[test]
+fn stage_path_is_safe_rejects_case_variant_gitattributes() {
+    for rejected in [
+        b".gitattributes".as_slice(),
+        b".GITATTRIBUTES",
+        b".GitAttributes",
+        b"a/.gitattributes",
+        b"a/b/.GiTaTtRiBuTeS",
+        b"sub/.GitAttributes",
+    ] {
+        assert!(
+            !stage_path_is_safe(rejected),
+            "expected stage_path_is_safe to reject {}",
+            String::from_utf8_lossy(rejected)
+        );
+    }
+
+    for allowed in [
+        b"a.txt".as_slice(),
+        b"sub/data.txt",
+        b"foo.gitattributes",
+        b".gitattributes.bak",
+        b"a/b/file.txt",
+    ] {
+        assert!(
+            stage_path_is_safe(allowed),
+            "expected stage_path_is_safe to allow {}",
+            String::from_utf8_lossy(allowed)
+        );
+    }
+}
+
+#[test]
+fn clean_batch_with_git_matches_per_file_clean_with_case_variant_gitattributes() {
+    let f = fixture();
+    let repo = &f.repo;
+    let home = repo.dir().join("test-home");
+    fs::create_dir(&home).unwrap();
+    let mut env = crate::git::binary::test_support::EnvGuard::new();
+    crate::git::binary::test_support::isolate_git_env(&mut env, &home);
+    let root = repo.root().to_path_buf();
+    let git_output = |args: &[&str]| {
+        let output = crate::git::binary::test_support::real_git(&root, args);
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    git_output(&["init", "--template=", "-qb", "main"]);
+    git_output(&["config", "filter.poison.clean", "tr a-z A-Z"]);
+    git_output(&["config", "filter.real.clean", "tr a-z A-Z"]);
+
+    let git = Git::find(&root).unwrap();
+    let cfg = crate::git::config::read(&git, repo).unwrap();
+
+    // Tree has no root .gitattributes and only a real rule for `*.real` in `sub/`.
+    let sub_tree = stored_tree(
+        repo,
+        vec![file_entry(repo, b".gitattributes", b"*.real filter=real\n")],
+    );
+    let root_tree = stored_tree(
+        repo,
+        vec![TreeEntry {
+            name: b"sub".to_vec(),
+            kind: EntryKind::Directory,
+            target: sub_tree,
+        }],
+    );
+    let attrs = Attributes::from_tree(repo, &root_tree, &cfg).unwrap();
+
+    let items: [(&[u8], &[u8]); 6] = [
+        (b".GITATTRIBUTES", b"* text=auto\n* filter=poison\n"),
+        (b"sibling.txt", b"hello\r\nworld\r\n"),
+        (b"other.txt", b"lowercase\n"),
+        (b"sub/.GitAttributes", b"* text=auto\n* filter=poison\n"),
+        (b"sub/data.txt", b"nested\r\nlines\r\n"),
+        (b"sub/legit.real", b"convert me\n"),
+    ];
+
+    let mut batch_scratch = AttributeScratch::new(repo, &cfg);
+    let batch_ids =
+        clean_batch_with_git(&git, &mut batch_scratch, &attrs, ObjectFormat::Sha1, &items).unwrap();
+
+    let mut single_scratch = AttributeScratch::new(repo, &cfg);
+    let single_ids: Vec<GitId> = items
+        .iter()
+        .map(|&(path, bytes)| {
+            clean_with_git(
+                &git,
+                &mut single_scratch,
+                &attrs,
+                ObjectFormat::Sha1,
+                path,
+                bytes,
+            )
+            .unwrap()
+        })
+        .collect();
+
+    assert_eq!(batch_ids, single_ids);
+
+    // Verify sibling blobs were not poisoned by `.GITATTRIBUTES` or `sub/.GitAttributes`,
+    // while `sub/legit.real` still received the legitimate lowercase `sub/.gitattributes` rule.
+    let read_blob = |id: &GitId| git_output(&["cat-file", "blob", &hex::encode(id.bytes())]);
+    assert_eq!(read_blob(&batch_ids[1]), b"hello\r\nworld\r\n");
+    assert_eq!(read_blob(&batch_ids[2]), b"lowercase\n");
+    assert_eq!(read_blob(&batch_ids[4]), b"nested\r\nlines\r\n");
+    assert_eq!(read_blob(&batch_ids[5]), b"CONVERT ME\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn clean_batch_with_git_routes_case_variants_to_fallback_and_keeps_normal_batches_single_process() {
+    let f = fixture();
+    let repo = &f.repo;
+    let home = repo.dir().join("test-home");
+    fs::create_dir(&home).unwrap();
+    let mut env = crate::git::binary::test_support::EnvGuard::new();
+    crate::git::binary::test_support::isolate_git_env(&mut env, &home);
+    let root = repo.root().to_path_buf();
+    let git_output = |args: &[&str]| {
+        let output = crate::git::binary::test_support::real_git(&root, args);
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    git_output(&["init", "--template=", "-qb", "main"]);
+    git_output(&["config", "filter.poison.clean", "tr a-z A-Z"]);
+
+    let log_path = repo.dir().join("hash-object-spawns.log");
+    let staged_log_path = repo.dir().join("staged-files.log");
+    let real_git_path = crate::git::binary::find_on_path().unwrap();
+    let bin_dir = crate::git::binary::test_support::TestDir::new_executable("convert-batch-log");
+    let wrapper = crate::git::binary::test_support::fake_git(
+        bin_dir.path(),
+        "git-convert-log",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"--stdin-paths\" ]; then\n    find . -type f | sort >> {}\n  fi\ndone\nexec {} \"$@\"\n",
+            crate::git::binary::test_support::shell_quote(&log_path),
+            crate::git::binary::test_support::shell_quote(&staged_log_path),
+            crate::git::binary::test_support::shell_quote(&real_git_path),
+        ),
+        "",
+    );
+    env.set("ORD_GIT", &wrapper);
+
+    let git = Git::find(&root).unwrap();
+    let cfg = crate::git::config::read(&git, repo).unwrap();
+    let root_tree = stored_tree(repo, vec![]);
+    let attrs = Attributes::from_tree(repo, &root_tree, &cfg).unwrap();
+    let mut scratch = AttributeScratch::new(repo, &cfg);
+
+    // 1. Normal multi-file batch executes in a single `git hash-object -w --stdin-paths` call.
+    fs::write(&log_path, b"").unwrap();
+    fs::write(&staged_log_path, b"").unwrap();
+    let normal_items: [(&[u8], &[u8]); 3] = [
+        (b"a.txt", b"alpha\n"),
+        (b"sub/b.txt", b"beta\n"),
+        (b"foo.gitattributes", b"* text=auto\n"),
+    ];
+    let normal_ids = clean_batch_with_git(
+        &git,
+        &mut scratch,
+        &attrs,
+        ObjectFormat::Sha1,
+        &normal_items,
+    )
+    .unwrap();
+    assert_eq!(normal_ids.len(), 3);
+    let normal_spawns = fs::read_to_string(&log_path).unwrap();
+    let normal_lines: Vec<&str> = normal_spawns.lines().collect();
+    assert_eq!(
+        normal_lines.len(),
+        1,
+        "normal batch must spawn exactly one git process: {normal_spawns}"
+    );
+    assert!(
+        normal_lines[0].contains("hash-object -w --stdin-paths"),
+        "expected single --stdin-paths invocation: {normal_spawns}"
+    );
+
+    // 2. Batch with root and nested case-variant `.gitattributes` never stages them into
+    // `scratch.work_tree()` and routes them through single-file `--stdin --path=...`.
+    fs::write(&log_path, b"").unwrap();
+    fs::write(&staged_log_path, b"").unwrap();
+    let mixed_items: [(&[u8], &[u8]); 4] = [
+        (b".GITATTRIBUTES", b"* text=auto\n* filter=poison\n"),
+        (b"sibling.txt", b"hello\r\n"),
+        (b"sub/.GitAttributes", b"* text=auto\n* filter=poison\n"),
+        (b"sub/data.txt", b"nested\r\n"),
+    ];
+    let mixed_ids =
+        clean_batch_with_git(&git, &mut scratch, &attrs, ObjectFormat::Sha1, &mixed_items).unwrap();
+    assert_eq!(mixed_ids.len(), 4);
+
+    let staged = fs::read_to_string(&staged_log_path).unwrap();
+    assert!(
+        staged.contains("./sibling.txt") && staged.contains("./sub/data.txt"),
+        "expected sibling files to be staged: {staged}"
+    );
+    assert!(
+        !staged.contains(".GITATTRIBUTES") && !staged.contains(".GitAttributes"),
+        "case-variant attribute files must never be staged in scratch work tree: {staged}"
+    );
+
+    let mixed_spawns = fs::read_to_string(&log_path).unwrap();
+    let mixed_lines: Vec<&str> = mixed_spawns.lines().collect();
+    assert_eq!(
+        mixed_lines.len(),
+        3,
+        "expected 1 batch --stdin-paths + 2 fallback --stdin calls: {mixed_spawns}"
+    );
+    assert!(
+        mixed_lines[0].contains("hash-object -w --stdin-paths"),
+        "first call should batch safe paths: {mixed_spawns}"
+    );
+    assert!(
+        mixed_lines[1].contains("hash-object -w --stdin --path=.GITATTRIBUTES"),
+        "root case-variant should use stdin fallback: {mixed_spawns}"
+    );
+    assert!(
+        mixed_lines[2].contains("hash-object -w --stdin --path=sub/.GitAttributes"),
+        "nested case-variant should use stdin fallback: {mixed_spawns}"
+    );
+}
