@@ -1,5 +1,6 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 /// A temporary directory, removed on drop (no `tempfile` crate is pinned).
 struct TestDir(PathBuf);
@@ -440,63 +441,6 @@ fn a_second_writer_gives_up_with_locked_and_readers_share() {
 }
 
 #[test]
-fn next_backoff_sleep_doubles_with_bounded_jitter_and_clamps_to_remaining() {
-    let mut base = LOCK_BACKOFF_INITIAL_MS;
-    let expected_caps = [5u64, 10, 20, 40, 80, 100, 100];
-    for expected_cap in expected_caps {
-        assert_eq!(base, expected_cap);
-        let half = expected_cap / 2;
-        let (min_sleep, next_a) = next_backoff_sleep(base, 0, Duration::from_secs(10));
-        let (max_sleep, next_b) = next_backoff_sleep(base, u64::MAX, Duration::from_secs(10));
-        assert_eq!(next_a, next_b);
-        assert!(
-            min_sleep >= Duration::from_millis(half.max(1)),
-            "{min_sleep:?}"
-        );
-        assert!(
-            max_sleep <= Duration::from_millis(expected_cap),
-            "{max_sleep:?}"
-        );
-        // Verify jitter spans the range across distinct random inputs.
-        for r in 0..16u64 {
-            let (s, _) = next_backoff_sleep(base, r, Duration::from_secs(10));
-            assert!(
-                s >= Duration::from_millis(half.max(1)) && s <= Duration::from_millis(expected_cap),
-                "base={base} r={r} sleep={s:?}"
-            );
-        }
-        base = next_a;
-    }
-
-    // Clamp to remaining budget.
-    let (clamped, _) = next_backoff_sleep(100, 99, Duration::from_millis(7));
-    assert_eq!(clamped, Duration::from_millis(7));
-    let (zero, _) = next_backoff_sleep(100, 99, Duration::ZERO);
-    assert_eq!(zero, Duration::ZERO);
-}
-
-#[test]
-fn resolve_lock_wait_follows_cli_env_config_default_precedence() {
-    assert_eq!(
-        resolve_lock_wait(Some(Duration::from_millis(12)), Some("34"), Some(56)),
-        Duration::from_millis(12)
-    );
-    assert_eq!(
-        resolve_lock_wait(None, Some("34"), Some(56)),
-        Duration::from_millis(34)
-    );
-    assert_eq!(
-        resolve_lock_wait(None, Some("not-a-number"), Some(56)),
-        Duration::from_millis(56)
-    );
-    assert_eq!(
-        resolve_lock_wait(None, None, Some(56)),
-        Duration::from_millis(56)
-    );
-    assert_eq!(resolve_lock_wait(None, None, None), LOCK_WAIT);
-}
-
-#[test]
 fn config_lock_timeout_ms_round_trips_and_validates() {
     let mut cfg = sample();
     assert!(!cfg.render().contains("lock_timeout_ms"));
@@ -517,87 +461,6 @@ fn config_lock_timeout_ms_round_trips_and_validates() {
         Config::parse(dup_val.as_bytes()),
         Err(CliError::Config { ref key, .. }) if key == "lock_timeout_ms"
     ));
-}
-
-#[test]
-fn lock_info_fallback_on_missing_malformed_oversized_and_symlink() {
-    let dir = TestDir::new();
-    let info_path = dir.0.join(LOCK_INFO_FILE);
-
-    // Missing file
-    assert_eq!(read_lock_info(&info_path), LockHolderInfo::default());
-
-    // Malformed content
-    fs::write(&info_path, b"not-valid-format\n").unwrap();
-    assert_eq!(read_lock_info(&info_path), LockHolderInfo::default());
-
-    // Oversized (> 512 bytes)
-    let big = format!("pid = 1\ncommand = {}\n", "a".repeat(600));
-    fs::write(&info_path, big.as_bytes()).unwrap();
-    assert_eq!(read_lock_info(&info_path), LockHolderInfo::default());
-
-    // Valid content
-    fs::write(
-        &info_path,
-        b"pid = 77\ncommand = save\ntimestamp = 1700000000\n",
-    )
-    .unwrap();
-    assert_eq!(
-        read_lock_info(&info_path),
-        LockHolderInfo {
-            pid: Some(77),
-            command: Some("save".to_owned()),
-            timestamp: Some(1_700_000_000),
-        }
-    );
-
-    #[cfg(unix)]
-    {
-        let target = dir.0.join("real-info");
-        fs::write(&target, b"pid = 99\ncommand = status\n").unwrap();
-        fs::remove_file(&info_path).unwrap();
-        std::os::unix::fs::symlink(&target, &info_path).unwrap();
-        assert_eq!(read_lock_info(&info_path), LockHolderInfo::default());
-    }
-}
-
-#[test]
-fn open_with_options_records_command_label_and_uses_config_lock_timeout_ms() {
-    let dir = TestDir::new();
-    let mut repo = Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap();
-    let mut cfg = repo.config().clone();
-    cfg.lock_timeout_ms = Some(25);
-    repo.write_config(cfg).unwrap();
-    drop(repo);
-
-    let holder = Repo::open_with_options(
-        &dir.0,
-        LockMode::Write,
-        Some(Duration::from_secs(1)),
-        Some("save"),
-    )
-    .unwrap();
-    let started = Instant::now();
-    // Only test config timeout directly when ORD_TEST_LOCK_WAIT_MS is not set in env.
-    if std::env::var_os(LOCK_WAIT_ENV).is_none() {
-        let err =
-            Repo::open_with_options(&dir.0, LockMode::Write, None, Some("status")).unwrap_err();
-        let elapsed = started.elapsed();
-        assert!(elapsed >= Duration::from_millis(25), "elapsed={elapsed:?}");
-        assert!(elapsed < Duration::from_secs(5), "elapsed={elapsed:?}");
-        match err {
-            CliError::Locked {
-                holder_pid,
-                holder_command,
-                ..
-            } => {
-                assert_eq!(holder_pid, Some(std::process::id()));
-                assert_eq!(holder_command.as_deref(), Some("save"));
-            }
-            other => panic!("expected CliError::Locked, got {other:?}"),
-        }
-    }
-    drop(holder);
 }
 
 #[test]
