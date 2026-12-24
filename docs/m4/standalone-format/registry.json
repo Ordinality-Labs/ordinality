@@ -8,14 +8,14 @@
   },
   "bounds": [
     {
-      "applies_to": "authority-event payload (one journal event, without frame)",
-      "bound": "<= 1,048,568 bytes (the 1 MiB frame cap of R: 2.7 minus N(len) and N(CRC))",
+      "applies_to": "authority-event payload (one journal event, without frame) and rootdigest/v2 payload",
+      "bound": "<= 1,048,568 bytes (the 1 MiB frame cap of R: 2.7 minus N(len) and N(CRC)); rootdigest/v2 carries authority-event genesis payloads up to 1,048,568 bytes",
       "id": "W1",
-      "source": "R: 2.7; decision DW-02"
+      "source": "R: 2.7; decision DW-02; crates/pqvcs-server-identity/src/rootdigest_v2.rs"
     },
     {
-      "applies_to": "any other single record payload",
-      "bound": "<= 262,144 bytes",
+      "applies_to": "any other single record payload (excluding authority-event/v1 and rootdigest/v2)",
+      "bound": "<= 262,144 bytes (rootdigest/v2 payload exception: <= 1,048,568 bytes)",
       "id": "W2",
       "source": "decision DW-02"
     },
@@ -45,9 +45,9 @@
     },
     {
       "applies_to": "capsule/v1 kind 2 cold bundle",
-      "bound": "<= 268,435,456 bytes (256 MiB), <= 65,536 events, nesting <= 32, proof paths <= 64 nodes; same limits for a warm boundary; stream over a local spool; resource refusal is not success",
+      "bound": "<= 268,435,456 bytes (256 MiB), <= 65,536 events, nesting <= 32, inclusion proof paths <= 64 nodes, RFC 9162 consistency proofs <= 65 nodes (including seed); same limits for a warm boundary; stream over a local spool; resource refusal is not success",
       "id": "W7",
-      "source": "D: Capsule roles / Cold cap per bundle; R: 2.7"
+      "source": "D: Capsule roles / Cold cap per bundle; R: 2.7; crates/pqvcs-server-proofs/src/note_time.rs"
     }
   ],
   "globalRules": [
@@ -575,7 +575,7 @@
   "sourceWireTable": {
     "path": "docs/m4/approved-wire-table.json",
     "schema": "m4-approved-wire-table/v1",
-    "sha256": "800f9d243ba722cac06d7db2bbdc1d9d1f56241cb0b8acb0332f493917ab425a",
+    "sha256": "75e6827348e651292a2d9d1585bece5e5817107b4d26247d24450463a9d7a069",
     "specRevision": "f54ac66424d770302dee747409e1f2048fa5d5e9"
   },
   "status": "private-candidate"

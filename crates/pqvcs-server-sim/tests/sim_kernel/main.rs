@@ -8,6 +8,7 @@ mod at21_protected_admission_checkpoint;
 mod atc04_at08_client_land_sync;
 mod change_proof_verified;
 mod local_agent_environment;
+mod m4_wire_spec_conformance;
 mod m6_archive;
 mod m6_export;
 mod m6_journey;

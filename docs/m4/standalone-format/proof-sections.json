@@ -4,8 +4,9 @@
     "kind": 2,
     "manifest": "U(subject_kind) || D(domain) || D(repo) || ID(subject) || ID(result) || U(seq) || U(index) || L(ID(object)) || L(ID(statement))",
     "maxBytes": 268435456,
+    "maxConsistencyProofNodes": 65,
     "maxEventsOrItems": 65536,
-    "maxProofNodes": 64,
+    "maxInclusionProofNodes": 64,
     "tag": "pqvcs/capsule/v1\\0"
   },
   "schema": "m4-standalone-proof-sections/v1",
@@ -36,7 +37,7 @@
     },
     {
       "binding": "role, kind, endpoints, log, index/size, source commitment and destination head payload ID must match the exact section-3 census",
-      "canonicalOrder": "strictly increasing encoded item order: byte length first, then lexicographic bytes; paths are capped at 64 nodes",
+      "canonicalOrder": "strictly increasing encoded item order: byte length first, then lexicographic bytes; inclusion paths are capped at 64 nodes and RFC 9162 consistency proofs at 65 nodes (including seed)",
       "evidence": "crates/pqvcs-server-proofs/src/native_role_paths.rs",
       "grammar": "item = U(role) || U(kind) || ID(toHeadPayload) || B(fromCommitment) || B(proof); Path = D(log) || U(index) || U(size) || L(B(sibling_digest)); Cons = D(log) || U(oldSize) || U(newSize) || L(B(sibling_digest))",
       "name": "native inclusion and consistency paths",
@@ -84,7 +85,7 @@
     },
     {
       "binding": "proof endpoints name SHA-256 digests of unsigned note bodies verified in section 8; unused or cross-scope proofs are invalid",
-      "canonicalOrder": "section wire order after strict decoding; proof paths are capped at 64 nodes",
+      "canonicalOrder": "section wire order after strict decoding; inclusion paths are capped at 64 nodes and RFC 9162 consistency proofs at 65 nodes (including seed)",
       "evidence": "crates/pqvcs-server-proofs/src/publication_roles.rs",
       "grammar": "item = U(role) || B(origin) || D(pubLog) || B(oldNoteBodyDigest) || B(newNoteBodyDigest) || B(Path or Cons); role 1 leaf inclusion, role 2 note-to-note extension; Path/Cons use SHA-256 RFC-9162 32-byte nodes",
       "name": "publication leaf and extension proofs",

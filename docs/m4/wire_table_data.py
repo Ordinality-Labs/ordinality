@@ -39,21 +39,21 @@ GLOBAL_RULES = [
 
 # Error vocabulary: name -> (meaning, position rule). Names reused from the FD-15 corpus.
 ERRORS = [
-    ("UnknownRecord", "tag is not registered or is unallocated, or a v1 tag is offered as v2 authority; a reserved name uses Refused{ReservedValue}", "offset 0", "Malformed{field:\"tag\",offset:0}; reserved name: Refused{reason:ReservedValue}"),
-    ("NotEnabled", "tag is registered but its capability, era, carrier, purpose or profile is not enabled (G5)", "offset 0 (tag) or the decisive byte of the offending discriminant", "Refused{reason:InactiveProfile} (profile/era) or Refused{reason:DisabledCapability} (companion off)"),
-    ("Truncated", "input ends inside a field", "offset = length of the input", "Malformed{field,offset}"),
-    ("TrailingBytes", "bytes remain after the last field", "offset of the first unconsumed byte", "Malformed{field:\"trailing\",offset}"),
-    ("Malformed", "an N count or B length exceeds the remaining input or a stated bound (G3)", "offset of the first byte of the N prefix", "Malformed{field,offset}; a stated size bound: ResourceLimit{resource,limit,actual}"),
-    ("InvalidValue", "a field value is outside its closed set, range or canonical form (unknown discriminant, unsorted or duplicate list item, nonzero reserved field, non-canonical text)", "see 3.1a", "NonCanonical{field,offset}"),
-    ("ScopeMismatch", "a bound identifier (domain, log, repo, purpose, epoch) differs from the expected pin", "first content byte of the mismatching D/K/B field (after its N prefix), or the decisive byte of a U field", "ScopeMismatch{expected,actual}; pin file/genesis mismatch: PinMismatch{pin}"),
-    ("MonotonicityViolation", "a counter, serial, epoch, size or cut moves backward or repeats", "decisive byte of the offending field", "Conflict{kind}"),
-    ("BaseOrdering", "a base or predecessor reference is empty with nonzero index, or does not precede in the same log", "decisive byte of the index field", "WrongPredecessor{expected,actual}"),
-    ("NonAdjacentSeal", "IssuanceSealed is not at landSeq + 1", "decisive byte of landSeq", "WrongPredecessor{expected,actual}"),
-    ("StaleNonce", "http-request nonce or token already consumed or expired", "decisive byte of the nonce / expiresMs field", "Duplicate{key} (reuse) or Expired{object,not_after_ms}"),
-    ("StaleResolution", "merge-resolution does not match the recomputed conflict", "first content byte of the conflict ID", "Conflict{kind}"),
-    ("RunAlreadyConsumed", "a closed-run consumption key already exists with a different action (HTTP 409)", "none (state error)", "Conflict{kind}"),
-    ("Incomplete", "a required preimage, sidecar or section is missing", "none (proof state)", "Incomplete{missing}"),
-    ("EcdsaFailed / HssFailed / MlDsaFailed", "cryptographic verification failed (spelling follows `crates/pqvcs-kernel/src/error.rs`)", "offset 0 of the signature slot", "Crypto(CryptoErrorClass)"),
+    ("UnknownRecord", "tag is not registered or is unallocated, or a v1 tag is offered as v2 authority; a reserved name uses ActivationRefusal::ReservedValue", "offset 0", "DomainError::Refused(RefusalReason::MalformedInput) (ActivationRefusal::UnallocatedName); reserved name: DomainError::Refused(RefusalReason::CapabilityUnavailable) (ActivationRefusal::ReservedValue); legacy v1 authority: DomainError::Refused(RefusalReason::LegacyAuthorityWrite) (ActivationRefusal::LegacyAuthorityWrite)"),
+    ("NotEnabled", "tag is registered but its capability, era, carrier, purpose or profile is not enabled (G5)", "offset 0 (tag) or the decisive byte of the offending discriminant", "DomainError::Refused(RefusalReason::CapabilityUnavailable) (ActivationRefusal::DisabledCapability or ActivationRefusal::InactiveBranch); era/profile mismatch: DomainError::Refused(RefusalReason::AuthorityEraMismatch) or DomainError::Refused(RefusalReason::ProfileSetMismatch)"),
+    ("Truncated", "input ends inside a field", "offset = length of the input", "DomainError::Refused(RefusalReason::MalformedInput)"),
+    ("TrailingBytes", "bytes remain after the last field", "offset of the first unconsumed byte", "DomainError::Refused(RefusalReason::MalformedInput)"),
+    ("Malformed", "an N count or B length exceeds the remaining input or a stated bound (G3)", "offset of the first byte of the N prefix", "DomainError::Refused(RefusalReason::MalformedInput); a stated size bound: DomainError::Refused(RefusalReason::BoundExceeded)"),
+    ("InvalidValue", "a field value is outside its closed set, range or canonical form (unknown discriminant, unsorted or duplicate list item, nonzero reserved field, non-canonical text)", "see 3.1a", "DomainError::Refused(RefusalReason::MalformedInput)"),
+    ("ScopeMismatch", "a bound identifier (domain, log, repo, purpose, epoch) differs from the expected pin", "first content byte of the mismatching D/K/B field (after its N prefix), or the decisive byte of a U field", "DomainError::Refused(RefusalReason::AuthorityDomainMismatch | RefusalReason::RepoLogMismatch | RefusalReason::LogIdMismatch | RefusalReason::LogKindMismatch | RefusalReason::GenesisPinMismatch | RefusalReason::AuthorityEraMismatch | RefusalReason::ProfileSetMismatch)"),
+    ("MonotonicityViolation", "a counter, serial, epoch, size or cut moves backward or repeats", "decisive byte of the offending field", "DomainError::Refused(RefusalReason::SchedulerTimeRegression) or DomainError::Refused(RefusalReason::MalformedInput)"),
+    ("BaseOrdering", "a base or predecessor reference is empty with nonzero index, or does not precede in the same log", "decisive byte of the index field", "DomainError::Refused(RefusalReason::MalformedInput)"),
+    ("NonAdjacentSeal", "IssuanceSealed is not at landSeq + 1", "decisive byte of landSeq", "DomainError::Refused(RefusalReason::MalformedInput)"),
+    ("StaleNonce", "http-request nonce or token already consumed or expired", "decisive byte of the nonce / expiresMs field", "DomainError::Refused(RefusalReason::ConflictingRequestId) or DomainError::Refused(RefusalReason::DuplicateCompletion)"),
+    ("StaleResolution", "merge-resolution does not match the recomputed conflict", "first content byte of the conflict ID", "DomainError::Conflict(ConflictKind::StaleMergeResolution)"),
+    ("RunAlreadyConsumed", "a closed-run consumption key already exists with a different action (HTTP 409)", "none (state error)", "DomainError::Conflict(ConflictKind::TokenPayloadMismatch)"),
+    ("Incomplete", "a required preimage, sidecar or section is missing", "none (proof state)", "DomainError::Refused(RefusalReason::IncompleteEvidence)"),
+    ("EcdsaFailed / MlDsaFailed / StrictFailed", "cryptographic verification failed (spelling follows `crates/pqvcs-kernel/src/error.rs` `SigError`)", "offset 0 of the signature slot", "DomainError::Refused(RefusalReason::InvalidSignaturePackage) (SigError::EcdsaFailed | SigError::MlDsaFailed | SigError::StrictFailed)"),
 ]
 
 POSITION_RULE = ("3.1a Position rule for InvalidValue and ScopeMismatch. This is the FD-15 checker convention (`check_vectors.py`): "
@@ -63,13 +63,13 @@ POSITION_RULE = ("3.1a Position rule for InvalidValue and ScopeMismatch. This is
 
 # Bounds that the spec leaves open. (id, bound, value, source)
 BOUNDS = [
-    ("W1", "authority-event payload (one journal event, without frame)", "<= 1,048,568 bytes (the 1 MiB frame cap of R: 2.7 minus N(len) and N(CRC))", "R: 2.7; decision DW-02"),
-    ("W2", "any other single record payload", "<= 262,144 bytes", "decision DW-02"),
+    ("W1", "authority-event payload (one journal event, without frame) and rootdigest/v2 payload", "<= 1,048,568 bytes (the 1 MiB frame cap of R: 2.7 minus N(len) and N(CRC)); rootdigest/v2 carries authority-event genesis payloads up to 1,048,568 bytes", "R: 2.7; decision DW-02; crates/pqvcs-server-identity/src/rootdigest_v2.rs"),
+    ("W2", "any other single record payload (excluding authority-event/v1 and rootdigest/v2)", "<= 262,144 bytes (rootdigest/v2 payload exception: <= 1,048,568 bytes)", "decision DW-02"),
     ("W3", "path / path-pattern", "<= 4,096 bytes, segment `[A-Za-z0-9._-]{1,255}` (pattern segment `**` or `[A-Za-z0-9._*?-]{1,255}`)", "D: Privacy and locator"),
     ("W4", "list count", "<= remaining input / 4 and <= 65,536 items unless a format states less", "decision DW-02"),
     ("W5", "opaque text (intent, note, reason)", "UTF-8, no NUL, <= 4,096 bytes", "decision DW-02"),
     ("W6", "role-package list per event", "<= 64 packages", "decision DW-02"),
-    ("W7", "capsule/v1 kind 2 cold bundle", "<= 268,435,456 bytes (256 MiB), <= 65,536 events, nesting <= 32, proof paths <= 64 nodes; same limits for a warm boundary; stream over a local spool; resource refusal is not success", "D: Capsule roles / Cold cap per bundle; R: 2.7"),
+    ("W7", "capsule/v1 kind 2 cold bundle", "<= 268,435,456 bytes (256 MiB), <= 65,536 events, nesting <= 32, inclusion proof paths <= 64 nodes, RFC 9162 consistency proofs <= 65 nodes (including seed); same limits for a warm boundary; stream over a local spool; resource refusal is not success", "D: Capsule roles / Cold cap per bundle; R: 2.7; crates/pqvcs-server-proofs/src/note_time.rs"),
 ]
 
 DECISIONS = [

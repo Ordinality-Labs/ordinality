@@ -112,7 +112,7 @@
   "goldenInputs": {
     "wireVectorManifest": {
       "path": "docs/m7/wire-vectors/manifest.json",
-      "sha384": "sha384:3cb0e833aaeea518b59dc458b283a703f761299413fbf6a7b20924687774c1ce00a8a7bb5353f7a5d721ec241ec81447",
+      "sha384": "sha384:b0bf0dcdcb96d515bfd331b0a5a6f4291b4932eba4abe679cd8837571eb446ad5f3bc401b4cb9ab38f311b15f4dbf320",
       "bytes": 1517092
     },
     "rosterTransitionVectorManifest": {
@@ -146,7 +146,7 @@
       {
         "id": "legacy/m4-approved-wire-table",
         "path": "docs/m4/approved-wire-table.md",
-        "sha384": "sha384:a448c04f750284d6d40d52bbcbc8047a9b9714471f0b92174523b6d1f211e05598b2ca6b4c943652f5636d7ad5f9a365",
+        "sha384": "sha384:5cde746456e79755023af6b3b90f2d95ed76953abd5070ed242e8323e0e5df1a23bee7b9e4515aa97d9d315840987b53",
         "outcome": "unchanged input; M7 does not mutate the approved table"
       },
       {
