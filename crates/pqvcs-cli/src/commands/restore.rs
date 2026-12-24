@@ -175,6 +175,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             &header,
             &plan.current.tree,
             &plan.target_tree,
+            ctx.presentation().style(),
         )?;
         write_stdout(&out)
     })

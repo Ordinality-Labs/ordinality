@@ -487,7 +487,12 @@ fn op_restore_dry_run(args: &OpRestoreArgs, ctx: &RunContext) -> Result<(), CliE
             id_prefix(&target.op_id),
             type_name(target.op_type),
         );
-        out.push_str(&render_wc_diff(state.overlay, &from, &to)?);
+        out.push_str(&render_wc_diff(
+            state.overlay,
+            &from,
+            &to,
+            ctx.presentation().style(),
+        )?);
         write_branch_deltas(&mut out, &branches);
         print(&out)
     })
