@@ -17,6 +17,18 @@
     'hosted-policy-gates'
   ];
 
+  var VIEW_TITLES = {
+    'action-log': 'Action Log — Ordinality Prototype Suite',
+    'conflict-resolver': 'Conflict Resolver — Ordinality Prototype Suite',
+    'offline-proofs': 'Offline Proofs — Ordinality Prototype Suite',
+    'git-bridge': 'Git Bridge — Ordinality Prototype Suite',
+    'rehearsal-matrix': 'Rehearsal Matrix — Ordinality Prototype Suite',
+    'agent-guardrails': 'Agent Guardrails — Ordinality Prototype Suite',
+    'op-diff-evolog': 'Op Diff & Evolog — Ordinality Prototype Suite',
+    'key-trust-blame': 'Key Trust & Blame — Ordinality Prototype Suite',
+    'hosted-policy-gates': 'Hosted Policy — Ordinality Prototype Suite'
+  };
+
   function createInitialProofState(data) {
     var trusted = {};
     if (data.trustedSigners) {
@@ -136,6 +148,9 @@
         panel.classList.remove('is-active');
       }
     });
+    if (VIEW_TITLES[viewName]) {
+      document.title = VIEW_TITLES[viewName];
+    }
     if (updateHash !== false) {
       window.history.replaceState(null, '', '#' + viewName);
     }
@@ -2621,7 +2636,7 @@
       kt.provenanceByRevset['main..@'];
     document.getElementById('provenance-revset-select').value = state.selectedProvenanceRevset;
     document.getElementById('provenance-summary-body').innerHTML =
-      '<div class="section-label mb-2">VERIFIED HUMAN SIGNERS</div>' +
+      '<h3 class="section-label mb-2">VERIFIED HUMAN SIGNERS</h3>' +
       prov.human_signers
         .map(function (h) {
           return (
@@ -2636,7 +2651,7 @@
           );
         })
         .join('') +
-      '<div class="section-label mt-2 mb-2">VERIFIED AGENT RUNS</div>' +
+      '<h3 class="section-label mt-2 mb-2">VERIFIED AGENT RUNS</h3>' +
       prov.agent_runs
         .map(function (a) {
           return (
@@ -2699,7 +2714,7 @@
       '...</span></div>';
 
     document.getElementById('hosted-preview-lists').innerHTML =
-      '<div class="section-label mb-2">GRANTS</div>' +
+      '<h3 class="section-label mb-2">GRANTS</h3>' +
       '<div class="tag-list mb-2">' +
       preset.grants
         .map(function (g) {
@@ -2707,7 +2722,7 @@
         })
         .join('') +
       '</div>' +
-      '<div class="section-label mb-2">TRANSFERS</div>' +
+      '<h3 class="section-label mb-2">TRANSFERS</h3>' +
       '<div class="tag-list mb-2">' +
       preset.transfers
         .map(function (t) {
@@ -2715,7 +2730,7 @@
         })
         .join('') +
       '</div>' +
-      '<div class="section-label mb-2">APPROVED EVIDENCE CLASSES</div>' +
+      '<h3 class="section-label mb-2">APPROVED EVIDENCE CLASSES</h3>' +
       '<div class="tag-list">' +
       preset.evidence
         .map(function (e) {
@@ -3491,5 +3506,7 @@
   var initialHash = window.location.hash.replace(/^#/, '');
   if (initialHash) {
     switchView(initialHash, false);
+  } else if (VIEW_TITLES[state.activeView]) {
+    document.title = VIEW_TITLES[state.activeView];
   }
 })();
