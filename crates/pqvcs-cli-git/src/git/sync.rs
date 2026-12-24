@@ -2054,20 +2054,6 @@ fn finish_interrupted_refs(
     let mut checker: Option<CatFileCheck> = None;
     let mut updates = Vec::new();
     let mut barrier_refs: BTreeSet<Vec<u8>> = BTreeSet::new();
-    let mut target_commit_ready = |name: &[u8], target: &Option<GitId>| -> Result<bool, CliError> {
-        let Some(target_id) = target else {
-            return Ok(true);
-        };
-        if commit_exists(git, &mut checker, target_id)? {
-            return Ok(true);
-        }
-        print_warning(&format!(
-            "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
-            escape(name),
-            hex::encode(target_id.bytes())
-        ));
-        Ok(false)
-    };
     if let Some(before_refs) = &marker.before_refs {
         for (name, before) in before_refs {
             let target = planned_refs.get(name).cloned();
@@ -2078,7 +2064,17 @@ fn finish_interrupted_refs(
                 }
                 continue;
             }
-            if now == *before && target_commit_ready(name, &target)? {
+            if now == *before {
+                if let Some(target_id) = &target {
+                    if !commit_exists(git, &mut checker, target_id)? {
+                        print_warning(&format!(
+                            "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
+                            escape(name),
+                            hex::encode(target_id.bytes())
+                        ));
+                        continue;
+                    }
+                }
                 updates.push(RefUpdate {
                     name: name.clone(),
                     old: current.raw_ref_oid(name).cloned(),
@@ -2109,9 +2105,17 @@ fn finish_interrupted_refs(
                 }
                 continue;
             }
-            if (no_previous || now == before || now == target)
-                && target_commit_ready(&name, &target)?
-            {
+            if no_previous || now == before || now == target {
+                if let Some(target_id) = &target {
+                    if !commit_exists(git, &mut checker, target_id)? {
+                        print_warning(&format!(
+                            "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
+                            escape(&name),
+                            hex::encode(target_id.bytes())
+                        ));
+                        continue;
+                    }
+                }
                 let old = current.raw_ref_oid(&name).cloned();
                 updates.push(RefUpdate {
                     name,
