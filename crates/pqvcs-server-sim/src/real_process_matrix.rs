@@ -526,10 +526,9 @@ fn capture_unresolved<S: StorageFs + ?Sized>(
     )
 }
 
-/// Captures the pre-fault portion of the restart case. If the armed fault does not fire,
-/// the final response is captured and the parent-side verifier rejects the row, so a
-/// missing process kill cannot masquerade as fault evidence.
-pub fn capture_restart_fault_writer<S: StorageFs + ?Sized>(
+/// Captures the pre-fault prefix (versions 1 and 2) of the restart case so tests can
+/// pre-seed committed version 2 before spawning an armed writer for version 3.
+pub fn capture_restart_fault_writer_prefix<S: StorageFs + ?Sized>(
     recorder: &mut RealProcessRecorder,
     storage: &mut S,
 ) -> Result<(), String> {
@@ -543,16 +542,25 @@ pub fn capture_restart_fault_writer<S: StorageFs + ?Sized>(
             token: 9701,
             payload: b"restart/base",
             expected: Some(HeadPosition::genesis()),
-            result: first.clone(),
+            result: first,
             receipt: 0x91,
         },
-    )?;
+    )
+}
+
+/// Captures the armed target write (version 3) and trailing guard response (version 4)
+/// of the restart case after committed version 2 is already present.
+pub fn capture_restart_fault_writer_suffix<S: StorageFs + ?Sized>(
+    recorder: &mut RealProcessRecorder,
+    storage: &mut S,
+) -> Result<(), String> {
+    let first = head(1, 0x37);
     invoke(
         recorder,
         storage,
         2,
         30,
-        land(9702, Some(first.clone())),
+        land(9702, Some(first)),
         b"restart/uncertain",
     )?;
     respond(
@@ -563,6 +571,17 @@ pub fn capture_restart_fault_writer<S: StorageFs + ?Sized>(
         accepted_head(head(2, 0x38), 0x92),
         b"restart/late-response",
     )
+}
+
+/// Captures the pre-fault portion of the restart case. If the armed fault does not fire,
+/// the final response is captured and the parent-side verifier rejects the row, so a
+/// missing process kill cannot masquerade as fault evidence.
+pub fn capture_restart_fault_writer<S: StorageFs + ?Sized>(
+    recorder: &mut RealProcessRecorder,
+    storage: &mut S,
+) -> Result<(), String> {
+    capture_restart_fault_writer_prefix(recorder, storage)?;
+    capture_restart_fault_writer_suffix(recorder, storage)
 }
 
 /// Captures the independent recovery process for the restart/fault case.

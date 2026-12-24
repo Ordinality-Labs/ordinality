@@ -29,20 +29,126 @@ pub enum OpenOutcome {
 }
 
 #[cfg(unix)]
-fn open_no_follow_with_len(path: &Path) -> io::Result<Option<(File, u64)>> {
-    use rustix::fs::{open, Mode, OFlags};
-    use rustix::io::Errno;
+mod unix_abi {
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "x86", target_arch = "riscv64",)
+    ))]
+    pub const O_NOFOLLOW: i32 = 0o400_000;
 
-    let fd = match open(
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(fd) => fd,
-        Err(Errno::LOOP) => return Ok(None),
-        Err(error) => return Err(io::Error::from(error)),
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    pub const O_NOFOLLOW: i32 = 0o100_000;
+
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "riscv64",
+        )
+    ))]
+    pub const O_NONBLOCK: i32 = 0o4_000;
+
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "riscv64",
+        )
+    ))]
+    const ELOOP: i32 = 40;
+
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    ))]
+    pub const O_NOFOLLOW: i32 = 0x0100;
+
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    ))]
+    pub const O_NONBLOCK: i32 = 0x0004;
+
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    ))]
+    const ELOOP: i32 = 62;
+
+    #[cfg(target_os = "freebsd")]
+    const EMLINK: i32 = 31;
+
+    #[cfg(target_os = "netbsd")]
+    const EFTYPE: i32 = 79;
+
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "riscv64",
+            )
+        ),
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    )))]
+    compile_error!(
+        "pqvcs-build-firewall: unsupported Unix target; add verified O_NOFOLLOW, O_NONBLOCK, and ELOOP constants in regular_file.rs"
+    );
+
+    pub const fn is_symlink_errno(errno: i32) -> bool {
+        #[cfg(target_os = "freebsd")]
+        {
+            errno == ELOOP || errno == EMLINK
+        }
+        #[cfg(target_os = "netbsd")]
+        {
+            errno == ELOOP || errno == EFTYPE
+        }
+        #[cfg(not(any(target_os = "freebsd", target_os = "netbsd")))]
+        {
+            errno == ELOOP
+        }
+    }
+}
+
+#[cfg(unix)]
+fn open_no_follow_with_len(path: &Path) -> io::Result<Option<(File, u64)>> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(unix_abi::O_NOFOLLOW | unix_abi::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error().is_some_and(unix_abi::is_symlink_errno) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
     };
-    let file = File::from(fd);
     let metadata = file.metadata()?;
     if !metadata.is_file() {
         return Err(io::Error::new(
@@ -166,4 +272,87 @@ pub fn read_bytes_bounded(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
 pub fn read_to_string_bounded(path: &Path, max_bytes: u64) -> io::Result<String> {
     let bytes = read_bytes_bounded(path, max_bytes)?;
     String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::io;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+
+    use super::{open_no_follow, OpenOutcome};
+
+    #[cfg(target_os = "linux")]
+    fn assert_cloexec_set(file: &std::fs::File) {
+        const O_CLOEXEC: u32 = 0o2_000_000;
+        let fd = file.as_raw_fd();
+        let fdinfo = fs::read_to_string(format!("/proc/self/fdinfo/{fd}"))
+            .expect("read /proc/self/fdinfo for opened file");
+        let flags_line = fdinfo
+            .lines()
+            .find(|line| line.starts_with("flags:"))
+            .expect("flags line in /proc/self/fdinfo");
+        let flags_octal = flags_line.trim_start_matches("flags:").trim();
+        let flags =
+            u32::from_str_radix(flags_octal, 8).expect("parse octal flags from /proc/self/fdinfo");
+        assert_ne!(
+            flags & O_CLOEXEC,
+            0,
+            "expected O_CLOEXEC to be set on opened file (flags=0o{flags:o})"
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn assert_cloexec_set(file: &std::fs::File) {
+        let fd = file.as_raw_fd();
+        let status = Command::new("sh")
+            .args(["-c", &format!("test ! -e /dev/fd/{fd}")])
+            .status()
+            .expect("spawn child shell to verify O_CLOEXEC");
+        assert!(
+            status.success(),
+            "expected fd {fd} to be closed on exec in child process"
+        );
+    }
+
+    #[test]
+    fn open_no_follow_sets_cloexec_and_rejects_symlink_fifo_and_dir() {
+        let dir =
+            std::env::temp_dir().join(format!("pqvcs-regular-file-unit-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp test dir");
+
+        let regular = dir.join("regular.txt");
+        fs::write(&regular, b"ok").expect("write regular file");
+
+        let opened = match open_no_follow(&regular).expect("open regular file") {
+            OpenOutcome::File(file) => file,
+            OpenOutcome::Symlink => panic!("expected regular file, got symlink"),
+        };
+        assert_cloexec_set(&opened);
+        drop(opened);
+
+        let link = dir.join("link.txt");
+        symlink(&regular, &link).expect("create symlink");
+        assert!(matches!(
+            open_no_follow(&link).expect("open symlink"),
+            OpenOutcome::Symlink
+        ));
+
+        let fifo = dir.join("input.fifo");
+        let mkfifo_status = Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("invoke mkfifo");
+        assert!(mkfifo_status.success(), "mkfifo failed");
+        let fifo_err = open_no_follow(&fifo).expect_err("FIFO must be rejected");
+        assert_eq!(fifo_err.kind(), io::ErrorKind::InvalidInput);
+
+        let dir_err = open_no_follow(&dir).expect_err("directory must be rejected");
+        assert_eq!(dir_err.kind(), io::ErrorKind::InvalidInput);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

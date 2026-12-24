@@ -1491,4 +1491,5 @@ fn get_batch_over_packed_objects_validates_packs_dir_once() {
     assert_eq!(cache.index_stat_count().saturating_sub(idx_before), 0);
 }
 
+mod batch_delegation;
 mod batch_tests;
