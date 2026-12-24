@@ -17,6 +17,18 @@
     'hosted-policy-gates'
   ];
 
+  var VIEW_TITLES = {
+    'action-log': 'Action Log — Ordinality Prototype Suite',
+    'conflict-resolver': 'Conflict Resolver — Ordinality Prototype Suite',
+    'offline-proofs': 'Offline Proofs — Ordinality Prototype Suite',
+    'git-bridge': 'Git Bridge — Ordinality Prototype Suite',
+    'rehearsal-matrix': 'Rehearsal Matrix — Ordinality Prototype Suite',
+    'agent-guardrails': 'Agent Guardrails — Ordinality Prototype Suite',
+    'op-diff-evolog': 'Op Diff & Evolog — Ordinality Prototype Suite',
+    'key-trust-blame': 'Key Trust & Blame — Ordinality Prototype Suite',
+    'hosted-policy-gates': 'Hosted Policy — Ordinality Prototype Suite'
+  };
+
   function createInitialProofState(data) {
     var trusted = {};
     if (data.trustedSigners) {
@@ -136,6 +148,9 @@
         panel.classList.remove('is-active');
       }
     });
+    if (VIEW_TITLES[viewName]) {
+      document.title = VIEW_TITLES[viewName];
+    }
     if (updateHash !== false) {
       window.history.replaceState(null, '', '#' + viewName);
     }
@@ -194,7 +209,17 @@
       })
       .join('');
 
-    list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
+    var queueButtons = list.querySelectorAll('.queue-item-btn');
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncCurrentGroup === 'function') {
+      window.OrdAriaState.syncCurrentGroup(
+        queueButtons,
+        function (btn) {
+          return btn.getAttribute('data-conflict-id') === state.selectedConflictId;
+        },
+        { activeClass: 'is-selected', token: 'true' }
+      );
+    }
+    queueButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.selectedConflictId = btn.getAttribute('data-conflict-id');
         state.selectedHunkIndex = 0;
@@ -213,9 +238,16 @@
       .map(function (line) {
         var rowClass = 'code-line';
         var prefix = '';
+        var displayText = line.text;
         if (line.diff) {
           if (sideType === 'base') {
             rowClass += ' is-base-diff';
+            prefix = '<span class="diff-marker-base" aria-label="Changed base line">~</span>';
+            if (displayText.charAt(0) === ' ') {
+              displayText = displayText.slice(1);
+            } else {
+              prefix += ' ';
+            }
           } else if (sideType === 'ours') {
             rowClass += ' is-ours-diff';
             prefix = '<span class="diff-marker-ours">+</span>   ';
@@ -233,7 +265,7 @@
           '</span>' +
           '<span class="code-line-text">' +
           prefix +
-          escapeHtml(line.text) +
+          escapeHtml(displayText) +
           '</span>' +
           '</div>'
         );
@@ -282,14 +314,22 @@
       renderDiffColumn(activeHunk.oursLabel, activeHunk.oursStats, 'diff-head-ours', activeHunk.oursLines, 'ours') +
       renderDiffColumn(activeHunk.theirsLabel, activeHunk.theirsStats, 'diff-head-theirs', activeHunk.theirsLines, 'theirs');
 
-    document.querySelectorAll('#hunk-actions button').forEach(function (btn) {
-      var choice = btn.getAttribute('data-choice');
-      if (activeHunk.choice === choice) {
-        btn.className = 'btn btn-primary';
-      } else {
-        btn.className = 'btn';
-      }
-    });
+    var hunkActionBtns = document.querySelectorAll('#hunk-actions button');
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
+      window.OrdAriaState.syncPressedGroup(
+        hunkActionBtns,
+        function (btn) {
+          return btn.getAttribute('data-choice') === activeHunk.choice;
+        },
+        { activeClassName: 'btn btn-primary', inactiveClassName: 'btn' }
+      );
+    } else {
+      hunkActionBtns.forEach(function (btn) {
+        var isActive = activeHunk.choice === btn.getAttribute('data-choice');
+        btn.className = isActive ? 'btn btn-primary' : 'btn';
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+    }
 
     var badgesEl = document.getElementById('resolved-status-badges');
     badgesEl.innerHTML = file.hunks
@@ -315,13 +355,18 @@
         } else if (h.choice === 'manual') {
           choiceTitle = 'Manual Edit';
         }
+        var headId = 'hunk-card-head-' + idx;
+        var resolvedStr = String(h.resolvedText || '');
+        var rows = Math.max(3, resolvedStr.split('\n').length);
         return (
           '<div class="' +
           cardCls +
           '" data-hunk-card-index="' +
           idx +
           '">' +
-          '<div class="hunk-card-head">' +
+          '<div class="hunk-card-head" id="' +
+          headId +
+          '">' +
           '<span>Hunk ' +
           h.index +
           ' — ' +
@@ -331,11 +376,15 @@
           escapeHtml(h.previewRange) +
           '</span>' +
           '</div>' +
-          '<pre class="hunk-card-editor" contenteditable="true" data-hunk-editor="' +
+          '<textarea class="hunk-card-editor" data-hunk-editor="' +
           idx +
-          '">' +
-          escapeHtml(h.resolvedText) +
-          '</pre>' +
+          '" aria-labelledby="' +
+          headId +
+          '" rows="' +
+          rows +
+          '" spellcheck="false">' +
+          escapeHtml(resolvedStr) +
+          '</textarea>' +
           '</div>'
         );
       })
@@ -352,10 +401,15 @@
     });
 
     hunksContainer.querySelectorAll('[data-hunk-editor]').forEach(function (editor) {
+      editor.addEventListener('click', function (e) {
+        e.stopPropagation();
+      });
       editor.addEventListener('input', function () {
         var idx = Number(editor.getAttribute('data-hunk-editor'));
         var targetHunk = file.hunks[idx];
-        targetHunk.resolvedText = editor.textContent || '';
+        var nextValue = editor.value || '';
+        editor.rows = Math.max(3, nextValue.split('\n').length);
+        targetHunk.resolvedText = nextValue;
         if (targetHunk.resolvedText.indexOf('<<<<<<<') === -1) {
           targetHunk.status = 'resolved';
           if (!targetHunk.choice) {
@@ -742,13 +796,32 @@
       })
       .join('');
 
-    tbody.querySelectorAll('tr').forEach(function (row) {
-      row.addEventListener('click', function (e) {
-        if (e.target.closest('button')) return;
-        state.selectedBridgeId = row.getAttribute('data-change-id');
-        renderGitBridge();
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.bindSelectableTable === 'function') {
+      window.OrdKeyboardWidgets.bindSelectableTable(tbody, {
+        rowIdAttr: 'data-change-id',
+        selectedId: selected ? selected.changeId : null,
+        onSelect: function (changeId) {
+          state.selectedBridgeId = changeId;
+          renderGitBridge();
+        },
+        getAnnouncement: function (changeId) {
+          var rev = state.data.bridgeRevisions.find(function (r) {
+            return r.changeId === changeId;
+          });
+          return rev
+            ? 'Selected bridge revision ' + rev.changeId + ', status ' + rev.status + '.'
+            : 'Selected bridge revision ' + changeId + '.';
+        }
       });
-    });
+    } else {
+      tbody.querySelectorAll('tr').forEach(function (row) {
+        row.addEventListener('click', function (e) {
+          if (e.target.closest('button')) return;
+          state.selectedBridgeId = row.getAttribute('data-change-id');
+          renderGitBridge();
+        });
+      });
+    }
 
     tbody.querySelectorAll('[data-row-action]').forEach(function (btn) {
       btn.addEventListener('click', function (e) {
@@ -1366,11 +1439,28 @@
     });
   }
 
+  function syncLogFilterButtons() {
+    var buttons = document.querySelectorAll('#log-filter-list .filter-btn');
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
+      window.OrdAriaState.syncPressedGroup(
+        buttons,
+        function (btn) {
+          return btn.getAttribute('data-actor') === state.selectedLogActor;
+        },
+        { activeClass: 'is-active' }
+      );
+    } else {
+      buttons.forEach(function (btn) {
+        var isActive = btn.getAttribute('data-actor') === state.selectedLogActor;
+        btn.classList.toggle('is-active', isActive);
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+    }
+  }
+
   function navigateToActionLogByChangeId(changeId) {
     state.selectedLogActor = 'all';
-    document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
-      btn.classList.toggle('is-active', btn.getAttribute('data-actor') === 'all');
-    });
+    syncLogFilterButtons();
     var match = state.data.actionLog.find(function (op) {
       return op.changeId === changeId;
     });
@@ -1493,7 +1583,17 @@
       })
       .join('');
 
-    list.querySelectorAll('.queue-item-btn').forEach(function (btn) {
+    var proofQueueButtons = list.querySelectorAll('.queue-item-btn');
+    if (window.OrdAriaState && typeof window.OrdAriaState.syncCurrentGroup === 'function') {
+      window.OrdAriaState.syncCurrentGroup(
+        proofQueueButtons,
+        function (btn) {
+          return btn.getAttribute('data-proof-id') === selected.bundleId;
+        },
+        { activeClass: 'is-selected', token: 'true' }
+      );
+    }
+    proofQueueButtons.forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.selectedProofId = btn.getAttribute('data-proof-id');
         state.proofHighlightKey = null;
@@ -1657,6 +1757,7 @@
   /* ── Action Log Rendering ─────────────────────────────────────────────── */
 
   function renderActionLog() {
+    syncLogFilterButtons();
     var allOps = state.data.actionLog;
     document.getElementById('count-actor-all').textContent = String(allOps.length);
     document.getElementById('count-actor-human').textContent = String(
@@ -1727,13 +1828,33 @@
       })
       .join('');
 
-    tbody.querySelectorAll('tr').forEach(function (row) {
-      row.addEventListener('click', function () {
-        state.selectedOpId = row.getAttribute('data-op-id');
-        document.getElementById('log-undo-feedback').textContent = '';
-        renderActionLog();
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.bindSelectableTable === 'function') {
+      window.OrdKeyboardWidgets.bindSelectableTable(tbody, {
+        rowIdAttr: 'data-op-id',
+        selectedId: selected ? selected.opId : null,
+        onSelect: function (opId) {
+          state.selectedOpId = opId;
+          document.getElementById('log-undo-feedback').textContent = '';
+          renderActionLog();
+        },
+        getAnnouncement: function (opId) {
+          var op = state.data.actionLog.find(function (o) {
+            return o.opId === opId;
+          });
+          return op
+            ? 'Selected operation ' + op.opId + ' (' + op.changeId + '), ' + op.status + '.'
+            : 'Selected operation ' + opId + '.';
+        }
       });
-    });
+    } else {
+      tbody.querySelectorAll('tr').forEach(function (row) {
+        row.addEventListener('click', function () {
+          state.selectedOpId = row.getAttribute('data-op-id');
+          document.getElementById('log-undo-feedback').textContent = '';
+          renderActionLog();
+        });
+      });
+    }
 
     if (selected) {
       document.getElementById('log-detail-op').textContent = selected.opId;
@@ -2515,7 +2636,7 @@
       kt.provenanceByRevset['main..@'];
     document.getElementById('provenance-revset-select').value = state.selectedProvenanceRevset;
     document.getElementById('provenance-summary-body').innerHTML =
-      '<div class="section-label mb-2">VERIFIED HUMAN SIGNERS</div>' +
+      '<h3 class="section-label mb-2">VERIFIED HUMAN SIGNERS</h3>' +
       prov.human_signers
         .map(function (h) {
           return (
@@ -2530,7 +2651,7 @@
           );
         })
         .join('') +
-      '<div class="section-label mt-2 mb-2">VERIFIED AGENT RUNS</div>' +
+      '<h3 class="section-label mt-2 mb-2">VERIFIED AGENT RUNS</h3>' +
       prov.agent_runs
         .map(function (a) {
           return (
@@ -2593,7 +2714,7 @@
       '...</span></div>';
 
     document.getElementById('hosted-preview-lists').innerHTML =
-      '<div class="section-label mb-2">GRANTS</div>' +
+      '<h3 class="section-label mb-2">GRANTS</h3>' +
       '<div class="tag-list mb-2">' +
       preset.grants
         .map(function (g) {
@@ -2601,7 +2722,7 @@
         })
         .join('') +
       '</div>' +
-      '<div class="section-label mb-2">TRANSFERS</div>' +
+      '<h3 class="section-label mb-2">TRANSFERS</h3>' +
       '<div class="tag-list mb-2">' +
       preset.transfers
         .map(function (t) {
@@ -2609,7 +2730,7 @@
         })
         .join('') +
       '</div>' +
-      '<div class="section-label mb-2">APPROVED EVIDENCE CLASSES</div>' +
+      '<h3 class="section-label mb-2">APPROVED EVIDENCE CLASSES</h3>' +
       '<div class="tag-list">' +
       preset.evidence
         .map(function (e) {
@@ -2644,6 +2765,9 @@
 
   function renderCliDrawer() {
     var container = document.getElementById('cli-log-entries');
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.enhanceScrollRegion === 'function') {
+      window.OrdKeyboardWidgets.enhanceScrollRegion(container, 'ord CLI command log output');
+    }
     container.innerHTML = state.cliLog
       .map(function (entry) {
         return (
@@ -2966,9 +3090,7 @@
     document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (btn) {
       btn.addEventListener('click', function () {
         state.selectedLogActor = btn.getAttribute('data-actor');
-        document.querySelectorAll('#log-filter-list .filter-btn').forEach(function (b) {
-          b.classList.toggle('is-active', b === btn);
-        });
+        syncLogFilterButtons();
         renderActionLog();
       });
     });
@@ -3255,26 +3377,74 @@
     /* CLI Drawer & Settings Popover */
     var cliDrawer = document.getElementById('cli-drawer');
     var toggleCliBtn = document.getElementById('toggle-cli-btn');
-    toggleCliBtn.addEventListener('click', function () {
-      var open = cliDrawer.classList.toggle('is-open');
-      toggleCliBtn.setAttribute('aria-expanded', String(open));
-    });
-    document.getElementById('close-cli-btn').addEventListener('click', function () {
-      cliDrawer.classList.remove('is-open');
-      toggleCliBtn.setAttribute('aria-expanded', 'false');
-    });
-
+    var closeCliBtn = document.getElementById('close-cli-btn');
     var settingsPopover = document.getElementById('settings-popover');
     var toggleSettingsBtn = document.getElementById('toggle-settings-btn');
+    var closeSettingsBtn = document.getElementById('close-settings-btn');
+    var resetFixturesBtn = document.getElementById('reset-fixtures-btn');
+
+    function setOverlayOpen(overlay, triggerBtn, isOpen, options) {
+      var opts = options || {};
+      var wasFocusInside = overlay.contains(document.activeElement);
+      overlay.classList.toggle('is-open', isOpen);
+      triggerBtn.setAttribute('aria-expanded', String(isOpen));
+      if (opts.rootClass) {
+        document.documentElement.classList.toggle(opts.rootClass, isOpen);
+      }
+      if (isOpen) {
+        if (opts.initialFocusEl) {
+          opts.initialFocusEl.focus();
+        }
+      } else if (wasFocusInside) {
+        triggerBtn.focus();
+      }
+    }
+
+    function openCliDrawer() {
+      setOverlayOpen(cliDrawer, toggleCliBtn, true, {
+        rootClass: 'cli-drawer-open',
+        initialFocusEl: closeCliBtn
+      });
+    }
+
+    function closeCliDrawer() {
+      setOverlayOpen(cliDrawer, toggleCliBtn, false, {
+        rootClass: 'cli-drawer-open'
+      });
+    }
+
+    function openSettingsPopover() {
+      setOverlayOpen(settingsPopover, toggleSettingsBtn, true, {
+        initialFocusEl: resetFixturesBtn
+      });
+    }
+
+    function closeSettingsPopover() {
+      setOverlayOpen(settingsPopover, toggleSettingsBtn, false);
+    }
+
+    toggleCliBtn.addEventListener('click', function () {
+      if (cliDrawer.classList.contains('is-open')) {
+        closeCliDrawer();
+      } else {
+        openCliDrawer();
+      }
+    });
+    closeCliBtn.addEventListener('click', function () {
+      closeCliDrawer();
+    });
+
     toggleSettingsBtn.addEventListener('click', function () {
-      var open = settingsPopover.classList.toggle('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', String(open));
+      if (settingsPopover.classList.contains('is-open')) {
+        closeSettingsPopover();
+      } else {
+        openSettingsPopover();
+      }
     });
-    document.getElementById('close-settings-btn').addEventListener('click', function () {
-      settingsPopover.classList.remove('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', 'false');
+    closeSettingsBtn.addEventListener('click', function () {
+      closeSettingsPopover();
     });
-    document.getElementById('reset-fixtures-btn').addEventListener('click', function () {
+    resetFixturesBtn.addEventListener('click', function () {
       var currentView = state.activeView;
       state = createInitialState();
       state.activeView = currentView;
@@ -3293,8 +3463,20 @@
         if (el) el.textContent = '';
       });
       renderAll();
-      settingsPopover.classList.remove('is-open');
-      toggleSettingsBtn.setAttribute('aria-expanded', 'false');
+      closeSettingsPopover();
+    });
+
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape') return;
+      if (settingsPopover.classList.contains('is-open')) {
+        e.preventDefault();
+        closeSettingsPopover();
+        return;
+      }
+      if (cliDrawer.classList.contains('is-open')) {
+        e.preventDefault();
+        closeCliDrawer();
+      }
     });
 
     window.addEventListener('hashchange', function () {
@@ -3324,5 +3506,7 @@
   var initialHash = window.location.hash.replace(/^#/, '');
   if (initialHash) {
     switchView(initialHash, false);
+  } else if (VIEW_TITLES[state.activeView]) {
+    document.title = VIEW_TITLES[state.activeView];
   }
 })();
