@@ -100,7 +100,7 @@ fn commit_empty(f: &Fixture, message: &str) -> String {
 }
 
 fn import_now(f: &mut Fixture) {
-    import(&f.repo, &mut f.idx, &f.device).unwrap();
+    import(&f.repo, &mut f.idx, f.device).unwrap();
 }
 
 fn latest_sync(f: &Fixture) -> GitSyncRecord {
@@ -169,7 +169,7 @@ fn save_repo_side(f: &mut Fixture, tag: u8) -> ObjectId {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SAVE,
         &view,
         &[tip.clone(), view.working_copy.clone()],
@@ -226,7 +226,7 @@ fn save_repo_side_preserving_branches(f: &mut Fixture, tag: u8) -> ObjectId {
     record(
         &f.repo,
         &mut f.idx,
-        &f.device,
+        f.device,
         op_type::SAVE,
         &view,
         &[tip.clone(), view.working_copy.clone()],
@@ -357,7 +357,7 @@ fn missing_parent_outside_a_shallow_boundary_still_fails() {
         body.as_bytes(),
     ));
     git(&root, &["update-ref", "refs/heads/main", &commit]);
-    let error = import(&f.repo, &mut f.idx, &f.device).unwrap_err();
+    let error = import(&f.repo, &mut f.idx, f.device).unwrap_err();
     assert!(
         matches!(error, CliError::GitData("Git commit is missing")),
         "{error:?}"
@@ -754,7 +754,7 @@ fn drift_parks_the_git_side_and_export_names_it() {
     );
 
     let mapping = pqvcs_cli::git::mapping::load(&f.repo, &f.idx).unwrap();
-    pqvcs_cli::git::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
+    pqvcs_cli::git::sync::export(&f.repo, &mut f.idx, f.device, &mapping).unwrap();
     assert_eq!(
         text(&git(&root, &["rev-parse", "refs/ord/parked/main/1"])),
         git_side
@@ -791,7 +791,7 @@ fn deleting_the_only_park_does_not_hide_drift_to_its_commit() {
     }
     import_now(&mut f);
     let mapping = pqvcs_cli::git::mapping::load(&f.repo, &f.idx).unwrap();
-    pqvcs_cli::git::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
+    pqvcs_cli::git::sync::export(&f.repo, &mut f.idx, f.device, &mapping).unwrap();
     assert_eq!(
         text(&git(&root, &["rev-parse", "refs/ord/parked/main/1"])),
         git_side
@@ -835,7 +835,7 @@ fn deleting_a_parked_ref_removes_only_its_branch() {
     import_now(&mut f);
     let parked_revision = branch_revision(&f, b"parked:main:1");
     let mapping = pqvcs_cli::git::mapping::load(&f.repo, &f.idx).unwrap();
-    pqvcs_cli::git::sync::export(&f.repo, &mut f.idx, &f.device, &mapping).unwrap();
+    pqvcs_cli::git::sync::export(&f.repo, &mut f.idx, f.device, &mapping).unwrap();
 
     git(&root, &["update-ref", "-d", "refs/ord/parked/main/1"]);
     import_now(&mut f);
@@ -1064,7 +1064,7 @@ fn failed_import_before_oplog_preserves_wc_state_across_subsequent_snapshot() {
 
     // A subsequent snapshot on the old view must preserve all three entries instead of
     // deleting unmat.txt, dropping pending.txt's wanted entry, or falsely resolving conflict.txt.
-    pqvcs_cli::wc::scan::snapshot(&f.repo, &mut f.idx, &f.device).unwrap();
+    pqvcs_cli::wc::scan::snapshot(&f.repo, &mut f.idx, f.device).unwrap();
     let snapped_wc = change(&f, &current_view(&f).working_copy);
     let snapped_flat = flat(&f, &snapped_wc.tree);
     assert_eq!(
