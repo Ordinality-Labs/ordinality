@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import re
+import textwrap
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_CHECK_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "check.yml"
+
 BASE_LINUX_GATE_ENV = {
     "SCOPE_CONFORMANCE_STATIC": "false",
     "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
     "SCOPE_DOCS_STATIC": "false",
     "LINUX_DOCS_STATIC_RESULT": "skipped",
+    "SCOPE_PROTOTYPE_BROWSER": "false",
+    "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
     "LINUX_E5_RESULT": "skipped",
 }
 
@@ -22,6 +31,7 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "SCOPE_STATIC_SCRIPTS": "false",
                 "SCOPE_CONFORMANCE_STATIC": "false",
                 "SCOPE_DOCS_STATIC": "true",
+                "SCOPE_PROTOTYPE_BROWSER": "false",
                 "SCOPE_ACTIONS": "false",
                 "SCOPE_SIGN_ACTION": "false",
                 "SCOPE_FAULT": "false",
@@ -31,6 +41,7 @@ def docs_static_linux_gate_cases() -> tuple[tuple[str, dict[str, str], int, str 
                 "LINUX_AUTOMATION_RESULT": "skipped",
                 "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
                 "LINUX_DOCS_STATIC_RESULT": docs_result,
+                "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
                 "LINUX_BUILD_RESULT": "skipped",
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
@@ -173,3 +184,126 @@ class CiScopeConformanceMixin:
                 self.assertEqual(
                     self.run_classify_stdin(f"{path}\n", mode="codeql")["rust"], "false"
                 )
+
+    def test_classify_stdin_prototype_paths_and_fail_open(self) -> None:
+        for mode in ("check", "codeql"):
+            with self.subTest(fail_open_mode=mode):
+                empty_out = self.run_classify_stdin("", mode=mode, include_metadata=True)
+                self.assertEqual(empty_out["prototype_browser"], "true")
+                self.assertEqual(empty_out["conformance_static"], "true")
+
+        for proto_path in (
+            "docs/prototypes/index.html",
+            "docs/prototypes/prototype_audit.py",
+            "docs/prototypes/action-log-workbench/test_workbench.py",
+        ):
+            with self.subTest(proto_path=proto_path):
+                out = self.run_classify_stdin(f"{proto_path}\n", mode="check", include_metadata=True)
+                self.assertEqual(out["conformance_static"], "true")
+                self.assertEqual(out["prototype_browser"], "true")
+                self.assertEqual(out["docs_static"], "true")
+                self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["tier"], "milestone-python")
+
+        rust_out = self.run_classify_stdin("crates/pqvcs-cli/src/main.rs\n", mode="check", include_metadata=True)
+        self.assertEqual(rust_out["prototype_browser"], "false")
+        self.assertEqual(rust_out["linux_rust"], "true")
+
+        workflow_out = self.run_classify_stdin(".github/workflows/check.yml\n", mode="check", include_metadata=True)
+        self.assertEqual(workflow_out["prototype_browser"], "true")
+        self.assertEqual(workflow_out["linux_rust"], "true")
+
+    def test_check_workflow_wires_prototype_static_and_browser_jobs(self) -> None:
+        workflow_text = _CHECK_WORKFLOW.read_text(encoding="utf-8")
+
+        scope_block = self._extract_check_workflow_job_body(workflow_text, "scope")
+        self.assertIn("prototype_browser: ${{ steps.scope.outputs.prototype_browser }}", scope_block)
+
+        conformance_block = self._extract_check_workflow_job_body(workflow_text, "linux_conformance_static")
+        self.assertIn("python3 docs/prototypes/prototype_audit.py --json", conformance_block)
+        self.assertIn("python3 docs/prototypes/action-log-workbench/prototype_audit.py", conformance_block)
+        self.assertIn("python3 -m unittest docs/prototypes/test_prototype_audit.py", conformance_block)
+
+        browser_block = self._extract_check_workflow_job_body(workflow_text, "linux_prototype_browser")
+        self.assertIn(
+            "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.prototype_browser == 'true'",
+            browser_block,
+        )
+        self.assertIn("runs-on: ubuntu-latest", browser_block)
+        self.assertIn("PLAYWRIGHT_VERSION:", browser_block)
+        self.assertIn("playwright==${PLAYWRIGHT_VERSION}", browser_block)
+        self.assertIn("playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}", browser_block)
+        self.assertIn("python3 docs/prototypes/test_home_workbench.py", browser_block)
+        self.assertIn("python3 docs/prototypes/test_conflict_resolver_keyboard.py", browser_block)
+        self.assertIn("python3 docs/prototypes/action-log-workbench/test_workbench.py", browser_block)
+
+        linux_gate_body = self._extract_check_workflow_job_body(workflow_text, "linux")
+        self.assertIn("linux_prototype_browser", linux_gate_body)
+        self.assertIn("SCOPE_PROTOTYPE_BROWSER: ${{ needs.scope.outputs.prototype_browser }}", linux_gate_body)
+        self.assertIn("LINUX_PROTOTYPE_BROWSER_RESULT: ${{ needs.linux_prototype_browser.result }}", linux_gate_body)
+
+        gate_match = re.search(
+            r"^      - name: Require Linux checks to pass\n.*?^        run: \|\n(.*?)(?=^      - |\Z)",
+            linux_gate_body,
+            flags=re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(gate_match)
+        assert gate_match is not None
+        gate_script = textwrap.dedent(gate_match.group(1))
+
+        base_proto_env = {
+            "SCOPE_RESULT": "success",
+            "SCOPE_SKIP": "false",
+            "SCOPE_LINUX_RUST": "false",
+            "SCOPE_STATIC_SCRIPTS": "false",
+            "SCOPE_CONFORMANCE_STATIC": "true",
+            "SCOPE_DOCS_STATIC": "true",
+            "SCOPE_PROTOTYPE_BROWSER": "true",
+            "SCOPE_ACTIONS": "false",
+            "SCOPE_SIGN_ACTION": "false",
+            "SCOPE_FAULT": "false",
+            "SCOPE_NO_DEFAULT": "false",
+            "SCOPE_E5": "false",
+            "LINUX_SECONDARY_LANES": "[]",
+            "LINUX_AUTOMATION_RESULT": "skipped",
+            "LINUX_CONFORMANCE_STATIC_RESULT": "success",
+            "LINUX_DOCS_STATIC_RESULT": "success",
+            "LINUX_BUILD_RESULT": "skipped",
+            "LINUX_STATIC_RESULT": "skipped",
+            "LINUX_SECONDARY_RESULT": "skipped",
+            "LINUX_SHARD_RESULT": "skipped",
+            "LINUX_E5_RESULT": "skipped",
+            "LINUX_SIGN_ACTION_RESULT": "skipped",
+            "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+        }
+        proto_cases = [
+            ("prototype_browser_required_success_passes", {**base_proto_env, "LINUX_PROTOTYPE_BROWSER_RESULT": "success"}, 0, "verify=false"),
+            ("prototype_browser_required_skipped_fails", {**base_proto_env, "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped"}, 1, None),
+            ("prototype_browser_required_failure_fails", {**base_proto_env, "LINUX_PROTOTYPE_BROWSER_RESULT": "failure"}, 1, None),
+            (
+                "rust_only_with_prototype_browser_skipped_passes",
+                {
+                    **base_proto_env,
+                    "SCOPE_LINUX_RUST": "true",
+                    "SCOPE_CONFORMANCE_STATIC": "false",
+                    "SCOPE_DOCS_STATIC": "false",
+                    "SCOPE_PROTOTYPE_BROWSER": "false",
+                    "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+                    "LINUX_DOCS_STATIC_RESULT": "skipped",
+                    "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
+                    "LINUX_BUILD_RESULT": "success",
+                    "LINUX_STATIC_RESULT": "success",
+                    "LINUX_SHARD_RESULT": "success",
+                },
+                0,
+                "verify=false",
+            ),
+        ]
+        self.run_gate_script_cases(
+            gate_script,
+            proto_cases,
+            base_env=BASE_LINUX_GATE_ENV,
+            use_github_output=True,
+            subtest_key="prototype_browser_gate_case",
+        )

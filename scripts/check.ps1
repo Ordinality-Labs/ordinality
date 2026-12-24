@@ -539,6 +539,7 @@ try {
         DocHonesty = "static"
         PrototypeAudit = "static"
         PrototypeWorkbenchAudit = "static"
+        PrototypeAuditTests = "static"
         DocTests = "lane:E5"
         HostedClientTests = "static"
         CargoDeny = "static"
@@ -1626,8 +1627,9 @@ try {
             @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pythonCommand; Args = @("scripts/check-cli-docs-coverage.py") },
             @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pythonCommand; Args = @("scripts/automation/stitch_snapshot.py", "check") },
             @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") },
-            @{ Prefix = (Join-Path $tmpDir "prototype_audit"); Exe = $pythonCommand; Args = @("docs/prototypes/prototype_audit.py") },
+            @{ Prefix = (Join-Path $tmpDir "prototype_audit"); Exe = $pythonCommand; Args = @("docs/prototypes/prototype_audit.py", "--json") },
             @{ Prefix = (Join-Path $tmpDir "prototype_workbench_audit"); Exe = $pythonCommand; Args = @("docs/prototypes/action-log-workbench/prototype_audit.py") },
+            @{ Prefix = (Join-Path $tmpDir "prototype_audit_tests"); Exe = $pythonCommand; Args = @("-m", "unittest", "docs/prototypes/test_prototype_audit.py") },
             @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pythonCommand; Args = @("-m", "unittest", "scripts/test_check_fmt.py") }
         )
 
@@ -1768,6 +1770,7 @@ try {
             @{ Name = "documentation honesty check"; Prefix = (Join-Path $staticTmpDir "doc_honesty") },
             @{ Name = "prototype suite audit"; Prefix = (Join-Path $staticTmpDir "prototype_audit") },
             @{ Name = "action-log workbench prototype audit"; Prefix = (Join-Path $staticTmpDir "prototype_workbench_audit") },
+            @{ Name = "prototype audit unit tests"; Prefix = (Join-Path $staticTmpDir "prototype_audit_tests") },
             @{ Name = "cargo deny check"; Prefix = (Join-Path $staticTmpDir "deny") }
         )
         foreach ($bgStep in $bgSteps) {
@@ -2302,11 +2305,15 @@ try {
     }
     if (Test-StepEnabled "PrototypeAudit") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype suite audit" }
-        $localStaticSteps.Add(@{ Name = "prototype suite audit"; Key = "prototype_audit"; Weight = 1; Args = @("docs/prototypes/prototype_audit.py") })
+        $localStaticSteps.Add(@{ Name = "prototype suite audit"; Key = "prototype_audit"; Weight = 1; Args = @("docs/prototypes/prototype_audit.py", "--json") })
     }
     if (Test-StepEnabled "PrototypeWorkbenchAudit") {
         if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the action-log workbench prototype audit" }
         $localStaticSteps.Add(@{ Name = "action-log workbench prototype audit"; Key = "prototype_workbench_audit"; Weight = 1; Args = @("docs/prototypes/action-log-workbench/prototype_audit.py") })
+    }
+    if (Test-StepEnabled "PrototypeAuditTests") {
+        if (-not $localStaticPythonPurpose) { $localStaticPythonPurpose = "the prototype audit unit tests" }
+        $localStaticSteps.Add(@{ Name = "prototype audit unit tests"; Key = "prototype_audit_tests"; Weight = 1; Args = @("-m", "unittest", "docs/prototypes/test_prototype_audit.py") })
     }
     if ($localStaticSteps.Count -gt 0) {
         $pythonCommand = Resolve-PythonCommand $localStaticPythonPurpose

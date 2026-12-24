@@ -37,6 +37,7 @@ jobs:
       static_scripts: ${{ steps.scope.outputs.static_scripts }}
       conformance_static: ${{ steps.scope.outputs.conformance_static }}
       docs_static: ${{ steps.scope.outputs.docs_static }}
+      prototype_browser: ${{ steps.scope.outputs.prototype_browser }}
       actions: ${{ steps.scope.outputs.actions }}
       automation: ${{ steps.scope.outputs.automation }}
       m8_lab: ${{ steps.scope.outputs.m8_lab }}
@@ -135,6 +136,46 @@ jobs:
             exit 1
           fi
           python3 -m unittest "${m8_static_suites[@]}"
+          python3 docs/prototypes/prototype_audit.py --json
+          python3 docs/prototypes/action-log-workbench/prototype_audit.py
+          python3 -m unittest docs/prototypes/test_prototype_audit.py
+
+  linux_prototype_browser:
+    name: check (linux prototype browser)
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.prototype_browser == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_VERSION: "1.52.0"
+      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+      - name: Cache Playwright Chromium browser binaries
+        id: playwright_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
+      - name: Install pinned Playwright and Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install --disable-pip-version-check --no-input "playwright==${PLAYWRIGHT_VERSION}"
+          if [[ "${{ steps.playwright_cache.outputs.cache-hit }}" != "true" ]]; then
+            python3 -m playwright install --with-deps chromium
+          else
+            python3 -m playwright install-deps chromium
+          fi
+      - name: Run 1280x800 Playwright prototype suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 docs/prototypes/test_home_workbench.py
+          python3 docs/prototypes/test_conflict_resolver_keyboard.py
+          python3 docs/prototypes/action-log-workbench/test_workbench.py
 
   linux_docs_static:
     name: check (linux docs static)
@@ -1091,7 +1132,7 @@ jobs:
 
   linux:
     name: check (linux)
-    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
+    needs: [scope, linux_automation, linux_conformance_static, linux_docs_static, linux_prototype_browser, linux_build, linux_static, linux_secondary, linux_shard, linux_e5, linux_sign_action, linux_verify_proof_action, prune_target_caches_dry_run]
     if: always()
     runs-on: ${{ github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.runner || vars.ORD_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 10
@@ -1107,6 +1148,7 @@ jobs:
           SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
           SCOPE_CONFORMANCE_STATIC: ${{ needs.scope.outputs.conformance_static }}
           SCOPE_DOCS_STATIC: ${{ needs.scope.outputs.docs_static }}
+          SCOPE_PROTOTYPE_BROWSER: ${{ needs.scope.outputs.prototype_browser }}
           SCOPE_ACTIONS: ${{ needs.scope.outputs.actions }}
           SCOPE_AUTOMATION: ${{ needs.scope.outputs.automation }}
           SCOPE_M8_LAB: ${{ needs.scope.outputs.m8_lab }}
@@ -1120,6 +1162,7 @@ jobs:
           LINUX_AUTOMATION_RESULT: ${{ needs.linux_automation.result }}
           LINUX_CONFORMANCE_STATIC_RESULT: ${{ needs.linux_conformance_static.result }}
           LINUX_DOCS_STATIC_RESULT: ${{ needs.linux_docs_static.result }}
+          LINUX_PROTOTYPE_BROWSER_RESULT: ${{ needs.linux_prototype_browser.result }}
           LINUX_BUILD_RESULT: ${{ needs.linux_build.result }}
           LINUX_STATIC_RESULT: ${{ needs.linux_static.result }}
           LINUX_SECONDARY_RESULT: ${{ needs.linux_secondary.result }}
@@ -1129,10 +1172,11 @@ jobs:
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, docs_static=$SCOPE_DOCS_STATIC, prototype_browser=$SCOPE_PROTOTYPE_BROWSER, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, verify_proof_action=$SCOPE_VERIFY_PROOF_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_docs_static result: $LINUX_DOCS_STATIC_RESULT"
+          echo "linux_prototype_browser result: $LINUX_PROTOTYPE_BROWSER_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
           echo "linux_static result: $LINUX_STATIC_RESULT"
           echo "linux_secondary result: $LINUX_SECONDARY_RESULT"
@@ -1193,10 +1237,25 @@ jobs:
               verify_proof_action_ok=true
             fi
           fi
+          need_prototype_browser=false
+          if [[ "$SCOPE_PROTOTYPE_BROWSER" == "true" ]]; then
+            need_prototype_browser=true
+          fi
+          prototype_browser_ok=false
+          if [[ "$need_prototype_browser" == "true" ]]; then
+            if [[ "$LINUX_PROTOTYPE_BROWSER_RESULT" == "success" ]]; then
+              prototype_browser_ok=true
+            fi
+          else
+            if [[ "$LINUX_PROTOTYPE_BROWSER_RESULT" == "skipped" || "$LINUX_PROTOTYPE_BROWSER_RESULT" == "success" ]]; then
+              prototype_browser_ok=true
+            fi
+          fi
           if [[ "$SCOPE_SKIP" == "true" ]]; then
             if [[ ( "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ) &&
                   ( "$LINUX_CONFORMANCE_STATIC_RESULT" == "skipped" || "$LINUX_CONFORMANCE_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_DOCS_STATIC_RESULT" == "skipped" || "$LINUX_DOCS_STATIC_RESULT" == "success" ) &&
+                  ( "$LINUX_PROTOTYPE_BROWSER_RESULT" == "skipped" || "$LINUX_PROTOTYPE_BROWSER_RESULT" == "success" ) &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   ( "$LINUX_STATIC_RESULT" == "skipped" || "$LINUX_STATIC_RESULT" == "success" ) &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
@@ -1244,6 +1303,7 @@ jobs:
             if [[ "$linux_automation_ok" == "true" &&
                   "$linux_conformance_static_ok" == "true" &&
                   "$linux_docs_static_ok" == "true" &&
+                  "$prototype_browser_ok" == "true" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   "$linux_static_ok" == "true" &&
                   ( "$LINUX_SECONDARY_RESULT" == "skipped" || "$LINUX_SECONDARY_RESULT" == "success" ) &&
@@ -1263,6 +1323,9 @@ jobs:
             fi
             if [[ "$linux_docs_static_ok" != "true" ]]; then
               echo "linux_docs_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_DOCS_STATIC_RESULT, docs_static=$SCOPE_DOCS_STATIC)."
+            fi
+            if [[ "$prototype_browser_ok" != "true" ]]; then
+              echo "linux_prototype_browser failed, was cancelled, or did not complete (result=$LINUX_PROTOTYPE_BROWSER_RESULT, required=$need_prototype_browser)."
             fi
             if [[ "$linux_static_ok" != "true" ]]; then
               echo "linux_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
@@ -1316,6 +1379,10 @@ jobs:
           fi
           if [[ "$verify_proof_action_ok" != "true" ]]; then
             echo "linux_verify_proof_action failed, was cancelled, or did not complete (result=$LINUX_VERIFY_PROOF_ACTION_RESULT, required=$need_verify_proof_action)."
+            failed=1
+          fi
+          if [[ "$prototype_browser_ok" != "true" ]]; then
+            echo "linux_prototype_browser failed, was cancelled, or did not complete (result=$LINUX_PROTOTYPE_BROWSER_RESULT, required=$need_prototype_browser)."
             failed=1
           fi
           if [[ "$SCOPE_FAULT" == "true" || "$SCOPE_NO_DEFAULT" == "true" ]]; then

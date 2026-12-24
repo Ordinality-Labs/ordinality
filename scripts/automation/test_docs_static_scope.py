@@ -50,6 +50,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
         for mode in ("check", "codeql"):
             empty_out = self.classify_stdin("", mode=mode)
             self.assertEqual(empty_out["docs_static"], "true")
+            self.assertEqual(empty_out["prototype_browser"], "true")
             self.assertEqual(empty_out["rust"], "true")
 
         for docs_path in (
@@ -57,18 +58,31 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "CONTRIBUTING.md",
             "SECURITY.md",
             "docs/guides/integration-and-conflicts.md",
-            "docs/prototypes/index.html",
-            "docs/prototypes/prototype_audit.py",
-            "docs/prototypes/action-log-workbench/prototype_audit.py",
             "sidecars/sentry-telemetry/README.md",
         ):
             with self.subTest(docs_path=docs_path):
                 out = self.classify_stdin(f"{docs_path}\n", mode="check")
                 self.assertEqual(out["docs_static"], "true")
+                self.assertEqual(out["prototype_browser"], "false")
                 self.assertEqual(out["linux_rust"], "false")
                 self.assertEqual(out["rust"], "false")
                 self.assertEqual(out["static_scripts"], "false")
                 self.assertEqual(out["tier"], "docs")
+
+        for proto_path in (
+            "docs/prototypes/index.html",
+            "docs/prototypes/prototype_audit.py",
+            "docs/prototypes/action-log-workbench/prototype_audit.py",
+        ):
+            with self.subTest(proto_path=proto_path):
+                out = self.classify_stdin(f"{proto_path}\n", mode="check")
+                self.assertEqual(out["docs_static"], "true")
+                self.assertEqual(out["conformance_static"], "true")
+                self.assertEqual(out["prototype_browser"], "true")
+                self.assertEqual(out["linux_rust"], "false")
+                self.assertEqual(out["rust"], "false")
+                self.assertEqual(out["static_scripts"], "false")
+                self.assertEqual(out["tier"], "milestone-python")
 
         for audit_script in (
             "scripts/test_doc_honesty.py",
@@ -140,6 +154,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "SCOPE_STATIC_SCRIPTS": "false",
             "SCOPE_CONFORMANCE_STATIC": "false",
             "SCOPE_DOCS_STATIC": "true",
+            "SCOPE_PROTOTYPE_BROWSER": "false",
             "SCOPE_ACTIONS": "false",
             "SCOPE_SIGN_ACTION": "false",
             "SCOPE_FAULT": "false",
@@ -148,6 +163,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "LINUX_SECONDARY_LANES": "[]",
             "LINUX_AUTOMATION_RESULT": "success",
             "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+            "LINUX_PROTOTYPE_BROWSER_RESULT": "skipped",
             "LINUX_BUILD_RESULT": "skipped",
             "LINUX_STATIC_RESULT": "skipped",
             "LINUX_SECONDARY_RESULT": "skipped",
