@@ -265,7 +265,9 @@ fn positive_real_crash_matrix_covers_every_boundary_and_mints_only_evidence_perm
 // Feature: m4-server-core, Task 7.3: missing, duplicated and target-mismatched rows fail closed with exact matrix positions
 #[test]
 fn negative_missing_duplicate_and_target_mutants_fail_exactly() {
-    let mut missing = matrix_input();
+    let base = matrix_input();
+
+    let mut missing = base.clone();
     missing.rows.retain(|row| {
         !(row.write_class == RealCrashWriteClass::InitialCreate
             && row.stage == RealOsWriteStage::BeforeLock
@@ -275,20 +277,20 @@ fn negative_missing_duplicate_and_target_mutants_fail_exactly() {
     assert_eq!(error.kind, RealCrashMatrixErrorKind::MissingRow);
     assert_eq!(error.position, 0);
 
-    let mut duplicate = matrix_input();
+    let mut duplicate = base.clone();
     duplicate.rows[1] = duplicate.rows[0].clone();
     let error = verify_real_crash_matrix(&duplicate).expect_err("duplicate row refuses");
     assert_eq!(error.kind, RealCrashMatrixErrorKind::DuplicateRow);
     assert_eq!(error.position, 1);
 
-    let mut wrong_target = matrix_input();
+    let mut wrong_target = base.clone();
     wrong_target.rows[0].target_version = 1;
     let error = verify_real_crash_matrix(&wrong_target).expect_err("wrong target refuses");
     assert_eq!(error.kind, RealCrashMatrixErrorKind::TargetMismatch);
     assert_eq!(error.field, "target_version");
     assert_eq!(error.position, 0);
 
-    let mut wrong_schema = matrix_input();
+    let mut wrong_schema = base;
     wrong_schema.schema_version = "pqvcs/real-crash-matrix-evidence/v0".to_string();
     let error = verify_real_crash_matrix(&wrong_schema).expect_err("wrong schema refuses");
     assert_eq!(error.kind, RealCrashMatrixErrorKind::WrongSchemaVersion);
@@ -297,7 +299,9 @@ fn negative_missing_duplicate_and_target_mutants_fail_exactly() {
 // Feature: m4-server-core, Task 7.3: simulated or underpowered host facts cannot substitute for dm-flakey or real power-cut evidence
 #[test]
 fn negative_adapter_and_environment_substitutions_never_mint_permit() {
-    let mut torn_missing = matrix_input();
+    let base = matrix_input();
+
+    let mut torn_missing = base.clone();
     if let RealCrashLaneFacts::Simulation(facts) =
         &mut first_row_mut(&mut torn_missing, RealCrashLane::Simulation).facts
     {
@@ -307,7 +311,7 @@ fn negative_adapter_and_environment_substitutions_never_mint_permit() {
     assert_eq!(error.kind, RealCrashMatrixErrorKind::AdapterEvidenceMissing);
     assert_eq!(error.field, "simulation.crash_models");
 
-    let mut dm_missing = matrix_input();
+    let mut dm_missing = base.clone();
     if let RealCrashLaneFacts::DmFlakey(facts) =
         &mut first_row_mut(&mut dm_missing, RealCrashLane::DmFlakey).facts
     {
@@ -317,7 +321,7 @@ fn negative_adapter_and_environment_substitutions_never_mint_permit() {
     assert_eq!(error.kind, RealCrashMatrixErrorKind::AdapterEvidenceMissing);
     assert_eq!(error.field, "dm_flakey.target");
 
-    let mut dm_volatile = matrix_input();
+    let mut dm_volatile = base.clone();
     if let RealCrashLaneFacts::DmFlakey(facts) =
         &mut first_row_mut(&mut dm_volatile, RealCrashLane::DmFlakey).facts
     {
@@ -328,7 +332,7 @@ fn negative_adapter_and_environment_substitutions_never_mint_permit() {
     assert_eq!(error.kind, RealCrashMatrixErrorKind::AdapterEvidenceMissing);
     assert_eq!(error.field, "dm_flakey.durable_recovery_view");
 
-    let mut power_missing = matrix_input();
+    let mut power_missing = base.clone();
     if let RealCrashLaneFacts::PowerCut(facts) =
         &mut first_row_mut(&mut power_missing, RealCrashLane::PowerCut).facts
     {
@@ -339,7 +343,7 @@ fn negative_adapter_and_environment_substitutions_never_mint_permit() {
     assert_eq!(error.kind, RealCrashMatrixErrorKind::AdapterEvidenceMissing);
     assert_eq!(error.field, "power_cut.controls");
 
-    let mut power_same_boot = matrix_input();
+    let mut power_same_boot = base.clone();
     if let RealCrashLaneFacts::PowerCut(facts) =
         &mut first_row_mut(&mut power_same_boot, RealCrashLane::PowerCut).facts
     {
@@ -350,7 +354,7 @@ fn negative_adapter_and_environment_substitutions_never_mint_permit() {
     assert_eq!(error.kind, RealCrashMatrixErrorKind::AdapterEvidenceMissing);
     assert_eq!(error.field, "power_cut.controls");
 
-    let mut zero_digest = matrix_input();
+    let mut zero_digest = base.clone();
     if let RealCrashLaneFacts::PowerCut(facts) =
         &mut first_row_mut(&mut zero_digest, RealCrashLane::PowerCut).facts
     {
@@ -360,7 +364,7 @@ fn negative_adapter_and_environment_substitutions_never_mint_permit() {
     assert_eq!(error.kind, RealCrashMatrixErrorKind::MalformedInput);
     assert_eq!(error.field, "host.digests");
 
-    let mut mixed_simulation = matrix_input();
+    let mut mixed_simulation = base.clone();
     if let RealCrashLaneFacts::Simulation(facts) = &mut mixed_simulation.rows[1].facts {
         facts.fixture_digest = digest(11, 99);
     }
@@ -369,7 +373,7 @@ fn negative_adapter_and_environment_substitutions_never_mint_permit() {
     assert_eq!(error.kind, RealCrashMatrixErrorKind::EnvironmentMismatch);
     assert_eq!(error.field, "simulation.identity");
 
-    let mut copied_filesystem_pin = matrix_input();
+    let mut copied_filesystem_pin = base.clone();
     for row in &mut copied_filesystem_pin.rows {
         if let RealCrashLaneFacts::DmFlakey(facts) = &mut row.facts {
             if facts.host.filesystem == RealCrashFilesystem::Xfs {
@@ -382,7 +386,7 @@ fn negative_adapter_and_environment_substitutions_never_mint_permit() {
     assert_eq!(error.kind, RealCrashMatrixErrorKind::EnvironmentMismatch);
     assert_eq!(error.field, "host.filesystem_manifest_digest");
 
-    let mut inconsistent_scan = matrix_input();
+    let mut inconsistent_scan = base;
     inconsistent_scan.rows[0].read_only.after.logical_objects = 1;
     let error = verify_real_crash_matrix(&inconsistent_scan)
         .expect_err("scan inconsistent with recovered object refuses");
@@ -415,7 +419,8 @@ fn negative_inconsistent_real_host_identity_fails_exactly() {
 // Feature: m4-server-core, Task 7.3: torn, mixed or foreign recovered bytes are rejected by the task-6.3 oracle and leave evidence input unchanged
 #[test]
 fn negative_torn_or_foreign_recovered_bytes_fail_at_oracle_without_input_mutation() {
-    let mut input = matrix_input();
+    let base = matrix_input();
+    let mut input = base.clone();
     let before = input.clone();
     let row = input
         .rows
@@ -439,7 +444,7 @@ fn negative_torn_or_foreign_recovered_bytes_fail_at_oracle_without_input_mutatio
         RealOsFaultErrorKind::OracleVersionMismatch
     );
     assert_ne!(input, before);
-    let unchanged = matrix_input();
+    let unchanged = base;
     let before_unchanged = unchanged.clone();
     let _ = verify_real_crash_matrix(&unchanged).expect("positive matrix verifies");
     assert_eq!(unchanged, before_unchanged);
