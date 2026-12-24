@@ -6,7 +6,9 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use pqvcs_kernel::regular_file::{self, BoundedFile};
-use pqvcs_wire::change_proof::{self, ProofEnvelope, ProofRecord, RecordKind, PCC_MAX_BYTES};
+use pqvcs_wire_proofs::change_proof::{
+    self, ProofEnvelope, ProofRecord, RecordKind, PCC_MAX_BYTES,
+};
 
 use super::RunContext;
 use crate::display::escape;
@@ -393,7 +395,7 @@ fn render_styled(envelope: &ProofEnvelope, style: Style) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqvcs_wire::change_proof::{PccField, PccValue};
+    use pqvcs_wire_proofs::change_proof::{PccField, PccValue};
 
     fn record(kind: RecordKind, fields: &[(u64, PccValue)]) -> ProofRecord {
         ProofRecord {
@@ -410,7 +412,7 @@ mod tests {
 
     fn sample() -> ProofEnvelope {
         ProofEnvelope {
-            version: pqvcs_wire::change_proof::ProofVersion::V1,
+            version: pqvcs_wire_proofs::change_proof::ProofVersion::V1,
             records: vec![
                 record(
                     RecordKind::Header,
