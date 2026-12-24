@@ -114,7 +114,7 @@ impl ConfigDiagnostic {
 /// Generates a sanitized diagnostic bundle in Markdown or JSON.
 pub(crate) fn bugreport(args: &BugreportArgs, ctx: &RunContext) -> Result<(), CliError> {
     let mut extra_paths: Vec<PathBuf> = Vec::new();
-    let repo_diag = match Repo::open(ctx.repo_dir(), LockMode::Read) {
+    let repo_diag = match ctx.open_repo(LockMode::Read) {
         Ok(repo) => {
             extra_paths.push(repo.root().to_path_buf());
             extra_paths.push(repo.dir().to_path_buf());
