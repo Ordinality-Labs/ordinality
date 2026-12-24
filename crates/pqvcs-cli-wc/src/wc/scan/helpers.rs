@@ -8,15 +8,15 @@ use std::io;
 use std::path::Path;
 
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::{EntryKind, View};
+use pqvcs_kernel::history::View;
 
 use crate::wc::portable::Problem;
-use crate::wc::state::{Entry, PathState, WcRecord, WcState, WcStateDelta};
+use crate::wc::state::{WcRecord, WcState, WcStateDelta};
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::repo::Repo;
 
-use super::{os_bytes, Scan};
+use super::os_bytes;
 
 /// Something a Snapshot skipped or kept, named for the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,56 +264,4 @@ pub(super) fn finalize_state_delta(
         None
     };
     (save_state, state_delta)
-}
-
-impl Scan<'_> {
-    /// Restores entries and state records for unmaterialized, pending, or
-    /// unwritten-conflict paths that were not visited during the walk.
-    pub(super) fn add_back_unvisited_records(&mut self) {
-        let old_state = self.old_state;
-        for (idx, (path, rec)) in old_state.records.as_slice().iter().enumerate() {
-            if self.visited_records.get(idx).copied().unwrap_or(false) {
-                continue;
-            }
-            let keep = match &rec.state {
-                // Requirement 8.9.
-                PathState::Unmaterialized { entry, .. } => {
-                    let displaced = self.put_entry(path.clone(), entry.clone());
-                    if displaced || self.seen.contains(path) {
-                        self.warn(Warning::UnmaterializedKept { path: path.clone() });
-                    }
-                    true
-                }
-                // Not on disk at all: a Pending_Path's file gone missing is
-                // not a deletion to record (Requirement 8.12), and a conflict
-                // that Checkout wrote no file for is untouched (Requirement 8.10).
-                PathState::Pending {
-                    wanted: Some(w), ..
-                } if !self.seen.contains(path) => {
-                    self.put_entry(path.clone(), w.clone());
-                    true
-                }
-                PathState::ConflictWritten {
-                    conflict,
-                    written: None,
-                } if !self.seen.contains(path) => {
-                    let entry = Entry {
-                        kind: EntryKind::Conflict,
-                        target: conflict.clone(),
-                    };
-                    self.put_entry(path.clone(), entry);
-                    true
-                }
-                _ => false,
-            };
-            if keep {
-                let rec = WcRecord {
-                    mtime_ns: 0,
-                    fingerprint: None,
-                    ..rec.clone()
-                };
-                self.record_state_only(path, rec);
-            }
-        }
-    }
 }
