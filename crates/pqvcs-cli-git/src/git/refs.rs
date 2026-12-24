@@ -20,7 +20,7 @@ mod txn;
 
 #[cfg(test)]
 pub(crate) use barriers::file_sync_log;
-pub use barriers::flush_barriers;
+pub(crate) use barriers::flush_barriers;
 use barriers::{flush_transaction_dirs_scoped, BarrierSnapshot};
 pub(crate) use txn::can_unify_transaction;
 #[cfg(test)]
@@ -107,13 +107,6 @@ enum FastRead {
 enum HeadLink {
     Symbolic(Vec<u8>),
     Detached(GitId),
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 fn byte_lines(data: &[u8]) -> Vec<&[u8]> {
@@ -362,7 +355,7 @@ fn scan_loose_dir(
         {
             return Ok(false);
         }
-        Err(e) => return Err(io_err(dir, e)),
+        Err(e) => return Err(CliError::io(dir, e)),
     }
 
     let mut stack = vec![(dir.to_path_buf(), prefix.to_vec(), 0usize)];
@@ -377,15 +370,17 @@ fn scan_loose_dir(
             {
                 continue;
             }
-            Err(e) => return Err(io_err(&current_dir, e)),
+            Err(e) => return Err(CliError::io(current_dir.as_path(), e)),
         };
         for entry in entries {
             if !budget.take_entry() {
                 return Ok(true);
             }
-            let entry = entry.map_err(|e| io_err(&current_dir, e))?;
+            let entry = entry.map_err(|e| CliError::io(current_dir.as_path(), e))?;
             let path = entry.path();
-            let file_type = entry.file_type().map_err(|e| io_err(&path, e))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|e| CliError::io(path.as_path(), e))?;
             let os = entry.file_name();
             let Some(name) = os_bytes(&os) else {
                 return Ok(true);
@@ -415,7 +410,7 @@ fn scan_loose_dir(
                     Ok(BoundedFile::TooLarge) => {
                         return Err(CliError::GitData("Git loose ref exceeds size limit"));
                     }
-                    Err(e) => return Err(io_err(&path, e)),
+                    Err(e) => return Err(CliError::io(path.as_path(), e)),
                 };
                 if data.starts_with(b"ref:") {
                     return Ok(true);
@@ -488,7 +483,7 @@ fn scan_loose_tags(
         {
             false
         }
-        Err(e) => return Err(io_err(&dir, e)),
+        Err(e) => return Err(CliError::io(dir.as_path(), e)),
     };
 
     let has_packed_tags = refs
@@ -521,15 +516,17 @@ fn scan_loose_tags(
                 {
                     continue;
                 }
-                Err(e) => return Err(io_err(&current_dir, e)),
+                Err(e) => return Err(CliError::io(current_dir.as_path(), e)),
             };
             for entry in entries {
                 if !budget.take_entry() {
                     return Ok(true);
                 }
-                let entry = entry.map_err(|e| io_err(&current_dir, e))?;
+                let entry = entry.map_err(|e| CliError::io(current_dir.as_path(), e))?;
                 let path = entry.path();
-                let file_type = entry.file_type().map_err(|e| io_err(&path, e))?;
+                let file_type = entry
+                    .file_type()
+                    .map_err(|e| CliError::io(path.as_path(), e))?;
                 let os = entry.file_name();
                 let Some(name) = os_bytes(&os) else {
                     return Ok(true);
@@ -559,7 +556,7 @@ fn scan_loose_tags(
                         Ok(BoundedFile::TooLarge) => {
                             return Err(CliError::GitData("Git loose ref exceeds size limit"));
                         }
-                        Err(e) => return Err(io_err(&path, e)),
+                        Err(e) => return Err(CliError::io(path.as_path(), e)),
                     };
                     if data.starts_with(b"ref:") {
                         return Ok(true);
@@ -777,7 +774,7 @@ fn read_files_state_with_limits(
             return Err(CliError::GitData("Git packed-refs is not a regular file"));
         }
         Ok(BoundedFile::TooLarge) => return Ok(FastRead::Fallback),
-        Err(e) => return Err(io_err(&packed_path, e)),
+        Err(e) => return Err(CliError::io(packed_path.as_path(), e)),
     };
     let mut folded_keys = if ignorecase {
         let mut map: BTreeMap<Vec<u8>, Vec<Vec<u8>>> = BTreeMap::new();
@@ -811,7 +808,7 @@ fn read_files_state_with_limits(
         Ok(BoundedFile::TooLarge) => {
             return Err(CliError::GitData("Git HEAD exceeds size limit"));
         }
-        Err(e) => return Err(io_err(&head_path, e)),
+        Err(e) => return Err(CliError::io(head_path.as_path(), e)),
     };
     let Some(head) = parse_files_head(&head_data, format, &refs, ignorecase) else {
         return Ok(FastRead::Fallback);
@@ -975,7 +972,7 @@ fn read_files_managed_ref(
             Err(CliError::GitData("Git loose ref is not a regular file"))
         }
         Ok(BoundedFile::TooLarge) => Err(CliError::GitData("Git loose ref exceeds size limit")),
-        Err(e) => Err(io_err(&path, e)),
+        Err(e) => Err(CliError::io(path.as_path(), e)),
     }
 }
 
@@ -1102,7 +1099,7 @@ fn read_files_head_link(git_dir: &Path) -> Result<HeadLink, CliError> {
         Ok(BoundedFile::TooLarge) => {
             return Err(CliError::GitData("Git HEAD exceeds size limit"));
         }
-        Err(e) => return Err(io_err(&path, e)),
+        Err(e) => return Err(CliError::io(path.as_path(), e)),
     };
     parse_head_file(&data)
 }
@@ -1243,11 +1240,11 @@ fn exact_loose_ref_spelling(git_dir: &Path, name: &[u8]) -> Result<bool, CliErro
             {
                 return Ok(false);
             }
-            Err(e) => return Err(io_err(&dir, e)),
+            Err(e) => return Err(CliError::io(dir.as_path(), e)),
         };
         let mut found = false;
         for entry in entries {
-            let entry = entry.map_err(|e| io_err(&dir, e))?;
+            let entry = entry.map_err(|e| CliError::io(dir.as_path(), e))?;
             if os_bytes(&entry.file_name()).as_deref() == Some(component) {
                 found = true;
                 break;
@@ -1287,7 +1284,7 @@ fn files_ref_present(git_dir: &Path, name: &[u8], ignorecase: bool) -> Result<bo
         {
             Ok(false)
         }
-        Err(e) => Err(io_err(&path, e)),
+        Err(e) => Err(CliError::io(path.as_path(), e)),
     }
 }
 

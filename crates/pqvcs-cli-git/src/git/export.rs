@@ -99,6 +99,7 @@ pub(crate) fn export_with_config(
         resolved: HashMap::new(),
         written: HashMap::new(),
         commits: Vec::new(),
+        warnings: Vec::new(),
     };
     for revision in wc
         .parents
@@ -127,6 +128,9 @@ pub(crate) fn export_with_config(
         }
     }
     exporter.objects.writer.flush()?;
+    report
+        .warnings
+        .extend(std::mem::take(&mut exporter.warnings));
     report.commits = std::mem::take(&mut exporter.commits);
     drop(exporter);
     batch.finish()?;
@@ -186,6 +190,7 @@ struct Exporter<'a, S: SignerProvider + ?Sized> {
     resolved: Resolved,
     written: HashMap<GitId, usize>,
     commits: Vec<ExportedCommit>,
+    warnings: Vec<String>,
 }
 
 impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
@@ -326,6 +331,13 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
         );
         let tree = trees.directory(b"", Some(&change.tree), parent, foreign)?;
         let kept = trees.kept;
+        for path in trees.omitted_conflicts {
+            self.warnings.push(format!(
+                "omitted unmaterializable conflict at {} in revision {} during Git export; resolve the conflict in Ordinality and run 'ord git sync'",
+                escape(&path),
+                hex::encode(revision.digest()),
+            ));
+        }
         let (body, boundary_parents) = if let Some(old) = old {
             self.rebuild_body(old, &tree, &change.parents, &parents)?
         } else {
@@ -605,6 +617,7 @@ struct TreeBuilder<'a, 'repo> {
     scratch: &'a mut AttributeScratch,
     inherited: &'a [ForeignEntry],
     kept: Vec<ForeignEntry>,
+    omitted_conflicts: Vec<Vec<u8>>,
     pending_clean: Vec<PendingClean>,
     pending_trees: Vec<Vec<DeferredEntry>>,
 }
@@ -635,6 +648,7 @@ impl<'a, 'repo> TreeBuilder<'a, 'repo> {
             scratch,
             inherited,
             kept: Vec::new(),
+            omitted_conflicts: Vec::new(),
             pending_clean: Vec::new(),
             pending_trees: Vec::new(),
         }
@@ -1070,6 +1084,7 @@ impl TreeBuilder<'_, '_> {
                 let conflict = MultiConflict::decode_any(&raw)
                     .map_err(|e| CliError::from(KernelError::from(e)))?;
                 let Some(bytes) = conflict::render_multi(store, &conflict)? else {
+                    self.omitted_conflicts.push(path.to_vec());
                     return Ok(LeafOutcome::Omit);
                 };
                 bytes
@@ -1249,15 +1264,7 @@ fn plan_refs(
         };
         desired_refs.insert(name, target);
     }
-    if matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase {
-        filter_case_colliding_refs(&mut desired_refs, report);
-        for (name, target) in &mut branches {
-            if desired_refs.get(name).is_none_or(Option::is_none) {
-                *target = None;
-            }
-        }
-    }
-    let mut candidates: BTreeSet<_> = report
+    let candidates: BTreeSet<_> = report
         .observed
         .refs
         .keys()
@@ -1267,6 +1274,16 @@ fn plan_refs(
         })
         .cloned()
         .collect();
+    let deletions = repository_deletion_intent(repo, idx, mapping, &candidates)?;
+    let ignorecase = matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase;
+    if ignorecase {
+        filter_case_colliding_refs(&mut desired_refs, &deletions, report);
+        for (name, target) in &mut branches {
+            if desired_refs.get(name).is_none_or(Option::is_none) {
+                *target = None;
+            }
+        }
+    }
     let mut updates = Vec::new();
     for (name, target) in &desired_refs {
         if let Some(git) = target {
@@ -1281,15 +1298,13 @@ fn plan_refs(
             }
         }
     }
-    for name in repository_deletion_intent(repo, idx, mapping, &candidates)? {
-        if candidates.remove(&name) {
-            let old = report.observed.raw_ref_oid(&name).cloned();
-            updates.push(RefUpdate {
-                name,
-                old,
-                new: None,
-            });
-        }
+    for name in deletions {
+        let old = report.observed.raw_ref_oid(&name).cloned();
+        updates.push(RefUpdate {
+            name,
+            old,
+            new: None,
+        });
     }
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     report.updates = updates;
@@ -1300,7 +1315,13 @@ fn plan_refs(
         ),
         Some(revision) => match planned(resolved, revision)? {
             Ok(git) => (
-                Some(target_head(&report.observed, mapping, &branches, git)),
+                Some(target_head(
+                    &report.observed,
+                    mapping,
+                    &branches,
+                    git,
+                    ignorecase,
+                )),
                 Some(git.clone()),
             ),
             Err(reason) => {

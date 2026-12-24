@@ -849,13 +849,6 @@ mod tests {
         }
     }
 
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn ctx() -> Ctx {
         Ctx {
             domain: DOMAIN,
@@ -893,16 +886,16 @@ mod tests {
     fn conflict() -> MergeConflict {
         MergeConflict {
             ctx: ctx(),
-            main: id(0x20),
-            source: id(0x21),
-            bases: vec![id(0x30)],
+            main: TypedId::sha384_filled(0x20),
+            source: TypedId::sha384_filled(0x21),
+            bases: vec![TypedId::sha384_filled(0x30)],
             path: PATH.to_vec(),
             terms: vec![
                 term(ConflictSide::Base, 1, ConflictMode::Blob, 0x41),
                 term(ConflictSide::Main, 0, ConflictMode::Executable, 0x42),
                 term(ConflictSide::Source, 0, ConflictMode::Symlink, 0x43),
             ],
-            policy: id(0x77),
+            policy: TypedId::sha384_filled(0x77),
         }
     }
 
@@ -929,12 +922,12 @@ mod tests {
     fn expected() -> ResolutionPrestate {
         ResolutionPrestate {
             ctx: resolution_ctx(),
-            main: id(0x20),
-            source: id(0x21),
-            bases: vec![id(0x30)],
+            main: TypedId::sha384_filled(0x20),
+            source: TypedId::sha384_filled(0x21),
+            bases: vec![TypedId::sha384_filled(0x30)],
             terms: conflict().terms,
             path: PATH.to_vec(),
-            policy: id(0x77),
+            policy: TypedId::sha384_filled(0x77),
             chosen_mode: MergeMode::Blob,
             chosen_object_digest: vec![0x55; 48],
             window: AcceptanceWindow {
@@ -1138,10 +1131,10 @@ mod tests {
         };
         let shape = RemoteConflictShape {
             ctx: ctx(),
-            main: id(0x20),
-            source: id(0x21),
-            bases: vec![id(0x30)],
-            policy: id(0x77),
+            main: TypedId::sha384_filled(0x20),
+            source: TypedId::sha384_filled(0x21),
+            bases: vec![TypedId::sha384_filled(0x30)],
+            policy: TypedId::sha384_filled(0x77),
         };
         let records = remote_conflicts_from_merge(&conflicts, &shape);
         assert_eq!(records.len(), 1);
@@ -1192,7 +1185,7 @@ mod tests {
     #[test]
     fn multiple_bases_remain_structured_remote_sidecar() {
         let mut object = conflict();
-        object.bases = vec![id(0x30), id(0x31)];
+        object.bases = vec![TypedId::sha384_filled(0x30), TypedId::sha384_filled(0x31)];
         object
             .terms
             .insert(1, term(ConflictSide::Base, 2, ConflictMode::Blob, 0x44));
@@ -1376,7 +1369,7 @@ mod tests {
         let remote = retained();
         let resolution = resolution(PATH);
         let mut expected = expected();
-        expected.bases = vec![id(0x31)];
+        expected.bases = vec![TypedId::sha384_filled(0x31)];
         let resolver = resolver();
         let policy = authorizing_policy();
         let profiles = ProfileSet::all();
@@ -1402,9 +1395,9 @@ mod tests {
         for mutate in [0u8, 1] {
             let mut expected = expected();
             if mutate == 0 {
-                expected.main = id(0x22);
+                expected.main = TypedId::sha384_filled(0x22);
             } else {
-                expected.policy = id(0x78);
+                expected.policy = TypedId::sha384_filled(0x78);
             }
             let error = authorize_resolution(input(
                 &remote,
@@ -1443,7 +1436,7 @@ mod tests {
         for mutate in [0u8, 1] {
             let mut expected = expected();
             if mutate == 0 {
-                expected.source = id(0x22);
+                expected.source = TypedId::sha384_filled(0x22);
             } else {
                 expected.terms.first_mut().unwrap().object_digest = vec![0x99; 48];
             }
@@ -1818,7 +1811,7 @@ mod tests {
     #[test]
     fn multi_base_remote_conflict_can_still_be_resolved_exactly() {
         let mut object = conflict();
-        object.bases = vec![id(0x30), id(0x31)];
+        object.bases = vec![TypedId::sha384_filled(0x30), TypedId::sha384_filled(0x31)];
         object.terms.insert(
             1,
             term(ConflictSide::Base, 2, ConflictMode::AbsentOrEmpty, 0),
@@ -1832,7 +1825,7 @@ mod tests {
         let mut resolution = resolution(PATH);
         resolution.conflict = resolution_id(remote.fingerprint());
         let mut expected = expected();
-        expected.bases = vec![id(0x30), id(0x31)];
+        expected.bases = vec![TypedId::sha384_filled(0x30), TypedId::sha384_filled(0x31)];
         expected.terms = remote.conflict().terms.clone();
         let resolver = resolver();
         let policy = authorizing_policy();
@@ -1879,10 +1872,10 @@ mod tests {
             assert_eq!(conflicts.conflicts()[0].path, path);
             let shape = RemoteConflictShape {
                 ctx: ctx(),
-                main: id(0x20),
-                source: id(0x21),
-                bases: vec![id(0x30)],
-                policy: id(0x77),
+                main: TypedId::sha384_filled(0x20),
+                source: TypedId::sha384_filled(0x21),
+                bases: vec![TypedId::sha384_filled(0x30)],
+                policy: TypedId::sha384_filled(0x77),
             };
             let error = retain_merge_conflicts(&conflicts, &shape, HashAlg::Sha384, &NativeHash)
                 .unwrap_err();

@@ -2,14 +2,15 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Linux and macOS counterpart of scripts/check.ps1; keep the two
 # in step. Usage (from anywhere):
-#   scripts/check.sh [--compile-only] [features]
-#   scripts/check.sh --worker <nextest args...>
+#   scripts/check.sh [--with-debuginfo] [--compile-only] [features]
+#   scripts/check.sh [--with-debuginfo] --worker <nextest args...>
 #   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-static [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--archive-file <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
+#   --with-debuginfo opt back into line-tables-only debuginfo (overrides default debug=0)
 #   --worker         local static checks plus targeted tests, not full CI
 #   --ci-build       build the full workspace nextest archive at --archive-file, optional precomputed list at --test-list-json, optional precomputed firewall graph at --firewall-graph-json, run doctests, and build the qualification and E5 adapters
 #   --ci-static      run Linux CI static checks, hosted-client unit tests, experiment-2 selftest, signing action tests, and cargo-deny
@@ -33,6 +34,7 @@ resolve_path() {
 }
 
 compile_only=
+with_debuginfo=
 worker_tests=()
 ci_build=
 ci_static=
@@ -45,6 +47,11 @@ evidence_dir=
 active_units_file=
 active_units_file_set=0
 positional=()
+
+while [[ "${1:-}" = --with-debuginfo ]]; do
+    with_debuginfo=1
+    shift
+done
 
 if [[ "${1:-}" = --worker ]]; then
     shift
@@ -60,6 +67,10 @@ else
             --worker)
                 echo "--worker cannot be combined with other mode flags." >&2
                 exit 2
+                ;;
+            --with-debuginfo)
+                with_debuginfo=1
+                shift
                 ;;
             --compile-only)
                 compile_only=1
@@ -284,6 +295,18 @@ fi
 # shellcheck source=scripts/cargo-env.sh
 . "./scripts/cargo-env.sh"
 
+if [[ -n "$with_debuginfo" ]]; then
+    export CARGO_PROFILE_DEV_DEBUG="line-tables-only"
+    export CARGO_PROFILE_TEST_DEBUG="line-tables-only"
+else
+    if [[ -z "${CARGO_PROFILE_DEV_DEBUG:-}" ]]; then
+        export CARGO_PROFILE_DEV_DEBUG=0
+    fi
+    if [[ -z "${CARGO_PROFILE_TEST_DEBUG:-}" ]]; then
+        export CARGO_PROFILE_TEST_DEBUG=0
+    fi
+fi
+
 if [[ -n "${CI:-}" ]]; then
     nextest+=(--profile ci)
 fi
@@ -389,10 +412,22 @@ kill_pid_tree() {
     if [[ -z "$pid" ]]; then
         return 0
     fi
-    if command -v pkill >/dev/null 2>&1; then
+    kill -STOP "$pid" 2>/dev/null || true
+    local children=() child
+    if command -v pgrep >/dev/null 2>&1; then
+        while IFS= read -r child; do
+            if [[ -n "$child" ]]; then
+                children+=("$child")
+            fi
+        done < <(pgrep -P "$pid" 2>/dev/null || true)
+    elif command -v pkill >/dev/null 2>&1; then
         pkill -P "$pid" 2>/dev/null || true
     fi
     kill "$pid" 2>/dev/null || true
+    kill -CONT "$pid" 2>/dev/null || true
+    for child in "${children[@]+"${children[@]}"}"; do
+        kill_pid_tree "$child"
+    done
     wait "$pid" 2>/dev/null || true
 }
 
@@ -774,12 +809,26 @@ if [[ -n "$ci_build" ]]; then
         exit 1
     fi
     mkdir -p "$(dirname "$archive_file")"
+    ci_build_tmp=""
+    firewall_graph_pid=""
+    if [[ -n "$firewall_graph_json" ]]; then
+        ci_build_tmp_base="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+        ci_build_tmp="$(mktemp -d "${ci_build_tmp_base%/}/ord-ci-build-XXXXXX")"
+        cleanup_ci_build() {
+            if [[ -n "${firewall_graph_pid:-}" ]]; then
+                kill_pid_tree "$firewall_graph_pid"
+            fi
+            if [[ -n "${ci_build_tmp:-}" ]]; then
+                rm -rf "$ci_build_tmp"
+            fi
+        }
+        trap cleanup_ci_build EXIT INT TERM
+        run_bg_step "$ci_build_tmp/firewall_graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json" &
+        firewall_graph_pid=$!
+    fi
     step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
-    fi
-    if [[ -n "$firewall_graph_json" ]]; then
-        step "generate precomputed firewall graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json"
     fi
     if [[ -n "$active_units_file" ]]; then
         record_cargo_json_units "record active Cargo units (workspace)" cargo test --locked --no-run --message-format=json-render-diagnostics --workspace ${feature_args[@]+"${feature_args[@]}"}
@@ -789,6 +838,15 @@ if [[ -n "$ci_build" ]]; then
         record_cargo_json_units "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
     else
         step "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
+    fi
+    if [[ -n "$firewall_graph_json" ]]; then
+        wait "$firewall_graph_pid" 2>/dev/null || true
+        firewall_graph_pid=""
+        fg_rc=0
+        flush_bg_step "generate precomputed firewall graph" "$ci_build_tmp/firewall_graph" || fg_rc=$?
+        if [[ "$fg_rc" -ne 0 ]]; then
+            exit "$fg_rc"
+        fi
     fi
     printf '\033[32mLinux CI build checks passed.\033[0m\n'
     exit 0
@@ -853,7 +911,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" --metadata-path "$static_metadata_json" .
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m5" "$python" -m unittest discover -s docs/m5 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m6" "$python" -m unittest discover -s docs/m6 -p 'test_*.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/naming-guard.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
@@ -1177,7 +1235,7 @@ if (( ${#worker_tests[@]} )); then
         if [[ "$worker_scoped" -eq 1 ]]; then
             run_bg_step "$worker_tmp/fmt" "$python" scripts/check_fmt.py "${worker_existing_files[@]}" &
             worker_pids+=("$!")
-            run_bg_step "$worker_tmp/legacy_names" "$python" scripts/check-legacy-names.py "${worker_existing_files[@]}" &
+            run_bg_step "$worker_tmp/legacy_names" "$python" scripts/naming-guard.py "${worker_existing_files[@]}" &
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py "${worker_existing_files[@]}" &
             worker_pids+=("$!")
@@ -1194,7 +1252,7 @@ if (( ${#worker_tests[@]} )); then
         else
             run_bg_step "$worker_tmp/fmt" "$python" scripts/check_fmt.py &
             worker_pids+=("$!")
-            run_bg_step "$worker_tmp/legacy_names" "$python" scripts/check-legacy-names.py &
+            run_bg_step "$worker_tmp/legacy_names" "$python" scripts/naming-guard.py &
             worker_pids+=("$!")
             run_bg_step "$worker_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py &
             worker_pids+=("$!")
@@ -1294,7 +1352,7 @@ local_static_jobs="$(bg_job_limit)"
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/firewall" "$firewall_bin" --metadata-path "$local_static_metadata_json" .
     if [[ -z "$compile_only" ]]; then
-        bg_pool_launch "$local_static_jobs" "$local_static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
+        bg_pool_launch "$local_static_jobs" "$local_static_tmp/legacy_names" "$python" scripts/naming-guard.py
         bg_pool_launch "$local_static_jobs" "$local_static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
     fi
     bg_pool_launch "$local_static_jobs" "$local_static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
