@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="has-sticky-header">
 <head>
   <meta charset="utf-8">
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
@@ -286,6 +286,16 @@
         var h = mobileMenu.classList.contains('hidden');
         mobileMenu.classList.toggle('hidden', !h);
         menuBtn.setAttribute('aria-expanded', h ? 'true' : 'false');
+      });
+      document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape' && !mobileMenu.classList.contains('hidden')) {
+          var focusInMenu = mobileMenu.contains(document.activeElement);
+          mobileMenu.classList.add('hidden');
+          menuBtn.setAttribute('aria-expanded', 'false');
+          if (focusInMenu) {
+            menuBtn.focus();
+          }
+        }
       });
     }
     var stageCopy = {
