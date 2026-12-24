@@ -1,4 +1,4 @@
-"""Shared fixture and subprocess helpers for Git hook regression tests."""
+"""Shared filesystem, git, and hook-template helpers for test_githooks.py."""
 
 from __future__ import annotations
 
@@ -8,14 +8,6 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-ZERO_OID = "0" * 40
-PINNED_SHA = "a" * 40
-NOREPLY_EMAIL = "12345+hook-test@users.noreply.github.com"
-BAD_EMAIL = "hook-test@example.invalid"
-BAD_LINUX_HOME = "/" + "home" + "/" + "jdoe/work"
-LEGACY_WORD = "s" + "or"
-LEGACY_DOT = "." + LEGACY_WORD
-LEGACY_BRAND = "successor-" + "ordinal"
 
 
 def write_executable(path: Path, content: str) -> None:
