@@ -1,0 +1,36 @@
+//! `pqvcs-cli-runtime`: shared zero-git runtime primitives for `pqvcs-cli`
+//! (`json`, `term`, `trust`, `op_resolve`, `run_context`).
+
+// No panics on input data (Requirements 1.2, 18.2). Tests may unwrap and index.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented
+    )
+)]
+#![deny(unsafe_code)]
+#![warn(missing_docs, missing_debug_implementations)]
+
+mod console;
+pub mod json;
+pub mod op_resolve;
+pub mod run_context;
+pub mod term;
+pub mod trust;
+
+pub use run_context::RunContext;
+
+pub(crate) use pqvcs_cli_core::display;
+pub(crate) use pqvcs_cli_core::env;
+pub(crate) use pqvcs_cli_core::error;
+pub(crate) use pqvcs_cli_core::executable;
+pub(crate) use pqvcs_cli_core::helpers;
+pub(crate) use pqvcs_cli_core::ops;
+pub(crate) use pqvcs_cli_core::repo;
+pub(crate) use pqvcs_cli_core::CliError;

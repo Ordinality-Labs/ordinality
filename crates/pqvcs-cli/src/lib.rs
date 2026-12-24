@@ -1,9 +1,9 @@
 //! `pqvcs-cli`: the `ord` command, M2's local daily driver.
 //!
-//! One module per concern, so each later task edits only its own files:
-//! `main.rs` parses the arguments and dispatches to one function per command
-//! in [`commands`]. Every hash, key and signature operation goes through
-//! `pqvcs-kernel` (Requirement 1.7).
+//! Thin dispatch and `pub use` facade over the parallel CLI domain crates:
+//! `pqvcs-cli-runtime`, `pqvcs-cli-hosted`, `pqvcs-cli-engine`,
+//! `pqvcs-cli-proof`, `pqvcs-cli-rehearse`, `pqvcs-cli-agent`,
+//! `pqvcs-cli-inspect`, and `pqvcs-cli-mutate`.
 
 // No panics on input data (Requirements 1.2, 18.2). Tests may unwrap and index.
 #![cfg_attr(
@@ -23,39 +23,34 @@
 
 mod cli;
 pub mod commands;
-mod console;
-pub(crate) mod diff_search;
-pub mod json;
-pub(crate) mod op_resolve;
-pub mod proof;
-pub(crate) mod rehearse;
-pub mod revset;
-mod signal;
-pub(crate) mod term;
-pub(crate) mod trust;
-pub mod wc;
 
 pub use pqvcs_cli_core::display;
-pub(crate) use pqvcs_cli_core::env;
 pub use pqvcs_cli_core::error;
-pub(crate) use pqvcs_cli_core::executable;
-pub(crate) use pqvcs_cli_core::helpers;
 pub use pqvcs_cli_core::keys;
 pub use pqvcs_cli_core::ops;
 pub use pqvcs_cli_core::prefs;
-pub(crate) use pqvcs_cli_core::protected_compose;
 pub use pqvcs_cli_core::repo;
-pub(crate) use pqvcs_cli_core::temp_name;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_core::test_env;
 #[cfg(any(test, debug_assertions))]
 pub use pqvcs_cli_core::test_tmp;
-pub(crate) use pqvcs_cli_core::tree_path;
-pub use pqvcs_cli_git::git;
-pub(crate) use pqvcs_cli_git::{bridge_context, hooks};
-
-pub use cli::run_binary;
 pub use pqvcs_cli_core::CliError;
 
-#[cfg(all(test, unix))]
-pub(crate) use pqvcs_cli_core::mkfifo_for_test;
+pub use pqvcs_cli_git::git;
+
+pub use pqvcs_cli_runtime::json;
+pub use pqvcs_cli_runtime::term;
+pub use pqvcs_cli_runtime::trust;
+
+pub use pqvcs_cli_engine::proof;
+pub use pqvcs_cli_engine::revset;
+pub use pqvcs_cli_engine::wc;
+
+pub use cli::run_binary;
+
+/// Registers the `pqvcs-cli-agent` dead-run cleanup callback in `pqvcs-cli-engine`.
+pub(crate) fn ensure_dead_run_closer_registered() {
+    pqvcs_cli_engine::commands::register_dead_run_closer(
+        pqvcs_cli_agent::commands::close_dead_runs_hook,
+    );
+}

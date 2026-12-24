@@ -1,0 +1,36 @@
+[package]
+name = "pqvcs-cli-hosted"
+description = "Local-only hosted enrollment pins, signed policies, and sync gate commands for pqvcs-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+# Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
+# --no-default-features gives the Interim_Build (interim algorithm ID).
+default = [
+    "mldsa-context",
+    "pqvcs-cli-runtime/default",
+    "pqvcs-cli-core/default",
+    "pqvcs-kernel/default",
+]
+mldsa-context = [
+    "pqvcs-cli-runtime/mldsa-context",
+    "pqvcs-cli-core/mldsa-context",
+    "pqvcs-kernel/mldsa-context",
+]
+
+[dependencies]
+pqvcs-cli-runtime = { path = "../pqvcs-cli-runtime", default-features = false }
+pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-wire.workspace = true
+clap.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+pqvcs-dev-feature-unify.workspace = true

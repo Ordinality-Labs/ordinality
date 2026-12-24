@@ -63,6 +63,14 @@ default = [
     "pqvcs-cli-core/default",
     "pqvcs-cli-wc/default",
     "pqvcs-cli-git/default",
+    "pqvcs-cli-runtime/default",
+    "pqvcs-cli-hosted/default",
+    "pqvcs-cli-engine/default",
+    "pqvcs-cli-proof/default",
+    "pqvcs-cli-rehearse/default",
+    "pqvcs-cli-agent/default",
+    "pqvcs-cli-inspect/default",
+    "pqvcs-cli-mutate/default",
     "pqvcs-kernel/default",
     "pqvcs-keystore/default",
 ]
@@ -70,13 +78,30 @@ mldsa-context = [
     "pqvcs-cli-core/mldsa-context",
     "pqvcs-cli-wc/mldsa-context",
     "pqvcs-cli-git/mldsa-context",
+    "pqvcs-cli-runtime/mldsa-context",
+    "pqvcs-cli-hosted/mldsa-context",
+    "pqvcs-cli-engine/mldsa-context",
+    "pqvcs-cli-proof/mldsa-context",
+    "pqvcs-cli-rehearse/mldsa-context",
+    "pqvcs-cli-agent/mldsa-context",
+    "pqvcs-cli-inspect/mldsa-context",
+    "pqvcs-cli-mutate/mldsa-context",
     "pqvcs-kernel/mldsa-context",
     "pqvcs-keystore/mldsa-context",
 ]
 # Test-only hooks that stop a Checkout or an export at chosen points
 # (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
 # Experiment 2 uses. Off by default; never in a release build.
-fault-injection = ["pqvcs-cli-wc/fault-injection", "pqvcs-cli-git/fault-injection"]
+fault-injection = [
+    "pqvcs-cli-wc/fault-injection",
+    "pqvcs-cli-git/fault-injection",
+    "pqvcs-cli-engine/fault-injection",
+    "pqvcs-cli-proof/fault-injection",
+    "pqvcs-cli-rehearse/fault-injection",
+    "pqvcs-cli-agent/fault-injection",
+    "pqvcs-cli-inspect/fault-injection",
+    "pqvcs-cli-mutate/fault-injection",
+]
 
 [dependencies]
 # Lower-level domain crates with features forwarded as above so leaf command
@@ -84,6 +109,14 @@ fault-injection = ["pqvcs-cli-wc/fault-injection", "pqvcs-cli-git/fault-injectio
 pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
 pqvcs-cli-wc = { path = "../pqvcs-cli-wc", default-features = false }
 pqvcs-cli-git = { path = "../pqvcs-cli-git", default-features = false }
+pqvcs-cli-runtime = { path = "../pqvcs-cli-runtime", default-features = false }
+pqvcs-cli-hosted = { path = "../pqvcs-cli-hosted", default-features = false }
+pqvcs-cli-engine = { path = "../pqvcs-cli-engine", default-features = false }
+pqvcs-cli-proof = { path = "../pqvcs-cli-proof", default-features = false }
+pqvcs-cli-rehearse = { path = "../pqvcs-cli-rehearse", default-features = false }
+pqvcs-cli-agent = { path = "../pqvcs-cli-agent", default-features = false }
+pqvcs-cli-inspect = { path = "../pqvcs-cli-inspect", default-features = false }
+pqvcs-cli-mutate = { path = "../pqvcs-cli-mutate", default-features = false }
 # A path dependency, not the workspace entry: that one keeps the kernel's
 # default features on for pqvcs-bench, and this crate must be able to turn
 # mldsa-context off.
@@ -92,16 +125,11 @@ pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
 pqvcs-wire.workspace = true
 clap.workspace = true
-getrandom.workspace = true
 hex.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-libc.workspace = true
 rustix = { workspace = true, features = ["fs", "process"] }
-
-[target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
 
 [dev-dependencies]
 pqvcs-dev-feature-unify.workspace = true

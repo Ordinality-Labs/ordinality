@@ -701,6 +701,13 @@ license = "Apache-2.0"
 features = ["default", "fault-injection", "mldsa-context"]
 
 [[package]]
+name = "pqvcs-cli-agent"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "fault-injection", "mldsa-context"]
+
+[[package]]
 name = "pqvcs-cli-core"
 version = "0.1.0"
 kind = "workspace"
@@ -708,11 +715,60 @@ license = "Apache-2.0"
 features = ["default", "mldsa-context"]
 
 [[package]]
+name = "pqvcs-cli-engine"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "fault-injection", "mldsa-context"]
+
+[[package]]
 name = "pqvcs-cli-git"
 version = "0.1.0"
 kind = "workspace"
 license = "Apache-2.0"
 features = ["default", "fault-injection", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-cli-hosted"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-cli-inspect"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "fault-injection", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-cli-mutate"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "fault-injection", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-cli-proof"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "fault-injection", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-cli-rehearse"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "fault-injection", "mldsa-context"]
+
+[[package]]
+name = "pqvcs-cli-runtime"
+version = "0.1.0"
+kind = "workspace"
+license = "Apache-2.0"
+features = ["default", "mldsa-context"]
 
 [[package]]
 name = "pqvcs-cli-wc"

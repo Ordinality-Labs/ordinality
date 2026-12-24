@@ -168,8 +168,16 @@ class ReproWorkflowPathsTest(unittest.TestCase):
             frozenset(
                 {
                     "pqvcs-cli",
+                    "pqvcs-cli-agent",
                     "pqvcs-cli-core",
+                    "pqvcs-cli-engine",
                     "pqvcs-cli-git",
+                    "pqvcs-cli-hosted",
+                    "pqvcs-cli-inspect",
+                    "pqvcs-cli-mutate",
+                    "pqvcs-cli-proof",
+                    "pqvcs-cli-rehearse",
+                    "pqvcs-cli-runtime",
                     "pqvcs-cli-wc",
                     "pqvcs-kernel",
                     "pqvcs-keystore",

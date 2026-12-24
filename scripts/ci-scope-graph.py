@@ -26,14 +26,34 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
 
-FAULT_ROOTS = frozenset({"pqvcs-cli", "pqvcs-cli-wc", "pqvcs-cli-git"})
+FAULT_ROOTS = frozenset(
+    {
+        "pqvcs-cli",
+        "pqvcs-cli-wc",
+        "pqvcs-cli-git",
+        "pqvcs-cli-engine",
+        "pqvcs-cli-proof",
+        "pqvcs-cli-rehearse",
+        "pqvcs-cli-agent",
+        "pqvcs-cli-inspect",
+        "pqvcs-cli-mutate",
+    }
+)
 NO_DEFAULT_ROOTS = frozenset(
     {
         "pqvcs-kernel",
         "pqvcs-sign",
         "pqvcs-cli-core",
+        "pqvcs-cli-runtime",
+        "pqvcs-cli-hosted",
         "pqvcs-cli-wc",
         "pqvcs-cli-git",
+        "pqvcs-cli-engine",
+        "pqvcs-cli-proof",
+        "pqvcs-cli-rehearse",
+        "pqvcs-cli-agent",
+        "pqvcs-cli-inspect",
+        "pqvcs-cli-mutate",
         "pqvcs-cli",
         "pqvcs-keystore",
     }

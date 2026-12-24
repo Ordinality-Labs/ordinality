@@ -1,0 +1,19 @@
+//! Mutating command handlers (`resolve`, `apply`, `restore`, `merge`, `rebase`,
+//! `duplicate`, `init`, `redo`).
+
+pub mod apply;
+pub mod duplicate;
+pub mod init;
+pub mod merge;
+pub mod rebase;
+pub mod redo;
+pub mod resolve;
+pub mod restore;
+
+pub(crate) use pqvcs_cli_engine::commands::agent_scope as agent;
+pub(crate) use pqvcs_cli_engine::commands::git_notices as git;
+pub(crate) use pqvcs_cli_engine::commands::log_helpers as log;
+pub(crate) use pqvcs_cli_engine::commands::{
+    dry_run, editor, finish_with_context, integrate, mergetool, open_index_read_only,
+    open_index_write, prepare, prepare_before_snapshot, save, undo, BridgeContext, RunContext,
+};

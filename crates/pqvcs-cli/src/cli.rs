@@ -525,6 +525,7 @@ fn finish_exit(
 /// Parse command-line arguments and execute the requested `ord` subcommand,
 /// returning the process exit code (0 success, 1 failure, 2 usage error).
 pub fn run_binary() -> ExitCode {
+    crate::ensure_dead_run_closer_registered();
     let raw_args: Vec<OsString> = std::env::args_os().collect();
     if let Some(rest) = raw_args.get(1..) {
         if let Some(fast) = match_fast_path(rest) {

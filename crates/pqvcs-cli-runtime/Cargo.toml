@@ -1,0 +1,38 @@
+[package]
+name = "pqvcs-cli-runtime"
+description = "Shared CLI runtime primitives (JSON, terminal styling, trust, op resolution, RunContext) for pqvcs-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+# Default_Build: composite keys and signatures use the RFC 10073 algorithm ID.
+# --no-default-features gives the Interim_Build (interim algorithm ID).
+default = [
+    "mldsa-context",
+    "pqvcs-cli-core/default",
+    "pqvcs-kernel/default",
+    "pqvcs-keystore/default",
+]
+mldsa-context = [
+    "pqvcs-cli-core/mldsa-context",
+    "pqvcs-kernel/mldsa-context",
+    "pqvcs-keystore/mldsa-context",
+]
+
+[dependencies]
+pqvcs-cli-core = { path = "../pqvcs-cli-core", default-features = false }
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
+clap.workspace = true
+hex.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[dev-dependencies]
+pqvcs-dev-feature-unify.workspace = true

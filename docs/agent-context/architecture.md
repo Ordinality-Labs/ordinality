@@ -6,9 +6,17 @@
 - `crates/pqvcs-sign/` - signing CLI and signature operations.
 - `crates/pqvcs-keystore/` - key storage and key lifecycle.
 - `crates/pqvcs-cli-core/` - shared CLI foundation: repository layout, keys, operation index, preferences, revsets, protected composition, errors, and core working-copy tree/state/conflict/ignore data models.
+- `crates/pqvcs-cli-runtime/` - zero-git/zero-wc CLI runtime utilities: JSON envelope writer, terminal/pager styling, console prompts, trust store, operation resolution, and `RunContext`.
+- `crates/pqvcs-cli-hosted/` - zero-git/zero-wc hosted preview, enrollment, status, and config commands.
 - `crates/pqvcs-cli-wc/` - working-copy checkout, overlay, scanner, and 3-way tree merge.
 - `crates/pqvcs-cli-git/` - colocated Git bridge, hooks, and `BridgeContext`.
-- `crates/pqvcs-cli/` - `ord` binary, CLI command orchestration, proof/rehearse orchestration, compatibility re-exports, and integration tests.
+- `crates/pqvcs-cli-engine/` - shared CLI command engine primitives: revsets, diff core/search, proof helpers, save/undo/integrate orchestration, lifecycle hooks, and external tool runners.
+- `crates/pqvcs-cli-proof/` - proof creation, verification, protection, inspection, and structured proof output commands.
+- `crates/pqvcs-cli-rehearse/` - rehearsal engine and `ord rehearse` commands.
+- `crates/pqvcs-cli-agent/` - `ord agent`, `ord undo --run`, and OS signal handling.
+- `crates/pqvcs-cli-inspect/` - read-only inspection, diff, log, status, verify, provenance, config, git, tag, key, gc, bugreport, and version commands.
+- `crates/pqvcs-cli-mutate/` - history-mutating and working-copy commands (`resolve`, `apply`, `restore`, `merge`, `rebase`, `duplicate`, `init`, `redo`).
+- `crates/pqvcs-cli/` - thin `ord` binary, top-level CLI parsing and dispatch, compatibility re-exports, and integration tests.
 - `crates/pqvcs-hosted-client/` - standalone hosted mTLS client transport (`pqvcs-hosted-net` + `pqvcs-wire`) kept out of `pqvcs-cli`.
 - `crates/pqvcs-wire/` - sans-I/O portable wire, policy, enrollment, and proof-carrying change codecs and verifiers.
 - `crates/pqvcs-wire-test-support/` - dev-only independent byte encoders for `pqvcs-wire` and `pqvcs-server-*` tests.
