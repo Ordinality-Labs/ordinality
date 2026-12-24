@@ -14,9 +14,13 @@ if str(PROTOTYPES_DIR) not in sys.path:
 
 from prototype_audit import (
     ASSET_FILES,
+    StructuralA11yParser,
     audit,
+    audit_core_suite_structure,
     audit_home_workbench,
+    audit_html_icon_and_wordmark_a11y,
     audit_html_text,
+    audit_prototype_html_a11y,
     audit_token_contrast,
     audit_walkthrough_pages,
     contrast_ratio,
@@ -116,7 +120,13 @@ class PrototypeAuditTest(unittest.TestCase):
 
     def test_live_announcer_wired_across_all_four_prototypes(self) -> None:
         self.assertTrue((PROTOTYPES_DIR / "live-announcer.js").exists())
-        for name in ("Home.html", "HowItWorks.html", "TryIt.html", "index.html"):
+        for name in (
+            "Home.html",
+            "HowItWorks.html",
+            "TryIt.html",
+            "index.html",
+            "action-log-workbench/index.html",
+        ):
             html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
             self.assertIn("live-announcer.js", html, f"{name} must include live-announcer.js")
         report = audit()
@@ -132,6 +142,36 @@ class PrototypeAuditTest(unittest.TestCase):
         self.assertAlmostEqual(contrast_ratio("#526075", "#F2F4F6"), 5.79, places=2)
         self.assertAlmostEqual(contrast_ratio("#15803D", "#F0FDF4"), 4.79, places=2)
         self.assertAlmostEqual(contrast_ratio("#B91C1C", "#FEF2F2"), 5.91, places=2)
+        self.assertAlmostEqual(contrast_ratio("#3B66E0", "#FFFFFF"), 5.04, places=2)
+        self.assertAlmostEqual(contrast_ratio("#3B66E0", "#EEF2FF"), 4.51, places=2)
+        self.assertAlmostEqual(contrast_ratio("#3B66E0", "#DCE1FF"), 3.91, places=2)
+        self.assertAlmostEqual(contrast_ratio("#3B66E0", "#F8FAFC"), 4.82, places=2)
+
+    def test_rejects_low_contrast_accent_border_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bad_tokens = Path(tmpdir) / "tokens.css"
+            bad_tokens.write_text(
+                ":root {\n"
+                "  --panel: #FFFFFF;\n"
+                "  --accent-tint: #EEF2FF;\n"
+                "  --accent-fixed: #DCE1FF;\n"
+                "  --canvas: #F8FAFC;\n"
+                "  --accent-border: #93B4FF;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            report = audit_token_contrast(
+                bad_tokens,
+                pairs=(
+                    ("--accent-border", "--panel", 3.0),
+                    ("--accent-border", "--accent-tint", 3.0),
+                    ("--accent-border", "--accent-fixed", 3.0),
+                    ("--accent-border", "--canvas", 3.0),
+                ),
+            )
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["error_count"], 4)
+            self.assertTrue(all("--accent-border" in err for err in report["errors"]))
 
     def test_rejects_sub_wcag_aa_contrast_token_pair(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -217,6 +257,127 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertGreaterEqual(report["external_cdn_count"], 1)
             self.assertGreaterEqual(report["nav_error_count"], 1)
             self.assertGreaterEqual(report["disclosure_error_count"], 1)
+
+    def test_core_suite_structural_a11y_checks_pass_on_shipped_files(self) -> None:
+        html_text = (PROTOTYPES_DIR / "index.html").read_text(encoding="utf-8")
+        app_js_text = (PROTOTYPES_DIR / "app.js").read_text(encoding="utf-8")
+        layout_css_text = (PROTOTYPES_DIR / "workbench-layout.css").read_text(encoding="utf-8")
+        errors = audit_core_suite_structure(html_text, app_js_text, layout_css_text)
+        self.assertEqual(errors, [], errors)
+
+    def test_core_suite_structural_a11y_rejects_regressions(self) -> None:
+        bad_html = """<!DOCTYPE html>
+        <html lang="en"><body>
+          <header><a href="#top">Brand</a><nav aria-label="Empty"><span>crumb</span></nav></header>
+          <main>
+            <section class="view-panel" data-view-panel="demo">
+              <h2 class="section-label">Heading without H1</h2>
+              <div class="section-label">Fake Heading</div>
+              <span class="section-label">Fake Span Heading</span>
+              <h4>Skipped Level</h4>
+            </section>
+          </main>
+        </body></html>
+        """
+        bad_js = """
+        function switchView(name) {
+          state.activeView = name;
+        }
+        var dynamic = '<div class="section-label">DYNAMIC</div>';
+        """
+        bad_css = ".other { display: block; }"
+        errors = audit_core_suite_structure(bad_html, bad_js, bad_css)
+        joined = "\n".join(errors)
+        self.assertIn("skip-link", joined)
+        self.assertIn('id="main-content"', joined)
+        self.assertIn("linkless <nav>", joined)
+        self.assertIn("non-heading .section-label", joined)
+        self.assertIn("must contain exactly 1 <h1>", joined)
+        self.assertIn("skips heading level", joined)
+        self.assertIn("document.title", joined)
+        self.assertIn("dynamic .section-label", joined)
+        self.assertIn(".sr-only", joined)
+
+    def test_structural_parser_detects_nested_aside_and_div_in_button(self) -> None:
+        bad_html = """<html><body>
+          <main id="main-content" tabindex="-1">
+            <aside><button type="button"><div>Bad</div></button></aside>
+          </main>
+        </body></html>"""
+        parser = StructuralA11yParser()
+        parser.feed(bad_html)
+        self.assertEqual(parser.aside_in_main_count, 1)
+        self.assertEqual(parser.div_in_button_count, 1)
+
+    def test_shipped_prototypes_pass_icon_ligature_and_wordmark_a11y(self) -> None:
+        self.assertEqual(audit_prototype_html_a11y(PROTOTYPES_DIR), [])
+        walkthrough_css = (PROTOTYPES_DIR / "walkthrough-chrome.css").read_text(encoding="utf-8")
+        self.assertIn(".sr-only", walkthrough_css)
+        for name in ("HowItWorks.html", "TryIt.html"):
+            html = (PROTOTYPES_DIR / name).read_text(encoding="utf-8")
+            self.assertEqual(html.count('<span class="sr-only">Ordinality</span>'), 2, name)
+            self.assertEqual(html.count('<span aria-hidden="true">rdinality</span>'), 2, name)
+
+    def test_rejects_unhidden_material_symbols_ligatures_and_allows_accessible_icons(self) -> None:
+        bad_html = (
+            '<a href="TryIt.html">Try Locally '
+            '<span class="material-symbols-outlined">arrow_forward</span></a>\n'
+            '<button><span class="material-symbols-outlined" aria-hidden="false">bolt</span></button>\n'
+            '<span class="material-symbols-outlined" role="img">info</span>\n'
+        )
+        errors = audit_html_icon_and_wordmark_a11y("Sample.html", bad_html)
+        self.assertEqual(len(errors), 3, errors)
+        for err in errors:
+            self.assertIn("material-symbols-outlined", err)
+
+        good_html = (
+            '<a href="TryIt.html">Try Locally '
+            '<span class="material-symbols-outlined" aria-hidden="true">arrow_forward</span></a>\n'
+            '<span class="material-symbols-outlined" role="img" aria-label="Verified">check_circle</span>\n'
+        )
+        self.assertEqual(audit_html_icon_and_wordmark_a11y("Sample.html", good_html), [])
+
+    def test_rejects_truncated_rdinality_wordmarks_and_accepts_sr_only_wordmark(self) -> None:
+        truncated_html = (
+            '<span class="ord-brand-wordmark">'
+            '<svg aria-hidden="true"></svg>'
+            "<span>rdinality</span>"
+            "</span>"
+        )
+        errors = audit_html_icon_and_wordmark_a11y("Wordmark.html", truncated_html)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any('missing aria-hidden="true"' in err for err in errors))
+        self.assertTrue(any('<span class="sr-only">Ordinality</span>' in err for err in errors))
+
+        missing_sr_only = (
+            '<span class="ord-brand-wordmark">'
+            '<svg aria-hidden="true"></svg>'
+            '<span aria-hidden="true">rdinality</span>'
+            "</span>"
+        )
+        sr_errors = audit_html_icon_and_wordmark_a11y("Wordmark.html", missing_sr_only)
+        self.assertEqual(len(sr_errors), 1, sr_errors)
+        self.assertIn('<span class="sr-only">Ordinality</span>', sr_errors[0])
+
+        unhidden_rdinality = (
+            '<span class="ord-brand-wordmark">'
+            '<span class="sr-only">Ordinality</span>'
+            '<svg aria-hidden="true"></svg>'
+            "<span>rdinality</span>"
+            "</span>"
+        )
+        hidden_errors = audit_html_icon_and_wordmark_a11y("Wordmark.html", unhidden_rdinality)
+        self.assertEqual(len(hidden_errors), 1, hidden_errors)
+        self.assertIn('missing aria-hidden="true"', hidden_errors[0])
+
+        valid_wordmark = (
+            '<span class="ord-brand-wordmark">'
+            '<span class="sr-only">Ordinality</span>'
+            '<svg aria-hidden="true"></svg>'
+            '<span aria-hidden="true">rdinality</span>'
+            "</span>"
+        )
+        self.assertEqual(audit_html_icon_and_wordmark_a11y("Wordmark.html", valid_wordmark), [])
 
     def test_sticky_header_scroll_padding_tokens_and_opt_in(self) -> None:
         tokens_css = (PROTOTYPES_DIR / "tokens.css").read_text(encoding="utf-8")
