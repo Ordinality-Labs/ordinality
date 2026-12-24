@@ -4,22 +4,24 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
+import sys
 from pathlib import Path
+
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import (  # noqa: E402
+    git,
+    write_executable as _write_executable,
+    write_text,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 def write_executable(path: Path, content: str) -> None:
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-    path.chmod(0o755)
-    if os.name == "nt" and content.startswith("#!") and path.suffix == "":
-        sh_exe = shutil.which("sh")
-        if sh_exe:
-            cmd_path = path.with_suffix(".cmd")
-            with open(cmd_path, "w", encoding="utf-8", newline="\r\n") as handle:
-                handle.write(f'@echo off\n"{sh_exe}" "%~dp0{path.name}" %*\n')
+    _write_executable(path, content, win_cmd_shim=True)
 
 
 def link_tool(found: str, target: Path) -> None:
@@ -31,24 +33,8 @@ def link_tool(found: str, target: Path) -> None:
         os.symlink(found, target)
 
 
-def write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(content)
-
-
 def shell_path(path: Path | str) -> str:
     return str(path).replace("\\", "/")
-
-
-def git(repo: Path, *args: str) -> str:
-    result = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip()
 
 
 def copy_hook_support_into(
@@ -70,6 +56,11 @@ def copy_hook_support_into(
         target = repo / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
+
+    if real_privacy_guard or real_naming_guard:
+        guard_git_target = repo / "scripts" / "guard_git.py"
+        guard_git_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / "scripts" / "guard_git.py", guard_git_target)
 
     for relative, use_real in (
         ("scripts/privacy-guard.py", real_privacy_guard),

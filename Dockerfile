@@ -5,7 +5,7 @@
 # toolchain from rust-toolchain.toml and packages them into a minimal Debian
 # runtime image with git, bash, and python3 for disposable-repository evaluation.
 
-FROM rust:1.100.1-bookworm AS builder
+FROM docker.io/library/rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS builder
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -19,7 +19,7 @@ COPY crates ./crates
 
 RUN cargo build --locked --profile release-dist -p pqvcs-cli -p pqvcs-sign
 
-FROM debian:12.11-slim AS runtime
+FROM docker.io/library/debian:12.11-slim@sha256:b1a741487078b369e78119849663d7f1a5341ef2768798f7b7406c4240f86aef AS runtime
 
 LABEL org.opencontainers.image.title="Ordinality Evaluation Container" \
       org.opencontainers.image.description="Local-first early developer preview of Ordinality (ord and pqvcs-sign). No server, no numbered release, no frozen file format, and no cryptographic certification." \
