@@ -1213,6 +1213,8 @@ struct Ctx<'a> {
     marker: Option<Marker>,
     #[cfg(test)]
     listing_reads: usize,
+    #[cfg(all(test, unix))]
+    other_alias_checks: usize,
     #[cfg(test)]
     force_link_fallback: bool,
     /// Reusable bounded worker pool for fallback/non-Linux file and directory
@@ -1291,6 +1293,8 @@ impl<'a> Ctx<'a> {
             marker: None,
             #[cfg(test)]
             listing_reads: 0,
+            #[cfg(all(test, unix))]
+            other_alias_checks: 0,
             #[cfg(test)]
             force_link_fallback: false,
             sync_pool: SyncPool::new(),
@@ -1482,6 +1486,10 @@ impl<'a> Ctx<'a> {
     /// The relative path of another listed spelling of `path` (see
     /// [`Self::other_case_name`]) that is the very entry answering at `abs`.
     fn other_alias_of(&mut self, path: &[u8], abs: &Path) -> Result<Option<Vec<u8>>, CliError> {
+        #[cfg(all(test, unix))]
+        {
+            self.other_alias_checks = self.other_alias_checks.saturating_add(1);
+        }
         let Some(other) = self.other_case_name(path)? else {
             return Ok(None);
         };
@@ -3397,6 +3405,8 @@ use self::dir_cache::*;
 use self::plan::name_problem_for_platform;
 use self::plan::{plan_and_diff_trees, Plan};
 
+#[cfg(test)]
+mod dir_cache_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(all(test, target_os = "linux"))]
