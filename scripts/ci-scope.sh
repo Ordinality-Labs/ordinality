@@ -23,14 +23,17 @@
 #                                       in check mode, deps=true promotes rust=true,
 #                                       linux_rust=true, windows_rust=true, and
 #                                       macos_rust=true
-#                                       so policy checks run, and fault, no_default,
+#                                       so policy checks run, binary_replay=true
+#                                       promotes rust=true, linux_rust=true, and
+#                                       windows_rust=true so E5 binary replay runs,
+#                                       and fault, no_default,
 #                                       e5, linux_secondary_lanes, and
 #                                       windows_secondary_lanes are also emitted)
 #   scripts/ci-scope.sh [--mode check|codeql] --classify-stdin
 #                                       Reads newline-delimited paths from stdin and prints
 #                                       rust=<bool>, linux_rust=<bool>, windows_rust=<bool>,
 #                                       macos_rust=<bool>, static_scripts=<bool>,
-#                                       conformance_static=<bool>,
+#                                       conformance_static=<bool>, binary_replay=<bool>,
 #                                       deps=<bool>, actions=<bool>, action_pins=<bool>,
 #                                       automation=<bool>, m8_lab=<bool>,
 #                                       cache_pruning=<bool>, sign_action=<bool>,
@@ -112,6 +115,7 @@ classify_paths() {
     macos_rust=true
     static_scripts=true
     conformance_static=true
+    binary_replay=true
     deps=true
     actions=true
     action_pins=true
@@ -135,6 +139,7 @@ classify_paths() {
     macos_rust=false
     static_scripts=false
     conformance_static=false
+    binary_replay=false
     deps=false
     actions=false
     action_pins=false
@@ -231,9 +236,7 @@ classify_paths() {
                     path_rust=true
                     ;;
                 docs/m8/test_qualification_cases.py|docs/m7/protected_journey_evidence.py|scripts/m8-check.py|scripts/m8_replay.py)
-                    linux_rust=true
-                    windows_rust=true
-                    path_rust=true
+                    binary_replay=true
                     ;;
                 scripts/check.sh|scripts/cargo-env.sh)
                     linux_rust=true
@@ -318,6 +321,7 @@ classify_paths() {
         macos_rust=true
         static_scripts=true
         conformance_static=true
+        binary_replay=true
         deps=true
         actions=true
         action_pins=true
@@ -341,6 +345,7 @@ if [[ "$classify_stdin" == true ]]; then
         macos_rust=true
         static_scripts=true
         conformance_static=true
+        binary_replay=true
         deps=true
         actions=true
         action_pins=true
@@ -352,8 +357,8 @@ if [[ "$classify_stdin" == true ]]; then
         tier=high-risk-core
         affected_crates=""
     fi
-    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nstatic_scripts=%s\nconformance_static=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\npulumi=%s\ntier=%s\naffected_crates=%s\n' \
-        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$pulumi" "$tier" "$affected_crates"
+    printf 'rust=%s\nlinux_rust=%s\nwindows_rust=%s\nmacos_rust=%s\nstatic_scripts=%s\nconformance_static=%s\nbinary_replay=%s\ndeps=%s\nactions=%s\naction_pins=%s\nautomation=%s\nm8_lab=%s\ncache_pruning=%s\nsign_action=%s\npulumi=%s\ntier=%s\naffected_crates=%s\n' \
+        "$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$pulumi" "$tier" "$affected_crates"
     exit 0
 fi
 
@@ -418,6 +423,7 @@ windows_rust=true
 macos_rust=true
 static_scripts=true
 conformance_static=true
+binary_replay=true
 deps=true
 actions=true
 automation=true
@@ -494,6 +500,7 @@ if [[ "${EVENT_NAME:-}" == "pull_request" || "${EVENT_NAME:-}" == "push" ]]; the
         macos_rust=true
         static_scripts=true
         conformance_static=true
+        binary_replay=true
         deps=true
         actions=true
         automation=true
@@ -520,6 +527,11 @@ if [[ "$mode" == "check" && "$deps" == "true" ]]; then
     gha_linux_rust=true
     gha_windows_rust=true
     gha_macos_rust=true
+fi
+if [[ "$mode" == "check" && "$binary_replay" == "true" ]]; then
+    gha_rust=true
+    gha_linux_rust=true
+    gha_windows_rust=true
 fi
 
 if [[ "$mode" == "check" ]]; then
