@@ -2831,7 +2831,14 @@ fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
     commit_empty(&f, "move head");
 
     let mut ctx = crate::bridge_context::BridgeContext::default();
-    let err = import_with_context(&f.repo, &mut f.idx, &FailingSigner, &mut ctx).unwrap_err();
+    let err = import_with_context_and_policy(
+        &f.repo,
+        &mut f.idx,
+        &FailingSigner,
+        &mut ctx,
+        GitUnavailablePolicy::WarnAndContinue,
+    )
+    .unwrap_err();
     assert!(
         matches!(err, CliError::Io { .. }),
         "expected injected signer error, got {err:?}"
@@ -2847,7 +2854,14 @@ fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
 
     // A subsequent successful import commits GIT_IMPORT, persists the pruned wc-state,
     // and updates BridgeContext to match disk.
-    import_with_context(&f.repo, &mut f.idx, &f.device, &mut ctx).unwrap();
+    import_with_context_and_policy(
+        &f.repo,
+        &mut f.idx,
+        &f.device,
+        &mut ctx,
+        GitUnavailablePolicy::WarnAndContinue,
+    )
+    .unwrap();
     let on_disk = WcState::load(&f.repo).unwrap();
     assert!(on_disk.records.contains_key(b"same.txt".as_slice()));
     assert!(!on_disk.records.contains_key(b"changed.txt".as_slice()));
