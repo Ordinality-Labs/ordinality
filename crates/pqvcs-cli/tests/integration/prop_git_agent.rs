@@ -521,7 +521,8 @@ fn validate_agent_run(
             .collect();
         assert!(!imports.is_empty(), "the run recorded no Git import");
         let sync_ids: Vec<ObjectId> = idx
-            .records()
+            .read_all_records()
+            .unwrap()
             .iter()
             .filter_map(|stored| {
                 let payload = Payload::<LocalOperationRecord>::decode(&stored.payload).ok()?;

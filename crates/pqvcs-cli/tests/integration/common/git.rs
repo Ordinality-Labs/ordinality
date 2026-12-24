@@ -385,7 +385,7 @@ pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
     index
         .ops()
         .iter()
-        .zip(index.records())
+        .zip(index.read_all_records().unwrap())
         .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
         .map(|(_, stored)| {
             stored
@@ -650,7 +650,7 @@ pub fn sync_records<'a>(
     index
         .ops()
         .iter()
-        .zip(index.records())
+        .zip(index.read_all_records().unwrap())
         .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
         .map(move |(_, stored)| {
             let op = stored
