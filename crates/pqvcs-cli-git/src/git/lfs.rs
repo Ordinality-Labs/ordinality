@@ -64,14 +64,33 @@ pub fn parse_pointer(bytes: &[u8]) -> Option<Pointer> {
     })
 }
 
-/// shortcut: assumes the default .git/lfs storage, not lfs.storage;\n/// upgrade when a repository sets lfs.storage.\n/// Where git-lfs keeps the object for `oid` below `git_dir`.
-pub fn object_path(git_dir: &Path, oid: &str) -> PathBuf {
-    git_dir
-        .join("lfs")
+/// Resolves the Git LFS storage directory from optional `lfs.storage` Git config,
+/// falling back to `<git_dir>/lfs` when unset or empty.
+///
+/// Relative `lfs.storage` paths are resolved relative to `work_tree`, matching
+/// `git-lfs-config(5)`.
+pub fn storage_dir(git_dir: &Path, work_tree: &Path, configured: Option<&Path>) -> PathBuf {
+    match configured.filter(|path| !path.as_os_str().is_empty()) {
+        Some(path) if path.is_absolute() => path.to_path_buf(),
+        Some(path) => work_tree.join(path),
+        None => git_dir.join("lfs"),
+    }
+}
+
+/// Where git-lfs keeps the object for `oid` below `storage_dir`
+/// (`<storage_dir>/objects/<oid[0..2]>/<oid[2..4]>/<oid>`).
+pub fn object_path_in(storage_dir: &Path, oid: &str) -> PathBuf {
+    storage_dir
         .join("objects")
         .join(&oid[0..2])
         .join(&oid[2..4])
         .join(oid)
+}
+
+/// Where git-lfs keeps the object for `oid` below the default `<git_dir>/lfs`
+/// storage directory.
+pub fn object_path(git_dir: &Path, oid: &str) -> PathBuf {
+    object_path_in(&git_dir.join("lfs"), oid)
 }
 
 /// A tree path whose LFS object is absent locally.
@@ -91,6 +110,17 @@ pub fn missing_objects(
     entries: &BTreeMap<Vec<u8>, Entry>,
     attrs: &Attributes,
 ) -> Result<Vec<MissingObject>, CliError> {
+    missing_objects_in(store, &git_dir.join("lfs"), entries, attrs)
+}
+
+/// Lists `filter=lfs` pointer files in `entries` whose object is not in
+/// `<storage_dir>/objects`. The pointer stays in the Tree untouched.
+pub fn missing_objects_in(
+    store: &dyn ObjectStore,
+    storage_dir: &Path,
+    entries: &BTreeMap<Vec<u8>, Entry>,
+    attrs: &Attributes,
+) -> Result<Vec<MissingObject>, CliError> {
     if !attrs.has_lfs_filter() {
         return Ok(Vec::new());
     }
@@ -102,30 +132,10 @@ pub fn missing_objects(
         if attrs.for_path(path)?.filter.as_deref() != Some(b"lfs") {
             continue;
         }
-        // Only small blobs can be pointers; a larger or chunked file is
-        // skipped after one object read, never reassembled.
-        let Ok(encoded) = store.get(&entry.target) else {
+        let Some(pointer) = read_entry_pointer(store, entry) else {
             continue;
         };
-        if encoded.len() > MAX_ENCODED_POINTER_BYTES {
-            continue;
-        }
-        let content = match Blob::decode(&encoded) {
-            Ok(blob) => blob.content,
-            Err(_) => match FileManifest::decode(&encoded) {
-                Ok(manifest) if manifest.total_length <= MAX_POINTER_BYTES as u64 => {
-                    let Ok(content) = read_file(store, &entry.target) else {
-                        continue;
-                    };
-                    content
-                }
-                _ => continue,
-            },
-        };
-        let Some(pointer) = parse_pointer(&content) else {
-            continue;
-        };
-        if !object_path(git_dir, &pointer.oid).is_file() {
+        if !object_path_in(storage_dir, &pointer.oid).is_file() {
             out.push(MissingObject {
                 path: path.clone(),
                 pointer,
@@ -133,6 +143,36 @@ pub fn missing_objects(
         }
     }
     Ok(out)
+}
+
+/// Counts how many entries in `entries` are valid Git LFS pointer files.
+pub fn count_pointers(store: &dyn ObjectStore, entries: &BTreeMap<Vec<u8>, Entry>) -> usize {
+    entries
+        .values()
+        .filter(|entry| read_entry_pointer(store, entry).is_some())
+        .count()
+}
+
+fn read_entry_pointer(store: &dyn ObjectStore, entry: &Entry) -> Option<Pointer> {
+    if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
+        return None;
+    }
+    // Only small blobs can be pointers; a larger or chunked file is
+    // skipped after one object read, never reassembled.
+    let encoded = store.get(&entry.target).ok()?;
+    if encoded.len() > MAX_ENCODED_POINTER_BYTES {
+        return None;
+    }
+    let content = match Blob::decode(&encoded) {
+        Ok(blob) => blob.content,
+        Err(_) => match FileManifest::decode(&encoded) {
+            Ok(manifest) if manifest.total_length <= MAX_POINTER_BYTES as u64 => {
+                read_file(store, &entry.target).ok()?
+            }
+            _ => return None,
+        },
+    };
+    parse_pointer(&content)
 }
 
 #[cfg(test)]
@@ -216,6 +256,8 @@ mod tests {
             editor: None,
             excludes_file: None,
             attributes_file: None,
+            lfs_storage: None,
+            hooks_path: None,
             object_format: ObjectFormat::Sha1,
             ref_storage: RefStorage::Files,
             sparse_checkout: false,
@@ -391,5 +433,36 @@ mod tests {
         assert_eq!(counting.total(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn storage_dir_falls_back_to_git_dir_and_resolves_relative_or_absolute() {
+        let work_tree = Path::new("/tmp/repo");
+        let git_dir = Path::new("/tmp/repo/.git");
+        assert_eq!(
+            storage_dir(git_dir, work_tree, None),
+            PathBuf::from("/tmp/repo/.git/lfs")
+        );
+        assert_eq!(
+            storage_dir(git_dir, work_tree, Some(Path::new(""))),
+            PathBuf::from("/tmp/repo/.git/lfs")
+        );
+        assert_eq!(
+            storage_dir(git_dir, work_tree, Some(Path::new(".lfs-cache"))),
+            PathBuf::from("/tmp/repo/.lfs-cache")
+        );
+        assert_eq!(
+            storage_dir(git_dir, work_tree, Some(Path::new("/var/cache/lfs"))),
+            PathBuf::from("/var/cache/lfs")
+        );
+    }
+
+    #[test]
+    fn object_path_in_uses_custom_storage_objects_subdir() {
+        let oid = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        assert_eq!(
+            object_path_in(Path::new("/var/cache/lfs"), oid),
+            PathBuf::from("/var/cache/lfs/objects/ab/cd").join(oid)
+        );
     }
 }

@@ -331,9 +331,14 @@ fn collect_status_with_store(
         })
         .collect();
     let lfs_missing = if let Some(lazy) = lazy_attrs.as_mut() {
-        if let Some((attrs, _)) = lazy.get(&mut cache)? {
+        if let Some((attrs, config)) = lazy.get(&mut cache)? {
             if attrs.has_lfs_filter() {
-                lfs::missing_objects(store, &repo.root().join(".git"), &current_entries, attrs)?
+                let storage_dir = lfs::storage_dir(
+                    &repo.root().join(".git"),
+                    repo.root(),
+                    config.lfs_storage.as_deref(),
+                );
+                lfs::missing_objects_in(store, &storage_dir, &current_entries, attrs)?
                     .into_iter()
                     .map(|item| LfsMissingItem {
                         oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
