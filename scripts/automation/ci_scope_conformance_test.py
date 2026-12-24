@@ -236,6 +236,10 @@ class CiScopeConformanceMixin:
         )
         self.assertIn("runs-on: ubuntu-latest", browser_block)
         self.assertIn("PLAYWRIGHT_VERSION:", browser_block)
+        job_header = browser_block.split("\n    steps:\n", 1)[0]
+        self.assertNotIn("runner.", job_header)
+        self.assertIn("path: ${{ runner.temp }}/ms-playwright", browser_block)
+        self.assertIn("PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright", browser_block)
         self.assertIn("playwright==${PLAYWRIGHT_VERSION}", browser_block)
         self.assertIn("playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}", browser_block)
         self.assertIn("python3 docs/prototypes/test_home_workbench.py", browser_block)

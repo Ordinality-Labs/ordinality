@@ -149,7 +149,6 @@ jobs:
     timeout-minutes: 15
     env:
       PLAYWRIGHT_VERSION: "1.52.0"
-      PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -158,10 +157,12 @@ jobs:
         id: playwright_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          path: ${{ runner.temp }}/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ env.PLAYWRIGHT_VERSION }}
       - name: Install pinned Playwright and Chromium
         shell: bash
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: |
           set -euo pipefail
           python3 -m pip install --disable-pip-version-check --no-input "playwright==${PLAYWRIGHT_VERSION}"
@@ -172,6 +173,8 @@ jobs:
           fi
       - name: Run 1280x800 Playwright prototype suites
         shell: bash
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/ms-playwright
         run: |
           set -euo pipefail
           python3 docs/prototypes/test_home_workbench.py
