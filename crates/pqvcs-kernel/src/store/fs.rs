@@ -17,9 +17,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-#[cfg(any(test, not(target_os = "linux")))]
-use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::pack::{self, PackSummary};
@@ -379,23 +377,25 @@ impl FsStore {
 #[cfg(any(test, not(target_os = "linux")))]
 const BATCH_CHUNK_SIZE: usize = 64;
 
-/// Maximum number of concurrent sync workers used on non-Linux platforms.
-#[cfg(any(test, not(target_os = "linux")))]
+/// Maximum number of concurrent sync workers used for per-file `sync_data`
+/// and targeted `sync_dir` calls.
 const MAX_SYNC_WORKERS: usize = 8;
 
 /// Minimum number of staged objects on Linux before [`FsStoreBatch::finish`]
-/// switches from per-file [`File::sync_data`] + targeted `sync_dir` to
-/// two-phase `syncfs(2)`.
+/// switches from parallel per-file [`File::sync_data`] + targeted `sync_dir`
+/// to two-phase `syncfs(2)`.
 ///
-/// Small batches (1 to 3 objects, such as `ord save` or single-file edits)
-/// avoid stalling on unrelated dirty writes across the mount, while larger
-/// batches retain two-phase `syncfs(2)` throughput and hold zero open
-/// per-object file descriptors.
+/// Small batches (1 to 31 objects, such as single-file `ord save` and
+/// `scan_revision` runs) avoid stalling on unrelated dirty writes across the
+/// mount, while larger batches retain two-phase `syncfs(2)` throughput and
+/// hold zero open per-object file descriptors.
 #[cfg(target_os = "linux")]
-const LINUX_SYNCFS_THRESHOLD: usize = 4;
+const LINUX_SYNCFS_THRESHOLD: usize = 32;
 
 /// A staged temporary file waiting to be flushed and renamed into place.
 struct StagedWrite {
+    #[cfg(not(target_os = "linux"))]
+    id: ObjectId,
     temp: PathBuf,
     target: PathBuf,
     dir: PathBuf,
@@ -461,30 +461,34 @@ impl FsStoreBatch<'_> {
     /// the stored objects.
     #[cfg(target_os = "linux")]
     pub fn finish(self) -> Result<(), KernelError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.staged.is_empty() {
-            return Ok(());
-        }
-        let staged = std::mem::take(&mut state.staged);
-        state.staged_paths.clear();
+        let (staged, mut touched_dirs, mut parents) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.staged.is_empty() {
+                return Ok(());
+            }
+            state.staged_paths.clear();
+            (
+                std::mem::take(&mut state.staged),
+                std::mem::take(&mut state.touched_dirs),
+                state.created_parents.drain().collect::<Vec<_>>(),
+            )
+        };
 
         if staged.len() < LINUX_SYNCFS_THRESHOLD {
-            // Phase 1: make all staged file payloads durable before publishing
-            // any content-addressed entry via rename.
-            for item in &staged {
-                let sync_res = match item.file.as_ref() {
-                    Some(file) => sync_staged_file(file),
-                    None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
-                };
-                if let Err(e) = sync_res {
-                    cleanup_staged(staged);
-                    return Err(e.into());
-                }
+            // Phase 1: make all staged file payloads durable in parallel before
+            // publishing any content-addressed entry via rename.
+            let sync_res = run_bounded_parallel(&staged, |item| match item.file.as_ref() {
+                Some(file) => sync_staged_file(file),
+                None => File::open(&item.temp).and_then(|file| sync_staged_file(&file)),
+            });
+            if let Err(e) = sync_res {
+                cleanup_staged(staged);
+                return Err(e.into());
             }
 
             // Phase 2: publish all staged files, then sync each unique touched
-            // shard directory and any newly created parent directories
-            // deepest-first.
+            // shard directory in parallel and any newly created parent
+            // directories deepest-first.
             let mut iter = staged.into_iter();
             while let Some(item) = iter.next() {
                 let StagedWrite {
@@ -498,15 +502,11 @@ impl FsStoreBatch<'_> {
                     cleanup_staged(iter);
                     return Err(e.into());
                 }
-                state.touched_dirs.insert(dir);
+                touched_dirs.insert(dir);
             }
-            let dirs: Vec<PathBuf> = state.touched_dirs.drain().collect();
-            let mut parents: Vec<PathBuf> = state.created_parents.drain().collect();
-            drop(state);
+            let dirs: Vec<PathBuf> = touched_dirs.into_iter().collect();
 
-            for dir in &dirs {
-                sync_dir(dir)?;
-            }
+            sync_dirs(&dirs)?;
             parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
             for parent in &parents {
                 sync_dir(parent)?;
@@ -514,8 +514,8 @@ impl FsStoreBatch<'_> {
             return Ok(());
         }
 
-        state.created_parents.clear();
-        drop(state);
+        drop(touched_dirs);
+        drop(parents);
 
         let objects_dir = match File::open(self.store.root.join("objects")) {
             Ok(dir) => dir,
@@ -561,17 +561,22 @@ impl FsStoreBatch<'_> {
     /// the stored objects.
     #[cfg(not(target_os = "linux"))]
     pub fn finish(self) -> Result<(), KernelError> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        flush_staged(&mut state)?;
-        let dirs: Vec<PathBuf> = state.touched_dirs.drain().collect();
-        let mut parents: Vec<PathBuf> = state.created_parents.drain().collect();
-        drop(state);
+        self.flush_staged()?;
+        let (dirs, mut parents) = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                state.touched_dirs.drain().collect::<Vec<_>>(),
+                state.created_parents.drain().collect::<Vec<_>>(),
+            )
+        };
 
         sync_dirs(&dirs)?;
         // Sync lazily created directory parents deepest-first so each new
         // subdirectory entry is durable in its parent after its own entries.
         parents.sort_by_key(|a| std::cmp::Reverse(a.components().count()));
-        sync_dirs(&parents)?;
+        for parent in &parents {
+            sync_dir(parent)?;
+        }
         Ok(())
     }
 }
@@ -607,46 +612,84 @@ mod batch_get_hook {
     }
 }
 
+#[cfg(test)]
+mod stage_write_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn set(f: impl FnOnce() + 'static) {
+        HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(super) fn run() {
+        let hook = HOOK.with(|hook| hook.borrow_mut().take());
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
 impl FsStoreBatch<'_> {
     fn stage_prepared(
         &self,
-        state: &mut BatchState,
         id: ObjectId,
         target: PathBuf,
         encoded: &[u8],
     ) -> Result<ObjectId, KernelError> {
-        if state.staged_paths.contains_key(&id) {
-            return Ok(id);
-        }
-
         let dir = target
             .parent()
             .ok_or_else(|| io::Error::other("object path has no parent directory"))?
             .to_path_buf();
-        let dir_existed = if state.known_dirs.contains(&dir) {
+
+        let (known_dir, cached_snapshot) = {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.staged_paths.contains_key(&id) {
+                return Ok(id);
+            }
+            (state.known_dirs.contains(&dir), state.pack_snapshot.clone())
+        };
+
+        let mut created_parents = HashSet::new();
+        let dir_existed = if known_dir {
             true
         } else {
             let existed = dir.try_exists()?;
             if !existed {
-                record_missing_parents(&dir, &mut state.created_parents)?;
+                record_missing_parents(&dir, &mut created_parents)?;
                 fs::create_dir_all(&dir)?;
             }
-            state.known_dirs.insert(dir.clone());
             existed
         };
         if dir_existed && target.try_exists()? {
+            if !known_dir {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.known_dirs.insert(dir);
+            }
             return Ok(id);
         }
-        if state.pack_snapshot.is_none() {
-            state.pack_snapshot = Some(self.store.pack_index_snapshot()?);
-        }
-        if let Some(snapshot) = state.pack_snapshot.as_ref() {
-            if snapshot.contains(&id)? {
-                return Ok(id);
+
+        let (pack_snapshot, loaded_snapshot) = match cached_snapshot {
+            Some(snapshot) => (snapshot, false),
+            None => (self.store.pack_index_snapshot()?, true),
+        };
+        if pack_snapshot.contains(&id)? {
+            if loaded_snapshot || !known_dir || !created_parents.is_empty() {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if state.pack_snapshot.is_none() {
+                    state.pack_snapshot = Some(pack_snapshot);
+                }
+                state.known_dirs.insert(dir);
+                state.created_parents.extend(created_parents);
             }
+            return Ok(id);
         }
 
         let (temp, mut file) = create_temp(&dir)?;
+        #[cfg(test)]
+        stage_write_hook::run();
         if let Err(e) = file.write_all(encoded) {
             drop(file);
             let _ = fs::remove_file(&temp);
@@ -655,40 +698,156 @@ impl FsStoreBatch<'_> {
 
         #[cfg(target_os = "linux")]
         {
-            let next_len = state.staged.len().saturating_add(1);
-            let file = if next_len < LINUX_SYNCFS_THRESHOLD {
-                Some(file)
-            } else {
-                drop(file);
-                if next_len == LINUX_SYNCFS_THRESHOLD {
-                    for item in &mut state.staged {
-                        item.file = None;
-                    }
+            let mut files_to_drop = Vec::new();
+            let mut duplicate_temp: Option<PathBuf> = None;
+            {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if loaded_snapshot && state.pack_snapshot.is_none() {
+                    state.pack_snapshot = Some(pack_snapshot);
                 }
-                None
-            };
-            state.staged_paths.insert(id.clone(), temp.clone());
-            state.staged.push(StagedWrite {
-                temp,
-                target,
-                dir,
-                file,
-            });
+                state.known_dirs.insert(dir.clone());
+                state.created_parents.extend(created_parents);
+                if state.staged_paths.contains_key(&id) {
+                    files_to_drop.push(file);
+                    duplicate_temp = Some(temp);
+                } else {
+                    let next_len = state.staged.len().saturating_add(1);
+                    let retained_file = if next_len < LINUX_SYNCFS_THRESHOLD {
+                        Some(file)
+                    } else {
+                        files_to_drop.push(file);
+                        if next_len == LINUX_SYNCFS_THRESHOLD {
+                            for item in &mut state.staged {
+                                if let Some(retained) = item.file.take() {
+                                    files_to_drop.push(retained);
+                                }
+                            }
+                        }
+                        None
+                    };
+                    state.staged_paths.insert(id.clone(), temp.clone());
+                    state.staged.push(StagedWrite {
+                        temp,
+                        target,
+                        dir,
+                        file: retained_file,
+                    });
+                }
+            }
+            drop(files_to_drop);
+            if let Some(dup) = duplicate_temp {
+                let _ = fs::remove_file(&dup);
+            }
         }
         #[cfg(not(target_os = "linux"))]
         {
-            state.staged_paths.insert(id.clone(), temp.clone());
-            state.staged.push(StagedWrite {
+            let mut duplicate: Option<(File, PathBuf)> = None;
+            let should_flush = {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                if loaded_snapshot && state.pack_snapshot.is_none() {
+                    state.pack_snapshot = Some(pack_snapshot);
+                }
+                state.known_dirs.insert(dir.clone());
+                state.created_parents.extend(created_parents);
+                if state.staged_paths.contains_key(&id) {
+                    duplicate = Some((file, temp));
+                    false
+                } else {
+                    state.staged_paths.insert(id.clone(), temp.clone());
+                    state.staged.push(StagedWrite {
+                        id: id.clone(),
+                        temp,
+                        target,
+                        dir,
+                        file,
+                    });
+                    state.staged.len() >= BATCH_CHUNK_SIZE
+                }
+            };
+            if let Some((dup_file, dup_temp)) = duplicate {
+                drop(dup_file);
+                let _ = fs::remove_file(&dup_temp);
+            } else if should_flush {
+                self.flush_staged()?;
+            }
+        }
+        Ok(id)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn flush_staged(&self) -> io::Result<()> {
+        let staged = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.staged.is_empty() {
+                return Ok(());
+            }
+            std::mem::take(&mut state.staged)
+        };
+
+        let sync_result = run_bounded_parallel(&staged, |item| item.file.sync_data());
+
+        if let Err(e) = sync_result {
+            {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                for item in &staged {
+                    if state.staged_paths.get(&item.id) == Some(&item.temp) {
+                        state.staged_paths.remove(&item.id);
+                    }
+                }
+            }
+            for item in staged {
+                drop(item.file);
+                let _ = fs::remove_file(&item.temp);
+            }
+            return Err(e);
+        }
+
+        let mut touched_dirs = Vec::with_capacity(staged.len());
+        let mut flushed_keys = Vec::with_capacity(staged.len());
+        let mut iter = staged.into_iter();
+        while let Some(item) = iter.next() {
+            let StagedWrite {
+                id,
                 temp,
                 target,
                 dir,
                 file,
-            });
-            if state.staged.len() >= BATCH_CHUNK_SIZE {
-                flush_staged(state)?;
+            } = item;
+            drop(file);
+            if let Err(e) = publish_immutable_object(&temp, &target) {
+                flushed_keys.push((id, temp));
+                let mut remaining_files = Vec::new();
+                for rest in iter {
+                    flushed_keys.push((rest.id, rest.temp.clone()));
+                    remaining_files.push((rest.file, rest.temp));
+                }
+                {
+                    let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.touched_dirs.extend(touched_dirs);
+                    for (flushed_id, flushed_temp) in &flushed_keys {
+                        if state.staged_paths.get(flushed_id) == Some(flushed_temp) {
+                            state.staged_paths.remove(flushed_id);
+                        }
+                    }
+                }
+                for (rest_file, rest_temp) in remaining_files {
+                    drop(rest_file);
+                    let _ = fs::remove_file(&rest_temp);
+                }
+                return Err(e);
+            }
+            flushed_keys.push((id, temp));
+            touched_dirs.push(dir);
+        }
+
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.touched_dirs.extend(touched_dirs);
+        for (flushed_id, flushed_temp) in &flushed_keys {
+            if state.staged_paths.get(flushed_id) == Some(flushed_temp) {
+                state.staged_paths.remove(flushed_id);
             }
         }
-        Ok(id)
+        Ok(())
     }
 
     fn read_staged_or_store(
@@ -717,8 +876,7 @@ impl ObjectStore for FsStoreBatch<'_> {
         let id = ObjectId::of_encoded(self.store.alg, encoded);
         let target = self.store.object_path(&id);
 
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        self.stage_prepared(&mut state, id, target, encoded)
+        self.stage_prepared(id, target, encoded)
     }
 
     fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
@@ -759,10 +917,9 @@ impl ObjectStore for FsStoreBatch<'_> {
             Ok((id, target))
         })?;
 
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut ids = Vec::with_capacity(prepared.len());
         for ((id, target), bytes) in prepared.into_iter().zip(encoded.iter()) {
-            ids.push(self.stage_prepared(&mut state, id, target, bytes)?);
+            ids.push(self.stage_prepared(id, target, bytes)?);
         }
         Ok(ids)
     }
@@ -782,12 +939,11 @@ impl ObjectStore for FsStoreBatch<'_> {
             }
             check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
         }
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut ids = Vec::with_capacity(objects.len());
         for obj in objects {
             let (id, bytes) = obj.into_parts();
             let target = self.store.object_path(&id);
-            ids.push(self.stage_prepared(&mut state, id, target, &bytes)?);
+            ids.push(self.stage_prepared(id, target, &bytes)?);
         }
         Ok(ids)
     }
@@ -829,24 +985,37 @@ fn sync_staged_file(file: &File) -> io::Result<()> {
 mod sync_data_hook {
     use std::cell::RefCell;
     use std::io;
+    use std::sync::{Arc, Mutex, PoisonError};
 
     #[derive(Default)]
-    struct State {
+    pub(super) struct State {
         calls: usize,
         fail_on_call: Option<usize>,
     }
 
     thread_local! {
-        static STATE: RefCell<State> = RefCell::new(State::default());
+        static STATE: RefCell<Arc<Mutex<State>>> =
+            RefCell::new(Arc::new(Mutex::new(State::default())));
+    }
+
+    pub(super) fn current() -> Arc<Mutex<State>> {
+        STATE.with(|s| Arc::clone(&s.borrow()))
+    }
+
+    pub(super) fn set_current(ctx: Arc<Mutex<State>>) {
+        STATE.with(|s| *s.borrow_mut() = ctx);
     }
 
     pub(super) fn reset() {
-        STATE.with(|s| *s.borrow_mut() = State::default());
+        STATE.with(|s| {
+            *s.borrow().lock().unwrap_or_else(PoisonError::into_inner) = State::default();
+        });
     }
 
     pub(super) fn fail_on_call(call_index: usize) {
         STATE.with(|s| {
-            let mut state = s.borrow_mut();
+            let ctx = s.borrow();
+            let mut state = ctx.lock().unwrap_or_else(PoisonError::into_inner);
             state.calls = 0;
             state.fail_on_call = Some(call_index);
         });
@@ -854,7 +1023,8 @@ mod sync_data_hook {
 
     pub(super) fn take_count() -> usize {
         STATE.with(|s| {
-            let mut state = s.borrow_mut();
+            let ctx = s.borrow();
+            let mut state = ctx.lock().unwrap_or_else(PoisonError::into_inner);
             let calls = state.calls;
             state.calls = 0;
             state.fail_on_call = None;
@@ -864,7 +1034,8 @@ mod sync_data_hook {
 
     pub(super) fn before_call() -> io::Result<()> {
         STATE.with(|s| {
-            let mut state = s.borrow_mut();
+            let ctx = s.borrow();
+            let mut state = ctx.lock().unwrap_or_else(PoisonError::into_inner);
             let current = state.calls;
             state.calls = state.calls.saturating_add(1);
             if state.fail_on_call == Some(current) {
@@ -952,7 +1123,6 @@ fn record_missing_parents(dir: &Path, parents: &mut HashSet<PathBuf>) -> io::Res
     Ok(())
 }
 
-#[cfg(any(test, not(target_os = "linux")))]
 fn run_bounded_parallel<T: Sync>(
     items: &[T],
     f: impl Fn(&T) -> io::Result<()> + Sync,
@@ -966,10 +1136,23 @@ fn run_bounded_parallel<T: Sync>(
     let worker_count = items.len().min(MAX_SYNC_WORKERS);
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
+    #[cfg(test)]
+    let synced_ctx = synced::current();
+    #[cfg(all(test, target_os = "linux"))]
+    let sync_data_ctx = sync_data_hook::current();
+    let (next, failed, f) = (&next, &failed, &f);
     std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
-            handles.push(scope.spawn(|| -> io::Result<()> {
+            #[cfg(test)]
+            let synced_ctx = Arc::clone(&synced_ctx);
+            #[cfg(all(test, target_os = "linux"))]
+            let sync_data_ctx = Arc::clone(&sync_data_ctx);
+            handles.push(scope.spawn(move || -> io::Result<()> {
+                #[cfg(test)]
+                synced::set_current(synced_ctx);
+                #[cfg(all(test, target_os = "linux"))]
+                sync_data_hook::set_current(sync_data_ctx);
                 while !failed.load(Ordering::Relaxed) {
                     let idx = next.fetch_add(1, Ordering::Relaxed);
                     let Some(item) = items.get(idx) else {
@@ -1006,46 +1189,7 @@ fn run_bounded_parallel<T: Sync>(
     })
 }
 
-#[cfg(not(target_os = "linux"))]
-fn flush_staged(state: &mut BatchState) -> io::Result<()> {
-    if state.staged.is_empty() {
-        return Ok(());
-    }
-    let staged = std::mem::take(&mut state.staged);
-    state.staged_paths.clear();
-
-    let sync_result = run_bounded_parallel(&staged, |item| item.file.sync_data());
-
-    if let Err(e) = sync_result {
-        for item in staged {
-            drop(item.file);
-            let _ = fs::remove_file(&item.temp);
-        }
-        return Err(e);
-    }
-
-    let mut iter = staged.into_iter();
-    while let Some(item) = iter.next() {
-        let StagedWrite {
-            temp,
-            target,
-            dir,
-            file,
-        } = item;
-        drop(file);
-        if let Err(e) = publish_immutable_object(&temp, &target) {
-            for rest in iter {
-                drop(rest.file);
-                let _ = fs::remove_file(&rest.temp);
-            }
-            return Err(e);
-        }
-        state.touched_dirs.insert(dir);
-    }
-    Ok(())
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(unix)]
 fn sync_dirs(dirs: &[PathBuf]) -> io::Result<()> {
     run_bounded_parallel(dirs, |dir| sync_dir(dir))
 }
@@ -1178,23 +1322,43 @@ pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Test hook: the directories this thread passed to [`sync_dir`].
+/// Test hook: the directories this thread (and any scoped sync workers it
+/// spawns) passed to [`sync_dir`].
 #[cfg(test)]
 mod synced {
     use std::cell::RefCell;
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, PoisonError};
 
     thread_local! {
-        static SYNCED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+        static SYNCED: RefCell<Arc<Mutex<Vec<PathBuf>>>> =
+            RefCell::new(Arc::new(Mutex::new(Vec::new())));
+    }
+
+    pub(super) fn current() -> Arc<Mutex<Vec<PathBuf>>> {
+        SYNCED.with(|s| Arc::clone(&s.borrow()))
+    }
+
+    pub(super) fn set_current(ctx: Arc<Mutex<Vec<PathBuf>>>) {
+        SYNCED.with(|s| *s.borrow_mut() = ctx);
     }
 
     pub(super) fn record(dir: &Path) {
-        SYNCED.with(|s| s.borrow_mut().push(dir.to_path_buf()));
+        SYNCED.with(|s| {
+            s.borrow()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(dir.to_path_buf());
+        });
     }
 
     /// Returns and clears the list.
     pub(super) fn take() -> Vec<PathBuf> {
-        SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()))
+        SYNCED.with(|s| {
+            let ctx = s.borrow();
+            let mut guard = ctx.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        })
     }
 }
 

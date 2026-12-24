@@ -1913,13 +1913,15 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
 fn linux_syncfs_batches_writes_and_dirty_dirs_into_two_barriers() {
     let mut f = setup();
     let mut map = current_flat(&f);
-    // 80 same-depth files across 4 subdirectories (> WRITE_BATCH_SIZE = 64)
-    // should stage in a single byte-bounded wave and require only 2 syncfs
-    // calls: one pre-rename barrier and one dirty-directory barrier.
+    // 80 same-depth files across 16 subdirectories (>= WRITE_BATCH_SIZE and
+    // >= LINUX_SYNCFS_WRITE_THRESHOLD, with 17 surviving dirty dirs >=
+    // LINUX_SYNCFS_DIR_THRESHOLD) should stage in a single byte-bounded wave
+    // and require only 2 syncfs calls: one pre-rename barrier and one
+    // dirty-directory barrier.
     let mut paths = Vec::new();
-    for d in 0..4 {
-        for i in 0..20 {
-            let p = format!("d{d}/file{i:02}.txt");
+    for d in 0..super::sync::LINUX_SYNCFS_DIR_THRESHOLD {
+        for i in 0..5 {
+            let p = format!("d{d:02}/file{i:02}.txt");
             map = with(map, &p, Some(file(&f, format!("payload-{p}").as_bytes())));
             paths.push(p);
         }
@@ -1942,16 +1944,76 @@ fn linux_syncfs_batches_writes_and_dirty_dirs_into_two_barriers() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn linux_small_checkouts_skip_syncfs_below_thresholds() {
+    // 1. Single-file checkout invokes zero syncfs calls.
+    let mut f = setup();
+    let mut map = current_flat(&f);
+    map = with(map, "only.txt", Some(file(&f, b"single-file-payload")));
+    let to = tree_of(&f, &map);
+    let from = record_restore(&mut f, &to);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 0);
+    assert_no_temp_files(&root(&f));
+    assert_eq!(read(&f, "only.txt").unwrap(), b"single-file-payload");
+
+    // 2. Multi-file checkout just below both thresholds (31 writes < 32 and
+    //    15 surviving dirty dirs: root + 14 subdirs < 16) invokes zero syncfs calls.
+    let mut map2 = current_flat(&f);
+    let mut small_paths = Vec::new();
+    for i in 0..(super::sync::LINUX_SYNCFS_WRITE_THRESHOLD - 1) {
+        let d = i % (super::sync::LINUX_SYNCFS_DIR_THRESHOLD - 2);
+        let p = format!("small{d:02}/f{i:02}.txt");
+        map2 = with(map2, &p, Some(file(&f, format!("small-{p}").as_bytes())));
+        small_paths.push(p);
+    }
+    let to2 = tree_of(&f, &map2);
+    let from2 = record_restore(&mut f, &to2);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from2, &to2).unwrap();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 0);
+    assert_no_temp_files(&root(&f));
+    for p in &small_paths {
+        assert_eq!(read(&f, p).unwrap(), format!("small-{p}").as_bytes());
+    }
+
+    // 3. Checkout at the file threshold (32 files) in a single directory (< 16 dirs)
+    //    invokes syncfs for writes (1) and uses flush_dir_raw for the directory (0).
+    let mut map3 = current_flat(&f);
+    let mut flat_paths = Vec::new();
+    for i in 0..super::sync::LINUX_SYNCFS_WRITE_THRESHOLD {
+        let p = format!("flat{i:02}.txt");
+        map3 = with(map3, &p, Some(file(&f, format!("flat-{p}").as_bytes())));
+        flat_paths.push(p);
+    }
+    let to3 = tree_of(&f, &map3);
+    let from3 = record_restore(&mut f, &to3);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from3, &to3).unwrap();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 1);
+    assert_no_temp_files(&root(&f));
+    for p in &flat_paths {
+        assert_eq!(read(&f, p).unwrap(), format!("flat-{p}").as_bytes());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
     let mut f = setup();
-    let paths = ["d1/a.txt", "d1/b.txt", "d2/c.txt", "d2/d.txt"];
-    for p in paths {
+    let paths: Vec<String> = (0..super::sync::LINUX_SYNCFS_WRITE_THRESHOLD)
+        .map(|i| format!("d{}/f{i:02}.txt", i % 4))
+        .collect();
+    for p in &paths {
         write(&f, p, b"v1");
     }
     assert!(snap(&mut f));
 
     let mut map = current_flat(&f);
-    for p in paths {
+    for p in &paths {
         map = with(map, p, Some(file(&f, format!("v2-{p}").as_bytes())));
     }
     let to = tree_of(&f, &map);
@@ -1965,7 +2027,7 @@ fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
         "unexpected error: {err:?}"
     );
     assert_no_temp_files(&root(&f));
-    for p in paths {
+    for p in &paths {
         assert_eq!(read(&f, p).unwrap(), b"v1");
     }
 
@@ -1975,7 +2037,7 @@ fn linux_syncfs_error_cleans_up_uncommitted_temp_files() {
         .unwrap();
     assert_eq!(report.written.len(), paths.len());
     assert_no_temp_files(&root(&f));
-    for p in paths {
+    for p in &paths {
         assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
     }
 }
@@ -1990,18 +2052,21 @@ fn linux_syncfs_enosys_and_eperm_fall_back_to_sync_all() {
         let mut f = setup();
         let mut map = current_flat(&f);
         let mut paths = Vec::new();
-        // Include depth-1 files (> WRITE_BATCH_SIZE) and depth-2 files so
-        // fallback covers the in-progress wave, subsequent depth batches,
-        // and flush_dirty_dirs() without re-invoking syncfs.
+        // Include depth-1 files (> WRITE_BATCH_SIZE) and depth-2 files across
+        // LINUX_SYNCFS_DIR_THRESHOLD subdirectories so fallback covers the
+        // in-progress wave, subsequent depth batches, and flush_dirty_dirs()
+        // without re-invoking syncfs.
         for i in 0..70 {
             let p = format!("top{i:02}.txt");
             map = with(map, &p, Some(file(&f, format!("v1-{p}").as_bytes())));
             paths.push(p);
         }
-        for d in 0..3 {
-            let p = format!("sub{d}/nested.txt");
-            map = with(map, &p, Some(file(&f, format!("v1-{p}").as_bytes())));
-            paths.push(p);
+        for d in 0..super::sync::LINUX_SYNCFS_DIR_THRESHOLD {
+            for name in ["keep.txt", "drop.txt"] {
+                let p = format!("sub{d:02}/{name}");
+                map = with(map, &p, Some(file(&f, format!("v1-{p}").as_bytes())));
+                paths.push(p);
+            }
         }
         let to = tree_of(&f, &map);
         let from = record_restore(&mut f, &to);
@@ -2019,14 +2084,22 @@ fn linux_syncfs_enosys_and_eperm_fall_back_to_sync_all() {
         }
 
         // Also test fallback when the first syncfs call happens in flush_dirty_dirs()
-        // during a removals-only checkout.
-        let empty_to = tree_of(&f, &BTreeMap::new());
-        let from_rm = record_restore(&mut f, &empty_to);
+        // during a removals-only checkout with >= LINUX_SYNCFS_DIR_THRESHOLD
+        // surviving dirty directories.
+        let mut kept_map = current_flat(&f);
+        let mut removed_paths = Vec::new();
+        for d in 0..super::sync::LINUX_SYNCFS_DIR_THRESHOLD {
+            let p = format!("sub{d:02}/drop.txt");
+            kept_map = with(kept_map, &p, None);
+            removed_paths.push(p);
+        }
+        let rm_to = tree_of(&f, &kept_map);
+        let from_rm = record_restore(&mut f, &rm_to);
         super::sync::syncfs_hook::fail_on_call_errno(0, errno);
-        checkout(&f.repo, &mut f.idx, &f.device, &from_rm, &empty_to).unwrap();
+        checkout(&f.repo, &mut f.idx, &f.device, &from_rm, &rm_to).unwrap();
         assert_eq!(super::sync::syncfs_hook::take_count(), 1);
         assert_no_temp_files(&root(&f));
-        for p in &paths {
+        for p in &removed_paths {
             assert!(!root(&f).join(p).exists(), "{p} should have been removed");
         }
     }

@@ -20,6 +20,8 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use crate::wc::state::Entry;
 use pqvcs_cli_core::error::CliError;
+#[cfg(target_os = "linux")]
+use pqvcs_kernel::history::EntryKind;
 
 #[cfg(target_os = "linux")]
 use super::Staged;
@@ -39,6 +41,18 @@ pub(super) const SYNC_WORKERS: usize = 16;
 /// bounded during large checkouts.
 #[cfg(target_os = "linux")]
 pub(super) const SYNCFS_WAVE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Minimum number of pending file writes in a same-depth batch on Linux before
+/// `write_same_depth` switches from [`SyncPool`] per-file `File::sync_all()`
+/// to whole-filesystem `syncfs(2)` barriers.
+#[cfg(target_os = "linux")]
+pub(super) const LINUX_SYNCFS_WRITE_THRESHOLD: usize = 32;
+
+/// Minimum number of surviving dirty directories on Linux before
+/// `flush_dirty_dirs` switches from `flush_dir_raw()` / [`SyncPool::flush_dirs`]
+/// to whole-filesystem `syncfs(2)` barriers.
+#[cfg(target_os = "linux")]
+pub(super) const LINUX_SYNCFS_DIR_THRESHOLD: usize = 16;
 
 /// Flushes the filesystem containing an already-open directory handle via
 /// `syncfs(2)` on Linux.
@@ -388,7 +402,7 @@ impl<'a> Ctx<'a> {
             pqvcs_cli_core::repo::dir_flush_log::record(dir);
         }
         #[cfg(target_os = "linux")]
-        if self.syncfs_enabled {
+        if self.syncfs_enabled && surviving.len() >= LINUX_SYNCFS_DIR_THRESHOLD {
             match self.syncfs_barrier(&syncfs_dirs)? {
                 SyncFsOutcome::Synced => return Ok(()),
                 SyncFsOutcome::Unsupported => {}
@@ -436,7 +450,9 @@ impl<'a> Ctx<'a> {
         actions: &HashMap<Vec<u8>, Action>,
     ) -> Result<(), CliError> {
         #[cfg(target_os = "linux")]
-        if self.syncfs_enabled {
+        if self.syncfs_enabled
+            && pending_file_writes(same_depth, actions) >= LINUX_SYNCFS_WRITE_THRESHOLD
+        {
             return self.write_same_depth_syncfs(same_depth, actions);
         }
         for batch in same_depth.chunks(WRITE_BATCH_SIZE) {
@@ -562,4 +578,21 @@ impl<'a> Ctx<'a> {
         }
         Ok(())
     }
+}
+
+#[cfg(target_os = "linux")]
+fn pending_file_writes(
+    same_depth: &[(Vec<u8>, Entry)],
+    actions: &HashMap<Vec<u8>, Action>,
+) -> usize {
+    same_depth
+        .iter()
+        .filter(|(path, entry)| {
+            matches!(actions.get(path), Some(Action::Proceed))
+                && matches!(
+                    entry.kind,
+                    EntryKind::File | EntryKind::Executable | EntryKind::Conflict
+                )
+        })
+        .count()
 }
