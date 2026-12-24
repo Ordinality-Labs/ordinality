@@ -86,6 +86,7 @@ pub(super) struct LazyParkedNumbering<'a> {
     state: &'a GitState,
     sync: Option<&'a GitSyncRecord>,
     view: &'a View,
+    cfg: &'a GitConfig,
     loaded: Option<ParkedNumbering>,
 }
 
@@ -96,6 +97,7 @@ impl<'a> LazyParkedNumbering<'a> {
         state: &'a GitState,
         sync: Option<&'a GitSyncRecord>,
         view: &'a View,
+        cfg: &'a GitConfig,
     ) -> Self {
         Self {
             object_store,
@@ -103,6 +105,7 @@ impl<'a> LazyParkedNumbering<'a> {
             state,
             sync,
             view,
+            cfg,
             loaded: None,
         }
     }
@@ -116,6 +119,7 @@ impl<'a> LazyParkedNumbering<'a> {
                 self.state,
                 self.sync,
                 self.view,
+                self.cfg,
             )?),
         };
         Ok(numbering.allocate(base))

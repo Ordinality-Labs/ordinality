@@ -168,13 +168,6 @@ mod tests {
         [e::b(b"sha512"), e::b(&[fill; 64])].concat()
     }
 
-    fn typed384(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn typed512(fill: u8) -> TypedId {
         TypedId {
             alg: HashAlg::Sha512,
@@ -213,14 +206,14 @@ mod tests {
     fn binding(statement: TypedId) -> StatementBinding {
         StatementBinding {
             id: statement,
-            candidate: typed384(6),
-            policy: typed384(7),
+            candidate: TypedId::sha384_filled(6),
+            policy: TypedId::sha384_filled(7),
         }
     }
 
     fn good_bindings() -> Vec<StatementBinding> {
         // Deliberately not in statement order: lookup is by statement ID.
-        vec![binding(typed512(9)), binding(typed384(8))]
+        vec![binding(typed512(9)), binding(TypedId::sha384_filled(8))]
     }
 
     fn first_statement_at(p: &Parts) -> usize {
@@ -285,9 +278,9 @@ mod tests {
         // The first statement is bound to another candidate.
         let wrong_candidate = vec![
             StatementBinding {
-                id: typed384(8),
-                candidate: typed384(90),
-                policy: typed384(7),
+                id: TypedId::sha384_filled(8),
+                candidate: TypedId::sha384_filled(90),
+                policy: TypedId::sha384_filled(7),
             },
             binding(typed512(9)),
         ];
@@ -301,11 +294,11 @@ mod tests {
 
         // The second statement is bound to another policy.
         let wrong_policy = vec![
-            binding(typed384(8)),
+            binding(TypedId::sha384_filled(8)),
             StatementBinding {
                 id: typed512(9),
-                candidate: typed384(6),
-                policy: typed384(70),
+                candidate: TypedId::sha384_filled(6),
+                policy: TypedId::sha384_filled(70),
             },
         ];
         assert_eq!(
@@ -317,7 +310,7 @@ mod tests {
         );
 
         // No binding at all names the second statement.
-        let missing = vec![binding(typed384(8))];
+        let missing = vec![binding(TypedId::sha384_filled(8))];
         assert_eq!(
             manifest.check_statements(&missing),
             Err(RecordError::new(

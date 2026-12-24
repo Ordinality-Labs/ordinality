@@ -262,7 +262,7 @@ fn changed_tips_are_imported_before_ancestors_use_the_limit() {
 }
 
 #[test]
-fn conversion_modes_submodules_foreign_entries_and_sor_warning() {
+fn conversion_modes_submodules_foreign_entries_and_ord_warning() {
     let (mut f, _env) = start_repo("conversion");
     let root = root(&f);
     let base = commit_empty(&f, "base");
@@ -638,7 +638,7 @@ fn checkout_tree_for_move_probes_directory_deleted_from_working_copy() {
         &mut tree_cache,
     )
     .unwrap()
-    .expect("probe must include sub/.gitattributes when parent_sor lacks sub/");
+    .expect("probe must include sub/.gitattributes when parent_ord lacks sub/");
     let probe_flat = flat(&f, &probe);
     assert!(probe_flat.contains_key(b"sub/.gitattributes".as_slice()));
 
@@ -732,7 +732,7 @@ fn attribute_probe_memoizes_full_probes_and_never_caches_pruned_results() {
     super::super::colocate::colocate(&f.repo).unwrap();
     import_now(&mut f);
     let c1_rev = branch_revision(&f, b"main");
-    let c1_sor_tree = change(&f, &c1_rev).tree;
+    let c1_ord_tree = change(&f, &c1_rev).tree;
 
     fs::write(root.join("beta/b.txt"), b"v2\n").unwrap();
     git(&root, &["add", "beta/b.txt"]);
@@ -766,7 +766,7 @@ fn attribute_probe_memoizes_full_probes_and_never_caches_pruned_results() {
         cfg.object_format,
         &c2_tree,
         Some(&c1_tree),
-        Some(&c1_sor_tree),
+        Some(&c1_ord_tree),
         &mut cache,
         &mut tree_cache,
     )
@@ -918,6 +918,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
         .unwrap();
         wrapped = writer.write(GitObjectType::Tree, &body).unwrap();
     }
+    writer.flush().unwrap();
     assert!(matches!(
         validate_git_tree_budget(
             &mut reader,
@@ -950,6 +951,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
             &super::super::objects::tree_body(&wide_entries).unwrap(),
         )
         .unwrap();
+    writer.flush().unwrap();
     validate_git_tree_budget(
         &mut reader,
         ObjectFormat::Sha1,
@@ -1143,6 +1145,7 @@ fn parsed_git_tree_cache_enforces_entry_and_tree_bounds() {
     let t2 = make_tree(2, "b");
     let t3 = make_tree(2, "c");
     let huge = make_tree(6, "huge");
+    writer.flush().unwrap();
 
     let git_bin = Git::find(&root).unwrap();
     let mut reader = CatFile::start_without_replacements(&git_bin).unwrap();
@@ -2869,7 +2872,8 @@ fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
 }
 
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
-    match fast_files_state_with_mapping(repo, format, None) {
+    let dot_git = crate::git::colocate::validate_dot_git(repo.root()).ok()?;
+    match fast_files_state_with_mapping(repo, &dot_git, format, None) {
         FastFilesRead::State(state) => Some(state),
         FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
     }

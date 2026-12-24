@@ -18,6 +18,12 @@ fn agent_delegated_by(
     not_before: u64,
     expiry: u64,
 ) -> Signer {
+    let (not_before, expiry) = if not_before == 0 && expiry == u64::MAX {
+        let now = SystemClock.now();
+        (now.saturating_sub(1_000), now.saturating_add(3_600_000))
+    } else {
+        (not_before, expiry)
+    };
     let key = KeyPair::generate(Profile::Default).unwrap();
     let record = DelegationRecord {
         delegator: device.key().key_id(),
@@ -183,7 +189,7 @@ fn agent_mode_dead_run_recovery_errors_for_a_non_delegating_device_key() {
 #[test]
 fn spawning_a_missing_program_is_an_io_error() {
     let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
-    let program = OsString::from("sor-test-no-such-program-7f3a");
+    let program = OsString::from("ord-test-no-such-program-7f3a");
     let err = spawn_child(&program, &[], &[7; 16], secret, None).unwrap_err();
     assert!(
         matches!(&err, CliError::Io { source, .. } if source.kind() == io::ErrorKind::NotFound),
