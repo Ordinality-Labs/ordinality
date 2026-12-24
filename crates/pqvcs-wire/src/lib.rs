@@ -23,6 +23,7 @@ pub use pqvcs_server_error::error;
 pub mod capsule;
 pub mod config;
 pub mod digest;
+pub mod hosted_bundle;
 pub mod hosted_enrollment;
 pub mod hosted_policy;
 pub mod hosted_witness;
