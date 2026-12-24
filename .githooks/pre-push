@@ -184,6 +184,7 @@ fail_open_all() {
     needs_action_pins=true
     needs_automation=true
     needs_m8_lab=true
+    needs_docs_static=true
     needs_binary_replay=true
     rust_fail_open=true
 }
@@ -208,6 +209,7 @@ classify_diff() {
     parsed_action_pins=""
     parsed_automation=""
     parsed_m8_lab=""
+    parsed_docs_static=""
     parsed_binary_replay=""
     for line in $scope_out; do
         case "$line" in
@@ -218,10 +220,11 @@ classify_diff() {
             action_pins=true|action_pins=false) parsed_action_pins="${line#action_pins=}" ;;
             automation=true|automation=false) parsed_automation="${line#automation=}" ;;
             m8_lab=true|m8_lab=false) parsed_m8_lab="${line#m8_lab=}" ;;
+            docs_static=true|docs_static=false) parsed_docs_static="${line#docs_static=}" ;;
             binary_replay=true|binary_replay=false) parsed_binary_replay="${line#binary_replay=}" ;;
         esac
     done
-    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_binary_replay" ]; then
+    if [ -z "$parsed_rust" ] || [ -z "$parsed_deps" ] || [ -z "$parsed_action_pins" ] || [ -z "$parsed_automation" ] || [ -z "$parsed_m8_lab" ] || [ -z "$parsed_docs_static" ] || [ -z "$parsed_binary_replay" ]; then
         return 1
     fi
     if is_windows_host; then
@@ -243,6 +246,9 @@ classify_diff() {
     fi
     if [ "$parsed_m8_lab" = "true" ]; then
         needs_m8_lab=true
+    fi
+    if [ "$parsed_docs_static" = "true" ]; then
+        needs_docs_static=true
     fi
     if [ "$parsed_binary_replay" = "true" ]; then
         needs_binary_replay=true
@@ -305,6 +311,7 @@ needs_deps=false
 needs_action_pins=false
 needs_automation=false
 needs_m8_lab=false
+needs_docs_static=false
 needs_binary_replay=false
 
 while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_ref:-}" ]; do
@@ -468,8 +475,8 @@ elif [ "$has_non_delete_push" = "true" ]; then
     exit 0
 fi
 
-if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_binary_replay" = "false" ]; then
-    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, or binary replay files changed; skipping remaining checks\n'
+if [ "$needs_rust" = "false" ] && [ "$needs_deps" = "false" ] && [ "$needs_action_pins" = "false" ] && [ "$needs_automation" = "false" ] && [ "$needs_m8_lab" = "false" ] && [ "$needs_docs_static" = "false" ] && [ "$needs_binary_replay" = "false" ]; then
+    printf '==> [pre-push] no Rust, dependency, workflow, automation, M8 lab, docs, or binary replay files changed; skipping remaining checks\n'
     exit 0
 fi
 
@@ -478,6 +485,13 @@ if [ -z "${python_bin:-}" ]; then
         printf 'FAILED [pre-push]: Python (python3 or python) is required for privacy, action-pin, automation, and isolated full checks but was not found on PATH.\n' >&2
         exit 1
     fi
+fi
+
+if [ "$needs_docs_static" = "true" ]; then
+    step "documentation honesty check" without_hook_git_environment "$python_bin" -m unittest discover -s scripts -p 'test_doc_honesty.py'
+    step "CLI user-guide documentation coverage" without_hook_git_environment "$python_bin" scripts/check-cli-docs-coverage.py
+    step "prototype suite audit" without_hook_git_environment "$python_bin" docs/prototypes/prototype_audit.py
+    step "action-log workbench prototype audit" without_hook_git_environment "$python_bin" docs/prototypes/action-log-workbench/prototype_audit.py
 fi
 
 if [ "$needs_action_pins" = "true" ] || [ "$needs_automation" = "true" ] || [ "$needs_m8_lab" = "true" ]; then

@@ -332,7 +332,8 @@ fn commit_wizard_resolution(
     let mut idx = crate::commands::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
-    crate::commands::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
+    let mut bridge =
+        crate::commands::prepare_before_snapshot(&repo, &mut idx, &signer, &key_store)?;
 
     let pre_wc = load_working_copy(&repo, &idx)?;
     verify_expected_conflict(&pre_wc.flat, path, expected_conflict_id)?;
@@ -345,8 +346,13 @@ fn commit_wizard_resolution(
     }
 
     let all_conflict_paths: Vec<Vec<u8>> = conflict_entries(&pre_wc.flat).into_keys().collect();
-    let report =
-        scan::snapshot_preserving_conflicts(&repo, &mut idx, &signer, &all_conflict_paths)?;
+    let report = scan::snapshot_preserving_conflicts_with_context(
+        &repo,
+        &mut idx,
+        &signer,
+        &all_conflict_paths,
+        &mut bridge,
+    )?;
     print_snapshot_warnings(&report);
     let snapshot_op = report.op.clone();
 
@@ -418,17 +424,25 @@ fn commit_wizard_resolution(
         None,
     )
     .map_err(|err| after_snapshot(snapshot_op.as_ref(), err))?;
-    let checkout_report = checkout::checkout(&repo, &mut idx, &signer, &current.tree, &target_tree)
-        .map_err(|source| CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        })?;
-    crate::commands::finish(&repo, &mut idx, &signer).map_err(|source| {
-        CliError::RecordedThenFailed {
-            op: id_prefix(&op),
-            source: Box::new(source),
-        }
+    let (checkout_report, wc_state) = checkout::checkout_with_state(
+        &repo,
+        &mut idx,
+        &signer,
+        &current.tree,
+        &target_tree,
+        bridge.take_wc_state(),
+    )
+    .map_err(|source| CliError::RecordedThenFailed {
+        op: id_prefix(&op),
+        source: Box::new(source),
     })?;
+    bridge.set_wc_state(wc_state);
+    crate::commands::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)).map_err(
+        |source| CliError::RecordedThenFailed {
+            op: id_prefix(&op),
+            source: Box::new(source),
+        },
+    )?;
     Ok((how, checkout_report))
 }
 
