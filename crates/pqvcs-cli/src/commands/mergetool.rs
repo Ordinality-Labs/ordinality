@@ -7,14 +7,18 @@
 //! unresolved conflict markers, and cleans up the temporary directory on drop.
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::fs;
+use std::path::PathBuf;
 use std::process::Command;
 
 use crate::display::escape;
 use crate::error::CliError;
 use crate::wc::merge;
+
+use super::ext_tool::{
+    detect_installed_preset, safe_extension, safe_stem, substitute_placeholders as substitute_with,
+    temp_file_name, tokenize_template, write_private_file, LaunchSpec, TempToolDir,
+};
 
 /// Environment variable holding a custom merge tool command template.
 pub const MERGETOOL_ENV: &str = "ORD_MERGETOOL";
@@ -36,194 +40,17 @@ pub(crate) struct MergePaths {
     pub output: PathBuf,
 }
 
-/// Resolved command and arguments to spawn for a merge tool.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LaunchSpec {
-    pub program: OsString,
-    pub args: Vec<OsString>,
-}
+#[cfg(test)]
+struct TempMergeDir(TempToolDir);
 
-/// Private temporary directory that cleans itself up on drop.
-#[derive(Debug)]
-struct TempMergeDir {
-    path: PathBuf,
-}
-
+#[cfg(test)]
 impl TempMergeDir {
     fn create() -> Result<Self, CliError> {
-        let base_tmp = std::env::temp_dir();
-        for _ in 0..16u8 {
-            let mut nonce_bytes = [0u8; 16];
-            getrandom::fill(&mut nonce_bytes).map_err(|err| {
-                CliError::Resolve(format!(
-                    "could not generate random bytes for merge tool directory: {err}"
-                ))
-            })?;
-            let nonce = hex::encode(nonce_bytes);
-            let dir_name = format!("ord-merge-{}-{nonce}", std::process::id());
-            let candidate = base_tmp.join(dir_name);
-            match create_private_dir(&candidate) {
-                Ok(()) => return Ok(Self { path: candidate }),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(source) => {
-                    return Err(CliError::Io {
-                        path: candidate,
-                        source,
-                    });
-                }
-            }
-        }
-        Err(CliError::Resolve(
-            "could not create a unique temporary directory for merge tool".to_owned(),
-        ))
+        Ok(Self(TempToolDir::create("ord-merge")?))
     }
 
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempMergeDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
-#[cfg(unix)]
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().mode(0o700).create(path)
-}
-
-#[cfg(not(unix))]
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    fs::create_dir(path)
-}
-
-#[cfg(unix)]
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    file.write_all(bytes).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-#[cfg(not(unix))]
-fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|source| CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    file.write_all(bytes).map_err(|source| CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
-/// Extracts a safe ASCII alphanumeric file extension (up to 16 bytes) from a
-/// repository-relative path so editors can apply syntax highlighting.
-fn safe_extension(repo_path: &[u8]) -> Option<&str> {
-    let leaf = repo_path.rsplit(|&b| b == b'/').next()?;
-    let dot = leaf.iter().rposition(|&b| b == b'.')?;
-    let ext = leaf.get(dot.checked_add(1)?..)?;
-    if ext.is_empty()
-        || ext.len() > 16
-        || !ext.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-    {
-        return None;
-    }
-    std::str::from_utf8(ext).ok()
-}
-
-/// Extracts a sanitized ASCII filename stem (up to 48 bytes) from a
-/// repository-relative path so temporary merge files preserve file context in
-/// editor tab titles without introducing unsafe path characters.
-fn safe_stem(repo_path: &[u8]) -> Option<String> {
-    let leaf = repo_path.rsplit(|&b| b == b'/').next()?;
-    let raw_stem = match safe_extension(repo_path) {
-        Some(_) => {
-            let dot = leaf.iter().rposition(|&b| b == b'.')?;
-            leaf.get(..dot)?
-        }
-        None => leaf,
-    };
-
-    let mut out = String::new();
-    let mut prev_underscore = false;
-    for &b in raw_stem {
-        if out.len() >= 48 {
-            break;
-        }
-        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
-            let is_underscore = b == b'_';
-            if is_underscore && (out.is_empty() || prev_underscore) {
-                continue;
-            }
-            out.push(char::from(b));
-            prev_underscore = is_underscore;
-        } else if !out.is_empty() && !prev_underscore {
-            out.push('_');
-            prev_underscore = true;
-        }
-    }
-    while out.ends_with('_') {
-        out.pop();
-    }
-    if out.is_empty() || is_windows_reserved_stem(&out) {
-        return None;
-    }
-    Some(out)
-}
-
-fn is_windows_reserved_stem(stem: &str) -> bool {
-    let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
-}
-
-fn temp_file_name(stem: Option<&str>, role: &str, ext: Option<&str>) -> String {
-    match (stem, ext) {
-        (Some(stem), Some(ext)) => format!("{stem}.{role}.{ext}"),
-        (Some(stem), None) => format!("{stem}.{role}"),
-        (None, Some(ext)) => format!("{role}.{ext}"),
-        (None, None) => role.to_owned(),
+    fn path(&self) -> &std::path::Path {
+        self.0.path()
     }
 }
 
@@ -253,46 +80,6 @@ pub(crate) fn resolve_tool_name(
         "no merge tool configured or found in PATH; pass --tool <TOOL>, run 'ord config set mergetool <preset>', or set ${MERGETOOL_ENV} (supported presets: {})",
         PRESET_NAMES.join(", ")
     )))
-}
-
-/// Searches `PATH` in order for the first installed preset from [`PRESET_NAMES`].
-pub(crate) fn detect_installed_preset() -> Option<&'static str> {
-    let path_var = crate::env::var_os("PATH")?;
-    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
-    PRESET_NAMES
-        .iter()
-        .copied()
-        .find(|&preset| dirs.iter().any(|dir| is_executable_in_dir(dir, preset)))
-}
-
-#[cfg(unix)]
-fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let candidate = dir.join(program);
-    fs::metadata(&candidate)
-        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
-}
-
-#[cfg(windows)]
-fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
-    let direct = dir.join(program);
-    if fs::metadata(&direct).is_ok_and(|meta| meta.is_file()) {
-        return true;
-    }
-    let pathext = crate::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_owned());
-    for ext in pathext.split(';').filter(|e| !e.is_empty()) {
-        let candidate = dir.join(format!("{program}{ext}"));
-        if fs::metadata(&candidate).is_ok_and(|meta| meta.is_file()) {
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(not(any(unix, windows)))]
-fn is_executable_in_dir(dir: &Path, program: &str) -> bool {
-    let candidate = dir.join(program);
-    fs::metadata(&candidate).is_ok_and(|meta| meta.is_file())
 }
 
 /// Validates `--tool <tool>` and `$ORD_MERGETOOL` (or optional configured
@@ -437,7 +224,7 @@ fn build_preset_spec(tool: &str, paths: &MergePaths) -> Option<LaunchSpec> {
 }
 
 fn parse_template_spec(template: &str, paths: &MergePaths) -> Result<LaunchSpec, CliError> {
-    let tokens = tokenize_template(template)?;
+    let tokens = tokenize_template(template, MERGETOOL_ENV)?;
     let (program_tok, arg_toks) = tokens
         .split_first()
         .ok_or_else(|| CliError::Resolve(format!("${MERGETOOL_ENV} command template is empty")))?;
@@ -459,85 +246,6 @@ fn parse_template_spec(template: &str, paths: &MergePaths) -> Result<LaunchSpec,
     }
 
     Ok(LaunchSpec { program, args })
-}
-
-/// Splits a command template into tokens without invoking a shell.
-/// Supports single quotes, double quotes, and backslash escapes before quotes,
-/// spaces, or backslashes (preserving Windows path separators like `C:\foo`).
-fn tokenize_template(input: &str) -> Result<Vec<String>, CliError> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_token = false;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        if in_single {
-            if ch == '\'' {
-                in_single = false;
-            } else {
-                current.push(ch);
-            }
-            continue;
-        }
-        if in_double {
-            match ch {
-                '"' => in_double = false,
-                '\\' => match chars.peek().copied() {
-                    Some('"' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                },
-                _ => current.push(ch),
-            }
-            continue;
-        }
-        match ch {
-            '\'' => {
-                in_single = true;
-                in_token = true;
-            }
-            '"' => {
-                in_double = true;
-                in_token = true;
-            }
-            '\\' => {
-                in_token = true;
-                match chars.peek().copied() {
-                    Some(next) if next.is_whitespace() || matches!(next, '"' | '\'' | '\\') => {
-                        if let Some(escaped) = chars.next() {
-                            current.push(escaped);
-                        }
-                    }
-                    _ => current.push('\\'),
-                }
-            }
-            c if c.is_whitespace() => {
-                if in_token {
-                    tokens.push(std::mem::take(&mut current));
-                    in_token = false;
-                }
-            }
-            _ => {
-                in_token = true;
-                current.push(ch);
-            }
-        }
-    }
-
-    if in_single || in_double {
-        return Err(CliError::Resolve(format!(
-            "unterminated quote in ${MERGETOOL_ENV}"
-        )));
-    }
-    if in_token {
-        tokens.push(current);
-    }
-    Ok(tokens)
 }
 
 fn substitute_placeholders(token: &str, paths: &MergePaths) -> (OsString, bool) {
@@ -564,34 +272,7 @@ fn substitute_placeholders(token: &str, paths: &MergePaths) -> (OsString, bool) 
         ("{merged}", paths.output.as_os_str()),
         ("{output}", paths.output.as_os_str()),
     ];
-
-    let mut out = OsString::new();
-    let mut rest = token;
-    let mut substituted = false;
-
-    while !rest.is_empty() {
-        let mut matched = false;
-        for &(placeholder, value) in replacements {
-            if let Some(after) = rest.strip_prefix(placeholder) {
-                out.push(value);
-                rest = after;
-                substituted = true;
-                matched = true;
-                break;
-            }
-        }
-        if !matched {
-            if let Some(ch) = rest.chars().next() {
-                let mut buf = [0u8; 4];
-                out.push(ch.encode_utf8(&mut buf));
-                rest = rest.get(ch.len_utf8()..).unwrap_or("");
-            } else {
-                break;
-            }
-        }
-    }
-
-    (out, substituted)
+    substitute_with(token, replacements)
 }
 
 /// Extracts the three text sides and an initial conflict-marked output file
@@ -612,7 +293,7 @@ pub(crate) fn run_merge_tool(
         .ok()
         .filter(|s| !s.trim().is_empty());
     let effective_template = env_template.as_deref().or(configured_cmd);
-    let tmp = TempMergeDir::create()?;
+    let tmp = TempToolDir::create("ord-merge")?;
     let ext = safe_extension(repo_path);
     let stem = safe_stem(repo_path);
     let stem = stem.as_deref();
