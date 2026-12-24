@@ -2,6 +2,7 @@
 
 mod cli_agent_inspect;
 mod cli_apply;
+mod cli_bisect;
 mod cli_branch_switch;
 mod cli_config_discovery;
 mod cli_context_and_config;

@@ -25,7 +25,9 @@ const MAX_EXCLUDE_BYTES: usize = 1 << 20;
 const MAX_GITFILE_BYTES: u64 = 4096;
 #[cfg(windows)]
 use pqvcs_cli_core::helpers::is_reparse_point;
-pub(crate) use pqvcs_cli_core::helpers::{is_real_dir_metadata, is_real_file};
+pub(crate) use pqvcs_cli_core::helpers::{
+    is_real_dir_metadata, is_real_file, strip_windows_verbatim_prefix,
+};
 
 /// Resolved Git directories for a primary repository or a validated linked Git
 /// worktree.
@@ -220,8 +222,8 @@ fn resolve_linked_worktree_gitfile(
     }
 
     Ok(ResolvedGitDirs {
-        git_dir: canonical_git_dir,
-        common_dir,
+        git_dir: strip_windows_verbatim_prefix(&canonical_git_dir).into_owned(),
+        common_dir: strip_windows_verbatim_prefix(&common_dir).into_owned(),
         is_linked_worktree: true,
     })
 }
@@ -232,11 +234,14 @@ fn resolve_linked_worktree_gitfile(
 pub fn resolve_git_dirs(root: &Path) -> Result<ResolvedGitDirs, CliError> {
     let dot_git = root.join(".git");
     match fs::symlink_metadata(&dot_git) {
-        Ok(meta) if is_real_dir_metadata(&meta) => Ok(ResolvedGitDirs {
-            git_dir: dot_git.clone(),
-            common_dir: dot_git,
-            is_linked_worktree: false,
-        }),
+        Ok(meta) if is_real_dir_metadata(&meta) => {
+            let dot_git = strip_windows_verbatim_prefix(&dot_git).into_owned();
+            Ok(ResolvedGitDirs {
+                git_dir: dot_git.clone(),
+                common_dir: dot_git,
+                is_linked_worktree: false,
+            })
+        }
         Ok(meta) if meta.file_type().is_symlink() => Err(CliError::NotColocatable(
             ".git is a symlink; expected a local .git directory",
         )),
