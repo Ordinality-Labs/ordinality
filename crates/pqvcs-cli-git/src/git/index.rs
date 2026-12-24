@@ -51,7 +51,7 @@ pub struct CapturedIndex {
 }
 
 /// Reads the current `.git/index` bytes, or `None` if `.git/index` is absent.
-pub fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
+pub(crate) fn snapshot_index(git_dir: &Path) -> Result<IndexSnapshot, CliError> {
     let path = git_dir.join("index");
     match fs::read(&path) {
         Ok(bytes) => Ok(IndexSnapshot(Some(bytes))),
@@ -69,7 +69,7 @@ use lock::{
 
 /// The state file remembering which paths the Bridge marked skip-worktree:
 /// `.ord/git/skip-worktree`, NUL-separated sorted paths.
-pub const SKIP_WORKTREE_FILE: &str = "skip-worktree";
+pub(crate) const SKIP_WORKTREE_FILE: &str = "skip-worktree";
 
 /// The state file remembering which index bytes the Bridge last installed and
 /// the Git tree those bytes represent: `.ord/git/last-index-state`.

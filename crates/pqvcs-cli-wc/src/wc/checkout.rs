@@ -75,7 +75,7 @@ pub use pqvcs_cli_core::wc::RESCUE_DESCRIPTION;
 
 /// The waits between tries of a rename or removal that fails with access
 /// denied or a sharing violation (Requirement 9.5).
-pub const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOFF_MS;
+pub(crate) const BACKOFF_MS: [u64; 5] = pqvcs_kernel::atomic_rename::BUSY_BACKOFF_MS;
 
 /// Waits between checkout retry attempts in production; unit tests and
 /// fault-injection builds skip the wall-clock delay while keeping the retry
@@ -3403,9 +3403,9 @@ mod sync;
 use self::dir_cache::*;
 use self::plan::{plan_and_diff_trees, Plan};
 
-#[cfg(all(test, target_os = "linux"))]
-mod syncfs_tests;
 #[cfg(test)]
 mod plan_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod syncfs_tests;
 #[cfg(test)]
 mod tests;
