@@ -1,0 +1,153 @@
+# Single-tenant self-hosted Ordinality governance appliance stack.
+# All inter-service and client endpoints enforce TLS 1.3 + mutual TLS
+# with pinned leaf digests and peer credentials.
+
+name: ordinality-appliance
+
+services:
+  postgres:
+    image: postgres:16.8-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ordinality}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ordinality-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-ordinality}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - appliance_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ordinality} -d ${POSTGRES_DB:-ordinality}"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  appliance-bootstrap:
+    build:
+      context: ../..
+      dockerfile: deploy/appliance/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PQVCS_POSTGRES_URL: postgres://${POSTGRES_USER:-ordinality}:${POSTGRES_PASSWORD:-ordinality-change-me}@postgres:5432/${POSTGRES_DB:-ordinality}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ ! -f /var/lib/ordinality/service-config.json ]; then
+          /usr/local/bin/pqvcs-appliance bootstrap \
+            --output-dir /var/lib/ordinality \
+            --postgres-url "$$PQVCS_POSTGRES_URL" \
+            --service-bind 0.0.0.0:8443 \
+            --service-endpoint "${APPLIANCE_ENDPOINT:-127.0.0.1:8443}" \
+            --service-identity "${APPLIANCE_IDENTITY:-appliance.ordinality.local}" \
+            --witness1-bind 0.0.0.0:8444 \
+            --witness2-bind 0.0.0.0:8445 \
+            --backup-bind 0.0.0.0:8446 \
+            --telemetry-bind 0.0.0.0:8447 \
+            --target "${APPLIANCE_TARGET:-refs/heads/main}"
+        else
+          echo "Appliance already bootstrapped at /var/lib/ordinality/service-config.json"
+        fi
+    volumes:
+      - appliance_state:/var/lib/ordinality
+    networks:
+      - appliance_net
+    restart: "no"
+
+  witness-operator-1:
+    build:
+      context: ../..
+      dockerfile: deploy/appliance/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      appliance-bootstrap:
+        condition: service_completed_successfully
+    entrypoint: ["/usr/local/bin/pqvcs-hosted-service", "daemon", "witness-operator"]
+    command: ["--config", "/var/lib/ordinality/daemons/witness-1.conf"]
+    volumes:
+      - appliance_state:/var/lib/ordinality
+    networks:
+      - appliance_net
+
+  witness-operator-2:
+    build:
+      context: ../..
+      dockerfile: deploy/appliance/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      appliance-bootstrap:
+        condition: service_completed_successfully
+    entrypoint: ["/usr/local/bin/pqvcs-hosted-service", "daemon", "witness-operator"]
+    command: ["--config", "/var/lib/ordinality/daemons/witness-2.conf"]
+    volumes:
+      - appliance_state:/var/lib/ordinality
+    networks:
+      - appliance_net
+
+  backup-custody:
+    build:
+      context: ../..
+      dockerfile: deploy/appliance/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      appliance-bootstrap:
+        condition: service_completed_successfully
+    entrypoint: ["/usr/local/bin/pqvcs-hosted-service", "daemon", "backup-custody"]
+    command: ["--config", "/var/lib/ordinality/daemons/backup.conf"]
+    volumes:
+      - appliance_state:/var/lib/ordinality
+    networks:
+      - appliance_net
+
+  telemetry-server:
+    build:
+      context: ../..
+      dockerfile: deploy/appliance/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      appliance-bootstrap:
+        condition: service_completed_successfully
+    entrypoint: ["/usr/local/bin/pqvcs-hosted-service", "daemon", "telemetry-server"]
+    command: ["--config", "/var/lib/ordinality/daemons/telemetry.conf"]
+    volumes:
+      - appliance_state:/var/lib/ordinality
+    networks:
+      - appliance_net
+
+  hosted-service:
+    build:
+      context: ../..
+      dockerfile: deploy/appliance/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      appliance-bootstrap:
+        condition: service_completed_successfully
+      witness-operator-1:
+        condition: service_started
+      witness-operator-2:
+        condition: service_started
+      backup-custody:
+        condition: service_started
+      telemetry-server:
+        condition: service_started
+    environment:
+      PQVCS_POSTGRES_URL: postgres://${POSTGRES_USER:-ordinality}:${POSTGRES_PASSWORD:-ordinality-change-me}@postgres:5432/${POSTGRES_DB:-ordinality}
+    entrypoint: ["/usr/local/bin/pqvcs-m8-production-service"]
+    command: ["--config", "/var/lib/ordinality/service-config.json"]
+    ports:
+      - "${APPLIANCE_PORT:-8443}:8443"
+    volumes:
+      - appliance_state:/var/lib/ordinality
+    networks:
+      - appliance_net
+
+volumes:
+  postgres_data:
+  appliance_state:
+
+networks:
+  appliance_net:
+    driver: bridge

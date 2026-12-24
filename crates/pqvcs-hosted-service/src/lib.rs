@@ -17,6 +17,8 @@
 
 /// M8 scoped external-admission binding for hosted service operations.
 pub mod admission;
+/// Self-hosted single-tenant appliance bootstrap, policy publish, witness, and export workflows.
+pub mod appliance;
 /// M8-2.3 encrypted intake and fail-closed production dispatch.
 pub mod ingress;
 
@@ -47,6 +49,7 @@ mod journal_regression_tests;
 
 pub use control_plane::{kernel_proof_verifier, ControlPlaneService, ServerClock};
 pub use control_plane_audit::{hosted_scope_digest, ControlPlaneOperationsAudit};
+pub(crate) use lifecycle::decode_export_artifact;
 pub use lifecycle::{
     canonical_input_bytes, decode_archive_payload, decode_export_payload, encode_archive_payload,
     encode_archive_receipt, encode_cancel_receipt, encode_deletion_report, encode_export_artifact,

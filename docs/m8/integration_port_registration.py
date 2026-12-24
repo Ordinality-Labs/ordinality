@@ -576,8 +576,15 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
         ],
         "pqvcs-cli default feature declaration",
     )
-    require("hosted-client" not in cli_toml["features"], "pqvcs-cli must not declare a hosted-client feature")
-    require("pqvcs-hosted-net" not in cli_toml.get("dependencies", {}), "pqvcs-cli must not depend on pqvcs-hosted-net")
+    expect_equal(
+        cli_toml["features"].get("hosted-client"),
+        ["dep:pqvcs-hosted-client", "dep:pqvcs-hosted-net"],
+        "pqvcs-cli hosted-client feature declaration",
+    )
+    for opt_dep in ("pqvcs-hosted-client", "pqvcs-hosted-net"):
+        dep_spec = cli_toml.get("dependencies", {}).get(opt_dep)
+        require(isinstance(dep_spec, dict), f"pqvcs-cli {opt_dep} dependency missing")
+        expect_equal(dep_spec.get("optional"), True, f"pqvcs-cli {opt_dep} optional flag")
     hosted_client_toml = load_toml(root / "crates/pqvcs-hosted-client/Cargo.toml")
     require("pqvcs-hosted-net" in hosted_client_toml.get("dependencies", {}), "pqvcs-hosted-client hosted-net dependency missing")
 
@@ -605,8 +612,10 @@ def _validate_graph_proofs(root: Path, manifest: dict) -> None:
     expect_equal(positive.get("hostedClientCratePresent"), True, "positiveControl.hostedClientCratePresent")
     expect_equal(positive.get("hostedClientHostedNetNormalEdge"), True, "positiveControl.hostedClientHostedNetNormalEdge")
     _cli_package, cli_all_node = _package_node(metadata_all, "pqvcs-cli")
-    require("hosted-client" not in cli_all_node["features"], "all-features metadata unexpectedly activates hosted-client on pqvcs-cli")
-    require("pqvcs-hosted-net" not in _normal_build_dep_names(metadata_all, cli_all_node), "all-features metadata unexpectedly links pqvcs-hosted-net into pqvcs-cli")
+    require("hosted-client" in cli_all_node["features"], "all-features metadata does not activate opt-in hosted-client on pqvcs-cli")
+    cli_all_deps = _normal_build_dep_names(metadata_all, cli_all_node)
+    require("pqvcs-hosted-client" in cli_all_deps, "all-features metadata lacks optional pqvcs-hosted-client edge on pqvcs-cli")
+    require("pqvcs-hosted-net" in cli_all_deps, "all-features metadata lacks optional pqvcs-hosted-net edge on pqvcs-cli")
     _hc_package, hc_all_node = _package_node(metadata_all, "pqvcs-hosted-client")
     require("pqvcs-hosted-net" in _normal_build_dep_names(metadata_all, hc_all_node), "all-features metadata lacks hosted-net normal edge on pqvcs-hosted-client")
 
