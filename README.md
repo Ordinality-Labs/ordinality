@@ -303,7 +303,7 @@ pwsh scripts/install-hooks.ps1  # Windows
 
 ## Command reference
 
-The `ord` CLI ships 40 local commands covering everyday version control,
+The `ord` CLI ships 41 local commands covering everyday version control,
 history editing, agent attribution, portable proofs, and Git colocation.
 
 ### Repository and everyday workflow
@@ -313,9 +313,10 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord init` | Create an Ordinality repository in the current or target directory (colocated with Git by default, or standalone with `--no-git`). |
 | `ord status` | Show what changed in the working copy. |
 | `ord diff` | Show line-level changes in the working copy or between revisions. |
-| `ord save` | Describe the current change and start a new one. |
-| `ord branch` | List, create/move, or delete named branches synced with colocated Git `refs/heads/*` (`list`, `set`, `delete`). |
-| `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision (syncing colocated Git `HEAD`). |
+| `ord save` | Describe the current change and start a new one (supports `--amend` and path-scoped saves). |
+| `ord branch` | Create, list, move, or delete signed branches synced with colocated Git `refs/heads/*` (`list`, `create`, `set`, `delete`); also aliased as `ord bookmark`. |
+| `ord switch` | Switch the working copy and local `.ord/head` to a branch or detached revision, syncing colocated Git `HEAD` (alias `checkout`). |
+| `ord stash` | Save, list, reapply, or drop uncommitted working-copy changes as signed stashes (`push`, `list`, `pop`, `drop`). |
 | `ord tag` | Create, list, or delete lightweight tags synced with colocated Git `refs/tags/*` (`list`, `set`, `delete`). |
 | `ord restore` | Take files back from another revision. |
 | `ord shelve` | Park and reapply uncommitted working-copy edits as named local shelves (`push`, `list`, `show`, `apply`, `pop`, `drop`). |
@@ -364,7 +365,7 @@ history editing, agent attribution, portable proofs, and Git colocation.
 | `ord op` | Inspect signed operations, compare repository views between operations, and restore prior views (`log`, `show`, `diff`, `restore`). |
 | `ord file` | Inspect files at any revision without modifying the working copy (`annotate`, `show`, `list`, `search`). |
 | `ord blame` | Attribute each line of a file to its originating revision and signer (alias for `ord file annotate`). |
-| `ord git` | Set up, sync, fetch, push, delegate LFS/submodule operations, or inspect commit mappings for a colocated Git repository (`colocate`, `sync`, `fetch`, `push`, `lfs`, `submodule`, `mapping`). |
+| `ord git` | Set up, sync, or bridge a colocated Git repository (`colocate`, `sync`, `clone`, `fetch`, `pull`, `push`, `lfs`, `submodule`, `mapping`, and drift handling). |
 
 > **Experimental preview commands (hidden from default `ord --help`):**
 > `ord hosted` (strictly local, offline enrollment pins, signed policies, and sync gates; never contacts a remote server) and `ord rehearse` (read-only candidate integration rehearsal; unstable command name pending product decision D5) remain available for opted-in evaluation and qualification. Run `ord hosted --help` or `ord rehearse --help` to inspect their subcommands.

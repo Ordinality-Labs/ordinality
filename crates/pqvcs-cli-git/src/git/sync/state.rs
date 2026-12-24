@@ -4,7 +4,7 @@ use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 
 use super::{Interference, Marker};
 use crate::git::index::ResetTarget;
-use crate::git::refs::GitState;
+use crate::git::refs::{GitState, RefError, RefUpdate};
 use pqvcs_cli_core::error::CliError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +136,66 @@ pub(super) fn marker_observed_state(marker: &Marker) -> Option<GitState> {
         refs,
         raw_tag_oids: BTreeMap::new(),
     })
+}
+
+pub(super) fn sync_ref_map(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
+    sync.refs().iter().cloned().collect()
+}
+
+pub(super) fn head_commit(head: &HeadState, refs: &BTreeMap<Vec<u8>, GitId>) -> Option<GitId> {
+    match head {
+        HeadState::Attached(name) => refs.get(name).cloned(),
+        HeadState::Detached(id) => Some(id.clone()),
+        HeadState::Unborn(_) => None,
+    }
+}
+
+pub(super) fn copy_updates(updates: &[RefUpdate]) -> Vec<RefUpdate> {
+    updates
+        .iter()
+        .map(|update| RefUpdate {
+            name: update.name.clone(),
+            old: update.old.clone(),
+            new: update.new.clone(),
+        })
+        .collect()
+}
+
+pub(super) fn planned_refs(observed: &GitState, updates: &[RefUpdate]) -> BTreeMap<Vec<u8>, GitId> {
+    let mut refs = observed.refs.clone();
+    for update in updates {
+        match &update.new {
+            Some(new) => {
+                refs.insert(update.name.clone(), new.clone());
+            }
+            None => {
+                refs.remove(&update.name);
+            }
+        }
+    }
+    refs
+}
+
+fn ref_error(error: RefError) -> CliError {
+    match error {
+        RefError::Moved => CliError::GitBusy,
+        RefError::Cli(error) => error,
+    }
+}
+
+pub(super) enum ApplyRefsError {
+    Refs(RefError),
+    Head(RefError),
+    Cli(CliError),
+}
+
+impl ApplyRefsError {
+    pub(super) fn into_cli(self) -> CliError {
+        match self {
+            Self::Refs(error) | Self::Head(error) => ref_error(error),
+            Self::Cli(error) => error,
+        }
+    }
 }
 
 pub(super) fn render_head(head: &HeadState) -> String {

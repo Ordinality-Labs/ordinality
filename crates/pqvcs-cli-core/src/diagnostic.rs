@@ -274,6 +274,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             msg.clone(),
             "run 'ord shelve list' or 'ord status' to inspect local shelves and working-copy edits",
         ),
+        CliError::Stash(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord stash list' or 'ord status' to inspect signed stashes and working-copy edits",
+        ),
         CliError::Key(msg) => {
             CliDiagnostic::with_hint(msg.clone(), "run 'ord key list' to inspect configured keys")
         }

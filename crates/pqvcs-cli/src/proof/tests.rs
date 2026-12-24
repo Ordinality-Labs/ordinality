@@ -1,7 +1,7 @@
 use super::*;
-use crate::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
 use crate::ops::record;
 use crate::ops::test_support::{fixture, init, Fixture};
+use pqvcs_cli_git::git::binary::test_support::{isolate_git_env, real_git, EnvGuard};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::record::{

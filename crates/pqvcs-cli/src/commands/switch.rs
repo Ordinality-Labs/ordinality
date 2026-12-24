@@ -120,7 +120,7 @@ pub fn switch(args: &SwitchArgs, ctx: &RunContext) -> Result<(), CliError> {
         &repo,
         &mut idx,
         signer.resolve()?,
-        op_type::RESTORE,
+        op_type::SWITCH,
         &next_view,
         std::slice::from_ref(&next_wc_id),
         None,

@@ -32,6 +32,7 @@ use super::mapping::Mapping;
 use super::objects::{loose_object_exists, CatFile, CatFileCheck};
 use super::refs::{self, GitState, HeadUpdate, RefError, RefUpdate};
 use super::{git_unavailable_error, GitUnavailablePolicy, MAX_EXPORT_MARKER_BYTES};
+use crate::bridge_context::DesiredHead;
 use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
@@ -402,29 +403,6 @@ pub fn marks_need_update_with_cache(
     Ok(mark_plan_with_cache(repo, wc_state, bridge_marked)?.changed)
 }
 
-fn sync_ref_map(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
-    sync.refs().iter().cloned().collect()
-}
-
-fn head_commit(head: &HeadState, refs: &BTreeMap<Vec<u8>, GitId>) -> Option<GitId> {
-    match head {
-        HeadState::Attached(name) => refs.get(name).cloned(),
-        HeadState::Detached(id) => Some(id.clone()),
-        HeadState::Unborn(_) => None,
-    }
-}
-
-fn copy_updates(updates: &[RefUpdate]) -> Vec<RefUpdate> {
-    updates
-        .iter()
-        .map(|update| RefUpdate {
-            name: update.name.clone(),
-            old: update.old.clone(),
-            new: update.new.clone(),
-        })
-        .collect()
-}
-
 fn filter_updates(
     planned: Vec<RefUpdate>,
     operation: Option<&'static str>,
@@ -448,43 +426,6 @@ fn filter_updates(
         updates.push(update);
     }
     (updates, deferred)
-}
-
-fn planned_refs(observed: &GitState, updates: &[RefUpdate]) -> BTreeMap<Vec<u8>, GitId> {
-    let mut refs = observed.refs.clone();
-    for update in updates {
-        match &update.new {
-            Some(new) => {
-                refs.insert(update.name.clone(), new.clone());
-            }
-            None => {
-                refs.remove(&update.name);
-            }
-        }
-    }
-    refs
-}
-
-fn ref_error(error: RefError) -> CliError {
-    match error {
-        RefError::Moved => CliError::GitBusy,
-        RefError::Cli(error) => error,
-    }
-}
-
-enum ApplyRefsError {
-    Refs(RefError),
-    Head(RefError),
-    Cli(CliError),
-}
-
-impl ApplyRefsError {
-    fn into_cli(self) -> CliError {
-        match self {
-            Self::Refs(error) | Self::Head(error) => ref_error(error),
-            Self::Cli(error) => error,
-        }
-    }
 }
 
 fn ref_path_collides(a: &[u8], b: &[u8]) -> bool {
@@ -1375,8 +1316,9 @@ fn detect_interference(
 
 mod state;
 use state::{
-    copy_state, first_sync_has_unreconciled_commit, logical_sync_state, marker_observed_state,
-    render_head, same_git_state, state_from_sync, sync_for_state, PendingIndex, PendingStage,
+    copy_state, copy_updates, first_sync_has_unreconciled_commit, head_commit, logical_sync_state,
+    marker_observed_state, planned_refs, render_head, same_git_state, state_from_sync,
+    sync_for_state, sync_ref_map, ApplyRefsError, PendingIndex, PendingStage,
 };
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
@@ -1530,6 +1472,7 @@ fn export_once(
     expected: Option<&GitState>,
     observed: Option<GitState>,
     carried_deletions: &BTreeSet<Vec<u8>>,
+    desired_head: Option<&DesiredHead>,
     policy: GitUnavailablePolicy,
 ) -> Result<AttemptOutcome, AttemptError> {
     super::colocate::validate_dot_git(repo.root())?;
@@ -1553,8 +1496,16 @@ fn export_once(
     };
     let interrupted_export = marker_exists(repo);
     let initial_state = if interrupted_export { None } else { observed };
-    let report =
-        super::export::export_with_config(repo, idx, signer, mapping, &git, &cfg, initial_state)?;
+    let report = super::export::export_with_config_and_head(
+        repo,
+        idx,
+        signer,
+        mapping,
+        &git,
+        &cfg,
+        initial_state,
+        desired_head,
+    )?;
     for warning in &report.warnings {
         print_warning(warning);
     }
@@ -1774,12 +1725,34 @@ pub fn export_with_observed(
     mapping: &Mapping,
     observed: Option<GitState>,
 ) -> Result<ExportSummary, CliError> {
-    export_with_observed_and_policy(
+    export_with_observed_head_and_policy(
         repo,
         idx,
         signer,
         mapping,
         observed,
+        None,
+        GitUnavailablePolicy::WarnAndContinue,
+    )
+}
+
+/// Export bookmarks and HEAD to Git, reusing an already-observed `GitState` and
+/// honoring an optional explicit `HEAD` attachment preference.
+pub fn export_with_observed_and_head(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    mapping: &Mapping,
+    observed: Option<GitState>,
+    desired_head: Option<&DesiredHead>,
+) -> Result<ExportSummary, CliError> {
+    export_with_observed_head_and_policy(
+        repo,
+        idx,
+        signer,
+        mapping,
+        observed,
+        desired_head,
         GitUnavailablePolicy::WarnAndContinue,
     )
 }
@@ -1794,6 +1767,18 @@ pub fn export_with_observed_and_policy(
     observed: Option<GitState>,
     policy: GitUnavailablePolicy,
 ) -> Result<ExportSummary, CliError> {
+    export_with_observed_head_and_policy(repo, idx, signer, mapping, observed, None, policy)
+}
+
+fn export_with_observed_head_and_policy(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+    mapping: &Mapping,
+    observed: Option<GitState>,
+    desired_head: Option<&DesiredHead>,
+    policy: GitUnavailablePolicy,
+) -> Result<ExportSummary, CliError> {
     if idx.take_git_recovery_interference() {
         return Ok(ExportSummary::default());
     }
@@ -1806,6 +1791,7 @@ pub fn export_with_observed_and_policy(
         expected.as_ref(),
         observed,
         &BTreeSet::new(),
+        desired_head,
         policy,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
@@ -1834,6 +1820,7 @@ pub fn export_with_observed_and_policy(
                 published_sync,
                 deletions,
                 super::import::ImportSummary::default(),
+                desired_head,
                 policy,
             )
         }
@@ -1860,6 +1847,7 @@ fn reimport_and_export(
     published_sync: Option<ObjectId>,
     mut carried_deletions: BTreeSet<Vec<u8>>,
     mut reimported: super::import::ImportSummary,
+    desired_head: Option<&DesiredHead>,
     policy: GitUnavailablePolicy,
 ) -> Result<ExportSummary, CliError> {
     if imports_left == 0 {
@@ -1899,6 +1887,7 @@ fn reimport_and_export(
         expected.as_ref(),
         observed_for_retry,
         &carried_deletions,
+        desired_head,
         policy,
     ) {
         Err(AttemptError::MovedInRefs { deletions }) => {
@@ -1918,6 +1907,7 @@ fn reimport_and_export(
                     published_sync,
                     carried_deletions,
                     reimported,
+                    desired_head,
                     policy,
                 )
             }

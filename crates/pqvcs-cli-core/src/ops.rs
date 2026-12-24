@@ -435,7 +435,12 @@ fn is_undoable_op(op: &IndexedOp) -> bool {
         | op_type::DUPLICATE
         | op_type::TAG
         | op_type::OP_RESTORE
-        | op_type::UNDO_SELECTIVE => true,
+        | op_type::UNDO_SELECTIVE
+        | op_type::BRANCH
+        | op_type::SWITCH
+        | op_type::STASH_PUSH
+        | op_type::STASH_POP
+        | op_type::STASH_DROP => true,
         op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
         _ => false,
     }
@@ -514,9 +519,13 @@ fn shape(t: u64) -> Option<Shape> {
         op_type::REBASE | op_type::MERGE | op_type::DUPLICATE => {
             s(OutputCount::AtLeast(1), false, false, None)
         }
-        op_type::TAG => s(OutputCount::Exact(&[0]), false, false, None),
+        op_type::TAG | op_type::BRANCH => s(OutputCount::Exact(&[0]), false, false, None),
         op_type::OP_RESTORE => s(OutputCount::Exact(&[0]), true, false, None),
         op_type::UNDO_SELECTIVE => s(OutputCount::Exact(&[1]), true, false, None),
+        op_type::SWITCH => s(OutputCount::Exact(&[1]), false, false, None),
+        op_type::STASH_PUSH => s(OutputCount::Exact(&[2]), false, false, None),
+        op_type::STASH_POP => s(OutputCount::Exact(&[1]), true, false, None),
+        op_type::STASH_DROP => s(OutputCount::Exact(&[0]), true, true, None),
         _ => return None,
     })
 }
