@@ -995,7 +995,7 @@ fn read_folded_packed_ref(
             return Err(CliError::GitData("Git packed-refs is not a regular file"));
         }
         Ok(BoundedFile::TooLarge) => return read_folded_ref_via_state(git_dir, cfg, git, name),
-        Err(e) => return Err(io_err(packed_path, e)),
+        Err(e) => return Err(CliError::io(packed_path, e)),
     };
     Ok(find_folded_ref(&refs, name).and_then(|canonical| {
         refs.get(canonical)
