@@ -306,3 +306,35 @@ pub(super) fn update_head(
         Err(RefError::Moved)
     }
 }
+
+pub(super) fn is_mixed_case_head(
+    cfg: &GitConfig,
+    git: &Git,
+    head: Option<&HeadUpdate>,
+) -> Result<bool, RefError> {
+    if !files_ignorecase(cfg) {
+        return Ok(false);
+    }
+    let Some(update) = head else {
+        return Ok(false);
+    };
+    if !matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
+        return Ok(false);
+    }
+    let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
+    Ok(!head_link_matches(&link, &update.old, false))
+}
+
+pub(super) fn run_update_ref_stdin(git: &Git, input: &[u8], reason: &str) -> Result<(), RefError> {
+    let update_ref = OsStr::new("update-ref");
+    let stdin = OsStr::new("--stdin");
+    let nul = OsStr::new("-z");
+    let message_arg = OsStr::new("-m");
+    let reason_os = OsString::from(reason);
+    let result = git.run(
+        &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
+        input,
+    );
+    result.map_err(ref_error)?;
+    Ok(())
+}

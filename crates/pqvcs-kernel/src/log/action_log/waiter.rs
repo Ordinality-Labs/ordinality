@@ -4,7 +4,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
-use super::super::authorize::VerifiedDelegation;
+use super::super::authorize::{PreverifiedIdentityEntry, VerifiedDelegation};
 use super::super::ServerEnvelope;
 use crate::crypto::Signature;
 use crate::error::KernelError;
@@ -18,6 +18,7 @@ pub(super) struct VerifiedAppend {
     pub(super) identity_position: u64,
     pub(super) delegated_action: Option<(ActionRecord, Arc<VerifiedDelegation>)>,
     pub(super) verified_delegation: Option<Arc<VerifiedDelegation>>,
+    pub(super) identity_entry: Option<PreverifiedIdentityEntry>,
 }
 
 pub(super) type CompletedAppend = (Option<FollowerHandle>, Result<ServerEnvelope, KernelError>);
@@ -277,6 +278,70 @@ impl Drop for LeaderGuard<'_> {
             for ex in exclusive {
                 ex.poison();
             }
+        }
+    }
+}
+
+enum DelegationFlightState {
+    InFlight,
+    Ready(Arc<VerifiedDelegation>),
+    Failed,
+}
+
+/// Single-flight coordination handle for loading and verifying one stored
+/// delegation off-lock.
+pub(super) struct DelegationLoadFlight {
+    state: Mutex<DelegationFlightState>,
+    cv: Condvar,
+}
+
+impl DelegationLoadFlight {
+    pub(super) fn new() -> Self {
+        Self {
+            state: Mutex::new(DelegationFlightState::InFlight),
+            cv: Condvar::new(),
+        }
+    }
+
+    /// Waits for the active loader to finish. Returns `Some(del)` on success
+    /// or `None` if the loader failed or fell back so the waiter can retry
+    /// with its own `KeyResolver` and `identity_position`.
+    pub(super) fn wait(&self) -> Option<Arc<VerifiedDelegation>> {
+        let mut state = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        loop {
+            match &*state {
+                DelegationFlightState::InFlight => {
+                    state = match self.cv.wait(state) {
+                        Ok(g) => g,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                }
+                DelegationFlightState::Ready(del) => return Some(Arc::clone(del)),
+                DelegationFlightState::Failed => return None,
+            }
+        }
+    }
+
+    pub(super) fn complete_ready(&self, del: Arc<VerifiedDelegation>) {
+        let mut state = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *state = DelegationFlightState::Ready(del);
+        self.cv.notify_all();
+    }
+
+    pub(super) fn complete_failed(&self) {
+        let mut state = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if matches!(*state, DelegationFlightState::InFlight) {
+            *state = DelegationFlightState::Failed;
+            self.cv.notify_all();
         }
     }
 }

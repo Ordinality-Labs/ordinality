@@ -1,12 +1,14 @@
 //! Managed Git refs and compare-and-swap transactions.
 
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::git::{is_remote_tracking_ref_name, GitId, HeadState, ObjectFormat};
+use pqvcs_kernel::git::{
+    is_remote_tracking_ref_name, GitId, GitSyncRecord, HeadState, ObjectFormat,
+};
 use pqvcs_kernel::regular_file::{open_read_only, read_bounded, BoundedFile};
 
 use super::binary::Git;
@@ -26,8 +28,8 @@ pub(crate) use txn::can_unify_transaction;
 #[cfg(test)]
 use txn::moved_error;
 use txn::{
-    head_link_matches, plan_unified_head, ref_error, transaction_input,
-    transaction_input_with_head, update_head, HeadTxnOp,
+    head_link_matches, is_mixed_case_head, plan_unified_head, run_update_ref_stdin,
+    transaction_input, transaction_input_with_head, update_head, HeadTxnOp,
 };
 
 /// Git 2.46 added `symref-update` and `symref-verify` to `update-ref --stdin`.
@@ -459,6 +461,7 @@ fn is_verified_commit(
         || loose_object_is_commit(git_dir, id)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_loose_tags(
     git_dir: &Path,
     format: ObjectFormat,
@@ -466,6 +469,7 @@ fn scan_loose_tags(
     mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     raw_tag_oids: &mut BTreeMap<Vec<u8>, GitId>,
     mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
     budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
     let dir = git_dir.join("refs").join("tags");
@@ -502,6 +506,12 @@ fn scan_loose_tags(
         .filter(|(name, _)| !name.starts_with(b"refs/tags/"))
         .map(|(_, id)| id.clone())
         .collect();
+    if let Some(sync) = sync_point {
+        known_commits.extend(sync.refs().iter().map(|(_, id)| id.clone()));
+        if let HeadState::Detached(id) = &sync.head {
+            known_commits.insert(id.clone());
+        }
+    }
 
     if has_loose_tags_dir {
         let mut stack = vec![(dir, b"refs/tags".to_vec(), 0usize)];
@@ -628,6 +638,7 @@ fn scan_loose_tags(
     Ok(false)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_loose_refs(
     git_dir: &Path,
     format: ObjectFormat,
@@ -635,6 +646,7 @@ fn scan_loose_refs(
     mut folded_keys: Option<&mut BTreeMap<Vec<u8>, Vec<Vec<u8>>>>,
     raw_tag_oids: &mut BTreeMap<Vec<u8>, GitId>,
     mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
     budget: &mut LooseRefBudget,
 ) -> Result<bool, CliError> {
     let heads = git_dir.join("refs").join("heads");
@@ -677,6 +689,7 @@ fn scan_loose_refs(
         folded_keys,
         raw_tag_oids,
         mapping,
+        sync_point,
         budget,
     )
 }
@@ -733,7 +746,7 @@ fn read_files_state(
     format: ObjectFormat,
     ignorecase: bool,
 ) -> Result<FastRead, CliError> {
-    read_files_state_with_mapping(git_dir, format, ignorecase, None)
+    read_files_state_with_mapping(git_dir, format, ignorecase, None, None)
 }
 
 fn read_files_state_with_mapping(
@@ -741,6 +754,7 @@ fn read_files_state_with_mapping(
     format: ObjectFormat,
     ignorecase: bool,
     mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
 ) -> Result<FastRead, CliError> {
     read_files_state_with_limits(
         git_dir,
@@ -748,6 +762,7 @@ fn read_files_state_with_mapping(
         ignorecase,
         MAX_PACKED_REFS_BYTES,
         mapping,
+        sync_point,
         &mut LooseRefBudget::default(),
     )
 }
@@ -758,6 +773,7 @@ fn read_files_state_with_limits(
     ignorecase: bool,
     max_packed_refs_bytes: u64,
     mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
     budget: &mut LooseRefBudget,
 ) -> Result<FastRead, CliError> {
     #[cfg(test)]
@@ -792,6 +808,7 @@ fn read_files_state_with_limits(
         folded_keys.as_mut(),
         &mut raw_tag_oids,
         mapping,
+        sync_point,
         budget,
     )? {
         return Ok(FastRead::Fallback);
@@ -1171,9 +1188,10 @@ pub(crate) fn read_files_state_fast(
     format: ObjectFormat,
     ignorecase: bool,
     mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
 ) -> Result<Option<GitState>, CliError> {
     Ok(
-        match read_files_state_with_mapping(git_dir, format, ignorecase, mapping)? {
+        match read_files_state_with_mapping(git_dir, format, ignorecase, mapping, sync_point)? {
             FastRead::State(state) => Some(state),
             FastRead::Fallback => None,
         },
@@ -1182,7 +1200,7 @@ pub(crate) fn read_files_state_fast(
 
 /// Reads HEAD and the managed Git refs.
 pub fn read_state(git_dir: &Path, cfg: &GitConfig, git: &Git) -> Result<GitState, CliError> {
-    read_state_with_mapping(git_dir, cfg, git, None)
+    read_state_with_known_commits(git_dir, cfg, git, None, None)
 }
 
 /// Reads HEAD and the managed Git refs, using `mapping` as known commit OIDs
@@ -1193,6 +1211,19 @@ pub fn read_state_with_mapping(
     git: &Git,
     mapping: Option<&Mapping>,
 ) -> Result<GitState, CliError> {
+    let sync_point = mapping.and_then(Mapping::sync_point);
+    read_state_with_known_commits(git_dir, cfg, git, mapping, sync_point)
+}
+
+/// Reads HEAD and the managed Git refs, using `mapping` and/or `sync_point` as
+/// known commit OIDs when verifying tag targets on the files backend.
+pub(crate) fn read_state_with_known_commits(
+    git_dir: &Path,
+    cfg: &GitConfig,
+    git: &Git,
+    mapping: Option<&Mapping>,
+    sync_point: Option<&GitSyncRecord>,
+) -> Result<GitState, CliError> {
     match &cfg.ref_storage {
         RefStorage::Reftable => read_state_fallback(git_dir, cfg, git),
         RefStorage::Files => {
@@ -1201,6 +1232,7 @@ pub fn read_state_with_mapping(
                 cfg.object_format,
                 cfg.ignorecase,
                 mapping,
+                sync_point,
             )? {
                 FastRead::State(state) => Ok(state),
                 FastRead::Fallback => read_state_fallback(git_dir, cfg, git),
@@ -1362,22 +1394,7 @@ pub fn transaction(
     let snapshot = BarrierSnapshot::capture(cfg, git.git_dir(), updates);
     let reason = format!("ord: {message}");
 
-    let mixed_case_head = if files_ignorecase(cfg) {
-        if let Some(update) = head {
-            if matches!(update.old, HeadState::Attached(_) | HeadState::Unborn(_)) {
-                let link = read_head_link(git.git_dir(), cfg, git).map_err(RefError::Cli)?;
-                !head_link_matches(&link, &update.old, false)
-            } else {
-                false
-            }
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    if !mixed_case_head && can_unify_transaction(git, updates, head) {
+    if !is_mixed_case_head(cfg, git, head)? && can_unify_transaction(git, updates, head) {
         let head_op = head.and_then(|h| plan_unified_head(updates, h));
         if let Some(update) = head {
             if let HeadState::Attached(name) | HeadState::Unborn(name) = &update.new {
@@ -1412,16 +1429,7 @@ pub fn transaction(
             head_op.is_some() && !matches!(head_op, Some(HeadTxnOp::AlreadySymbolicVerifyPre));
         if !updates.is_empty() || emits_head_cmd {
             let input = transaction_input_with_head(updates, head_op.as_ref());
-            let update_ref = OsStr::new("update-ref");
-            let stdin = OsStr::new("--stdin");
-            let nul = OsStr::new("-z");
-            let message_arg = OsStr::new("-m");
-            let reason_os = OsString::from(reason);
-            let result = git.run(
-                &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-                &input,
-            );
-            result.map_err(ref_error)?;
+            run_update_ref_stdin(git, &input, &reason)?;
         }
         if !updates.is_empty() {
             super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
@@ -1450,16 +1458,7 @@ pub fn transaction(
     }
     if !updates.is_empty() {
         let input = transaction_input(updates);
-        let update_ref = OsStr::new("update-ref");
-        let stdin = OsStr::new("--stdin");
-        let nul = OsStr::new("-z");
-        let message_arg = OsStr::new("-m");
-        let reason_os = OsString::from(reason.clone());
-        let result = git.run(
-            &[update_ref, stdin, nul, message_arg, reason_os.as_os_str()],
-            &input,
-        );
-        result.map_err(ref_error)?;
+        run_update_ref_stdin(git, &input, &reason)?;
         super::sync::fault::hit(super::sync::fault::Point::BeforeRefsBarrier)
             .map_err(RefError::Cli)?;
     }
