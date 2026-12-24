@@ -55,3 +55,10 @@ condition = "AND"
 commits = ["cabd50f190ce982eab37db0281f614bdc169bbd9"]
 paths = ['''^docs/prototypes/fixtures\.js$''']
 regexes = ['''^8f2a9c417e30$''']
+
+[[rules.allowlists]]
+description = "Allowlist historical synthetic test key literals in commit 41d21ec8"
+condition = "AND"
+commits = ["41d21ec865572e534d0190ed86181c6d0ab9ef16"]
+paths = ['''^scripts/onramp-action-test\.sh$''']
+regexes = ['''^ABCDEF0123456789$''', '''^0123456789abc$''']

@@ -435,17 +435,17 @@ group_validate_only() {
     check "validate-only rejects key missing prefix" grep -q 'pqvcs-secret-key-v1:' "$log"
     check "validate-only missing-prefix error never leaks key text" bash -c '! grep -Fq -- "$1" "$2"' _ "$bad_key_prefix" "$log"
 
-    local bad_key_upper="pqvcs-secret-key-v1:ABCDEF0123456789"
+    local bad_key_upper="pqvcs-secret-key-v1:AABBCCDD"
     new_workspace validate-only-bad-key-upper
     if run_validate_only INPUT_KEY="$bad_key_upper" > "$log" 2>&1; then echo "FAILED: validate-only uppercase hex key fails" >&2; exit 1; fi
     check "validate-only rejects uppercase hex key" grep -q 'lowercase hexadecimal' "$log"
-    check "validate-only uppercase-hex error never leaks key text" bash -c '! grep -Fq -- "$1" "$2"' _ "ABCDEF0123456789" "$log"
+    check "validate-only uppercase-hex error never leaks key text" bash -c '! grep -Fq -- "$1" "$2"' _ "AABBCCDD" "$log"
 
-    local bad_key_odd="pqvcs-secret-key-v1:0123456789abc"
+    local bad_key_odd="pqvcs-secret-key-v1:aaaa0000a"
     new_workspace validate-only-bad-key-odd
     if run_validate_only INPUT_KEY="$bad_key_odd" > "$log" 2>&1; then echo "FAILED: validate-only odd-length hex key fails" >&2; exit 1; fi
     check "validate-only rejects odd-length hex key" grep -q 'even number of lowercase hexadecimal' "$log"
-    check "validate-only odd-length error never leaks key text" bash -c '! grep -Fq -- "$1" "$2"' _ "0123456789abc" "$log"
+    check "validate-only odd-length error never leaks key text" bash -c '! grep -Fq -- "$1" "$2"' _ "aaaa0000a" "$log"
 
     new_workspace validate-only-bad-key-empty-hex
     if run_validate_only INPUT_KEY="pqvcs-secret-key-v1:" > "$log" 2>&1; then echo "FAILED: validate-only empty hex key fails" >&2; exit 1; fi
