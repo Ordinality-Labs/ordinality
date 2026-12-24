@@ -34,7 +34,11 @@ use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::wc::{GitWcRules, MAX_EXCLUDE_FILE_BYTES};
 
 mod helpers;
-use helpers::{list_dir, nested_repository};
+#[cfg(test)]
+use helpers::SYMLINK_METADATA_LOG;
+use helpers::{
+    list_dir, nested_repository, symlink_metadata, ReusableBufReader, READ_BUF_CAPACITY,
+};
 pub use helpers::{RevisionScan, SnapshotReport, Warning};
 
 /// Reads the working copy and records a snapshot Operation if it changed
@@ -422,93 +426,6 @@ enum Read {
     Gone,
     /// It couldn't be read; already recorded as unreadable.
     Failed,
-}
-
-const READ_BUF_CAPACITY: usize = 256 << 10;
-
-#[cfg(test)]
-thread_local! {
-    static SYMLINK_METADATA_LOG: std::cell::RefCell<Option<Vec<std::path::PathBuf>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-fn symlink_metadata(path: &Path) -> io::Result<Metadata> {
-    #[cfg(test)]
-    SYMLINK_METADATA_LOG.with(|log| {
-        if let Some(paths) = log.borrow_mut().as_mut() {
-            paths.push(path.to_path_buf());
-        }
-    });
-    fs::symlink_metadata(path)
-}
-
-struct ReusableBufReader<'a, R> {
-    inner: R,
-    buf: &'a mut [u8],
-    pos: usize,
-    cap: usize,
-    read_err: Option<io::Error>,
-}
-
-impl<'a, R> ReusableBufReader<'a, R> {
-    fn new(inner: R, buf: &'a mut [u8]) -> Self {
-        Self {
-            inner,
-            buf,
-            pos: 0,
-            cap: 0,
-            read_err: None,
-        }
-    }
-}
-
-impl<R: io::Read> io::Read for ReusableBufReader<'_, R> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if out.is_empty() {
-            return Ok(0);
-        }
-        if let Some(avail) = self.buf.get(self.pos..self.cap) {
-            if !avail.is_empty() {
-                let n = avail.len().min(out.len());
-                if let (Some(dst), Some(src)) = (out.get_mut(..n), avail.get(..n)) {
-                    dst.copy_from_slice(src);
-                }
-                self.pos = self.pos.saturating_add(n);
-                return Ok(n);
-            }
-        }
-        if out.len() >= self.buf.len() {
-            return match self.inner.read(out) {
-                Ok(n) => Ok(n),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
-                Err(e) => {
-                    let kind = e.kind();
-                    let msg = e.to_string();
-                    self.read_err = Some(e);
-                    Err(io::Error::new(kind, msg))
-                }
-            };
-        }
-        match self.inner.read(self.buf) {
-            Ok(0) => Ok(0),
-            Ok(n) => {
-                let to_copy = n.min(out.len());
-                if let (Some(dst), Some(src)) = (out.get_mut(..to_copy), self.buf.get(..to_copy)) {
-                    dst.copy_from_slice(src);
-                }
-                self.pos = to_copy;
-                self.cap = n;
-                Ok(to_copy)
-            }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
-            Err(e) => {
-                let kind = e.kind();
-                let msg = e.to_string();
-                self.read_err = Some(e);
-                Err(io::Error::new(kind, msg))
-            }
-        }
-    }
 }
 
 /// One Snapshot's working state.
