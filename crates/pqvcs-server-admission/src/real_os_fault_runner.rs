@@ -8,11 +8,9 @@
 //! complete recovered record is checked by the task-6.2 history checker. It performs no
 //! filesystem, process, clock or network I/O.
 
-use std::error::Error;
-use std::fmt;
-
 use crate::history_checker::{check_real_process_record, HistoryCheckOutcome};
 use crate::real_process_recorder::{decode_real_process_history, RealProcessCompletion};
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::storage::StorageObjectMetadata;
 
@@ -233,15 +231,36 @@ pub enum RealOsFaultErrorKind {
     HistoryContradiction,
 }
 
-/// Exact real-OS fault-runner refusal with stable field and position.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RealOsFaultError {
-    /// Failure family.
-    pub kind: RealOsFaultErrorKind,
-    /// Responsible evidence field.
-    pub field: &'static str,
-    /// Version index, event position, or zero for run-level evidence.
-    pub position: usize,
+impl RealOsFaultErrorKind {
+    /// Stable machine-readable refusal code.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::MalformedInput => "real-os-fault/malformed-input",
+            Self::NonCanonicalSequence => "real-os-fault/non-canonical-sequence",
+            Self::MissingObject => "real-os-fault/missing-object",
+            Self::UnexpectedObject => "real-os-fault/unexpected-object",
+            Self::OracleVersionMismatch => "real-os-fault/oracle-version-mismatch",
+            Self::MetadataMismatch => "real-os-fault/metadata-mismatch",
+            Self::ReadOnlyViolation => "real-os-fault/read-only-violation",
+            Self::ArtifactViolation => "real-os-fault/artifact-violation",
+            Self::FenceViolation => "real-os-fault/fence-violation",
+            Self::HistoryContradiction => "real-os-fault/history-contradiction",
+        }
+    }
+}
+
+define_positioned_error! {
+    /// Exact real-OS fault-runner refusal with stable field and position.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RealOsFaultError {
+        /// Failure family.
+        pub kind: RealOsFaultErrorKind,
+        /// Responsible evidence field.
+        pub field: &'static str,
+        /// Version index, event position, or zero for run-level evidence.
+        pub position: usize,
+    }
+    format: "{} at {} position {}",
 }
 
 impl RealOsFaultError {
@@ -252,37 +271,7 @@ impl RealOsFaultError {
             position,
         }
     }
-
-    /// Stable machine-readable refusal code.
-    pub const fn code(&self) -> &'static str {
-        match self.kind {
-            RealOsFaultErrorKind::MalformedInput => "real-os-fault/malformed-input",
-            RealOsFaultErrorKind::NonCanonicalSequence => "real-os-fault/non-canonical-sequence",
-            RealOsFaultErrorKind::MissingObject => "real-os-fault/missing-object",
-            RealOsFaultErrorKind::UnexpectedObject => "real-os-fault/unexpected-object",
-            RealOsFaultErrorKind::OracleVersionMismatch => "real-os-fault/oracle-version-mismatch",
-            RealOsFaultErrorKind::MetadataMismatch => "real-os-fault/metadata-mismatch",
-            RealOsFaultErrorKind::ReadOnlyViolation => "real-os-fault/read-only-violation",
-            RealOsFaultErrorKind::ArtifactViolation => "real-os-fault/artifact-violation",
-            RealOsFaultErrorKind::FenceViolation => "real-os-fault/fence-violation",
-            RealOsFaultErrorKind::HistoryContradiction => "real-os-fault/history-contradiction",
-        }
-    }
 }
-
-impl fmt::Display for RealOsFaultError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} at {} position {}",
-            self.code(),
-            self.field,
-            self.position
-        )
-    }
-}
-
-impl Error for RealOsFaultError {}
 
 fn malformed(field: &'static str, position: usize) -> RealOsFaultError {
     RealOsFaultError::new(RealOsFaultErrorKind::MalformedInput, field, position)
