@@ -28,7 +28,7 @@ use crate::repo::Repo;
 use crate::term::{print_direct, print_human};
 
 /// Payload schema identifier inside the `ordinality.cli.v1` envelope.
-pub const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
+pub(crate) const DOCTOR_PAYLOAD_SCHEMA: &str = "ordinality.doctor.v1";
 
 /// Arguments of `ord doctor`.
 #[derive(Debug, Default, Args)]
@@ -349,7 +349,7 @@ fn emit_report(
 
 /// Renders the human-readable `ord doctor` orphan report following R11 guidance
 /// (what happened, what was kept, what to do next).
-pub fn render(report: &OrphanReport) -> String {
+pub(crate) fn render(report: &OrphanReport) -> String {
     let mut out = String::new();
     let root_display = escape(report.root.as_os_str().as_encoded_bytes());
     if report.is_clean() {
@@ -423,23 +423,6 @@ fn orphan_counts_json(report: &OrphanReport) -> Json {
         (
             "stale_lock_or_root",
             Json::Number(report.count_by_class(OrphanClass::StaleLockOrRoot)),
-        ),
-    ])
-}
-
-/// Serializes an [`OrphanReport`] into the `ordinality.cli.v1` JSON payload.
-pub fn report_json(report: &OrphanReport) -> Json {
-    let root_display = escape(report.root.as_os_str().as_encoded_bytes());
-    Json::Object(vec![
-        ("schema", Json::text(DOCTOR_PAYLOAD_SCHEMA)),
-        ("healthy", Json::Bool(report.is_clean())),
-        ("blocking_gc", Json::Bool(report.has_blocking_items())),
-        ("root", Json::text(&root_display)),
-        ("colocated", Json::Bool(report.colocated)),
-        ("counts", orphan_counts_json(report)),
-        (
-            "orphans",
-            Json::Array(report.items.iter().map(|i| i.to_json()).collect()),
         ),
     ])
 }

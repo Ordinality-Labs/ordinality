@@ -178,8 +178,8 @@ runs:
             | awk '{print $1}'
         )"
         target="$RUNNER_TEMP/ord-verify-proof-target"
-        bin="$target/release/ord"
-        stamp_file="$target/release/ord.cache-stamp"
+        bin="$target/release-dist/ord"
+        stamp_file="$target/release-dist/ord.cache-stamp"
         build_stamp="${toolchain_hash}:${cargo_lock_hash}:${source_hash}"
         local_bin_hit="false"
         if [[ -x "$bin" && -f "$stamp_file" && "$(cat "$stamp_file")" == "$build_stamp" ]]; then
@@ -200,8 +200,8 @@ runs:
       if: inputs.build-from-source == 'true' && inputs.cache == 'true' && steps.cache_keys.outputs.local-bin-hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/ord-verify-proof-target/release/ord
-        key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
+        path: ${{ runner.temp }}/ord-verify-proof-target/release-dist/ord
+        key: ord-verify-proof-build-${{ runner.os }}-${{ runner.arch }}-release-dist-${{ steps.cache_keys.outputs.toolchain-hash }}-${{ steps.cache_keys.outputs.cargo-lock-hash }}-${{ steps.cache_keys.outputs.source-hash }}
 
     - name: Restore pinned Rust toolchain cache
       id: toolchain_cache
@@ -230,8 +230,8 @@ runs:
       run: |
         set -euo pipefail
         target="$RUNNER_TEMP/ord-verify-proof-target"
-        bin="$target/release/ord"
-        stamp_file="$target/release/ord.cache-stamp"
+        bin="$target/release-dist/ord"
+        stamp_file="$target/release-dist/ord.cache-stamp"
         if [[ "$LOCAL_BIN_HIT" == "true" && -x "$bin" ]]; then
           echo "Reusing local ord binary from $bin"
           echo "bin=$bin" >> "$GITHUB_OUTPUT"
@@ -251,7 +251,7 @@ runs:
           rustup toolchain install
         fi
         rm -f "$stamp_file"
-        cargo build --release --locked -p pqvcs-cli --bin ord --target-dir "$target"
+        cargo build --profile release-dist --locked -p pqvcs-cli --bin ord --target-dir "$target"
         if [[ -n "$BUILD_STAMP" ]]; then
           printf '%s\n' "$BUILD_STAMP" > "$stamp_file"
         fi
@@ -283,7 +283,7 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
-        path: ${{ runner.temp }}/ord-verify-proof-target/release/ord
+        path: ${{ runner.temp }}/ord-verify-proof-target/release-dist/ord
         key: ${{ steps.build_cache.outputs.cache-primary-key }}
 
     - name: Verify proof bundles offline

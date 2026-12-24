@@ -9,7 +9,6 @@ use clap::Args;
 use pqvcs_cli_wc::wc::overlay::{DetachedOverlay, ScanOverlayStore};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::{GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::op_type;
@@ -35,7 +34,10 @@ mod format;
 mod paths;
 mod template;
 
+#[cfg(test)]
 use format::format_save_confirmation;
+use format::format_save_confirmation_with_verb;
+use paths::build_scoped_tree;
 pub use paths::paths_for_repo;
 use template::{
     build_verbose_diff, save_editor_template, DraftRecoveryGuard, ParentDisplay,
@@ -62,6 +64,9 @@ pub struct SaveArgs {
     /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
     #[arg(long)]
     pub no_verify: bool,
+    /// Amend the previous saved change (`@-`) instead of creating a new one.
+    #[arg(long)]
+    pub amend: bool,
     /// Show the unified diff in the interactive save editor buffer
     /// (populated from the global `-v`/`--verbose` flag on the CLI or set directly in tests).
     #[arg(skip)]
@@ -113,12 +118,13 @@ fn save_with_terminal(
     is_terminal: bool,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    if args.json && args.message.is_none() {
+    if args.json && args.message.is_none() && !args.amend {
         return Err(CliError::Editor(
             "ord save --json requires -m/--message (cannot launch interactive editor)".to_owned(),
         ));
     }
     let (message, repo, draft_guard, signer_kind, pre_editor_scan) = if args.message.is_none()
+        && !args.amend
         && is_terminal
     {
         let (editor_spec, template, repo_dir, repo_root, config, colocated, signer_kind, pre_scan) = {
@@ -157,17 +163,13 @@ fn save_with_terminal(
             };
             let parent_tree = parent_change.as_ref().map(|parent| parent.tree.clone());
             let empty_tree = empty_tree_id(&repo)?;
-            let (base_tree, saved_tree) = select_save_tree(
-                &repo,
-                &overlay,
-                parent_tree.as_ref(),
-                &current.tree,
-                &save_paths,
-            )?;
-            if saved_tree == base_tree && !args.allow_empty {
+            let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
+            let saved_tree =
+                build_scoped_tree(&repo, &overlay, base_tree, &current.tree, &save_paths)?;
+            if saved_tree == *base_tree && !args.allow_empty {
                 return Err(CliError::NothingToSave);
             }
-            let diff = diff_trees(&overlay, Some(&base_tree), &saved_tree, &empty_tree)?;
+            let diff = diff_trees(&overlay, Some(base_tree), &saved_tree, &empty_tree)?;
             let attached = attached_sync_point_branch(&repo, &idx)?;
             let moved_branch = branch_to_move(&view, current.parents.first(), &attached);
             let target_branch = match (&moved_branch, &attached) {
@@ -178,7 +180,7 @@ fn save_with_terminal(
             let verbose_diff = if args.verbose || ctx.presentation().verbosity.is_verbose() {
                 Some(build_verbose_diff(
                     &overlay,
-                    Some(&base_tree),
+                    Some(base_tree),
                     &saved_tree,
                     &empty_tree,
                 )?)
@@ -360,42 +362,110 @@ fn save_with_terminal(
             (view, working_copy_rev, current)
         }
     };
-    let parent_tree = match current.parents.first() {
-        Some(parent) => Some(load_change(&batch, parent)?.tree),
-        None => None,
-    };
     let empty_tree = empty_tree_id(&repo)?;
-    let (base_tree, saved_tree) = select_save_tree(
-        &repo,
-        &batch,
-        parent_tree.as_ref(),
-        &current.tree,
-        &save_paths,
-    )?;
-    if saved_tree == base_tree && !args.allow_empty {
-        drop(batch);
-        return Err(CliError::NothingToSave);
-    }
-
-    let diff = diff_trees(&batch, Some(&base_tree), &saved_tree, &empty_tree)?;
-    let description = message.as_deref().unwrap_or("").as_bytes().to_vec();
     let now = SystemClock.now();
-    let (described, next, next_view) = stage_save_objects_with_trees_in_batch(
-        &repo,
-        &idx,
-        &batch,
-        &view,
-        &working_copy_rev,
-        &current,
-        &saved_tree,
-        &current.tree,
-        &description,
-        now,
-    )?;
+
+    let (described, next, next_view, saved_change_id, diff, description, verb) = if args.amend {
+        let prev_rev = current
+            .parents
+            .first()
+            .cloned()
+            .ok_or(KernelError::InvalidParams(
+                "cannot amend: no parent revision (@-) to amend",
+            ))?;
+        let prev_change = load_change(&batch, &prev_rev)?;
+        let amended_tree =
+            build_scoped_tree(&repo, &batch, &prev_change.tree, &current.tree, &save_paths)?;
+        let description = match &message {
+            Some(msg) => msg.as_bytes().to_vec(),
+            None => prev_change.description.clone(),
+        };
+        let unchanged = amended_tree == prev_change.tree && description == prev_change.description;
+        if unchanged && !args.allow_empty {
+            drop(batch);
+            return Err(CliError::NothingToSave);
+        }
+        let grandparent_tree = prev_change
+            .parents
+            .first()
+            .map(|gp| Ok::<_, CliError>(load_change(&batch, gp)?.tree))
+            .transpose()?;
+        let diff = diff_trees(
+            &batch,
+            grandparent_tree.as_ref(),
+            &amended_tree,
+            &empty_tree,
+        )?;
+        let attached = attached_sync_point_branch(&repo, &idx)?;
+        let amended_change = Change {
+            id: prev_change.id,
+            parents: prev_change.parents.clone(),
+            predecessors: vec![prev_rev.clone()],
+            tree: amended_tree,
+            description: description.clone(),
+            time: now,
+        };
+        let amended_rev = batch.put(&amended_change.encode()?)?;
+        let (next, next_view) = stage_saved_revision_with_next_tree(
+            &batch,
+            repo.workspace_name().as_bytes(),
+            &view,
+            &amended_rev,
+            Some(&prev_rev),
+            &current.tree,
+            &attached,
+            now,
+        )?;
+        let saved_id = prev_change.id;
+        (
+            amended_rev,
+            next,
+            next_view,
+            saved_id,
+            diff,
+            description,
+            "amended",
+        )
+    } else {
+        let parent_tree = current
+            .parents
+            .first()
+            .map(|p| Ok::<_, CliError>(load_change(&batch, p)?.tree))
+            .transpose()?;
+        let base_tree = parent_tree.as_ref().unwrap_or(&empty_tree);
+        let saved_tree = build_scoped_tree(&repo, &batch, base_tree, &current.tree, &save_paths)?;
+        if saved_tree == *base_tree && !args.allow_empty {
+            drop(batch);
+            return Err(CliError::NothingToSave);
+        }
+        let diff = diff_trees(&batch, Some(base_tree), &saved_tree, &empty_tree)?;
+        let description = message.as_deref().unwrap_or("").as_bytes().to_vec();
+        let (described, next, next_view) = stage_save_objects_with_trees_in_batch(
+            &repo,
+            &idx,
+            &batch,
+            &view,
+            &working_copy_rev,
+            &current,
+            &saved_tree,
+            &current.tree,
+            &description,
+            now,
+        )?;
+        (
+            described,
+            next,
+            next_view,
+            current.id,
+            diff,
+            description,
+            "saved",
+        )
+    };
     let mut scan = scan;
     let (proof_path, preserve_loose) = if signer.is_agent() {
         let resolved = signer.resolve()?;
-        let intent = message.as_deref().unwrap_or("").as_bytes();
+        let intent = description.as_slice();
         let capture_input = CaptureInput {
             authority: AuthorityScope {
                 authority_domain: repo.config().repository,
@@ -405,7 +475,7 @@ fn save_with_terminal(
             signer: resolved,
             intent,
         };
-        let snapshot = if save_paths.is_empty() && scan.changed.is_some() {
+        let snapshot = if !args.amend && save_paths.is_empty() && scan.changed.is_some() {
             proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch)
         } else {
             let saved_changed = scan.changed.replace((next_view.clone(), described.clone()));
@@ -464,7 +534,7 @@ fn save_with_terminal(
             w.object(|obj| {
                 obj.field_str("schema", SAVE_JSON_SCHEMA);
                 obj.field_str("op_id", &op.render());
-                obj.field_str("change_id", &current.id.render());
+                obj.field_str("change_id", &saved_change_id.render());
                 obj.field_str("revision", &save_created[0].render());
                 obj.field_str("working_copy", &save_created[1].render());
                 obj.field_str("description", &String::from_utf8_lossy(&description));
@@ -502,13 +572,13 @@ fn save_with_terminal(
                 source: Box::new(source),
             })?;
     } else {
-        let short_id: String = current
-            .id
+        let short_id: String = saved_change_id
             .render()
             .chars()
             .take(CHANGE_PREFIX_CHARS)
             .collect();
-        let text = format_save_confirmation(
+        let text = format_save_confirmation_with_verb(
+            verb,
             &short_id,
             diff.added.len(),
             diff.modified.len(),
@@ -669,43 +739,12 @@ fn stage_save_objects_with_trees_in_batch(
         repo.workspace_name().as_bytes(),
         view,
         &described,
-        &described_change,
+        described_change.parents.first(),
         next_tree,
         &attached,
         now,
     )?;
     Ok((described, next, next_view))
-}
-
-fn select_save_tree(
-    repo: &Repo,
-    store: &dyn ObjectStore,
-    parent_tree: Option<&ObjectId>,
-    current_tree: &ObjectId,
-    paths: &[Vec<u8>],
-) -> Result<(ObjectId, ObjectId), CliError> {
-    let base_tree = match parent_tree {
-        Some(tree) => tree.clone(),
-        None => super::integrate::empty_tree_id(store)?,
-    };
-    if paths.is_empty() {
-        return Ok((base_tree, current_tree.clone()));
-    }
-    let mut cache = TreeCache::new(store);
-    let folding = repo.config().name_folding();
-    let mut resolved = Vec::with_capacity(paths.len());
-    for path in paths {
-        resolved.push(super::restore_paths::resolve_restore_path(
-            &mut cache,
-            &base_tree,
-            current_tree,
-            path,
-            folding,
-        )?);
-    }
-    let saved_tree =
-        super::restore_paths::apply_restore_paths(&mut cache, &base_tree, current_tree, &resolved)?;
-    Ok((base_tree, saved_tree))
 }
 
 /// Records the described save change, advances the resolved attached branch
@@ -794,7 +833,7 @@ fn stage_saved_revision(
         workspace_name,
         view,
         saved_revision,
-        saved_change,
+        saved_change.parents.first(),
         &saved_change.tree,
         attached,
         now,
@@ -807,7 +846,7 @@ fn stage_saved_revision_with_next_tree(
     workspace_name: &[u8],
     view: &View,
     saved_revision: &ObjectId,
-    saved_change: &Change,
+    branch_base: Option<&ObjectId>,
     next_tree: &ObjectId,
     attached: &SyncPointBranch,
     now: u64,
@@ -822,7 +861,7 @@ fn stage_saved_revision_with_next_tree(
     };
     let next = store.put(&next_change.encode()?)?;
 
-    let branch = branch_to_move(view, saved_change.parents.first(), attached);
+    let branch = branch_to_move(view, branch_base, attached);
     let mut branches = view.branches().to_vec();
     if let Some(branch) = branch {
         branches.retain(|(name, _)| name.as_slice() != branch.as_slice());
@@ -839,106 +878,8 @@ fn stage_saved_revision_with_next_tree(
     Ok((next, next_view))
 }
 
-/// Branch resolution state from a colocated Git sync point.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SyncPointBranch {
-    /// Non-colocated repository, or colocated repository with no sync point yet
-    /// or unborn `HEAD` and no active Git operation.
-    DefaultMain,
-    /// Colocated repository attached to a specific `refs/heads/*` branch.
-    /// When `fallback_to_main` is `false` (during an active Git operation),
-    /// only the attached branch itself may advance without falling back to `main`.
-    Attached {
-        /// Attached Git branch name without the `refs/heads/` prefix.
-        name: Vec<u8>,
-        /// Whether saving may fall back to advancing `main` when the attached
-        /// branch does not match the parent revision.
-        fallback_to_main: bool,
-    },
-    /// Colocated repository with a detached Git `HEAD` (or no attached branch
-    /// during an active Git operation): do not advance `main` or any other branch.
-    Detached,
-}
-
-/// Resolves the attached Git branch state from the latest colocated sync point.
-pub fn attached_sync_point_branch(repo: &Repo, idx: &OpIndex) -> Result<SyncPointBranch, CliError> {
-    let local_head = crate::head::read(repo)?;
-    if !crate::git::colocate::is_colocated(repo) {
-        return Ok(match local_head {
-            Some(crate::head::LocalHead::Attached(name)) => SyncPointBranch::Attached {
-                name,
-                fallback_to_main: false,
-            },
-            Some(crate::head::LocalHead::Detached) => SyncPointBranch::Detached,
-            None => SyncPointBranch::DefaultMain,
-        });
-    }
-    let git_dir = crate::git::colocate::resolve_git_dirs(repo.root())?.git_dir;
-    let in_progress = crate::git::index::in_progress(&git_dir)?.is_some();
-    if let Some(local_head) = local_head {
-        return Ok(match local_head {
-            crate::head::LocalHead::Attached(name) => SyncPointBranch::Attached {
-                name,
-                fallback_to_main: false,
-            },
-            crate::head::LocalHead::Detached => SyncPointBranch::Detached,
-        });
-    }
-    let fallback_state = if in_progress {
-        SyncPointBranch::Detached
-    } else {
-        SyncPointBranch::DefaultMain
-    };
-    let Some(sync_id) = idx.git_syncs().last() else {
-        return Ok(fallback_state);
-    };
-    let sync = GitSyncRecord::decode(&repo.store().get(sync_id)?).map_err(KernelError::from)?;
-    match sync.head {
-        HeadState::Detached(_) => Ok(SyncPointBranch::Detached),
-        HeadState::Attached(head) | HeadState::Unborn(head) => {
-            let Some(branch) = head.strip_prefix(b"refs/heads/") else {
-                return Ok(fallback_state);
-            };
-            if branch.is_empty() {
-                return Ok(fallback_state);
-            }
-            Ok(SyncPointBranch::Attached {
-                name: branch.to_vec(),
-                fallback_to_main: !in_progress,
-            })
-        }
-    }
-}
-
-/// Determines which branch (if any) should advance for a save revision.
-pub fn branch_to_move(
-    view: &View,
-    parent: Option<&ObjectId>,
-    attached: &SyncPointBranch,
-) -> Option<Vec<u8>> {
-    let follows = |branch: &[u8]| match view.branch(branch) {
-        None => true,
-        Some(tip) => Some(tip) == parent,
-    };
-    match attached {
-        SyncPointBranch::Detached => None,
-        SyncPointBranch::Attached {
-            name,
-            fallback_to_main,
-        } => {
-            if name == b"main" {
-                follows(b"main").then(|| b"main".to_vec())
-            } else if view.branch(name) == parent {
-                Some(name.clone())
-            } else if *fallback_to_main && follows(b"main") {
-                Some(b"main".to_vec())
-            } else {
-                None
-            }
-        }
-        SyncPointBranch::DefaultMain => follows(b"main").then(|| b"main".to_vec()),
-    }
-}
+mod branch;
+pub use branch::{attached_sync_point_branch, branch_to_move, SyncPointBranch};
 
 fn empty_tree_id(repo: &Repo) -> Result<ObjectId, CliError> {
     let empty = Tree::empty().encode()?;

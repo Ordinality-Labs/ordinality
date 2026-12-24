@@ -9,11 +9,12 @@ pub use pqvcs_cli_engine::commands::{
 };
 pub use pqvcs_cli_hosted::hosted;
 pub use pqvcs_cli_inspect::commands::{
-    bugreport, config, diff, doctor, evolog, file, gc, git, key, log, op, orphan, provenance,
+    bugreport, config, diff, doctor, evolog, file, gc, key, log, op, orphan, provenance,
     range_diff, show, status, tag, verify, version, who,
 };
+pub(crate) use pqvcs_cli_mutate::commands::stash;
 pub use pqvcs_cli_mutate::commands::{
-    abandon, apply, branch, describe, duplicate, init, merge, rebase, redo, resolve, restore,
+    abandon, apply, branch, describe, duplicate, git, init, merge, rebase, redo, resolve, restore,
     shelve, split, squash, switch, workspace,
 };
 pub use pqvcs_cli_proof::commands::{proof_create, proof_protect, proof_show, proof_verify};

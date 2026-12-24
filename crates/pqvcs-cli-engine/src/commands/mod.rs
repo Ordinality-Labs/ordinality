@@ -341,6 +341,13 @@ fn export_needed(
     if crate::git::sync::marks_need_update_with_cache(repo, wc_state, bridge_marked)? {
         return Ok(true);
     }
+    if ctx
+        .as_deref()
+        .and_then(BridgeContext::desired_head)
+        .is_some()
+    {
+        return Ok(true);
+    }
     let view: View = load_object(repo, current_id)?;
     mapping_lacks_exportable_revision(repo, idx, mapping, &view)
 }
