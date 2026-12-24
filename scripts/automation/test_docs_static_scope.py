@@ -153,6 +153,7 @@ class DocsStaticScopeAndWorkflowTest(unittest.TestCase):
             "LINUX_STATIC_RESULT": "skipped",
             "LINUX_SECONDARY_RESULT": "skipped",
             "LINUX_SHARD_RESULT": "skipped",
+            "LINUX_E5_RESULT": "skipped",
             "LINUX_SIGN_ACTION_RESULT": "skipped",
             "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
             "LINUX_SENTRY_SIDECAR_RESULT": "skipped",
