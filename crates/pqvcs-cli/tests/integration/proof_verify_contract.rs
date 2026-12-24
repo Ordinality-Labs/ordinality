@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use pqvcs_wire::change_proof::{self, RecordKind};
+use pqvcs_wire_proofs::change_proof::{self, RecordKind};
 
 use pqvcs_cli_test_support::common::{binary, TestDir};
 

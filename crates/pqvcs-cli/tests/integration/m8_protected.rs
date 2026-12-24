@@ -8,7 +8,7 @@ use std::sync::OnceLock;
 use crate::m8_evidence::{self, BuildOptions, SubstituteOptions};
 use aws_lc_rs::digest;
 use pqvcs_cli_test_support::common::{binary, OrdHarness, TestDir};
-use pqvcs_wire::change_proof::{self, PccValue, RecordKind};
+use pqvcs_wire_proofs::change_proof::{self, PccValue, RecordKind};
 
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
