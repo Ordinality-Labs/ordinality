@@ -18,7 +18,7 @@ const LOCK_BACKOFF_INITIAL_MS: u64 = 5;
 /// Maximum lock retry backoff interval in milliseconds.
 const LOCK_BACKOFF_MAX_MS: u64 = 100;
 /// Sidecar file inside `.ord` holding best-effort write-lock holder metadata.
-pub(super) const LOCK_INFO_FILE: &str = "lock.info";
+pub(crate) const LOCK_INFO_FILE: &str = "lock.info";
 /// Strict byte cap when reading `.ord/lock.info` to prevent memory abuse.
 const MAX_LOCK_INFO_LEN: u64 = 512;
 /// Pre-sized buffer capacity for reading `lock.info` (`MAX_LOCK_INFO_LEN + 1`).
@@ -82,7 +82,7 @@ fn next_backoff_sleep(base_ms: u64, rand_u64: u64, remaining: Duration) -> (Dura
 }
 
 /// Atomically writes write-lock holder metadata to `.ord/lock.info` (best-effort).
-pub(super) fn write_lock_info(repo_dir: &Path, lock_info_path: &Path, command: Option<&str>) {
+pub(crate) fn write_lock_info(repo_dir: &Path, lock_info_path: &Path, command: Option<&str>) {
     let mut payload = format!("pid = {}\n", std::process::id());
     if let Some(cmd) = command {
         let sanitized: String = cmd
@@ -181,7 +181,7 @@ fn parse_lock_info(bytes: &[u8]) -> Option<LockHolderInfo> {
 
 /// Takes the lock on an already-opened lock file, using jittered exponential
 /// backoff starting at 5 ms and doubling up to 100 ms until `wait` is up.
-pub(super) fn lock_open_file(
+pub(crate) fn lock_open_file(
     path: &Path,
     lock_info_path: &Path,
     file: File,
@@ -223,7 +223,7 @@ pub(super) fn lock_open_file(
 
 /// Resolves the lock wait timeout with precedence:
 /// CLI flag -> [`super::LOCK_WAIT_ENV`] -> `.ord/config` `lock_timeout_ms` -> 30s default.
-pub(super) fn resolve_lock_wait(
+pub(crate) fn resolve_lock_wait(
     cli_override: Option<Duration>,
     env_var: Option<&str>,
     config_ms: Option<u64>,
