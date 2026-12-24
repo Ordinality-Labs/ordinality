@@ -182,6 +182,18 @@ $localPreClippyTmpDir = $null
 $localBgTmpDir = $null
 $script:lastStepExitCode = 0
 
+function Resolve-OrdTestWorkers {
+    param(
+        [string]$DefaultWorkers,
+        [string]$CurrentValue
+    )
+    $parsed = 0
+    if (-not [string]::IsNullOrWhiteSpace($CurrentValue) -and [int]::TryParse($CurrentValue.Trim(), [ref]$parsed) -and $parsed -gt 0) {
+        return $CurrentValue.Trim()
+    }
+    return $DefaultWorkers
+}
+
 function Read-CargoConfigRustcWrapper([string]$ConfigPath) {
     try {
         $lines = [IO.File]::ReadAllLines($ConfigPath)
@@ -2368,7 +2380,7 @@ try {
             New-Item -ItemType Directory -Force -Path $archiveParent | Out-Null
         }
         if ($CiLane -eq "FaultTests") {
-            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
+            Step "cargo nextest archive (fault injection)" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs -p pqvcs-cli --features fault-injection --test fault_integration }
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                 Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
             }
@@ -2384,7 +2396,7 @@ try {
                 "--exclude", "pqvcs-server-proofs",
                 "--exclude", "pqvcs-server-qualification"
             )
-            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
+            Step "cargo nextest archive" { cargo nextest archive --archive-file $ArchiveFile --zstd-level 1 --locked @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
             if ($TestListJson -ne "") {
                 $testListParent = Split-Path -Parent $TestListJson
                 if ($testListParent -and -not (Test-Path -LiteralPath $testListParent)) {
@@ -2439,6 +2451,7 @@ try {
         if (Test-StepEnabled "FaultTests") {
             $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
             $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+            $faultTestWorkers = Resolve-OrdTestWorkers -DefaultWorkers "2" -CurrentValue $originalOrdTestWorkers
             $faultPartitionArgs = @()
             if ($CiShard -ne 0) {
                 $faultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
@@ -2449,7 +2462,7 @@ try {
                 }
                 $workspaceRoot = (Get-Location).Path
                 try {
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $faultTestWorkers
                     Step-TestRun "cargo nextest run (archive, checkout, bridge and export fault injection)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot --profile ci-fault @faultPartitionArgs -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
                 } finally {
                     if ($hadOrdTestWorkers) {
@@ -2460,7 +2473,7 @@ try {
                 }
             } else {
                 try {
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $faultTestWorkers
                     Step-TestRun "cargo nextest run (checkout, bridge and export fault injection)$nextestShardSuffix" { cargo nextest run --locked --profile ci-fault @cargoWrapperArgs @faultPartitionArgs -p pqvcs-cli --features fault-injection --test fault_integration -E 'test(prop_checkout_safety) | test(backend_prop_git_crash) | test(export_fault_env)' }
                 } finally {
                     if ($hadOrdTestWorkers) {
@@ -2477,6 +2490,7 @@ try {
     } elseif ($CiShard -ne 0) {
         $hadOrdTestWorkers = Test-Path Env:ORD_TEST_WORKERS
         $originalOrdTestWorkers = $env:ORD_TEST_WORKERS
+        $shardTestWorkers = Resolve-OrdTestWorkers -DefaultWorkers "1" -CurrentValue $originalOrdTestWorkers
         $workspaceRoot = (Get-Location).Path
         $extractBase = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
         if ($ArchiveFile -ne "") {
@@ -2528,7 +2542,7 @@ try {
                     $shardConfigPath = Join-Path $shardWorkDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
                     try {
-                        $env:ORD_TEST_WORKERS = "1"
+                        $env:ORD_TEST_WORKERS = $shardTestWorkers
                         if ($usedPrecomputedTestList) {
                             Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined }
                         } else {
@@ -2543,7 +2557,7 @@ try {
                     }
                 } else {
                     try {
-                        $env:ORD_TEST_WORKERS = "1"
+                        $env:ORD_TEST_WORKERS = $shardTestWorkers
                         Step-TestRun "cargo nextest run (archive)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --profile ci-windows-shard @nextestShardPartitionArgs }
                     } finally {
                         if ($hadOrdTestWorkers) {
@@ -2609,10 +2623,10 @@ try {
                     Write-Host "==> shard $CiShard/$CiShardCount bin-packed: $($partition.AssignedTests.Count) tests (est. ${estLoadSecs}s; spread est. ${estSpreadSecs}s across $CiShardCount shards)" -ForegroundColor Cyan
                     $shardConfigPath = Join-Path $shardConfigDir "nextest-shard.toml"
                     New-CombinedShardNextestConfig -AssignedTests $partition.AssignedTests -workspaceRoot $workspaceRoot -outputPath $shardConfigPath
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $shardTestWorkers
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --config-file $shardConfigPath --profile ci-windows-shard-combined @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
                 } else {
-                    $env:ORD_TEST_WORKERS = "1"
+                    $env:ORD_TEST_WORKERS = $shardTestWorkers
                     Step-TestRun "cargo nextest run$nextestShardSuffix" { cargo nextest run --locked --profile ci-windows-shard @cargoWrapperArgs @nextestShardPartitionArgs --workspace @e5ExcludeArgs @featureArgs }
                 }
             } finally {

@@ -4,9 +4,9 @@
 # in step. Usage (from anywhere):
 #   scripts/check.sh [--compile-only] [features]
 #   scripts/check.sh --worker <nextest args...>
-#   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [features]
-#   scripts/check.sh --ci-static [features]
-#   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--archive-file <path>] [--evidence-dir <dir>] [features]
+#   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
+#   scripts/check.sh --ci-static [--active-units-file <path>] [features]
+#   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|E5> [--archive-file <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
 #   features         extra Cargo features for pqvcs-kernel (for example "mldsa-context")
@@ -19,6 +19,7 @@
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build or --ci-shard
 #   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
 #   --evidence-dir   directory for serialized qualification lane evidence JSON files
+#   --active-units-file optional path to append Cargo JSON artifact messages for target cache pruning (also honors CARGO_ACTIVE_UNITS_FILE)
 
 set -euo pipefail
 
@@ -41,6 +42,8 @@ archive_file=
 test_list_json=
 firewall_graph_json=
 evidence_dir=
+active_units_file=
+active_units_file_set=0
 positional=()
 
 if [[ "${1:-}" = --worker ]]; then
@@ -162,6 +165,29 @@ else
                 evidence_dir="$(resolve_path "$val")"
                 shift
                 ;;
+            --active-units-file)
+                if [[ $# -lt 2 ]]; then
+                    echo "--active-units-file requires a path argument." >&2
+                    exit 2
+                fi
+                active_units_file_set=1
+                if [[ -n "${2:-}" ]]; then
+                    active_units_file="$(resolve_path "$2")"
+                else
+                    active_units_file=""
+                fi
+                shift 2
+                ;;
+            --active-units-file=*)
+                active_units_file_set=1
+                val="${1#--active-units-file=}"
+                if [[ -n "$val" ]]; then
+                    active_units_file="$(resolve_path "$val")"
+                else
+                    active_units_file=""
+                fi
+                shift
+                ;;
             -*)
                 echo "Unknown option: $1" >&2
                 exit 2
@@ -226,6 +252,10 @@ if [[ -n "$evidence_dir" && -z "$ci_shard" && "$ci_lane" != "NoDefaultBackend" &
     exit 2
 fi
 
+if [[ "$active_units_file_set" -eq 0 && -n "${CARGO_ACTIVE_UNITS_FILE:-}" ]]; then
+    active_units_file="$(resolve_path "$CARGO_ACTIVE_UNITS_FILE")"
+fi
+
 worker_changed_files_file=""
 if [[ -n "${ORD_WORKER_CHANGED_FILES_FILE:-}" ]]; then
     worker_changed_files_file="$(resolve_path "$ORD_WORKER_CHANGED_FILES_FILE")"
@@ -240,6 +270,11 @@ fi
 feature_args=()
 if [[ ${#positional[@]} -gt 0 && -n "${positional[0]}" ]]; then
     feature_args=(--features "pqvcs-kernel/${positional[0]}")
+fi
+interim=(-p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features)
+clippy_message_format_args=()
+if [[ -n "$active_units_file" ]]; then
+    clippy_message_format_args=(--message-format=json-render-diagnostics)
 fi
 if [[ -n "$archive_file" && ( -n "$ci_shard" || "$ci_lane" == "E5" ) && ${#feature_args[@]} -gt 0 ]]; then
     echo "Extra features cannot be combined with --archive-file when running a shard or E5 lane; pass features to --ci-build instead." >&2
@@ -270,6 +305,46 @@ step() {
     if ! step_rc "$@"; then
         exit 1
     fi
+}
+
+record_cargo_json_units_rc() {
+    local name="$1" rc=0
+    shift
+    if [[ -z "$active_units_file" ]]; then
+        step_rc "$name" "$@"
+        return $?
+    fi
+    mkdir -p "$(dirname "$active_units_file")"
+    printf '\033[36m==> %s\033[0m\n' "$name"
+    if "$@" >> "$active_units_file"; then
+        return 0
+    else
+        rc=$?
+        printf '\033[31mFAILED: %s\033[0m\n' "$name"
+        return "$rc"
+    fi
+}
+
+record_cargo_json_units() {
+    local rc=0
+    if ! record_cargo_json_units_rc "$@"; then
+        rc=$?
+        exit "$rc"
+    fi
+}
+
+run_hosted_client_lib_tests_rc() {
+    if [[ -z "$active_units_file" ]]; then
+        step_tests_rc "cargo test (hosted-client)" cargo test --locked -p pqvcs-hosted-client --lib
+        return $?
+    fi
+    local build_rc=0
+    record_cargo_json_units_rc "build and record active Cargo units (hosted-client)" \
+        cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-hosted-client --lib || build_rc=$?
+    if [[ "$build_rc" -ne 0 ]]; then
+        return "$build_rc"
+    fi
+    step_tests_rc "cargo test (hosted-client)" cargo test --locked -p pqvcs-hosted-client --lib
 }
 
 # Swatinem/rust-cache removes config.json from sparse registry indices.
@@ -483,7 +558,21 @@ for pkg in meta["packages"]:
         echo "No workspace packages have doctests enabled." >&2
         return 1
     fi
-    cargo test --locked --doc "${doctest_pkg_args[@]}" ${feature_args[@]+"${feature_args[@]}"} "$@"
+    if [[ -n "$active_units_file" ]]; then
+        mkdir -p "$(dirname "$active_units_file")"
+        local line
+        cargo test --locked --doc --message-format=json-render-diagnostics "${doctest_pkg_args[@]}" ${feature_args[@]+"${feature_args[@]}"} "$@" | {
+            while IFS= read -r line || [[ -n "$line" ]]; do
+                if [[ "$line" == "{"* ]]; then
+                    printf '%s\n' "$line" >&3
+                else
+                    printf '%s\n' "$line"
+                fi
+            done
+        } 3>> "$active_units_file"
+    else
+        cargo test --locked --doc "${doctest_pkg_args[@]}" ${feature_args[@]+"${feature_args[@]}"} "$@"
+    fi
 }
 
 run_wire_table_checks() {
@@ -530,7 +619,11 @@ run_binary_conformance_suites() {
     target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
     ord_bin="${ORD_M8_REPLAY_BIN:-}"
     if [[ -z "$ord_bin" ]]; then
-        step "cargo build (pqvcs-cli)" cargo build --locked -q -p pqvcs-cli --bin ord
+        if [[ -n "$active_units_file" ]]; then
+            record_cargo_json_units "cargo build (pqvcs-cli)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-cli --bin ord
+        else
+            step "cargo build (pqvcs-cli)" cargo build --locked -q -p pqvcs-cli --bin ord
+        fi
         ord_bin="${target_dir%/}/debug/ord"
     fi
     step "conformance suites (docs/m8 binary)" env ORD_M8_REPLAY_BIN="$ord_bin" "$python" -m unittest docs/m8/test_qualification_cases.py
@@ -688,8 +781,15 @@ if [[ -n "$ci_build" ]]; then
     if [[ -n "$firewall_graph_json" ]]; then
         step "generate precomputed firewall graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json"
     fi
+    if [[ -n "$active_units_file" ]]; then
+        record_cargo_json_units "record active Cargo units (workspace)" cargo test --locked --no-run --message-format=json-render-diagnostics --workspace ${feature_args[@]+"${feature_args[@]}"}
+    fi
     step "cargo test --doc" run_doctests
-    step "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
+    if [[ -n "$active_units_file" ]]; then
+        record_cargo_json_units "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
+    else
+        step "cargo build (pqvcs-feature-qualification-adapter, pqvcs-e5-test-adapter)" cargo build --locked -p pqvcs-feature-qualification-adapter -p pqvcs-e5-test-adapter
+    fi
     printf '\033[32mLinux CI build checks passed.\033[0m\n'
     exit 0
 fi
@@ -715,7 +815,11 @@ if [[ -n "$ci_static" ]]; then
     trap cleanup_ci_static EXIT INT TERM
 
     target_dir="$(resolve_path "${CARGO_TARGET_DIR:-target}")"
-    step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall --no-default-features
+    if [[ -n "$active_units_file" ]]; then
+        record_cargo_json_units "cargo build (pqvcs-build-firewall)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-build-firewall --no-default-features
+    else
+        step "cargo build (pqvcs-build-firewall)" cargo build --locked -q -p pqvcs-build-firewall --no-default-features
+    fi
     firewall_bin="${target_dir%/}/debug/pqvcs-build-firewall"
     static_metadata_json="$static_tmp/cargo-metadata.json"
     static_fmt_receipt="$static_tmp/fmt-parity.json"
@@ -769,7 +873,7 @@ if [[ -n "$ci_static" ]]; then
     pid_b=$!
 
     fg_rc=0
-    step_rc "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings || fg_rc=$?
+    record_cargo_json_units_rc "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
     # The default pass above already lints every workspace target (including
     # pqvcs-hosted-client). Secondary feature passes only lint targets affected
     # by each feature configuration:
@@ -784,10 +888,10 @@ if [[ -n "$ci_static" ]]; then
     # Extend these target lists if new fault-injection or mldsa-context-gated
     # binaries, crates, or integration tests are added.
     if [[ "$fg_rc" -eq 0 ]]; then
-        step_rc "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection -- -D warnings || fg_rc=$?
+        record_cargo_json_units_rc "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
     fi
     if [[ "$fg_rc" -eq 0 ]]; then
-        step_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration -- -D warnings || fg_rc=$?
+        record_cargo_json_units_rc "cargo clippy (no default features)" cargo clippy --locked -p pqvcs-kernel -p pqvcs-sign -p pqvcs-keystore --no-default-features --lib --bin pqvcs-sign --test integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
     fi
 
     onramp_launched=0
@@ -795,7 +899,11 @@ if [[ -n "$ci_static" ]]; then
     if [[ "$fg_rc" -eq 0 ]] && onramp_bash="$(resolve_onramp_bash)"; then
         sign_bin="${PQVCS_SIGN_BIN:-}"
         if [[ -z "$sign_bin" ]]; then
-            step_rc "cargo build (pqvcs-sign)" cargo build --locked -q -p pqvcs-sign || fg_rc=$?
+            if [[ -n "$active_units_file" ]]; then
+                record_cargo_json_units_rc "cargo build (pqvcs-sign)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-sign || fg_rc=$?
+            else
+                step_rc "cargo build (pqvcs-sign)" cargo build --locked -q -p pqvcs-sign || fg_rc=$?
+            fi
             sign_bin="${target_dir%/}/debug/pqvcs-sign"
         fi
         if [[ "$fg_rc" -eq 0 ]]; then
@@ -812,7 +920,7 @@ if [[ -n "$ci_static" ]]; then
     fi
 
     if [[ "$fg_rc" -eq 0 ]]; then
-        step_tests_rc "cargo test (hosted-client)" cargo test --locked -p pqvcs-hosted-client --lib || fg_rc=$?
+        run_hosted_client_lib_tests_rc || fg_rc=$?
     fi
 
     wait "$pid_a" || true
@@ -897,6 +1005,12 @@ if [[ -n "$ci_lane" ]]; then
             ORD_M8_REPLAY_BIN="$extracted_ord_bin" run_binary_conformance_suites
         else
             step "E5 qualified-test execution comparison" run_e5_test_adapter ${e5_adapter_args[@]+"${e5_adapter_args[@]}"} ${feature_args[@]+"${feature_args[@]}"}
+            if [[ -n "$active_units_file" ]]; then
+                if [[ -z "${PQVCS_E5_TEST_ADAPTER_BIN:-}" ]]; then
+                    record_cargo_json_units "record active Cargo units (E5 adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-e5-test-adapter
+                fi
+                record_cargo_json_units "record active Cargo units (E5)" cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-server-admission -p pqvcs-server-concealment -p pqvcs-server-foundation -p pqvcs-server-governance -p pqvcs-server-hosted -p pqvcs-server-identity -p pqvcs-server-ops -p pqvcs-server-proofs -p pqvcs-server-qualification ${feature_args[@]+"${feature_args[@]}"}
+            fi
             step "cargo test --doc" run_doctests
             run_binary_conformance_suites
         fi
@@ -907,6 +1021,16 @@ if [[ -n "$ci_lane" ]]; then
             exit 2
         fi
         step "feature qualification lane ($ci_lane)" run_qualification_adapter --lane "$ci_lane" --write-evidence "$target_evidence_dir"
+        if [[ -n "$active_units_file" ]]; then
+            if [[ -z "${PQVCS_FEATURE_QUALIFICATION_ADAPTER_BIN:-}" ]]; then
+                record_cargo_json_units "record active Cargo units (qualification adapter)" cargo build --locked --message-format=json-render-diagnostics -p pqvcs-feature-qualification-adapter
+            fi
+            if [[ "$ci_lane" == "NoDefaultBackend" ]]; then
+                record_cargo_json_units "record active Cargo units (no default features)" cargo test --locked --no-run --message-format=json-render-diagnostics "${interim[@]}" --lib --test integration --test backend_integration
+            elif [[ "$ci_lane" == "FaultInjection" ]]; then
+                record_cargo_json_units "record active Cargo units (fault injection)" cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-cli --features fault-injection --test fault_integration
+            fi
+        fi
     fi
     printf '\033[32mLinux CI lane %s checks passed.\033[0m\n' "$ci_lane"
     exit 0
@@ -1246,7 +1370,6 @@ fi
 # module named `backend_tests` (unit tests) or `backend_*` (modules of
 # tests/integration/main.rs). Both runners match `backend_` anywhere in the
 # test's path.
-interim=(-p pqvcs-kernel -p pqvcs-sign -p pqvcs-cli-core -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli -p pqvcs-keystore --no-default-features)
 if command -v cargo-nextest >/dev/null 2>&1; then
     if [[ -n "$compile_only" ]]; then
         step "cargo nextest run (compile only)" "${nextest[@]}" --workspace ${feature_args[@]+"${feature_args[@]}"}
