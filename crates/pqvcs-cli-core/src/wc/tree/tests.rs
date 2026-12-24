@@ -1507,3 +1507,5 @@ fn inspect_object_caches_blobs_within_budget_and_skips_oversized_or_manifest() {
     cache.retain_blobs(|_| false);
     assert_eq!(cache.blob_bytes(), 0);
 }
+
+mod conflict_cache_tests;
