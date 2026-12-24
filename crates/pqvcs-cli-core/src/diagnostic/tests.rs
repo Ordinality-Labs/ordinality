@@ -502,6 +502,12 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
         ),
         ("NothingToSave", CliError::NothingToSave, true),
         ("AgentNoVerify", CliError::AgentNoVerify, true),
+        ("AgentGcForce", CliError::AgentGcForce, true),
+        (
+            "GcBlocked",
+            CliError::GcBlocked("gc refused: found 1 blocking orphan item(s)".to_owned()),
+            true,
+        ),
         (
             "HookFailed",
             CliError::HookFailed {
@@ -598,6 +604,11 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             true,
         ),
         ("Tag", CliError::Tag("invalid tag name".to_owned()), true),
+        (
+            "Shelve",
+            CliError::Shelve("nothing to shelve".to_owned()),
+            true,
+        ),
         ("Key", CliError::Key("unknown key id".to_owned()), true),
         (
             "UntrustedSigner",
@@ -707,9 +718,14 @@ fn every_direct_cli_error_variant_produces_plain_user_language() {
             },
             false,
         ),
+        (
+            "RehearseExit",
+            CliError::RehearseExit { exit_code: 2 },
+            false,
+        ),
     ];
 
-    assert_eq!(cases.len(), 56);
+    assert_eq!(cases.len(), 60);
     for (label, err, require_hint) in cases {
         let diag = err.diagnostic();
         assert_plain_user_diagnostic(label, &diag, require_hint);

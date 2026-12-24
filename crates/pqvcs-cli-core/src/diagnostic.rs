@@ -122,6 +122,14 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
             "refusing --no-verify during an agent run: repository hooks are mandatory for agents",
             "retry the command without '--no-verify'",
         ),
+        CliError::AgentGcForce => CliDiagnostic::with_hint(
+            "refusing 'ord gc --force' inside an agent run; kept all objects, temp files, and sidecars untouched",
+            "run 'ord doctor' or re-run 'ord gc --force' outside the agent run",
+        ),
+        CliError::GcBlocked(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord doctor' to inspect blocking items, or re-run 'ord gc --force' outside an agent run",
+        ),
         CliError::HookFailed {
             stage,
             hook,
@@ -231,6 +239,10 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         CliError::Tag(msg) => {
             CliDiagnostic::with_hint(msg.clone(), "run 'ord tag list' to inspect existing tags")
         }
+        CliError::Shelve(msg) => CliDiagnostic::with_hint(
+            msg.clone(),
+            "run 'ord shelve list' or 'ord status' to inspect local shelves and working-copy edits",
+        ),
         CliError::Key(msg) => {
             CliDiagnostic::with_hint(msg.clone(), "run 'ord key list' to inspect configured keys")
         }
@@ -343,6 +355,9 @@ pub(crate) fn format_cli_diagnostic(error: &CliError) -> CliDiagnostic {
         ),
         CliError::ProofCreate { .. } => CliDiagnostic::summary_only("proof creation failed"),
         CliError::ProofVerify { .. } => CliDiagnostic::summary_only("proof verification failed"),
+        CliError::RehearseExit { exit_code } => {
+            CliDiagnostic::summary_only(format!("rehearsal exited with status {exit_code}"))
+        }
     }
 }
 
