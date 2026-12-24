@@ -37,6 +37,12 @@ PROTOTYPE_DIR = Path(__file__).resolve().parent
 if str(PROTOTYPE_DIR) not in sys.path:
     sys.path.insert(0, str(PROTOTYPE_DIR))
 
+from prototype_a11y_audit import (  # noqa: E402
+    StructuralA11yParser,
+    audit_core_suite_structure,
+    audit_html_icon_and_wordmark_a11y,
+    audit_prototype_html_a11y,
+)
 from prototype_content_audit import (  # noqa: E402
     CLI_COMMANDS_DIR,
     CLI_RS,
@@ -55,6 +61,7 @@ ASSET_FILES = (
     "index.html",
     "styles.css",
     "tokens.css",
+    "workbench-layout.css",
     "walkthrough-chrome.css",
     "fixtures.js",
     "app.js",
@@ -95,6 +102,7 @@ _HREF_ATTR_RE = re.compile(r"""<a\b[^>]*\bhref\s*=\s*["']([^"']+)["']""", re.IGN
 _DISCLOSURE_MARKER = 'data-prototype-disclosure="static-preview"'
 
 WCAG_AA_MIN_CONTRAST = 4.5
+WCAG_NON_TEXT_MIN_CONTRAST = 3.0
 
 CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--ink", "--panel", WCAG_AA_MIN_CONTRAST),
@@ -124,6 +132,10 @@ CONTRAST_TOKEN_PAIRS: tuple[tuple[str, str, float], ...] = (
     ("--accent", "--accent-fixed", WCAG_AA_MIN_CONTRAST),
     ("--warn", "--warn-tint", WCAG_AA_MIN_CONTRAST),
     ("--warn", "--warn-fixed", WCAG_AA_MIN_CONTRAST),
+    ("--accent-border", "--panel", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--accent-tint", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--accent-fixed", WCAG_NON_TEXT_MIN_CONTRAST),
+    ("--accent-border", "--canvas", WCAG_NON_TEXT_MIN_CONTRAST),
 )
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
@@ -592,13 +604,23 @@ def audit() -> dict[str, object]:
             for rule, pattern in HONESTY_PATTERNS:
                 if pattern.search(line):
                     honesty_hits.append({"file": rel_name, "line": line_no, "rule": rule})
-            if rel_name in ("index.html", "styles.css", "tokens.css", "walkthrough-chrome.css"):
+            if rel_name in (
+                "index.html",
+                "styles.css",
+                "tokens.css",
+                "workbench-layout.css",
+                "walkthrough-chrome.css",
+            ):
                 for rule, pattern in SUITE_CLUTTER_PATTERNS:
                     if pattern.search(line):
                         clutter_hits.append({"file": rel_name, "line": line_no, "rule": rule})
 
     html_path = PROTOTYPE_DIR / "index.html"
     html_text = html_path.read_text(encoding="utf-8") if html_path.exists() else ""
+    app_js_path = PROTOTYPE_DIR / "app.js"
+    app_js_text = app_js_path.read_text(encoding="utf-8") if app_js_path.exists() else ""
+    layout_css_path = PROTOTYPE_DIR / "workbench-layout.css"
+    layout_css_text = layout_css_path.read_text(encoding="utf-8") if layout_css_path.exists() else ""
 
     covered_views = [name for name, marker in CORE_VIEWS if marker in html_text]
     missing_views = [name for name, marker in CORE_VIEWS if marker not in html_text]
@@ -607,11 +629,13 @@ def audit() -> dict[str, object]:
         '<html lang="en">',
         "<header",
         '<nav aria-label="Primary"',
-        "<main>",
+        '<main id="main-content" tabindex="-1">',
         'aria-current="page"',
     ):
         if required_token not in html_text:
             a11y_errors.append(f"missing accessibility/semantic token in index.html: {required_token}")
+
+    a11y_errors.extend(audit_core_suite_structure(html_text, app_js_text, layout_css_text))
 
     sync_feedback_match = re.search(r'<[^>]*\bid="sync-rail-feedback"[^>]*>', html_text)
     if not sync_feedback_match:
@@ -647,6 +671,8 @@ def audit() -> dict[str, object]:
         page_text = page_path.read_text(encoding="utf-8")
         if "live-announcer.js" not in page_text:
             a11y_errors.append(f"{page_name} must load live-announcer.js")
+
+    a11y_errors.extend(audit_prototype_html_a11y(PROTOTYPE_DIR))
 
     home_report = audit_home_workbench(PROTOTYPE_DIR)
     contrast_report = audit_token_contrast(PROTOTYPE_DIR / "tokens.css")
