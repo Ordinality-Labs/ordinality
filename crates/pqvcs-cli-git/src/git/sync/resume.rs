@@ -1,6 +1,8 @@
 //! Resuming interrupted Git exports and pending Git index updates.
 
 use pqvcs_kernel::git::GitSyncRecord;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::record::op_type;
 
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::OpIndex;
@@ -10,11 +12,11 @@ use pqvcs_cli_core::CliError;
 use super::super::config::{self, FoundGitConfig};
 use super::super::{git_unavailable_error, index, refs, GitUnavailablePolicy};
 use super::{
-    copy_state, detect_interference, export_recorded_sync, finish_interrupted_refs, head_commit,
+    copy_state, detect_interference, export_operation_sync, finish_interrupted_refs, head_commit,
     import_interference_if_needed, load, marker_exists, marker_observed_state, parse_marker,
     perform_index_update, planned_interference, print_git_ownership_refused, print_git_unavailable,
-    print_warning, record_export_operation, recovery_interference_baseline, remove_marker,
-    state_from_sync, sync_ref_map, write_marker,
+    print_warning, record_export_operation, remove_marker, same_git_state, state_from_sync,
+    sync_ref_map, write_marker, Marker,
 };
 
 /// Whether `.ord/git/export-pending` is currently present on disk.
@@ -290,4 +292,74 @@ fn resume_export_with_policy(
         ctx.invalidate_after_export();
     }
     Ok(())
+}
+
+fn operation_recorded_sync(idx: &OpIndex, marker: &Marker) -> Option<ObjectId> {
+    if let Some(cursor) = marker.operation_cursor {
+        return idx
+            .ops()
+            .iter()
+            .skip(cursor)
+            .filter(|op| op.op_type == op_type::GIT_EXPORT)
+            .find_map(|op| export_operation_sync(idx, op.position));
+    }
+    if marker.before_refs.is_some() {
+        return None;
+    }
+    match (idx.git_syncs().last(), &marker.from) {
+        (None, _) => None,
+        (Some(latest), None) => Some(latest.clone()),
+        (Some(latest), Some(from)) if latest != from => Some(latest.clone()),
+        _ => None,
+    }
+}
+
+/// The sync record of the marker's export Operation when it is in the log, so
+/// its refs and `HEAD` are done. Markers without `exported` fall back to the
+/// log check.
+fn export_recorded_sync(idx: &OpIndex, marker: &Marker) -> Option<ObjectId> {
+    marker
+        .exported
+        .clone()
+        .or_else(|| operation_recorded_sync(idx, marker))
+}
+
+struct RecoveryBaseline {
+    sync: Option<GitSyncRecord>,
+    reconciled: bool,
+}
+
+/// The baseline for interference not yet reconciled with the View. While only
+/// the index is pending, every sync after `exported` is a recovery import;
+/// using its published state (or `exported` itself when it already matches
+/// `planned`) keeps post-export Git edits from being compared with the
+/// export's original pre-transaction state again.
+fn recovery_interference_baseline(
+    repo: &Repo,
+    idx: &OpIndex,
+    marker: &Marker,
+    previous: Option<&GitSyncRecord>,
+    planned: &GitSyncRecord,
+) -> Result<RecoveryBaseline, CliError> {
+    if let Some(exported) = &marker.exported {
+        if let Some(latest) = idx.git_syncs().last() {
+            if latest != exported {
+                return load(repo, latest).map(|sync| RecoveryBaseline {
+                    sync: Some(sync),
+                    reconciled: true,
+                });
+            }
+        }
+        let exported_sync: GitSyncRecord = load(repo, exported)?;
+        if same_git_state(&state_from_sync(&exported_sync), &state_from_sync(planned)) {
+            return Ok(RecoveryBaseline {
+                sync: Some(exported_sync),
+                reconciled: true,
+            });
+        }
+    }
+    Ok(RecoveryBaseline {
+        sync: previous.cloned(),
+        reconciled: false,
+    })
 }
