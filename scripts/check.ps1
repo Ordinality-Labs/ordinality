@@ -1,6 +1,6 @@
 # Runs every static check and test for the workspace. Exits non-zero on the
 # first failure. Usage (from anywhere):
-#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
+#   pwsh scripts/check.ps1 [-Features <list>] [-Quick] [-WithDebugInfo] [-Worker <nextest args...>] [-CiBuild] [-CiStatic] [-CiLane <FaultTests|NoDefaultTests|E5>] [-CiShard <1-N>] [-CiShardCount <N>] [-ArchiveFile <path>] [-TestListJson <path>] [-FirewallGraphJson <path>] [-ActiveUnitsFile <path>] [-JunitOutput <path>]
 #
 #   -Features     extra Cargo features for pqvcs-kernel (for example "mldsa-context")
 #   -Quick        skip the no-default-features test runs (they still compile and
@@ -9,6 +9,8 @@
 #                 tests on every check; checkpoint tasks use the full run.
 #                 Also runs at most 16 cases per property test (PROPTEST_CASES),
 #                 since Linux CI runs the full counts on every PR.
+#   -WithDebugInfo opt back into line-tables-only debuginfo (overrides default
+#                 debug=0)
 #   -Worker       local static checks plus targeted nextest runs with
 #                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for
@@ -44,6 +46,7 @@
 param(
     [string]$Features = "",
     [switch]$Quick,
+    [switch]$WithDebugInfo,
     [switch]$Worker,
     [switch]$CiBuild,
     [switch]$CiStatic,
@@ -152,6 +155,10 @@ $originalWrapper = $env:RUSTC_WRAPPER
 $hadBuildWrapper = Test-Path Env:CARGO_BUILD_RUSTC_WRAPPER
 $originalBuildWrapper = $env:CARGO_BUILD_RUSTC_WRAPPER
 $originalIncremental = $env:CARGO_INCREMENTAL
+$hadCargoProfileDevDebug = Test-Path Env:CARGO_PROFILE_DEV_DEBUG
+$originalCargoProfileDevDebug = $env:CARGO_PROFILE_DEV_DEBUG
+$hadCargoProfileTestDebug = Test-Path Env:CARGO_PROFILE_TEST_DEBUG
+$originalCargoProfileTestDebug = $env:CARGO_PROFILE_TEST_DEBUG
 $hadM5OfflineRunner = Test-Path Env:ORD_M5_OFFLINE_RUNNER
 $originalM5OfflineRunner = $env:ORD_M5_OFFLINE_RUNNER
 $hadM6OfflineRunner = Test-Path Env:ORD_M6_OFFLINE_RUNNER
@@ -340,6 +347,17 @@ function Test-SccacheLive([string]$ExePath) {
 try {
     if (($Quick -or $Worker) -and -not $env:PROPTEST_CASES) { $env:PROPTEST_CASES = "16" }
     if ($env:CI -and $null -eq $originalIncremental) { $env:CARGO_INCREMENTAL = "0" }
+    if ($WithDebugInfo) {
+        $env:CARGO_PROFILE_DEV_DEBUG = "line-tables-only"
+        $env:CARGO_PROFILE_TEST_DEBUG = "line-tables-only"
+    } else {
+        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_DEV_DEBUG)) {
+            $env:CARGO_PROFILE_DEV_DEBUG = "0"
+        }
+        if ([string]::IsNullOrEmpty($env:CARGO_PROFILE_TEST_DEBUG)) {
+            $env:CARGO_PROFILE_TEST_DEBUG = "0"
+        }
+    }
 
     # Put Git's real binary first on PATH. The Git\cmd launcher starts a second
     # process for every call, and the tests start tens of thousands of Git
@@ -2827,6 +2845,8 @@ try {
     if ($hadWrapper) { $env:RUSTC_WRAPPER = $originalWrapper } else { Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     if ($hadBuildWrapper) { $env:CARGO_BUILD_RUSTC_WRAPPER = $originalBuildWrapper } else { Remove-Item Env:CARGO_BUILD_RUSTC_WRAPPER -ErrorAction SilentlyContinue }
     $env:CARGO_INCREMENTAL = $originalIncremental
+    if ($hadCargoProfileDevDebug) { $env:CARGO_PROFILE_DEV_DEBUG = $originalCargoProfileDevDebug } else { Remove-Item Env:CARGO_PROFILE_DEV_DEBUG -ErrorAction SilentlyContinue }
+    if ($hadCargoProfileTestDebug) { $env:CARGO_PROFILE_TEST_DEBUG = $originalCargoProfileTestDebug } else { Remove-Item Env:CARGO_PROFILE_TEST_DEBUG -ErrorAction SilentlyContinue }
     if ($hadM5OfflineRunner) { $env:ORD_M5_OFFLINE_RUNNER = $originalM5OfflineRunner } else { Remove-Item Env:ORD_M5_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
     if ($hadM6OfflineRunner) { $env:ORD_M6_OFFLINE_RUNNER = $originalM6OfflineRunner } else { Remove-Item Env:ORD_M6_OFFLINE_RUNNER -ErrorAction SilentlyContinue }
     if ($hadM7OfflineProbeReceipt) { $env:ORD_M7_OFFLINE_PROBE_RECEIPT = $originalM7OfflineProbeReceipt } else { Remove-Item Env:ORD_M7_OFFLINE_PROBE_RECEIPT -ErrorAction SilentlyContinue }
