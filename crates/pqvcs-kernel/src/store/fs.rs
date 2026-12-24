@@ -30,7 +30,7 @@ use batch::{batch_get_hook, stage_write_hook, BATCH_CHUNK_SIZE};
 use batch::{sync_data_hook, syncfs_hook, LINUX_SYNCFS_THRESHOLD};
 
 use super::pack::{self, PackSummary};
-use super::pack_cache::{PackCache, PackIndexSnapshot};
+use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
 use super::{try_map_parallel, verified, ObjectStore, PreparedObject};
 use crate::atomic_rename;
 use crate::error::KernelError;
@@ -183,6 +183,21 @@ impl FsStore {
     /// tooling can call this helper to explicitly verify on-disk `.idx` metadata.
     pub fn revalidate_pack_cache(&self) -> Result<(), KernelError> {
         self.pack_cache.revalidate()
+    }
+
+    fn get_with_snapshot(
+        &self,
+        id: &ObjectId,
+        snapshot: &PackReadSnapshot<'_>,
+    ) -> Result<Vec<u8>, KernelError> {
+        match read_object(&self.object_path(id)) {
+            Ok(bytes) => verified(id, bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match snapshot.get(id)? {
+                Some(bytes) => Ok(bytes),
+                None => self.get(id),
+            },
+            Err(e) => Err(e.into()),
+        }
     }
 
     #[cfg(test)]
@@ -732,21 +747,9 @@ impl ObjectStore for FsStore {
             [single] => return Ok(vec![self.put(single)?]),
             _ => {}
         }
-        let prepared = try_map_parallel(encoded, |bytes| {
-            check_object_len(u64::try_from(bytes.len()).map_err(|_| object_too_large())?)?;
-            check_object(bytes)?;
-            let id = ObjectId::of_encoded(self.alg, bytes);
-            let path = self.object_path(&id);
-            Ok((id, path))
-        })?;
-        let pack_snapshot = self.pack_index_snapshot()?;
-        let mut ids = Vec::with_capacity(prepared.len());
-        for ((id, path), bytes) in prepared.into_iter().zip(encoded.iter()) {
-            if !path.try_exists()? && !pack_snapshot.contains(&id)? {
-                write_atomically(&path, bytes)?;
-            }
-            ids.push(id);
-        }
+        let batch = self.batch();
+        let ids = batch.put_batch(encoded)?;
+        batch.finish()?;
         Ok(ids)
     }
 
@@ -757,24 +760,9 @@ impl ObjectStore for FsStore {
         if objects.is_empty() {
             return Ok(Vec::new());
         }
-        for obj in &objects {
-            if obj.id().alg() != self.alg {
-                return Err(KernelError::InvalidParams(
-                    "the store's hash algorithm differs from the one requested",
-                ));
-            }
-            check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
-        }
-        let pack_snapshot = self.pack_index_snapshot()?;
-        let mut ids = Vec::with_capacity(objects.len());
-        for obj in objects {
-            let (id, bytes) = obj.into_parts();
-            let path = self.object_path(&id);
-            if !path.try_exists()? && !pack_snapshot.contains(&id)? {
-                write_atomically(&path, &bytes)?;
-            }
-            ids.push(id);
-        }
+        let batch = self.batch();
+        let ids = batch.put_prepared_batch(objects)?;
+        batch.finish()?;
         Ok(ids)
     }
 
@@ -785,18 +773,13 @@ impl ObjectStore for FsStore {
             _ => {}
         }
         let pack_snapshot = self.pack_cache.read_snapshot()?;
-        try_map_parallel(ids, |id| match read_object(&self.object_path(id)) {
-            Ok(bytes) => verified(id, bytes),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => match pack_snapshot.get(id)? {
-                Some(bytes) => Ok(bytes),
-                None => self.get(id),
-            },
-            Err(e) => Err(e.into()),
-        })
+        try_map_parallel(ids, |id| self.get_with_snapshot(id, &pack_snapshot))
     }
 }
 
 #[cfg(test)]
 mod batch_tests;
+#[cfg(test)]
+mod snapshot_tests;
 #[cfg(test)]
 mod tests;

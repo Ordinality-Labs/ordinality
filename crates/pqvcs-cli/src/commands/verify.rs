@@ -28,7 +28,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, IsTerminal};
-use std::path::{Path, PathBuf};
 
 use clap::Args;
 
@@ -37,14 +36,14 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitId, GitSyncRecord};
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::View;
-use pqvcs_kernel::identity::{delegation_covers, verify_delegation};
+use pqvcs_kernel::identity::delegation_covers;
 use pqvcs_kernel::log::{OpLogFile, ReadReport};
 use pqvcs_kernel::record::{
     op_id, op_type, ActionRecord, ActionScope, ActionType, DelegationRecord, LocalOperationRecord,
-    PublicKeyFile, SignedRecord, StoredRecord,
+    PublicKeyFile, SignedHeader, SignedRecord, StoredRecord,
 };
 use pqvcs_kernel::store::{FsStore, ObjectStore};
-use pqvcs_kernel::verify::Verifier;
+use pqvcs_kernel::verify::{BorrowedLocalOp, Verifier};
 use pqvcs_kernel::{DelegationError, KernelError};
 use pqvcs_keystore::KeyStore;
 
@@ -149,8 +148,8 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
             eprintln!("ord: {step}");
         }
     })?;
-    if let Some(warning) = tail_warning(&summary.report) {
-        eprintln!("ord: warning: {warning}");
+    if let Some(w) = tail_warning(&summary.report).filter(|_| !args.json) {
+        eprintln!("ord: warning: {w}");
     }
     if args.trusted_only {
         enforce_trusted_only(&summary)?;
@@ -158,7 +157,8 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.json {
         print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
-        print_stdout(&render_styled(&summary, ctx.presentation().style()))?;
+        let p = ctx.presentation();
+        crate::term::print_human(&render_styled(&summary, p.style()), p)?;
     }
     Ok(())
 }
@@ -306,6 +306,7 @@ fn verify_repo_with_progress(
 /// One decoded Operation.
 struct Op {
     signed: SignedRecord<LocalOperationRecord>,
+    header: SignedHeader,
     rec: LocalOperationRecord,
     id: ObjectId,
 }
@@ -374,42 +375,35 @@ impl<'a> Verify<'a> {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 return Err(verify_err(0, "the operation log is missing"))
             }
-            Err(e) => return Err(io_err(&path, e)),
+            Err(e) => return Err(CliError::io(path.as_path(), e)),
         }
-        let scan = OpLogFile::scan_read_only_prefix(&path)?;
+        let scan = OpLogFile::scan_read_only_prefix_decoded(&path)?;
+        let report = scan.report().clone();
+        let corruption = scan.corruption();
+        let corruption_info = corruption.map(|idx| (idx, scan.valid_prefix_bytes()));
         let alg = self.repo.config().hash;
-        let mut ops = Vec::with_capacity(scan.records().len());
-        for (position, stored) in scan.records().iter().enumerate() {
-            let decoded = stored
-                .to_signed::<LocalOperationRecord>()
-                .and_then(|signed| Ok((signed.decode_record()?, signed)));
-            match decoded {
-                Ok((rec, signed)) => {
-                    let id = op_id(&signed, alg);
-                    ops.push(Op { signed, rec, id });
-                }
-                Err(e) => {
-                    return Err(verify_err(
-                        position,
-                        format!("the operation doesn't decode: {e}"),
-                    ))
-                }
-            }
+        let entries = scan.into_entries();
+        let mut ops = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let id = op_id(&entry.signed, alg);
+            ops.push(Op {
+                signed: entry.signed,
+                header: entry.payload.header,
+                rec: entry.payload.record,
+                id,
+            });
         }
-        let corruption_info = scan
-            .corruption()
-            .map(|idx| (idx, scan.valid_prefix_bytes()));
-        if let Some(index) = scan.corruption() {
+        if let Some(index) = corruption {
             self.fail(
                 usize::try_from(index).unwrap_or(usize::MAX),
                 "the operation log frame is damaged or holds no operation",
             );
-        } else if scan.records().is_empty() {
+        } else if ops.is_empty() {
             self.fail(0, "the operation log has no init operation");
         }
         Ok(OpenedLog {
             ops,
-            report: scan.report().clone(),
+            report,
             corruption: corruption_info,
         })
     }
@@ -429,11 +423,11 @@ impl<'a> Verify<'a> {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(SignerKeys::default()),
-            Err(e) => return Err(io_err(&dir, e)),
+            Err(e) => return Err(CliError::io(dir.as_path(), e)),
         };
         let mut signers = SignerKeys::default();
         for entry in entries {
-            let entry = entry.map_err(|e| io_err(&dir, e))?;
+            let entry = entry.map_err(|e| CliError::io(dir.as_path(), e))?;
             let name = entry.file_name();
             let shown = escape(name.as_encoded_bytes());
             let id = name
@@ -538,9 +532,28 @@ impl<'a> Verify<'a> {
             })
             .map(|(k, _)| *k)
             .collect();
-        let mut signers = Vec::with_capacity(order.len());
-        let mut agent_delegations = HashMap::new();
-        for signer in order {
+
+        let config = self.repo.config();
+        let verifier = Verifier::new(config.profile, config.hash);
+
+        enum Pass1Slot<'k> {
+            Device {
+                signer: KeyId,
+                key: PublicKey,
+            },
+            AgentCandidate {
+                signer: KeyId,
+                first: usize,
+                run: Vec<u8>,
+                shown: String,
+                signed: SignedRecord<DelegationRecord>,
+                delegator: &'k PublicKey,
+            },
+        }
+
+        // Pass 1a: validate signer metadata and load delegation files in signer order.
+        let mut slots: Vec<Pass1Slot<'_>> = Vec::with_capacity(order.len());
+        for &signer in &order {
             let Some(group) = groups.get(&signer) else {
                 continue;
             };
@@ -548,17 +561,21 @@ impl<'a> Verify<'a> {
             else {
                 continue;
             };
-            let shown = hex::encode(signer.as_bytes());
-            let (key, kind, delegator) = if first_op.is_agent() {
-                match self.agent_key(ops, group, keys, &agent_signers)? {
-                    Some((key, run, delegation)) => {
-                        let delegator = delegation.delegator;
-                        agent_delegations.insert(signer, delegation);
-                        (key, SignerKind::Agent { run }, Some(delegator))
-                    }
-                    None => continue,
+            if first_op.is_agent() {
+                if let Some((run, shown, signed, delegator)) =
+                    self.load_agent_delegation_candidate(first, first_op, keys, &agent_signers)?
+                {
+                    slots.push(Pass1Slot::AgentCandidate {
+                        signer,
+                        first,
+                        run,
+                        shown,
+                        signed,
+                        delegator,
+                    });
                 }
             } else {
+                let shown = hex::encode(signer.as_bytes());
                 for &p in group {
                     if ops.get(p).is_some_and(Op::is_agent) {
                         self.fail(
@@ -570,197 +587,143 @@ impl<'a> Verify<'a> {
                     }
                 }
                 match keys.keys.get(&signer) {
-                    Some(key) => (key.clone(), SignerKind::Device, None),
+                    Some(key) => slots.push(Pass1Slot::Device {
+                        signer,
+                        key: key.clone(),
+                    }),
                     None => {
                         self.fail(first, format!("no signer file for key {shown}"));
-                        continue;
                     }
                 }
-            };
-            self.check_chain_of(ops, group, &key);
-            signers.push(VerifiedSigner {
-                key_id: signer,
-                kind,
-                delegator,
-                label: None,
-                trusted: false,
-            });
+            }
         }
-        Ok((signers, agent_delegations))
-    }
 
-    /// M1's `verify_local_ops` over one signer's Operations, with any
-    /// failure placed at its log position.
-    fn check_chain_of(&mut self, ops: &[Op], group: &[usize], key: &PublicKey) {
-        let config = self.repo.config();
-        let verifier = Verifier::new(config.profile, config.hash);
-        let signed: Vec<SignedRecord<LocalOperationRecord>> = group
+        // Pass 1b: verify all candidate agent delegations in one parallel batch.
+        let delegation_inputs: Vec<(&SignedRecord<DelegationRecord>, &PublicKey)> = slots
             .iter()
-            .filter_map(|&p| ops.get(p).map(|op| op.signed.clone()))
+            .filter_map(|slot| match slot {
+                Pass1Slot::AgentCandidate {
+                    signed, delegator, ..
+                } => Some((signed, *delegator)),
+                Pass1Slot::Device { .. } => None,
+            })
             .collect();
-        let err = match verifier.verify_local_ops(&signed, key) {
-            Ok(()) => return,
-            Err(e) => e,
-        };
-        if let KernelError::BrokenChain { position } = err {
-            let at = usize::try_from(position)
-                .ok()
-                .and_then(|i| group.get(i).copied());
-            if let Some(at) = at {
-                self.fail(
-                    at,
-                    "the previous-operation hash doesn't match the signer's previous operation",
-                );
-                return;
-            }
-        }
-        // Every record before the failing one passed, chain included, so the
-        // first record whose signer or signature fails is the one.
-        let key_id = key.key_id();
-        for &p in group {
-            let Some(op) = ops.get(p) else { continue };
-            if op.rec.signer != key_id {
-                self.fail(p, "the operation's signer is not the key that verifies it");
-                return;
-            }
-            if let Err(e) = op.signed.verify(config.profile, key) {
-                self.fail(p, format!("the signature doesn't verify: {e}"));
-                return;
-            }
-        }
-        if let Some(&p) = group.first() {
-            self.fail(p, format!("the signer's operations don't verify: {err}"));
-        }
-    }
+        let mut delegation_results = verifier
+            .verify_delegations_batch(&delegation_inputs)
+            .into_iter();
 
-    /// Step 4 for one agent signer: its Delegation, checked, and the checks
-    /// of each Operation against it. Returns the agent key, the Run_ID, and the
-    /// verified [`DelegationRecord`], or `None` when the signer already failed.
-    fn agent_key(
-        &mut self,
-        ops: &[Op],
-        group: &[usize],
-        keys: &SignerKeys,
-        agent_signers: &HashSet<KeyId>,
-    ) -> Result<Option<(PublicKey, Vec<u8>, DelegationRecord)>, CliError> {
-        let Some((first, first_op)) = group.first().and_then(|&p| ops.get(p).map(|op| (p, op)))
-        else {
-            return Ok(None);
-        };
-        let config = self.repo.config();
-        let Some(run) = first_op.rec.agent_run.clone() else {
-            self.fail(first, "an operation names a delegation but no agent run");
-            return Ok(None);
-        };
-        let Ok(run16) = <[u8; 16]>::try_from(run.as_slice()) else {
-            self.fail(first, "the agent run ID is not 16 bytes");
-            return Ok(None);
-        };
-        let path = self
-            .repo
-            .dir()
-            .join("runs")
-            .join(hex::encode(run16))
-            .join("delegation");
-        let shown = hex::encode(run16);
-        let bytes = match read_bounded(&path, MAX_DELEGATION_FILE_LEN) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.fail(first, format!("agent run {shown} has no delegation file"));
-                return Ok(None);
-            }
-            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                self.fail(
-                    first,
-                    format!("the delegation of agent run {shown} is too long"),
-                );
-                return Ok(None);
-            }
-            Err(e) => return Err(io_err(&path, e)),
-        };
-        let signed = match StoredRecord::decode(&bytes)
-            .and_then(|s| s.to_signed::<DelegationRecord>())
-            .and_then(|s| Ok((s.decode_record()?, s)))
-        {
-            Ok((record, signed)) => (record, signed),
-            Err(e) => {
-                self.fail(
-                    first,
-                    format!("the delegation of agent run {shown} doesn't decode: {e}"),
-                );
-                return Ok(None);
-            }
-        };
-        let (record, signed) = signed;
-        // A key that signs as an agent is never a device key: otherwise an
-        // agent could delegate to a new key and outlive its own window.
-        if agent_signers.contains(&record.delegator) {
-            self.fail(
-                first,
-                format!("the delegation of agent run {shown} is from an agent key"),
-            );
-            return Ok(None);
+        // Pass 1c: run post-delegation scope/window checks and collect surviving chains in order.
+        struct SurvivingChain<'o> {
+            signer: KeyId,
+            key: PublicKey,
+            borrowed_ops: Vec<BorrowedLocalOp<'o>>,
         }
-        let Some(delegator) = keys.keys.get(&record.delegator) else {
-            let reason = match keys.rejected.get(&record.delegator) {
-                Some(reason) => {
-                    format!("the delegation of agent run {shown} is from a key whose {reason}")
+
+        let mut signers = Vec::with_capacity(slots.len());
+        let mut agent_delegations = HashMap::new();
+        let mut surviving_chains: Vec<SurvivingChain<'_>> = Vec::with_capacity(slots.len());
+
+        for slot in slots {
+            match slot {
+                Pass1Slot::Device { signer, key } => {
+                    let Some(group) = groups.get(&signer) else {
+                        continue;
+                    };
+                    let borrowed_ops = group
+                        .iter()
+                        .filter_map(|&p| {
+                            ops.get(p).map(|op| BorrowedLocalOp {
+                                signed: &op.signed,
+                                header: &op.header,
+                                record: &op.rec,
+                            })
+                        })
+                        .collect();
+                    surviving_chains.push(SurvivingChain {
+                        signer,
+                        key,
+                        borrowed_ops,
+                    });
+                    signers.push(VerifiedSigner {
+                        key_id: signer,
+                        kind: SignerKind::Device,
+                        delegator: None,
+                        label: None,
+                        trusted: false,
+                    });
                 }
-                None => {
-                    format!("the delegation of agent run {shown} is from a key with no signer file")
+                Pass1Slot::AgentCandidate {
+                    signer,
+                    first,
+                    run,
+                    shown,
+                    signed,
+                    ..
+                } => {
+                    let Some(group) = groups.get(&signer) else {
+                        let _ = delegation_results.next();
+                        continue;
+                    };
+                    let record = match delegation_results.next() {
+                        Some(Ok(record)) => record,
+                        Some(Err(e)) => {
+                            self.fail(
+                                first,
+                                format!("the delegation of agent run {shown} doesn't verify: {e}"),
+                            );
+                            continue;
+                        }
+                        None => continue,
+                    };
+                    let Some(key) = self.check_verified_agent_delegation(
+                        ops, group, first, &run, &shown, &signed, &record,
+                    ) else {
+                        continue;
+                    };
+                    let delegator = record.delegator;
+                    agent_delegations.insert(signer, record);
+                    let borrowed_ops = group
+                        .iter()
+                        .filter_map(|&p| {
+                            ops.get(p).map(|op| BorrowedLocalOp {
+                                signed: &op.signed,
+                                header: &op.header,
+                                record: &op.rec,
+                            })
+                        })
+                        .collect();
+                    surviving_chains.push(SurvivingChain {
+                        signer,
+                        key,
+                        borrowed_ops,
+                    });
+                    signers.push(VerifiedSigner {
+                        key_id: signer,
+                        kind: SignerKind::Agent { run },
+                        delegator: Some(delegator),
+                        label: None,
+                        trusted: false,
+                    });
                 }
-            };
-            self.fail(first, reason);
-            return Ok(None);
-        };
-        // Signature under the delegator's device key, and at most 7 days.
-        if let Err(e) = verify_delegation(&signed, config.profile, delegator) {
-            self.fail(
-                first,
-                format!("the delegation of agent run {shown} doesn't verify: {e}"),
-            );
-            return Ok(None);
+            }
         }
-        if record.agent_run != run {
-            self.fail(
-                first,
-                format!("the delegation in agent run {shown} is for another run"),
-            );
-            return Ok(None);
-        }
-        if !record
-            .scopes
+
+        // Pass 2: verify all surviving device and agent signer chains in one batched call.
+        let op_batches: Vec<(&[BorrowedLocalOp<'_>], &PublicKey)> = surviving_chains
             .iter()
-            .any(|s| s.repository == config.repository)
-        {
-            self.fail(
-                first,
-                format!("the delegation of agent run {shown} is for another repository"),
-            );
-            return Ok(None);
-        }
-        let key = record.agent_public_key.clone();
-        let delegation_id = signed.entry_id(config.hash);
-        for &p in group {
-            let Some(op) = ops.get(p) else { continue };
-            let reason = if op.rec.signer != key.key_id() {
-                Some("the signer is not the delegation's agent key")
-            } else if op.rec.delegation.as_ref() != Some(&delegation_id) {
-                Some("the operation doesn't name its run's delegation")
-            } else if op.rec.agent_run.as_ref() != Some(&run) {
-                Some("the operation doesn't name its agent run")
-            } else if op.rec.client_time < record.not_before || op.rec.client_time >= record.expiry
-            {
-                Some("the operation's time is outside its delegation's window")
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
-                self.fail(p, reason);
-                break;
+            .map(|chain| (chain.borrowed_ops.as_slice(), &chain.key))
+            .collect();
+        let batch_results = verifier.verify_local_ops_batches_decoded(&op_batches);
+
+        for (chain, result) in surviving_chains.iter().zip(batch_results) {
+            if let Err((position, err)) = result {
+                if let Some(group) = groups.get(&chain.signer) {
+                    self.report_chain_failure(ops, group, &chain.key, position, err);
+                }
             }
         }
-        Ok(Some((key, run, record)))
+
+        Ok((signers, agent_delegations))
     }
 
     /// Checks every agent-signed Operation's changed paths against its signed
@@ -1069,7 +1032,7 @@ impl<'a> Verify<'a> {
                             expected_origin,
                             change,
                             &mapping,
-                            &claims,
+                            Some(&claims),
                             Some(&sync_git_ids),
                         ) {
                             self.fail(k, violation.to_string());
@@ -1100,7 +1063,7 @@ impl<'a> Verify<'a> {
                         None,
                         change,
                         &mapping,
-                        &claims,
+                        Some(&claims),
                         None,
                     ) {
                         self.fail(k, violation.to_string());
@@ -1141,7 +1104,7 @@ fn decode_stored<T: Canonical>(
         Err(KernelError::Integrity(_)) => {
             return Ok(Err(format!("object {shown} doesn't hash to its ID")))
         }
-        Err(KernelError::Io(e)) => return Err(io_err(&store.object_path(id), e)),
+        Err(KernelError::Io(e)) => return Err(CliError::io(store.object_path(id), e)),
         Err(e) => return Err(e.into()),
     };
     Ok(T::decode(&bytes).map_err(|e| format!("object {shown} doesn't decode: {e}")))
@@ -1229,6 +1192,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
     Ok(())
 }
 
+mod signatures;
 mod walk;
 use walk::{Expect, Walk};
 
@@ -1240,13 +1204,6 @@ fn verify_err(position: usize, reason: impl Into<String>) -> CliError {
     CliError::Verify {
         position: to_u64(position),
         reason: reason.into(),
-    }
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: PathBuf::from(path),
-        source,
     }
 }
 

@@ -9,20 +9,20 @@ use pqvcs_kernel::git::ObjectFormat;
 use super::*;
 use crate::git::config::{AutoCrlf, Eol};
 
-struct Scratch {
+pub(super) struct Scratch {
     root: PathBuf,
     home: PathBuf,
-    work: PathBuf,
+    pub(super) work: PathBuf,
 }
 
 impl Scratch {
-    fn new(name: &str) -> Scratch {
+    pub(super) fn new(name: &str) -> Scratch {
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         let root = pqvcs_cli_core::test_tmp::temp_root()
-            .join(format!("sor-refs-{name}-{}-{stamp}", std::process::id()));
+            .join(format!("ord-refs-{name}-{}-{stamp}", std::process::id()));
         let home = root.join("home");
         let work = root.join("work");
         fs::create_dir_all(&home).unwrap();
@@ -30,7 +30,7 @@ impl Scratch {
         Scratch { root, home, work }
     }
 
-    fn git_dir(&self) -> PathBuf {
+    pub(super) fn git_dir(&self) -> PathBuf {
         self.work.join(".git")
     }
 }
@@ -41,7 +41,7 @@ impl Drop for Scratch {
     }
 }
 
-fn isolate(command: &mut Command, scratch: &Scratch) {
+pub(super) fn isolate(command: &mut Command, scratch: &Scratch) {
     command
         .env("HOME", &scratch.home)
         .env("USERPROFILE", &scratch.home)
@@ -49,9 +49,9 @@ fn isolate(command: &mut Command, scratch: &Scratch) {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_ATTR_NOSYSTEM", "1")
         .env("LC_ALL", "C")
-        .env("GIT_AUTHOR_NAME", "Sor Test Author")
+        .env("GIT_AUTHOR_NAME", "Ord Test Author")
         .env("GIT_AUTHOR_EMAIL", "author@ord.invalid")
-        .env("GIT_COMMITTER_NAME", "Sor Test Committer")
+        .env("GIT_COMMITTER_NAME", "Ord Test Committer")
         .env("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
     for variable in [
         "GIT_DIR",
@@ -102,7 +102,7 @@ fn run_git_stdin(scratch: &Scratch, args: &[&str], input: &[u8]) -> Output {
     child.wait_with_output().unwrap()
 }
 
-fn git_ok(scratch: &Scratch, args: &[&str]) -> Output {
+pub(super) fn git_ok(scratch: &Scratch, args: &[&str]) -> Output {
     let out = run_git(scratch, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out
@@ -117,11 +117,11 @@ fn init_repo(name: &str, extra_init_args: &[&str]) -> Scratch {
     scratch
 }
 
-fn init_scratch(name: &str) -> Scratch {
+pub(super) fn init_scratch(name: &str) -> Scratch {
     init_repo(name, &[])
 }
 
-fn output_text(out: &Output) -> String {
+pub(super) fn output_text(out: &Output) -> String {
     String::from_utf8(out.stdout.clone())
         .unwrap()
         .trim()
@@ -142,14 +142,14 @@ fn id_from_hex(text: &str) -> GitId {
     GitId::new(format, &bytes).unwrap()
 }
 
-fn commit_file(scratch: &Scratch, name: &str, content: &str) -> GitId {
+pub(super) fn commit_file(scratch: &Scratch, name: &str, content: &str) -> GitId {
     fs::write(scratch.work.join(name), content).unwrap();
     git_ok(scratch, &["add", name]);
     git_ok(scratch, &["commit", "-qm", content]);
     id_from_hex(&head_hex(scratch))
 }
 
-fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
+pub(super) fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
     GitConfig {
         autocrlf: AutoCrlf::False,
         eol: Eol::Native,
@@ -175,11 +175,11 @@ fn fixed_id(fill: u8) -> GitId {
     GitId::new(ObjectFormat::Sha1, &[fill; 20]).unwrap()
 }
 
-fn ref_get<'a>(refs: &'a BTreeMap<Vec<u8>, GitId>, name: &[u8]) -> Option<&'a GitId> {
+pub(super) fn ref_get<'a>(refs: &'a BTreeMap<Vec<u8>, GitId>, name: &[u8]) -> Option<&'a GitId> {
     refs.get(name)
 }
 
-fn files_state(scratch: &Scratch) -> GitState {
+pub(super) fn files_state(scratch: &Scratch) -> GitState {
     let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
     match read_files_state(&scratch.git_dir(), cfg.object_format, false).unwrap() {
         FastRead::State(state) => state,
@@ -613,7 +613,7 @@ commit: ok
     assert_eq!(rev_parse(&scratch, "refs/heads/created"), first_hex);
 }
 
-fn find_git(scratch: &Scratch) -> Option<Git> {
+pub(super) fn find_git(scratch: &Scratch) -> Option<Git> {
     match Git::find(&scratch.work) {
         Ok(git) => Some(git),
         Err(unavailable) => {
@@ -1664,6 +1664,7 @@ fn oversized_packed_refs_falls_back_cleanly() {
         false,
         packed_len - 1,
         None,
+        None,
         &mut budget,
     )
     .unwrap();
@@ -1709,6 +1710,7 @@ fn loose_ref_entry_budget_exhaustion_falls_back() {
         ObjectFormat::Sha1,
         false,
         MAX_PACKED_REFS_BYTES,
+        None,
         None,
         &mut tight_budget,
     )
@@ -1802,7 +1804,8 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
 
     // Without Mapping, an unmapped packed commit falls back cleanly.
     let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None).unwrap();
+        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
+            .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
         "unmapped packed commit must fall back, got {without_mapping:?}"
@@ -1829,6 +1832,7 @@ fn loose_lightweight_tag_to_packed_commit_uses_mapping_or_falls_back() {
         ObjectFormat::Sha1,
         false,
         Some(&mapping),
+        None,
     )
     .unwrap();
     let FastRead::State(state) = with_mapping else {
@@ -1886,16 +1890,34 @@ fn loose_lightweight_tag_overrides_packed_annotated_tag_and_clears_raw_tag_oids(
 
 #[test]
 fn loose_annotated_non_commit_and_symbolic_tags_fall_back() {
-    // 1. Loose annotated tag
+    // 1. Loose annotated tag targeting a commit stays on the fast path.
     {
         let scratch = init_scratch("loose-annotated-tag");
-        commit_file(&scratch, "a", "first");
+        let head = commit_file(&scratch, "a", "first");
         git_ok(&scratch, &["tag", "-a", "v1.0", "-m", "annotated"]);
+        let tag_oid = parse_git_id(
+            ObjectFormat::Sha1,
+            output_text(&git_ok(&scratch, &["rev-parse", "refs/tags/v1.0"])).as_bytes(),
+        )
+        .unwrap();
         let res = read_files_state(&scratch.git_dir(), ObjectFormat::Sha1, false).unwrap();
-        assert!(
-            matches!(res, FastRead::Fallback),
-            "loose annotated tag must fall back, got {res:?}"
+        let FastRead::State(fast) = res else {
+            panic!("commit-targeting loose annotated tag must stay on fast path, got {res:?}");
+        };
+        assert_eq!(ref_get(&fast.refs, b"refs/tags/v1.0"), Some(&head));
+        assert_eq!(
+            ref_get(&fast.raw_tag_oids, b"refs/tags/v1.0"),
+            Some(&tag_oid)
         );
+        assert_eq!(fast.raw_ref_oid(b"refs/tags/v1.0"), Some(&tag_oid));
+
+        if let Some(git) = find_git(&scratch) {
+            let cfg = test_config(ObjectFormat::Sha1, RefStorage::Files);
+            let fallback = read_state_fallback(&scratch.git_dir(), &cfg, &git).unwrap();
+            assert_eq!(fast.head, fallback.head);
+            assert_eq!(fast.refs, fallback.refs);
+            assert_eq!(fast.raw_tag_oids, fallback.raw_tag_oids);
+        }
     }
 
     // 2. Loose tag pointing to a blob
@@ -2073,7 +2095,8 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
     // Repack all objects so `first` is no longer loose and not referenced by any branch.
     git_ok(&scratch, &["repack", "-a", "-d", "-q"]);
     let without_mapping =
-        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None).unwrap();
+        read_files_state_with_mapping(&scratch.git_dir(), ObjectFormat::Sha1, false, None, None)
+            .unwrap();
     assert!(
         matches!(without_mapping, FastRead::Fallback),
         "packed tag to unmapped packed commit must fall back, got {without_mapping:?}"
@@ -2100,6 +2123,7 @@ fn packed_commit_tags_stay_on_fast_path_and_unmapped_packed_commit_falls_back() 
         ObjectFormat::Sha1,
         false,
         Some(&mapping),
+        None,
     )
     .unwrap();
     let FastRead::State(state) = with_mapping else {
@@ -2183,6 +2207,7 @@ fn loose_tag_depth_and_budget_exhaustion_fall_back() {
             ObjectFormat::Sha1,
             false,
             MAX_PACKED_REFS_BYTES,
+            None,
             None,
             &mut tight_budget,
         )
@@ -2725,7 +2750,7 @@ fn flush_barriers_skips_unchanged_historical_reftable_files() {
     let reftable_dir = scratch.git_dir().join("reftable");
 
     // Record existing table files before the transaction.
-    let before_tables: BTreeSet<OsString> = fs::read_dir(&reftable_dir)
+    let before_tables: BTreeSet<std::ffi::OsString> = fs::read_dir(&reftable_dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name())
@@ -2750,7 +2775,7 @@ fn flush_barriers_skips_unchanged_historical_reftable_files() {
         synced.contains(&tables_list),
         "tables.list must be fsynced: {synced:?}"
     );
-    let after_tables: BTreeSet<OsString> = fs::read_dir(&reftable_dir)
+    let after_tables: BTreeSet<std::ffi::OsString> = fs::read_dir(&reftable_dir)
         .unwrap()
         .filter_map(|e| e.ok())
         .map(|e| e.file_name())

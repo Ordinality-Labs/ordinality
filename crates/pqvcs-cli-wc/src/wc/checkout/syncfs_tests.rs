@@ -349,3 +349,61 @@ fn linux_syncfs_flushes_wave_early_on_ancestor_conflict() {
     assert_eq!(read(&f, "pkg").unwrap(), b"parent-file");
     assert_eq!(read(&f, "PKG/child.txt").unwrap(), b"child-file");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_small_checkouts_skip_syncfs_below_thresholds() {
+    // 1. Single-file checkout invokes zero syncfs calls.
+    let mut f = setup();
+    let mut map = current_flat(&f);
+    map = with(map, "only.txt", Some(file(&f, b"single-file-payload")));
+    let to = tree_of(&f, &map);
+    let from = record_restore(&mut f, &to);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 0);
+    assert_no_temp_files(&root(&f));
+    assert_eq!(read(&f, "only.txt").unwrap(), b"single-file-payload");
+
+    // 2. Multi-file checkout just below both thresholds (31 writes < 32 and
+    //    15 surviving dirty dirs: root + 14 subdirs < 16) invokes zero syncfs calls.
+    let mut map2 = current_flat(&f);
+    let mut small_paths = Vec::new();
+    for i in 0..(super::sync::LINUX_SYNCFS_WRITE_THRESHOLD - 1) {
+        let d = i % (super::sync::LINUX_SYNCFS_DIR_THRESHOLD - 2);
+        let p = format!("small{d:02}/f{i:02}.txt");
+        map2 = with(map2, &p, Some(file(&f, format!("small-{p}").as_bytes())));
+        small_paths.push(p);
+    }
+    let to2 = tree_of(&f, &map2);
+    let from2 = record_restore(&mut f, &to2);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from2, &to2).unwrap();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 0);
+    assert_no_temp_files(&root(&f));
+    for p in &small_paths {
+        assert_eq!(read(&f, p).unwrap(), format!("small-{p}").as_bytes());
+    }
+
+    // 3. Checkout at the file threshold (32 files) in a single directory (< 16 dirs)
+    //    invokes syncfs for writes (1) and uses flush_dir_raw for the directory (0).
+    let mut map3 = current_flat(&f);
+    let mut flat_paths = Vec::new();
+    for i in 0..super::sync::LINUX_SYNCFS_WRITE_THRESHOLD {
+        let p = format!("flat{i:02}.txt");
+        map3 = with(map3, &p, Some(file(&f, format!("flat-{p}").as_bytes())));
+        flat_paths.push(p);
+    }
+    let to3 = tree_of(&f, &map3);
+    let from3 = record_restore(&mut f, &to3);
+
+    super::sync::syncfs_hook::reset();
+    checkout(&f.repo, &mut f.idx, &f.device, &from3, &to3).unwrap();
+    assert_eq!(super::sync::syncfs_hook::take_count(), 1);
+    assert_no_temp_files(&root(&f));
+    for p in &flat_paths {
+        assert_eq!(read(&f, p).unwrap(), format!("flat-{p}").as_bytes());
+    }
+}

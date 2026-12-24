@@ -35,7 +35,7 @@ use pqvcs_kernel::history::EntryKind;
 use super::is_real_dir;
 #[cfg(target_os = "linux")]
 use super::{ancestors, NameFolding, Staged};
-use super::{depth, io_err, Action, BatchGuard, Ctx, PreparedWrite};
+use super::{depth, Action, BatchGuard, Ctx, PreparedWrite};
 
 /// Maximum number of same-depth write entries staged before running parallel
 /// `File::sync_all()` calls on the fallback / non-Linux path, capping open file
@@ -215,7 +215,7 @@ fn run_sync_task(task: SyncTask) -> Result<(), (usize, CliError)> {
         SyncTask::File { idx, abs, file } => {
             let res = file.sync_all();
             drop(file);
-            res.map_err(|err| (idx, io_err(&abs, err)))
+            res.map_err(|err| (idx, CliError::io(abs, err)))
         }
         #[cfg(target_os = "linux")]
         SyncTask::TempPath { idx, abs, temp } => File::open(&temp)
@@ -224,7 +224,7 @@ fn run_sync_task(task: SyncTask) -> Result<(), (usize, CliError)> {
                 drop(file);
                 res
             })
-            .map_err(|err| (idx, io_err(&abs, err))),
+            .map_err(|err| (idx, CliError::io(abs, err))),
         #[cfg(unix)]
         SyncTask::Dir { idx, dir } => {
             pqvcs_cli_core::repo::flush_dir_raw(&dir).map_err(|err| (idx, err))
@@ -474,7 +474,7 @@ impl<'a> Ctx<'a> {
                             e.kind(),
                             io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
                         ) => {}
-                    Err(e) => return Err(io_err(dir, e)),
+                    Err(e) => return Err(CliError::io(dir, e)),
                 }
             }
             if surviving.is_empty() {
@@ -512,13 +512,13 @@ impl<'a> Ctx<'a> {
     #[cfg(target_os = "linux")]
     pub(super) fn syncfs_barrier(&mut self, dirs: &[PathBuf]) -> Result<SyncFsOutcome, CliError> {
         for dir in dirs {
-            let handle = File::open(dir).map_err(|e| io_err(dir, e))?;
+            let handle = File::open(dir).map_err(|e| CliError::io(dir, e))?;
             if let Err(err) = syncfs_dir(&handle) {
                 if is_syncfs_unsupported(&err) {
                     self.syncfs_enabled = false;
                     return Ok(SyncFsOutcome::Unsupported);
                 }
-                return Err(io_err(dir, err));
+                return Err(CliError::io(dir, err));
             }
         }
         Ok(SyncFsOutcome::Synced)

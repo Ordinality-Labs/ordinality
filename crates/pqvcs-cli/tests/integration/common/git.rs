@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -62,6 +62,122 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
     ] {
         command.env_remove(variable);
     }
+}
+
+/// Installs thread-local [`pqvcs_cli::test_env::EnvGuard`] overrides mirroring
+/// [`isolate_git`] so in-process colocated Git commands stay isolated from host
+/// Git configuration without mutating process-global environment variables.
+pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
+    let mut env = pqvcs_cli::test_env::EnvGuard::new();
+    env.set("HOME", ord.dir());
+    env.set("USERPROFILE", ord.dir());
+    env.set("XDG_CONFIG_HOME", ord.dir().join(".config"));
+    env.set("ORD_CONFIG_HOME", ord.dir().join("config-home"));
+    env.set("PQVCS_KEY_DIR", ord.key_dir());
+    env.set("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir());
+    env.set("GIT_CONFIG_NOSYSTEM", "1");
+    env.set("GIT_ATTR_NOSYSTEM", "1");
+    env.set("LC_ALL", "C");
+    env.set("GIT_AUTHOR_NAME", "Ord Test Author");
+    env.set("GIT_AUTHOR_EMAIL", "author@ord.invalid");
+    env.set("GIT_COMMITTER_NAME", "Ord Test Committer");
+    env.set("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
+    for variable in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_NO_REPLACE_OBJECTS",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_GLOBAL",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_DEFAULT_HASH",
+        "GIT_DEFAULT_REF_FORMAT",
+        "GIT_TEMPLATE_DIR",
+        "ORD_AGENT_KEY",
+        "ORD_AGENT_RUN",
+        "ORD_GIT",
+        "ORD_TEST_INDEX_RETRY_MS",
+    ] {
+        env.remove(variable);
+    }
+    env
+}
+
+/// Runs `ord git sync` in-process with isolated Git environment overrides,
+/// returning any [`pqvcs_cli::CliError`] to the caller.
+pub fn try_git_sync_in_process(ord: &OrdHarness) -> Result<(), pqvcs_cli::CliError> {
+    let _env = isolate_git_env(ord);
+    let ctx = super::run_context(ord);
+    pqvcs_cli::commands::git::git(&pqvcs_cli::commands::git::GitCommand::Sync, &ctx)
+}
+
+/// Runs `ord git sync` in-process with isolated Git environment overrides and
+/// panics on failure.
+pub fn git_sync_in_process(ord: &OrdHarness) {
+    try_git_sync_in_process(ord)
+        .unwrap_or_else(|error| panic!("in-process ord git sync failed: {error}"));
+}
+
+/// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]
+/// with the standard isolated test identity and returns its lowercase hex OID.
+pub fn write_loose_commit(
+    writer: &pqvcs_cli::git::objects::LooseWriter,
+    tree: &str,
+    parent: Option<&str>,
+    message: &str,
+) -> String {
+    let mut body = format!("tree {tree}\n");
+    if let Some(parent) = parent {
+        body.push_str(&format!("parent {parent}\n"));
+    }
+    body.push_str(
+        "author Ord Test Author <author@ord.invalid> 1700000000 +0000\n\
+         committer Ord Test Committer <committer@ord.invalid> 1700000000 +0000\n\n",
+    );
+    body.push_str(message);
+    if !message.ends_with('\n') {
+        body.push('\n');
+    }
+    let id = writer
+        .write(pqvcs_kernel::git::GitObjectType::Commit, body.as_bytes())
+        .unwrap();
+    hex::encode(id.bytes())
+}
+
+/// Decodes a lowercase hex SHA-1 or SHA-256 Git object ID into a
+/// [`pqvcs_kernel::git::GitId`].
+pub fn git_id_from_hex(hex_id: &str) -> pqvcs_kernel::git::GitId {
+    let bytes = hex::decode(hex_id).unwrap();
+    let format = match bytes.len() {
+        20 => pqvcs_kernel::git::ObjectFormat::Sha1,
+        32 => pqvcs_kernel::git::ObjectFormat::Sha256,
+        len => panic!("unexpected Git id length {len}"),
+    };
+    pqvcs_kernel::git::GitId::new(format, &bytes).unwrap()
+}
+
+/// Reads all refs under `refs/` from `ord`'s Git repository via `git for-each-ref`.
+pub fn git_refs(ord: &OrdHarness) -> BTreeMap<String, String> {
+    let out = git_ok(
+        ord,
+        &["for-each-ref", "--format=%(refname) %(objectname)", "refs/"],
+    );
+    String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|line| {
+            let (name, hash) = line.split_once(' ')?;
+            Some((name.to_owned(), hash.to_owned()))
+        })
+        .collect()
 }
 
 static RESOLVED_GIT: LazyLock<PathBuf> = LazyLock::new(|| {
@@ -235,7 +351,7 @@ pub fn git_sync_ids(index: &OpIndex) -> Vec<ObjectId> {
     index
         .ops()
         .iter()
-        .zip(index.records())
+        .zip(index.read_all_records().unwrap())
         .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
         .map(|(_, stored)| {
             stored
@@ -500,7 +616,7 @@ pub fn sync_records<'a>(
     index
         .ops()
         .iter()
-        .zip(index.records())
+        .zip(index.read_all_records().unwrap())
         .filter(|(op, _)| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
         .map(move |(_, stored)| {
             let op = stored

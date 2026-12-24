@@ -11,136 +11,75 @@ runs:
   using: composite
   steps:
     - name: Resolve pinned Rust toolchain cache path
-      id: rust_toolchain_unix
-      if: runner.environment == 'github-hosted' && runner.os != 'Windows'
+      id: rust_toolchain
+      if: runner.environment == 'github-hosted'
       shell: bash
       run: |
-        rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
-        channel="$(tr -d '\r' < rust-toolchain.toml | sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' | head -n 1)"
-        host="$(cd "${RUNNER_TEMP:-/tmp}" && rustc -vV 2>/dev/null | tr -d '\r' | sed -n 's/^host: //p' || true)"
+        if [[ "${RUNNER_OS:-}" == "Windows" ]]; then
+          rustup_home="${RUSTUP_HOME:-${USERPROFILE:-$HOME}/.rustup}"
+        else
+          rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+        fi
+        channel=""
+        if [[ -f rust-toolchain.toml ]]; then
+          channel="$(tr -d '\r' < rust-toolchain.toml | sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' | head -n 1)"
+        fi
+        host=""
+        if [[ -f "${rustup_home}/settings.toml" ]]; then
+          host="$(tr -d '\r' < "${rustup_home}/settings.toml" | sed -nE 's/^[[:space:]]*default_host_triple[[:space:]]*=[[:space:]]*["'\'']([^"'\'']+)["'\''].*/\1/p' | head -n 1)"
+        fi
         if [[ -z "$host" ]]; then
-          case "${RUNNER_OS:-}" in
-            macOS)
-              if [[ "${RUNNER_ARCH:-}" == "ARM64" ]] || [[ -z "${RUNNER_ARCH:-}" && "$(uname -m 2>/dev/null || true)" == "arm64" ]]; then
-                host="aarch64-apple-darwin"
-              else
-                host="x86_64-apple-darwin"
-              fi
-              ;;
-            *)
-              host="x86_64-unknown-linux-gnu"
-              ;;
+          case "${RUNNER_OS:-}:${RUNNER_ARCH:-}" in
+            Windows:ARM64) host="aarch64-pc-windows-msvc" ;;
+            Windows:X64) host="x86_64-pc-windows-msvc" ;;
+            macOS:ARM64) host="aarch64-apple-darwin" ;;
+            macOS:X64) host="x86_64-apple-darwin" ;;
+            Linux:ARM64) host="aarch64-unknown-linux-gnu" ;;
+            Linux:X64) host="x86_64-unknown-linux-gnu" ;;
           esac
         fi
-        if [[ -n "$channel" ]]; then
-          echo "toolchain_dir=${rustup_home}/toolchains/${channel}-${host}" >> "$GITHUB_OUTPUT"
+        if [[ -z "$host" ]]; then
+          host="$(cd "${RUNNER_TEMP:-/tmp}" && rustc -vV 2>/dev/null | tr -d '\r' | sed -n 's/^host: //p' || true)"
         fi
-
-    - name: Resolve pinned Rust toolchain cache path (Windows)
-      id: rust_toolchain_windows
-      if: runner.environment == 'github-hosted' && runner.os == 'Windows'
-      shell: pwsh
-      env:
-        RUNNER_ARCH: ${{ runner.arch }}
-      run: |
-        if ($env:RUSTUP_HOME) {
-          $rustupHome = $env:RUSTUP_HOME
-        } elseif ($env:USERPROFILE) {
-          $rustupHome = Join-Path $env:USERPROFILE '.rustup'
-        } else {
-          $rustupHome = Join-Path $env:HOME '.rustup'
-        }
-        $channel = ''
-        if (Test-Path -LiteralPath 'rust-toolchain.toml') {
-          foreach ($line in Get-Content -LiteralPath 'rust-toolchain.toml') {
-            if ($line -match '^\s*channel\s*=\s*["'']([^"'']+)["'']') {
-              $channel = $Matches[1]
-              break
-            }
-          }
-        }
-        $hostTriple = switch ($env:RUNNER_ARCH) {
-          'ARM64' { 'aarch64-pc-windows-msvc' }
-          'X64'   { 'x86_64-pc-windows-msvc' }
-          default { 'x86_64-pc-windows-msvc' }
-        }
-        if ($channel) {
-          $toolchainDir = Join-Path (Join-Path $rustupHome 'toolchains') "$channel-$hostTriple"
-          "toolchain_dir=$toolchainDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-        }
+        if [[ -n "$channel" && -n "$host" ]]; then
+          toolchain_dir="${rustup_home}/toolchains/${channel}-${host}"
+          if [[ "${RUNNER_OS:-}" == "Windows" ]] && command -v cygpath >/dev/null 2>&1; then
+            toolchain_dir="$(cygpath -w "$toolchain_dir")"
+          fi
+          echo "toolchain_dir=${toolchain_dir}" >> "$GITHUB_OUTPUT"
+        fi
 
     - name: Restore pinned Rust toolchain cache
       id: rust_toolchain_cache
       if: >-
         runner.environment == 'github-hosted' &&
-        (steps.rust_toolchain_windows.outputs.toolchain_dir || steps.rust_toolchain_unix.outputs.toolchain_dir) != ''
+        steps.rust_toolchain.outputs.toolchain_dir != ''
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ steps.rust_toolchain_windows.outputs.toolchain_dir || steps.rust_toolchain_unix.outputs.toolchain_dir }}
+        path: ${{ steps.rust_toolchain.outputs.toolchain_dir }}
         key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}
 
     - name: Install pinned Rust toolchain
-      if: runner.os != 'Windows'
       shell: bash
       env:
         CACHE_HIT: ${{ steps.rust_toolchain_cache.outputs.cache-hit }}
       run: |
-        if [[ "$CACHE_HIT" != "true" ]] || ! rustc --version >/dev/null 2>&1; then
+        if [[ "${CACHE_HIT:-}" == "true" ]] && rustc_version="$(rustc --version 2>/dev/null)" && [[ -n "$rustc_version" ]]; then
+          printf '%s\n' "$rustc_version"
+        else
           rustup toolchain install
+          rustc --version
         fi
-        rustc --version
         cargo --version
-
-    - name: Install pinned Rust toolchain (Windows)
-      if: runner.os == 'Windows'
-      shell: pwsh
-      env:
-        CACHE_HIT: ${{ steps.rust_toolchain_cache.outputs.cache-hit }}
-      run: |
-        $needsInstall = $env:CACHE_HIT -ne 'true'
-        $rustcVersion = $null
-        if (-not $needsInstall) {
-          $prevErrorAction = $ErrorActionPreference
-          $ErrorActionPreference = 'Continue'
-          try {
-            $rustcVersion = & rustc --version 2>$null
-            if ($LASTEXITCODE -ne 0 -or -not $rustcVersion) {
-              $needsInstall = $true
-              $rustcVersion = $null
-            }
-          } catch {
-            $needsInstall = $true
-            $rustcVersion = $null
-          } finally {
-            $ErrorActionPreference = $prevErrorAction
-            $global:LASTEXITCODE = 0
-          }
-        }
-        if ($needsInstall) {
-          & rustup toolchain install
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-          & rustc --version
-          if ($LASTEXITCODE -ne 0) {
-            exit $LASTEXITCODE
-          }
-        } else {
-          $rustcVersion | Write-Output
-        }
-        & cargo --version
-        if ($LASTEXITCODE -ne 0) {
-          exit $LASTEXITCODE
-        }
 
     - name: Save pinned Rust toolchain cache
       if: >-
         runner.environment == 'github-hosted' &&
         inputs.save == 'true' &&
-        (steps.rust_toolchain_windows.outputs.toolchain_dir || steps.rust_toolchain_unix.outputs.toolchain_dir) != '' &&
+        steps.rust_toolchain.outputs.toolchain_dir != '' &&
         steps.rust_toolchain_cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
-        path: ${{ steps.rust_toolchain_windows.outputs.toolchain_dir || steps.rust_toolchain_unix.outputs.toolchain_dir }}
+        path: ${{ steps.rust_toolchain.outputs.toolchain_dir }}
         key: ${{ steps.rust_toolchain_cache.outputs.cache-primary-key }}

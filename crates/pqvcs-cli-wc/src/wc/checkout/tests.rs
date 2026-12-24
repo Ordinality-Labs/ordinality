@@ -151,7 +151,7 @@ fn case_transition_scenario(f: &mut Fixture) -> Vec<CheckoutReport> {
     vec![first, second, third]
 }
 
-fn fixed_wc_records(f: &Fixture) -> BTreeMap<Vec<u8>, WcRecord> {
+fn fixed_wc_records(f: &Fixture) -> WcRecords {
     let normal = WcRecord {
         state: PathState::Normal(file(f, b"normal")),
         size: 6,
@@ -209,18 +209,13 @@ fn fixed_wc_records(f: &Fixture) -> BTreeMap<Vec<u8>, WcRecord> {
         .collect()
 }
 
-fn serialized_records(records: &BTreeMap<Vec<u8>, WcRecord>) -> Vec<u8> {
-    WcState {
-        written_ms: 42,
-        records: records.clone(),
-    }
-    .encode()
-    .unwrap()
+fn serialized_records(records: &WcRecords) -> Vec<u8> {
+    WcState::from_parts(42, records.clone()).encode().unwrap()
 }
 
-fn scaling_records(record: &WcRecord, n: usize) -> BTreeMap<Vec<u8>, WcRecord> {
+fn scaling_records(record: &WcRecord, n: usize) -> WcRecords {
     let subtree = n / 10;
-    let mut out = BTreeMap::new();
+    let mut out = WcRecords::with_capacity(n);
     for i in 0..subtree {
         out.insert(format!("large/leaf{i:06}").into_bytes(), record.clone());
     }
@@ -230,7 +225,7 @@ fn scaling_records(record: &WcRecord, n: usize) -> BTreeMap<Vec<u8>, WcRecord> {
     out
 }
 
-fn measure_drop(records: &mut BTreeMap<Vec<u8>, WcRecord>, path: &[u8]) -> ((u64, u64), Duration) {
+fn measure_drop(records: &mut WcRecords, path: &[u8]) -> ((u64, u64), Duration) {
     drop_probe::reset();
     let start = std::time::Instant::now();
     drop_records(records, path);
@@ -408,7 +403,7 @@ fn run_checkout_once(
 }
 
 fn measure_replacement(
-    records: &mut BTreeMap<Vec<u8>, WcRecord>,
+    records: &mut WcRecords,
     path: &[u8],
     record: &WcRecord,
 ) -> ((u64, u64), Duration) {
@@ -856,17 +851,17 @@ fn resumed_checkout_flushes_directories_of_already_visible_writes_and_removals()
     assert!(!marker_path(&f.repo).exists());
 
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 3,
+        ord_flushes.len() >= 3,
         "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
-    let marker_flush = sor_flushes[0];
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let marker_flush = ord_flushes[0];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     for expected in [
         root(&f),
         root(&f).join("keep_dir"),
@@ -926,16 +921,16 @@ fn resumed_checkout_succeeds_beneath_unchanged_search_only_ancestor() {
     assert!(!marker_path(&f.repo).exists());
 
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 3,
+        ord_flushes.len() >= 3,
         "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     let docs_flush = flushed.iter().position(|dir| dir == &docs);
     assert!(
         docs_flush.is_some_and(|position| position < state_flush),
@@ -1000,16 +995,16 @@ fn resumed_checkout_fails_closed_when_changed_parent_is_unreadable() {
     assert!(report.written.is_empty());
     assert!(!marker_path(&f.repo).exists());
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 3,
+        ord_flushes.len() >= 3,
         "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     for expected in [private.clone(), private.join("sub")] {
         let position = flushed.iter().position(|dir| *dir == expected);
         assert!(
@@ -1064,16 +1059,16 @@ fn resumed_checkout_flushes_parent_of_directory_recreated_after_plan() {
     assert!(!marker_path(&f.repo).exists());
 
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, d)| (d == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 3,
+        ord_flushes.len() >= 3,
         "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     for expected in [root(&f), dir, sub] {
         let position = flushed.iter().position(|d| *d == expected);
         assert!(
@@ -1857,16 +1852,16 @@ fn batched_checkout_cleans_up_unused_temps_on_mid_batch_fault_and_flushes_dirty_
         assert_eq!(read(&f, p).unwrap(), format!("v2-{p}").as_bytes());
     }
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, d)| (d == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 3,
+        ord_flushes.len() >= 3,
         "resume must flush .ord for marker durability, WC_State, and marker removal: {flushed:?}"
     );
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     for expected in [
         root(&f).join("d1"),
         root(&f).join("d2"),
@@ -1957,64 +1952,6 @@ fn linux_syncfs_batches_writes_and_dirty_dirs_into_two_barriers() {
     assert_no_temp_files(&root(&f));
     for p in &paths {
         assert_eq!(read(&f, p).unwrap(), format!("payload-{p}").as_bytes());
-    }
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn linux_small_checkouts_skip_syncfs_below_thresholds() {
-    // 1. Single-file checkout invokes zero syncfs calls.
-    let mut f = setup();
-    let mut map = current_flat(&f);
-    map = with(map, "only.txt", Some(file(&f, b"single-file-payload")));
-    let to = tree_of(&f, &map);
-    let from = record_restore(&mut f, &to);
-
-    super::sync::syncfs_hook::reset();
-    checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
-    assert_eq!(super::sync::syncfs_hook::take_count(), 0);
-    assert_no_temp_files(&root(&f));
-    assert_eq!(read(&f, "only.txt").unwrap(), b"single-file-payload");
-
-    // 2. Multi-file checkout just below both thresholds (31 writes < 32 and
-    //    15 surviving dirty dirs: root + 14 subdirs < 16) invokes zero syncfs calls.
-    let mut map2 = current_flat(&f);
-    let mut small_paths = Vec::new();
-    for i in 0..(super::sync::LINUX_SYNCFS_WRITE_THRESHOLD - 1) {
-        let d = i % (super::sync::LINUX_SYNCFS_DIR_THRESHOLD - 2);
-        let p = format!("small{d:02}/f{i:02}.txt");
-        map2 = with(map2, &p, Some(file(&f, format!("small-{p}").as_bytes())));
-        small_paths.push(p);
-    }
-    let to2 = tree_of(&f, &map2);
-    let from2 = record_restore(&mut f, &to2);
-
-    super::sync::syncfs_hook::reset();
-    checkout(&f.repo, &mut f.idx, &f.device, &from2, &to2).unwrap();
-    assert_eq!(super::sync::syncfs_hook::take_count(), 0);
-    assert_no_temp_files(&root(&f));
-    for p in &small_paths {
-        assert_eq!(read(&f, p).unwrap(), format!("small-{p}").as_bytes());
-    }
-
-    // 3. Checkout at the file threshold (32 files) in a single directory (< 16 dirs)
-    //    invokes syncfs for writes (1) and uses flush_dir_raw for the directory (0).
-    let mut map3 = current_flat(&f);
-    let mut flat_paths = Vec::new();
-    for i in 0..super::sync::LINUX_SYNCFS_WRITE_THRESHOLD {
-        let p = format!("flat{i:02}.txt");
-        map3 = with(map3, &p, Some(file(&f, format!("flat-{p}").as_bytes())));
-        flat_paths.push(p);
-    }
-    let to3 = tree_of(&f, &map3);
-    let from3 = record_restore(&mut f, &to3);
-
-    super::sync::syncfs_hook::reset();
-    checkout(&f.repo, &mut f.idx, &f.device, &from3, &to3).unwrap();
-    assert_eq!(super::sync::syncfs_hook::take_count(), 1);
-    assert_no_temp_files(&root(&f));
-    for p in &flat_paths {
-        assert_eq!(read(&f, p).unwrap(), format!("flat-{p}").as_bytes());
     }
 }
 
@@ -2253,16 +2190,16 @@ fn checkout_flushes_changed_working_tree_directories_before_committing() {
     checkout(&f.repo, &mut f.idx, &f.device, &from, &to).unwrap();
 
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
-    let sor_flushes: Vec<usize> = flushed
+    let ord_flushes: Vec<usize> = flushed
         .iter()
         .enumerate()
         .filter_map(|(idx, dir)| (dir == f.repo.dir()).then_some(idx))
         .collect();
     assert!(
-        sor_flushes.len() >= 2,
+        ord_flushes.len() >= 2,
         "WC_State and marker removal must flush .ord: {flushed:?}"
     );
-    let state_flush = sor_flushes[sor_flushes.len() - 2];
+    let state_flush = ord_flushes[ord_flushes.len() - 2];
     for expected in [root(&f), root(&f).join("dir"), root(&f).join("new")] {
         let position = flushed.iter().position(|dir| *dir == expected);
         assert!(
@@ -3294,6 +3231,37 @@ fn settled_prepass_skips_step3_read_and_falls_back_on_racy_or_modified_or_missin
         c6.file_reads, 1,
         "record without fingerprint must read in Step 3 (and reuse in Step 4): {c6:?}"
     );
+}
+
+#[test]
+fn macos_rejects_non_utf8_names_as_not_utf8_while_linux_allows_raw_bytes() {
+    assert_eq!(
+        name_problem_for_platform(b"nonutf8-\xff", false, true),
+        Some(Problem::NotUtf8)
+    );
+    assert_eq!(
+        name_problem_for_platform(b"nonutf8-\xff", false, false),
+        None
+    );
+    assert_eq!(
+        name_problem_for_platform(b"nonutf8-\xff", true, false),
+        Some(Problem::NotUtf8)
+    );
+    assert_eq!(name_problem_for_platform(b"CON", false, true), None);
+    assert_eq!(
+        name_problem_for_platform(b"CON", true, false),
+        Some(Problem::ReservedName)
+    );
+    assert_eq!(name_problem_for_platform(b"valid.txt", false, true), None);
+
+    #[cfg(unix)]
+    {
+        assert!(os_name_for_unix(b"nonutf8-\xff", true).is_none());
+        assert!(os_name_for_unix(b"nonutf8-\xff", false).is_some());
+        assert!(os_name_for_unix(b"valid.txt", true).is_some());
+        assert!(os_name_for_unix(b".git", true).is_none());
+        assert!(os_name_for_unix(b".git", false).is_none());
+    }
 }
 
 mod windows_fast_path_tests;

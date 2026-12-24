@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use super::super::pack_cache::PackIndexSnapshot;
+use super::super::pack_cache::{PackIndexSnapshot, PackReadSnapshot};
 use super::super::{try_map_parallel, verified, ObjectStore, PreparedObject};
 use super::{
     check_object_len, create_temp, object_too_large, publish_immutable_object, read_object,
@@ -256,17 +256,7 @@ impl<'a> FsStoreBatch<'a> {
             (state.known_dirs.contains(&dir), state.pack_snapshot.clone())
         };
 
-        let mut created_parents = HashSet::new();
-        let dir_existed = if known_dir {
-            true
-        } else {
-            let existed = dir.try_exists()?;
-            if !existed {
-                record_missing_parents(&dir, &mut created_parents)?;
-                fs::create_dir_all(&dir)?;
-            }
-            existed
-        };
+        let dir_existed = if known_dir { true } else { dir.try_exists()? };
         if dir_existed && target.try_exists()? {
             if !known_dir {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
@@ -280,15 +270,22 @@ impl<'a> FsStoreBatch<'a> {
             None => (self.store.pack_index_snapshot()?, true),
         };
         if pack_snapshot.contains(&id)? {
-            if loaded_snapshot || !known_dir || !created_parents.is_empty() {
+            if loaded_snapshot || (dir_existed && !known_dir) {
                 let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 if state.pack_snapshot.is_none() {
                     state.pack_snapshot = Some(pack_snapshot);
                 }
-                state.known_dirs.insert(dir);
-                state.created_parents.extend(created_parents);
+                if dir_existed {
+                    state.known_dirs.insert(dir);
+                }
             }
             return Ok(id);
+        }
+
+        let mut created_parents = HashSet::new();
+        if !dir_existed {
+            record_missing_parents(&dir, &mut created_parents)?;
+            fs::create_dir_all(&dir)?;
         }
 
         let (temp, mut file) = create_temp(&dir)?;
@@ -458,18 +455,23 @@ impl<'a> FsStoreBatch<'a> {
         &self,
         id: &ObjectId,
         staged_path: Option<&Path>,
+        snapshot: Option<&PackReadSnapshot<'_>>,
     ) -> Result<Vec<u8>, KernelError> {
+        let read_store = || match snapshot {
+            Some(snap) => self.store.get_with_snapshot(id, snap),
+            None => self.store.get(id),
+        };
         if let Some(temp) = staged_path {
             #[cfg(test)]
             batch_get_hook::run();
             let bytes = match read_object(temp) {
                 Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.store.get(id),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return read_store(),
                 Err(e) => return Err(e.into()),
             };
             return verified(id, bytes);
         }
-        self.store.get(id)
+        read_store()
     }
 }
 
@@ -502,7 +504,7 @@ impl ObjectStore for FsStoreBatch<'_> {
             .staged_paths
             .get(id)
             .cloned();
-        self.read_staged_or_store(id, staged_path.as_deref())
+        self.read_staged_or_store(id, staged_path.as_deref(), None)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
@@ -575,8 +577,9 @@ impl ObjectStore for FsStoreBatch<'_> {
                 .map(|id| (*id, state.staged_paths.get(*id).cloned()))
                 .collect()
         };
+        let pack_snapshot = self.store.pack_cache.read_snapshot()?;
         try_map_parallel(&lookups, |(id, staged_path)| {
-            self.read_staged_or_store(id, staged_path.as_deref())
+            self.read_staged_or_store(id, staged_path.as_deref(), Some(&pack_snapshot))
         })
     }
 }
