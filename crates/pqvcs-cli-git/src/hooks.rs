@@ -12,7 +12,7 @@
 //! - deterministic metadata variables (`ORD_REPO_ROOT`, `ORD_SIGNER_KIND`),
 //! - inherited stdout/stderr so hook output streams directly to the caller.
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
@@ -235,10 +235,13 @@ fn verify_no_symlink_components(
         Ok(meta)
     };
 
-    let rel_inside_repo = hook_path.strip_prefix(repo_root).ok().filter(|rel| {
-        rel.components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
-    });
+    let rel_inside_repo =
+        pqvcs_cli_core::helpers::strip_repo_prefix(hook_path, repo_root, cfg!(windows)).filter(
+            |rel| {
+                rel.components()
+                    .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+            },
+        );
 
     if let Some(rel) = rel_inside_repo {
         let mut cursor = repo_root.to_path_buf();
@@ -322,18 +325,18 @@ fn run_hook_file(
     signer_kind: SignerKind,
 ) -> Result<(), CliError> {
     verify_no_symlink_components(repo_root, hook_path, label)?;
-    let mut command = build_hook_file_command(hook_path)?;
+    let mut command = build_hook_file_command(hook_path, label)?;
     prepare_hook_command(&mut command, repo_root, signer_kind);
     run_prepared_command(&mut command, label)
 }
 
 #[cfg(not(windows))]
-fn build_hook_file_command(hook_path: &Path) -> Result<Command, CliError> {
+fn build_hook_file_command(hook_path: &Path, _label: &str) -> Result<Command, CliError> {
     Ok(Command::new(hook_path))
 }
 
 #[cfg(windows)]
-fn build_hook_file_command(hook_path: &Path) -> Result<Command, CliError> {
+fn build_hook_file_command(hook_path: &Path, label: &str) -> Result<Command, CliError> {
     let ext = hook_path
         .extension()
         .and_then(OsStr::to_str)
@@ -345,27 +348,380 @@ fn build_hook_file_command(hook_path: &Path) -> Result<Command, CliError> {
             Ok(cmd)
         }
         Some("exe" | "com") => Ok(Command::new(hook_path)),
-        _ => {
-            if has_shebang(hook_path) {
-                let sh = find_windows_sh().unwrap_or_else(|| PathBuf::from("sh"));
-                let mut cmd = Command::new(sh);
-                cmd.arg(hook_path);
-                Ok(cmd)
-            } else {
-                Ok(Command::new(hook_path))
+        _ => match read_shebang_line(hook_path, label)? {
+            Some(line) => {
+                let target = parse_shebang(&line, label)?;
+                resolve_shebang_command_with(&target, hook_path, label, find_windows_sh)
             }
+            None => Ok(Command::new(hook_path)),
+        },
+    }
+}
+
+/// Maximum number of bytes read from the first line of a Windows shebang hook.
+#[cfg(any(windows, test))]
+const MAX_SHEBANG_BYTES: usize = 512;
+
+/// Parsed interpreter target from a `#!` shebang line on Windows.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ShebangTarget {
+    /// POSIX shell (`/bin/sh`, `/usr/bin/sh`, `/bin/bash`, `/usr/bin/bash`)
+    /// routed to the Windows POSIX shell discovered by `find_windows_sh`.
+    PosixShell { raw: String, args: Vec<String> },
+    /// Interpreter resolved through `pqvcs_cli_core::executable::command_for`
+    /// (with POSIX absolute path basename fallback when no literal file exists).
+    Command {
+        raw: String,
+        program: String,
+        args: Vec<String>,
+    },
+}
+
+/// Reads the first line of `path` (bounded to [`MAX_SHEBANG_BYTES`]) if it
+/// begins with `#!`.
+///
+/// Returns `Ok(None)` when the file does not start with `#!`, or
+/// `Err(CliError::HookFailed)` when the file cannot be read, the shebang line
+/// exceeds [`MAX_SHEBANG_BYTES`], contains NUL bytes, or is not valid UTF-8.
+#[cfg(any(windows, test))]
+fn read_shebang_line(path: &Path, label: &str) -> Result<Option<String>, CliError> {
+    use std::io::Read;
+
+    let file = fs::File::open(path).map_err(|err| CliError::HookFailed {
+        hook: label.to_owned(),
+        reason: format!("cannot open {}: {err}", path.display()),
+    })?;
+    let mut buf = Vec::new();
+    let max_read = (MAX_SHEBANG_BYTES as u64).saturating_add(1);
+    file.take(max_read)
+        .read_to_end(&mut buf)
+        .map_err(|err| CliError::HookFailed {
+            hook: label.to_owned(),
+            reason: format!("cannot read {}: {err}", path.display()),
+        })?;
+
+    if !buf.starts_with(b"#!") {
+        return Ok(None);
+    }
+
+    let line_bytes = match buf.iter().position(|&b| b == b'\n') {
+        Some(nl) => {
+            if nl > MAX_SHEBANG_BYTES {
+                return Err(CliError::HookFailed {
+                    hook: label.to_owned(),
+                    reason: format!("shebang line exceeds {MAX_SHEBANG_BYTES} bytes"),
+                });
+            }
+            buf.get(..nl).unwrap_or_default()
+        }
+        None => {
+            if buf.len() > MAX_SHEBANG_BYTES {
+                return Err(CliError::HookFailed {
+                    hook: label.to_owned(),
+                    reason: format!("shebang line exceeds {MAX_SHEBANG_BYTES} bytes"),
+                });
+            }
+            buf.as_slice()
+        }
+    };
+
+    let line_bytes = line_bytes.strip_suffix(b"\r").unwrap_or(line_bytes);
+    let body = line_bytes.strip_prefix(b"#!").unwrap_or_default();
+    if body.contains(&0) {
+        return Err(CliError::HookFailed {
+            hook: label.to_owned(),
+            reason: "malformed shebang line: contains NUL byte".to_owned(),
+        });
+    }
+    let text = std::str::from_utf8(body).map_err(|_| CliError::HookFailed {
+        hook: label.to_owned(),
+        reason: "malformed shebang line: not valid UTF-8".to_owned(),
+    })?;
+    Ok(Some(text.to_owned()))
+}
+
+/// Parses the body of a `#!` shebang line (with `#!` and line endings removed)
+/// into a [`ShebangTarget`].
+#[cfg(any(windows, test))]
+fn parse_shebang(body: &str, label: &str) -> Result<ShebangTarget, CliError> {
+    let malformed = |reason: String| CliError::HookFailed {
+        hook: label.to_owned(),
+        reason,
+    };
+
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return Err(malformed(
+            "malformed shebang line: empty interpreter".to_owned(),
+        ));
+    }
+
+    let (interpreter, rest) = match trimmed.find(char::is_whitespace) {
+        Some(idx) => {
+            let head = trimmed.get(..idx).unwrap_or_default();
+            let tail = trimmed.get(idx..).unwrap_or_default().trim();
+            (head, tail)
+        }
+        None => (trimmed, ""),
+    };
+
+    match interpreter {
+        "/bin/sh" | "/usr/bin/sh" | "/bin/bash" | "/usr/bin/bash" => {
+            let args = if rest.is_empty() {
+                Vec::new()
+            } else {
+                vec![rest.to_owned()]
+            };
+            Ok(ShebangTarget::PosixShell {
+                raw: interpreter.to_owned(),
+                args,
+            })
+        }
+        "/usr/bin/env" | "/bin/env" | "env" => parse_env_shebang(rest, label),
+        other => {
+            if other.starts_with('/') && other.rsplit('/').next().is_none_or(str::is_empty) {
+                return Err(malformed(format!(
+                    "malformed shebang interpreter '{other}'"
+                )));
+            }
+            let args = if rest.is_empty() {
+                Vec::new()
+            } else {
+                vec![rest.to_owned()]
+            };
+            Ok(ShebangTarget::Command {
+                raw: other.to_owned(),
+                program: other.to_owned(),
+                args,
+            })
         }
     }
 }
 
-#[cfg(windows)]
-fn has_shebang(path: &Path) -> bool {
-    use std::io::Read;
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
+/// Parses the argument portion of a `#!/usr/bin/env ...` shebang line,
+/// supporting `-S` argument splitting and optional `--`.
+#[cfg(any(windows, test))]
+fn parse_env_shebang(rest: &str, label: &str) -> Result<ShebangTarget, CliError> {
+    let malformed = |reason: String| CliError::HookFailed {
+        hook: label.to_owned(),
+        reason,
     };
-    let mut prefix = [0u8; 2];
-    file.read_exact(&mut prefix).is_ok() && prefix == *b"#!"
+
+    if rest.is_empty() {
+        return Err(malformed(
+            "malformed shebang line: missing interpreter after env".to_owned(),
+        ));
+    }
+
+    if rest == "-S" {
+        return Err(malformed(
+            "malformed shebang line: missing interpreter after env -S".to_owned(),
+        ));
+    }
+
+    if let Some(after_s) = rest
+        .strip_prefix("-S")
+        .filter(|s| s.starts_with(char::is_whitespace))
+    {
+        let tokens = split_env_s_args(after_s).map_err(malformed)?;
+        let mut iter = tokens.into_iter();
+        let Some(program) = iter.next() else {
+            return Err(malformed(
+                "malformed shebang line: missing interpreter after env -S".to_owned(),
+            ));
+        };
+        if program.starts_with('/') && program.rsplit('/').next().is_none_or(str::is_empty) {
+            return Err(malformed(format!(
+                "malformed shebang interpreter '{program}'"
+            )));
+        }
+        return Ok(ShebangTarget::Command {
+            raw: program.clone(),
+            program,
+            args: iter.collect(),
+        });
+    }
+
+    let target_str = if rest == "--" {
+        return Err(malformed(
+            "malformed shebang line: missing interpreter after env --".to_owned(),
+        ));
+    } else if let Some(after_dd) = rest
+        .strip_prefix("--")
+        .filter(|s| s.starts_with(char::is_whitespace))
+    {
+        after_dd.trim()
+    } else if rest.starts_with('-') {
+        return Err(malformed(format!(
+            "malformed shebang line: unsupported env option in '{rest}'"
+        )));
+    } else {
+        rest
+    };
+
+    if target_str.is_empty() {
+        return Err(malformed(
+            "malformed shebang line: missing interpreter after env".to_owned(),
+        ));
+    }
+    if target_str.starts_with('/') && target_str.rsplit('/').next().is_none_or(str::is_empty) {
+        return Err(malformed(format!(
+            "malformed shebang interpreter '{target_str}'"
+        )));
+    }
+
+    Ok(ShebangTarget::Command {
+        raw: target_str.to_owned(),
+        program: target_str.to_owned(),
+        args: Vec::new(),
+    })
+}
+
+/// Splits an `env -S` argument string into tokens, respecting single quotes,
+/// double quotes, and backslash escapes.
+#[cfg(any(windows, test))]
+fn split_env_s_args(input: &str) -> Result<Vec<String>, String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut has_token = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = input.chars();
+
+    while let Some(ch) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current.push(ch);
+            }
+        } else if in_double {
+            if ch == '"' {
+                in_double = false;
+            } else if ch == '\\' {
+                let Some(next) = chars.next() else {
+                    return Err("malformed shebang line: unterminated escape in env -S".to_owned());
+                };
+                current.push(next);
+            } else {
+                current.push(ch);
+            }
+        } else {
+            match ch {
+                '\'' => {
+                    in_single = true;
+                    has_token = true;
+                }
+                '"' => {
+                    in_double = true;
+                    has_token = true;
+                }
+                '\\' => {
+                    let Some(next) = chars.next() else {
+                        return Err(
+                            "malformed shebang line: unterminated escape in env -S".to_owned()
+                        );
+                    };
+                    current.push(next);
+                    has_token = true;
+                }
+                c if c.is_whitespace() => {
+                    if has_token {
+                        tokens.push(std::mem::take(&mut current));
+                        has_token = false;
+                    }
+                }
+                c => {
+                    current.push(c);
+                    has_token = true;
+                }
+            }
+        }
+    }
+
+    if in_single || in_double {
+        return Err("malformed shebang line: unterminated quote in env -S".to_owned());
+    }
+    if has_token {
+        tokens.push(current);
+    }
+    Ok(tokens)
+}
+
+/// Resolves a parsed [`ShebangTarget`] into a [`Command`] ready for
+/// [`prepare_hook_command`], appending any shebang arguments and `hook_path`.
+#[cfg(any(windows, test))]
+fn resolve_shebang_command_with(
+    target: &ShebangTarget,
+    hook_path: &Path,
+    label: &str,
+    find_sh: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Command, CliError> {
+    match target {
+        ShebangTarget::PosixShell { raw, args } => {
+            let Some(sh) = find_sh() else {
+                return Err(CliError::HookFailed {
+                    hook: label.to_owned(),
+                    reason: format!(
+                        "shebang interpreter '{raw}' not found on PATH (no POSIX shell sh.exe available)"
+                    ),
+                });
+            };
+            let mut cmd = Command::new(sh);
+            cmd.args(args);
+            cmd.arg(hook_path);
+            Ok(cmd)
+        }
+        ShebangTarget::Command { raw, program, args } => {
+            if pqvcs_cli_core::executable::resolve_executable(OsStr::new(program), None).is_some() {
+                let mut cmd = pqvcs_cli_core::executable::command_for(OsStr::new(program), None);
+                cmd.args(args);
+                cmd.arg(hook_path);
+                return Ok(cmd);
+            }
+
+            if program.starts_with('/') {
+                if let Some(basename) = program.rsplit('/').next().filter(|s| !s.is_empty()) {
+                    if pqvcs_cli_core::executable::resolve_executable(OsStr::new(basename), None)
+                        .is_some()
+                    {
+                        let mut cmd =
+                            pqvcs_cli_core::executable::command_for(OsStr::new(basename), None);
+                        cmd.args(args);
+                        cmd.arg(hook_path);
+                        return Ok(cmd);
+                    }
+                    if matches!(basename, "sh" | "bash") {
+                        if let Some(sh) = find_sh() {
+                            let mut cmd = Command::new(sh);
+                            cmd.args(args);
+                            cmd.arg(hook_path);
+                            return Ok(cmd);
+                        }
+                    }
+                    return Err(CliError::HookFailed {
+                        hook: label.to_owned(),
+                        reason: format!(
+                            "shebang interpreter '{raw}' (resolved as '{basename}') not found on PATH"
+                        ),
+                    });
+                }
+            } else if matches!(program.as_str(), "sh" | "bash") {
+                if let Some(sh) = find_sh() {
+                    let mut cmd = Command::new(sh);
+                    cmd.args(args);
+                    cmd.arg(hook_path);
+                    return Ok(cmd);
+                }
+            }
+
+            Err(CliError::HookFailed {
+                hook: label.to_owned(),
+                reason: format!("shebang interpreter '{raw}' not found on PATH"),
+            })
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -703,6 +1059,323 @@ mod tests {
         assert_eq!(
             resolve_git_pre_commit_hook(&root).unwrap(),
             Some(custom_abs)
+        );
+    }
+
+    #[test]
+    fn shebang_parsing_supports_posix_shells_env_split_crlf_and_rejects_malformed() {
+        assert_eq!(
+            parse_shebang("/bin/sh", "hook").unwrap(),
+            ShebangTarget::PosixShell {
+                raw: "/bin/sh".to_owned(),
+                args: vec![],
+            }
+        );
+        assert_eq!(
+            parse_shebang("/usr/bin/sh -e", "hook").unwrap(),
+            ShebangTarget::PosixShell {
+                raw: "/usr/bin/sh".to_owned(),
+                args: vec!["-e".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_shebang("/bin/bash", "hook").unwrap(),
+            ShebangTarget::PosixShell {
+                raw: "/bin/bash".to_owned(),
+                args: vec![],
+            }
+        );
+        assert_eq!(
+            parse_shebang("/usr/bin/bash", "hook").unwrap(),
+            ShebangTarget::PosixShell {
+                raw: "/usr/bin/bash".to_owned(),
+                args: vec![],
+            }
+        );
+        assert_eq!(
+            parse_shebang("/usr/bin/env python3", "hook").unwrap(),
+            ShebangTarget::Command {
+                raw: "python3".to_owned(),
+                program: "python3".to_owned(),
+                args: vec![],
+            }
+        );
+        assert_eq!(
+            parse_shebang("/usr/bin/env node", "hook").unwrap(),
+            ShebangTarget::Command {
+                raw: "node".to_owned(),
+                program: "node".to_owned(),
+                args: vec![],
+            }
+        );
+        assert_eq!(
+            parse_shebang("/usr/bin/env pwsh", "hook").unwrap(),
+            ShebangTarget::Command {
+                raw: "pwsh".to_owned(),
+                program: "pwsh".to_owned(),
+                args: vec![],
+            }
+        );
+        assert_eq!(
+            parse_shebang("/usr/bin/env -S python3 -u", "hook").unwrap(),
+            ShebangTarget::Command {
+                raw: "python3".to_owned(),
+                program: "python3".to_owned(),
+                args: vec!["-u".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_shebang(
+                "/usr/bin/env -S node --no-warnings \"arg with spaces\"",
+                "hook"
+            )
+            .unwrap(),
+            ShebangTarget::Command {
+                raw: "node".to_owned(),
+                program: "node".to_owned(),
+                args: vec!["--no-warnings".to_owned(), "arg with spaces".to_owned()],
+            }
+        );
+        assert_eq!(
+            parse_shebang("/usr/bin/python3", "hook").unwrap(),
+            ShebangTarget::Command {
+                raw: "/usr/bin/python3".to_owned(),
+                program: "/usr/bin/python3".to_owned(),
+                args: vec![],
+            }
+        );
+
+        for bad in [
+            "",
+            "   ",
+            "/usr/bin/env",
+            "/usr/bin/env   ",
+            "/usr/bin/env -S",
+            "/usr/bin/env -S   ",
+            "/usr/bin/env -S \"unterminated",
+            "/usr/bin/env -i",
+            "/usr/bin/",
+        ] {
+            let err = parse_shebang(bad, "hook").unwrap_err();
+            assert!(
+                matches!(err, CliError::HookFailed { .. }),
+                "expected HookFailed for {bad:?}, got {err:?}"
+            );
+        }
+
+        // Bounded first-line reading handles CRLF, non-shebang files, and overlong lines.
+        let dir = TestDir::new("hook-shebang-read");
+        let crlf_hook = dir.path().join("crlf-hook");
+        fs::write(&crlf_hook, "#!/usr/bin/env python3\r\nprint('hi')\r\n").unwrap();
+        assert_eq!(
+            read_shebang_line(&crlf_hook, "hook").unwrap(),
+            Some("/usr/bin/env python3".to_owned())
+        );
+
+        let no_shebang = dir.path().join("plain-hook");
+        fs::write(&no_shebang, "echo hello\n").unwrap();
+        assert_eq!(read_shebang_line(&no_shebang, "hook").unwrap(), None);
+
+        let overlong = dir.path().join("overlong-hook");
+        let mut long_line = String::from("#!/usr/bin/env ");
+        long_line.push_str(&"a".repeat(MAX_SHEBANG_BYTES + 16));
+        long_line.push('\n');
+        fs::write(&overlong, long_line).unwrap();
+        let err = read_shebang_line(&overlong, "hook").unwrap_err();
+        assert!(matches!(err, CliError::HookFailed { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn shebang_resolution_resolves_path_interpreters_and_errors_when_missing() {
+        let dir = TestDir::new("hook-shebang-resolve");
+        let bin = dir.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+
+        #[cfg(windows)]
+        let (py_name, node_name) = ("ord-test-python3.cmd", "ord-test-node.cmd");
+        #[cfg(not(windows))]
+        let (py_name, node_name) = ("ord-test-python3", "ord-test-node");
+
+        let py_shim = bin.join(py_name);
+        let node_shim = bin.join(node_name);
+        write_hook(&py_shim, "#!/bin/sh\nexit 0\n", "@echo off\r\n");
+        write_hook(&node_shim, "#!/bin/sh\nexit 0\n", "@echo off\r\n");
+
+        let mut env = EnvGuard::new();
+        env.set("PATH", &bin);
+        #[cfg(windows)]
+        env.set("PATHEXT", ".CMD;.EXE;.BAT");
+
+        let hook_path = dir.path().join("pre-save");
+        let fake_sh = bin.join("sh.exe");
+
+        // 1. POSIX shell maps to find_sh().
+        let sh_target = parse_shebang("/bin/sh -e", "hook").unwrap();
+        let sh_cmd =
+            resolve_shebang_command_with(&sh_target, &hook_path, "hook", || Some(fake_sh.clone()))
+                .unwrap();
+        assert_eq!(sh_cmd.get_program(), fake_sh.as_os_str());
+        assert_eq!(
+            sh_cmd.get_args().collect::<Vec<_>>(),
+            vec![OsStr::new("-e"), hook_path.as_os_str()]
+        );
+
+        // Missing POSIX shell returns descriptive HookFailed.
+        let err =
+            resolve_shebang_command_with(&sh_target, &hook_path, "hook", || None).unwrap_err();
+        assert!(matches!(err, CliError::HookFailed { .. }), "{err:?}");
+
+        // 2. `#!/usr/bin/env -S ord-test-python3 -u` resolves via PATH and preserves `-u`.
+        let env_py = parse_shebang("/usr/bin/env -S ord-test-python3 -u", "hook").unwrap();
+        let py_cmd = resolve_shebang_command_with(&env_py, &hook_path, "hook", || None).unwrap();
+        assert!(
+            py_cmd
+                .get_program()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(py_name),
+            "unexpected program: {:?}",
+            py_cmd.get_program()
+        );
+        assert_eq!(
+            py_cmd.get_args().collect::<Vec<_>>(),
+            vec![OsStr::new("-u"), hook_path.as_os_str()]
+        );
+
+        // 3. `#!/usr/bin/env ord-test-node` resolves via PATH.
+        let env_node = parse_shebang("/usr/bin/env ord-test-node", "hook").unwrap();
+        let node_cmd =
+            resolve_shebang_command_with(&env_node, &hook_path, "hook", || None).unwrap();
+        assert!(
+            node_cmd
+                .get_program()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(node_name),
+            "unexpected program: {:?}",
+            node_cmd.get_program()
+        );
+        assert_eq!(
+            node_cmd.get_args().collect::<Vec<_>>(),
+            vec![hook_path.as_os_str()]
+        );
+
+        // 4. POSIX absolute path `/usr/bin/ord-test-python3` falls back to basename on PATH.
+        let abs_py = parse_shebang("/usr/bin/ord-test-python3", "hook").unwrap();
+        let abs_cmd = resolve_shebang_command_with(&abs_py, &hook_path, "hook", || None).unwrap();
+        assert!(
+            abs_cmd
+                .get_program()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(py_name),
+            "unexpected program: {:?}",
+            abs_cmd.get_program()
+        );
+
+        // 5. Missing interpreter returns descriptive HookFailed.
+        let missing = parse_shebang("/usr/bin/env definitely-missing-interp-xyz", "hook").unwrap();
+        let err = resolve_shebang_command_with(&missing, &hook_path, "hook", || None).unwrap_err();
+        assert!(
+            matches!(err, CliError::HookFailed { ref reason, .. } if reason.contains("definitely-missing-interp-xyz")),
+            "expected descriptive HookFailed, got {err:?}"
+        );
+
+        let missing_abs = parse_shebang("/usr/bin/definitely-missing-interp-xyz", "hook").unwrap();
+        let err =
+            resolve_shebang_command_with(&missing_abs, &hook_path, "hook", || None).unwrap_err();
+        assert!(
+            matches!(err, CliError::HookFailed { ref reason, .. } if reason.contains("definitely-missing-interp-xyz")),
+            "expected descriptive HookFailed, got {err:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verify_no_symlink_components_walks_nested_intermediate_directories() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TestDir::new("hook-nested-symlink");
+        let root = dir.path().join("repo");
+        let external = dir.path().join("external");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(external.join("sub")).unwrap();
+
+        let target_hook = external.join("sub").join("pre-commit");
+        write_hook(&target_hook, "#!/bin/sh\nexit 0\n", "");
+
+        // repo/link -> external, so repo/link/sub/pre-commit has a real immediate
+        // parent (`sub`) and real file (`pre-commit`), but an intermediate symlink (`link`).
+        symlink(&external, root.join("link")).unwrap();
+        let hook_path = root.join("link").join("sub").join("pre-commit");
+        let err = verify_no_symlink_components(&root, &hook_path, "git pre-commit").unwrap_err();
+        assert!(
+            matches!(err, CliError::HookFailed { ref reason, .. } if reason.contains("refusing symlink")),
+            "expected symlink refusal for intermediate dir, got {err:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verify_no_symlink_components_walks_intermediate_dirs_across_windows_prefix_and_drive_case() {
+        let dir = TestDir::new("hook-win-prefix-junction");
+        let root = dir.path().join("repo");
+        let external = dir.path().join("external");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(external.join("sub")).unwrap();
+
+        let target_hook = external.join("sub").join("pre-commit.cmd");
+        write_hook(&target_hook, "", "@echo off\r\n");
+
+        // Create a directory junction at repo\link -> external (no admin privileges needed).
+        let link = root.join("link");
+        let status = Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&link)
+            .arg(&external)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+
+        let canon_root = fs::canonicalize(&root).unwrap();
+        let canon_str = canon_root.to_str().unwrap();
+        let non_verbatim = canon_str.strip_prefix(r"\\?\").unwrap_or(canon_str);
+        let non_verbatim_root = PathBuf::from(non_verbatim);
+
+        // 1. Verbatim `repo_root` vs non-verbatim `hook_path`.
+        let hook_non_verbatim = non_verbatim_root
+            .join("link")
+            .join("sub")
+            .join("pre-commit.cmd");
+        let err = verify_no_symlink_components(&canon_root, &hook_non_verbatim, "git pre-commit")
+            .unwrap_err();
+        assert!(
+            matches!(err, CliError::HookFailed { ref reason, .. } if reason.contains("refusing symlink")),
+            "expected symlink refusal across verbatim mismatch, got {err:?}"
+        );
+
+        // 2. Different drive-letter casing between `repo_root` and `hook_path`.
+        let mut flipped = non_verbatim.to_owned();
+        if let Some(first) = flipped.chars().next() {
+            let toggled = if first.is_ascii_uppercase() {
+                first.to_ascii_lowercase()
+            } else {
+                first.to_ascii_uppercase()
+            };
+            flipped.replace_range(..first.len_utf8(), &toggled.to_string());
+        }
+        let hook_flipped_drive = PathBuf::from(flipped)
+            .join("link")
+            .join("sub")
+            .join("pre-commit.cmd");
+        let err =
+            verify_no_symlink_components(&non_verbatim_root, &hook_flipped_drive, "git pre-commit")
+                .unwrap_err();
+        assert!(
+            matches!(err, CliError::HookFailed { ref reason, .. } if reason.contains("refusing symlink")),
+            "expected symlink refusal across drive-letter casing mismatch, got {err:?}"
         );
     }
 }
