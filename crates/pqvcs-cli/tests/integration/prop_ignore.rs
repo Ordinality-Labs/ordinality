@@ -123,7 +123,7 @@ fn ignore_case() -> impl Strategy<Value = (Vec<RefFile>, Vec<(Vec<u8>, bool)>)> 
 }
 
 fn ignore_config() -> ProptestConfig {
-    ProptestConfig::with_cases(128)
+    ProptestConfig::with_cases(crate::common::cases(128))
 }
 
 // Feature: m2-local-daily-driver, Property 8: Ignore matching matches the reference matcher
@@ -131,7 +131,9 @@ fn ignore_config() -> ProptestConfig {
 fn ignore_matches_the_reference() {
     let ignored_count = AtomicUsize::new(0);
     let kept_count = AtomicUsize::new(0);
-    let mut runner = prop::test_runner::TestRunner::new(ignore_config());
+    let config = ignore_config();
+    let cases = config.cases;
+    let mut runner = prop::test_runner::TestRunner::new(config);
     runner
         .run(&ignore_case(), |case| {
             let (files, checks) = case;
@@ -176,10 +178,13 @@ fn ignore_matches_the_reference() {
     // The generator must reach both answers often.
     let ignored_count = ignored_count.into_inner();
     let kept_count = kept_count.into_inner();
-    assert!(
-        ignored_count > 250 && kept_count > 250,
-        "{ignored_count} / {kept_count}"
-    );
+    if cases >= 8 {
+        let min_count = (cases as usize * 250) / 128;
+        assert!(
+            ignored_count > min_count && kept_count > min_count,
+            "{ignored_count} / {kept_count} (min > {min_count} for {cases} cases)"
+        );
+    }
 }
 
 /// The examples of gitignore(5) from the task, run through both matchers.
