@@ -7,9 +7,10 @@
 
 > **Early developer preview.** Ordinality is local-first preview software under
 > active development—no server, no daemon, and no production hosted service.
-> This is a source-only preview for building, inspecting, and evaluating the
-> implementation; it is not a numbered release, a production-readiness claim,
-> or a compatibility promise.
+> Checksummed `v0.1.0-preview.N` prerelease binaries (Linux and Windows) and the
+> GHCR evaluation container are provided for inspecting and evaluating the
+> implementation; this is not a numbered stable release, a production-readiness
+> claim, or a compatibility promise.
 
 Ordinality lets a team turn coding agents loose in parallel without giving up
 control of Git. It sits alongside an ordinary `.git` repository—without
@@ -166,15 +167,25 @@ gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinalit
 ## Evaluate in a container
 
 If you prefer an isolated Linux environment without installing anything locally
-(or if you are on Intel macOS, which is not supported natively), build and run
-the Linux evaluation container from the repository root:
+(or if you are on Intel macOS, which is not supported natively), pull and run
+the published Linux evaluation container from GHCR (no repository clone
+required):
 
 ```console
-docker build -t ordinality-eval .
-docker run --rm ordinality-eval ord version --json
-docker run --rm --network=none ordinality-eval ord-demo
-docker run --rm -it ordinality-eval
+docker run --rm ghcr.io/ordinality-labs/ordinality:preview ord version --json
+docker run --rm --network=none ghcr.io/ordinality-labs/ordinality:preview ord-demo
+docker run --rm -it ghcr.io/ordinality-labs/ordinality:preview
 ```
+
+You can also pin a specific preview tag (such as
+`ghcr.io/ordinality-labs/ordinality:v0.1.0-preview.1`) or build the container
+locally from the repository root with `docker build -t ordinality-eval .`.
+
+For native Linux (`x86_64`) and Windows (`x86_64`) evaluation without a local
+Rust toolchain, download the platform archive and `SHA256SUMS.txt` from the
+latest `v0.1.0-preview.N` GitHub Prerelease on
+[`Ordinality-Labs/ordinality/releases`](https://github.com/Ordinality-Labs/ordinality/releases)
+and verify the checksum before running `ord` or `pqvcs-sign`.
 
 The container builds `pqvcs-cli` and `pqvcs-sign` with the pinned Rust 1.100.1
 toolchain and includes `ord`, `ordinality`, `pqvcs-sign`, `ord-demo`, `git`,
@@ -233,16 +244,29 @@ To build and install from local source with the collision-aware installer, pass
 On Linux / macOS:
 
 ```console
-scripts/install-ord.sh --from-source --alias-only
+scripts/install-ord.sh --bin target/release/ord --alias-only
+# or build and install in one step with: scripts/install-ord.sh --from-source --alias-only
 ordinality version --json
 ```
 
 On native Windows (PowerShell 7):
 
 ```powershell
-pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
+pwsh scripts/install-ord.ps1 -Bin target\release\ord.exe -AliasOnly
+# or build and install in one step with: pwsh scripts/install-ord.ps1 -FromSource -AliasOnly
 ordinality version --json
 ```
+
+Pass `--with-sign` (Linux / macOS) or `-WithSign` (Windows) to also install
+`pqvcs-sign` alongside `ordinality` (or override its source path with
+`--sign-bin PATH` / `-SignBin PATH`). `scripts/install-ord.ps1` installs into
+`%LOCALAPPDATA%\Ordinality\bin` by default (override with `-Prefix DIR`),
+supports `-Bin PATH`, `-FromSource`, `-Version TAG`, `-WithSign`, `-SignBin PATH`,
+and `-Upgrade`, verifies binary identity through `ord version --json` (and
+`pqvcs-sign --version --json`), warns if the install directory is not on `PATH`,
+and refuses to overwrite or shadow an unrelated `ord` on `PATH`. If the install
+directory is not yet on your `PATH`, add it or invoke the installed binary by its
+full path.
 
 Run the complete local validation suite on Linux with:
 
@@ -371,6 +395,9 @@ and Git colocation.
   Developer notarization are not supported in the initial release milestone;
   crates.io publication (`publish = false`) and GitHub Marketplace listings
   remain out of scope.
+- Preview prereleases (`v0.1.0-preview.N`) and the GHCR evaluation container
+  are early developer previews only; no numbered stable release, crates.io
+  package, GitHub Marketplace listing, or production migration path is offered.
 
 ## Disposable-repository quickstart
 
