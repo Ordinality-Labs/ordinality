@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use clap::builder::TypedValueParser as _;
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 
 use super::RunContext;
 use crate::error::CliError;
@@ -17,9 +17,9 @@ use crate::rehearse::capped::DEFAULT_CAP_BYTES;
 use crate::rehearse::github;
 use crate::rehearse::inventory::{self, Request, DEFAULT_LIMIT, MAX_LIMIT};
 use crate::rehearse::pairs::{self, PairsRequest};
-use crate::rehearse::pairs_render;
-use crate::rehearse::render;
+use crate::rehearse::{pairs_export, pairs_matrix, pairs_render, render};
 use crate::repo::{LockMode, Repo};
+use crate::term;
 
 /// Subcommands of `ord rehearse`.
 #[derive(Debug, Subcommand)]
@@ -74,6 +74,20 @@ pub struct InventoryArgs {
     pub json: bool,
 }
 
+/// Output format for `ord rehearse pairs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
+pub enum PairsFormat {
+    /// Human-readable summary and non-disjoint pair details.
+    #[default]
+    Text,
+    /// Symmetric terminal conflict matrix with legend, index key, and details.
+    Matrix,
+    /// Graphviz DOT graph export.
+    Dot,
+    /// Mermaid flowchart export.
+    Mermaid,
+}
+
 /// Arguments of `ord rehearse pairs`.
 #[derive(Debug, Args)]
 pub struct PairsArgs {
@@ -99,6 +113,14 @@ pub struct PairsArgs {
     /// Stop with an incomplete result after this many MiB of new objects.
     #[arg(long, value_name = "MIB", default_value_t = DEFAULT_CAP_BYTES >> 20, value_parser = clap::value_parser!(u32).range(1..=65536).map(u64::from))]
     pub overlay_cap_mib: u64,
+    /// Output format (`text`, `matrix`, `dot`, or `mermaid`).
+    #[arg(
+        long = "format",
+        value_enum,
+        default_value_t = PairsFormat::Text,
+        conflicts_with = "json"
+    )]
+    pub format: PairsFormat,
     /// Emit machine-readable JSON (`pqvcs/rehearsal/v1` in the
     /// `ordinality.cli.v1` envelope).
     #[arg(long)]
@@ -185,18 +207,14 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
         limit: args.limit.clamp(1, MAX_LIMIT),
     };
     let listing = inventory::collect(&repo, &request)?;
-    let body = if args.json {
-        render::json(&listing)
+    if args.json {
+        let body = render::json(&listing);
+        term::print_direct(&body)
     } else {
-        render::text(&listing)
-    };
-    let mut out = io::stdout().lock();
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+        let presentation = ctx.presentation();
+        let body = render::text(&listing, presentation.style());
+        term::print_paged(&body, presentation)
+    }
 }
 
 fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -211,16 +229,27 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
         cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
     };
     let result = pairs::rehearse(&repo, &request)?;
-    let body = if args.json {
-        pairs_render::json(&result)
-    } else {
-        pairs_render::text(&result)
-    };
-    let mut out = io::stdout().lock();
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+    if args.json {
+        let body = pairs_render::json(&result);
+        return term::print_direct(&body);
+    }
+    let presentation = ctx.presentation();
+    match args.format {
+        PairsFormat::Text => {
+            let body = pairs_render::text(&result, presentation.style());
+            term::print_paged(&body, presentation)
+        }
+        PairsFormat::Matrix => {
+            let body = pairs_matrix::render(&result, presentation.style());
+            term::print_paged(&body, presentation)
+        }
+        PairsFormat::Dot => {
+            let body = pairs_export::render_dot(&result);
+            term::print_direct(&body)
+        }
+        PairsFormat::Mermaid => {
+            let body = pairs_export::render_mermaid(&result);
+            term::print_direct(&body)
+        }
+    }
 }

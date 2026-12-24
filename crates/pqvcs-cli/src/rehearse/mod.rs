@@ -12,6 +12,8 @@ pub(crate) mod git_probe;
 pub(crate) mod github;
 pub(crate) mod inventory;
 pub(crate) mod pairs;
+pub(crate) mod pairs_export;
+pub(crate) mod pairs_matrix;
 pub(crate) mod pairs_render;
 pub(crate) mod pairs_types;
 pub(crate) mod paths;

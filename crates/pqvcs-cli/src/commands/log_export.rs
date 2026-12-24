@@ -68,7 +68,7 @@ fn header_line(node: &ExportNode) -> String {
 }
 
 /// Escapes a string for inclusion inside a Graphviz DOT double-quoted label.
-fn escape_dot_label(text: &str) -> String {
+pub(crate) fn escape_dot_label(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -83,7 +83,7 @@ fn escape_dot_label(text: &str) -> String {
 }
 
 /// Escapes a string for inclusion inside a Mermaid double-quoted node label.
-fn escape_mermaid_label(text: &str) -> String {
+pub(crate) fn escape_mermaid_label(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
