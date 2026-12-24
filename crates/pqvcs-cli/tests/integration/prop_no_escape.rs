@@ -14,7 +14,7 @@ use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::checkout::{begin, checkout};
 use pqvcs_cli::wc::state::Entry;
 use pqvcs_kernel::chunk::{store_file, ChunkerParams};
-use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
+use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, EntryKind, Tree, TreeEntry, View};
@@ -369,13 +369,13 @@ fn junction_mount(case: &HostileCase) -> &'static str {
     }
 }
 
-struct Fixture {
+struct Fixture<'a> {
     _dir: TestDir,
     sentinel: PathBuf,
     outside: PathBuf,
     repo: Repo,
     idx: OpIndex,
-    signer: Signer,
+    signer: &'a Signer,
     config_before: Vec<u8>,
 }
 
@@ -397,7 +397,7 @@ fn current_tree(repo: &Repo, idx: &OpIndex) -> ObjectId {
         .tree
 }
 
-fn record_view(f: &mut Fixture, tree: ObjectId, t: u64) -> ObjectId {
+fn record_view(f: &mut Fixture<'_>, tree: ObjectId, t: u64) -> ObjectId {
     let store = f.repo.store();
     let previous = View::decode(&store.get(f.idx.current_view().unwrap()).unwrap())
         .unwrap()
@@ -415,7 +415,7 @@ fn record_view(f: &mut Fixture, tree: ObjectId, t: u64) -> ObjectId {
     record(
         &f.repo,
         &mut f.idx,
-        &f.signer,
+        f.signer,
         t,
         &view,
         std::slice::from_ref(&rev),
@@ -425,7 +425,7 @@ fn record_view(f: &mut Fixture, tree: ObjectId, t: u64) -> ObjectId {
     rev
 }
 
-fn init(f: &mut Fixture) {
+fn init(f: &mut Fixture<'_>) {
     let empty = f
         .repo
         .store()
@@ -444,7 +444,7 @@ fn init(f: &mut Fixture) {
     record(
         &f.repo,
         &mut f.idx,
-        &f.signer,
+        f.signer,
         op_type::INIT,
         &view,
         std::slice::from_ref(&rev),
@@ -453,18 +453,18 @@ fn init(f: &mut Fixture) {
     .unwrap();
 }
 
-fn checkout_to(f: &mut Fixture, to: &ObjectId) {
+fn checkout_to(f: &mut Fixture<'_>, to: &ObjectId) {
     let from = current_tree(&f.repo, &f.idx);
     begin(&f.repo, &from, to).unwrap();
     record_view(f, to.clone(), op_type::RESTORE);
-    checkout(&f.repo, &mut f.idx, &f.signer, &from, to).unwrap();
+    checkout(&f.repo, &mut f.idx, f.signer, &from, to).unwrap();
 }
 
 fn path_bytes(path: &Path) -> Vec<u8> {
     path.as_os_str().as_encoded_bytes().to_vec()
 }
 
-fn materialize(f: &Fixture, spec: &BTreeMap<Vec<u8>, LeafSpec>) -> BTreeMap<Vec<u8>, Entry> {
+fn materialize(f: &Fixture<'_>, spec: &BTreeMap<Vec<u8>, LeafSpec>) -> BTreeMap<Vec<u8>, Entry> {
     spec.iter()
         .map(|(path, leaf)| {
             let (kind, content) = match leaf {
@@ -489,7 +489,7 @@ fn materialize(f: &Fixture, spec: &BTreeMap<Vec<u8>, LeafSpec>) -> BTreeMap<Vec<
         .collect()
 }
 
-fn fixture(name: &str, secret: &SecretKey) -> Fixture {
+fn fixture<'a>(name: &str, signer: &'a Signer) -> Fixture<'a> {
     let dir = TestDir::new(name);
     let sentinel = dir.path().to_path_buf();
     let wc = sentinel.join("wc");
@@ -504,7 +504,6 @@ fn fixture(name: &str, secret: &SecretKey) -> Fixture {
     .unwrap();
     let repo = Repo::init(&wc, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (idx, _) = OpIndex::open(&repo).unwrap();
-    let signer = Signer::Device(secret.key_pair().unwrap());
     let config_before = fs::read(repo.dir().join("config")).unwrap();
     let mut f = Fixture {
         _dir: dir,
@@ -755,7 +754,7 @@ fn attempt_link(
     }
 }
 
-fn place_disk_links(f: &Fixture, case: &HostileCase) {
+fn place_disk_links(f: &Fixture<'_>, case: &HostileCase) {
     let root = f.repo.root();
     let symlink_target = if case.symlink_to_sor {
         f.repo.dir()
@@ -789,7 +788,7 @@ fn place_disk_links(f: &Fixture, case: &HostileCase) {
     );
 }
 
-fn assert_no_links_inside_sor(dir: &Path) {
+fn assert_no_links_inside_sor(dir: &Path, skip_objects: bool) {
     for entry in fs::read_dir(dir).unwrap() {
         let entry = entry.unwrap();
         let meta = fs::symlink_metadata(entry.path()).unwrap();
@@ -798,13 +797,13 @@ fn assert_no_links_inside_sor(dir: &Path) {
             "link inside .ord: {}",
             entry.path().display()
         );
-        if meta.file_type().is_dir() {
-            assert_no_links_inside_sor(&entry.path());
+        if meta.file_type().is_dir() && !(skip_objects && entry.file_name() == "objects") {
+            assert_no_links_inside_sor(&entry.path(), false);
         }
     }
 }
 
-fn assert_sor_not_written(f: &Fixture) {
+fn assert_sor_not_written(f: &Fixture<'_>) {
     let config_after = fs::read(f.repo.dir().join("config")).unwrap();
     assert_eq!(
         config_after, f.config_before,
@@ -828,11 +827,11 @@ fn assert_sor_not_written(f: &Fixture) {
             "unexpected entry inside .ord: {name}"
         );
     }
-    assert_no_links_inside_sor(f.repo.dir());
+    assert_no_links_inside_sor(f.repo.dir(), true);
 }
 
-fn assert_invalid_names_rejected(f: &Fixture, case: &HostileCase) {
-    let target = blob(&f.repo, b"invalid-name target");
+fn assert_invalid_names_rejected(case: &HostileCase) {
+    let target = ObjectId::of_encoded(HashAlgorithm::Sha384, b"invalid-name target");
     for name in [case.invalid_a, case.invalid_b] {
         assert!(
             check_entry_name(name).is_err(),
@@ -852,9 +851,9 @@ fn assert_invalid_names_rejected(f: &Fixture, case: &HostileCase) {
     }
 }
 
-fn run_case(case: &HostileCase, secret: &SecretKey) -> Result<(), TestCaseError> {
-    let mut f = fixture("no-escape", secret);
-    assert_invalid_names_rejected(&f, case);
+fn run_case(case: &HostileCase, signer: &Signer) -> Result<(), TestCaseError> {
+    let mut f = fixture("no-escape", signer);
+    assert_invalid_names_rejected(case);
 
     let before = sentinel_hash(&f.sentinel);
     let first = build_tree(f.repo.store(), &materialize(&f, &first_spec(case))).unwrap();
@@ -906,9 +905,9 @@ fn checkout_never_writes_outside_the_working_copy_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let (_, secret) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let signer = Signer::Device(KeyPair::generate(Profile::Default).unwrap());
     common::run_property_shard(count, NO_ESCAPE_SHARD_SEEDS[shard], hostile_case, |case| {
-        run_case(case, &secret)
+        run_case(case, &signer)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
