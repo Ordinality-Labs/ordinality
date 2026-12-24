@@ -315,7 +315,7 @@ pub fn existing_device_signer(repo: &Repo, store: &KeyStore) -> Result<Option<Si
         }
         .into());
     }
-    store.confirm_durability(entry)?;
+    store.confirm_durability_for(entry, key.key_id())?;
     Ok(Some(Signer::Device(key)))
 }
 
