@@ -15,12 +15,12 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 use pqvcs_kernel::crypto::KeyId;
-use pqvcs_kernel::history::ChangeId;
 use pqvcs_keystore::KeyStore;
 
 use crate::display::escape;
@@ -454,38 +454,25 @@ pub fn validate_label(label: &str) -> Result<(), CliError> {
 }
 
 /// Writes `bytes` atomically to `path` via a sibling temp file, `sync_all`,
-/// `fs::rename`, and `flush_dir` on the parent directory.
+/// `rename_with_retry`, and `flush_dir` on the parent directory.
 pub fn write_atomic(path: &Path, bytes: &[u8], private_mode: bool) -> Result<(), CliError> {
-    let random = hex::encode(ChangeId::random()?.0);
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or(TRUST_STORE_FILE);
-    let temp = path.with_file_name(format!("{file_name}.tmp-{}-{random}", std::process::id()));
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    if private_mode {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    #[cfg(not(unix))]
-    let _ = private_mode;
-
-    let written = opts
-        .open(&temp)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
-        .and_then(|()| fs::rename(&temp, path));
-    if let Err(source) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        });
-    }
+    let prefix = format!("{file_name}.tmp");
+    atomic_publish_file(
+        path,
+        bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix(&prefix)
+            .with_private_mode(private_mode)
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| CliError::Io {
+        path: path.to_path_buf(),
+        source: err.source,
+    })?;
     let parent = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,
         _ => Path::new("."),

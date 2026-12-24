@@ -72,71 +72,13 @@ pub fn isolate_git(command: &mut Command, ord: &OrdHarness) {
     }
 }
 
-/// Installs thread-local [`pqvcs_cli::test_env::EnvGuard`] overrides mirroring
-/// [`isolate_git`] so in-process colocated Git commands stay isolated from host
-/// Git configuration without mutating process-global environment variables.
-pub fn isolate_git_env(ord: &OrdHarness) -> pqvcs_cli::test_env::EnvGuard {
-    let mut env = pqvcs_cli::test_env::EnvGuard::new();
-    env.set("HOME", ord.dir());
-    env.set("USERPROFILE", ord.dir());
-    env.set("XDG_CONFIG_HOME", ord.dir().join(".config"));
-    env.set("ORD_CONFIG_HOME", ord.dir().join("config-home"));
-    env.set("PQVCS_KEY_DIR", ord.key_dir());
-    env.set("PQVCS_SIGN_KEY_DIR", ord.sign_key_dir());
-    env.set("GIT_CONFIG_NOSYSTEM", "1");
-    env.set("GIT_ATTR_NOSYSTEM", "1");
-    env.set("LC_ALL", "C");
-    env.set("GIT_AUTHOR_NAME", "Ord Test Author");
-    env.set("GIT_AUTHOR_EMAIL", "author@ord.invalid");
-    env.set("GIT_COMMITTER_NAME", "Ord Test Committer");
-    env.set("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
-    for variable in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_NAMESPACE",
-        "GIT_CEILING_DIRECTORIES",
-        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-        "GIT_REPLACE_REF_BASE",
-        "GIT_NO_REPLACE_OBJECTS",
-        "GIT_CONFIG",
-        "GIT_CONFIG_COUNT",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_GLOBAL",
-        "GIT_CONFIG_SYSTEM",
-        "GIT_DEFAULT_HASH",
-        "GIT_DEFAULT_REF_FORMAT",
-        "GIT_TEMPLATE_DIR",
-        "ORD_AGENT_KEY",
-        "ORD_AGENT_RUN",
-        "ORD_GIT",
-        "ORD_TEST_INDEX_RETRY_MS",
-    ] {
-        env.remove(variable);
-    }
-    env
-}
-
-/// Runs `ord git sync` in-process with isolated Git environment overrides,
-/// returning any [`pqvcs_cli::CliError`] to the caller.
-pub fn try_git_sync_in_process(ord: &OrdHarness) -> Result<(), pqvcs_cli::CliError> {
-    let _env = isolate_git_env(ord);
-    let ctx = super::run_context(ord);
-    pqvcs_cli::commands::git::git(
-        &pqvcs_cli::commands::git::GitCommand::Sync(pqvcs_cli::commands::git::SyncArgs::default()),
-        &ctx,
-    )
-}
-
-/// Runs `ord git sync` in-process with isolated Git environment overrides and
-/// panics on failure.
-pub fn git_sync_in_process(ord: &OrdHarness) {
-    try_git_sync_in_process(ord)
-        .unwrap_or_else(|error| panic!("in-process ord git sync failed: {error}"));
-}
+#[allow(unused_imports)]
+pub use super::git_in_process::{
+    git_sync_in_process, init_default_in_process, init_in_process, isolate_git_env,
+    run_agent_in_process, save_in_process, save_message_in_process, status_in_process,
+    status_output_in_process, try_git_sync_in_process, try_save_with_git_shim_in_process,
+    try_status_with_git_shim_in_process, undo_in_process, undo_run_in_process,
+};
 
 /// Writes a loose Git commit object through [`pqvcs_cli::git::objects::LooseWriter`]
 /// with the standard isolated test identity and returns its lowercase hex OID.
@@ -555,6 +497,39 @@ impl GitProbe {
 
     pub fn clear(&self) {
         fs::write(&self.trace, "").unwrap();
+    }
+
+    fn configure_env(&self, env: &mut pqvcs_cli::test_env::EnvGuard) {
+        let path = env::var_os("PATH").unwrap();
+        let path = env::join_paths(
+            [self.exe.parent().unwrap().to_path_buf()]
+                .into_iter()
+                .chain(env::split_paths(&path)),
+        )
+        .unwrap();
+        env.set("PATH", path);
+        env.set("TEST_REAL_GIT", &self.real_git);
+        env.set("TEST_GIT_STARTS", &self.trace);
+        env.remove("TEST_GIT_MODE");
+        env.remove("TEST_GIT_READY");
+        env.remove("TEST_GIT_RELEASE");
+    }
+
+    /// Runs `ord status` in-process through this probe's Git shim.
+    pub fn status_in_process(&self, ord: &OrdHarness) {
+        try_status_with_git_shim_in_process(
+            ord,
+            &pqvcs_cli::commands::status::StatusArgs::default(),
+            Some(&self.exe),
+            |env| self.configure_env(env),
+        )
+        .unwrap_or_else(|error| panic!("in-process probed ord status failed: {error}"));
+    }
+
+    /// Runs `ord save` in-process through this probe's Git shim.
+    pub fn save_in_process(&self, ord: &OrdHarness, args: &pqvcs_cli::commands::save::SaveArgs) {
+        try_save_with_git_shim_in_process(ord, args, &self.exe, |env| self.configure_env(env))
+            .unwrap_or_else(|error| panic!("in-process probed ord save failed: {error}"));
     }
 }
 

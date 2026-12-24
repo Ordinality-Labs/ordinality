@@ -35,9 +35,6 @@ pub mod seams;
 pub mod signing;
 pub mod simfs;
 pub mod storage;
-#[cfg(all(debug_assertions, feature = "test-utils"))]
-#[doc(hidden)]
-pub mod test_common;
 
 pub use archive::{SimArchiveCounts, SimArchiveOperation, SimArchiveStore};
 pub use boundary::{

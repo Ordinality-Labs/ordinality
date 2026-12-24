@@ -1346,6 +1346,7 @@ fn hosted_policy_import_and_status_reject_fifos_and_symlinks_without_hanging() {
 
     // Also verify read_pin rejects a FIFO and a symlink at .ord/hosted-enrollment.
     let saved_pin = ord.dir().join("saved-pin");
+    #[allow(clippy::disallowed_methods)]
     fs::rename(&pin_path, &saved_pin).unwrap();
     let mkfifo_pin = Command::new("mkfifo").arg(&pin_path).status().unwrap();
     assert!(mkfifo_pin.success(), "mkfifo for pin failed");

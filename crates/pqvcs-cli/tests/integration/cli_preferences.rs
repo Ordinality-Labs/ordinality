@@ -6,6 +6,11 @@ use std::path::Path;
 
 use crate::common::{stderr, stdout, OrdHarness, TestDir};
 
+fn run_ok(ord: &OrdHarness, args: &[&str]) {
+    let out = ord.run_in_process(args);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+}
+
 fn assert_no_pref_temps(dir: &Path) {
     if !dir.is_dir() {
         return;
@@ -97,36 +102,21 @@ fn global_config_works_outside_repository_atomically_with_json_scopes() {
 #[test]
 fn layered_precedence_and_validation_preserve_strict_repo_config() {
     let ord = OrdHarness::shared("prefs-layered");
-    assert_eq!(
-        ord.run_in_process(["init", "--no-git"]).status.code(),
-        Some(0)
-    );
+    run_ok(&ord, &["init", "--no-git"]);
 
     // Set global and local preferences; local overrides global.
-    assert_eq!(
-        ord.run_in_process(["config", "set", "--global", "merge.tool", "meld"])
-            .status
-            .code(),
-        Some(0)
-    );
-    assert_eq!(
-        ord.run_in_process([
+    run_ok(&ord, &["config", "set", "--global", "merge.tool", "meld"]);
+    run_ok(
+        &ord,
+        &[
             "config",
             "set",
             "--global",
             "log.template",
-            "{change_id_short}"
-        ])
-        .status
-        .code(),
-        Some(0)
+            "{change_id_short}",
+        ],
     );
-    assert_eq!(
-        ord.run_in_process(["config", "set", "--local", "merge.tool", "vimdiff"])
-            .status
-            .code(),
-        Some(0)
-    );
+    run_ok(&ord, &["config", "set", "--local", "merge.tool", "vimdiff"]);
     assert_no_pref_temps(&ord.work().join(".ord"));
 
     // Effective `merge.tool` comes from local scope; `log.template` from global scope.
@@ -186,42 +176,27 @@ fn layered_precedence_and_validation_preserve_strict_repo_config() {
 #[test]
 fn command_aliases_expand_chain_and_reject_shadowing_or_cycles() {
     let ord = OrdHarness::shared("prefs-cmd-aliases");
-    assert_eq!(
-        ord.run_in_process(["init", "--no-git"]).status.code(),
-        Some(0)
-    );
+    run_ok(&ord, &["init", "--no-git"]);
 
     // Define `alias.st = status` and run `ord st`.
-    assert_eq!(
-        ord.run_in_process(["config", "set", "--global", "alias.st", "status"])
-            .status
-            .code(),
-        Some(0)
-    );
+    run_ok(&ord, &["config", "set", "--global", "alias.st", "status"]);
     let st = ord.run_in_process(["st"]);
     let status = ord.run_in_process(["status"]);
     assert_eq!(st.status.code(), Some(0), "{}", stderr(&st));
     assert_eq!(st.stdout, status.stdout);
 
     // Chained alias with arguments forwarded.
-    assert_eq!(
-        ord.run_in_process([
+    run_ok(
+        &ord,
+        &[
             "config",
             "set",
             "--global",
             "alias.ll",
-            "log --no-graph -n 1"
-        ])
-        .status
-        .code(),
-        Some(0)
+            "log --no-graph -n 1",
+        ],
     );
-    assert_eq!(
-        ord.run_in_process(["config", "set", "--local", "alias.l1", "ll"])
-            .status
-            .code(),
-        Some(0)
-    );
+    run_ok(&ord, &["config", "set", "--local", "alias.l1", "ll"]);
     let l1 = ord.run_in_process(["l1"]);
     assert_eq!(l1.status.code(), Some(0), "{}", stderr(&l1));
     assert_eq!(stdout(&l1).lines().count(), 1, "{}", stdout(&l1));
@@ -1107,4 +1082,79 @@ fn core_editor_config_round_trips_global_and_local_without_mutating_storage_conf
         fs::read(ord.work().join(".ord/config")).unwrap(),
         storage_config_before
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_scope_violation_deduplicates_child_report_and_keeps_unrelated_exit_report() {
+    let ord = OrdHarness::new("prefs-agent-dedup-scope");
+    assert_eq!(ord.run(["init", "--no-git"]).status.code(), Some(0));
+    let bin = crate::common::binary();
+    let script = format!(
+        "printf 'secret' > secret.txt && '{}' save -m oops",
+        bin.display()
+    );
+
+    // Child `ord save` reports the scope violation; `ord agent` must not print it twice.
+    let child_reported = ord.run(["agent", "--scope", "src/**", "--", "/bin/sh", "-c", &script]);
+    assert_eq!(child_reported.status.code(), Some(1));
+    let err = stderr(&child_reported);
+    assert_eq!(err.matches("out of delegation scope").count(), 1, "{err}");
+    let list = ord.run(["agent", "list", "--json"]);
+    assert_eq!(list.status.code(), Some(0), "{}", stderr(&list));
+    assert!(
+        stdout(&list).contains("\"status\":\"ended\""),
+        "{}",
+        stdout(&list)
+    );
+
+    // Clean up on the fresh repo with `ord restore secret.txt`.
+    assert_eq!(ord.run(["restore", "secret.txt"]).status.code(), Some(0));
+
+    // Unrelated non-zero child exit leaving an out-of-scope file must still report on end_run.
+    let unrelated = ord.run([
+        "agent",
+        "--scope",
+        "src/**",
+        "--",
+        "/bin/sh",
+        "-c",
+        "printf 'secret' > secret.txt && exit 2",
+    ]);
+    assert_eq!(unrelated.status.code(), Some(1));
+    let uerr = stderr(&unrelated);
+    assert_eq!(uerr.matches("out of delegation scope").count(), 1, "{uerr}");
+}
+
+#[test]
+fn subcommand_help_groups_global_flags_under_global_options_heading() {
+    let ord = OrdHarness::new("prefs-help-global-heading");
+    let out = ord.run(["status", "--help"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let help = stdout(&out);
+    let heading_pos = help
+        .find("Global Options:")
+        .expect("missing Global Options heading");
+    let before = &help[..heading_pos];
+    let after = &help[heading_pos..];
+    assert!(
+        before.contains("--json"),
+        "subcommand option missing before heading:\n{help}"
+    );
+    for flag in [
+        "-C <PATH>",
+        "--repository",
+        "--color",
+        "--no-pager",
+        "--time",
+    ] {
+        assert!(
+            after.contains(flag),
+            "expected {flag} under Global Options:\n{help}"
+        );
+        assert!(
+            !before.contains(flag),
+            "global flag {flag} leaked above Global Options:\n{help}"
+        );
+    }
 }
