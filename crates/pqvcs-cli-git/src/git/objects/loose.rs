@@ -539,6 +539,14 @@ fn flush_pending_dirs(state: &mut LooseState) -> Result<(), CliError> {
 
 #[cfg(not(unix))]
 fn flush_pending_dirs(state: &mut LooseState) -> Result<(), CliError> {
+    for dir in &state.pending_dirs {
+        flush_dir(dir)?;
+    }
+    for parent in &state.created_parents {
+        if !state.pending_dirs.contains(parent) {
+            flush_dir(parent)?;
+        }
+    }
     state.pending_dirs.clear();
     state.created_parents.clear();
     Ok(())
