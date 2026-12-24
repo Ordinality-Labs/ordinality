@@ -317,7 +317,7 @@ pub fn scan_revision_with_store_and_rules(
         old: &old,
         old_state: &old_state,
         started,
-        rules: IgnoreRules::new(),
+        rules: IgnoreRules::with_ignore_case(git_rules.ignore_case),
         symlinks_as_files: git_rules.symlinks_as_files,
         folding,
         skip_paths,
