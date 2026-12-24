@@ -14,9 +14,10 @@ use pqvcs_server_foundation::storage::{
 };
 use pqvcs_server_ops::group_boundary::StorageRole;
 use pqvcs_server_proofs::floor_custody::{
-    deny_entry_digest, validate_exact_prefix, verify_signed_floor, verify_signed_floor_read,
-    FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum, FloorRecovery,
-    FloorRecoveryInput, FloorRecoveryOutcome, FloorStorageFs, MAX_FLOOR_CHAIN_ENTRIES,
+    deny_entry_digest, deny_entry_digest_into, validate_exact_prefix, verify_signed_floor,
+    verify_signed_floor_read, FloorCustodian, FloorCustodyError, FloorOperatorPin, FloorQuorum,
+    FloorRecovery, FloorRecoveryInput, FloorRecoveryOutcome, FloorStorageFs,
+    MAX_FLOOR_CHAIN_ENTRIES,
 };
 use pqvcs_server_proofs::intake_fence::{
     DenyEntry, DenyPackage, FloorChallenge, FloorReadResponse, FloorStatement, Signed,
@@ -225,11 +226,15 @@ fn base_entry(fence: u64, prev_hash: Vec<u8>, marker: u8) -> DenyEntry {
 
 fn chain(len: usize) -> Vec<DenyEntry> {
     let mut entries = Vec::with_capacity(len);
+    let mut encode_buf = Vec::new();
     for index in 0..len {
         let fence = index as u64;
         let prev_hash = entries
             .last()
-            .map(|entry| deny_entry_digest(&native_digest, HashAlg::Sha384, entry).expect("digest"))
+            .map(|entry| {
+                deny_entry_digest_into(&native_digest, HashAlg::Sha384, entry, &mut encode_buf)
+                    .expect("digest")
+            })
             .unwrap_or_default();
         entries.push(base_entry(fence, prev_hash, index as u8));
     }
