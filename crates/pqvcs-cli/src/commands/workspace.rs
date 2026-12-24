@@ -119,7 +119,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
     };
     Repo::validate_workspace_name(&name)?;
 
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
@@ -282,7 +282,7 @@ fn add(args: &WorkspaceAddArgs, ctx: &RunContext) -> Result<(), CliError> {
 }
 
 fn list(args: &WorkspaceListArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let repo = ctx.open_repo(LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
     let Some(view_id) = idx.current_view() else {
         if args.json {
@@ -350,7 +350,7 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
             "cannot forget the default workspace".to_owned(),
         ));
     }
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;
@@ -402,7 +402,7 @@ fn forget(args: &WorkspaceForgetArgs, ctx: &RunContext) -> Result<(), CliError> 
 }
 
 fn update_stale(args: &WorkspaceUpdateStaleArgs, ctx: &RunContext) -> Result<(), CliError> {
-    let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
+    let repo = ctx.open_repo(LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = KeyStore::device_default()?;
     let signer = current_signer(&repo, &key_store, SystemClock.now())?;

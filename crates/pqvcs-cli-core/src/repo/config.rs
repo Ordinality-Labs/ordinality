@@ -79,6 +79,8 @@ pub struct Config {
     pub git_pre_push_hook: bool,
     /// Maximum runtime in seconds for each local lifecycle hook (`0` disables timeout).
     pub hook_timeout_seconds: u64,
+    /// Optional lock wait timeout in milliseconds; when unset, defaults to 30 seconds.
+    pub lock_timeout_ms: Option<u64>,
     /// Loose-object count threshold for automatic post-save packing (`0` disables).
     pub auto_pack_loose_objects: u64,
     /// Total loose-object byte threshold for automatic post-save packing (`0` disables).
@@ -165,6 +167,11 @@ impl Config {
                 self.hook_timeout_seconds
             ));
         }
+        if let Some(lock_timeout_ms) = self.lock_timeout_ms {
+            rendered.push_str("lock_timeout_ms = ");
+            rendered.push_str(&lock_timeout_ms.to_string());
+            rendered.push('\n');
+        }
         if self.auto_pack_loose_objects != DEFAULT_AUTO_PACK_LOOSE_OBJECTS {
             rendered.push_str(&format!(
                 "auto_pack_loose_objects = {}\n",
@@ -218,6 +225,7 @@ impl Config {
         let mut git_hooks = None;
         let mut git_pre_push_hook = None;
         let mut hook_timeout_seconds = None;
+        let mut lock_timeout_ms = None;
         let mut auto_pack_loose_objects = None;
         let mut auto_pack_loose_bytes = None;
         for line in body.split('\n') {
@@ -284,6 +292,9 @@ impl Config {
                 "hook_timeout_seconds" => hook_timeout_seconds
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
+                "lock_timeout_ms" => lock_timeout_ms
+                    .replace(parse_size(value).ok_or_else(invalid)?)
+                    .is_some(),
                 "auto_pack_loose_objects" => auto_pack_loose_objects
                     .replace(parse_size(value).ok_or_else(invalid)?)
                     .is_some(),
@@ -318,6 +329,7 @@ impl Config {
             git_hooks: git_hooks.unwrap_or(false),
             git_pre_push_hook: git_pre_push_hook.unwrap_or(false),
             hook_timeout_seconds: hook_timeout_seconds.unwrap_or(DEFAULT_HOOK_TIMEOUT_SECONDS),
+            lock_timeout_ms,
             auto_pack_loose_objects: auto_pack_loose_objects
                 .unwrap_or(DEFAULT_AUTO_PACK_LOOSE_OBJECTS),
             auto_pack_loose_bytes: auto_pack_loose_bytes.unwrap_or(DEFAULT_AUTO_PACK_LOOSE_BYTES),

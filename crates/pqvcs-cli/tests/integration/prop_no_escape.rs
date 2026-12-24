@@ -813,6 +813,7 @@ fn assert_ord_not_written(f: &Fixture<'_>) {
         "checkout-pending",
         "config",
         "lock",
+        "lock.info",
         "objects",
         "oplog",
         "oplog.lock",

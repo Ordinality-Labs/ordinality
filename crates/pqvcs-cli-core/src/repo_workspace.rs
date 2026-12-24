@@ -14,9 +14,10 @@ use pqvcs_kernel::store::{FsStore, ObjectStore};
 use crate::error::CliError;
 use crate::repo::{
     check_entry_owner, check_file_owner, check_oplog_owner, claim, create_flushed, exists,
-    flush_dir, io_err, lock_open_file, lock_wait, make_init_dir, not_repo_dir_error,
-    open_file_nofollow, probe_repo_dir, read_config_from_file, set_init_metadata_owner, unclaim,
-    validate_repo_owner, LockMode, Repo, DEFAULT_WORKSPACE_NAME, FORMAT, LOCK_WAIT_ENV, REPO_DIR,
+    flush_dir, io_err, lock_open_file, make_init_dir, not_repo_dir_error, open_file_nofollow,
+    probe_repo_dir, read_config_from_file, resolve_lock_wait, set_init_metadata_owner, unclaim,
+    validate_repo_owner, write_lock_info, LockMode, Repo, DEFAULT_WORKSPACE_NAME, FORMAT,
+    LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
 };
 use crate::temp_name;
 
@@ -212,7 +213,8 @@ pub(crate) fn try_open_secondary_workspace(
     dir_subject: &OwnerCheckSubject,
     lock_access: FileAccess,
     mode: LockMode,
-    wait: Duration,
+    lock_timeout: Option<Duration>,
+    command: Option<&str>,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
 ) -> Option<Result<Repo, CliError>> {
     let ws_path = dir.join(WORKSPACE_POINTER_FILE);
@@ -226,7 +228,8 @@ pub(crate) fn try_open_secondary_workspace(
         &ws_meta,
         lock_access,
         mode,
-        wait,
+        lock_timeout,
+        command,
         check_owner,
     ))
 }
@@ -241,7 +244,8 @@ fn open_secondary_workspace(
     ws_meta: &fs::Metadata,
     lock_access: FileAccess,
     mode: LockMode,
-    wait: Duration,
+    lock_timeout: Option<Duration>,
+    command: Option<&str>,
     check_owner: &mut impl FnMut(&Path, &OwnerCheckSubject) -> Result<(), CliError>,
 ) -> Result<Repo, CliError> {
     check_owner(dir, dir_subject)?;
@@ -277,11 +281,13 @@ fn open_secondary_workspace(
             lock_file,
         },
         mode,
-        wait,
+        lock_timeout,
+        command,
     )
 }
 
 impl Repo {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn finish_open(
         root: &Path,
         shared_dir: &Path,
@@ -289,12 +295,28 @@ impl Repo {
         workspace_name: String,
         files: OpenedRepoFiles,
         mode: LockMode,
-        wait: Duration,
+        lock_timeout: Option<Duration>,
+        command: Option<&str>,
     ) -> Result<Self, CliError> {
         // Config first, so a repository that must not run is refused without
         // waiting for its lock.
         let config = read_config_from_file(&files.config_path, files.config_file)?;
-        let lock = lock_open_file(&files.lock_path, files.lock_file, mode, wait)?;
+        let wait = resolve_lock_wait(
+            lock_timeout,
+            std::env::var(LOCK_WAIT_ENV).ok().as_deref(),
+            config.lock_timeout_ms,
+        );
+        let lock_info_path = workspace_dir.join(LOCK_INFO_FILE);
+        let lock = lock_open_file(
+            &files.lock_path,
+            &lock_info_path,
+            files.lock_file,
+            mode,
+            wait,
+        )?;
+        if mode == LockMode::Write {
+            write_lock_info(workspace_dir, &lock_info_path, command);
+        }
         Ok(Self {
             root: root.to_path_buf(),
             dir: shared_dir.to_path_buf(),
@@ -522,15 +544,26 @@ impl Repo {
                     let fallback = self.dir.join("lock");
                     let (f, _) = open_file_nofollow(&fallback, FileAccess::Read)
                         .map_err(|oe| io_err(&fallback, oe))?;
-                    let wait = lock_wait(std::env::var(LOCK_WAIT_ENV).ok().as_deref());
-                    let locked = lock_open_file(&fallback, f, LockMode::Read, wait)?;
+                    let wait = resolve_lock_wait(
+                        None,
+                        std::env::var(LOCK_WAIT_ENV).ok().as_deref(),
+                        self.config.lock_timeout_ms,
+                    );
+                    let lock_info_path = self.dir.join(LOCK_INFO_FILE);
+                    let locked =
+                        lock_open_file(&fallback, &lock_info_path, f, LockMode::Read, wait)?;
                     return Ok(OplogLockGuard { _file: locked });
                 }
             }
             Err(e) => return Err(io_err(&path, e)),
         };
-        let wait = lock_wait(std::env::var(LOCK_WAIT_ENV).ok().as_deref());
-        let locked = lock_open_file(&path, file, mode, wait)?;
+        let wait = resolve_lock_wait(
+            None,
+            std::env::var(LOCK_WAIT_ENV).ok().as_deref(),
+            self.config.lock_timeout_ms,
+        );
+        let oplog_lock_info_path = self.dir.join("oplog.lock.info");
+        let locked = lock_open_file(&path, &oplog_lock_info_path, file, mode, wait)?;
         Ok(OplogLockGuard { _file: locked })
     }
 }
