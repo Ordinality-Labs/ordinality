@@ -806,6 +806,7 @@ select:focus-visible,
   line-height: 22px;
 }
 
+.diff-card .diff-scroll:focus-visible,
 .diff-scroll:focus-visible,
 .diff-scroll.wb-2d-scroll:focus-visible {
   outline: 2px solid var(--cobalt);
