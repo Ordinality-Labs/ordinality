@@ -175,7 +175,7 @@ and Git colocation.
   crates.io publication (`publish = false`) and GitHub Marketplace listings
   remain out of scope.
 
-## Install prebuilt binaries
+## Install prebuilt release archives
 
 Tagged GitHub Releases publish prebuilt `ord` and `pqvcs-sign` archives for
 Linux (`x86_64-unknown-linux-gnu`), Windows (`x86_64-pc-windows-msvc`), and
@@ -187,14 +187,15 @@ Tools, or Visual Studio C++ Build Tools.
 ### Homebrew (Apple Silicon macOS and Linux `x86_64`)
 
 ```console
+# Requires a published tagged release (not yet published for Intel macOS)
 brew tap Ordinality-Labs/tap
 brew install ordinality
 ordinality version --json
 ```
 
 The Homebrew formula (`packaging/homebrew/ordinality.rb.tmpl`, rendered
-automatically on each tagged release) installs `ord`, the collision-free
-`ordinality` symlink, and `pqvcs-sign`.
+automatically on each tagged release; not yet published for Intel macOS)
+installs `ord`, the collision-free `ordinality` symlink, and `pqvcs-sign`.
 
 ### Collision-aware installer scripts (Linux, Apple Silicon macOS, and Windows)
 
@@ -240,8 +241,8 @@ gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinalit
 ## Evaluate in a container
 
 If you prefer an isolated Linux environment without installing anything locally
-(or if you are on Intel macOS), build and run the Linux evaluation container
-from the repository root:
+(or if you are on Intel macOS, which is not supported for native releases),
+build and run the Linux evaluation container from the repository root:
 
 ```console
 docker build -t ordinality-eval .

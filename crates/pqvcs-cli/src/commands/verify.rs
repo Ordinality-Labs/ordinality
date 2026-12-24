@@ -149,10 +149,8 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
             eprintln!("ord: {step}");
         }
     })?;
-    if !args.json {
-        if let Some(warning) = tail_warning(&summary.report) {
-            eprintln!("ord: warning: {warning}");
-        }
+    if let Some(w) = tail_warning(&summary.report).filter(|_| !args.json) {
+        eprintln!("ord: warning: {w}");
     }
     if args.trusted_only {
         enforce_trusted_only(&summary)?;
@@ -160,10 +158,8 @@ pub fn verify(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.json {
         print_stdout(&json::success("verify", summary_json(&summary)))?;
     } else {
-        crate::term::print_human(
-            &render_styled(&summary, ctx.presentation().style()),
-            ctx.presentation(),
-        )?;
+        let p = ctx.presentation();
+        crate::term::print_human(&render_styled(&summary, p.style()), p)?;
     }
     Ok(())
 }

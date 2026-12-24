@@ -77,7 +77,7 @@ const ALL_EVIDENCE: &[EvidenceClass] = &[
 ///
 /// These subcommands manage local pins and policy state and never contact a remote host.
 #[derive(Debug, Subcommand)]
-pub enum HostedCommand {
+pub(crate) enum HostedCommand {
     /// Preview the exact enrollment scope and pin digest without writing anything.
     Preview(PreviewArgs),
     /// Install the previewed pin after repeating its digest.
@@ -98,7 +98,7 @@ pub enum HostedCommand {
 
 /// Arguments for `ord hosted preview`.
 #[derive(Debug, Args)]
-pub struct PreviewArgs {
+pub(crate) struct PreviewArgs {
     /// Exact enrollment parameters.
     #[command(flatten)]
     pub enrollment: EnrollmentArgs,
@@ -117,7 +117,7 @@ pub struct PreviewArgs {
 
 /// Arguments for `ord hosted enroll`.
 #[derive(Debug, Args)]
-pub struct EnrollArgs {
+pub(crate) struct EnrollArgs {
     /// Path to a canonical preview file written by `ord hosted preview --out`.
     #[arg(long)]
     pub from_preview: Option<PathBuf>,
@@ -134,7 +134,7 @@ pub struct EnrollArgs {
 
 /// Arguments for `ord hosted unenroll`.
 #[derive(Debug, Args)]
-pub struct UnenrollArgs {
+pub(crate) struct UnenrollArgs {
     /// Confirm removal of the local enrollment pin without repeating its digest.
     #[arg(
         short = 'y',
@@ -155,7 +155,7 @@ pub struct UnenrollArgs {
 
 /// Arguments for `ord hosted status`.
 #[derive(Debug, Args)]
-pub struct StatusArgs {
+pub(crate) struct StatusArgs {
     /// Write the stable JSON envelope instead of human-readable text.
     #[arg(long)]
     pub json: bool,
@@ -163,14 +163,14 @@ pub struct StatusArgs {
 
 /// Arguments for `ord hosted trust-publisher`.
 #[derive(Debug, Args)]
-pub struct TrustPublisherArgs {
+pub(crate) struct TrustPublisherArgs {
     /// Path to a `pqvcs/publickey/v1` publisher public key file.
     pub key_file: PathBuf,
 }
 
 /// Arguments for `ord hosted policy-import`.
 #[derive(Debug, Args)]
-pub struct PolicyImportArgs {
+pub(crate) struct PolicyImportArgs {
     /// Path to a `pqvcs/storedrecord/v1` signed hosted policy release.
     pub release: PathBuf,
     /// Verify signature, chain, and rule delta preview without staging or activating.
@@ -184,7 +184,7 @@ pub struct PolicyImportArgs {
 /// Complete enrollment input. Repository identity is read from `.ord/config`;
 /// every hosted identity and opt-in remains explicit on the command line.
 #[derive(Debug, Args)]
-pub struct EnrollmentArgs {
+pub(crate) struct EnrollmentArgs {
     /// Hexadecimal 16-byte hosted team identifier.
     #[arg(long, value_parser = parse_hex16)]
     pub team: [u8; 16],
@@ -223,7 +223,7 @@ pub struct EnrollmentArgs {
 /// Optional inline enrollment input for `ord hosted enroll`, mutually exclusive
 /// with `--from-preview`.
 #[derive(Debug, Args)]
-pub struct OptionalEnrollmentArgs {
+pub(crate) struct OptionalEnrollmentArgs {
     /// Hexadecimal 16-byte hosted team identifier.
     #[arg(
         long,
@@ -331,7 +331,7 @@ impl OptionalEnrollmentArgs {
 }
 
 /// Dispatches `ord hosted`.
-pub fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn hosted(command: &HostedCommand, ctx: &RunContext) -> Result<(), CliError> {
     let mode = match command {
         HostedCommand::Preview(_) | HostedCommand::Status(_) => LockMode::Read,
         HostedCommand::PolicyImport(args) if args.dry_run => LockMode::Read,

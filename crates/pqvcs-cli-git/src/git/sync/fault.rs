@@ -155,13 +155,13 @@ pub mod process {
     use pqvcs_cli_core::error::CliError;
 
     /// Names the point and action.
-    pub const FAULT_ENV: &str = "ORD_TEST_FAULT";
+    pub(crate) const FAULT_ENV: &str = "ORD_TEST_FAULT";
     /// The directory for the `.reached` and `.release` files.
-    pub const FAULT_DIR_ENV: &str = "ORD_TEST_FAULT_DIR";
+    pub(crate) const FAULT_DIR_ENV: &str = "ORD_TEST_FAULT_DIR";
     /// The exit status of an injected exit.
-    pub const FAULT_EXIT: i32 = 86;
+    pub(crate) const FAULT_EXIT: i32 = 86;
     /// How long a pause waits for its release file.
-    pub const PAUSE_LIMIT: Duration = Duration::from_secs(120);
+    pub(crate) const PAUSE_LIMIT: Duration = Duration::from_secs(120);
 
     /// What to do at the point.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
