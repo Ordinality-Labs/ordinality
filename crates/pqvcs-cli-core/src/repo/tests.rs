@@ -234,7 +234,7 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
         sor.join("oplog"),
     ];
     for path in &paths {
-        if let Err(error) = set_owner(path, &administrators) {
+        if let Err(error) = set_owner(path, administrators) {
             println!(
                 "SKIP administrators ownership: cannot assign BUILTIN\\Administrators to {} without elevation: {error}",
                 path.display()
@@ -244,7 +244,7 @@ fn administrators_owned_metadata_is_accepted_only_for_admin_members() {
     }
     for path in &paths {
         assert!(
-            owner_sid_is(path, &administrators).unwrap(),
+            owner_sid_is(path, administrators).unwrap(),
             "{} is not Administrators-owned",
             path.display()
         );
