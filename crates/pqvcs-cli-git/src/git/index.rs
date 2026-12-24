@@ -705,7 +705,8 @@ fn reset_with_session(
     }
 
     let index = git.git_dir().join("index");
-    fs::rename(&temp.path, &index).map_err(|e| CliError::io(index.as_path(), e))?;
+    pqvcs_kernel::atomic_rename::rename_with_retry(&temp.path, &index)
+        .map_err(|e| CliError::io(index.as_path(), e))?;
     fault::hit(fault::Point::IndexRenamed)?;
     lock.remove()?;
     flush_dir(git.git_dir())?;

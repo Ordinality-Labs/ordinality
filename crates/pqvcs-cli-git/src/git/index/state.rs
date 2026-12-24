@@ -2,17 +2,17 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 
-use pqvcs_cli_core::repo::{flush_dir, Repo};
+use pqvcs_cli_core::repo::Repo;
 use pqvcs_cli_core::CliError;
 use pqvcs_kernel::git::{GitId, ObjectFormat};
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use super::super::binary::Git;
-use super::{IndexSnapshot, SKIP_WORKTREE_FILE, TEMP_INDEX_COUNTER};
+use super::{IndexSnapshot, SKIP_WORKTREE_FILE};
+use crate::git::atomic_write::{atomic_write_with_retry, WriteDurability};
 
 /// The rebuildable last-index cache file inside `.ord/git/`.
 const LAST_INDEX_STATE_FILE: &str = "last-index-state";
@@ -81,15 +81,6 @@ pub(super) fn write_last_index_state(
     index: &[u8],
     tree: &GitId,
 ) -> Result<(), CliError> {
-    let parent = path
-        .parent()
-        .ok_or(CliError::GitData("last-index state path"))?;
-    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
-    let seq = TEMP_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(
-        "{LAST_INDEX_STATE_FILE}.tmp-{}-{seq}",
-        std::process::id()
-    ));
     let text = format!(
         "format = 1\nstate-sha384 = {}\ntree = {}\n",
         hex::encode(index_state_digest(index, tree)),
@@ -98,12 +89,7 @@ pub(super) fn write_last_index_state(
     // The cache is rebuildable, so it does not pay for file and directory
     // fsyncs. The rename is still atomic to concurrent readers; after a power
     // loss the file may be absent or malformed, both of which fall back to Git.
-    let written = fs::write(&temp, text).and_then(|()| fs::rename(&temp, path));
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(path, error));
-    }
-    Ok(())
+    atomic_write_with_retry(path, text.as_bytes(), WriteDurability::NONE)
 }
 
 pub(super) fn state_path(repo: &Repo) -> PathBuf {
@@ -128,22 +114,10 @@ pub(super) fn read_marked(path: &Path) -> Result<BTreeSet<Vec<u8>>, CliError> {
 /// Writes the remembered skip-worktree set, NUL-separated and sorted,
 /// through a temporary file renamed into place.
 pub(super) fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError> {
-    let parent = path
-        .parent()
-        .ok_or(CliError::GitData("skip-worktree state path"))?;
-    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
     let mut bytes = Vec::new();
     for path in marked {
         bytes.extend_from_slice(path);
         bytes.push(0);
     }
-    let temp = parent.join(format!("{SKIP_WORKTREE_FILE}.tmp-{}", std::process::id()));
-    let written = fs::File::create(&temp)
-        .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| fs::rename(&temp, path));
-    if let Err(e) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(path, e));
-    }
-    flush_dir(parent)
+    atomic_write_with_retry(path, &bytes, WriteDurability::FULL)
 }
