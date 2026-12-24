@@ -11,7 +11,6 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, View};
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
 use super::integrate::{
     dedup_preserving_order, descendants_of, ensure_no_existing_conflicts, load_change,
@@ -46,7 +45,7 @@ pub fn abandon(args: &AbandonArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return abandon_dry_run(args, ctx);
     }
-    let key_store = KeyStore::device_default()?;
+    let key_store = crate::keys::device_key_store()?;
     run_reshape(ctx, &key_store, args.force, |repo, store, idx, view| {
         compute_abandon(repo, store, idx, view, args, false)
     })

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::sync::OnceLock;
 
-use crate::cli_git_colocate::{git_ok, ok, ord_command};
+use crate::cli_git_colocate::{git_ok, ord_command};
 use crate::common::git::{git_stdin, git_text, init_git, RepoTemplate};
 use crate::common::{shared_keys, stdout, OrdHarness, TestDir};
 use crate::m9_support::{digest_diff, tree_digest};
@@ -23,9 +23,9 @@ fn colocated(name: &str) -> OrdHarness {
         .get_or_init(|| {
             RepoTemplate::sharing_keys("m9-inv-colocated-template", shared_keys(), |ord| {
                 init_git(ord, "false");
-                ok(ord_command(ord, &["init"]));
+                crate::common::git::ok_ord_in_process(ord, &["init"]);
                 fs::write(ord.work().join("app.txt"), b"one\n").unwrap();
-                ok(ord_command(ord, &["save", "-m", "one"]));
+                crate::common::git::ok_ord_in_process(ord, &["save", "-m", "one"]);
                 git_ok(ord, &["branch", "feature"]);
                 git_ok(ord, &["switch", "--quiet", "feature"]);
                 fs::write(ord.work().join("feature.txt"), b"f\n").unwrap();
@@ -40,7 +40,7 @@ fn colocated(name: &str) -> OrdHarness {
 fn inventory(ord: &OrdHarness, extra: &[&str]) -> Output {
     let mut args = vec!["rehearse", "inventory", "--json"];
     args.extend_from_slice(extra);
-    ord_command(ord, &args).output().unwrap()
+    crate::common::git::run_ord_in_process(ord, &args)
 }
 
 /// `(source, name, state)` of every candidate in a JSON listing.
@@ -176,7 +176,7 @@ fn m9_rehearse_inventory_reports_a_shallow_base_and_never_calls_it_available() {
             &work,
         ],
     );
-    ok(ord_command(&ord, &["init"]));
+    crate::common::git::ok_ord_in_process(&ord, &["init"]);
 
     let json = stdout(&inventory(&ord, &[]));
     let rows = rows(&json);
@@ -384,9 +384,9 @@ fn standalone(name: &str) -> OrdHarness {
     STANDALONE
         .get_or_init(|| {
             RepoTemplate::sharing_keys("m9-inv-standalone-template", shared_keys(), |ord| {
-                ok(ord_command(ord, &["init", "--no-git"]));
+                crate::common::git::ok_ord_in_process(ord, &["init", "--no-git"]);
                 fs::write(ord.work().join("a.txt"), b"a\n").unwrap();
-                ok(ord_command(ord, &["save", "-m", "a"]));
+                crate::common::git::ok_ord_in_process(ord, &["save", "-m", "a"]);
             })
         })
         .instantiate(name)
@@ -399,7 +399,7 @@ fn many(ord: &OrdHarness, count: usize, extra: &[&str]) -> String {
     let mut args = vec!["rehearse", "inventory", "--json"];
     args.extend(names.iter().map(String::as_str));
     args.extend_from_slice(extra);
-    let out = ord_command(ord, &args).output().unwrap();
+    let out = crate::common::git::run_ord_in_process(ord, &args);
     assert!(out.status.success(), "{out:?}");
     stdout(&out)
 }
@@ -494,10 +494,7 @@ fn m9_rehearse_inventory_leaves_the_working_tree_ord_directory_git_and_refs_unch
 
     let plain = standalone("m9-inv-readonly-standalone");
     let before = tree_digest(&plain.work());
-    ok(ord_command(
-        &plain,
-        &["rehearse", "inventory", "--candidate", "@-"],
-    ));
+    crate::common::git::ok_ord_in_process(&plain, &["rehearse", "inventory", "--candidate", "@-"]);
     assert_eq!(
         digest_diff(&before, &tree_digest(&plain.work())),
         Vec::<String>::new()

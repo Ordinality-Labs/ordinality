@@ -26,7 +26,6 @@ use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::Tree;
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::KeyStore;
 
 use super::log::print as print_stdout;
 use super::undo::working_copy_tree;
@@ -127,17 +126,20 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
             if args.json {
-                return print_stdout(&json::success(
-                    "verify",
-                    Json::Object(vec![
-                        ("status", Json::text("healthy")),
-                        ("repaired", Json::Bool(false)),
-                        ("summary", summary_json(&summary)),
-                    ]),
-                ));
+                return print_stdout(
+                    &json::success(
+                        "verify",
+                        Json::Object(vec![
+                            ("status", Json::text("healthy")),
+                            ("repaired", Json::Bool(false)),
+                            ("summary", summary_json(&summary)),
+                        ]),
+                    ),
+                    ctx,
+                );
             }
-            print_stdout("repository is already valid; nothing to repair\n")?;
-            print_stdout(&render_styled(&summary, ctx.presentation().style()))
+            print_stdout("repository is already valid; nothing to repair\n", ctx)?;
+            print_stdout(&render_styled(&summary, ctx.presentation().style()), ctx)
         }
         RepairDiagnosis::Unrepairable { position, reason } => Err(CliError::Verify {
             position,
@@ -152,6 +154,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
             last_valid_view,
         } => {
             let confirmed = confirm_repair(
+                ctx,
                 args.yes,
                 corrupt_position,
                 valid_ops,
@@ -165,27 +168,30 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
 
             let backup_dir = backup_dot_ord(&repo)?;
             truncate_oplog(&repo, valid_prefix_bytes)?;
-            sync_working_copy_to_view(&repo, &last_valid_view)?;
+            sync_working_copy_to_view(&repo, &last_valid_view, ctx)?;
 
             let verified = verify_repo_with_progress(&repo, args.local_trust_only, &mut |_| {})?;
             if args.json {
-                return print_stdout(&json::success(
-                    "verify",
-                    Json::Object(vec![
-                        ("status", Json::text("repaired")),
-                        ("repaired", Json::Bool(true)),
-                        ("corrupt_position", Json::Number(corrupt_position)),
-                        ("salvaged_operations", Json::Number(valid_ops)),
-                        ("valid_prefix_bytes", Json::Number(valid_prefix_bytes)),
-                        ("original_oplog_bytes", Json::Number(oplog_len)),
-                        ("last_valid_op", Json::text(last_valid_op.render())),
-                        (
-                            "backup_path",
-                            Json::text(escape(backup_dir.as_os_str().as_encoded_bytes())),
-                        ),
-                        ("summary", summary_json(&verified)),
-                    ]),
-                ));
+                return print_stdout(
+                    &json::success(
+                        "verify",
+                        Json::Object(vec![
+                            ("status", Json::text("repaired")),
+                            ("repaired", Json::Bool(true)),
+                            ("corrupt_position", Json::Number(corrupt_position)),
+                            ("salvaged_operations", Json::Number(valid_ops)),
+                            ("valid_prefix_bytes", Json::Number(valid_prefix_bytes)),
+                            ("original_oplog_bytes", Json::Number(oplog_len)),
+                            ("last_valid_op", Json::text(last_valid_op.render())),
+                            (
+                                "backup_path",
+                                Json::text(escape(backup_dir.as_os_str().as_encoded_bytes())),
+                            ),
+                            ("summary", summary_json(&verified)),
+                        ]),
+                    ),
+                    ctx,
+                );
             }
 
             let mut out = format!(
@@ -200,7 +206,7 @@ pub(crate) fn repair(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError
                 last_valid_op.render(),
             );
             out.push_str(&render_styled(&verified, ctx.presentation().style()));
-            print_stdout(&out)
+            print_stdout(&out, ctx)
         }
     }
 }
@@ -211,18 +217,21 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
     match diagnosis {
         RepairDiagnosis::Healthy(summary) => {
             if args.json {
-                return print_stdout(&json::success(
-                    "verify",
-                    Json::Object(vec![
-                        ("status", Json::text("healthy")),
-                        ("dry_run", Json::Bool(true)),
-                        ("salvageable", Json::Bool(false)),
-                        ("summary", summary_json(&summary)),
-                    ]),
-                ));
+                return print_stdout(
+                    &json::success(
+                        "verify",
+                        Json::Object(vec![
+                            ("status", Json::text("healthy")),
+                            ("dry_run", Json::Bool(true)),
+                            ("salvageable", Json::Bool(false)),
+                            ("summary", summary_json(&summary)),
+                        ]),
+                    ),
+                    ctx,
+                );
             }
-            print_stdout("repository is already valid; nothing to repair\n")?;
-            print_stdout(&render_styled(&summary, ctx.presentation().style()))
+            print_stdout("repository is already valid; nothing to repair\n", ctx)?;
+            print_stdout(&render_styled(&summary, ctx.presentation().style()), ctx)
         }
         RepairDiagnosis::Unrepairable { position, reason } => Err(CliError::Verify {
             position,
@@ -237,19 +246,22 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
             ..
         } => {
             if args.json {
-                return print_stdout(&json::success(
-                    "verify",
-                    Json::Object(vec![
-                        ("status", Json::text("salvageable")),
-                        ("dry_run", Json::Bool(true)),
-                        ("salvageable", Json::Bool(true)),
-                        ("corrupt_position", Json::Number(corrupt_position)),
-                        ("salvaged_operations", Json::Number(valid_ops)),
-                        ("valid_prefix_bytes", Json::Number(valid_prefix_bytes)),
-                        ("original_oplog_bytes", Json::Number(oplog_len)),
-                        ("last_valid_op", Json::text(last_valid_op.render())),
-                    ]),
-                ));
+                return print_stdout(
+                    &json::success(
+                        "verify",
+                        Json::Object(vec![
+                            ("status", Json::text("salvageable")),
+                            ("dry_run", Json::Bool(true)),
+                            ("salvageable", Json::Bool(true)),
+                            ("corrupt_position", Json::Number(corrupt_position)),
+                            ("salvaged_operations", Json::Number(valid_ops)),
+                            ("valid_prefix_bytes", Json::Number(valid_prefix_bytes)),
+                            ("original_oplog_bytes", Json::Number(oplog_len)),
+                            ("last_valid_op", Json::text(last_valid_op.render())),
+                        ]),
+                    ),
+                    ctx,
+                );
             }
             let out = format!(
                 "oplog corruption detected at operation {corrupt_position}\n\
@@ -258,12 +270,13 @@ fn repair_dry_run(args: &VerifyArgs, ctx: &RunContext) -> Result<(), CliError> {
                  dry-run: no changes made; run 'ord verify --repair --yes' to back up .ord, truncate .ord/oplog to {valid_prefix_bytes} bytes, re-sync the working copy, and re-verify\n",
                 last_valid_op.render(),
             );
-            print_stdout(&out)
+            print_stdout(&out, ctx)
         }
     }
 }
 
 fn confirm_repair(
+    ctx: &RunContext,
     yes: bool,
     corrupt_position: u64,
     valid_ops: u64,
@@ -274,13 +287,12 @@ fn confirm_repair(
     if yes {
         return Ok(true);
     }
-    if !io::stdin().is_terminal() {
+    if !(io::stdin().is_terminal() && ctx.stdout_is_terminal()) {
         return Err(CliError::NeedsYes);
     }
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    let stdout = io::stdout();
-    let mut output = stdout.lock();
+    let mut output = ctx.stdout_writer();
     let prompt = format!(
         "Repair will back up .ord, truncate .ord/oplog from {oplog_len} to {valid_prefix_bytes} bytes \
          (keeping {valid_ops} operations up to {}, discarding corrupt frame {corrupt_position} and later), \
@@ -411,7 +423,11 @@ fn truncate_oplog(repo: &Repo, valid_prefix_bytes: u64) -> Result<(), CliError> 
     Ok(())
 }
 
-fn sync_working_copy_to_view(repo: &Repo, target_view_id: &ObjectId) -> Result<(), CliError> {
+fn sync_working_copy_to_view(
+    repo: &Repo,
+    target_view_id: &ObjectId,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
     let target_view = load_view(repo.store(), target_view_id)?;
     let target_tree = working_copy_tree(repo, repo.store(), &target_view)?;
 
@@ -436,8 +452,9 @@ fn sync_working_copy_to_view(repo: &Repo, target_view_id: &ObjectId) -> Result<(
     };
 
     let mut idx = open_index_write(repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     checkout::begin(repo, &from_tree, &target_tree)?;
     let _ = checkout::checkout(repo, &mut idx, &signer, &from_tree, &target_tree)?;

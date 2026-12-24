@@ -215,15 +215,15 @@ pub(in crate::commands) fn render_preview(plans: &[Plan], style: Style) -> Strin
 /// anything else (including EOF) is a safe decline. Off a terminal only
 /// `--yes` authorizes the change.
 pub(in crate::commands) fn confirm(
+    ctx: &crate::commands::RunContext,
     yes: bool,
     diff_cache: &mut PlanDiffCache<'_>,
     style: Style,
 ) -> Result<bool, CliError> {
-    let terminal = io::stdin().is_terminal();
+    let terminal = io::stdin().is_terminal() && ctx.stdout_is_terminal();
     let stdin = io::stdin();
     let mut input = stdin.lock();
-    let stdout = io::stdout();
-    let mut output = stdout.lock();
+    let mut output = ctx.stdout_writer();
     confirm_in(&mut input, &mut output, terminal, yes, diff_cache, style)
 }
 
