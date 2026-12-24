@@ -5030,6 +5030,38 @@ elif "files" in payload:
         self.assertIn("cargo --version", win_install)
         self.assertIn("$LASTEXITCODE", win_install)
 
+    def test_ignore_and_spannercgignore_route_to_navigation_hygiene_without_rust(self) -> None:
+        sys.path.insert(0, str(ROOT / "scripts" / "automation"))
+        import run_tests
+
+        for path in (".ignore", ".spannercgignore"):
+            with self.subTest(path=path):
+                for mode in ("check", "codeql"):
+                    parsed = self.run_classify_stdin(
+                        f"{path}\n", mode=mode, include_metadata=True
+                    )
+                    self.assertEqual(parsed["rust"], "false")
+                    self.assertEqual(parsed["linux_rust"], "false")
+                    self.assertEqual(parsed["windows_rust"], "false")
+                    self.assertEqual(parsed["deps"], "false")
+                    self.assertEqual(parsed["automation"], "true")
+                    self.assertEqual(parsed["tier"], "automation")
+
+                selected = run_tests.select_modules_for_paths([path])
+                self.assertEqual(selected, ["test_agent_navigation_hygiene"])
+
+                graph_proc = subprocess.run(
+                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
+                    input=f"{path}\n",
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(
+                    parse_kv(graph_proc.stdout),
+                    {"fault": "false", "no_default": "false", "e5": "false"},
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

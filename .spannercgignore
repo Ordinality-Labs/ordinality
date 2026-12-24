@@ -1,0 +1,28 @@
+# Exclude large tracked non-code payloads from SpannerCG code-graph indexing.
+# Mirrors all patterns from .ignore (enforced by scripts/automation/test_agent_navigation_hygiene.py)
+# plus SpannerCG-only non-code exclusions below.
+# These files remain tracked in Git.
+docs/m7/wire-vectors/manifest.json
+docs/m4/df09-vectors/manifest.json
+docs/m4/approved-wire-table.json
+docs/m5/proof-fixtures/**
+docs/m7/roster-transition-vectors/**
+docs/m8/compatibility-vectors/manifest.json
+docs/m8/compatibility-manifest.json
+docs/m8/case-fragments/**
+docs/m7/qualification-case-manifest.json
+docs/m9/corpus/**
+crates/pqvcs-kernel/vectors/**
+Cargo.lock
+sidecars/sentry-telemetry/Cargo.lock
+infra/pulumi/package-lock.json
+
+# Generated JSON and TOML audit, registry, and schema payloads (mirrored from .ignore).
+docs/**/*.json
+artifacts/**/*.schema.json
+supply-chain/approved-graph.toml
+
+# SpannerCG-only non-code exclusions (evidence logs, exit codes, and static badges).
+docs/m8/audit-wire-evidence/*.log
+docs/m8/audit-wire-evidence/*.exit
+.github/badges/**
