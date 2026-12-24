@@ -14,6 +14,12 @@ CANONICAL_RUST_CACHE_SHARED_KEY = (
     "cargo-registry-${{ runner.os }}-${{ runner.arch }}-"
     "${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}"
 )
+CARGO_REGISTRY_CACHE_ACTION = "./actions/cargo-registry-cache"
+CARGO_REGISTRY_CACHE_ACTION_FILE = "actions/cargo-registry-cache/action.yml"
+ALLOWED_DIRECT_RUST_CACHE_FILES = (
+    CARGO_REGISTRY_CACHE_ACTION_FILE,
+    ".github/workflows/codeql.yml",
+)
 EXPECTED_ACTIONS_CACHE_SHA = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
 EXPECTED_ACTIONS_CACHE_VERSION = "v6.1.0"
 
@@ -218,6 +224,11 @@ def validate_cache_steps(rel_path: str, text: str) -> list[str]:
         label = f"{rel_path}:{step.line_no}" + (f" ({step.name})" if step.name else "")
 
         if uses_ref.startswith("Swatinem/rust-cache"):
+            if rel_path not in ALLOWED_DIRECT_RUST_CACHE_FILES:
+                violations.append(
+                    f"{label}: direct Swatinem/rust-cache usage is disallowed; "
+                    f"use {CARGO_REGISTRY_CACHE_ACTION} instead"
+                )
             shared_key = step.with_inputs.get("shared-key")
             if shared_key != CANONICAL_RUST_CACHE_SHARED_KEY:
                 violations.append(
@@ -241,12 +252,28 @@ def validate_cache_steps(rel_path: str, text: str) -> list[str]:
                     f"{label}: Swatinem/rust-cache must not override workspaces "
                     f"(found {step.with_inputs['workspaces']!r})"
                 )
+            if rel_path == CARGO_REGISTRY_CACHE_ACTION_FILE:
+                save_if = step.with_inputs.get("save-if")
+                if save_if != "${{ inputs.save }}":
+                    violations.append(
+                        f"{label}: {CARGO_REGISTRY_CACHE_ACTION_FILE} must set "
+                        f"save-if: ${{{{ inputs.save }}}}, got {save_if!r}"
+                    )
             if rel_path in SECONDARY_READONLY_RUST_CACHE_FILES:
                 save_if = step.with_inputs.get("save-if")
                 if save_if != "false":
                     violations.append(
                         f"{label}: secondary workflow Swatinem/rust-cache must set "
                         f"save-if: false, got {save_if!r}"
+                    )
+
+        if uses_ref == CARGO_REGISTRY_CACHE_ACTION:
+            if rel_path in SECONDARY_READONLY_RUST_CACHE_FILES:
+                save_input = step.with_inputs.get("save")
+                if save_input is not None and save_input != "false":
+                    violations.append(
+                        f"{label}: secondary workflow {CARGO_REGISTRY_CACHE_ACTION} must stay "
+                        f"read-only (omit save or set save: false), got {save_input!r}"
                     )
 
         if re.match(r"^actions/cache(?:/(?:restore|save))?@", uses_ref):
@@ -265,7 +292,104 @@ def validate_cache_steps(rel_path: str, text: str) -> list[str]:
     return violations
 
 
+def assert_cargo_registry_cache_contract(test_case: unittest.TestCase) -> None:
+    """Verify actions/cargo-registry-cache/action.yml and all 8 consumer call sites."""
+    action_path = ROOT / "actions" / "cargo-registry-cache" / "action.yml"
+    action_text = action_path.read_text(encoding="utf-8")
+
+    test_case.assertIn("using: composite", action_text)
+    test_case.assertRegex(
+        action_text,
+        r"(?ms)^inputs:\n\s+save:\n(?:.*\n)*?\s+required:\s*false\n\s+default:\s*[\"']false[\"']",
+    )
+    test_case.assertIn("if: runner.environment == 'github-hosted'", action_text)
+    test_case.assertRegex(action_text, r"uses:\s*Swatinem/rust-cache@[0-9a-f]{40}\b")
+    test_case.assertIn("cache-targets: false", action_text)
+    test_case.assertIn("add-rust-environment-hash-key: false", action_text)
+    test_case.assertIn(f"shared-key: {CANONICAL_RUST_CACHE_SHARED_KEY}", action_text)
+    test_case.assertIn("save-if: ${{ inputs.save }}", action_text)
+
+    allowed_direct = set(ALLOWED_DIRECT_RUST_CACHE_FILES)
+    shared_action_counts: dict[str, int] = {}
+    texts_by_rel: dict[str, str] = {}
+    for yaml_path in iter_workflow_and_action_files():
+        rel = yaml_path.relative_to(ROOT).as_posix()
+        text = yaml_path.read_text(encoding="utf-8")
+        texts_by_rel[rel] = text
+        if rel not in allowed_direct:
+            test_case.assertNotIn(
+                "Swatinem/rust-cache",
+                text,
+                f"{rel} bypasses {CARGO_REGISTRY_CACHE_ACTION} by calling Swatinem/rust-cache directly",
+            )
+        count = len(re.findall(r"uses:\s*\./actions/cargo-registry-cache\b", text))
+        if count:
+            shared_action_counts[rel] = count
+
+    test_case.assertEqual(
+        shared_action_counts,
+        {
+            ".github/workflows/check.yml": 4,
+            ".github/workflows/repro.yml": 1,
+            ".github/workflows/nightly.yml": 1,
+            ".github/workflows/bencher.yml": 1,
+            "actions/compare-repro-records/action.yml": 1,
+        },
+    )
+
+    check_text = texts_by_rel[".github/workflows/check.yml"]
+    save_producers = {"linux_static", "macos"}
+    readonly_consumers = {
+        "linux_build",
+        "linux_secondary",
+    }
+    for job_name in sorted(save_producers | readonly_consumers):
+        with test_case.subTest(check_job=job_name):
+            job_match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                check_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            test_case.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
+            assert job_match is not None
+            step_match = re.search(
+                r"      - name: Cache Cargo registry and tools\n(.*?)(?=      - |\Z)",
+                job_match.group(1),
+                flags=re.DOTALL,
+            )
+            test_case.assertIsNotNone(step_match, f"missing cargo-registry-cache step in {job_name}")
+            assert step_match is not None
+            step_body = step_match.group(1)
+            test_case.assertIn(f"uses: {CARGO_REGISTRY_CACHE_ACTION}", step_body)
+            if job_name in save_producers:
+                test_case.assertIn(
+                    "save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+                    step_body,
+                )
+            else:
+                test_case.assertNotIn("save:", step_body)
+
+    compare_action = texts_by_rel["actions/compare-repro-records/action.yml"]
+    test_case.assertIn(
+        "    - name: Restore Cargo registry cache\n"
+        "      if: steps.firewall_cache.outputs.cache-hit != 'true'\n"
+        f"      uses: {CARGO_REGISTRY_CACHE_ACTION}",
+        compare_action,
+    )
+
+    for wf_rel in (".github/workflows/repro.yml", ".github/workflows/bencher.yml"):
+        wf_text = texts_by_rel[wf_rel]
+        test_case.assertEqual(
+            wf_text.count("'actions/cargo-registry-cache/**'"),
+            2,
+            f"{wf_rel} must list 'actions/cargo-registry-cache/**' in both push.paths and pull_request.paths",
+        )
+
+
 class WorkflowCacheKeysTest(unittest.TestCase):
+    def test_cargo_registry_cache_action_and_consumer_contract(self) -> None:
+        assert_cargo_registry_cache_contract(self)
+
     def test_all_workflows_and_actions_use_canonical_rust_cache_and_actions_cache_v6_1_0(
         self,
     ) -> None:
@@ -273,6 +397,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         self.assertTrue(yaml_files, "expected workflow/action YAML files to scan")
 
         rust_cache_steps = 0
+        cargo_registry_cache_steps = 0
         actions_cache_steps = 0
         all_violations: list[str] = []
 
@@ -285,11 +410,18 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 uses_ref = strip_yaml_scalar(step.uses_raw)
                 if uses_ref.startswith("Swatinem/rust-cache"):
                     rust_cache_steps += 1
+                if uses_ref == CARGO_REGISTRY_CACHE_ACTION:
+                    cargo_registry_cache_steps += 1
                 if re.match(r"^actions/cache(?:/(?:restore|save))?@", uses_ref):
                     actions_cache_steps += 1
             all_violations.extend(validate_cache_steps(rel_path, text))
 
-        self.assertGreaterEqual(rust_cache_steps, 9, "expected Swatinem/rust-cache steps across repo")
+        self.assertGreaterEqual(rust_cache_steps, 2, "expected Swatinem/rust-cache steps across repo")
+        self.assertGreaterEqual(
+            cargo_registry_cache_steps,
+            8,
+            "expected ./actions/cargo-registry-cache steps across repo",
+        )
         self.assertGreaterEqual(actions_cache_steps, 30, "expected actions/cache steps across repo")
         self.assertEqual(all_violations, [], "\n".join(all_violations))
 
@@ -308,6 +440,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                 assert job_match is not None
                 job_body = job_match.group(1)
                 self.assertNotIn("Swatinem/rust-cache", job_body)
+                self.assertNotIn(CARGO_REGISTRY_CACHE_ACTION, job_body)
                 steps = extract_steps(job_body)
                 restore_steps = [
                     s for s in steps if s.name == "Restore packed Cargo registry cache"
@@ -336,6 +469,57 @@ class WorkflowCacheKeysTest(unittest.TestCase):
                     self.assertNotIn("~/.cargo/registry/src", save_path)
                 else:
                     self.assertEqual(save_steps, [], f"{job_name} must not save packed registry cache")
+
+    def test_secondary_and_windows_jobs_cache_nextest_precompute_list_and_gate_build_cache_save(
+        self,
+    ) -> None:
+        check_path = ROOT / ".github" / "workflows" / "check.yml"
+        workflow_text = check_path.read_text(encoding="utf-8")
+
+        def job_body(job_name: str) -> str:
+            match = re.search(
+                rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
+                workflow_text,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            self.assertIsNotNone(match, f"missing job {job_name} in check.yml")
+            assert match is not None
+            return match.group(1)
+
+        for job_name in ("linux_secondary", "windows_secondary", "windows_static"):
+            with self.subTest(nextest_cache_job=job_name):
+                body = job_body(job_name)
+                cache_pos = body.find("- name: Cache cargo-nextest")
+                check_pos = body.find("- name: Check preinstalled cargo-nextest")
+                self.assertGreater(cache_pos, -1)
+                self.assertGreater(check_pos, cache_pos)
+                self.assertIn("path: ~/.cargo/bin/cargo-nextest*", body)
+                self.assertIn(
+                    "key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-0.9.152",
+                    body,
+                )
+
+        windows_build = job_body("windows_build")
+        self.assertIn(
+            '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
+            windows_build,
+        )
+        self.assertIn("${{ runner.temp }}/windows-nextest-list.json", windows_build)
+        self.assertIn("id: prune_target_cache", windows_build)
+        self.assertIn(
+            "hashFiles('scripts/prune-target-cache.py', 'scripts/prune_target_cache_units.py')",
+            windows_build,
+        )
+        self.assertIn(
+            "steps.prune_target_cache.outputs.should_save == 'true'",
+            windows_build,
+        )
+
+        windows_shard = job_body("windows_shard")
+        self.assertIn(
+            '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
+            windows_shard,
+        )
 
     def test_codeql_prunes_rust_target_cache_and_hashes_prune_script(self) -> None:
         codeql_path = ROOT / ".github" / "workflows" / "codeql.yml"
@@ -434,6 +618,10 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             "            .\n"
             "            sidecars/sentry-telemetry\n"
             "          save-if: true\n"
+            "      - name: Bad shared action save\n"
+            "        uses: ./actions/cargo-registry-cache\n"
+            "        with:\n"
+            "          save: true\n"
             "      - name: Old actions/cache\n"
             "        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0\n"
             "        with:\n"
@@ -442,11 +630,13 @@ class WorkflowCacheKeysTest(unittest.TestCase):
         )
         violations = validate_cache_steps(".github/workflows/bencher.yml", drifted_yaml)
         joined = "\n".join(violations)
+        self.assertIn("direct Swatinem/rust-cache usage is disallowed", joined)
         self.assertIn("shared-key must be", joined)
         self.assertIn("add-rust-environment-hash-key: false", joined)
         self.assertIn("cache-targets: false", joined)
         self.assertIn("must not override workspaces", joined)
         self.assertIn("save-if: false", joined)
+        self.assertIn("must stay read-only", joined)
         self.assertIn(EXPECTED_ACTIONS_CACHE_SHA, joined)
 
 

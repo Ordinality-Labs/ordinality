@@ -179,11 +179,13 @@ policy may require warrants for all automated actors without changing the
 human path.
 
 **R22. Agent ergonomics.** `ord agent` shall continue to create the existing
-run-scoped Delegation and environment. The first proof-producing save in that
-run shall derive an exact path/result warrant through the local Device_Key,
-store it as an ordinary content-addressed object, and attach it automatically.
-An agent should not need to manage a private key file or copy a signature by
-hand.
+run-scoped Delegation and environment. Outside the active agent run, the
+delegating device issues an exact path/result warrant through the local
+Device_Key via `ord proof warrant` without allowing the agent to mint or
+broaden a warrant; inside the run, `ord proof create --warrant <PATH>`
+verifies the device-signed warrant, stores it as an ordinary content-addressed
+object, and attaches it to the proof. An agent should not need to manage a
+private key file or copy a signature by hand.
 
 ## 4. Git-first workflow requirements
 
