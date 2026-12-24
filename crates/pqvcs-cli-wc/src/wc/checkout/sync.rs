@@ -14,6 +14,7 @@ use std::collections::{HashMap, VecDeque};
 #[cfg(any(unix, test))]
 use std::fs;
 use std::fs::File;
+#[cfg(any(unix, test))]
 use std::io;
 #[cfg(target_os = "linux")]
 use std::path::Path;

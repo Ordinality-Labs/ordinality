@@ -101,8 +101,9 @@ fn regular_file_unlinks_skip_dir_cache_invalidation() {
 #[test]
 fn non_unix_flush_dirty_dirs_records_log_without_spawning_sync_pool_workers() {
     let mut f = setup();
-    fs::create_dir_all(root(&f).join("a")).unwrap();
-    fs::create_dir_all(root(&f).join("b")).unwrap();
+    let wc_root = root(&f);
+    fs::create_dir_all(wc_root.join("a")).unwrap();
+    fs::create_dir_all(wc_root.join("b")).unwrap();
     let from = current_tree(&f);
     let parent = f.idx.ops()[0].output_view.clone();
     let cache = TreeCache::new(f.repo.store());
@@ -120,16 +121,16 @@ fn non_unix_flush_dirty_dirs_records_log_without_spawning_sync_pool_workers() {
         None,
     )
     .unwrap();
-    ctx.dirty_dirs.insert(root(&f).join("a"));
-    ctx.dirty_dirs.insert(root(&f).join("b"));
-    ctx.dirty_dirs.insert(root(&f).join("missing"));
+    ctx.dirty_dirs.insert(wc_root.join("a"));
+    ctx.dirty_dirs.insert(wc_root.join("b"));
+    ctx.dirty_dirs.insert(wc_root.join("missing"));
 
     pqvcs_cli_core::repo::dir_flush_log::take();
     ctx.flush_dirty_dirs().unwrap();
     let flushed = pqvcs_cli_core::repo::dir_flush_log::take();
     assert_eq!(flushed.len(), 2);
-    assert!(flushed.contains(&root(&f).join("a")));
-    assert!(flushed.contains(&root(&f).join("b")));
+    assert!(flushed.contains(&wc_root.join("a")));
+    assert!(flushed.contains(&wc_root.join("b")));
     assert!(
         ctx.sync_pool.workers.is_empty(),
         "non-Unix flush_dirty_dirs must not spawn SyncPool workers"
@@ -277,12 +278,13 @@ fn windows_settled_prepass_and_step4_reuse_and_fallbacks() {
     let to6 = tree_of(&f, &map6);
     let r6 = go(&mut f, &to6);
     assert!(
-        r6.pending
+        with_reasons(&f, &r6.pending)
             .iter()
             .any(|(p, reason)| p == b"ro.txt" && reason == state::reason::READ_ONLY),
         "read-only file must remain pending with READ_ONLY: {r6:?}"
     );
     let mut perms = fs::metadata(&ro_path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(false);
     fs::set_permissions(&ro_path, perms).unwrap();
 
