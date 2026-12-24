@@ -67,10 +67,9 @@ pub(super) fn write_run_metadata(
     let run_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let bytes = encode_run_metadata(meta);
 
-    let (temp_path, mut temp_file) = temp_name::create_temp_file(run_dir, |suffix| {
-        format!("{RUN_METADATA_FILE}.tmp-{suffix}")
-    })
-    .map_err(|(p, source)| CliError::Io { path: p, source })?;
+    let (temp_path, mut temp_file) =
+        temp_name::create_prefixed_temp_file(run_dir, temp_name::RUN_METADATA_TEMP_PREFIX)
+            .map_err(|(p, source)| CliError::Io { path: p, source })?;
 
     let write_res = temp_file
         .write_all(&bytes)

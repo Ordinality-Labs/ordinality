@@ -14,6 +14,89 @@ const MAX_RETRIES: u32 = 64;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Prefix for abandoned repository initialization staging directories at `<root>/.ord-init-*`.
+pub const INIT_DIR_PREFIX: &str = ".ord-init-";
+/// Prefix for atomic `.ord/wc-state` staging files.
+pub const WC_STATE_TEMP_PREFIX: &str = "wc-state.tmp-";
+/// Prefix for atomic `.ord/wc-state.journal` staging files.
+pub const WC_STATE_JOURNAL_TEMP_PREFIX: &str = "wc-state.journal.tmp-";
+/// Prefix for atomic `.ord/config` staging files.
+pub const CONFIG_TEMP_PREFIX: &str = "config.tmp-";
+/// Prefix for atomic `.ord/checkout-pending` staging files.
+pub const CHECKOUT_PENDING_TEMP_PREFIX: &str = "checkout-pending.tmp-";
+/// Prefix for atomic `.ord/preferences` (and user preferences) staging files.
+pub const PREFERENCES_TEMP_PREFIX: &str = "preferences.tmp-";
+/// Prefix for atomic `.ord/hosted-enrollment` staging files.
+pub const HOSTED_ENROLLMENT_TEMP_PREFIX: &str = "hosted-enrollment.tmp-";
+/// Prefix for atomic `.ord/git/export-pending` staging files.
+pub const GIT_EXPORT_PENDING_TEMP_PREFIX: &str = "export-pending.tmp-";
+/// Prefix for atomic `.ord/git/mapping-cache` staging files.
+pub const GIT_MAPPING_CACHE_TEMP_PREFIX: &str = "mapping-cache.tmp-";
+/// Prefix for atomic `.ord/runs/<run_id>/metadata` staging files.
+pub const RUN_METADATA_TEMP_PREFIX: &str = "metadata.tmp-";
+
+/// Directory scope inside `.ord/` where a registered temporary-file pattern lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoTempScope {
+    /// Directly inside `.ord/`.
+    RepoRoot,
+    /// Directly inside `.ord/<subdir>/`.
+    Subdir(&'static str),
+    /// Directly inside each immediate child directory of `.ord/<parent>/`
+    /// (for example `.ord/runs/<run_id>/`).
+    ChildDirsOf(&'static str),
+}
+
+/// A registered repository-private temporary-file pattern swept by `ord gc`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepoTempPattern {
+    /// Where inside `.ord/` matching files may appear.
+    pub scope: RepoTempScope,
+    /// Filename prefix identifying orphaned temporary files.
+    pub prefix: &'static str,
+}
+
+/// Single registry of repository-private temporary-file patterns inside `.ord/`
+/// (outside `.ord/objects/`, which is managed by `FsStore`).
+pub const REPO_TEMP_PATTERNS: &[RepoTempPattern] = &[
+    RepoTempPattern {
+        scope: RepoTempScope::RepoRoot,
+        prefix: WC_STATE_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::RepoRoot,
+        prefix: WC_STATE_JOURNAL_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::RepoRoot,
+        prefix: CONFIG_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::RepoRoot,
+        prefix: CHECKOUT_PENDING_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::RepoRoot,
+        prefix: PREFERENCES_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::RepoRoot,
+        prefix: HOSTED_ENROLLMENT_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::Subdir("git"),
+        prefix: GIT_EXPORT_PENDING_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::Subdir("git"),
+        prefix: GIT_MAPPING_CACHE_TEMP_PREFIX,
+    },
+    RepoTempPattern {
+        scope: RepoTempScope::ChildDirsOf("runs"),
+        prefix: RUN_METADATA_TEMP_PREFIX,
+    },
+];
+
 /// Returns a process-unique monotonic suffix (`<pid>-<counter>`).
 pub fn next_suffix() -> String {
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -46,6 +129,15 @@ pub fn create_temp_file(
     make_name: impl Fn(&str) -> String,
 ) -> Result<(PathBuf, File), (PathBuf, io::Error)> {
     create_temp_file_with(dir, next_suffix, make_name).map(|(path, file, _)| (path, file))
+}
+
+/// Creates a new temporary file in `dir` named `<prefix><suffix>` via
+/// `File::create_new`, retrying on `ErrorKind::AlreadyExists`.
+pub fn create_prefixed_temp_file(
+    dir: &Path,
+    prefix: &str,
+) -> Result<(PathBuf, File), (PathBuf, io::Error)> {
+    create_temp_file(dir, |suffix| format!("{prefix}{suffix}"))
 }
 
 /// Creates a new temporary file in `dir` via `File::create_new` using lowercase
@@ -87,6 +179,12 @@ pub fn create_temp_dir(
     make_name: impl Fn(&str) -> String,
 ) -> Result<PathBuf, (PathBuf, io::Error)> {
     create_temp_dir_with(dir, next_suffix, make_name)
+}
+
+/// Creates a new temporary directory in `dir` named `<prefix><suffix>` via
+/// `fs::create_dir`, retrying on `ErrorKind::AlreadyExists`.
+pub fn create_prefixed_temp_dir(dir: &Path, prefix: &str) -> Result<PathBuf, (PathBuf, io::Error)> {
+    create_temp_dir(dir, |suffix| format!("{prefix}{suffix}"))
 }
 
 fn create_temp_dir_with(
@@ -162,5 +260,45 @@ mod tests {
         .unwrap();
         assert_eq!(path, dir.0.join(".ord-init-fresh"));
         assert!(path.is_dir());
+    }
+
+    #[test]
+    fn prefixed_helpers_and_registry_cover_all_repo_temp_patterns() {
+        let dir = TestDir::new();
+        let (file_path, file) =
+            create_prefixed_temp_file(&dir.0, CHECKOUT_PENDING_TEMP_PREFIX).unwrap();
+        drop(file);
+        assert!(file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(CHECKOUT_PENDING_TEMP_PREFIX)));
+        assert!(file_path.is_file());
+
+        let init_dir = create_prefixed_temp_dir(&dir.0, INIT_DIR_PREFIX).unwrap();
+        assert!(init_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(INIT_DIR_PREFIX)));
+        assert!(init_dir.is_dir());
+
+        let expected = [
+            (RepoTempScope::RepoRoot, WC_STATE_TEMP_PREFIX),
+            (RepoTempScope::RepoRoot, WC_STATE_JOURNAL_TEMP_PREFIX),
+            (RepoTempScope::RepoRoot, CONFIG_TEMP_PREFIX),
+            (RepoTempScope::RepoRoot, CHECKOUT_PENDING_TEMP_PREFIX),
+            (RepoTempScope::RepoRoot, PREFERENCES_TEMP_PREFIX),
+            (RepoTempScope::RepoRoot, HOSTED_ENROLLMENT_TEMP_PREFIX),
+            (RepoTempScope::Subdir("git"), GIT_EXPORT_PENDING_TEMP_PREFIX),
+            (RepoTempScope::Subdir("git"), GIT_MAPPING_CACHE_TEMP_PREFIX),
+            (RepoTempScope::ChildDirsOf("runs"), RUN_METADATA_TEMP_PREFIX),
+        ];
+        for (scope, prefix) in expected {
+            assert!(
+                REPO_TEMP_PATTERNS
+                    .iter()
+                    .any(|p| p.scope == scope && p.prefix == prefix),
+                "missing pattern ({scope:?}, {prefix})"
+            );
+        }
     }
 }

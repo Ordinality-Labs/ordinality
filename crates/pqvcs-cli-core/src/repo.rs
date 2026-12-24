@@ -27,8 +27,6 @@ use crate::wc::portable::{NameFolding, Normalization};
 
 /// The repository directory's name (`Repo_Dir`).
 const REPO_DIR: &str = ".ord";
-/// Prefix of the temporary directory `init` builds in.
-const INIT_PREFIX: &str = ".ord-init-";
 /// The only `format` value this build knows.
 const FORMAT: u64 = 1;
 /// `max_new_file_size` when `ord init` writes the config (Requirement 6.2).
@@ -680,7 +678,7 @@ impl Repo {
 
 /// Creates a unique sibling temporary file in `.ord` for atomic config writes.
 fn make_config_temp(repo_dir: &Path) -> Result<(PathBuf, File), CliError> {
-    temp_name::create_temp_file(repo_dir, |suffix| format!("config.tmp-{suffix}"))
+    temp_name::create_prefixed_temp_file(repo_dir, temp_name::CONFIG_TEMP_PREFIX)
         .map_err(|(path, source)| io_err(&path, source))
 }
 
@@ -1341,7 +1339,7 @@ fn unclaim(target: &Path) {
 
 /// Creates a new `.ord-init-<suffix>` directory in `root`, never reusing one.
 fn make_init_dir(root: &Path) -> Result<PathBuf, CliError> {
-    temp_name::create_temp_dir(root, |suffix| format!("{INIT_PREFIX}{suffix}"))
+    temp_name::create_prefixed_temp_dir(root, temp_name::INIT_DIR_PREFIX)
         .map_err(|(path, source)| io_err(&path, source))
 }
 

@@ -36,6 +36,7 @@ use pqvcs_cli_core::display::escape;
 use pqvcs_cli_core::keys::SignerProvider;
 use pqvcs_cli_core::ops::{record, OpIndex};
 use pqvcs_cli_core::repo::{flush_dir, Repo};
+use pqvcs_cli_core::temp_name;
 use pqvcs_cli_core::wc::state::{PathState, WcState};
 use pqvcs_cli_core::wc::RESCUE_DESCRIPTION;
 use pqvcs_cli_core::CliError;
@@ -220,11 +221,13 @@ fn write_marker(repo: &Repo, marker: &Marker) -> Result<(), CliError> {
         }
     }
 
-    let temp = parent.join(format!("export-pending.tmp-{}", std::process::id()));
-    let written = fs::File::create(&temp).and_then(|mut file| {
-        file.write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
-    });
+    let (temp, mut file) =
+        temp_name::create_prefixed_temp_file(parent, temp_name::GIT_EXPORT_PENDING_TEMP_PREFIX)
+            .map_err(|(err_path, source)| io_err(&err_path, source))?;
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| file.sync_all());
+    drop(file);
     if let Err(source) = written {
         let _ = fs::remove_file(&temp);
         return Err(io_err(&temp, source));

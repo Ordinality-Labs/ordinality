@@ -427,7 +427,7 @@ impl WcState {
         let base_crc32c = pqvcs_kernel::crc32c(&bytes);
         let target = dir.join(FILE_NAME);
         let (temp, mut file) =
-            temp_name::create_temp_file(dir, |suffix| format!("{FILE_NAME}.tmp-{suffix}"))
+            temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_TEMP_PREFIX)
                 .map_err(|(path, source)| io_err(&path, source))?;
         let written = file.write_all(&bytes).and_then(|()| file.sync_all());
         drop(file);
@@ -508,7 +508,7 @@ impl WcState {
         // temp file, sync, atomically rename, and flush `.ord`.
         let header = encode_header(meta.base_len, meta.base_written_ms, meta.base_crc32c);
         let (temp, mut file) =
-            temp_name::create_temp_file(dir, |suffix| format!("{JOURNAL_FILE_NAME}.tmp-{suffix}"))
+            temp_name::create_prefixed_temp_file(dir, temp_name::WC_STATE_JOURNAL_TEMP_PREFIX)
                 .map_err(|(path, source)| io_err(&path, source))?;
         let written = file
             .write_all(&header)

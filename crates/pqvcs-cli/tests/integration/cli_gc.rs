@@ -497,3 +497,238 @@ fn gc_fails_cleanly_when_referenced_chunk_is_missing_without_deleting_anything()
         "failed gc must not delete any loose objects"
     );
 }
+
+#[test]
+fn gc_cleans_all_registered_temp_files_and_abandoned_init_dirs_with_dry_run_parity() {
+    let ord = OrdHarness::new("gc-all-registered-temps");
+    assert_ok(&ord.run(["init", "--no-git"]), "init");
+    fs::write(ord.work().join("tracked.txt"), b"tracked content\n").unwrap();
+    assert_ok(&ord.run(["save", "-m", "initial"]), "save");
+
+    let ord_dir = ord.work().join(".ord");
+    let git_dir = ord_dir.join("git");
+    let run_dir = ord_dir.join("runs/00112233445566778899aabbccddeeff");
+    fs::create_dir_all(&git_dir).unwrap();
+    fs::create_dir_all(&run_dir).unwrap();
+
+    // Live metadata files that `ord gc` must preserve untouched.
+    let live_files = [
+        ord_dir.join("preferences"),
+        ord_dir.join("hosted-enrollment"),
+        git_dir.join("mapping-cache"),
+        run_dir.join("metadata"),
+    ];
+    for path in &live_files {
+        fs::write(path, b"live-metadata").unwrap();
+    }
+
+    // Simulated crash temp files for all registered `.ord/` patterns.
+    let crash_temps = [
+        ord_dir.join("wc-state.tmp-999-1"),
+        ord_dir.join("wc-state.journal.tmp-999-2"),
+        ord_dir.join("config.tmp-999-3"),
+        ord_dir.join("checkout-pending.tmp-999-4"),
+        ord_dir.join("preferences.tmp-999-5"),
+        ord_dir.join("hosted-enrollment.tmp-999-6"),
+        git_dir.join("export-pending.tmp-999-7"),
+        git_dir.join("mapping-cache.tmp-999-8"),
+        run_dir.join("metadata.tmp-999-9"),
+    ];
+    let mut expected_temp_bytes: u64 = 0;
+    for (idx, path) in crash_temps.iter().enumerate() {
+        let payload = format!("crash-temp-{idx}");
+        fs::write(path, payload.as_bytes()).unwrap();
+        expected_temp_bytes += payload.len() as u64;
+    }
+
+    // Abandoned `<root>/.ord-init-*` staging directories (non-empty and empty).
+    let abandoned_init_1 = ord.work().join(".ord-init-999-1");
+    let abandoned_init_nested = abandoned_init_1.join("objects");
+    fs::create_dir_all(&abandoned_init_nested).unwrap();
+    let init_file_1 = b"staged-config";
+    let init_file_2 = b"staged-object-bytes";
+    fs::write(abandoned_init_1.join("config"), init_file_1).unwrap();
+    fs::write(abandoned_init_nested.join("partial"), init_file_2).unwrap();
+    expected_temp_bytes += (init_file_1.len() + init_file_2.len()) as u64;
+
+    let abandoned_init_2 = ord.work().join(".ord-init-999-2");
+    fs::create_dir_all(&abandoned_init_2).unwrap();
+
+    #[cfg(unix)]
+    let (external_dir, external_sentinel, init_symlink, config_temp_symlink) = {
+        use std::os::unix::fs::symlink;
+        let external_dir = ord.work().parent().unwrap().join("external-symlink-target");
+        fs::create_dir_all(&external_dir).unwrap();
+        let external_sentinel = external_dir.join("keep-me.txt");
+        fs::write(&external_sentinel, b"do not follow symlinks").unwrap();
+
+        let init_symlink = ord.work().join(".ord-init-symlink");
+        symlink(&external_dir, &init_symlink).unwrap();
+        symlink(&external_dir, abandoned_init_1.join("escape-link")).unwrap();
+
+        let config_temp_symlink = ord_dir.join("config.tmp-symlink");
+        symlink(ord_dir.join("config"), &config_temp_symlink).unwrap();
+        (
+            external_dir,
+            external_sentinel,
+            init_symlink,
+            config_temp_symlink,
+        )
+    };
+
+    let ord_before = snapshot_tree(&ord_dir);
+
+    // Dry-run must work under LockMode::Read and report exact temp counts/bytes.
+    {
+        let _read_lock = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        let dry_json = ord.run(["gc", "--dry-run", "--json"]);
+        assert_ok(&dry_json, "gc --dry-run --json");
+        let stdout = String::from_utf8(dry_json.stdout).unwrap();
+        assert!(stdout.contains("\"dry_run\":true"), "{stdout}");
+        assert!(stdout.contains("\"temp_files_removed\":9"), "{stdout}");
+        assert!(stdout.contains("\"temp_dirs_removed\":2"), "{stdout}");
+        assert!(
+            stdout.contains(&format!("\"temp_bytes_removed\":{expected_temp_bytes}")),
+            "{stdout}"
+        );
+
+        let dry_human = ord.run(["gc", "--dry-run"]);
+        assert_ok(&dry_human, "gc --dry-run");
+        let human = String::from_utf8(dry_human.stdout).unwrap();
+        assert!(
+            human.contains("9 temp files, 2 temp dirs"),
+            "unexpected dry-run output: {human}"
+        );
+    }
+
+    // Dry-run must not modify any file or abandoned init dir.
+    assert_eq!(ord_before, snapshot_tree(&ord_dir));
+    assert!(abandoned_init_1.is_dir());
+    assert!(abandoned_init_2.is_dir());
+
+    // Real GC must remove all 9 temp files and both real `.ord-init-*` dirs.
+    let gc_json = ord.run(["gc", "--json"]);
+    assert_ok(&gc_json, "gc --json");
+    let stdout = String::from_utf8(gc_json.stdout).unwrap();
+    assert!(stdout.contains("\"dry_run\":false"), "{stdout}");
+    assert!(stdout.contains("\"temp_files_removed\":9"), "{stdout}");
+    assert!(stdout.contains("\"temp_dirs_removed\":2"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("\"temp_bytes_removed\":{expected_temp_bytes}")),
+        "{stdout}"
+    );
+
+    for path in &crash_temps {
+        assert!(
+            !path.exists(),
+            "temp file should be removed: {}",
+            path.display()
+        );
+    }
+    assert!(!abandoned_init_1.exists(), "abandoned init dir 1 removed");
+    assert!(!abandoned_init_2.exists(), "abandoned init dir 2 removed");
+
+    for path in &live_files {
+        assert_eq!(
+            fs::read(path).unwrap(),
+            b"live-metadata",
+            "live metadata file must remain intact: {}",
+            path.display()
+        );
+    }
+    assert!(ord_dir.join("config").is_file());
+
+    #[cfg(unix)]
+    {
+        assert!(external_dir.is_dir(), "external symlink target dir intact");
+        assert_eq!(
+            fs::read(&external_sentinel).unwrap(),
+            b"do not follow symlinks"
+        );
+        assert!(
+            fs::symlink_metadata(&init_symlink).is_ok(),
+            "symlink named .ord-init-* must not be removed"
+        );
+        assert!(
+            fs::symlink_metadata(&config_temp_symlink).is_ok(),
+            "symlink named config.tmp-* must not be removed"
+        );
+    }
+
+    assert_ok(&ord.run(["verify"]), "verify after temp cleanup");
+}
+
+#[test]
+fn gc_retains_tag_only_view_revision_and_passes_verify() {
+    use pqvcs_cli::ops::record;
+    use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry, View};
+    use pqvcs_kernel::record::op_type;
+
+    let ord = OrdHarness::new("gc-tag-only-view");
+    common::init_repo(&ord);
+    fs::write(ord.work().join("main.txt"), b"branch content\n").unwrap();
+    assert_ok(&ord.run(["save", "-m", "main save"]), "save");
+
+    // Store a revision + tree + blob reachable ONLY via `view.tags()` (never
+    // placed in any branch, working_copy, or oplog `outputs`).
+    let (tag_change_id, tag_tree_id, tag_blob_id) =
+        common::with_write_repo(&ord, |repo, idx, signer| {
+            let store = repo.store();
+            let blob_bytes = Blob {
+                content: b"tag-only historical payload\n".to_vec(),
+            }
+            .encode()
+            .unwrap();
+            let blob_id = store.put(&blob_bytes).unwrap();
+
+            let tree_bytes = Tree::new(vec![TreeEntry {
+                name: b"tagged.txt".to_vec(),
+                kind: EntryKind::File,
+                target: blob_id.clone(),
+            }])
+            .unwrap()
+            .encode()
+            .unwrap();
+            let tree_id = store.put(&tree_bytes).unwrap();
+
+            let change_bytes = Change {
+                id: ChangeId::random().unwrap(),
+                parents: vec![],
+                predecessors: vec![],
+                tree: tree_id.clone(),
+                description: b"tag-only revision".to_vec(),
+                time: SystemClock.now(),
+            }
+            .encode()
+            .unwrap();
+            let change_id = store.put(&change_bytes).unwrap();
+
+            let current = common::current_view(repo, idx);
+            let tagged_view = View::new_with_tags(
+                current.working_copy.clone(),
+                current.branches().to_vec(),
+                vec![(b"release-tag-only".to_vec(), change_id.clone())],
+            )
+            .unwrap();
+            record(repo, idx, signer, op_type::TAG, &tagged_view, &[], None).unwrap();
+
+            (change_id, tree_id, blob_id)
+        });
+
+    let gc_out = ord.run(["gc", "--json"]);
+    assert_ok(&gc_out, "gc with tag-only view");
+    let stdout = String::from_utf8(gc_out.stdout).unwrap();
+    assert!(
+        stdout.contains("\"unreachable_removed\":0"),
+        "tag-only objects must not be pruned as unreachable: {stdout}"
+    );
+
+    {
+        let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
+        assert!(repo.store().get(&tag_change_id).is_ok());
+        assert!(repo.store().get(&tag_tree_id).is_ok());
+        assert!(repo.store().get(&tag_blob_id).is_ok());
+    }
+
+    assert_ok(&ord.run(["verify"]), "verify after gc with tag-only view");
+}
