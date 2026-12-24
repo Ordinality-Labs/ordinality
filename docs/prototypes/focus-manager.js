@@ -297,6 +297,12 @@
       if (rowActionMatch) {
         return rowActionMatch;
       }
+    } else if (attrs['data-change-id'] !== undefined) {
+      selector = '[data-change-id="' + escapeAttrValue(attrs['data-change-id']) + '"]';
+      var changeMatch = findBestMatch(container, selector, snapshot);
+      if (changeMatch) {
+        return changeMatch;
+      }
     }
 
     if (attrs['data-hunk-id'] !== undefined && attrs['data-hunk-action'] !== undefined) {

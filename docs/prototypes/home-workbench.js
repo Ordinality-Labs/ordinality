@@ -318,6 +318,14 @@
     const rev = getCurrentRevision();
     const entry = rev.files[state.selectedFile];
     activeFileLabel.textContent = state.selectedFile;
+    const diffLabel = 'File diff code for ' + state.selectedFile;
+    if (window.OrdKeyboardWidgets && typeof window.OrdKeyboardWidgets.enhanceScrollRegion === 'function') {
+      window.OrdKeyboardWidgets.enhanceScrollRegion(diffContainer, diffLabel);
+    } else {
+      diffContainer.setAttribute('tabindex', '0');
+      diffContainer.setAttribute('role', 'region');
+      diffContainer.setAttribute('aria-label', diffLabel);
+    }
 
     preserveFocus(
       diffContainer,
