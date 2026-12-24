@@ -296,32 +296,97 @@ fn check_index(
     Ok((head, tree))
 }
 
-fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
-    let ord = template.instantiate("git-index-prop");
-    let base: Files = [
-        EDIT,
-        REMOVE,
-        UNMATERIALIZED,
-        PENDING,
-        "docs/keep.txt",
-        "src/keep.txt",
-    ]
-    .into_iter()
-    .map(|path| {
-        (
-            path.to_owned(),
-            format!("base {path} {:016x}\n", case.seed).into_bytes(),
-        )
-    })
-    .collect();
-    for (path, bytes) in &base {
-        write(&ord, path, bytes);
+struct IndexTemplate {
+    template: RepoTemplate,
+    sparse: BTreeSet<String>,
+}
+
+struct ShardTemplates {
+    base_files: Files,
+    old_head: String,
+    old_tree: String,
+    full: IndexTemplate,
+    docs: IndexTemplate,
+    src: IndexTemplate,
+}
+
+impl ShardTemplates {
+    fn new() -> Self {
+        let base_files: Files = [
+            EDIT,
+            REMOVE,
+            UNMATERIALIZED,
+            PENDING,
+            "docs/keep.txt",
+            "src/keep.txt",
+        ]
+        .into_iter()
+        .map(|path| (path.to_owned(), format!("base {path}\n").into_bytes()))
+        .collect();
+
+        let mut head_tree = None;
+        let full_template = RepoTemplate::new("git-index-template", |ord| {
+            colocated(ord);
+            for (path, bytes) in &base_files {
+                write(ord, path, bytes);
+            }
+            git_ok(ord, &["add", "--", "."]);
+            check_unmoved_export(ord);
+            ord_ok(ord, &["save", "-m", "base"]);
+            head_tree = Some(head_and_tree(ord));
+        });
+        let (old_head, old_tree) = head_tree.expect("base template recorded HEAD and tree");
+
+        let make_sparse = |cone: &'static str| {
+            let mut sparse = None;
+            let template = RepoTemplate::sharing_keys(
+                &format!("git-index-template-{cone}"),
+                full_template.ord(),
+                |ord| {
+                    common::fixture::copy_dir(&full_template.ord().work(), &ord.work());
+                    git_ok(ord, &["update-index", "-q", "--refresh"]);
+                    sparse = Some(set_sparse_checkout(ord, Some(cone)));
+                },
+            );
+            IndexTemplate {
+                template,
+                sparse: sparse.expect("sparse template recorded skip_paths"),
+            }
+        };
+        let docs = make_sparse("docs");
+        let src = make_sparse("src");
+        let full = IndexTemplate {
+            template: full_template,
+            sparse: BTreeSet::new(),
+        };
+
+        Self {
+            base_files,
+            old_head,
+            old_tree,
+            full,
+            docs,
+            src,
+        }
     }
-    git_ok(&ord, &["add", "--", "."]);
-    check_unmoved_export(&ord);
-    ord_ok(&ord, &["save", "-m", "base"]);
-    let (old_head, old_tree) = head_and_tree(&ord);
-    let sparse = set_sparse_checkout(&ord, case.cone);
+
+    fn select(&self, cone: Option<&str>) -> &IndexTemplate {
+        match cone {
+            None => &self.full,
+            Some("docs") => &self.docs,
+            Some("src") => &self.src,
+            Some(other) => panic!("unexpected sparse cone: {other}"),
+        }
+    }
+}
+
+fn run_case(case: &Case, templates: &ShardTemplates) -> Result<(), TestCaseError> {
+    let variant = templates.select(case.cone);
+    let ord = variant.template.instantiate("git-index-prop");
+    let base = &templates.base_files;
+    let old_head = templates.old_head.as_str();
+    let old_tree = templates.old_tree.as_str();
+    let sparse = &variant.sparse;
     let read_only = leave_checkout_records(&ord, case);
 
     let mut staged = base.clone();
@@ -374,7 +439,7 @@ fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
     if case.pending {
         expected_skip.insert(PENDING.to_owned());
     }
-    let (new_head, new_tree) = check_index(&ord, &old_head, &expected_skip, case)?;
+    let (new_head, new_tree) = check_index(&ord, old_head, &expected_skip, case)?;
     prop_assert_eq!(
         staged_tree == new_tree,
         case.staging == Staging::WorkingCopy,
@@ -384,9 +449,9 @@ fn run_case(case: &Case, template: &RepoTemplate) -> Result<(), TestCaseError> {
     check_rescues(&ord, op_count, rescue.then_some(&staged), case)?;
 
     drop(read_only);
-    rematerialize(&ord, &base);
+    rematerialize(&ord, base);
     ord_ok(&ord, &["save", "--allow-empty", "-m", "normal paths again"]);
-    check_index(&ord, &new_head, &sparse, case)?;
+    check_index(&ord, &new_head, sparse, case)?;
     let repo = Repo::open(&ord.work(), LockMode::Read).unwrap();
     prop_assert!(
         pqvcs_cli::git::index::bridge_marked(&repo)
@@ -525,9 +590,9 @@ fn index_follows_head_and_staged_work_is_rescued_shard(shard: usize) {
     if count == 0 && std::env::var_os("ORD_TEST_SEEDS").is_none() {
         return;
     }
-    let template = RepoTemplate::new("git-index-template", colocated);
+    let templates = ShardTemplates::new();
     common::run_property_shard(count, INDEX_SHARD_SEEDS[shard], case_input, |case| {
-        run_case(case, &template)
+        run_case(case, &templates)
     })
     .unwrap_or_else(|failure| panic!("{failure}"));
 }
