@@ -2430,14 +2430,22 @@ class GitHooksTest(unittest.TestCase):
         self.assertNotIn("-Worker", full_log_text)
         _ = base_sha
 
-    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
-    def test_check_sh_worker_scopes_static_firewall_clippy_and_handles_deleted_and_fail_closed(self):
+    WORKER_EXPECTED_UNSCOPED_STATIC_CALLS = {
+        ("scripts/check_fmt.py",),
+        ("scripts/check-legacy-names.py",),
+        ("scripts/check-no-path-attrs.py",),
+        ("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100"),
+        ("scripts/check-wildcard-reexports.py",),
+    }
+
+    def _make_check_sh_worker_runner(self):
         real_cargo = shutil.which("cargo")
         self.assertIsNotNone(real_cargo, "cargo is required for check_fmt.py metadata probe")
 
         bin_dir = self.tmp_root / "worker_bin"
-        bin_dir.mkdir()
+        bin_dir.mkdir(exist_ok=True)
         cargo_log = self.tmp_root / "worker_cargo.log"
+        static_log_dir = self.tmp_root / "worker_static_logs"
         write_executable(
             bin_dir / "cargo",
             f"#!/usr/bin/env bash\n"
@@ -2451,13 +2459,38 @@ class GitHooksTest(unittest.TestCase):
             f"exit 0\n",
         )
         write_executable(bin_dir / "cargo-nextest", "#!/bin/sh\nexit 0\n")
+        write_executable(
+            bin_dir / "python3",
+            f"#!/usr/bin/env bash\n"
+            f"if [ -n \"${{WORKER_TEST_STATIC_LOG_DIR:-}}\" ]; then\n"
+            f"  case \"${{1:-}}\" in\n"
+            f"    scripts/check_fmt.py|scripts/check-legacy-names.py|scripts/check-no-path-attrs.py|scripts/check-file-size-ratchet.py|scripts/check-wildcard-reexports.py)\n"
+            f"      out_file=\"$(mktemp \"$WORKER_TEST_STATIC_LOG_DIR/call-XXXXXX\")\"\n"
+            f"      printf '%s\\0' \"$@\" > \"$out_file\"\n"
+            f"      exit 0\n"
+            f"      ;;\n"
+            f"  esac\n"
+            f"fi\n"
+            f"exec \"{shell_path(sys.executable)}\" \"$@\"\n",
+        )
 
-        def run_worker(manifest_content=None, needs_deps=None, missing_manifest=False):
+        def run_worker(
+            manifest_content=None,
+            needs_deps=None,
+            missing_manifest=False,
+            stub_static=False,
+        ):
             if cargo_log.exists():
                 cargo_log.unlink()
+            if static_log_dir.exists():
+                shutil.rmtree(static_log_dir)
             env = os.environ.copy()
             env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
             env["WORKER_TEST_CARGO_LOG"] = str(cargo_log)
+            env.pop("WORKER_TEST_STATIC_LOG_DIR", None)
+            if stub_static:
+                static_log_dir.mkdir(parents=True, exist_ok=True)
+                env["WORKER_TEST_STATIC_LOG_DIR"] = str(static_log_dir)
             env.pop("ORD_WORKER_CHANGED_FILES_FILE", None)
             env.pop("ORD_WORKER_NEEDS_DEPS", None)
             if missing_manifest:
@@ -2475,11 +2508,42 @@ class GitHooksTest(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            calls = cargo_log.read_text(encoding="utf-8").splitlines() if cargo_log.exists() else []
-            return proc, calls
+            cargo_calls = cargo_log.read_text(encoding="utf-8").splitlines() if cargo_log.exists() else []
+            static_calls = []
+            if static_log_dir.exists():
+                for entry in sorted(static_log_dir.iterdir()):
+                    raw = entry.read_text(encoding="utf-8")
+                    args = raw.split("\0")
+                    if args and args[-1] == "":
+                        args = args[:-1]
+                    static_calls.append(tuple(args))
+            return proc, cargo_calls, static_calls
+
+        return run_worker
+
+    def _assert_fail_closed_worker_run(self, proc, cargo_calls, static_calls):
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(
+            len(static_calls),
+            len(self.WORKER_EXPECTED_UNSCOPED_STATIC_CALLS),
+            f"unexpected static check call count: {static_calls}",
+        )
+        self.assertEqual(
+            set(static_calls),
+            self.WORKER_EXPECTED_UNSCOPED_STATIC_CALLS,
+            f"fail-closed run must invoke all five static checks unscoped: {static_calls}",
+        )
+        self.assertTrue(any("pqvcs-build-firewall" in c for c in cargo_calls), cargo_calls)
+        self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in cargo_calls), cargo_calls)
+        self.assertTrue(any("--features fault-injection" in c for c in cargo_calls), cargo_calls)
+        self.assertTrue(any("--no-default-features" in c for c in cargo_calls), cargo_calls)
+
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_scopes_static_firewall_and_clippy_for_changed_crates(self):
+        run_worker = self._make_check_sh_worker_runner()
 
         # 1. Single-crate edit outside fault & no_default closures.
-        proc, calls = run_worker("crates/pqvcs-server-ops/src/lib.rs\n", needs_deps="0")
+        proc, calls, _ = run_worker("crates/pqvcs-server-ops/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("OK: 1 tracked files checked", proc.stdout)
         self.assertIn("ok: scanned 1 Rust files", proc.stdout)
@@ -2494,7 +2558,7 @@ class GitHooksTest(unittest.TestCase):
         self.assertFalse(any("--no-default-features" in c for c in calls), calls)
 
         # 2. Edit to pqvcs-kernel (inside both fault and no_default closures).
-        proc, calls = run_worker("crates/pqvcs-kernel/src/lib.rs\n", needs_deps="0")
+        proc, calls, _ = run_worker("crates/pqvcs-kernel/src/lib.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertFalse(any("pqvcs-build-firewall" in c for c in calls), calls)
         self.assertIn(
@@ -2504,16 +2568,12 @@ class GitHooksTest(unittest.TestCase):
         self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
         self.assertTrue(any("--no-default-features" in c for c in calls), calls)
 
-        # 3. Fail-closed on Cargo.toml -> runs firewall, --workspace clippy, and both secondary clippy passes.
-        proc, calls = run_worker("Cargo.toml\n", needs_deps="0")
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
-        self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in calls), calls)
-        self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
-        self.assertTrue(any("--no-default-features" in c for c in calls), calls)
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_handles_deleted_and_mixed_changed_files(self):
+        run_worker = self._make_check_sh_worker_runner()
 
-        # 4. Deleted .rs file only -> succeeds with no file-not-found errors.
-        proc, calls = run_worker("crates/pqvcs-server-ops/src/deleted_file_does_not_exist.rs\n", needs_deps="0")
+        # 1. Deleted .rs file only -> succeeds with no file-not-found errors.
+        proc, calls, _ = run_worker("crates/pqvcs-server-ops/src/deleted_file_does_not_exist.rs\n", needs_deps="0")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("static checks (skipped; no existing changed files)", proc.stdout)
         self.assertIn(
@@ -2521,8 +2581,8 @@ class GitHooksTest(unittest.TestCase):
             calls,
         )
 
-        # 5. Mixed deleted + existing .rs file -> checks only the existing file.
-        proc, calls = run_worker(
+        # 2. Mixed deleted + existing .rs file -> checks only the existing file.
+        proc, _, _ = run_worker(
             "crates/pqvcs-server-ops/src/deleted_file_does_not_exist.rs\ncrates/pqvcs-server-ops/src/lib.rs\n",
             needs_deps="0",
         )
@@ -2530,19 +2590,29 @@ class GitHooksTest(unittest.TestCase):
         self.assertIn("OK: 1 tracked files checked", proc.stdout)
         self.assertIn("ok: scanned 1 Rust files", proc.stdout)
 
-        # 6. Absent / empty / unreadable manifest fails closed to full checks.
-        for case_name, kwargs in (
-            ("absent", {"manifest_content": None}),
-            ("empty", {"manifest_content": "\n"}),
-            ("unreadable_missing", {"missing_manifest": True}),
-        ):
-            with self.subTest(fail_closed_case=case_name):
-                proc, calls = run_worker(**kwargs)
-                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertTrue(any("pqvcs-build-firewall" in c for c in calls), calls)
-                self.assertTrue(any("clippy --locked --workspace --all-targets" in c for c in calls), calls)
-                self.assertTrue(any("--features fault-injection" in c for c in calls), calls)
-                self.assertTrue(any("--no-default-features" in c for c in calls), calls)
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_fail_closed_on_root_manifest(self):
+        run_worker = self._make_check_sh_worker_runner()
+        proc, cargo_calls, static_calls = run_worker("Cargo.toml\n", needs_deps="0", stub_static=True)
+        self._assert_fail_closed_worker_run(proc, cargo_calls, static_calls)
+
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_fail_closed_on_absent_manifest(self):
+        run_worker = self._make_check_sh_worker_runner()
+        proc, cargo_calls, static_calls = run_worker(manifest_content=None, stub_static=True)
+        self._assert_fail_closed_worker_run(proc, cargo_calls, static_calls)
+
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_fail_closed_on_empty_manifest(self):
+        run_worker = self._make_check_sh_worker_runner()
+        proc, cargo_calls, static_calls = run_worker(manifest_content="\n", stub_static=True)
+        self._assert_fail_closed_worker_run(proc, cargo_calls, static_calls)
+
+    @unittest.skipIf(sys.platform == "win32", "check.sh worker execution test targets POSIX bash")
+    def test_check_sh_worker_fail_closed_on_unreadable_manifest(self):
+        run_worker = self._make_check_sh_worker_runner()
+        proc, cargo_calls, static_calls = run_worker(missing_manifest=True, stub_static=True)
+        self._assert_fail_closed_worker_run(proc, cargo_calls, static_calls)
 
 
 class PrePushLauncherTest(unittest.TestCase):
