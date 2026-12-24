@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use pqvcs_cli::wc::state::{Entry, PathState, WcRecord, WcState};
+use pqvcs_cli::wc::state::{Entry, PathState, WcFingerprint, WcRecord, WcState};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::history::EntryKind;
@@ -80,6 +80,11 @@ fn build_wc_state(case: &Case) -> WcState {
     let sizes = case.all("size");
     let mtime_nss = case.all("mtime_ns");
     let reasons = case.all("reason");
+    let fp_presents = case.all("fp_present");
+    let fp_devs = case.all("fp_dev");
+    let fp_inos = case.all("fp_ino");
+    let fp_ctime_nss = case.all("fp_ctime_ns");
+    let fp_modes = case.all("fp_mode");
 
     let count = paths.len();
     assert_eq!(states.len(), count);
@@ -91,6 +96,18 @@ fn build_wc_state(case: &Case) -> WcState {
     assert_eq!(sizes.len(), count);
     assert_eq!(mtime_nss.len(), count);
     assert_eq!(reasons.len(), count);
+    let has_fp_fields = !fp_presents.is_empty()
+        || !fp_devs.is_empty()
+        || !fp_inos.is_empty()
+        || !fp_ctime_nss.is_empty()
+        || !fp_modes.is_empty();
+    if has_fp_fields {
+        assert_eq!(fp_presents.len(), count);
+        assert_eq!(fp_devs.len(), count);
+        assert_eq!(fp_inos.len(), count);
+        assert_eq!(fp_ctime_nss.len(), count);
+        assert_eq!(fp_modes.len(), count);
+    }
 
     let mut records = BTreeMap::new();
     for i in 0..count {
@@ -123,13 +140,41 @@ fn build_wc_state(case: &Case) -> WcState {
             },
             other => panic!("{}: unknown state code {other}", case.id),
         };
+        let fingerprint = if has_fp_fields {
+            match be_u64(fp_presents[i]) {
+                0 => {
+                    assert!(
+                        fp_devs[i].is_empty()
+                            && fp_inos[i].is_empty()
+                            && fp_ctime_nss[i].is_empty()
+                            && fp_modes[i].is_empty(),
+                        "{}: absent fingerprint at index {i} must have empty fields",
+                        case.id
+                    );
+                    None
+                }
+                1 => {
+                    let mode =
+                        u32::try_from(be_u64(fp_modes[i])).expect("fingerprint mode fits in u32");
+                    Some(WcFingerprint {
+                        dev: be_u64(fp_devs[i]),
+                        ino: be_u64(fp_inos[i]),
+                        ctime_ns: be_u64(fp_ctime_nss[i]),
+                        mode,
+                    })
+                }
+                other => panic!("{}: unknown fp_present tag {other} at index {i}", case.id),
+            }
+        } else {
+            None
+        };
         records.insert(
             paths[i].to_vec(),
             WcRecord {
                 state,
                 size: be_u64(sizes[i]),
                 mtime_ns: be_u64(mtime_nss[i]),
-                fingerprint: None,
+                fingerprint,
             },
         );
     }
@@ -145,10 +190,16 @@ fn wc_state_vectors() {
     let cases = parse(include_str!(
         "../../../pqvcs-kernel/vectors/history/wc-state.txt"
     ));
-    assert_eq!(cases.len(), 2);
+    assert_eq!(cases.len(), 3);
+    let mut saw_mixed_fingerprints = false;
     for case in &cases {
         let expected_encoding = case.one("encoding");
         let built = build_wc_state(case);
+        if built.records.values().any(|r| r.fingerprint.is_some())
+            && built.records.values().any(|r| r.fingerprint.is_none())
+        {
+            saw_mixed_fingerprints = true;
+        }
 
         let decoded = WcState::decode(expected_encoding).expect("decode wc-state vector");
         assert_eq!(decoded, built, "{}: decoded state", case.id);
@@ -173,4 +224,8 @@ fn wc_state_vectors() {
             case.id
         );
     }
+    assert!(
+        saw_mixed_fingerprints,
+        "wc-state.txt must include at least one case with mixed present and absent Unix fingerprints"
+    );
 }
