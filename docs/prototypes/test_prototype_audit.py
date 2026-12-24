@@ -18,6 +18,7 @@ from prototype_audit import (
     audit_home_workbench,
     audit_html_text,
     audit_token_contrast,
+    audit_walkthrough_pages,
     contrast_ratio,
     main,
     run_audit,
@@ -167,6 +168,55 @@ class PrototypeAuditTest(unittest.TestCase):
             self.assertFalse(report["passed"])
             self.assertEqual(report["error_count"], 1)
             self.assertIn("--line-num", report["errors"][0])
+
+    def test_walkthrough_pages_pass_offline_nav_and_disclosure_audit(self) -> None:
+        report = audit_walkthrough_pages(PROTOTYPES_DIR)
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["pages_checked"], 5)
+        self.assertEqual(report["pages_expected"], 5)
+        self.assertEqual(report["external_cdn_count"], 0)
+        self.assertEqual(report["nav_error_count"], 0)
+        self.assertEqual(report["disclosure_error_count"], 0)
+
+    def test_walkthrough_audit_rejects_cdn_missing_nav_and_missing_disclosure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            (tmp / "action-log-workbench").mkdir()
+            valid_top = (
+                '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
+                '<a href="Home.html">Home</a>'
+                '<a href="HowItWorks.html">How It Works</a>'
+                '<a href="index.html">Core Suite</a>'
+                '<a href="action-log-workbench/index.html">Action Log</a>'
+                '<a href="TryIt.html">Try It</a>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
+            )
+            valid_nested = (
+                '<div data-prototype-disclosure="static-preview">Static prototype using simulated fixtures</div>'
+                '<a href="../Home.html">Home</a>'
+                '<a href="../HowItWorks.html">How It Works</a>'
+                '<a href="../index.html">Core Suite</a>'
+                '<a href="index.html">Action Log</a>'
+                '<a href="../TryIt.html">Try It</a>'
+                '<a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>'
+            )
+            (tmp / "Home.html").write_text(valid_top, encoding="utf-8")
+            (tmp / "HowItWorks.html").write_text(
+                '<script src="https://cdn.tailwindcss.com"></script>' + valid_top,
+                encoding="utf-8",
+            )
+            (tmp / "TryIt.html").write_text(
+                '<a href="Home.html">Home</a>',
+                encoding="utf-8",
+            )
+            (tmp / "index.html").write_text(valid_top, encoding="utf-8")
+            (tmp / "action-log-workbench" / "index.html").write_text(valid_nested, encoding="utf-8")
+
+            report = audit_walkthrough_pages(tmp)
+            self.assertFalse(report["passed"])
+            self.assertGreaterEqual(report["external_cdn_count"], 1)
+            self.assertGreaterEqual(report["nav_error_count"], 1)
+            self.assertGreaterEqual(report["disclosure_error_count"], 1)
 
 
 if __name__ == "__main__":
