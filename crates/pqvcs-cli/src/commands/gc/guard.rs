@@ -1,7 +1,6 @@
 //! Pre-prune safety guard and `--force` rescue helpers for `ord gc`.
 
 use std::fmt::Write as _;
-use std::io;
 use std::path::Path;
 
 use pqvcs_kernel::encoding::Canonical;
@@ -133,10 +132,15 @@ pub(super) fn record_force_rescue(
     let rescue_rev = repo.with_store_batch(|batch| batch.put(&encoded).map_err(CliError::from))?;
     let key_store = match key_store_dir {
         Some(dir) => KeyStore::file(dir.to_path_buf()),
-        None => KeyStore::device_default()?,
+        None => crate::keys::device_key_store()?,
     };
-    let mut stderr = io::stderr();
-    let device = device_signer(repo, &key_store, &mut stderr)?;
+    let mut notice = Vec::new();
+    let device = device_signer(repo, &key_store, &mut notice)?;
+    if !notice.is_empty() {
+        for line in String::from_utf8_lossy(&notice).lines() {
+            pqvcs_cli_core::stderr::write_line(line);
+        }
+    }
     record(
         repo,
         &mut idx,

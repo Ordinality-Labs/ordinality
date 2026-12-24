@@ -252,6 +252,80 @@ impl OrdHarness {
     {
         self.command(args).output().unwrap()
     }
+
+    /// Runs `ord` in-process in `cwd` with the harness's isolated thread-local
+    /// environment (`PQVCS_KEY_DIR`, `PQVCS_SIGN_KEY_DIR`, `ORD_CONFIG_HOME`,
+    /// removing `ORD_AGENT_RUN` and `ORD_AGENT_KEY`), without mutating the
+    /// process working directory or process-wide environment.
+    #[allow(dead_code)]
+    pub fn run_in_process_in<I, S>(&self, cwd: &Path, args: I) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_in_process_with_env(cwd, args, &[])
+    }
+
+    /// Runs `ord` in-process in the harness's working directory with isolated
+    /// thread-local environment and captured stdout/stderr.
+    #[allow(dead_code)]
+    pub fn run_in_process<I, S>(&self, args: I) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.run_in_process_in(&self.work(), args)
+    }
+
+    /// Runs `ord` in-process in `cwd` with the harness's isolated thread-local
+    /// environment plus per-call `(key, Some(val) | None)` overrides.
+    #[allow(dead_code)]
+    pub fn run_in_process_with_env<I, S>(
+        &self,
+        cwd: &Path,
+        args: I,
+        extra_env: &[(&str, Option<&OsStr>)],
+    ) -> Output
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut guard = pqvcs_cli::test_env::EnvGuard::new();
+        guard.remove("ORD_KEY_DIR");
+        guard.set("PQVCS_KEY_DIR", self.key_dir());
+        guard.set("PQVCS_SIGN_KEY_DIR", self.sign_key_dir());
+        guard.set("ORD_CONFIG_HOME", self.dir().join("config-home"));
+        guard.remove("ORD_AGENT_RUN");
+        guard.remove("ORD_AGENT_KEY");
+        for (name, value) in extra_env {
+            match value {
+                Some(v) => guard.set(name, v),
+                None => guard.remove(name),
+            }
+        }
+        let result = pqvcs_cli::run_in_process(cwd, args);
+        drop(guard);
+        in_process_to_output(result)
+    }
+}
+
+#[allow(dead_code)]
+fn in_process_to_output(result: pqvcs_cli::InProcessOutput) -> Output {
+    #[cfg(unix)]
+    let status = {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw((result.exit_code & 0xff) << 8)
+    };
+    #[cfg(windows)]
+    let status = {
+        use std::os::windows::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(result.exit_code as u32)
+    };
+    Output {
+        status,
+        stdout: result.stdout,
+        stderr: result.stderr,
+    }
 }
 
 /// Asserts that `output` succeeded for `program` with `args` and returns its

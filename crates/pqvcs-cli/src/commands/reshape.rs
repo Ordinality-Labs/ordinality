@@ -51,10 +51,11 @@ where
     let repo = ctx.open_repo(LockMode::Write)?;
     refuse_git_in_progress(&repo, force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
+    let signer =
+        LazySigner::new(&repo, key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let plan = (|| -> Result<ReshapePlan, CliError> {
@@ -110,7 +111,7 @@ where
         ));
     }
 
-    crate::term::print_human(&out, ctx.presentation())
+    ctx.print_human(&out)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -144,7 +145,7 @@ where
             &plan.new_wc_tree,
             ctx.presentation().style(),
         )?);
-        write_stdout(&out)
+        write_stdout(ctx, &out)
     })
 }
 
