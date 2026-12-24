@@ -1,9 +1,8 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
 //! 11.3).
 
-use std::ffi::OsStr;
 use std::io::{self, IsTerminal};
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use clap::Args;
@@ -11,7 +10,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, Tree, View};
+use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::{
     op_type, sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType,
     AgentChangeWarrant, SignedRecord,
@@ -25,20 +24,21 @@ use super::integrate::load_change;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::{load_view, strip_repo_prefix};
+use crate::helpers::load_view;
 use crate::keys::LazySigner;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::scan::SnapshotReport;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
+mod paths;
 mod template;
 
+pub(crate) use paths::paths_for_repo;
 use template::{
-    build_verbose_diff, draft_recovery_hint, save_editor_template, ParentDisplay,
+    build_verbose_diff, save_editor_template, DraftRecoveryGuard, ParentDisplay,
     SaveTemplateContext, TargetBranchDisplay,
 };
 
@@ -62,35 +62,9 @@ pub struct SaveArgs {
     /// Show the unified diff in the interactive save editor buffer.
     #[arg(short = 'v', long = "verbose")]
     pub verbose: bool,
-}
-
-/// Keeps `.ord/LAST_EDITMSG` and prints a recovery hint on `stderr` if an
-/// interactive save fails before `record_batch` records the `SAVE` operation.
-struct DraftRecoveryGuard {
-    path: PathBuf,
-    keep_on_drop: bool,
-}
-
-impl DraftRecoveryGuard {
-    fn new(path: PathBuf) -> Self {
-        Self {
-            path,
-            keep_on_drop: true,
-        }
-    }
-
-    fn disarm_and_remove(mut self) {
-        self.keep_on_drop = false;
-        let _ = editor::remove_draft_message(&self.path);
-    }
-}
-
-impl Drop for DraftRecoveryGuard {
-    fn drop(&mut self) {
-        if self.keep_on_drop {
-            eprintln!("{}", draft_recovery_hint(&self.path));
-        }
-    }
+    /// Save only changes under these paths (default: all working-copy changes).
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
 }
 
 /// Describes the working-copy change and starts a new one.
@@ -131,6 +105,7 @@ fn save_with_terminal(
 
             let idx = super::open_index_read_only(&repo)?;
             let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
+            let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
             let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &include, &overlay)?;
 
@@ -156,14 +131,17 @@ fn save_with_terminal(
             };
             let parent_tree = parent_change.as_ref().map(|parent| parent.tree.clone());
             let empty_tree = empty_tree_id(&repo)?;
-            let unchanged = match &parent_tree {
-                Some(tree) => current.tree == *tree,
-                None => current.tree == empty_tree,
-            };
-            if unchanged && !args.allow_empty {
+            let (base_tree, saved_tree) = select_save_tree(
+                &repo,
+                &overlay,
+                parent_tree.as_ref(),
+                &current.tree,
+                &save_paths,
+            )?;
+            if saved_tree == base_tree && !args.allow_empty {
                 return Err(CliError::NothingToSave);
             }
-            let diff = diff_trees(&overlay, parent_tree.as_ref(), &current.tree, &empty_tree)?;
+            let diff = diff_trees(&overlay, Some(&base_tree), &saved_tree, &empty_tree)?;
             let attached = attached_sync_point_branch(&repo, &idx)?;
             let moved_branch = branch_to_move(&view, current.parents.first(), &attached);
             let target_branch = match (&moved_branch, &attached) {
@@ -174,8 +152,8 @@ fn save_with_terminal(
             let verbose_diff = if args.verbose {
                 Some(build_verbose_diff(
                     &overlay,
-                    parent_tree.as_ref(),
-                    &current.tree,
+                    Some(&base_tree),
+                    &saved_tree,
                     &empty_tree,
                 )?)
             } else {
@@ -285,6 +263,7 @@ fn save_with_terminal(
     let mut idx = super::open_index_write(&repo)?;
     let signer = LazySigner::new(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
+    let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
     let batch = repo.store().batch();
     let scan = crate::wc::scan::scan_revision_with_store_and_context(
@@ -294,34 +273,6 @@ fn save_with_terminal(
         &batch,
         Some(&mut bridge),
     )?;
-    let proof_path = if signer.is_agent() {
-        let resolved = signer.resolve()?;
-        let intent = message.as_deref().unwrap_or("").as_bytes();
-        let snapshot = proof::capture_scan_with_store(
-            &repo,
-            &idx,
-            &scan,
-            CaptureInput {
-                authority: AuthorityScope {
-                    authority_domain: repo.config().repository,
-                    authority_journal_id: repo.config().repository,
-                    target_log_id: repo.config().repository,
-                },
-                signer: resolved,
-                intent,
-            },
-            &batch,
-        )
-        .map_err(|error| match error {
-            proof::ProofSnapshotError::Cli(error) => error,
-            error => CliError::Proof(error.to_string()),
-        })?;
-        Some(create_agent_proof(
-            &repo, &batch, resolved, key_store, &snapshot,
-        )?)
-    } else {
-        None
-    };
     print_snapshot_warnings(&scan.report);
 
     let (view, working_copy_rev, current) = match &scan.changed {
@@ -348,28 +299,64 @@ fn save_with_terminal(
         None => None,
     };
     let empty_tree = empty_tree_id(&repo)?;
-    let unchanged = match &parent_tree {
-        Some(tree) => current.tree == *tree,
-        None => current.tree == empty_tree,
-    };
-    if unchanged && !args.allow_empty {
+    let (base_tree, saved_tree) = select_save_tree(
+        &repo,
+        &batch,
+        parent_tree.as_ref(),
+        &current.tree,
+        &save_paths,
+    )?;
+    if saved_tree == base_tree && !args.allow_empty {
         drop(batch);
         return Err(CliError::NothingToSave);
     }
 
-    let diff = diff_trees(&batch, parent_tree.as_ref(), &current.tree, &empty_tree)?;
+    let diff = diff_trees(&batch, Some(&base_tree), &saved_tree, &empty_tree)?;
     let description = message.as_deref().unwrap_or("").as_bytes().to_vec();
     let now = SystemClock.now();
-    let (described, next, next_view) = stage_save_objects_in_batch(
+    let (described, next, next_view) = stage_save_objects_with_trees_in_batch(
         &repo,
         &idx,
         &batch,
         &view,
         &working_copy_rev,
         &current,
+        &saved_tree,
+        &current.tree,
         &description,
         now,
     )?;
+    let mut scan = scan;
+    let proof_path = if signer.is_agent() {
+        let resolved = signer.resolve()?;
+        let intent = message.as_deref().unwrap_or("").as_bytes();
+        let capture_input = CaptureInput {
+            authority: AuthorityScope {
+                authority_domain: repo.config().repository,
+                authority_journal_id: repo.config().repository,
+                target_log_id: repo.config().repository,
+            },
+            signer: resolved,
+            intent,
+        };
+        let snapshot = if save_paths.is_empty() && scan.changed.is_some() {
+            proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch)
+        } else {
+            let saved_changed = scan.changed.replace((next_view.clone(), described.clone()));
+            let res = proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch);
+            scan.changed = saved_changed;
+            res
+        }
+        .map_err(|error| match error {
+            proof::ProofSnapshotError::Cli(error) => error,
+            error => CliError::Proof(error.to_string()),
+        })?;
+        Some(create_agent_proof(
+            &repo, &batch, resolved, key_store, &snapshot,
+        )?)
+    } else {
+        None
+    };
     batch.finish()?;
 
     let save_created = [described, next];
@@ -418,7 +405,6 @@ fn save_with_terminal(
         text.push_str(&path.display().to_string());
     }
     text.push('\n');
-    let mut scan = scan;
     let persist_wc_state = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
             scan.persist_state(&repo)?;
@@ -653,19 +639,84 @@ pub(super) fn stage_save_objects_in_batch(
     description: &[u8],
     now: u64,
 ) -> Result<(ObjectId, ObjectId, View), CliError> {
+    stage_save_objects_with_trees_in_batch(
+        repo,
+        idx,
+        store,
+        view,
+        base_revision,
+        current,
+        &current.tree,
+        &current.tree,
+        description,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_save_objects_with_trees_in_batch(
+    repo: &Repo,
+    idx: &OpIndex,
+    store: &dyn ObjectStore,
+    view: &View,
+    base_revision: &ObjectId,
+    current: &Change,
+    saved_tree: &ObjectId,
+    next_tree: &ObjectId,
+    description: &[u8],
+    now: u64,
+) -> Result<(ObjectId, ObjectId, View), CliError> {
     let attached = attached_sync_point_branch(repo, idx)?;
     let described_change = Change {
         id: current.id,
         parents: current.parents.clone(),
         predecessors: vec![base_revision.clone()],
-        tree: current.tree.clone(),
+        tree: saved_tree.clone(),
         description: description.to_vec(),
         time: now,
     };
     let described = store.put(&described_change.encode()?)?;
-    let (next, next_view) =
-        stage_saved_revision(store, view, &described, &described_change, &attached, now)?;
+    let (next, next_view) = stage_saved_revision_with_next_tree(
+        store,
+        view,
+        &described,
+        &described_change,
+        next_tree,
+        &attached,
+        now,
+    )?;
     Ok((described, next, next_view))
+}
+
+fn select_save_tree(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    parent_tree: Option<&ObjectId>,
+    current_tree: &ObjectId,
+    paths: &[Vec<u8>],
+) -> Result<(ObjectId, ObjectId), CliError> {
+    let base_tree = match parent_tree {
+        Some(tree) => tree.clone(),
+        None => super::integrate::empty_tree_id(store)?,
+    };
+    if paths.is_empty() {
+        return Ok((base_tree, current_tree.clone()));
+    }
+    let mut cache = TreeCache::new(store);
+    let folding = repo.config().name_folding();
+    let mut resolved = Vec::with_capacity(paths.len());
+    for path in paths {
+        resolved.push(super::restore::resolve_restore_path(
+            &mut cache,
+            &base_tree,
+            current_tree,
+            path,
+            folding,
+        )?);
+    }
+    let saved_tree =
+        super::restore::apply_restore_paths(&mut cache, &base_tree, current_tree, &resolved)?;
+    Ok((base_tree, saved_tree))
 }
 
 /// Records the described save change, advances the resolved attached branch
@@ -740,11 +791,31 @@ fn stage_saved_revision(
     attached: &SyncPointBranch,
     now: u64,
 ) -> Result<(ObjectId, View), CliError> {
+    stage_saved_revision_with_next_tree(
+        store,
+        view,
+        saved_revision,
+        saved_change,
+        &saved_change.tree,
+        attached,
+        now,
+    )
+}
+
+fn stage_saved_revision_with_next_tree(
+    store: &dyn ObjectStore,
+    view: &View,
+    saved_revision: &ObjectId,
+    saved_change: &Change,
+    next_tree: &ObjectId,
+    attached: &SyncPointBranch,
+    now: u64,
+) -> Result<(ObjectId, View), CliError> {
     let next_change = Change {
         id: ChangeId::random()?,
         parents: vec![saved_revision.clone()],
         predecessors: Vec::new(),
-        tree: saved_change.tree.clone(),
+        tree: next_tree.clone(),
         description: Vec::new(),
         time: now,
     };
@@ -865,95 +936,6 @@ pub(crate) fn print_snapshot_warnings(report: &SnapshotReport) {
 /// Writes command output to standard output as one pipe-safe operation.
 pub(crate) fn write_stdout(text: &str) -> Result<(), CliError> {
     crate::term::print_direct(text)
-}
-
-/// Converts user paths to repository-relative, `/`-separated byte paths.
-/// Relative paths start at the command's working directory; `.` components
-/// are removed and `..` components are resolved lexically without leaving
-/// the repository. An empty result names the repository root.
-pub(crate) fn paths_for_repo(
-    repo: &Repo,
-    cwd: &Path,
-    paths: &[PathBuf],
-) -> Result<Vec<Vec<u8>>, CliError> {
-    paths
-        .iter()
-        .map(|path| path_for_repo(repo, cwd, path))
-        .collect()
-}
-
-fn path_for_repo(repo: &Repo, cwd: &Path, path: &Path) -> Result<Vec<u8>, CliError> {
-    let case_insensitive = repo.config().case_insensitive;
-    let mut parts = Vec::new();
-    if path.is_absolute() {
-        let rel = strip_repo_prefix(path, repo.root(), case_insensitive).ok_or(
-            CliError::Kernel(KernelError::InvalidParams("path is outside the repository")),
-        )?;
-        add_components(rel, &mut parts)?;
-    } else {
-        let cwd_rel = strip_repo_prefix(cwd, repo.root(), case_insensitive).ok_or(
-            CliError::Kernel(KernelError::InvalidParams("path is outside the repository")),
-        )?;
-        add_components(cwd_rel, &mut parts)?;
-        add_components(path, &mut parts)?;
-    }
-    let mut out = Vec::new();
-    for part in parts {
-        if !out.is_empty() {
-            out.push(b'/');
-        }
-        out.extend_from_slice(&part);
-    }
-    Ok(out)
-}
-
-fn add_components(path: &Path, parts: &mut Vec<Vec<u8>>) -> Result<(), CliError> {
-    for component in path.components() {
-        match component {
-            Component::Normal(name) => {
-                let bytes = os_bytes(name).ok_or(CliError::Kernel(KernelError::InvalidParams(
-                    "path is not valid Unicode on this platform",
-                )))?;
-                if check_entry_name(&bytes).is_err() {
-                    return Err(CliError::Kernel(KernelError::InvalidParams(
-                        "path contains a name a tree cannot hold",
-                    )));
-                }
-                if is_hfs_repository_alias(&bytes) {
-                    return Err(KernelError::InvalidParams(
-                        "path contains a repository directory alias",
-                    )
-                    .into());
-                }
-                parts.push(bytes);
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if parts.pop().is_none() {
-                    return Err(CliError::Kernel(KernelError::InvalidParams(
-                        "path is outside the repository",
-                    )));
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(CliError::Kernel(KernelError::InvalidParams(
-                    "path is outside the repository",
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
 #[cfg(test)]

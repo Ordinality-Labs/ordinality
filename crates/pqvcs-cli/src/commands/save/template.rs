@@ -1,6 +1,6 @@
 //! Editor template rendering and draft recovery hint formatting for `ord save`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use pqvcs_kernel::hash::ObjectId;
@@ -178,4 +178,33 @@ pub(super) fn draft_recovery_hint(path: &Path) -> String {
         path.display(),
         path.display()
     )
+}
+
+/// Keeps `.ord/LAST_EDITMSG` and prints a recovery hint on `stderr` if an
+/// interactive save fails before `record_batch` records the `SAVE` operation.
+pub(super) struct DraftRecoveryGuard {
+    path: PathBuf,
+    keep_on_drop: bool,
+}
+
+impl DraftRecoveryGuard {
+    pub(super) fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            keep_on_drop: true,
+        }
+    }
+
+    pub(super) fn disarm_and_remove(mut self) {
+        self.keep_on_drop = false;
+        let _ = editor::remove_draft_message(&self.path);
+    }
+}
+
+impl Drop for DraftRecoveryGuard {
+    fn drop(&mut self) {
+        if self.keep_on_drop {
+            eprintln!("{}", draft_recovery_hint(&self.path));
+        }
+    }
 }
