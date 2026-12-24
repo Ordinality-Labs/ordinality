@@ -2,7 +2,7 @@ use pqvcs_kernel::crypto::{KeyPair, Profile};
 
 use super::scope::normalize_scope_pattern;
 use super::*;
-use crate::ops::test_support::*;
+use crate::ops::test_support::{fixture, init, revision, view, Fixture, TestDir};
 
 /// An Agent signer for `run` whose Delegation, signed by the fixture's
 /// device key, covers `not_before..expiry`.

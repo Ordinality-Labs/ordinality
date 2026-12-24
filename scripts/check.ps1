@@ -477,6 +477,7 @@ try {
         LegacyNames = "static"
         NoPathAttrs = "static"
         WildcardReexports = "static"
+        PythonImports = "static"
         FileSizeRatchet = "static"
         BuildFirewall = "static"
         ClippyDefault = "static"
@@ -1361,11 +1362,13 @@ try {
                 @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pyCmd; Args = @("scripts/check-legacy-names.py") },
                 @{ Prefix = (Join-Path $tmpDir "no_path_attrs"); Exe = $pyCmd; Args = @("scripts/check-no-path-attrs.py") },
                 @{ Prefix = (Join-Path $tmpDir "wildcard_reexports"); Exe = $pyCmd; Args = @("scripts/check-wildcard-reexports.py") },
+                @{ Prefix = (Join-Path $tmpDir "python_imports"); Exe = $pyCmd; Args = @("scripts/check-python-imports.py") },
                 @{ Prefix = (Join-Path $tmpDir "file_size_ratchet"); Exe = $pyCmd; Args = @("scripts/check-file-size-ratchet.py", "--check-slack", "--slack-tolerance", "100") },
                 @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pyCmd; Args = @("scripts/check-cli-docs-coverage.py") },
                 @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pyCmd; Args = @("scripts/automation/stitch_snapshot.py", "check") },
                 @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pyCmd; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") },
-                @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") }
+                @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_fmt.py") },
+                @{ Prefix = (Join-Path $tmpDir "static_guard_tests"); Exe = $pyCmd; Args = @("-m", "unittest", "scripts/test_check_python_imports.py", "scripts/test_check_wildcard_reexports.py") }
             )
 
             $boundedJobs = [Math]::Max(1, [Math]::Min($maxJobs, $stepSpecs.Count))
@@ -1460,6 +1463,7 @@ try {
             @{ Name = "legacy naming guard"; Prefix = (Join-Path $staticTmpDir "legacy_names") },
             @{ Name = "no #[path] attributes"; Prefix = (Join-Path $staticTmpDir "no_path_attrs") },
             @{ Name = "wildcard re-export check"; Prefix = (Join-Path $staticTmpDir "wildcard_reexports") },
+            @{ Name = "python import hygiene check"; Prefix = (Join-Path $staticTmpDir "python_imports") },
             @{ Name = "file-size ratchet"; Prefix = (Join-Path $staticTmpDir "file_size_ratchet") },
             @{ Name = "locked dependency qualification and build firewall"; Prefix = (Join-Path $staticTmpDir "firewall") },
             @{ Name = "standalone format publication conformance"; Prefix = (Join-Path $staticTmpDir "m4") },
@@ -1471,6 +1475,7 @@ try {
             @{ Name = "context doc and snapshot drift check"; Prefix = (Join-Path $staticTmpDir "snapshot_drift") },
             @{ Name = "artifact JSON Schema validation"; Prefix = (Join-Path $staticTmpDir "artifact_schemas") },
             @{ Name = "parallel rustfmt helper unit tests"; Prefix = (Join-Path $staticTmpDir "check_fmt_tests") },
+            @{ Name = "static guardrail unit tests"; Prefix = (Join-Path $staticTmpDir "static_guard_tests") },
             @{ Name = "documentation honesty check"; Prefix = (Join-Path $staticTmpDir "doc_honesty") },
             @{ Name = "cargo deny check"; Prefix = (Join-Path $staticTmpDir "deny") }
         )
@@ -1581,14 +1586,7 @@ for path in cleaned:
     if candidate.is_file():
         existing_files.append(path)
         parts = path.split("/")
-        if (
-            len(parts) >= 4
-            and parts[0] == "crates"
-            and parts[2] == "src"
-            and parts[-1].endswith(".rs")
-            and parts[-1] != "tests.rs"
-            and "tests" not in parts[3:-1]
-        ):
+        if len(parts) >= 3 and parts[0] == "crates" and parts[-1].endswith(".rs"):
             wildcard_files.append(path)
 
 print("FAIL_CLOSED=" + ("1" if fail_closed else "0"))
@@ -1763,6 +1761,10 @@ if not fail_closed:
     if (Test-StepEnabled "WildcardReexports") {
         $pythonCommand = Resolve-PythonCommand "the wildcard re-export check"
         Step "wildcard re-export check" { & $pythonCommand scripts/check-wildcard-reexports.py }
+    }
+    if (Test-StepEnabled "PythonImports") {
+        $pythonCommand = Resolve-PythonCommand "the Python import hygiene check"
+        Step "python import hygiene check" { & $pythonCommand scripts/check-python-imports.py }
     }
     if (Test-StepEnabled "FileSizeRatchet") {
         $pythonCommand = Resolve-PythonCommand "the file-size ratchet check"

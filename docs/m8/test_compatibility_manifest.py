@@ -10,9 +10,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
 
-import compatibility_manifest as cm  # noqa: E402
+from docs.m8 import compatibility_manifest as cm
 
 
 def load_manifest() -> dict:

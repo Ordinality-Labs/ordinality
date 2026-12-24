@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import roster_transition_reader as r
+from docs.m7 import roster_transition_reader as r
 
 OUT = Path(__file__).with_name("roster-transition-vectors")
 

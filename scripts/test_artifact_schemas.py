@@ -24,10 +24,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPTS_DIR.parent
 ARTIFACTS_DIR = REPO_ROOT / "artifacts"
 
-if str(SCRIPTS_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR))
-
-from validate_artifact_schemas import (  # noqa: E402
+from scripts.validate_artifact_schemas import (
     SchemaError,
     load_json_strict,
     loads_json_strict,

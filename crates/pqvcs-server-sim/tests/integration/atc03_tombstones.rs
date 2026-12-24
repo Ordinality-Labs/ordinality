@@ -1,7 +1,10 @@
 //! AT-C03/V-RED-01-07 tombstone synchronization, crash and anti-resurrection evidence.
 
 use crate::common::closure_backup::{fixture, paths, verification_input, HASHER};
-use crate::common::tombstones::*;
+use crate::common::tombstones::{
+    authorization, digest, object, pins, redaction_payload, row, rows, successor,
+    successor_with_rows, tombstone_path, COPY_ACK, TOMBSTONE_GENERATION,
+};
 use pqvcs_server_error::error::StorageFailure;
 use pqvcs_server_foundation::id::Digest48;
 use pqvcs_server_foundation::rec_codec::{HashAlg, TypedId};

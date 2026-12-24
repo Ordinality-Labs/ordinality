@@ -62,27 +62,32 @@ import stat
 import subprocess
 import sys
 import tempfile
+import importlib.util
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
+try:
+    from scripts import prune_target_cache_units as _units
+except ModuleNotFoundError:
+    _units_path = Path(__file__).resolve().with_name("prune_target_cache_units.py")
+    _units_spec = importlib.util.spec_from_file_location("prune_target_cache_units", _units_path)
+    assert _units_spec is not None and _units_spec.loader is not None
+    _units = importlib.util.module_from_spec(_units_spec)
+    sys.modules[_units_spec.name] = _units
+    _units_spec.loader.exec_module(_units)
 
-from prune_target_cache_units import (  # noqa: E402
-    CLASSIC_HASH_SUFFIX_RE,
-    HEX_HASH_RE,
-    ActiveCargoUnits,
-    extract_unit_hashes_from_path,
-    is_dir_unit_retained as _is_dir_unit_retained,
-    load_active_unit_hashes,
-    load_active_units,
-    parse_package_name_from_id,
-    select_retained_unhashed_units as _select_retained_unhashed_units,
-    unit_timestamps,
-)
+CLASSIC_HASH_SUFFIX_RE = _units.CLASSIC_HASH_SUFFIX_RE
+HEX_HASH_RE = _units.HEX_HASH_RE
+ActiveCargoUnits = _units.ActiveCargoUnits
+extract_unit_hashes_from_path = _units.extract_unit_hashes_from_path
+_is_dir_unit_retained = _units.is_dir_unit_retained
+load_active_unit_hashes = _units.load_active_unit_hashes
+load_active_units = _units.load_active_units
+parse_package_name_from_id = _units.parse_package_name_from_id
+_select_retained_unhashed_units = _units.select_retained_unhashed_units
+unit_timestamps = _units.unit_timestamps
 
 SOURCE_MTIMES_MANIFEST = ".ci-source-mtimes.json"
 SOURCE_MTIMES_VERSION = 1

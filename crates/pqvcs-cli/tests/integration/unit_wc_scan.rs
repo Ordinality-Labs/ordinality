@@ -10,7 +10,9 @@ use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::build_tree;
 use pqvcs_cli::wc::portable::Problem;
-use pqvcs_cli::wc::scan::*;
+use pqvcs_cli::wc::scan::{
+    scan_revision, snapshot_preserving_conflicts, snapshot_with, SnapshotReport, Warning,
+};
 use pqvcs_cli::wc::state::{mtime_ns, reason, Entry, PathState, WcRecord, WcState};
 use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::crypto::{KeyPair, Profile};

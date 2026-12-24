@@ -223,7 +223,7 @@ mod tests {
     // V01-V20 containment cases: (name, window, L, U, expected).
     #[test]
     fn v01_to_v20_containment_cases() {
-        use Containment::*;
+        use Containment::{After, Before, Contained, Indeterminate};
         let cases: [(&str, Window, u64, u64, Containment); 20] = [
             ("V01 v2 inside", v2(), 120, 150, Contained),
             ("V02 v2 L==a", v2(), 100, 150, Contained),

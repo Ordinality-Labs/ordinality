@@ -174,7 +174,7 @@ classify_paths() {
                 ;;
         esac
         case "$path" in
-            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-legacy-names.py|scripts/check-no-path-attrs.py|scripts/check-wildcard-reexports.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/prune-target-cache.py|scripts/test_artifact_schemas.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py)
+            scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-legacy-names.py|scripts/check-no-path-attrs.py|scripts/check-wildcard-reexports.py|scripts/test_check_wildcard_reexports.py|scripts/check-python-imports.py|scripts/test_check_python_imports.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/prune-target-cache.py|scripts/test_artifact_schemas.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py)
                 static_scripts=true
                 path_static_script=true
                 ;;
@@ -243,7 +243,7 @@ classify_paths() {
                     windows_rust=true
                     path_rust=true
                     ;;
-                scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-legacy-names.py|scripts/check-no-path-attrs.py|scripts/check-wildcard-reexports.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/prune-target-cache.py|scripts/test_artifact_schemas.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py) ;;
+                scripts/check_fmt.py|scripts/test_check_fmt.py|scripts/check-legacy-names.py|scripts/check-no-path-attrs.py|scripts/check-wildcard-reexports.py|scripts/test_check_wildcard_reexports.py|scripts/check-python-imports.py|scripts/test_check_python_imports.py|scripts/check-file-size-ratchet.py|scripts/file-size-ratchet-baseline.json|scripts/check-cli-docs-coverage.py|scripts/prune-target-cache.py|scripts/test_artifact_schemas.py|scripts/validate_artifact_schemas.py|scripts/test_doc_honesty.py) ;;
                 .github/workflows/*|.github/dependabot.yml|.github/hooks/*|.github/codeql/*|.github/ISSUE_TEMPLATE/*|.github/badges/*|.githooks/*|.gitleaks.toml|docs/*|*.md|.kiro/*|.agents/*|.claude/*|.codex/*|.cursor/*|.factory/*|.opencode/*|.pi/*|.entire/*|infra/pulumi/*|Dockerfile|.dockerignore|.devcontainer/*|sidecars/sentry-telemetry/*|scripts/automation/*|scripts/ci-runner/*|scripts/m8-lab/*|LICENSE*|NOTICE|.gitignore|.ignore|.mergify.yml|\
                 scripts/ci-scope.sh|scripts/ci-scope-graph.py|scripts/privacy-guard.py|scripts/naming-guard.py|scripts/naming-guard-baseline.json|scripts/check-action-pins.py|scripts/diff-pe-summary.py|scripts/install-hooks.*|scripts/install-ord.sh|scripts/install-ord.ps1|scripts/prune-gha-target-caches.py|scripts/update-windows-shard-weights.py|\
                 scripts/m5-*|scripts/m6-*|scripts/m7-*|scripts/m7_*|scripts/m8-*|scripts/m8_*|scripts/qualify_common.py|\

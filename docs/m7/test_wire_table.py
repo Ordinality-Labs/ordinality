@@ -9,10 +9,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
 
-import gen_wire_table  # noqa: E402
-import wire_table_data  # noqa: E402
+from docs.m7 import gen_wire_table, wire_table_data
 
 
 class WireTableTest(unittest.TestCase):

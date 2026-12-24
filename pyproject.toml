@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ordinality-tooling"
+version = "0.0.0"
+description = "Static package resolution metadata for Ordinality Python scripts and docs harnesses"
+requires-python = ">=3.11"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["scripts*", "docs*"]
+exclude = ["scripts.m8-lab*"]
+
+[tool.pyright]
+include = ["scripts", "docs"]
+extraPaths = ["."]
+
+[tool.mypy]
+mypy_path = "."
+explicit_package_bases = true
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

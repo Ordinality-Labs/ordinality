@@ -6,7 +6,7 @@ use std::io::Write;
 use std::process::Command;
 
 use pqvcs_cli::error::CliError;
-use pqvcs_cli::git::import::*;
+use pqvcs_cli::git::import::import;
 use pqvcs_cli::ops::record;
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::state::{Entry, PathState, WcRecord, WcState};

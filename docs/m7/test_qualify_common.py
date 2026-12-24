@@ -11,11 +11,8 @@ import unittest
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-_SCRIPTS_DIR = str(REPO / "scripts")
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
 
-import qualify_common as qc  # noqa: E402
+from scripts import qualify_common as qc
 
 
 class QualifyCommonTests(unittest.TestCase):

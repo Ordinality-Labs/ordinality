@@ -23,12 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-_DOCS_DIR = str(Path(__file__).resolve().parents[1])
-if _DOCS_DIR not in sys.path:
-    sys.path.insert(0, _DOCS_DIR)
-
-import harness_common  # noqa: E402
-from harness_common import (  # noqa: E402
+from docs import harness_common
+from docs.harness_common import (
     CommandResult,
     HarnessFailure,
     canonical_json,
@@ -872,7 +868,11 @@ class SelfTestDriver:
     def verify_proof(self, proof: Path, cwd: Path, offline: bool) -> dict[str, Any]:
         cwd.mkdir(parents=True, exist_ok=True)
         command = [sys.executable, str(Path(__file__).resolve()), "--self-test-verify-bundle", str(proof)]
-        result = run_process(command, cwd, self.env)
+        env = dict(self.env)
+        repo_root = str(Path(__file__).resolve().parents[2])
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else repo_root
+        result = run_process(command, cwd, env)
         require_success(result, "proof.verify.self_test")
         value = parse_json_document(result.stdout, "proof.verify.self_test")
         validate_verify_result(value, "proof.verify.self_test")

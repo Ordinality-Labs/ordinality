@@ -14,11 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
-_DOCS_DIR = str(Path(__file__).resolve().parents[1])
-if _DOCS_DIR not in sys.path:
-    sys.path.insert(0, _DOCS_DIR)
-
-from wire_cursor_common import ByteCursor, OffsetError, sha384_digest as sha384  # noqa: E402
+from docs.wire_cursor_common import ByteCursor, OffsetError, sha384_digest as sha384
 
 ZERO48 = b"\x00" * 48
 CHANGE_PROOF_V1_TAG = b"pqvcs/change-proof/v1\x00"

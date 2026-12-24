@@ -555,14 +555,19 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
 #[cfg(test)]
 mod tests {
     mod git_tests {
+        use super::super::{
+            cache_path, load, load_read_only, load_single_pass, read_cache, CliError, File,
+            GitCommitRecord, GitId, GitSyncRecord, LockMode, ObjectId, OpIndex, Repo,
+            MAX_MAPPING_CACHE_BYTES,
+        };
+        use pqvcs_cli_core::ops::record;
+        use pqvcs_cli_core::ops::test_support::{fixture, init, revision, undo, view, Fixture};
+        use pqvcs_kernel::encoding::Canonical;
         use pqvcs_kernel::git::{git_object_id, GitObjectType, HeadState, ObjectFormat, Origin};
         use pqvcs_kernel::history::{ChangeId, View};
         use pqvcs_kernel::record::op_type;
-
-        use super::super::*;
-        use pqvcs_cli_core::ops::record;
-        use pqvcs_cli_core::ops::test_support::*;
-
+        use pqvcs_kernel::store::ObjectStore;
+        use std::fs;
         const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 
         fn store_commit(

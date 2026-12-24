@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Verify that production Rust source files contain no wildcard `pub use ...::*`
-re-exports.
+"""Verify Rust wildcard import hygiene across production and test targets.
 
 Usage:
     python3 scripts/check-wildcard-reexports.py [path ...]
 
-Defaults to scanning `crates/*/src` relative to the Ordinality repository root.
-Test-only files (`tests.rs` or files under a `tests/` directory) and items
-gated by `#[cfg(test)]` are skipped. Clippy's `clippy::wildcard_imports` lint
-ignores `pub use` globs, so this script closes that static-check gap.
+Defaults to scanning `crates/` relative to the Ordinality repository root.
+- Production source outside `#[cfg(test)]`: disallows wildcard `pub use ...::*`
+  re-exports (Clippy's `clippy::wildcard_imports` lint ignores `pub use` globs).
+- Test targets (`tests/`, `tests.rs`, `*_tests.rs`, and `#[cfg(test)]` items):
+  disallows all wildcard `use` / `pub use` imports except `use super::*;` and
+  `use proptest::prelude::*;`.
 """
 
 from __future__ import annotations
@@ -19,11 +20,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test|all\s*\(\s*test\b)")
+TEST_ALLOWED_WILDCARDS = frozenset({"super::*", "proptest::prelude::*"})
 
 
 def is_test_source(path: Path) -> bool:
     """Return True if the path is a dedicated Rust test file or under tests/."""
-    if path.name == "tests.rs":
+    if path.name == "tests.rs" or path.name.endswith("_tests.rs"):
         return True
     try:
         rel_parts = path.resolve().relative_to(ROOT).parts
@@ -33,27 +35,20 @@ def is_test_source(path: Path) -> bool:
 
 
 def iter_rust_files(targets: list[Path]) -> list[Path]:
-    """Collect production Rust files from CLI targets or default crate src dirs."""
+    """Collect Rust files from CLI targets or default `crates/` tree."""
     files: list[Path] = []
-    explicit_targets = bool(targets)
     if not targets:
         crates_dir = ROOT / "crates"
         if crates_dir.is_dir():
-            targets = sorted(
-                src_dir
-                for crate_dir in crates_dir.iterdir()
-                if crate_dir.is_dir()
-                for src_dir in (crate_dir / "src",)
-                if src_dir.is_dir()
-            )
+            targets = [crates_dir]
 
     for target in targets:
         if target.is_file():
-            if target.suffix == ".rs" and (explicit_targets or not is_test_source(target)):
+            if target.suffix == ".rs":
                 files.append(target)
         elif target.is_dir():
             for child in sorted(target.rglob("*.rs")):
-                if child.is_file() and not is_test_source(child):
+                if child.is_file():
                     files.append(child)
     return files
 
@@ -241,26 +236,30 @@ def skip_item(tokens: list[tuple[str, str, int]], idx: int) -> int:
     return idx
 
 
-def check_file(path: Path) -> list[str]:
-    """Return a list of error strings for wildcard `pub use` statements in `path`."""
-    try:
-        rel = path.resolve().relative_to(ROOT)
-    except ValueError:
-        rel = path
-
-    source = path.read_text(encoding="utf-8")
-    tokens = tokenize_rust(source)
+def _scan_tokens(
+    tokens: list[tuple[str, str, int]],
+    rel: Path,
+    *,
+    in_test: bool,
+) -> list[str]:
+    """Scan a token slice for disallowed wildcard imports."""
     errors: list[str] = []
-
     i = 0
     n = len(tokens)
     while i < n:
         kind, val, lineno = tokens[i]
 
-        # Skip any item annotated with `#[cfg(test)]`
-        if kind == "ATTR" and TEST_CFG_RE.match(val):
-            i = skip_item(tokens, i + 1)
+        # Inspect `#[cfg(test)]` items in test context instead of skipping them.
+        if not in_test and kind == "ATTR" and TEST_CFG_RE.match(val):
+            item_start = i + 1
+            item_end = skip_item(tokens, item_start)
+            errors.extend(_scan_tokens(tokens[item_start:item_end], rel, in_test=True))
+            i = item_end
             continue
+
+        is_pub = False
+        use_idx = -1
+        use_line = lineno
 
         if kind == "IDENT" and val == "pub":
             j = i + 1
@@ -268,34 +267,61 @@ def check_file(path: Path) -> list[str]:
             if j < n and tokens[j] == ("PUNCT", "(", tokens[j][2]):
                 j = skip_balanced(tokens, j, "(", ")")
             if j < n and tokens[j][0] == "IDENT" and tokens[j][1] == "use":
-                use_line = lineno
-                k = j + 1
-                has_wildcard = False
-                stmt_parts: list[str] = []
-                while k < n and not (tokens[k][0] == "PUNCT" and tokens[k][1] == ";"):
-                    if (
-                        tokens[k][0] == "PUNCT"
-                        and tokens[k][1] == "*"
-                        and k > j + 1
-                        and tokens[k - 1][0] == "PUNCT"
-                        and tokens[k - 1][1] == "::"
-                    ):
-                        has_wildcard = True
-                    stmt_parts.append(tokens[k][1])
-                    k += 1
-                if has_wildcard:
-                    snippet = " ".join(stmt_parts).replace(" :: ", "::")
+                is_pub = True
+                use_idx = j
+        elif in_test and kind == "IDENT" and val == "use":
+            # Avoid false positives on `::use` (not valid Rust, defensive check).
+            if i == 0 or not (tokens[i - 1][0] == "PUNCT" and tokens[i - 1][1] == "::"):
+                use_idx = i
+
+        if use_idx >= 0:
+            k = use_idx + 1
+            has_wildcard = False
+            stmt_parts: list[str] = []
+            while k < n and not (tokens[k][0] == "PUNCT" and tokens[k][1] == ";"):
+                if (
+                    tokens[k][0] == "PUNCT"
+                    and tokens[k][1] == "*"
+                    and k > use_idx + 1
+                    and tokens[k - 1][0] == "PUNCT"
+                    and tokens[k - 1][1] == "::"
+                ):
+                    has_wildcard = True
+                stmt_parts.append(tokens[k][1])
+                k += 1
+            if has_wildcard:
+                snippet = " ".join(stmt_parts).replace(" :: ", "::")
+                if not in_test:
                     errors.append(
                         f"{rel}:{use_line}: wildcard re-export `pub use {snippet};` is "
                         "disallowed in production code (use explicit named re-exports "
                         "or a direct module alias)"
                     )
-                i = k + 1
-                continue
+                elif is_pub or snippet not in TEST_ALLOWED_WILDCARDS:
+                    prefix = "pub " if is_pub else ""
+                    errors.append(
+                        f"{rel}:{use_line}: wildcard import `{prefix}use {snippet};` is "
+                        "disallowed in test code (only `use super::*;` and "
+                        "`use proptest::prelude::*;` are allowlisted; use explicit named imports)"
+                    )
+            i = k + 1
+            continue
 
         i += 1
 
     return errors
+
+
+def check_file(path: Path) -> list[str]:
+    """Return a list of error strings for disallowed wildcard imports in `path`."""
+    try:
+        rel = path.resolve().relative_to(ROOT)
+    except ValueError:
+        rel = path
+
+    source = path.read_text(encoding="utf-8")
+    tokens = tokenize_rust(source)
+    return _scan_tokens(tokens, rel, in_test=is_test_source(path))
 
 
 def main(argv: list[str]) -> int:
@@ -312,7 +338,7 @@ def main(argv: list[str]) -> int:
         return 1
 
     print(
-        f"Wildcard re-export check passed (0 wildcard `pub use` statements "
+        f"Wildcard import check passed (0 disallowed wildcard imports "
         f"across {len(files)} Rust source files)."
     )
     return 0

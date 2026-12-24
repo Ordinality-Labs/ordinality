@@ -10,7 +10,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import corpus_tool as ct
+try:
+    from docs.m9 import corpus_tool as ct
+except ModuleNotFoundError:
+    import corpus_tool as ct
 
 SCHEMA = Path(__file__).resolve().parent / "schemas" / "m9-corpus-manifest-v1.schema.json"
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int}

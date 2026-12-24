@@ -4,7 +4,10 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use pqvcs_cli::wc::portable::*;
+use pqvcs_cli::wc::portable::{
+    case_clashes, fold, portability_warnings, windows_name_problem, NameFolding, Normalization,
+    Problem,
+};
 
 fn problem(name: &str) -> Option<Problem> {
     windows_name_problem(name.as_bytes())

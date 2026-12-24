@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pqvcs_cli::error::CliError;
-use pqvcs_cli::repo::*;
+use pqvcs_cli::repo::{
+    case_probe, flush_dir, normalization_probe, Config, LockMode, Repo,
+    DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_MAX_NEW_FILE_SIZE,
+};
 use pqvcs_cli::wc::portable::Normalization;
 use pqvcs_kernel::crypto::Profile;
 use pqvcs_kernel::hash::HashAlgorithm;

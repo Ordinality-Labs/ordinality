@@ -745,6 +745,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/python_imports" "$python" scripts/check-python-imports.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/file_size_ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m4" "$python" docs/m4/gen_wire_table.py --check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wire_m7" "$python" docs/m7/gen_wire_table.py --check
@@ -752,6 +753,7 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/snapshot_drift" "$python" scripts/automation/stitch_snapshot.py check
         bg_pool_launch "$worker_b_jobs" "$static_tmp/doc_honesty" "$python" -m unittest discover -s scripts -p 'test_doc_honesty.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/check_fmt_tests" "$python" -m unittest scripts/test_check_fmt.py
+        bg_pool_launch "$worker_b_jobs" "$static_tmp/static_guard_tests" "$python" -m unittest scripts/test_check_python_imports.py scripts/test_check_wildcard_reexports.py
         bg_pool_wait_all
         trap - EXIT INT TERM
     ) &
@@ -817,6 +819,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "legacy naming guard" "$static_tmp/legacy_names" || bg_rc=$?
     flush_bg_step "no #[path] attributes" "$static_tmp/no_path_attrs" || bg_rc=$?
     flush_bg_step "wildcard re-export check" "$static_tmp/wildcard_reexports" || bg_rc=$?
+    flush_bg_step "python import hygiene check" "$static_tmp/python_imports" || bg_rc=$?
     flush_bg_step "file-size ratchet" "$static_tmp/file_size_ratchet" || bg_rc=$?
     flush_bg_step "locked dependency qualification and build firewall" "$static_tmp/firewall" || bg_rc=$?
     flush_bg_step "M4 wire table check" "$static_tmp/wire_m4" || bg_rc=$?
@@ -832,6 +835,7 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "context doc and snapshot drift check" "$static_tmp/snapshot_drift" || bg_rc=$?
     flush_bg_step "artifact JSON Schema validation" "$static_tmp/artifact_schemas" || bg_rc=$?
     flush_bg_step "parallel rustfmt helper unit tests" "$static_tmp/check_fmt_tests" || bg_rc=$?
+    flush_bg_step "static guardrail unit tests" "$static_tmp/static_guard_tests" || bg_rc=$?
     flush_bg_step "documentation honesty check" "$static_tmp/doc_honesty" || bg_rc=$?
     flush_bg_step "experiment-2 harness self-test" "$static_tmp/experiment2" || bg_rc=$?
     if [[ "$onramp_launched" -eq 1 ]]; then
@@ -1022,14 +1026,7 @@ for path in cleaned:
     if candidate.is_file():
         existing_files.append(path)
         parts = path.split("/")
-        if (
-            len(parts) >= 4
-            and parts[0] == "crates"
-            and parts[2] == "src"
-            and parts[-1].endswith(".rs")
-            and parts[-1] != "tests.rs"
-            and "tests" not in parts[3:-1]
-        ):
+        if len(parts) >= 3 and parts[0] == "crates" and parts[-1].endswith(".rs"):
             wildcard_files.append(path)
 
 print("FAIL_CLOSED=" + ("1" if fail_closed else "0"))
@@ -1186,6 +1183,7 @@ if [[ -z "$compile_only" ]]; then
     step "file-size ratchet" "$python" scripts/check-file-size-ratchet.py --check-slack --slack-tolerance 100
 fi
 step "wildcard re-export check" "$python" scripts/check-wildcard-reexports.py
+step "python import hygiene check" "$python" scripts/check-python-imports.py
 step "locked dependency qualification and build firewall" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
 step "cargo clippy" cargo clippy --locked --workspace --all-targets ${feature_args[@]+"${feature_args[@]}"} -- -D warnings
 # The default pass above already lints every workspace target (including

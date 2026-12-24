@@ -11,7 +11,7 @@ use pqvcs_kernel::object::{Chunk, FileManifest};
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
 use pqvcs_kernel::KernelError;
 use proptest::prelude::*;
-use strategies::*;
+use strategies::{hash_algorithm, large_file, valid_chunker_params};
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(crate::cases::cases(256)))]

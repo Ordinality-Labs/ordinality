@@ -17,11 +17,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
-
-from qualify_common import expect_condition as _expect  # noqa: E402
+try:
+    from scripts.qualify_common import expect_condition as _expect
+except ModuleNotFoundError:
+    from qualify_common import expect_condition as _expect
 
 REPO = Path(__file__).resolve().parents[1]
 CONTRACT_PATH = REPO / "docs" / "m7" / "operations-contract.json"

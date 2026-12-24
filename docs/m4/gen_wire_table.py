@@ -9,8 +9,10 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-import wire_table_data as d  # noqa: E402
+try:
+    from docs.m4 import wire_table_data as d
+except ModuleNotFoundError:
+    import wire_table_data as d
 
 TAG_RE = re.compile(r"tag `(pqvcs/[^`]+?)\\0` \((\d+) bytes\)")
 

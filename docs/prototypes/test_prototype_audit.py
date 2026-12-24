@@ -9,10 +9,8 @@ import unittest
 from pathlib import Path
 
 PROTOTYPES_DIR = Path(__file__).resolve().parent
-if str(PROTOTYPES_DIR) not in sys.path:
-    sys.path.insert(0, str(PROTOTYPES_DIR))
 
-from prototype_audit import (
+from docs.prototypes.prototype_audit import (
     ASSET_FILES,
     audit,
     audit_home_workbench,

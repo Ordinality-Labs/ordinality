@@ -6,7 +6,7 @@ use pqvcs_kernel::record::op_type;
 
 use super::*;
 use crate::ops::record;
-use crate::ops::test_support::*;
+use crate::ops::test_support::{fixture, init, revision, view, Fixture};
 
 const FORMAT: ObjectFormat = ObjectFormat::Sha1;
 

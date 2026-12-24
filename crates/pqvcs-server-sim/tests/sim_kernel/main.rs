@@ -23,13 +23,15 @@ use pqvcs_server_sim::test_common as common_base;
 
 #[allow(unused_imports)]
 mod common {
-    pub use super::common_base::*;
+    pub use super::common_base::{
+        b, charge, fill_id, git_closure_privacy, publication, RingNativeHasher,
+    };
     pub use super::m6_signed_proof;
 
     pub mod encoding {
         use pqvcs_kernel::crypto::KeyPair;
 
-        pub use super::super::common_base::encoding::*;
+        pub use super::super::common_base::encoding::{base64_encode, hex, sha384_array};
 
         pub fn typed_keypair(key: &KeyPair) -> Vec<u8> {
             let mut out = Vec::new();
@@ -44,7 +46,9 @@ mod common {
     pub mod hosted {
         use pqvcs_wire::hosted_enrollment::HostedScope;
 
-        pub use super::super::common_base::hosted::*;
+        pub use super::super::common_base::hosted::{
+            admin_grants, ord_in, python_executable, run_git, scope,
+        };
 
         fn flip_id(mut id: [u8; 16]) -> [u8; 16] {
             id[0] ^= 0x80;

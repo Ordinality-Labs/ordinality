@@ -13,7 +13,7 @@ use pqvcs_kernel::KernelError;
 use proptest::prelude::*;
 use reference::encoding::{encode_record, Field};
 use reference::keys as spec;
-use strategies::*;
+use strategies::{any_signed_for, hash_algorithm, signed_case, AnySigned};
 
 fn signing() -> ProptestConfig {
     ProptestConfig::with_cases(crate::cases::cases(100))

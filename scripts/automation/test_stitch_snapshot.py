@@ -12,10 +12,11 @@ from pathlib import Path
 from unittest import mock
 
 AUTOMATION_DIR = Path(__file__).resolve().parent
-if str(AUTOMATION_DIR) not in sys.path:
-    sys.path.insert(0, str(AUTOMATION_DIR))
 
-import stitch_snapshot  # noqa: E402
+try:
+    from scripts.automation import stitch_snapshot
+except ModuleNotFoundError:
+    import stitch_snapshot
 
 ROOT = Path(__file__).resolve().parents[2]
 

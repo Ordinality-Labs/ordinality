@@ -18,5 +18,6 @@ if ($null -eq $python) {
     exit 1
 }
 
+$env:PYTHONPATH = if ($env:PYTHONPATH) { "$repoRoot$([IO.Path]::PathSeparator)$env:PYTHONPATH" } else { $repoRoot }
 & $python.Source docs/m5/demo_contract.py @ContractArgs
 exit $LASTEXITCODE

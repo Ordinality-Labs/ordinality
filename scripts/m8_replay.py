@@ -21,11 +21,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-_SCRIPTS_DIR = str(Path(__file__).resolve().parent)
-if _SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, _SCRIPTS_DIR)
-
-from qualify_common import CodedPathError  # noqa: E402
+try:
+    from scripts.qualify_common import CodedPathError
+except ModuleNotFoundError:
+    from qualify_common import CodedPathError
 
 RESULT_SCHEMA = "pqvcs/m8-replay-result/v1"
 ERROR_SCHEMA = "pqvcs/m8-replay-error/v1"

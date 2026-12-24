@@ -7,14 +7,14 @@ use std::collections::HashSet;
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::ops::record;
 use pqvcs_cli::repo::Repo;
-use pqvcs_cli::revset::*;
+use pqvcs_cli::revset::{resolve, resolve_log_set, resolve_set, NoAuthorContext, RevsetContext};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, ChangeId, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 
-use crate::common::lib_fixture::*;
+use crate::common::lib_fixture::{fixture, init, revision, snapshot, view};
 
 fn change_with_prefix(first: u8) -> ChangeId {
     let mut id = ChangeId::random().unwrap();

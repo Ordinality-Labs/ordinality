@@ -1,6 +1,9 @@
 //! AT-C02 closure-and-backup verification coverage (M4 task 3.5).
 
-use crate::common::closure_backup::*;
+use crate::common::closure_backup::{
+    fill_id, fixture, land_fixture, retarget_witnesses, verification_input, ClosureFixture,
+    FixtureReceipts, GENERATION,
+};
 use pqvcs_server_foundation::rec_codec::HashAlg;
 use pqvcs_server_hosted::closure_backup::{
     verify_backup_closure, ClosureBackupError, ClosureVerificationInput, ReceiptSignatureVerifier,

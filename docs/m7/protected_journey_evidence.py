@@ -18,10 +18,10 @@ from collections.abc import Sequence
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-if str(HERE) not in sys.path:
-    sys.path.insert(0, str(HERE))
-
-import m7_wire as wire  # noqa: E402
+try:
+    from docs.m7 import m7_wire as wire
+except ModuleNotFoundError:
+    import m7_wire as wire
 
 # ---------------------------------------------------------------------------
 # Minimal stdlib-only RFC 8032 Ed25519 and FIPS 204 ML-DSA-87 test signers.

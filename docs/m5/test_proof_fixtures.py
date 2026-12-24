@@ -7,8 +7,7 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import proof_fixture_reader as reader  # noqa: E402
+from docs.m5 import proof_fixture_reader as reader
 
 FIXTURE_DIR = Path(__file__).resolve().parent / "proof-fixtures"
 

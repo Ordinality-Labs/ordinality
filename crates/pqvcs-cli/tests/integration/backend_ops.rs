@@ -4,7 +4,7 @@
 
 use pqvcs_cli::error::CliError;
 use pqvcs_cli::keys::Signer;
-use pqvcs_cli::ops::*;
+use pqvcs_cli::ops::{record, OpIndex};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
@@ -12,7 +12,7 @@ use pqvcs_kernel::history::View;
 use pqvcs_kernel::record::{op_type, LocalOperationRecord, SignedRecord};
 use pqvcs_kernel::KernelError;
 
-use crate::common::lib_fixture::*;
+use crate::common::lib_fixture::{fixture, init, revision, snapshot, undo, view, Fixture};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::history::ChangeId;
 use pqvcs_kernel::record::{DelegationRecord, DelegationScope};

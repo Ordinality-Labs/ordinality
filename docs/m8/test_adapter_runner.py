@@ -221,13 +221,16 @@ def valid_m8_profile(adapter: Path, service: Path) -> dict:
 
 class M8AdapterRunnerTest(unittest.TestCase):
     def run_cli(self, *args: str, env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        run_env = dict(os.environ if env is None else env)
+        existing_pythonpath = run_env.get("PYTHONPATH")
+        run_env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pythonpath}" if existing_pythonpath else str(REPO)
         completed = subprocess.run(
             [sys.executable, str(RUNNER_PATH), *args],
             cwd=REPO,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            env=env,
+            env=run_env,
             check=False,
         )
         return completed.returncode, completed.stdout, completed.stderr
@@ -285,7 +288,7 @@ class CaseLoaderIntegrationTests(M8AdapterRunnerTest):
         self.assertEqual(len(bundle2["cases"]), 65)
         self.assertEqual(len(bundle2["registry"]["caseFragments"]), 14)
 
-        import qualify_common
+        from scripts import qualify_common
 
         real_stat_key = qualify_common.file_stat_key
 
@@ -302,7 +305,7 @@ class CaseLoaderIntegrationTests(M8AdapterRunnerTest):
         self.assertEqual(len(bundle3["cases"]), 65)
 
     def test_m8_check_module_cache_invalidates_on_stat_change(self) -> None:
-        import qualify_common
+        from scripts import qualify_common
 
         mod1 = m7q.load_m8_check_module()
         mod2 = m7q.load_m8_check_module()

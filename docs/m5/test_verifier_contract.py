@@ -24,9 +24,7 @@ SCRIPT = M5_DIR / "verifier_contract.py"
 FIXTURES = M5_DIR / "proof-fixtures"
 MANIFEST = json.loads((FIXTURES / "manifest.json").read_text(encoding="utf-8"))
 
-sys.path.insert(0, str(M5_DIR))
-import proof_fixture_reader  # noqa: E402
-import verifier_contract  # noqa: E402
+from docs.m5 import proof_fixture_reader, verifier_contract
 
 
 _SOCKET_GUARD_ATTRS = (
@@ -333,10 +331,8 @@ class VerifierContractTest(unittest.TestCase):
     def test_network_guard_blocks_socket_use_in_fresh_process(self) -> None:
         program = "\n".join(
             [
-                "import sys",
-                f"sys.path.insert(0, {str(M5_DIR)!r})",
                 "import socket",
-                "import verifier_contract as v",
+                "from docs.m5 import verifier_contract as v",
                 "v.disable_network()",
                 "ok = False",
                 "try:",
@@ -351,6 +347,9 @@ class VerifierContractTest(unittest.TestCase):
         )
         env = dict(os.environ)
         env["PYTHONDONTWRITEBYTECODE"] = "1"
+        repo_root = str(M5_DIR.parents[1])
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else repo_root
         process = subprocess.run(
             [sys.executable, "-c", program],
             env=env,

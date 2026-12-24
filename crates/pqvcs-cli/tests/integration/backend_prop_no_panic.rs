@@ -479,8 +479,13 @@ impl Command {
 }
 
 fn command_for(target: Target, seed: u64) -> Command {
-    use Command::*;
-    use Target::*;
+    use Command::{
+        Log, LogOps, RestoreBig, RestoreConflict, RestoreFile, Save, Status, Verify, WhoFile,
+    };
+    use Target::{
+        Active, CheckoutPending, Config, Delegation, Lock, ObjectBlob, ObjectChange, ObjectChunk,
+        ObjectConflict, ObjectManifest, ObjectTree, ObjectView, Oplog, Signer, WcState,
+    };
     let round = (seed as usize / TARGETS.len()) % 5;
     let choices = match target {
         Config | Lock => [Status, LogOps, Verify, WhoFile, Save],

@@ -10,10 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import full_verifier  # noqa: E402
-import python_reader  # noqa: E402
-import standalone_format as sf  # noqa: E402
+from docs.m4 import full_verifier, python_reader, standalone_format as sf
 
 REPO = Path(__file__).resolve().parents[2]
 

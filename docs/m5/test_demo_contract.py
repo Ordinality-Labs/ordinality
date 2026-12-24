@@ -16,9 +16,8 @@ from pathlib import Path
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REPO / "docs" / "m5"))
 
-import demo_contract  # noqa: E402
+from docs.m5 import demo_contract
 
 MANIFEST_PATH = REPO / "docs" / "m5" / "demo-contract-manifest.json"
 DOC_PATH = REPO / "docs" / "m5" / "demo-contract.md"
@@ -358,6 +357,9 @@ class HarnessArtifactTests(unittest.TestCase):
         cls._shared_temp = tempfile.TemporaryDirectory()
         cls.shared_temp_name = cls._shared_temp.name
         cls.shared_archive = Path(cls.shared_temp_name) / "archive"
+        env = dict(os.environ)
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{REPO}{os.pathsep}{existing_pp}" if existing_pp else str(REPO)
         cls.shared_proc = subprocess.run(
             [
                 sys.executable,
@@ -369,6 +371,7 @@ class HarnessArtifactTests(unittest.TestCase):
                 str(cls.shared_archive),
             ],
             cwd=REPO,
+            env=env,
             text=True,
             capture_output=True,
             timeout=30,

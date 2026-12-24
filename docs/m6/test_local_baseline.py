@@ -12,11 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
-import sys
 
-sys.path.insert(0, str(REPO / "docs" / "m6"))
-
-import local_baseline  # noqa: E402
+from docs.m6 import local_baseline
 
 MANIFEST_PATH = REPO / "docs" / "m6" / "local-baseline-manifest.json"
 DOC_PATH = REPO / "docs" / "m6" / "local-baseline-contract.md"

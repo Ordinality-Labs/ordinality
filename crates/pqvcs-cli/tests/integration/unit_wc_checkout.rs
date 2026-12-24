@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use pqvcs_cli::repo::Repo;
 use pqvcs_cli::wc::build_tree;
-use pqvcs_cli::wc::checkout::*;
+use pqvcs_cli::wc::checkout::{
+    begin, marker_path, reason, resume_report, retry_pending_report, RESCUE_DESCRIPTION,
+};
 use pqvcs_cli::wc::portable::{NameFolding, Normalization};
 use pqvcs_cli::wc::state::{Entry, PathState, WcState};
 use pqvcs_kernel::chunk::read_file;

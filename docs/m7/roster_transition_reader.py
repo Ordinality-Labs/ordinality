@@ -15,11 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-_DOCS_DIR = str(Path(__file__).resolve().parents[1])
-if _DOCS_DIR not in sys.path:
-    sys.path.insert(0, _DOCS_DIR)
-
-from wire_cursor_common import ByteCursor, OffsetError, sha384_digest as sha384  # noqa: E402
+from docs.wire_cursor_common import ByteCursor, OffsetError, sha384_digest as sha384
 
 TAG = b"pqvcs/rostertransition/v1\0"
 MAX_RECORD_BYTES = 262_144
