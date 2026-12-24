@@ -9,11 +9,11 @@ use std::thread;
 use std::time::Duration;
 
 use super::super::*;
-use crate::payload;
 use pqvcs_hosted_net::{
     HostedRequest, HostedResponse, HostedScope as WireScope, PeerRole, ServiceHandler,
     TransportError,
 };
+use pqvcs_hosted_service::payload;
 use pqvcs_hosted_store::transaction::{
     CommitInput, FencedCommitReceipt, FencedResolution, FencedTransactionStore, ImmutableObject,
     ImmutableWriteReceipt, OperationIntent, TransactionCoverage,
