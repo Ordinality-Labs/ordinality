@@ -22,7 +22,7 @@ SCHEMA_VERSION = "1"
 TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "workspace": (
         ("--workspace",),
-        ("syn@3.0.10", "rand@0.10.4", "pqvcs-wire", "rustix@1.1.6"),
+        ("syn@3.0.10", "rand@0.10.4", "pqvcs-wire", "pqvcs-wire-proofs", "rustix@1.1.6"),
     ),
     "interim": (
         (
@@ -42,7 +42,7 @@ TREE_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
             "pqvcs-keystore",
             "--no-default-features",
         ),
-        ("syn@3.0.10", "rand@0.10.4", "pqvcs-wire", "rustix@1.1.6"),
+        ("syn@3.0.10", "rand@0.10.4", "pqvcs-wire", "pqvcs-wire-proofs", "rustix@1.1.6"),
     ),
     "pqvcs-kernel": (
         ("-p", "pqvcs-kernel"),
