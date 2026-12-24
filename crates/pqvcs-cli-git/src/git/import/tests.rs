@@ -909,6 +909,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
         .unwrap();
         wrapped = writer.write(GitObjectType::Tree, &body).unwrap();
     }
+    writer.flush().unwrap();
     assert!(matches!(
         validate_git_tree_budget(
             &mut reader,
@@ -941,6 +942,7 @@ fn cached_tree_budget_still_enforces_depth_and_path_byte_limits() {
             &super::super::objects::tree_body(&wide_entries).unwrap(),
         )
         .unwrap();
+    writer.flush().unwrap();
     validate_git_tree_budget(
         &mut reader,
         ObjectFormat::Sha1,
@@ -1134,6 +1136,7 @@ fn parsed_git_tree_cache_enforces_entry_and_tree_bounds() {
     let t2 = make_tree(2, "b");
     let t3 = make_tree(2, "c");
     let huge = make_tree(6, "huge");
+    writer.flush().unwrap();
 
     let git_bin = Git::find(&root).unwrap();
     let mut reader = CatFile::start_without_replacements(&git_bin).unwrap();
@@ -2860,7 +2863,8 @@ fn import_failure_before_oplog_commit_leaves_wc_state_intact() {
 }
 
 fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Option<GitState> {
-    match fast_files_state_with_mapping(repo, format, None, None) {
+    let dot_git = crate::git::colocate::validate_dot_git(repo.root()).ok()?;
+    match fast_files_state_with_mapping(repo, &dot_git, format, None, None) {
         FastFilesRead::State(state) => Some(state),
         FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
     }

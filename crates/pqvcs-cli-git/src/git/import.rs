@@ -63,7 +63,10 @@ fn print_warning(message: &str) {
 }
 
 mod fast_files;
-use fast_files::{fast_files_state_with_mapping, same_git_dir, FastFilesRead};
+use fast_files::{
+    fast_files_state_with_mapping, load_cached_sync_point_with_bridge, load_mapping_with_bridge,
+    resolve_fast_state, state_is_stale, FastFilesRead,
+};
 
 fn load<T: Canonical>(object_store: &dyn ObjectStore, id: &ObjectId) -> Result<T, CliError> {
     Ok(T::decode(&object_store.get(id)?).map_err(KernelError::from)?)
@@ -1651,33 +1654,6 @@ fn copy_state(state: &GitState) -> GitState {
     }
 }
 
-fn resolve_fast_state(
-    git: &Git,
-    cfg: &GitConfig,
-    mapping: Option<&Mapping>,
-    sync_point: Option<&GitSyncRecord>,
-    fast_state: Option<(std::path::PathBuf, ObjectFormat, GitState)>,
-    fast_fallback: Option<(std::path::PathBuf, ObjectFormat)>,
-) -> Result<GitState, CliError> {
-    match fast_state {
-        Some((git_dir, format, state))
-            if matches!(cfg.ref_storage, RefStorage::Files)
-                && format == cfg.object_format
-                && same_git_dir(git.git_dir(), &git_dir) =>
-        {
-            Ok(state)
-        }
-        _ if matches!(cfg.ref_storage, RefStorage::Files)
-            && fast_fallback.as_ref().is_some_and(|(git_dir, format)| {
-                cfg.object_format == *format && same_git_dir(git.git_dir(), git_dir)
-            }) =>
-        {
-            refs::read_state_fallback(git.git_dir(), cfg, git)
-        }
-        _ => refs::read_state_with_known_commits(git.git_dir(), cfg, git, mapping, sync_point),
-    }
-}
-
 /// Reports whether colocated Git refs or `HEAD` have drifted from the last
 /// recorded sync point and would be imported by `commands::prepare`.
 ///
@@ -1706,7 +1682,7 @@ fn has_pending_import_inner(
     if !super::colocate::is_colocated(repo) {
         return Ok(false);
     }
-    super::colocate::validate_dot_git(repo.root())?;
+    let dot_git = super::colocate::validate_dot_git(repo.root())?;
     let mut loaded_mapping: Option<Mapping> = None;
     let mut cached_sync: Option<GitSyncRecord> = None;
     if existing_mapping.is_none() && !idx.git_sync_entries().is_empty() {
@@ -1721,8 +1697,13 @@ fn has_pending_import_inner(
         .or(cached_sync.as_ref());
     let mut fast_fallback = None;
     if let Some(bridge) = super::colocate::read_config(repo)? {
-        match fast_files_state_with_mapping(repo, bridge.object_format, mapping_ref, effective_sync)
-        {
+        match fast_files_state_with_mapping(
+            repo,
+            &dot_git,
+            bridge.object_format,
+            mapping_ref,
+            effective_sync,
+        ) {
             FastFilesRead::State(state) => {
                 return Ok(state_is_stale(&state, effective_sync));
             }
@@ -1748,14 +1729,6 @@ fn has_pending_import_inner(
     Ok(!(effective_sync.is_none()
         && state.refs.is_empty()
         && matches!(state.head, HeadState::Unborn(_))))
-}
-
-fn state_is_stale(state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
-    if let Some(sync) = sync {
-        !same_state(state, sync)
-    } else {
-        !(state.refs.is_empty() && matches!(state.head, HeadState::Unborn(_)))
-    }
 }
 
 /// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
@@ -1790,19 +1763,34 @@ fn import_impl(
     publish: Option<&GitSyncRecord>,
     mut ctx: Option<&mut crate::bridge_context::BridgeContext>,
 ) -> Result<Option<(GitState, ImportSummary)>, CliError> {
-    if !super::colocate::is_colocated(repo) {
+    let colocated = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.is_colocated(repo),
+        None => super::colocate::is_colocated(repo),
+    };
+    if !colocated {
         return Ok(None);
     }
-    super::colocate::validate_dot_git(repo.root())?;
+    let dot_git = match ctx.as_deref_mut() {
+        Some(ctx) => ctx.validated_dot_git(repo)?,
+        None => super::colocate::validate_dot_git(repo.root())?,
+    };
+    let bridge_config = if baseline.is_none() || ctx.is_some() {
+        match ctx.as_deref_mut() {
+            Some(ctx) => ctx.bridge_config(repo)?,
+            None => super::colocate::read_config(repo)?,
+        }
+    } else {
+        None
+    };
     let mut mapping = ctx.as_deref_mut().and_then(|c| c.take_mapping(idx));
     let mut cached_sync: Option<GitSyncRecord> = None;
     if mapping.is_none() && baseline.is_none() {
         if idx.git_sync_entries().is_empty() {
             mapping = Some(Mapping::empty());
         } else {
-            match super::mapping::load_cached_sync_point(repo, idx)? {
+            match load_cached_sync_point_with_bridge(repo, idx, bridge_config)? {
                 Some(sync) => cached_sync = Some(sync),
-                None => mapping = Some(super::mapping::load(repo, idx)?),
+                None => mapping = Some(load_mapping_with_bridge(repo, idx, bridge_config)?),
             }
         }
     }
@@ -1812,9 +1800,10 @@ fn import_impl(
     let mut fast_state = None;
     let mut fast_fallback = None;
     if baseline.is_none() {
-        if let Some(bridge) = super::colocate::read_config(repo)? {
+        if let Some(bridge) = bridge_config {
             match fast_files_state_with_mapping(
                 repo,
+                &dot_git,
                 bridge.object_format,
                 mapping.as_ref(),
                 effective_sync,
@@ -1829,7 +1818,7 @@ fn import_impl(
                         }
                         return Ok(Some((state, ImportSummary::default())));
                     }
-                    fast_state = Some((repo.root().join(".git"), bridge.object_format, state));
+                    fast_state = Some((dot_git, bridge.object_format, state));
                 }
                 FastFilesRead::Fallback { git_dir, format } => {
                     fast_fallback = Some((git_dir, format));
@@ -1907,7 +1896,7 @@ fn import_impl(
     }
     let mapping = match mapping {
         Some(mapping) => mapping,
-        None => super::mapping::load(repo, idx)?,
+        None => load_mapping_with_bridge(repo, idx, bridge_config)?,
     };
     let observed = copy_state(&state);
     let batch = repo.store().batch();

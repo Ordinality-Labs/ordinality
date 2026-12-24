@@ -128,13 +128,23 @@ impl Mapping {
 /// on-disk cache under `.ord/git/mapping-cache` when valid and updating it
 /// atomically when `repo` holds [`LockMode::Write`].
 pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
-    load_inner(repo, idx, repo.lock_mode() == LockMode::Write)
+    load_inner(repo, idx, repo.lock_mode() == LockMode::Write, None)
 }
 
 /// Loads the mapping without ever writing or creating cache files under
 /// `.ord/git/`. Reads a valid on-disk cache if one is already present.
 pub fn load_read_only(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
-    load_inner(repo, idx, false)
+    load_inner(repo, idx, false, None)
+}
+
+/// Like [`load`], reusing a pre-read `.ord/git/config` [`ObjectFormat`] when
+/// the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
+pub(crate) fn load_with_format(
+    repo: &Repo,
+    idx: &OpIndex,
+    config_format: Option<ObjectFormat>,
+) -> Result<Mapping, CliError> {
+    load_inner(repo, idx, true, Some(config_format))
 }
 
 /// Reads only the checksummed sync-point header prefix from
@@ -152,11 +162,32 @@ pub fn load_cached_sync_point(
     repo: &Repo,
     idx: &OpIndex,
 ) -> Result<Option<GitSyncRecord>, CliError> {
+    load_cached_sync_point_inner(repo, idx, None)
+}
+
+/// Like [`load_cached_sync_point`], reusing a pre-read `.ord/git/config`
+/// [`ObjectFormat`] when the caller already loaded [`BridgeConfig`](colocate::BridgeConfig).
+pub(crate) fn load_cached_sync_point_with_format(
+    repo: &Repo,
+    idx: &OpIndex,
+    config_format: Option<ObjectFormat>,
+) -> Result<Option<GitSyncRecord>, CliError> {
+    load_cached_sync_point_inner(repo, idx, Some(config_format))
+}
+
+fn load_cached_sync_point_inner(
+    repo: &Repo,
+    idx: &OpIndex,
+    known_config_format: Option<Option<ObjectFormat>>,
+) -> Result<Option<GitSyncRecord>, CliError> {
     let entries = idx.git_sync_entries();
     let Some((_, last_sync_id)) = entries.last() else {
         return Ok(None);
     };
-    let config_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
+    let config_format = match known_config_format {
+        Some(fmt) => fmt,
+        None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
+    };
     let Some(cached) = read_cache_header(repo) else {
         return Ok(None);
     };
@@ -237,13 +268,21 @@ where
     Ok(mapping)
 }
 
-fn load_inner(repo: &Repo, idx: &OpIndex, allow_write: bool) -> Result<Mapping, CliError> {
+fn load_inner(
+    repo: &Repo,
+    idx: &OpIndex,
+    allow_write: bool,
+    known_config_format: Option<Option<ObjectFormat>>,
+) -> Result<Mapping, CliError> {
     let entries = idx.git_sync_entries();
     let Some((_, last_sync_id)) = entries.last() else {
         return Ok(Mapping::empty());
     };
     let can_write = allow_write && repo.lock_mode() == LockMode::Write;
-    let config_format = colocate::read_config(repo)?.map(|bridge| bridge.object_format);
+    let config_format = match known_config_format {
+        Some(fmt) => fmt,
+        None => colocate::read_config(repo)?.map(|bridge| bridge.object_format),
+    };
 
     if let Some(cached) = read_cache(repo) {
         let format_matches_config = config_format.is_none_or(|fmt| {

@@ -166,6 +166,8 @@ fn test_config(format: ObjectFormat, ref_storage: RefStorage) -> GitConfig {
         worktree: None,
         bare: false,
         filters: std::collections::BTreeMap::new(),
+        lfs_storage: None,
+        hooks_path: None,
     }
 }
 
@@ -1748,6 +1750,7 @@ fn loose_lightweight_tags_flat_and_nested_use_fast_path() {
             stored_body.as_bytes(),
         )
         .unwrap();
+    writer.flush().unwrap();
     let stored_hex = hex::encode(stored.bytes());
 
     git_ok(&scratch, &["tag", "v1.0", &first_hex]);

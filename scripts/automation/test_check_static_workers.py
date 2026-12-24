@@ -13,11 +13,25 @@ _AUTOMATION_DIR = str(Path(__file__).resolve().parent)
 if _AUTOMATION_DIR not in sys.path:
     sys.path.insert(0, _AUTOMATION_DIR)
 
-from harness_helpers import write_stub_binary as _write_stub_binary  # noqa: E402
+from harness_helpers import write_stub_binary as _write_python_stub_binary  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_SH = ROOT / "scripts" / "check.sh"
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
+
+
+def _write_stub_binary(
+    bin_dir: Path,
+    name: str,
+    python_body: str,
+    posix_sh_body: str | None = None,
+) -> None:
+    if os.name != "nt" and posix_sh_body is not None:
+        wrapper = bin_dir / name
+        wrapper.write_text(f"#!/bin/sh\n{posix_sh_body}", encoding="utf-8")
+        wrapper.chmod(0o755)
+        return
+    _write_python_stub_binary(bin_dir, name, python_body)
 
 
 def _extract_block(text: str, start_marker: str, end_marker: str) -> str:
@@ -44,6 +58,12 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         # Snapshot drift check must remain in --ci-static.
         self.assertIn("$static_tmp/snapshot_drift", ci_static_block)
         self.assertIn("scripts/automation/stitch_snapshot.py check", ci_static_block)
+
+        # Prototype audits must run alongside doc honesty and CLI coverage.
+        self.assertIn("$static_tmp/prototype_audit", ci_static_block)
+        self.assertIn("docs/prototypes/prototype_audit.py", ci_static_block)
+        self.assertIn("$static_tmp/prototype_workbench_audit", ci_static_block)
+        self.assertIn("docs/prototypes/action-log-workbench/prototype_audit.py", ci_static_block)
 
         # Parallel Python worker pool must disable .pyc writes to avoid races.
         self.assertIn("export PYTHONDONTWRITEBYTECODE=1", ci_static_block)
@@ -133,6 +153,8 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertIn("$env:ORD_FMT_PARITY_RECEIPT = $fmtReceiptPath", ci_static_block)
         self.assertIn('$env:ORD_FMT_PARITY_RC_PATH = (Join-Path $tmpDir "fmt.rc")', ci_static_block)
         self.assertIn("CreateRunspacePool", ci_static_block)
+        self.assertIn("docs/prototypes/prototype_audit.py", ci_static_block)
+        self.assertIn("docs/prototypes/action-log-workbench/prototype_audit.py", ci_static_block)
 
         worker_a_steps = re.findall(
             r'Invoke-BgStep\s+\(Join-Path\s+\$tmpDir\s+"([a-z0-9_]+)"\)',
@@ -291,8 +313,103 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             """
         )
 
-        _write_stub_binary(bin_dir, "cargo", cargo_stub)
-        _write_stub_binary(bin_dir, "python3", python_stub)
+        cargo_sh_stub = textwrap.dedent(
+            """\
+            debug_dir="${CARGO_TARGET_DIR}/debug"
+            mkdir -p "$debug_dir"
+            if [ "${1:-}" = "build" ]; then
+              for arg in "$@"; do
+                if [ "$arg" = "pqvcs-build-firewall" ]; then
+                  printf '#!/bin/sh\\necho '\\''firewall ok'\\''\\n' > "$debug_dir/pqvcs-build-firewall"
+                  chmod 755 "$debug_dir/pqvcs-build-firewall"
+                  exit 0
+                fi
+                if [ "$arg" = "pqvcs-sign" ]; then
+                  printf '#!/bin/sh\\nexit 0\\n' > "$debug_dir/pqvcs-sign"
+                  chmod 755 "$debug_dir/pqvcs-sign"
+                  exit 0
+                fi
+              done
+            fi
+            if [ "${1:-}" = "test" ]; then
+              printf 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\\n'
+              exit 0
+            fi
+            exit 0
+            """
+        )
+
+        python_sh_stub = textwrap.dedent(
+            """\
+            json_escape() {
+              _s="$1"
+              _out=""
+              while :; do
+                case "$_s" in
+                  *\\\\*)
+                    _out="${_out}${_s%%\\\\*}\\\\\\\\"
+                    _s="${_s#*\\\\}"
+                    ;;
+                  *)
+                    _out="${_out}${_s}"
+                    break
+                    ;;
+                esac
+              done
+              _s="$_out"
+              _out=""
+              while :; do
+                case "$_s" in
+                  *\\"*)
+                    _out="${_out}${_s%%\\"*}\\\\\\""
+                    _s="${_s#*\\"}"
+                    ;;
+                  *)
+                    _out="${_out}${_s}"
+                    break
+                    ;;
+                esac
+              done
+              _escaped="$_out"
+            }
+
+            args_json=""
+            sep=""
+            for arg in "$@"; do
+              json_escape "$arg"
+              args_json="${args_json}${sep}\\"${_escaped}\\""
+              sep=", "
+            done
+
+            json_escape "${PYTHONDONTWRITEBYTECODE:-}"
+            dwb="$_escaped"
+            json_escape "${ORD_CARGO_METADATA_PATH:-}"
+            meta="$_escaped"
+            json_escape "${ORD_FMT_PARITY_RECEIPT:-}"
+            receipt="$_escaped"
+            json_escape "${ORD_FMT_PARITY_RC_PATH:-}"
+            rc_path="$_escaped"
+
+            line="{\\"args\\": [${args_json}], \\"dont_write_bytecode\\": \\"${dwb}\\", \\"metadata_path\\": \\"${meta}\\", \\"parity_receipt\\": \\"${receipt}\\", \\"parity_rc_path\\": \\"${rc_path}\\"}"
+            printf '%s\\n' "$line" >> "$STUB_PYTHON_LOG"
+
+            IFS=' '
+            joined="$*"
+            if [ -n "${STUB_FAIL_ARG_SUBSTR:-}" ]; then
+              case "$joined" in
+                *"$STUB_FAIL_ARG_SUBSTR"*)
+                  printf 'simulated failure for: %s\\n' "$joined" >&2
+                  exit 17
+                  ;;
+              esac
+            fi
+            printf 'stub python ok: %s\\n' "$joined"
+            exit 0
+            """
+        )
+
+        _write_stub_binary(bin_dir, "cargo", cargo_stub, posix_sh_body=cargo_sh_stub)
+        _write_stub_binary(bin_dir, "python3", python_stub, posix_sh_body=python_sh_stub)
         return repo, bin_dir, target_dir, py_log
 
     @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
@@ -395,7 +512,12 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         )
         debug_dir = target_dir / "debug"
         debug_dir.mkdir(parents=True, exist_ok=True)
-        _write_stub_binary(debug_dir, "pqvcs-build-firewall", fw_stub)
+        _write_stub_binary(
+            debug_dir,
+            "pqvcs-build-firewall",
+            fw_stub,
+            posix_sh_body="printf 'firewall ok\\n'\nexit 0\n",
+        )
 
         def run_ps1_ci_static(fail_substr: str = "") -> subprocess.CompletedProcess[str]:
             if py_log.exists():
