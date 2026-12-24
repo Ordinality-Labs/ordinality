@@ -596,6 +596,7 @@ fn do_undo(ord: &OrdHarness, state: &mut CaseState, step: StepContext) -> bool {
         ord,
         &UndoArgs {
             op: None,
+            selective: false,
             run: None,
             yes: false,
             force: false,

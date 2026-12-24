@@ -642,6 +642,7 @@ fn run_case(case: u64, template: &Template) {
         &ord,
         &UndoArgs {
             op: None,
+            selective: false,
             run: Some(run_hex),
             yes: true,
             force: false,
