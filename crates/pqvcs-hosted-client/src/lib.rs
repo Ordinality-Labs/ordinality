@@ -19,4 +19,6 @@
 
 pub mod hosted_transport;
 
-pub use hosted_transport::HostedClient;
+pub use hosted_transport::{
+    fetch_https_bundle, ClientCredentials, ClientTransportProfile, HostedClient,
+};
