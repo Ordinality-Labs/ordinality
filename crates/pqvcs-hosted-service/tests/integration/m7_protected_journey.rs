@@ -357,7 +357,8 @@ fn proof_scope_negative(work: &Path, first_warrant: &str, artifacts: &Path) {
     );
     fs::remove_file(work.join("demo/out-of-scope.txt")).unwrap();
     assert!(!negative.status.success());
-    let refusal = String::from_utf8(negative.stdout).unwrap();
+    assert!(negative.stdout.is_empty(), "{negative:?}");
+    let refusal = String::from_utf8(negative.stderr).unwrap();
     for needle in [
         "\"code\":\"ERR_ACW_SCOPE\"",
         "\"field\":\"warrant.paths\"",
@@ -672,8 +673,9 @@ fn assert_missing_receipt_incomplete(artifact: &Path) {
         .current_dir(&incomplete_dir)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
+    let text = String::from_utf8(out.stderr).unwrap();
     assert!(text.contains("\"status\":\"incomplete\""), "{text}");
     assert!(text.contains("publication.evidenceDescriptor"), "{text}");
 }
@@ -1373,7 +1375,8 @@ fn build_substituted(
         .output()
         .unwrap();
     assert_eq!(verify.status.code(), Some(1), "{verify:?}");
-    let text = String::from_utf8(verify.stdout).unwrap();
+    assert!(verify.stdout.is_empty(), "{verify:?}");
+    let text = String::from_utf8(verify.stderr).unwrap();
     assert!(
         text.contains("\"code\":\"ERR_PCC_WITNESS_MISMATCH\""),
         "{text}"

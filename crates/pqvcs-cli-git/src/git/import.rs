@@ -1711,14 +1711,21 @@ fn state_is_stale(state: &GitState, sync: Option<&GitSyncRecord>) -> bool {
     }
 }
 
+const STALE_GIT_WARNING: &str =
+    "colocated Git state has moved since the last sync; run 'ord git sync' to update";
+
+/// Returns a warning message when colocated `.git` `HEAD` or managed refs
+/// moved past the last recorded `GitSyncRecord`, without mutating the repo.
+pub fn stale_git_warning(repo: &Repo, idx: &OpIndex) -> Option<&'static str> {
+    matches!(has_pending_import(repo, idx), Ok(true)).then_some(STALE_GIT_WARNING)
+}
+
 /// Checks whether colocated `.git` `HEAD` or managed refs moved past the last
 /// recorded `GitSyncRecord` without mutating `.ord`, the working copy,
 /// or `.git`, and writes a warning to `stderr` when stale.
 pub fn warn_if_git_stale(repo: &Repo, idx: &OpIndex) {
-    if matches!(has_pending_import(repo, idx), Ok(true)) {
-        print_warning(
-            "colocated Git state has moved since the last sync; run 'ord git sync' to update",
-        );
+    if let Some(warning) = stale_git_warning(repo, idx) {
+        print_warning(warning);
     }
 }
 

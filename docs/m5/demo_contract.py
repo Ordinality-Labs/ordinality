@@ -957,11 +957,13 @@ def self_test_verify_bundle(path: Path) -> int:
 
 
 def base_env(root: Path) -> dict[str, str]:
-    return harness_common.build_base_env(
+    env = harness_common.build_base_env(
         root,
         git_author_name="Ordinality Demo",
         git_author_email="demo@ord.invalid",
     )
+    env["ORD_LEGACY_PROOF_JSON"] = "1"
+    return env
 
 
 @dataclass

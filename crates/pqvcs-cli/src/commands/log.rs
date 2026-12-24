@@ -51,7 +51,6 @@ use crate::diff_search::DiffFilter;
 use crate::display::{escape, utf8_or_escape};
 use crate::error::CliError;
 use crate::git::mapping::{self, Mapping};
-use crate::json::{self, Json};
 use crate::keys::delegation_path;
 use crate::ops::{IndexedOp, OpIndex};
 use crate::prefs::{LayeredPreferences, LogPlaceholder, LogTemplate, PrefKey, TemplateSegment};
@@ -568,13 +567,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
     /// `--no-graph`.
     fn empty_revisions_output(&self, format: LogFormat) -> String {
         if self.presentation.json {
-            json::success(
-                "log",
-                Json::Object(vec![
-                    ("mode", Json::text("revisions")),
-                    ("revisions", Json::Array(Vec::new())),
-                ]),
-            )
+            json_render::render_empty_revisions()
         } else {
             empty_format_output(format)
         }
@@ -954,63 +947,26 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
                     continue;
                 };
                 let (time, signer, _tag) = self.revision_origin(id, change);
-                let is_wc = working_copy == Some(id);
-                let has_conflict = conflict_by_rev.get(id).copied().unwrap_or(false);
                 let git_commit = self
                     .ensure_git_metadata()?
                     .mapping
                     .git_for_revision(id)
                     .map(|g| hex::encode(g.bytes()));
-                let parents = change
-                    .parents
-                    .iter()
-                    .map(|p| Json::text(p.render()))
-                    .collect();
-                let branches = branch_map
-                    .get(id)
-                    .map_or_else(Vec::new, |v| v.iter().cloned().map(Json::text).collect());
-                let remotes = remote_map
-                    .get(id)
-                    .map_or_else(Vec::new, |v| v.iter().cloned().map(Json::text).collect());
-                let tags = tag_map
-                    .get(id)
-                    .map_or_else(Vec::new, |v| v.iter().cloned().map(Json::text).collect());
-                let mut fields = vec![
-                    ("change_id", Json::text(change.id.render())),
-                    ("revision", Json::text(id.render())),
-                    ("parents", Json::Array(parents)),
-                    ("time_ms", Json::Number(time)),
-                    ("time", Json::text(format_utc_time(time))),
-                    ("signer", Json::text(signer)),
-                    ("description", Json::text(escape(&change.description))),
-                    ("working_copy", Json::Bool(is_wc)),
-                    ("conflicted", Json::Bool(has_conflict)),
-                    ("branches", Json::Array(branches)),
-                    ("remote_branches", Json::Array(remotes)),
-                    ("tags", Json::Array(tags)),
-                    (
-                        "git_commit",
-                        match git_commit {
-                            Some(commit) => Json::text(commit),
-                            None => Json::Null,
-                        },
-                    ),
-                ];
-                if let Some(details) = details_map.get(id) {
-                    fields.push((
-                        "details",
-                        Json::Array(details.iter().cloned().map(Json::text).collect()),
-                    ));
-                }
-                rows.push(Json::Object(fields));
+                rows.push(json_render::revision_row(json_render::RevisionJsonRow {
+                    id,
+                    change,
+                    time,
+                    signer,
+                    is_wc: working_copy == Some(id),
+                    has_conflict: conflict_by_rev.get(id).copied().unwrap_or(false),
+                    git_commit,
+                    branches: branch_map.get(id),
+                    remotes: remote_map.get(id),
+                    tags: tag_map.get(id),
+                    details: details_map.get(id),
+                }));
             }
-            return Ok(json::success(
-                "log",
-                Json::Object(vec![
-                    ("mode", Json::text("revisions")),
-                    ("revisions", Json::Array(rows)),
-                ]),
-            ));
+            return Ok(json_render::render_revisions(rows));
         }
 
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
@@ -1236,29 +1192,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             matched.reverse();
         }
         if self.presentation.json {
-            let items = matched
-                .into_iter()
-                .map(
-                    |(_op_hex, op_render, time, op_type_label, signer, detail, is_undone)| {
-                        Json::Object(vec![
-                            ("op_id", Json::text(op_render)),
-                            ("time_ms", Json::Number(time)),
-                            ("time", Json::text(format_utc_time(time))),
-                            ("op_type", Json::text(op_type_label)),
-                            ("signer", Json::text(signer)),
-                            ("undone", Json::Bool(is_undone)),
-                            ("detail", Json::text(detail.trim().to_owned())),
-                        ])
-                    },
-                )
-                .collect();
-            return Ok(json::success(
-                "log",
-                Json::Object(vec![
-                    ("mode", Json::text("ops")),
-                    ("operations", Json::Array(items)),
-                ]),
-            ));
+            return Ok(json_render::render_ops(matched));
         }
         let op_unique =
             shortest_unique_prefixes(matched.iter().map(|m| m.0.as_str()), MIN_UNIQUE_PREFIX);
@@ -1934,6 +1868,8 @@ pub(crate) fn read_workload(repo: &Repo, run: &[u8], named: &[u8]) -> Option<Vec
 pub(crate) fn format_time(ms: u64) -> String {
     format_utc_time(ms)
 }
+
+mod json_render;
 
 #[cfg(test)]
 mod tests;

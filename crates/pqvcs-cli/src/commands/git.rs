@@ -108,9 +108,12 @@ fn open_write(ctx: &RunContext) -> Result<(Repo, OpIndex, KeyStore), CliError> {
 fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
-    if !ctx.is_json() {
+    let stale_warning = if ctx.is_json() {
+        crate::git::import::stale_git_warning(&repo, &idx)
+    } else {
         crate::git::import::warn_if_git_stale(&repo, &idx);
-    }
+        None
+    };
     let mapping = crate::git::mapping::load(&repo, &idx)?;
     let mut entries: Vec<(String, String)> = mapping
         .commits()
@@ -127,10 +130,11 @@ fn mapping(_args: &MappingArgs, ctx: &RunContext) -> Result<(), CliError> {
                 ])
             })
             .collect();
-        super::log::print(&json::success(
-            "git mapping",
-            Json::Object(vec![("entries", Json::Array(entries))]),
-        ))
+        let mut fields = vec![("entries", Json::Array(entries))];
+        if let Some(warning) = stale_warning {
+            fields.push(("warnings", Json::Array(vec![Json::text(warning)])));
+        }
+        super::log::print(&json::success("git mapping", Json::Object(fields)))
     } else {
         let mut lines = String::new();
         for (git, revision) in entries {

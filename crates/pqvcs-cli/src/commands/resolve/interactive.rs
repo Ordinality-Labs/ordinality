@@ -2,6 +2,8 @@
 
 use std::io::{self, BufRead, IsTerminal, Write};
 
+use crate::json::{self, Json};
+
 use super::*;
 
 pub(super) fn resolve_interactive(
