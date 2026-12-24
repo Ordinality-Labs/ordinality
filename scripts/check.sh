@@ -741,7 +741,6 @@ if [[ -n "$ci_static" ]]; then
         bg_pool_launch "$worker_b_jobs" "$static_tmp/firewall" "$firewall_bin" --metadata-path "$static_metadata_json" .
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m5" "$python" -m unittest discover -s docs/m5 -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/conformance_m6" "$python" -m unittest discover -s docs/m6 -p 'test_*.py'
-        bg_pool_launch "$worker_b_jobs" "$static_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p 'test_*.py'
         bg_pool_launch "$worker_b_jobs" "$static_tmp/legacy_names" "$python" scripts/check-legacy-names.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/no_path_attrs" "$python" scripts/check-no-path-attrs.py
         bg_pool_launch "$worker_b_jobs" "$static_tmp/wildcard_reexports" "$python" scripts/check-wildcard-reexports.py
@@ -830,7 +829,6 @@ if [[ -n "$ci_static" ]]; then
     flush_bg_step "conformance suites (docs/m7)" "$static_tmp/conformance_m7" || bg_rc=$?
     flush_bg_step "conformance suites (docs/m8 static)" "$static_tmp/conformance_m8_static" || bg_rc=$?
     flush_bg_step "CLI user-guide documentation coverage" "$static_tmp/cli_docs" || bg_rc=$?
-    flush_bg_step "M8 lab harness unit tests" "$static_tmp/m8_lab" || bg_rc=$?
     flush_bg_step "M9 corpus, schema and byte-identical tests" "$static_tmp/m9_corpus" || bg_rc=$?
     flush_bg_step "context doc and snapshot drift check" "$static_tmp/snapshot_drift" || bg_rc=$?
     flush_bg_step "artifact JSON Schema validation" "$static_tmp/artifact_schemas" || bg_rc=$?

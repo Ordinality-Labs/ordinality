@@ -329,6 +329,254 @@ class HarnessValidationTests(unittest.TestCase):
                 str(release_bin),
             )
 
+    def test_select_ord_bin_falls_back_to_path_when_target_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            path_dir = root / "bin"
+            path_dir.mkdir()
+            path_ord = path_dir / "ord"
+            path_ord.write_text("#!/bin/sh\n", encoding="utf-8")
+            path_ord.chmod(0o755)
+            selected = demo_contract.select_ord_bin(
+                None,
+                env={"PATH": str(path_dir)},
+                is_windows=False,
+                base_dir=root,
+            )
+            self.assertEqual(selected, str(path_ord))
+
+    def test_select_ord_bin_prefers_local_build_artifacts_over_path(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            path_dir = root / "bin"
+            path_dir.mkdir()
+            path_ord = path_dir / "ord"
+            path_ord.write_text("#!/bin/sh\n", encoding="utf-8")
+            path_ord.chmod(0o755)
+            debug_bin = root / "target" / "debug" / "ord"
+            debug_bin.parent.mkdir(parents=True)
+            debug_bin.write_text("", encoding="utf-8")
+            self.assertEqual(
+                demo_contract.select_ord_bin(
+                    None,
+                    env={"PATH": str(path_dir)},
+                    is_windows=False,
+                    base_dir=root,
+                ),
+                str(debug_bin),
+            )
+            release_bin = root / "target" / "release" / "ord"
+            release_bin.parent.mkdir(parents=True)
+            release_bin.write_text("", encoding="utf-8")
+            self.assertEqual(
+                demo_contract.select_ord_bin(
+                    None,
+                    env={"PATH": str(path_dir)},
+                    is_windows=False,
+                    base_dir=root,
+                ),
+                str(release_bin),
+            )
+
+    def test_default_ord_next_action_mentions_path_flag_and_cargo(self) -> None:
+        self.assertIn("PATH", demo_contract.DEFAULT_ORD_NEXT_ACTION)
+        self.assertIn("--ord /path/to/ord", demo_contract.DEFAULT_ORD_NEXT_ACTION)
+        self.assertIn(
+            "cargo build --locked --release -p pqvcs-cli -p pqvcs-sign",
+            demo_contract.DEFAULT_ORD_NEXT_ACTION,
+        )
+
+    def test_is_linux_network_isolated_accepts_loopback_only_and_rejects_networked(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_name:
+            root = Path(temp_name)
+            sys_net = root / "sys_class_net"
+            lo_dir = sys_net / "lo"
+            lo_dir.mkdir(parents=True)
+            (lo_dir / "type").write_text("772\n", encoding="utf-8")
+
+            proc_route = root / "route"
+            proc_route.write_text(
+                "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n",
+                encoding="utf-8",
+            )
+            proc_ipv6 = root / "ipv6_route"
+            proc_ipv6.write_text(
+                "00000000000000000000000000000001 80 00000000000000000000000000000000 00 "
+                "00000000000000000000000000000000 00000000 00000003 00000000 80200001 lo\n",
+                encoding="utf-8",
+            )
+
+            self.assertTrue(
+                demo_contract.harness_common.is_linux_network_isolated(
+                    sys_class_net=sys_net,
+                    proc_net_route=proc_route,
+                    proc_net_ipv6_route=proc_ipv6,
+                )
+            )
+            # Also accepted when ipv6_route does not exist (IPv6 disabled).
+            self.assertTrue(
+                demo_contract.harness_common.is_linux_network_isolated(
+                    sys_class_net=sys_net,
+                    proc_net_route=proc_route,
+                    proc_net_ipv6_route=root / "missing_ipv6_route",
+                )
+            )
+
+            # Administratively down kernel fallback tunnel device (e.g. sit0) is allowed.
+            sit0_dir = sys_net / "sit0"
+            sit0_dir.mkdir()
+            (sit0_dir / "type").write_text("776\n", encoding="utf-8")
+            (sit0_dir / "flags").write_text("0x80\n", encoding="utf-8")
+            (sit0_dir / "operstate").write_text("down\n", encoding="utf-8")
+            self.assertTrue(
+                demo_contract.harness_common.is_linux_network_isolated(
+                    sys_class_net=sys_net,
+                    proc_net_route=proc_route,
+                    proc_net_ipv6_route=proc_ipv6,
+                )
+            )
+            # If sit0 is brought up, fail closed.
+            (sit0_dir / "flags").write_text("0x81\n", encoding="utf-8")
+            self.assertFalse(
+                demo_contract.harness_common.is_linux_network_isolated(
+                    sys_class_net=sys_net,
+                    proc_net_route=proc_route,
+                    proc_net_ipv6_route=proc_ipv6,
+                )
+            )
+            (sit0_dir / "flags").write_text("0x80\n", encoding="utf-8")
+
+            # Non-loopback IPv6 route must fail closed.
+            proc_ipv6.write_text(
+                "fe800000000000000000000000000000 40 00000000000000000000000000000000 00 "
+                "00000000000000000000000000000000 00000100 00000001 00000000 00000001 eth0\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(
+                demo_contract.harness_common.is_linux_network_isolated(
+                    sys_class_net=sys_net,
+                    proc_net_route=proc_route,
+                    proc_net_ipv6_route=proc_ipv6,
+                )
+            )
+
+            # Non-loopback IPv4 route must fail closed.
+            proc_route.write_text(
+                "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n"
+                "eth0\t00000000\t010011AC\t0003\t0\t0\t0\t00000000\t0\t0\t0\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(
+                demo_contract.harness_common.is_linux_network_isolated(
+                    sys_class_net=sys_net,
+                    proc_net_route=proc_route,
+                    proc_net_ipv6_route=None,
+                )
+            )
+
+            # Restore empty route table, add non-loopback interface -> must fail closed.
+            proc_route.write_text(
+                "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n",
+                encoding="utf-8",
+            )
+            eth0_dir = sys_net / "eth0"
+            eth0_dir.mkdir()
+            (eth0_dir / "type").write_text("1\n", encoding="utf-8")
+            self.assertFalse(
+                demo_contract.harness_common.is_linux_network_isolated(
+                    sys_class_net=sys_net,
+                    proc_net_route=proc_route,
+                    proc_net_ipv6_route=None,
+                )
+            )
+
+            # Missing /sys/class/net or /proc/net/route must fail closed.
+            self.assertFalse(
+                demo_contract.harness_common.is_linux_network_isolated(
+                    sys_class_net=root / "missing_net",
+                    proc_net_route=proc_route,
+                    proc_net_ipv6_route=None,
+                )
+            )
+            self.assertFalse(
+                demo_contract.harness_common.is_linux_network_isolated(
+                    sys_class_net=sys_net,
+                    proc_net_route=root / "missing_route",
+                    proc_net_ipv6_route=None,
+                )
+            )
+
+    def test_resolve_offline_command_detects_linux_container_network_none(self) -> None:
+        demo_contract.harness_common.reset_linux_unshare_probe_cache()
+        self.addCleanup(demo_contract.harness_common.reset_linux_unshare_probe_cache)
+
+        def failing_probe(
+            argv: list[str], cwd: Path, env: dict[str, str]
+        ) -> demo_contract.CommandResult:
+            return demo_contract.CommandResult(
+                argv=argv, cwd=cwd, exit_code=1, stdout="", stderr="unshare: EPERM"
+            )
+
+        command = ["/usr/local/bin/ord", "proof", "verify", "proof.ocp", "--json"]
+        with (
+            mock.patch.object(demo_contract.harness_common.sys, "platform", "linux"),
+            mock.patch.object(
+                demo_contract.harness_common.shutil, "which", return_value="/usr/bin/unshare"
+            ),
+            mock.patch.object(
+                demo_contract.harness_common, "is_linux_network_isolated", return_value=True
+            ),
+        ):
+            resolved, label = demo_contract.harness_common.resolve_offline_command(
+                command,
+                offline_runner="",
+                probe_cwd=Path("."),
+                env={"PATH": "/usr/bin"},
+                split_prefix=demo_contract.split_command_prefix,
+                run_probe=failing_probe,
+                empty_code="ERR_M5_OFFLINE_RUNNER_EMPTY",
+                empty_detail="empty",
+                unavailable_code="ERR_M5_OFFLINE_ISOLATION_UNAVAILABLE",
+            )
+        self.assertEqual(resolved, command)
+        self.assertEqual(label, "linux-container-network-none")
+
+    def test_resolve_offline_command_fails_closed_with_network_none_hint_when_networked(self) -> None:
+        demo_contract.harness_common.reset_linux_unshare_probe_cache()
+        self.addCleanup(demo_contract.harness_common.reset_linux_unshare_probe_cache)
+
+        def failing_probe(
+            argv: list[str], cwd: Path, env: dict[str, str]
+        ) -> demo_contract.CommandResult:
+            return demo_contract.CommandResult(
+                argv=argv, cwd=cwd, exit_code=1, stdout="", stderr="unshare: EPERM"
+            )
+
+        with (
+            mock.patch.object(demo_contract.harness_common.sys, "platform", "linux"),
+            mock.patch.object(
+                demo_contract.harness_common.shutil, "which", return_value="/usr/bin/unshare"
+            ),
+            mock.patch.object(
+                demo_contract.harness_common, "is_linux_network_isolated", return_value=False
+            ),
+        ):
+            with self.assertRaises(demo_contract.HarnessFailure) as raised:
+                demo_contract.harness_common.resolve_offline_command(
+                    ["/usr/local/bin/ord", "proof", "verify", "proof.ocp", "--json"],
+                    offline_runner="",
+                    probe_cwd=Path("."),
+                    env={"PATH": "/usr/bin"},
+                    split_prefix=demo_contract.split_command_prefix,
+                    run_probe=failing_probe,
+                    empty_code="ERR_M5_OFFLINE_RUNNER_EMPTY",
+                    empty_detail="empty",
+                    unavailable_code="ERR_M5_OFFLINE_ISOLATION_UNAVAILABLE",
+                )
+        self.assertEqual(raised.exception.code, "ERR_M5_OFFLINE_ISOLATION_UNAVAILABLE")
+        self.assertIn("--network=none", raised.exception.next_action)
+        self.assertIn("--offline-runner", raised.exception.next_action)
+
     def test_render_human_fallback_includes_key_summary_fields(self) -> None:
         summary = {
             "production_evidence": True,
@@ -403,6 +651,19 @@ class HarnessArtifactTests(unittest.TestCase):
         self.assertIn("docs/m5/demo_contract.py", powershell)
         self.assertIn("set -euo pipefail", shell)
         self.assertIn('$ErrorActionPreference = "Stop"', powershell)
+        self.assertIn("ORD_M5_OFFLINE_RUNNER", powershell)
+        self.assertIn("m7-offline.py", powershell)
+
+    def test_dockerfile_bundles_demo_harness_and_wrapper(self) -> None:
+        dockerfile = (REPO / "Dockerfile").read_text(encoding="utf-8")
+        for required in (
+            "/opt/ordinality/scripts/m5-demo-contract.sh",
+            "/opt/ordinality/docs/harness_common.py",
+            "/opt/ordinality/docs/m5/demo_contract.py",
+            "/opt/ordinality/docs/m5/demo-contract-manifest.json",
+            "/usr/local/bin/ord-demo",
+        ):
+            self.assertIn(required, dockerfile)
 
     def test_embedded_agent_helper_is_valid_python(self) -> None:
         compile(demo_contract.AGENT_HELPER, "agent_action.py", "exec")

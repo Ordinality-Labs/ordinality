@@ -21,6 +21,59 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TEST_CFG_RE = re.compile(r"^cfg\s*\(\s*(?:test|all\s*\(\s*test\b)")
 TEST_ALLOWED_WILDCARDS = frozenset({"super::*", "proptest::prelude::*"})
+_LINE_WS = r"\s*(?:(?://[^\n]*)\s*)*"
+# Conservative pre-filter: matches `pub [ ( ... ) ] use` across whitespace and
+# line comments, or any block/line comment inside or immediately after `pub` /
+# `pub(...)` (delegating full tokenization to tokenize_rust). Starts with
+# literal `pub` (no leading `\b`) so Python's C regex engine uses fast prefix
+# scanning.
+PUB_USE_CANDIDATE_RE = re.compile(
+    rf"pub\b{_LINE_WS}(?:"
+    rf"(?:\([^)]*\){_LINE_WS})?(?:use\b|/\*)"
+    rf"|\([^)]*(?:/\*|//)"
+    rf")"
+)
+USE_CANDIDATE_RE = re.compile(r"\buse\b")
+
+
+def has_wildcard_reexport_candidate(source: str) -> bool:
+    """Return True if raw Rust source could contain a wildcard `pub use` re-export."""
+    if "*" not in source or "pub" not in source or "use" not in source:
+        return False
+    for match in PUB_USE_CANDIDATE_RE.finditer(source):
+        if not match.group(0).endswith("use"):
+            return True
+        semi = source.find(";", match.end())
+        stmt = source[match.end() :] if semi == -1 else source[match.end() : semi]
+        if (
+            "*" in stmt
+            or "/*" in stmt
+            or "//" in stmt
+            or '"' in stmt
+            or "'" in stmt
+        ):
+            return True
+    return False
+
+
+def has_wildcard_candidate(source: str, *, in_test: bool) -> bool:
+    """Return True if raw Rust source could contain a disallowed wildcard import."""
+    if "*" not in source or "use" not in source:
+        return False
+    if has_wildcard_reexport_candidate(source):
+        return True
+    if not in_test and "test" not in source:
+        return False
+    for match in USE_CANDIDATE_RE.finditer(source):
+        semi = source.find(";", match.end())
+        stmt = source[match.end() :] if semi == -1 else source[match.end() : semi]
+        if "/*" in stmt or "//" in stmt or '"' in stmt or "'" in stmt:
+            return True
+        if "*" in stmt:
+            compact = re.sub(r"\s+", "", stmt)
+            if compact not in TEST_ALLOWED_WILDCARDS:
+                return True
+    return False
 
 
 def is_test_source(path: Path) -> bool:
@@ -320,8 +373,11 @@ def check_file(path: Path) -> list[str]:
         rel = path
 
     source = path.read_text(encoding="utf-8")
+    in_test = is_test_source(path)
+    if not has_wildcard_candidate(source, in_test=in_test):
+        return []
     tokens = tokenize_rust(source)
-    return _scan_tokens(tokens, rel, in_test=is_test_source(path))
+    return _scan_tokens(tokens, rel, in_test=in_test)
 
 
 def main(argv: list[str]) -> int:
