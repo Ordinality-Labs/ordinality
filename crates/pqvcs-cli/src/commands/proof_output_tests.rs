@@ -1,5 +1,5 @@
 use super::*;
-use pqvcs_wire::change_proof::RefusalCode;
+use pqvcs_wire_proofs::change_proof::RefusalCode;
 
 #[test]
 fn create_refusal_formats_human_and_json_modes() {

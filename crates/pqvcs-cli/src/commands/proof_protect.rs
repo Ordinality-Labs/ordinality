@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
-use pqvcs_wire::change_proof::{ProofTrustAnchors, PCC_V2_MAX_BYTES};
+use pqvcs_wire_proofs::change_proof::{ProofTrustAnchors, PCC_V2_MAX_BYTES};
 
 use super::proof_trust::{load_trust_anchors_required, read_bounded_with_limit_message};
 use super::RunContext;
