@@ -32,10 +32,12 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+mod args;
 mod close;
 mod metadata;
 mod policy;
 mod scope;
+pub use args::AgentArgs;
 use close::agent_close;
 pub(crate) use close::{close_dead_runs, AgentCloseArgs};
 use metadata::{
@@ -156,56 +158,6 @@ pub(crate) struct AgentDiffArgs {
     pub paths: Vec<PathBuf>,
 }
 
-/// Arguments of `ord agent`.
-#[derive(Debug, Args)]
-#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
-pub struct AgentArgs {
-    /// Optional subcommand (`list`, `show`, `diff`, `policy`, or `close`).
-    #[command(subcommand)]
-    pub(crate) subcommand: Option<AgentCommand>,
-    /// Named guardrail profile defined in user-global or repository-local preferences.
-    #[arg(long = "profile", value_name = "NAME")]
-    pub profile: Option<String>,
-    /// The agent's name, recorded as the workload ID `local:<name>` (defaults to configured preference or `"agent"`).
-    #[arg(long)]
-    pub name: Option<String>,
-    /// How long the agent's delegation lasts, 1 to 168 hours (defaults to configured preference or 8).
-    #[arg(long)]
-    pub hours: Option<u64>,
-    /// Allowed repository-relative path glob(s) (repeatable; defaults to configured preference or `**`).
-    #[arg(long = "scope", value_name = "GLOB")]
-    pub scope: Vec<String>,
-    /// Denied repository-relative path glob(s) overriding `--scope` (repeatable; merged additively with configured deny paths).
-    #[arg(long = "deny-path", value_name = "GLOB")]
-    pub deny_path: Vec<String>,
-    /// Optional human-readable description or task label for this agent run.
-    #[arg(short = 'm', long = "message", value_name = "TEXT")]
-    pub message: Option<String>,
-    /// Clear inherited preference and profile deny paths for this run only.
-    #[arg(long = "no-default-deny")]
-    pub no_default_deny: bool,
-    /// The command to run, after `--`.
-    #[arg(last = true, required = true)]
-    pub command: Vec<OsString>,
-}
-
-impl AgentArgs {
-    /// Constructs default run arguments for executing `command` under `ord agent`.
-    pub fn for_command(command: Vec<OsString>) -> Self {
-        Self {
-            subcommand: None,
-            profile: None,
-            name: None,
-            hours: None,
-            scope: Vec::new(),
-            deny_path: Vec::new(),
-            message: None,
-            no_default_deny: false,
-            command,
-        }
-    }
-}
-
 /// Runs a command under its own key (Requirement 13.1), or dispatches to
 /// agent run subcommands (`list` / `show` / `diff` / `policy` / `close`). The
 /// child's exit status becomes this process's exit status; a signal is status 1
@@ -267,7 +219,7 @@ fn run_agent(
         .split_first()
         .ok_or(CliError::BadAgentArgs("the command is empty"))?;
     let resolved = crate::executable::resolve_executable_or_error(program, ctx.child_dir())
-        .map_err(|e| io_err(Path::new(program), e))?;
+        .map_err(|e| CliError::io(Path::new(program), e))?;
     let mut idx = super::open_index_write(&repo)?;
     let key_store = ctx.key_store()?;
     let mut stderr = io::stderr();
@@ -384,7 +336,9 @@ fn run_agent(
     } else {
         None
     };
-    let status = child.wait().map_err(|e| io_err(Path::new(program), e))?;
+    let status = child
+        .wait()
+        .map_err(|e| CliError::io(Path::new(program), e))?;
     if let Some(guard) = &signal_guard {
         guard.clear_child();
     }
@@ -440,7 +394,7 @@ fn recovery_needed(repo: &Repo) -> Result<bool, CliError> {
     match fs::symlink_metadata(&marker) {
         Ok(_) => return Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_err(&marker, source)),
+        Err(source) => return Err(CliError::io(marker.as_path(), source)),
     }
     let state = WcState::load(repo)?;
     Ok(state
@@ -559,20 +513,20 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         .write(true)
         .create_new(true)
         .open(&path)
-        .map_err(|e| io_err(&path, e));
+        .map_err(|e| CliError::io(path.as_path(), e));
     let file = file?;
     let ready = file.sync_all().and_then(|()| flush_dir_for_file(&path));
     if let Err(source) = ready {
         drop(file);
         let _ = fs::remove_file(&path);
-        return Err(io_err(&path, source));
+        return Err(CliError::io(path.as_path(), source));
     }
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(
+            Err(CliError::io(
                 &path,
                 io::Error::new(io::ErrorKind::WouldBlock, "the run active lock is held"),
             ))
@@ -580,7 +534,7 @@ fn create_locked_active(repo: &Repo, run: &[u8; 16]) -> Result<File, CliError> {
         Err(TryLockError::Error(source)) => {
             drop(file);
             let _ = fs::remove_file(&path);
-            Err(io_err(&path, source))
+            Err(CliError::io(path.as_path(), source))
         }
     }
 }
@@ -619,7 +573,7 @@ fn spawn_child(
         .env(AGENT_RUN_VAR, hex::encode(run))
         .env(AGENT_KEY_VAR, secret_text.as_str())
         .spawn()
-        .map_err(|e| io_err(Path::new(program), e))
+        .map_err(|e| CliError::io(Path::new(program), e))
 }
 
 /// The current View object named by the index.
@@ -1511,7 +1465,7 @@ fn classify_run_status_with_open(
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(RunStatus::Dead),
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(CliError::io(path.as_path(), source)),
     };
     match file.try_lock_shared() {
         Ok(()) => {
@@ -1519,7 +1473,7 @@ fn classify_run_status_with_open(
             Ok(RunStatus::Dead)
         }
         Err(TryLockError::WouldBlock) => Ok(RunStatus::Active),
-        Err(TryLockError::Error(source)) => Err(io_err(&path, source)),
+        Err(TryLockError::Error(source)) => Err(CliError::io(path.as_path(), source)),
     }
 }
 
@@ -1786,13 +1740,6 @@ fn view_root_tree_cached(
     let change = Change::decode(&store.get(&view.working_copy)?).map_err(KernelError::from)?;
     cache.insert(view_id.clone(), change.tree.clone());
     Ok(change.tree)
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
-    }
 }
 
 #[cfg(test)]

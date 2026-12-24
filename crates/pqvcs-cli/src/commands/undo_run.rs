@@ -22,7 +22,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::integrate::after_snapshot;
-use super::save::id_prefix;
+use super::save::{id_prefix, write_stdout};
 use crate::commands::agent::{
     changed_by_run_with_cache, filter_changed_paths, resolve_run, run_end,
 };
@@ -867,10 +867,6 @@ pub(super) fn render_done_with_header(
         out.push('\n');
     }
     out
-}
-
-pub(super) fn write_stdout(text: &str) -> Result<(), CliError> {
-    crate::term::print_direct(text)
 }
 
 #[cfg(test)]

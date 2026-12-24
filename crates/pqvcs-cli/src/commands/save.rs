@@ -1,9 +1,8 @@
 //! `ord save [-m M] [--include P...] [--allow-empty]` (Requirements 11.1 to
 //! 11.3).
 
-use std::ffi::OsStr;
 use std::io::{self, IsTerminal};
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use clap::Args;
@@ -11,7 +10,7 @@ use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::{GitSyncRecord, HeadState};
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
-use pqvcs_kernel::history::{check_entry_name, Change, ChangeId, Tree, View};
+use pqvcs_kernel::history::{Change, ChangeId, Tree, View};
 use pqvcs_kernel::record::{
     op_type, sign_warrant, warrant_object_id, ActionRecord, ActionScope, ActionType,
     AgentChangeWarrant, SignedRecord,
@@ -20,17 +19,19 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
+mod paths;
+pub(crate) use paths::paths_for_repo;
+
 use super::editor;
 use super::integrate::load_change;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
-use crate::helpers::{load_view, strip_repo_prefix};
+use crate::helpers::load_view;
 use crate::ops::{record, record_batch, OpIndex, PendingOp};
 use crate::proof::{self, AuthorityScope, CaptureInput};
 use crate::repo::{LockMode, Repo};
 use crate::wc::overlay::ScanOverlayStore;
-use crate::wc::portable::is_hfs_repository_alias;
 use crate::wc::scan::SnapshotReport;
 use crate::wc::tree::{EmptyDirs, TreeCache};
 
@@ -51,6 +52,9 @@ pub struct SaveArgs {
     /// Skip pre-save hooks (allowed for human device signers only; refused in `ord agent` runs).
     #[arg(long)]
     pub no_verify: bool,
+    /// Save only changes under these paths (default: all working-copy changes).
+    #[arg(value_name = "PATH")]
+    pub paths: Vec<PathBuf>,
 }
 
 /// Describes the working-copy change and starts a new one.
@@ -78,23 +82,17 @@ fn save_with_terminal(
     is_terminal: bool,
 ) -> Result<(), CliError> {
     let _git_guard = ctx.scope_git_executable();
-    let (message, repo) = if args.message.is_none() && is_terminal {
+    let (message, repo, signer_kind) = if args.message.is_none() && is_terminal {
         let (editor_spec, template, repo_root, config, colocated, signer_kind) = {
             let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
-            let signer_kind = if ctx
-                .lazy_signer(&repo, key_store, SystemClock.now())?
-                .is_agent()
-            {
-                crate::hooks::SignerKind::Agent
-            } else {
-                crate::hooks::SignerKind::Device
-            };
+            let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
             if args.no_verify && signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
 
             let idx = super::open_index_read_only(&repo)?;
             let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
+            let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
             let overlay = ScanOverlayStore::new(repo.store(), repo.config().hash);
             let scan = crate::wc::scan::scan_revision_with_store(&repo, &idx, &include, &overlay)?;
 
@@ -116,14 +114,17 @@ fn save_with_terminal(
                 None => None,
             };
             let empty_tree = empty_tree_id(&repo)?;
-            let unchanged = match &parent_tree {
-                Some(tree) => current.tree == *tree,
-                None => current.tree == empty_tree,
-            };
-            if unchanged && !args.allow_empty {
+            let (base_tree, saved_tree) = select_save_tree(
+                &repo,
+                &overlay,
+                parent_tree.as_ref(),
+                &current.tree,
+                &save_paths,
+            )?;
+            if saved_tree == base_tree && !args.allow_empty {
                 return Err(CliError::NothingToSave);
             }
-            let diff = diff_trees(&overlay, parent_tree.as_ref(), &current.tree, &empty_tree)?;
+            let diff = diff_trees(&overlay, Some(&base_tree), &saved_tree, &empty_tree)?;
             let template = save_editor_template(&diff);
             let editor_spec = editor::resolve_editor_for_repo(&repo)?;
             let colocated = crate::git::colocate::is_colocated(&repo);
@@ -156,17 +157,10 @@ fn save_with_terminal(
             crate::hooks::run_commit_msg(&repo_root, &config, colocated, signer_kind, &prompted)?
         };
         let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        (Some(final_message), repo)
+        (Some(final_message), repo, signer_kind)
     } else {
         let mut repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
-        let signer_kind = if ctx
-            .lazy_signer(&repo, key_store, SystemClock.now())?
-            .is_agent()
-        {
-            crate::hooks::SignerKind::Agent
-        } else {
-            crate::hooks::SignerKind::Device
-        };
+        let signer_kind = resolve_signer_kind(ctx, &repo, key_store)?;
         let mut resolved_message = args.message.clone();
         if args.no_verify {
             if signer_kind == crate::hooks::SignerKind::Agent {
@@ -175,7 +169,7 @@ fn save_with_terminal(
             eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
-            if crate::hooks::has_pre_save_hooks(repo.root(), repo.config(), colocated)? {
+            if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
                 let repo_root = repo.root().to_path_buf();
                 let config = repo.config().clone();
                 // Drop `repo` and its write lock before running any hook subprocess.
@@ -204,12 +198,13 @@ fn save_with_terminal(
                 repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
             }
         }
-        (resolved_message, repo)
+        (resolved_message, repo, signer_kind)
     };
 
     let mut idx = super::open_index_write(&repo)?;
     let signer = ctx.lazy_signer(&repo, key_store, SystemClock.now())?;
     let include = paths_for_repo(&repo, ctx.work_dir(), &args.include)?;
+    let save_paths = paths_for_repo(&repo, ctx.work_dir(), &args.paths)?;
     let mut bridge = super::prepare_before_snapshot(&repo, &mut idx, &signer, key_store)?;
     let batch = repo.store().batch();
     let scan = crate::wc::scan::scan_revision_with_store_and_context(
@@ -219,34 +214,6 @@ fn save_with_terminal(
         &batch,
         Some(&mut bridge),
     )?;
-    let proof_path = if signer.is_agent() {
-        let resolved = signer.resolve()?;
-        let intent = message.as_deref().unwrap_or("").as_bytes();
-        let snapshot = proof::capture_scan_with_store(
-            &repo,
-            &idx,
-            &scan,
-            CaptureInput {
-                authority: AuthorityScope {
-                    authority_domain: repo.config().repository,
-                    authority_journal_id: repo.config().repository,
-                    target_log_id: repo.config().repository,
-                },
-                signer: resolved,
-                intent,
-            },
-            &batch,
-        )
-        .map_err(|error| match error {
-            proof::ProofSnapshotError::Cli(error) => error,
-            error => CliError::Proof(error.to_string()),
-        })?;
-        Some(create_agent_proof(
-            &repo, &batch, resolved, key_store, &snapshot,
-        )?)
-    } else {
-        None
-    };
     print_snapshot_warnings(&scan.report);
 
     let (view, working_copy_rev, current) = match &scan.changed {
@@ -273,28 +240,64 @@ fn save_with_terminal(
         None => None,
     };
     let empty_tree = empty_tree_id(&repo)?;
-    let unchanged = match &parent_tree {
-        Some(tree) => current.tree == *tree,
-        None => current.tree == empty_tree,
-    };
-    if unchanged && !args.allow_empty {
+    let (base_tree, saved_tree) = select_save_tree(
+        &repo,
+        &batch,
+        parent_tree.as_ref(),
+        &current.tree,
+        &save_paths,
+    )?;
+    if saved_tree == base_tree && !args.allow_empty {
         drop(batch);
         return Err(CliError::NothingToSave);
     }
 
-    let diff = diff_trees(&batch, parent_tree.as_ref(), &current.tree, &empty_tree)?;
+    let diff = diff_trees(&batch, Some(&base_tree), &saved_tree, &empty_tree)?;
     let description = message.as_deref().unwrap_or("").as_bytes().to_vec();
     let now = SystemClock.now();
-    let (described, next, next_view) = stage_save_objects_in_batch(
+    let (described, next, next_view) = stage_save_objects_with_trees_in_batch(
         &repo,
         &idx,
         &batch,
         &view,
         &working_copy_rev,
         &current,
+        &saved_tree,
+        &current.tree,
         &description,
         now,
     )?;
+    let mut scan = scan;
+    let proof_path = if signer.is_agent() {
+        let resolved = signer.resolve()?;
+        let intent = message.as_deref().unwrap_or("").as_bytes();
+        let capture_input = CaptureInput {
+            authority: AuthorityScope {
+                authority_domain: repo.config().repository,
+                authority_journal_id: repo.config().repository,
+                target_log_id: repo.config().repository,
+            },
+            signer: resolved,
+            intent,
+        };
+        let snapshot = if save_paths.is_empty() && scan.changed.is_some() {
+            proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch)
+        } else {
+            let saved_changed = scan.changed.replace((next_view.clone(), described.clone()));
+            let res = proof::capture_scan_with_store(&repo, &idx, &scan, capture_input, &batch);
+            scan.changed = saved_changed;
+            res
+        }
+        .map_err(|error| match error {
+            proof::ProofSnapshotError::Cli(error) => error,
+            error => CliError::Proof(error.to_string()),
+        })?;
+        Some(create_agent_proof(
+            &repo, &batch, resolved, key_store, &snapshot,
+        )?)
+    } else {
+        None
+    };
     batch.finish()?;
 
     let save_created = [described, next];
@@ -340,7 +343,6 @@ fn save_with_terminal(
         text.push_str(&path.display().to_string());
     }
     text.push('\n');
-    let mut scan = scan;
     let persist_wc_state = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
             scan.persist_state(&repo)?;
@@ -348,13 +350,51 @@ fn save_with_terminal(
         bridge.set_wc_state(scan.state);
         Ok(())
     };
+    let post_save_root = repo.root().to_path_buf();
+    let post_save_config = repo.config().clone();
     persist_wc_state()
         .and_then(|()| crate::term::print_human(&text, ctx.presentation()))
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
-        })
+        })?;
+    // Release the repository write lock before running `post-save` hooks so
+    // hooks can invoke read-only `ord` commands without lock contention.
+    drop(bridge);
+    drop(signer);
+    drop(idx);
+    drop(repo);
+    if !args.no_verify {
+        match crate::hooks::has_post_save_hooks(&post_save_root, &post_save_config) {
+            Ok(true) => {
+                if let Err(err) =
+                    crate::hooks::run_post_save(&post_save_root, &post_save_config, signer_kind)
+                {
+                    eprintln!("ord: warning: {err}");
+                }
+            }
+            Ok(false) => {}
+            Err(err) => {
+                eprintln!("ord: warning: {err}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn resolve_signer_kind(
+    ctx: &RunContext,
+    repo: &Repo,
+    key_store: &KeyStore,
+) -> Result<crate::hooks::SignerKind, CliError> {
+    use crate::hooks::SignerKind;
+    let signer = ctx.lazy_signer(repo, key_store, SystemClock.now())?;
+    Ok(if signer.is_agent() {
+        SignerKind::Agent
+    } else {
+        SignerKind::Device
+    })
 }
 
 struct TreeDiffSummary {
@@ -573,19 +613,84 @@ pub(super) fn stage_save_objects_in_batch(
     description: &[u8],
     now: u64,
 ) -> Result<(ObjectId, ObjectId, View), CliError> {
+    stage_save_objects_with_trees_in_batch(
+        repo,
+        idx,
+        store,
+        view,
+        base_revision,
+        current,
+        &current.tree,
+        &current.tree,
+        description,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stage_save_objects_with_trees_in_batch(
+    repo: &Repo,
+    idx: &OpIndex,
+    store: &dyn ObjectStore,
+    view: &View,
+    base_revision: &ObjectId,
+    current: &Change,
+    saved_tree: &ObjectId,
+    next_tree: &ObjectId,
+    description: &[u8],
+    now: u64,
+) -> Result<(ObjectId, ObjectId, View), CliError> {
     let attached = attached_sync_point_branch(repo, idx)?;
     let described_change = Change {
         id: current.id,
         parents: current.parents.clone(),
         predecessors: vec![base_revision.clone()],
-        tree: current.tree.clone(),
+        tree: saved_tree.clone(),
         description: description.to_vec(),
         time: now,
     };
     let described = store.put(&described_change.encode()?)?;
-    let (next, next_view) =
-        stage_saved_revision(store, view, &described, &described_change, &attached, now)?;
+    let (next, next_view) = stage_saved_revision_with_next_tree(
+        store,
+        view,
+        &described,
+        &described_change,
+        next_tree,
+        &attached,
+        now,
+    )?;
     Ok((described, next, next_view))
+}
+
+fn select_save_tree(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    parent_tree: Option<&ObjectId>,
+    current_tree: &ObjectId,
+    paths: &[Vec<u8>],
+) -> Result<(ObjectId, ObjectId), CliError> {
+    let base_tree = match parent_tree {
+        Some(tree) => tree.clone(),
+        None => super::integrate::empty_tree_id(store)?,
+    };
+    if paths.is_empty() {
+        return Ok((base_tree, current_tree.clone()));
+    }
+    let mut cache = TreeCache::new(store);
+    let folding = repo.config().name_folding();
+    let mut resolved = Vec::with_capacity(paths.len());
+    for path in paths {
+        resolved.push(super::restore::resolve_restore_path(
+            &mut cache,
+            &base_tree,
+            current_tree,
+            path,
+            folding,
+        )?);
+    }
+    let saved_tree =
+        super::restore::apply_restore_paths(&mut cache, &base_tree, current_tree, &resolved)?;
+    Ok((base_tree, saved_tree))
 }
 
 /// Records the described save change, advances the resolved attached branch
@@ -660,11 +765,31 @@ fn stage_saved_revision(
     attached: &SyncPointBranch,
     now: u64,
 ) -> Result<(ObjectId, View), CliError> {
+    stage_saved_revision_with_next_tree(
+        store,
+        view,
+        saved_revision,
+        saved_change,
+        &saved_change.tree,
+        attached,
+        now,
+    )
+}
+
+fn stage_saved_revision_with_next_tree(
+    store: &dyn ObjectStore,
+    view: &View,
+    saved_revision: &ObjectId,
+    saved_change: &Change,
+    next_tree: &ObjectId,
+    attached: &SyncPointBranch,
+    now: u64,
+) -> Result<(ObjectId, View), CliError> {
     let next_change = Change {
         id: ChangeId::random()?,
         parents: vec![saved_revision.clone()],
         predecessors: Vec::new(),
-        tree: saved_change.tree.clone(),
+        tree: next_tree.clone(),
         description: Vec::new(),
         time: now,
     };
@@ -785,95 +910,6 @@ pub(crate) fn print_snapshot_warnings(report: &SnapshotReport) {
 /// Writes command output to standard output as one pipe-safe operation.
 pub(crate) fn write_stdout(text: &str) -> Result<(), CliError> {
     crate::term::print_direct(text)
-}
-
-/// Converts user paths to repository-relative, `/`-separated byte paths.
-/// Relative paths start at the command's working directory; `.` components
-/// are removed and `..` components are resolved lexically without leaving
-/// the repository. An empty result names the repository root.
-pub(crate) fn paths_for_repo(
-    repo: &Repo,
-    cwd: &Path,
-    paths: &[PathBuf],
-) -> Result<Vec<Vec<u8>>, CliError> {
-    paths
-        .iter()
-        .map(|path| path_for_repo(repo, cwd, path))
-        .collect()
-}
-
-fn path_for_repo(repo: &Repo, cwd: &Path, path: &Path) -> Result<Vec<u8>, CliError> {
-    let case_insensitive = repo.config().case_insensitive;
-    let mut parts = Vec::new();
-    if path.is_absolute() {
-        let rel = strip_repo_prefix(path, repo.root(), case_insensitive).ok_or(
-            CliError::Kernel(KernelError::InvalidParams("path is outside the repository")),
-        )?;
-        add_components(rel, &mut parts)?;
-    } else {
-        let cwd_rel = strip_repo_prefix(cwd, repo.root(), case_insensitive).ok_or(
-            CliError::Kernel(KernelError::InvalidParams("path is outside the repository")),
-        )?;
-        add_components(cwd_rel, &mut parts)?;
-        add_components(path, &mut parts)?;
-    }
-    let mut out = Vec::new();
-    for part in parts {
-        if !out.is_empty() {
-            out.push(b'/');
-        }
-        out.extend_from_slice(&part);
-    }
-    Ok(out)
-}
-
-fn add_components(path: &Path, parts: &mut Vec<Vec<u8>>) -> Result<(), CliError> {
-    for component in path.components() {
-        match component {
-            Component::Normal(name) => {
-                let bytes = os_bytes(name).ok_or(CliError::Kernel(KernelError::InvalidParams(
-                    "path is not valid Unicode on this platform",
-                )))?;
-                if check_entry_name(&bytes).is_err() {
-                    return Err(CliError::Kernel(KernelError::InvalidParams(
-                        "path contains a name a tree cannot hold",
-                    )));
-                }
-                if is_hfs_repository_alias(&bytes) {
-                    return Err(KernelError::InvalidParams(
-                        "path contains a repository directory alias",
-                    )
-                    .into());
-                }
-                parts.push(bytes);
-            }
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if parts.pop().is_none() {
-                    return Err(CliError::Kernel(KernelError::InvalidParams(
-                        "path is outside the repository",
-                    )));
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(CliError::Kernel(KernelError::InvalidParams(
-                    "path is outside the repository",
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    use std::os::unix::ffi::OsStrExt;
-    Some(s.as_bytes().to_vec())
-}
-
-#[cfg(not(unix))]
-fn os_bytes(s: &OsStr) -> Option<Vec<u8>> {
-    s.to_str().map(|s| s.as_bytes().to_vec())
 }
 
 #[cfg(test)]

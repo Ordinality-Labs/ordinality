@@ -174,6 +174,7 @@ fn restore_dry_run(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError>
             &header,
             &plan.current.tree,
             &plan.target_tree,
+            ctx.presentation().style(),
         )?;
         write_stdout(&out)
     })
@@ -664,8 +665,14 @@ impl RestoreResolver {
     }
 }
 
-#[cfg(test)]
-fn resolve_restore_path(
+/// Resolves a user restore path against `current_root` and `source_root`.
+/// Empty paths (representing `.`) are returned unchanged.
+/// On volumes without name folding, returns `path` if it exists in `source` or
+/// `current`, and errors with [`CliError::PathNotFound`] otherwise.
+/// On volumes that fold case or Unicode normalization, prefers an exact match
+/// in `source` or `current`; otherwise falls back to an unambiguous folded
+/// match, erroring if no path matches or if multiple distinct spellings match.
+pub(crate) fn resolve_restore_path(
     cache: &mut TreeCache<'_>,
     current_root: &ObjectId,
     source_root: &ObjectId,
@@ -690,7 +697,7 @@ struct CaseMatchCtx<'a> {
 /// Applies `resolved_paths` from `source_root` onto `current_root` via
 /// incremental tree splicing, reusing `source_root` directly if any path is
 /// empty (`.`).
-fn apply_restore_paths(
+pub(crate) fn apply_restore_paths(
     cache: &mut TreeCache<'_>,
     current_root: &ObjectId,
     source_root: &ObjectId,

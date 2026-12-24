@@ -156,6 +156,7 @@ pub fn save_message_in_process(ord: &OrdHarness, message: &str, allow_empty: boo
             include: Vec::new(),
             allow_empty,
             no_verify: false,
+            paths: Vec::new(),
         },
     );
 }

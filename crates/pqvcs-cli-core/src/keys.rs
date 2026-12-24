@@ -566,7 +566,7 @@ pub fn read_delegation(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Err(CliError::UnknownRun(hex::encode(run)))
         }
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(CliError::io(path, source)),
     };
     let stored = StoredRecord::decode(&bytes).map_err(KernelError::from)?;
     Ok(stored.to_signed().map_err(KernelError::from)?)
@@ -579,7 +579,7 @@ pub fn read_signer(repo: &Repo, id: &KeyId) -> Result<Option<PublicKey>, CliErro
     let bytes = match read_bounded(&path, MAX_SIGNER_FILE_LEN) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(CliError::io(path, source)),
     };
     match PublicKeyFile::decode(&bytes) {
         Ok(file) if file.key.key_id() == *id => Ok(Some(file.key)),
@@ -601,20 +601,20 @@ pub fn ensure_signer_file(repo: &Repo, key: &PublicKey) -> Result<(), CliError> 
         Ok(existing) if existing == bytes => return Ok(()),
         Ok(_) => return Err(corrupt_signer(&path)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_err(&path, source)),
+        Err(source) => return Err(CliError::io(path, source)),
     }
 
     let (temp, mut file) = make_temp_file(repo.dir(), "signer.tmp")?;
     if let Err(source) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
         drop(file);
         let _ = fs::remove_file(&temp);
-        return Err(io_err(&temp, source));
+        return Err(CliError::io(temp, source));
     }
     drop(file);
 
     if let Err(source) = fs::rename(&temp, &path) {
         let _ = fs::remove_file(&temp);
-        return Err(io_err(&path, source));
+        return Err(CliError::io(path, source));
     }
     match path.parent() {
         Some(dir) => flush_dir(dir),
@@ -648,13 +648,13 @@ pub fn publish_delegation(
     let dir = runs.join(hex::encode(run));
     match fs::symlink_metadata(&dir) {
         Ok(_) => {
-            return Err(io_err(
-                &dir,
+            return Err(CliError::io(
+                dir,
                 io::Error::new(io::ErrorKind::AlreadyExists, "agent run already exists"),
             ));
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_err(&dir, source)),
+        Err(source) => return Err(CliError::io(dir, source)),
     }
 
     let staging = make_temp_dir(repo.dir(), "run.tmp")?;
@@ -665,7 +665,7 @@ pub fn publish_delegation(
     });
     if let Err(source) = write_result {
         let _ = fs::remove_dir_all(&staging);
-        return Err(io_err(&staged_delegation, source));
+        return Err(CliError::io(staged_delegation, source));
     }
     if let Err(err) = flush_dir(&staging) {
         let _ = fs::remove_dir_all(&staging);
@@ -673,7 +673,7 @@ pub fn publish_delegation(
     }
     if let Err(source) = fs::rename(&staging, &dir) {
         let _ = fs::remove_dir_all(&staging);
-        return Err(io_err(&dir, source));
+        return Err(CliError::io(dir, source));
     }
     flush_dir(&runs)
 }
@@ -686,10 +686,10 @@ fn make_temp_file(repo_dir: &Path, prefix: &str) -> Result<(PathBuf, File), CliE
         match File::create_new(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(io_err(&path, source)),
+            Err(source) => return Err(CliError::io(path, source)),
         }
     }
-    Err(io_err(
+    Err(CliError::io(
         repo_dir,
         io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -706,10 +706,10 @@ fn make_temp_dir(repo_dir: &Path, prefix: &str) -> Result<PathBuf, CliError> {
         match fs::create_dir(&path) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(io_err(&path, source)),
+            Err(source) => return Err(CliError::io(path, source)),
         }
     }
-    Err(io_err(
+    Err(CliError::io(
         repo_dir,
         io::Error::new(
             io::ErrorKind::AlreadyExists,
@@ -719,7 +719,7 @@ fn make_temp_dir(repo_dir: &Path, prefix: &str) -> Result<PathBuf, CliError> {
 }
 
 fn corrupt_signer(path: &Path) -> CliError {
-    io_err(
+    CliError::io(
         path,
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -888,7 +888,7 @@ fn resolve_path(path: &Path, base: &Path) -> Result<PathBuf, CliError> {
                 };
                 tail.push(comp);
             }
-            Err(source) => return Err(io_err(cur, source)),
+            Err(source) => return Err(CliError::io(cur, source)),
         }
     };
     for comp in tail.into_iter().rev() {
@@ -937,13 +937,6 @@ fn path_starts_with(candidate: &Path, root: &Path) -> bool {
     #[cfg(not(windows))]
     {
         candidate.starts_with(root)
-    }
-}
-
-fn io_err(path: &Path, source: io::Error) -> CliError {
-    CliError::Io {
-        path: path.to_path_buf(),
-        source,
     }
 }
 
