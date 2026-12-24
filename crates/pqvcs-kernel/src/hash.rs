@@ -49,6 +49,15 @@ impl HashAlgorithm {
         digest::digest(self.aws_lc(), data).as_ref().to_vec()
     }
 
+    /// The digest of `slices` concatenated in order, without allocating a combined buffer.
+    pub fn digest_slices(&self, slices: &[&[u8]]) -> Vec<u8> {
+        let mut ctx = digest::Context::new(self.aws_lc());
+        for slice in slices {
+            ctx.update(slice);
+        }
+        ctx.finish().as_ref().to_vec()
+    }
+
     /// The digest length in bytes: 48 for SHA-384, 64 for SHA-512.
     #[allow(clippy::len_without_is_empty)] // a digest length is never zero
     pub fn len(&self) -> usize {
@@ -143,6 +152,15 @@ impl ObjectId {
         Self {
             alg,
             digest: alg.digest(encoded),
+        }
+    }
+
+    /// The Object_ID of already-encoded canonical bytes split across `slices`,
+    /// hashed in order without allocating a contiguous buffer.
+    pub fn of_encoded_slices(alg: HashAlgorithm, slices: &[&[u8]]) -> Self {
+        Self {
+            alg,
+            digest: alg.digest_slices(slices),
         }
     }
 

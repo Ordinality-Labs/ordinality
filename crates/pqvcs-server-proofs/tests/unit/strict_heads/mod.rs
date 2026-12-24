@@ -23,6 +23,7 @@ use pqvcs_server_proofs::note_time::{
 };
 use pqvcs_server_proofs::strict_heads::*;
 use pqvcs_wire::capsule::{Manifest, Section, SubjectKind};
+use pqvcs_wire::sha384 as sha384_array;
 use pqvcs_wire::signer_roster::{Operator, Roster};
 use pqvcs_wire_test_support::wire as e;
 
@@ -33,13 +34,6 @@ const NOTE_TEXT: &[u8] =
 
 fn sha384(bytes: &[u8]) -> Vec<u8> {
     digest::digest(&digest::SHA384, bytes).as_ref().to_vec()
-}
-
-fn sha384_array(bytes: &[u8]) -> [u8; 48] {
-    let digest = digest::digest(&digest::SHA384, bytes);
-    let mut out = [0u8; 48];
-    out.copy_from_slice(digest.as_ref());
-    out
 }
 
 fn strict_public(fill: u8) -> Vec<u8> {

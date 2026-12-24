@@ -845,6 +845,7 @@ fn config_candidates_deduplicates_paths_present_in_config_files() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)]
 fn write_cache_retries_transient_busy_errors_and_cleans_up_temp_on_failure() {
     use std::cell::Cell;
     use std::rc::Rc;
