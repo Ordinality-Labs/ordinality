@@ -9,7 +9,7 @@ use std::fs;
 use std::io::Write;
 use std::process::Command;
 
-fn git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
+pub(super) fn git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
     let out = real_git(root, args);
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out.stdout
@@ -31,7 +31,7 @@ fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
     out.stdout
 }
 
-fn root(f: &pqvcs_cli_core::ops::test_support::Fixture) -> std::path::PathBuf {
+pub(super) fn root(f: &pqvcs_cli_core::ops::test_support::Fixture) -> std::path::PathBuf {
     f._dir.0.clone()
 }
 
@@ -41,7 +41,10 @@ fn init_git(f: &pqvcs_cli_core::ops::test_support::Fixture) {
     git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
 }
 
-fn commit_empty(f: &pqvcs_cli_core::ops::test_support::Fixture, message: &str) -> String {
+pub(super) fn commit_empty(
+    f: &pqvcs_cli_core::ops::test_support::Fixture,
+    message: &str,
+) -> String {
     let root = root(f);
     git(
         &root,
@@ -61,7 +64,7 @@ fn text(bytes: &[u8]) -> String {
     std::str::from_utf8(bytes).unwrap().trim().to_string()
 }
 
-fn import_now(f: &mut pqvcs_cli_core::ops::test_support::Fixture) {
+pub(super) fn import_now(f: &mut pqvcs_cli_core::ops::test_support::Fixture) {
     import(&f.repo, &mut f.idx, &f.device).unwrap();
 }
 
@@ -74,7 +77,7 @@ fn object<T: Canonical>(f: &pqvcs_cli_core::ops::test_support::Fixture, id: &Obj
     T::decode(&f.repo.store().get(id).unwrap()).unwrap()
 }
 
-fn change(f: &pqvcs_cli_core::ops::test_support::Fixture, id: &ObjectId) -> Change {
+pub(super) fn change(f: &pqvcs_cli_core::ops::test_support::Fixture, id: &ObjectId) -> Change {
     object(f, id)
 }
 
@@ -87,7 +90,7 @@ fn flat(
     out
 }
 
-fn start_repo(name: &str) -> (pqvcs_cli_core::ops::test_support::Fixture, EnvGuard) {
+pub(super) fn start_repo(name: &str) -> (pqvcs_cli_core::ops::test_support::Fixture, EnvGuard) {
     let _ = name;
     let mut f = fixture();
     let mut env = EnvGuard::new();
@@ -98,7 +101,7 @@ fn start_repo(name: &str) -> (pqvcs_cli_core::ops::test_support::Fixture, EnvGua
     (f, env)
 }
 
-fn commit_tree(
+pub(super) fn commit_tree(
     f: &pqvcs_cli_core::ops::test_support::Fixture,
     parent: &str,
     message: &str,
@@ -111,7 +114,10 @@ fn commit_tree(
     ))
 }
 
-fn branch_revision(f: &pqvcs_cli_core::ops::test_support::Fixture, branch: &[u8]) -> ObjectId {
+pub(super) fn branch_revision(
+    f: &pqvcs_cli_core::ops::test_support::Fixture,
+    branch: &[u8],
+) -> ObjectId {
     current_view(f)
         .branches()
         .iter()
@@ -120,7 +126,10 @@ fn branch_revision(f: &pqvcs_cli_core::ops::test_support::Fixture, branch: &[u8]
         .unwrap()
 }
 
-fn mapped_git(f: &pqvcs_cli_core::ops::test_support::Fixture, revision: &ObjectId) -> String {
+pub(super) fn mapped_git(
+    f: &pqvcs_cli_core::ops::test_support::Fixture,
+    revision: &ObjectId,
+) -> String {
     let mapping = super::super::mapping::load(&f.repo, &f.idx).unwrap();
     hex::encode(mapping.git_for_revision(revision).unwrap().bytes())
 }
@@ -188,7 +197,7 @@ fn build_nested_git_tree(root: &std::path::Path, levels: usize) -> (GitId, GitId
     (parse_git_id(tree_hex), parse_git_id(commit_hex))
 }
 
-fn current_view(f: &pqvcs_cli_core::ops::test_support::Fixture) -> View {
+pub(super) fn current_view(f: &pqvcs_cli_core::ops::test_support::Fixture) -> View {
     object(f, f.idx.current_view().unwrap())
 }
 
@@ -2864,262 +2873,4 @@ fn fast_files_state(repo: &Repo, format: pqvcs_kernel::git::ObjectFormat) -> Opt
         FastFilesRead::State(state) => Some(state),
         FastFilesRead::Fallback { .. } | FastFilesRead::Skipped => None,
     }
-}
-
-fn reset_lazy_import_counters() {
-    let _ = crate::git::objects::take_cat_file_starts();
-    let _ = take_shallow_commits_calls();
-    let _ = take_reachable_from_sync_calls();
-    let _ = take_latest_revisions_loads();
-    let _ = take_parked_numbering_calls();
-    let _ = take_parked_numbering_view_loads();
-    let _ = take_import_caches_inits();
-}
-
-#[test]
-fn ref_only_import_without_head_move_skips_cat_file_revisions_and_parked_numbering() {
-    let (mut f, _env) = start_repo("lazy-ref-only-no-head-move");
-    let root = root(&f);
-    let c1 = commit_empty(&f, "c1");
-    super::super::colocate::colocate(&f.repo).unwrap();
-    import_now(&mut f);
-    let c2 = commit_empty(&f, "c2");
-    let c3 = commit_empty(&f, "c3");
-    import_now(&mut f);
-    assert!(
-        f.idx.revisions().len() >= 3,
-        "test fixture should have historical revisions"
-    );
-
-    // Create a branch pointing to an already-mapped commit.
-    git(&root, &["branch", "topic", &c1]);
-    reset_lazy_import_counters();
-    import_now(&mut f);
-    assert_eq!(crate::git::objects::take_cat_file_starts(), 0);
-    assert_eq!(take_shallow_commits_calls(), 0);
-    assert_eq!(take_reachable_from_sync_calls(), 0);
-    assert_eq!(take_latest_revisions_loads(), 0);
-    assert_eq!(take_parked_numbering_calls(), 0);
-    assert_eq!(take_parked_numbering_view_loads(), 0);
-    assert_eq!(take_import_caches_inits(), 0);
-    assert_eq!(mapped_git(&f, &branch_revision(&f, b"topic")), c1);
-
-    // Move the branch and add a tag pointing to already-mapped commits.
-    git(&root, &["update-ref", "refs/heads/topic", &c2]);
-    git(&root, &["tag", "v1", &c3]);
-    reset_lazy_import_counters();
-    import_now(&mut f);
-    assert_eq!(crate::git::objects::take_cat_file_starts(), 0);
-    assert_eq!(take_shallow_commits_calls(), 0);
-    assert_eq!(take_reachable_from_sync_calls(), 0);
-    assert_eq!(take_latest_revisions_loads(), 0);
-    assert_eq!(take_parked_numbering_calls(), 0);
-    assert_eq!(take_parked_numbering_view_loads(), 0);
-    assert_eq!(take_import_caches_inits(), 0);
-    assert_eq!(mapped_git(&f, &branch_revision(&f, b"topic")), c2);
-    let view = current_view(&f);
-    assert!(view.tags().iter().any(|(name, _)| name == b"v1"));
-
-    // Delete the branch and tag.
-    git(&root, &["branch", "-D", "topic"]);
-    git(&root, &["tag", "-d", "v1"]);
-    reset_lazy_import_counters();
-    import_now(&mut f);
-    assert_eq!(crate::git::objects::take_cat_file_starts(), 0);
-    assert_eq!(take_shallow_commits_calls(), 0);
-    assert_eq!(take_reachable_from_sync_calls(), 0);
-    assert_eq!(take_latest_revisions_loads(), 0);
-    assert_eq!(take_parked_numbering_calls(), 0);
-    assert_eq!(take_parked_numbering_view_loads(), 0);
-    assert_eq!(take_import_caches_inits(), 0);
-    let view = current_view(&f);
-    assert!(!view.branches().iter().any(|(name, _)| name == b"topic"));
-    assert!(!view.tags().iter().any(|(name, _)| name == b"v1"));
-}
-
-#[test]
-fn ref_only_head_move_starts_cat_file_for_checkout_and_skips_history_scans() {
-    let (mut f, _env) = start_repo("lazy-ref-only-head-move");
-    let root = root(&f);
-    fs::write(root.join("file.txt"), b"v1\n").unwrap();
-    git(&root, &["add", "file.txt"]);
-    let c1 = commit_empty(&f, "c1");
-    git(&root, &["branch", "other", &c1]);
-
-    fs::write(root.join("file.txt"), b"v2\n").unwrap();
-    git(&root, &["add", "file.txt"]);
-    commit_empty(&f, "c2");
-
-    super::super::colocate::colocate(&f.repo).unwrap();
-    import_now(&mut f);
-
-    // Switch HEAD to an already-mapped branch at a different commit.
-    git(&root, &["checkout", "-q", "other"]);
-    reset_lazy_import_counters();
-    import_now(&mut f);
-    assert_eq!(crate::git::objects::take_cat_file_starts(), 1);
-    assert_eq!(take_shallow_commits_calls(), 0);
-    assert_eq!(take_reachable_from_sync_calls(), 0);
-    assert_eq!(take_latest_revisions_loads(), 0);
-    assert_eq!(take_parked_numbering_calls(), 0);
-    assert_eq!(take_parked_numbering_view_loads(), 0);
-    assert_eq!(take_import_caches_inits(), 1);
-    let wc = change(&f, &current_view(&f).working_copy);
-    assert_eq!(wc.parents, vec![branch_revision(&f, b"other")]);
-
-    // Switch HEAD to an unborn branch.
-    git(&root, &["symbolic-ref", "HEAD", "refs/heads/orphan"]);
-    reset_lazy_import_counters();
-    import_now(&mut f);
-    assert_eq!(crate::git::objects::take_cat_file_starts(), 1);
-    assert_eq!(take_shallow_commits_calls(), 0);
-    assert_eq!(take_reachable_from_sync_calls(), 0);
-    assert_eq!(take_latest_revisions_loads(), 0);
-    assert_eq!(take_parked_numbering_calls(), 0);
-    assert_eq!(take_parked_numbering_view_loads(), 0);
-    assert_eq!(take_import_caches_inits(), 1);
-    let wc = change(&f, &current_view(&f).working_copy);
-    assert!(wc.parents.is_empty());
-}
-
-#[test]
-fn commit_import_without_drift_skips_parked_numbering() {
-    let (mut f, _env) = start_repo("lazy-commit-import-no-drift");
-    commit_empty(&f, "c1");
-    super::super::colocate::colocate(&f.repo).unwrap();
-    import_now(&mut f);
-
-    let c2 = commit_empty(&f, "c2");
-    reset_lazy_import_counters();
-    import_now(&mut f);
-
-    assert_eq!(crate::git::objects::take_cat_file_starts(), 1);
-    assert_eq!(take_shallow_commits_calls(), 1);
-    assert_eq!(take_reachable_from_sync_calls(), 1);
-    assert!(take_latest_revisions_loads() > 0);
-    assert_eq!(take_parked_numbering_calls(), 0);
-    assert_eq!(take_parked_numbering_view_loads(), 0);
-    assert_eq!(take_import_caches_inits(), 1);
-    assert_eq!(mapped_git(&f, &branch_revision(&f, b"main")), c2);
-}
-
-#[test]
-fn ref_and_head_drift_loads_parked_numbering_once_and_preserves_numbering() {
-    let (mut f, _env) = start_repo("lazy-parked-numbering-on-drift");
-    let root = root(&f);
-    let base = commit_empty(&f, "base");
-    git(&root, &["branch", "topic", &base]);
-    super::super::colocate::colocate(&f.repo).unwrap();
-    import_now(&mut f);
-
-    // Record a historical parked:main:1 branch in the oplog, then remove it in
-    // the current view while advancing main, topic, and working_copy on the
-    // ord side so all three will drift against Git.
-    let old_view = current_view(&f);
-    let base_rev = branch_revision(&f, b"main");
-    let empty_tree = store(f.repo.store(), &Tree::empty()).unwrap();
-    let repo_change = |desc: &[u8]| {
-        store(
-            f.repo.store(),
-            &Change {
-                id: ChangeId::random().unwrap(),
-                parents: vec![base_rev.clone()],
-                predecessors: Vec::new(),
-                tree: empty_tree.clone(),
-                description: desc.to_vec(),
-                time: SystemClock.now(),
-            },
-        )
-        .unwrap()
-    };
-    let historical_parked_view = View::new_with_tags(
-        old_view.working_copy.clone(),
-        vec![
-            (b"main".to_vec(), base_rev.clone()),
-            (b"parked:main:1".to_vec(), base_rev.clone()),
-            (b"topic".to_vec(), base_rev.clone()),
-        ],
-        Vec::new(),
-    )
-    .unwrap();
-    store(f.repo.store(), &historical_parked_view).unwrap();
-    record(
-        &f.repo,
-        &mut f.idx,
-        f.device.resolve().unwrap(),
-        op_type::SAVE,
-        &historical_parked_view,
-        &[base_rev.clone(), old_view.working_copy.clone()],
-        None,
-    )
-    .unwrap();
-
-    let ord_main = repo_change(b"ord main");
-    let ord_topic = repo_change(b"ord topic");
-    let ord_wc = store(
-        f.repo.store(),
-        &Change {
-            id: ChangeId::random().unwrap(),
-            parents: vec![ord_main.clone()],
-            predecessors: Vec::new(),
-            tree: empty_tree,
-            description: Vec::new(),
-            time: SystemClock.now(),
-        },
-    )
-    .unwrap();
-    let drifted_ord_view = View::new_with_tags(
-        ord_wc.clone(),
-        vec![
-            (b"main".to_vec(), ord_main.clone()),
-            (b"topic".to_vec(), ord_topic),
-        ],
-        Vec::new(),
-    )
-    .unwrap();
-    store(f.repo.store(), &drifted_ord_view).unwrap();
-    record(
-        &f.repo,
-        &mut f.idx,
-        f.device.resolve().unwrap(),
-        op_type::SAVE,
-        &drifted_ord_view,
-        &[ord_main, ord_wc],
-        None,
-    )
-    .unwrap();
-
-    // Diverge Git's main, topic, and detached HEAD on three distinct commits.
-    let git_main = commit_tree(&f, &base, "git main drift");
-    let git_topic = commit_tree(&f, &base, "git topic drift");
-    let git_head = commit_tree(&f, &base, "git detached head drift");
-    git(&root, &["update-ref", "refs/heads/main", &git_main]);
-    git(&root, &["update-ref", "refs/heads/topic", &git_topic]);
-    git(&root, &["checkout", "-q", "--detach", &git_head]);
-
-    reset_lazy_import_counters();
-    let summary = import_with_summary(&f.repo, &mut f.idx, &f.device).unwrap();
-
-    assert_eq!(take_parked_numbering_calls(), 1);
-    assert!(take_parked_numbering_view_loads() > 0);
-    assert_eq!(
-        summary.parked_refs,
-        vec![
-            b"refs/ord/parked/main/2".to_vec(),
-            b"refs/ord/parked/topic/1".to_vec(),
-            b"refs/ord/parked/HEAD/1".to_vec(),
-        ]
-    );
-    assert_eq!(
-        mapped_git(&f, &branch_revision(&f, b"parked:main:2")),
-        git_main
-    );
-    assert_eq!(
-        mapped_git(&f, &branch_revision(&f, b"parked:topic:1")),
-        git_topic
-    );
-    assert_eq!(
-        mapped_git(&f, &branch_revision(&f, b"parked:HEAD:1")),
-        git_head
-    );
 }

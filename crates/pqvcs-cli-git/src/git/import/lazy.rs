@@ -1,0 +1,193 @@
+//! Lazy resource wrappers for colocated Git imports.
+
+use std::collections::HashMap;
+
+use pqvcs_cli_core::ops::OpIndex;
+use pqvcs_cli_core::repo::Repo;
+use pqvcs_cli_core::CliError;
+use pqvcs_kernel::git::GitSyncRecord;
+use pqvcs_kernel::hash::ObjectId;
+use pqvcs_kernel::history::{Tree, View};
+use pqvcs_kernel::store::ObjectStore;
+
+use super::super::attributes::AttributesLoader;
+use super::super::binary::Git;
+use super::super::config::GitConfig;
+use super::super::convert::AttributeScratch;
+use super::super::drift::{ParkedName, ParkedNumbering};
+use super::super::objects::CatFile;
+use super::super::refs::GitState;
+use super::{parked_numbering, store, ParsedGitTreeCache, ProbeCache, TreeBudgetCache};
+
+/// Lazily starts a single `git --no-replace-objects cat-file --batch` child on
+/// first use, avoiding subprocess overhead on imports that never read Git
+/// objects.
+pub(super) struct LazyCatFile<'a> {
+    git: &'a Git,
+    reader: Option<CatFile>,
+}
+
+impl<'a> LazyCatFile<'a> {
+    pub(super) fn new(git: &'a Git) -> Self {
+        Self { git, reader: None }
+    }
+
+    pub(super) fn get_mut(&mut self) -> Result<&mut CatFile, CliError> {
+        match self.reader {
+            Some(ref mut reader) => Ok(reader),
+            None => Ok(self
+                .reader
+                .insert(CatFile::start_without_replacements(self.git)?)),
+        }
+    }
+}
+
+/// Commit-import and working-copy checkout caches, initialized on demand only
+/// when commit walking or working-copy checkout runs.
+pub(super) struct ImportCaches {
+    pub(super) empty_tree: ObjectId,
+    pub(super) probe_cache: ProbeCache,
+    pub(super) budget_cache: TreeBudgetCache,
+    pub(super) tree_cache: ParsedGitTreeCache,
+    pub(super) attrs_loader: AttributesLoader,
+    pub(super) scratch: AttributeScratch,
+}
+
+impl ImportCaches {
+    pub(super) fn get_or_init<'a>(
+        slot: &'a mut Option<Self>,
+        repo: &Repo,
+        object_store: &dyn ObjectStore,
+        cfg: &GitConfig,
+    ) -> Result<&'a mut Self, CliError> {
+        match slot {
+            Some(caches) => Ok(caches),
+            None => {
+                #[cfg(test)]
+                record_import_caches_init();
+                Ok(slot.insert(Self {
+                    empty_tree: store(object_store, &Tree::empty())?,
+                    probe_cache: HashMap::new(),
+                    budget_cache: HashMap::new(),
+                    tree_cache: ParsedGitTreeCache::default(),
+                    attrs_loader: AttributesLoader::new(repo, cfg),
+                    scratch: AttributeScratch::new(repo, cfg),
+                }))
+            }
+        }
+    }
+}
+
+/// Lazily loads [`ParkedNumbering`] on the first parking allocation so
+/// drift-free imports avoid scanning historical `View` objects in `idx.ops()`.
+pub(super) struct LazyParkedNumbering<'a> {
+    object_store: &'a dyn ObjectStore,
+    idx: &'a OpIndex,
+    state: &'a GitState,
+    sync: Option<&'a GitSyncRecord>,
+    view: &'a View,
+    loaded: Option<ParkedNumbering>,
+}
+
+impl<'a> LazyParkedNumbering<'a> {
+    pub(super) fn new(
+        object_store: &'a dyn ObjectStore,
+        idx: &'a OpIndex,
+        state: &'a GitState,
+        sync: Option<&'a GitSyncRecord>,
+        view: &'a View,
+    ) -> Self {
+        Self {
+            object_store,
+            idx,
+            state,
+            sync,
+            view,
+            loaded: None,
+        }
+    }
+
+    pub(super) fn allocate(&mut self, base: &[u8]) -> Result<ParkedName, CliError> {
+        let numbering = match self.loaded {
+            Some(ref mut numbering) => numbering,
+            None => self.loaded.insert(parked_numbering(
+                self.object_store,
+                self.idx,
+                self.state,
+                self.sync,
+                self.view,
+            )?),
+        };
+        Ok(numbering.allocate(base))
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static SHALLOW_COMMITS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REACHABLE_FROM_SYNC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LATEST_REVISIONS_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PARKED_NUMBERING_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PARKED_NUMBERING_VIEW_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IMPORT_CACHES_INITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn record_shallow_commits_call() {
+    SHALLOW_COMMITS_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(super) fn take_shallow_commits_calls() -> usize {
+    SHALLOW_COMMITS_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+pub(super) fn record_reachable_from_sync_call() {
+    REACHABLE_FROM_SYNC_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(super) fn take_reachable_from_sync_calls() -> usize {
+    REACHABLE_FROM_SYNC_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+pub(super) fn record_latest_revisions_load() {
+    LATEST_REVISIONS_LOADS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(super) fn take_latest_revisions_loads() -> usize {
+    LATEST_REVISIONS_LOADS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+pub(super) fn record_parked_numbering_call() {
+    PARKED_NUMBERING_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(super) fn take_parked_numbering_calls() -> usize {
+    PARKED_NUMBERING_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+pub(super) fn record_parked_numbering_view_load() {
+    PARKED_NUMBERING_VIEW_LOADS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(super) fn take_parked_numbering_view_loads() -> usize {
+    PARKED_NUMBERING_VIEW_LOADS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+pub(super) fn record_import_caches_init() {
+    IMPORT_CACHES_INITS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+pub(super) fn take_import_caches_inits() -> usize {
+    IMPORT_CACHES_INITS.with(|count| count.replace(0))
+}
