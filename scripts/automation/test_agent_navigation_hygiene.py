@@ -322,6 +322,13 @@ def find_entire_guide_hygiene_violations(guide_texts: dict[str, str]) -> list[st
                 violations.append(
                     f"{rel_path}: contains forbidden sandbox-blocking or no-retire phrase {phrase!r}"
                 )
+        if (
+            rel_path == "CLAUDE.md"
+            and "@agents.md" in normalized
+            and "entire-stream" not in normalized
+            and "entire stream" not in normalized
+        ):
+            continue
         if "path" not in normalized or "retire" not in normalized:
             violations.append(
                 f"{rel_path}: must document PATH capability gating and session retirement on failure"
@@ -759,6 +766,17 @@ class AgentNavigationHygieneTest(unittest.TestCase):
             with self.subTest(regression=label):
                 violations = find_entire_guide_hygiene_violations(guide_texts)
                 self.assertTrue(violations, f"expected violation for {label}")
+
+        self.assertEqual(
+            find_entire_guide_hygiene_violations(
+                {
+                    "CLAUDE.md": (
+                        "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md) for all repository workflow rules."
+                    )
+                }
+            ),
+            [],
+        )
 
 
 if __name__ == "__main__":
