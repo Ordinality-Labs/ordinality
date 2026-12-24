@@ -1,6 +1,7 @@
 //! Build-firewall policy evaluation.
 
 mod feature_graph;
+mod support_crates;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -19,6 +20,7 @@ use crate::toml_input::{
 use crate::{FirewallError, QualificationReport};
 
 use self::feature_graph::FeatureGraph;
+use self::support_crates::{check_dev_only_support_crates, check_server_sim};
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
 const DEV_ONLY_SUPPORT_CRATES: [&str; 4] = [
     "pqvcs-wire-test-support",
@@ -1388,79 +1390,6 @@ fn check_test_doubles(metadata: &Metadata, sources: SourceLookup<'_>) -> Vec<Vio
                     }
                 }
             }
-        }
-    }
-    out
-}
-
-fn check_server_sim(
-    metadata: &Metadata,
-    reachability: &BTreeMap<&str, BTreeSet<&str>>,
-    sources: SourceLookup<'_>,
-) -> Vec<Violation> {
-    let mut out = Vec::new();
-    let Some(sim) = workspace_package(metadata, "pqvcs-server-sim") else {
-        return out;
-    };
-    for package in workspace_packages(metadata) {
-        if package.name == "pqvcs-server-sim"
-            || DEV_ONLY_SUPPORT_CRATES.contains(&package.name.as_str())
-        {
-            continue;
-        }
-        if reachability
-            .get(package.id.as_str())
-            .is_some_and(|set| set.contains(sim.id.as_str()))
-        {
-            out.push(Violation::ServerSimInProduction {
-                dependent: package.name.clone(),
-            });
-        }
-    }
-    let has_release_refusal = crate_source_files(sim, sources).iter().any(|source| {
-        source.text.contains("not(debug_assertions)") && source.text.contains("compile_error!")
-    });
-    if !has_release_refusal {
-        out.push(Violation::MissingReleaseRefusal {
-            package: sim.name.clone(),
-            double: "pqvcs-server-sim".to_owned(),
-        });
-    }
-    out
-}
-
-fn check_dev_only_support_crates(
-    metadata: &Metadata,
-    reachability: &BTreeMap<&str, BTreeSet<&str>>,
-    sources: SourceLookup<'_>,
-) -> Vec<Violation> {
-    let mut out = Vec::new();
-    for dev_crate_name in DEV_ONLY_SUPPORT_CRATES {
-        let Some(dev_crate) = workspace_package(metadata, dev_crate_name) else {
-            continue;
-        };
-        for package in workspace_packages(metadata) {
-            if package.name == dev_crate_name {
-                continue;
-            }
-            if reachability
-                .get(package.id.as_str())
-                .is_some_and(|set| set.contains(dev_crate.id.as_str()))
-            {
-                out.push(Violation::DevOnlyCrateInProduction {
-                    dependent: package.name.clone(),
-                    dependency: dev_crate_name.to_owned(),
-                });
-            }
-        }
-        let has_release_refusal = crate_source_files(dev_crate, sources).iter().any(|source| {
-            source.text.contains("not(debug_assertions)") && source.text.contains("compile_error!")
-        });
-        if !has_release_refusal {
-            out.push(Violation::MissingReleaseRefusal {
-                package: dev_crate.name.clone(),
-                double: dev_crate_name.to_owned(),
-            });
         }
     }
     out
