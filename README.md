@@ -248,8 +248,8 @@ gh attestation verify ord-<tag>-<target>.tar.gz --repo Ordinality-Labs/ordinalit
 ## Evaluate in a container
 
 If you prefer an isolated Linux environment without installing anything locally
-(or if you are on Intel macOS), build and run the Linux evaluation container
-from the repository root:
+(or if you are on unsupported Intel macOS), build and run the Linux evaluation
+container from the repository root:
 
 ```console
 docker build -t ordinality-eval .
