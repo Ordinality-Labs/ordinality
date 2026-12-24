@@ -16,8 +16,48 @@
 #   GITHUB_STEP_SUMMARY         optional step summary markdown file
 set -euo pipefail
 
+escape_cmd_data() {
+    local s="$1"
+    local cr=$'\r'
+    local lf=$'\n'
+    s="${s//%/%25}"
+    s="${s//$cr/%0D}"
+    s="${s//$lf/%0A}"
+    printf '%s' "$s"
+}
+
+escape_cmd_property() {
+    local s="$1"
+    local cr=$'\r'
+    local lf=$'\n'
+    s="${s//%/%25}"
+    s="${s//$cr/%0D}"
+    s="${s//$lf/%0A}"
+    s="${s//:/%3A}"
+    s="${s//,/%2C}"
+    printf '%s' "$s"
+}
+
+format_markdown_code_cell() {
+    local s="$1"
+    local cr=$'\r'
+    local lf=$'\n'
+    s="${s//$cr/ }"
+    s="${s//$lf/ }"
+    s="${s//|/\\|}"
+    local fence='`'
+    while [[ "$s" == *"$fence"* ]]; do
+        fence+='`'
+    done
+    if [[ "$s" == '`'* || "$s" == *'`' || "$s" == ' '* || "$s" == *' ' ]]; then
+        printf '%s %s %s' "$fence" "$s" "$fence"
+    else
+        printf '%s%s%s' "$fence" "$s" "$fence"
+    fi
+}
+
 fail() {
-    echo "::error::$*" >&2
+    printf '::error::%s\n' "$(escape_cmd_data "$*")" >&2
     exit 1
 }
 
@@ -216,9 +256,11 @@ for f in "${files[@]}"; do
         fi
     else
         if [ "$rc" -eq 0 ]; then
-            echo "accepted: $f"
+            printf 'accepted: %s\n' "$(escape_cmd_data "$f")"
         else
-            echo "::error file=$f::proof verification $file_status (exit $rc): $f" >&2
+            printf '::error file=%s::%s\n' \
+                "$(escape_cmd_property "$f")" \
+                "$(escape_cmd_data "proof verification $file_status (exit $rc): $f")" >&2
             if [ -s "$err_file" ]; then
                 cat "$err_file" >&2
             elif [ -s "$out_file" ]; then
@@ -227,7 +269,7 @@ for f in "${files[@]}"; do
         fi
     fi
 
-    summary_rows+=("| \`$f\` | **$file_status** | \`$rc\` |")
+    summary_rows+=("| $(format_markdown_code_cell "$f") | **$file_status** | \`$rc\` |")
 done
 
 overall_status="accepted"
