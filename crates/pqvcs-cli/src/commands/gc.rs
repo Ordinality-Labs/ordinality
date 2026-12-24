@@ -382,6 +382,10 @@ fn collect_reachable(
         }
     }
 
+    for root in super::shelve::collect_gc_roots(repo)? {
+        stack.push(root);
+    }
+
     let mut batch: Vec<ObjectId> = Vec::with_capacity(OBJECT_WALK_BATCH_SIZE);
     while !stack.is_empty() {
         batch.clear();
