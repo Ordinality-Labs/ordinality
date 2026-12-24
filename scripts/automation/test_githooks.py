@@ -7,6 +7,20 @@ import tempfile
 import unittest
 from pathlib import Path
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from githooks_binary_replay_test import BinaryReplayHooksMixin  # noqa: E402
+from githooks_test_support import (  # noqa: E402
+    copy_hook_support_into,
+    git,
+    link_tool,
+    shell_path,
+    write_executable,
+    write_text,
+)
+
 ROOT = Path(__file__).resolve().parents[2]
 ZERO_OID = "0" * 40
 PINNED_SHA = "a" * 40
@@ -17,25 +31,12 @@ LEGACY_WORD = "s" + "or"
 LEGACY_DOT = "." + LEGACY_WORD
 LEGACY_BRAND = "successor-" + "ordinal"
 
-_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
-if _AUTOMATION_DIR not in sys.path:
-    sys.path.insert(0, _AUTOMATION_DIR)
-
-from githooks_test_support import (  # noqa: E402
-    copy_hook_support_into,
-    git,
-    link_tool,
-    shell_path,
-    write_executable,
-    write_text,
-)
-
 
 @unittest.skipUnless(
     shutil.which("git") and shutil.which("sh") and shutil.which("bash"),
     "hook regression tests need git, sh, and bash",
 )
-class GitHooksTest(unittest.TestCase):
+class GitHooksTest(BinaryReplayHooksMixin, unittest.TestCase):
     _copy_hook_support_into = staticmethod(copy_hook_support_into)
 
     @classmethod
@@ -2129,7 +2130,7 @@ class GitHooksTest(unittest.TestCase):
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
-            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\n'\n",
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nbinary_replay=false\\n'\n",
         )
         cargo_log = self.tmp_root / "cargo_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CARGO_LOG=cargo_log)
@@ -2221,7 +2222,7 @@ class GitHooksTest(unittest.TestCase):
         write_executable(
             self.repo / "scripts" / "ci-scope.sh",
             "#!/usr/bin/env bash\n"
-            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\n'\n",
+            "printf 'rust=true\\ndeps=false\\naction_pins=false\\nautomation=false\\nm8_lab=false\\nbinary_replay=false\\n'\n",
         )
         check_log = self.tmp_root / "push_fail_open.log"
         env = self.hook_env(bin_dir, HOOK_TEST_CHECK_LOG=check_log)
@@ -3158,4 +3159,3 @@ class PrePushLauncherTest(unittest.TestCase):
                         self.assertIn("child-stdout-line", result.stdout)
                         self.assertIn("child-stderr-line", result.stderr)
                         self.assertEqual(result.returncode, 42, result.stdout + result.stderr)
-
