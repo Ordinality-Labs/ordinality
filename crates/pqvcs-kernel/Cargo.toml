@@ -20,7 +20,6 @@ mldsa-context = ["dep:aws-lc-sys"]
 [dependencies]
 aws-lc-rs.workspace = true
 aws-lc-sys = { workspace = true, optional = true }
-fastcdc.workspace = true
 thiserror.workspace = true
 hex.workspace = true
 crc32c.workspace = true
@@ -31,6 +30,7 @@ zeroize.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
+fastcdc.workspace = true
 pqvcs-dev-feature-unify.workspace = true
 proptest.workspace = true
 rand.workspace = true

@@ -87,7 +87,10 @@ impl Presentation {
         time: Option<TimeChoice>,
         is_json: bool,
     ) -> Self {
-        Self::resolve_with_tty(color, no_pager, time, is_json, io::stdout().is_terminal())
+        if is_json {
+            return Self::plain();
+        }
+        Self::resolve_with_tty(color, no_pager, time, false, io::stdout().is_terminal())
     }
 
     /// Resolves presentation settings with an explicit `stdout_is_tty` flag for testing.

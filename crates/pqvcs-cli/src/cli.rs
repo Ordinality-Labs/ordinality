@@ -255,9 +255,10 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
 
 fn run(cli: &Cli) -> Result<(), CliError> {
     if let Command::Version(a) = &cli.command {
-        if cli.change_dir.is_empty() && cli.repository.is_none() {
-            return version::version(a);
+        if !cli.change_dir.is_empty() || cli.repository.is_some() {
+            let _ctx = RunContext::resolve(&cli.change_dir, cli.repository.as_deref())?;
         }
+        return version::version(a);
     }
     let presentation = Presentation::resolve(
         cli.color,

@@ -11,8 +11,6 @@
 use std::fmt;
 use std::io::{self, Read as _};
 
-use fastcdc::v2020::{self, FastCDC, Normalization, StreamCDC};
-
 use crate::encoding::{Canonical, DomainTag};
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
@@ -22,8 +20,10 @@ use crate::object::{
 };
 use crate::store::{available_parallel_workers, try_map_parallel, ObjectStore};
 
+mod fastcdc_2020;
 mod pipeline;
 
+use fastcdc_2020::{self as v2020, FastCDC, Normalization, StreamCDC};
 use pipeline::{prepare_chunk, run_pipelined_chunks, slice_chunk, store_chunks_serial};
 
 /// Maximum number of chunks processed in one parallel batch window.
@@ -345,7 +345,7 @@ pub fn store_file_reader<R: io::Read>(
     let mut window: Vec<(Vec<u8>, u64)> = Vec::with_capacity(MAX_BATCH_CHUNKS);
     let mut window_bytes: u64 = 0;
     for chunk_res in cdc {
-        let c = chunk_res.map_err(|e| KernelError::Io(io::Error::from(e)))?;
+        let c = chunk_res.map_err(KernelError::Io)?;
         let len = u64::try_from(c.length)
             .map_err(|_| KernelError::InvalidParams("chunk longer than u64::MAX bytes"))?;
         total_length = total_length
