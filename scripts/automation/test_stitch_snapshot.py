@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def _sample_spannercg() -> dict[str, object]:
     return {
-        "repo": "danielrwhitaker/ordinality",
+        "repo": "Ordinality-Labs/ordinality",
         "project": "ordinality-spannercg",
         "instance": "spannercg-free",
         "status": "ready",
@@ -194,7 +194,7 @@ class StitchSnapshotTest(unittest.TestCase):
                     stitch_snapshot.build_snapshot(repo, spannercg=None)
 
         bad_errors = stitch_snapshot.validate_spannercg_block(
-            {"repo": "danielrwhitaker/ordinality", "project": "p", "status": "error"}
+            {"repo": "Ordinality-Labs/ordinality", "project": "p", "status": "error"}
         )
         self.assertTrue(any("unhealthy" in e for e in bad_errors), bad_errors)
         self.assertTrue(any("positive integer" in e for e in bad_errors), bad_errors)
@@ -290,7 +290,7 @@ class StitchSnapshotTest(unittest.TestCase):
 
         # Valid value nested under stats.
         nested = {
-            "repo": "danielrwhitaker/ordinality",
+            "repo": "Ordinality-Labs/ordinality",
             "project": "ordinality-spannercg",
             "status": "ready",
             "stats": {
@@ -386,6 +386,101 @@ class StitchSnapshotTest(unittest.TestCase):
             self.assertTrue(
                 any("crates/pqvcs-kernel/src/deleted.rs" in err for err in drift), drift
             )
+
+    def test_validate_spannercg_rejects_retired_repo_slug(self) -> None:
+        for retired_slug in ("danielrwhitaker/ordinality", "DanielRWhitaker/Ordinality"):
+            errors = stitch_snapshot.validate_spannercg_block(
+                {**_sample_spannercg(), "repo": retired_slug}
+            )
+            self.assertTrue(
+                any("retired repository slug" in err for err in errors),
+                f"expected retired slug error for {retired_slug!r}, got {errors}",
+            )
+            self.assertTrue(
+                any("Ordinality-Labs/ordinality" in err for err in errors),
+                f"expected canonical slug hint for {retired_slug!r}, got {errors}",
+            )
+
+    def test_run_offline_check_validates_pulumi_esc_spannercg_repo_when_present(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), ["pqvcs-kernel"], ["pqvcs-kernel"])
+            # Skips cleanly when infra/pulumi/esc/ordinality-dev.yaml is absent.
+            self.assertEqual(stitch_snapshot.run_offline_check(repo), [])
+
+            esc_file = repo / "infra" / "pulumi" / "esc" / "ordinality-dev.yaml"
+            esc_file.parent.mkdir(parents=True, exist_ok=True)
+            esc_file.write_text(
+                'values:\n  environmentVariables:\n    SPANNERCG_REPO_ID: "danielrwhitaker/ordinality"\n',
+                encoding="utf-8",
+            )
+            retired_errors = stitch_snapshot.run_offline_check(repo)
+            self.assertTrue(
+                any("retired repository slug" in err for err in retired_errors),
+                retired_errors,
+            )
+
+            esc_file.write_text(
+                'values:\n  environmentVariables:\n    SPANNERCG_REPO_ID: "Ordinality-Labs/ordinality"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.run_offline_check(repo), [])
+
+    def test_context_doc_drift_validates_pqvcs_crate_tokens_and_globs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            crates = ["pqvcs-kernel", "pqvcs-sign", "pqvcs-server-ops", "pqvcs-server-proofs"]
+            repo = _create_mini_repo(Path(tmp), crates, crates)
+            conventions = repo / "docs" / "agent-context" / "conventions.md"
+            conventions.write_text(
+                "# Conventions\n\n"
+                "Valid tokens: `pqvcs-kernel`, `pqvcs-sign/`, `pqvcs-server-*`, and `pqvcs-sign.exe`.\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            conventions.write_text(
+                "# Conventions\n\n"
+                "Stale tokens: `pqvcs-server-core`, `pqvcs-deleted/`, and `pqvcs-missing-*`.\n",
+                encoding="utf-8",
+            )
+            drift = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(drift), 3, drift)
+            self.assertTrue(any("pqvcs-server-core" in err for err in drift), drift)
+            self.assertTrue(any("pqvcs-deleted" in err for err in drift), drift)
+            self.assertTrue(any("pqvcs-missing-*" in err for err in drift), drift)
+
+    def test_context_doc_drift_detects_duplicate_at_includes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = _create_mini_repo(Path(tmp), ["pqvcs-kernel"], ["pqvcs-kernel"])
+            (repo / "AGENTS.md").write_text(
+                "@.entire/agent-guide.md\n\n# Agents\n\n@.entire/stream-guide.md\n",
+                encoding="utf-8",
+            )
+            (repo / "CLAUDE.md").write_text(
+                "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(stitch_snapshot.check_context_doc_drift(repo), [])
+
+            # Re-inserting Entire includes in CLAUDE.md duplicates AGENTS.md includes.
+            (repo / "CLAUDE.md").write_text(
+                "@.entire/agent-guide.md\n"
+                "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n"
+                "@.entire/stream-guide.md\n",
+                encoding="utf-8",
+            )
+            drift = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(drift), 2, drift)
+            self.assertTrue(any(".entire/agent-guide.md" in err for err in drift), drift)
+            self.assertTrue(any(".entire/stream-guide.md" in err for err in drift), drift)
+
+            # Duplicate include within a single file is also caught.
+            (repo / "CLAUDE.md").write_text(
+                "Follow [AGENTS.md](AGENTS.md) (@AGENTS.md).\n@./AGENTS.md\n",
+                encoding="utf-8",
+            )
+            within_file_drift = stitch_snapshot.check_context_doc_drift(repo)
+            self.assertEqual(len(within_file_drift), 1, within_file_drift)
+            self.assertIn("AGENTS.md", within_file_drift[0])
 
 
 if __name__ == "__main__":

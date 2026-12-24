@@ -12,7 +12,7 @@ use crate::helpers::load_view;
 /// Arguments of `ord redo`.
 #[derive(Debug, Args)]
 pub struct RedoArgs {
-    /// Allow redo during a Git operation (reserved for the Git bridge).
+    /// Allow redo during an active Git operation (overrides the Git-operation guard).
     #[arg(long)]
     pub force: bool,
     /// Show what redo would change without modifying the repository or working copy.
