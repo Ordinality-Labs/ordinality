@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Playwright end-to-end verification for the Interactive Offline Proofs Verification Lab."""
+
+from __future__ import annotations
+
+import argparse
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import threading
+import unittest
+
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent
+
+
+class QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, object]:
+    handler = partial(QuietHandler, directory=str(ROOT))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1280, "height": 800})
+            page.on(
+                "console",
+                lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
+            )
+            page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+            page.goto(f"http://127.0.0.1:{port}/index.html#offline-proofs", wait_until="load")
+            page.wait_for_selector("#view-offline-proofs.is-active")
+
+            # 0. Baseline checks: 1280x800 zero horizontal overflow & diagnosticOnly: true
+            overflow_1280 = page.evaluate(
+                "() => document.documentElement.scrollWidth - document.documentElement.clientWidth"
+            )
+            assert overflow_1280 <= 0, f"Horizontal overflow at 1280x800: {overflow_1280}px"
+
+            verdict_initial = page.locator("#proof-detail-verdict").text_content().strip()
+            assert verdict_initial == "ACCEPTED (EXIT 0)", f"Unexpected initial verdict: {verdict_initial}"
+
+            json_text = page.locator("#proof-json-viewer").text_content()
+            assert '"diagnosticOnly": true' in json_text, "Missing diagnosticOnly: true"
+            assert '"present_unverified"' in json_text, "Missing present_unverified evidenceStatuses"
+
+            if screenshots_dir is not None:
+                screenshots_dir.mkdir(parents=True, exist_ok=True)
+                page.screenshot(path=str(screenshots_dir / "offline-proofs-accepted.png"), full_page=True)
+
+            # 1. Fault Simulator: Out-of-scope path -> Re-verify Offline -> REFUSED (EXIT 1)
+            page.click('#proof-fault-simulator .fault-chip[data-fault="scope"]')
+            page.click("#rerun-proof-verify-btn")
+
+            verdict_refused = page.locator("#proof-detail-verdict").text_content().strip()
+            assert verdict_refused == "REFUSED (EXIT 1)", f"Expected REFUSED (EXIT 1), got {verdict_refused}"
+
+            warrant_check = page.locator('.proof-check-row[data-check-key="warrantScope"]')
+            assert "is-refused" in (warrant_check.get_attribute("class") or ""), "Warrant check should be refused"
+            assert "REFUSED" in warrant_check.text_content(), "Warrant check badge should say REFUSED"
+
+            json_refused = page.locator("#proof-json-viewer").text_content()
+            assert '"WARRANT_SCOPE_VIOLATION"' in json_refused, "firstRefusal missing WARRANT_SCOPE_VIOLATION"
+            assert '"exitCode": 1' in json_refused, "exitCode should be 1"
+
+            cli_text = page.locator("#cli-log-entries").text_content()
+            assert "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json" in cli_text
+            assert "REFUSED (exit 1)" in cli_text
+
+            if screenshots_dir is not None:
+                page.screenshot(path=str(screenshots_dir / "offline-proofs-refused.png"), full_page=True)
+
+            # 2. Fault Simulator: Corrupt SHA-384 digest
+            page.click("#reset-faults-btn")
+            assert page.locator("#proof-detail-verdict").text_content().strip() == "ACCEPTED (EXIT 0)"
+
+            page.click('#proof-fault-simulator .fault-chip[data-fault="digest"]')
+            page.click("#rerun-proof-verify-btn")
+            assert page.locator("#proof-detail-verdict").text_content().strip() == "REFUSED (EXIT 1)"
+            assert '"SHA384_TREE_HASH_MISMATCH"' in page.locator("#proof-json-viewer").text_content()
+
+            # 3. Fault Simulator: Missing parent object -> INCOMPLETE (EXIT 2)
+            page.click("#reset-faults-btn")
+            page.click('#proof-fault-simulator .fault-chip[data-fault="parent"]')
+            page.click("#rerun-proof-verify-btn")
+            verdict_inc = page.locator("#proof-detail-verdict").text_content().strip()
+            assert verdict_inc == "INCOMPLETE (EXIT 2)", f"Expected INCOMPLETE (EXIT 2), got {verdict_inc}"
+            json_inc = page.locator("#proof-json-viewer").text_content()
+            assert '"missingObjects"' in json_inc and '"obj_parent_4a91e0c"' in json_inc
+            assert '"exitCode": 2' in json_inc
+
+            page.click("#reset-faults-btn")
+
+            # 4. Warrant Scope Path Tester: in-scope & out-of-scope immediate feedback + JSON highlight
+            scope_input = page.locator("#scope-path-input")
+            scope_input.fill("src/auth/token.rs")
+            scope_res_in = page.locator("#scope-test-result").text_content().strip()
+            assert "IN SCOPE" in scope_res_in, f"Expected IN SCOPE, got: {scope_res_in}"
+
+            scope_input.fill("src/billing/charge.rs")
+            scope_res_out = page.locator("#scope-test-result").text_content().strip()
+            assert "OUT OF SCOPE" in scope_res_out, f"Expected OUT OF SCOPE, got: {scope_res_out}"
+            warrant_json_cls = (
+                page.locator('#proof-json-viewer .json-field-btn[data-json-key="warrantScope"]').get_attribute("class")
+                or ""
+            )
+            assert "is-highlighted" in warrant_json_cls, "warrantScope JSON field should be highlighted"
+
+            # 5. Bidirectional checklist <-> JSON highlighting
+            page.click('.proof-check-row[data-check-key="treeHash"]')
+            tree_json_cls = (
+                page.locator('#proof-json-viewer .json-field-btn[data-json-key="treeHash"]').get_attribute("class")
+                or ""
+            )
+            assert "is-highlighted" in tree_json_cls, "treeHash JSON field should be highlighted on check click"
+
+            page.click('#proof-json-viewer .json-field-btn[data-json-key="signerDevice"]')
+            sig_row_pressed = page.locator('.proof-check-row[data-check-key="signature"]').get_attribute("aria-pressed")
+            assert sig_row_pressed == "true", "Clicking signerDevice JSON field should highlight signature check"
+
+            # 6. Local signer Untrust persists across pcc_8f2a9c41 and pcc_7c1b02e8 (agent-runner-04)
+            page.click("#toggle-signer-trust-btn")
+            assert "ord key untrust agent-runner-04" in page.locator("#cli-log-entries").text_content()
+            assert page.locator("#proof-signer-trust-badge").text_content().strip() == "Untrusted"
+
+            page.click("#rerun-proof-verify-btn")
+            assert page.locator("#proof-detail-verdict").text_content().strip() == "REFUSED (EXIT 1)"
+            assert '"UNTRUSTED_SIGNER_KEY"' in page.locator("#proof-json-viewer").text_content()
+
+            # Switch to pcc_7c1b02e8 (also signed by agent-runner-04)
+            page.click('#proof-bundles-list button[data-proof-id="pcc_7c1b02e8"]')
+            assert page.locator("#proof-signer-trust-badge").text_content().strip() == "Untrusted"
+            page.click("#rerun-proof-verify-btn")
+            assert page.locator("#proof-detail-verdict").text_content().strip() == "REFUSED (EXIT 1)"
+            assert '"UNTRUSTED_SIGNER_KEY"' in page.locator("#proof-json-viewer").text_content()
+
+            # Switch to pcc_1b049a12 (signed by human-local-4092, still trusted)
+            page.click('#proof-bundles-list button[data-proof-id="pcc_1b049a12"]')
+            assert page.locator("#proof-signer-trust-badge").text_content().strip() == "Trusted"
+            page.click("#rerun-proof-verify-btn")
+            assert page.locator("#proof-detail-verdict").text_content().strip() == "ACCEPTED (EXIT 0)"
+
+            # Restore trust for agent-runner-04 on pcc_8f2a9c41
+            page.click('#proof-bundles-list button[data-proof-id="pcc_8f2a9c41"]')
+            page.click("#toggle-signer-trust-btn")
+            assert "ord key trust agent-runner-04" in page.locator("#cli-log-entries").text_content()
+            page.click("#rerun-proof-verify-btn")
+            assert page.locator("#proof-detail-verdict").text_content().strip() == "ACCEPTED (EXIT 0)"
+
+            # 7. Cross-links: Change ID -> #action-log with matching op, Git Bridge -> #git-bridge
+            page.click("#proof-link-change-id")
+            page.wait_for_selector("#view-action-log.is-active")
+            assert page.locator("#log-detail-change").text_content().strip() == "ord-change-3e90"
+            assert page.locator("#log-detail-op").text_content().strip() == "op_91f4c2"
+
+            # Return to Offline Proofs and click Git Bridge link
+            page.click('button.nav-tab[data-view="offline-proofs"]')
+            page.wait_for_selector("#view-offline-proofs.is-active")
+            page.click("#proof-link-git-bridge")
+            page.wait_for_selector("#view-git-bridge.is-active")
+            assert "ord-change-3e90" in page.locator("#inspector-subtitle").text_content()
+
+            # 8. Verify interactive controls count inside #view-offline-proofs
+            page.click('button.nav-tab[data-view="offline-proofs"]')
+            page.wait_for_selector("#view-offline-proofs.is-active")
+            interactive_counts = page.evaluate(
+                """() => {
+                    const root = document.getElementById('view-offline-proofs');
+                    const metaInteractive = document.querySelectorAll('#proof-detail-meta button, #proof-detail-meta a').length;
+                    const checkButtons = document.querySelectorAll('#proof-checks-list button.proof-check-row').length;
+                    const jsonButtons = document.querySelectorAll('#proof-json-viewer button.json-field-btn').length;
+                    return {
+                        totalInteractive: root.querySelectorAll('button, a, input').length,
+                        metaInteractive,
+                        checkButtons,
+                        jsonButtons,
+                    };
+                }"""
+            )
+            assert interactive_counts["metaInteractive"] >= 7, interactive_counts
+            assert interactive_counts["checkButtons"] == 5, interactive_counts
+            assert interactive_counts["jsonButtons"] >= 10, interactive_counts
+
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert not console_errors, f"Console errors: {console_errors}"
+    assert not page_errors, f"Page errors: {page_errors}"
+    return interactive_counts
+
+
+class OfflineProofsLabTest(unittest.TestCase):
+    def test_offline_proofs_interactive_lab_end_to_end(self) -> None:
+        counts = run_offline_proofs_e2e(screenshots_dir=None)
+        self.assertEqual(counts["checkButtons"], 5)
+        self.assertGreaterEqual(counts["jsonButtons"], 10)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Run Offline Proofs interactive lab Playwright E2E test.")
+    parser.add_argument("--screenshots-dir", type=Path, default=None)
+    args, remaining = parser.parse_known_args()
+    if args.screenshots_dir is not None:
+        result = run_offline_proofs_e2e(screenshots_dir=args.screenshots_dir)
+        print("E2E PASSED:", result)
+    else:
+        unittest.main(argv=[__file__, *remaining])
