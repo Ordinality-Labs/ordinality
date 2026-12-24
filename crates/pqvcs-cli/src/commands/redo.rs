@@ -101,7 +101,7 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
                     write_wc_diff_fields(obj, &wc_diff);
                 });
             });
-            return write_stdout(&out);
+            return write_stdout(ctx, &out);
         }
         let (target_id, target_type) = redo_target_label(state.idx, &target);
         let header = format!("would redo {target_id} ({target_type})");
@@ -112,6 +112,6 @@ fn redo_dry_run(args: &RedoArgs, ctx: &RunContext) -> Result<(), CliError> {
             &to,
             ctx.presentation().style(),
         )?;
-        crate::term::print_human(&out, ctx.presentation())
+        ctx.print_human(&out)
     })
 }

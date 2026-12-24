@@ -111,7 +111,7 @@ pub fn protect(args: &ProofProtectArgs, ctx: &RunContext) -> Result<(), CliError
         path: output_path,
         source,
     })?;
-    crate::term::print_human("protected proof written\n", ctx.presentation())?;
+    ctx.print_human("protected proof written\n")?;
     Ok(())
 }
 
