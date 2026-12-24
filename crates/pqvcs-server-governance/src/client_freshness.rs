@@ -1383,13 +1383,6 @@ mod tests {
         TimeIntervalMs::new(lo, hi).expect("test interval")
     }
 
-    fn id(fill: u8) -> TypedId {
-        TypedId {
-            alg: HashAlg::Sha384,
-            digest: vec![fill; 48],
-        }
-    }
-
     fn pin() -> ClientFreshnessPin {
         ClientFreshnessPin {
             domain: [1; 16],
@@ -1408,16 +1401,16 @@ mod tests {
         let anchor_position = serial.saturating_mul(2);
         let dependent_position = anchor_position.saturating_add(1);
         ObservedPublicationHead {
-            head: id(fill),
+            head: TypedId::sha384_filled(fill),
             serial,
             publication_size: dependent_position.saturating_add(1),
             publication_root: [fill; SHA256_ROOT_BYTES],
             native_size: serial,
-            native_root: id(fill.wrapping_add(1)),
+            native_root: TypedId::sha384_filled(fill.wrapping_add(1)),
             anchor_position,
-            anchor_payload: id(fill.wrapping_add(2)),
+            anchor_payload: TypedId::sha384_filled(fill.wrapping_add(2)),
             dependent_position,
-            dependent_payload: id(fill.wrapping_add(3)),
+            dependent_payload: TypedId::sha384_filled(fill.wrapping_add(3)),
         }
     }
 

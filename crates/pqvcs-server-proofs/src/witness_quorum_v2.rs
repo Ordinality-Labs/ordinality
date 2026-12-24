@@ -49,7 +49,7 @@ pub const STATE_TAG: &[u8] = b"pqvcs/witnessstate/v2\0";
 /// Candidate exact publisher-receipt tag, including its terminal NUL.
 pub const RECEIPT_TAG: &[u8] = b"pqvcs/witnessreceipt/v2\0";
 /// Candidate durable publication-intent tag, including its terminal NUL.
-pub const INTENT_TAG: &[u8] = b"pqvcs/witnessintent/v2\0";
+pub(crate) const INTENT_TAG: &[u8] = b"pqvcs/witnessintent/v2\0";
 /// Maximum bytes in one v2 floor/state object.
 pub const MAX_STATE_BYTES: usize = 16_384;
 /// Maximum bytes in one v2 publisher receipt.
