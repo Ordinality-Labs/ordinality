@@ -1254,6 +1254,7 @@ fn fast_files_state_and_shallow_commits_reject_oversized_and_non_regular_files()
 
         // Symlinked .git directory -> fast_files_state returns None.
         let moved_git = root(&f).join("moved-git");
+        #[allow(clippy::disallowed_methods)]
         fs::rename(root(&f).join(".git"), &moved_git).unwrap();
         symlink(&moved_git, root(&f).join(".git")).unwrap();
         assert!(fast_files_state(&f.repo, ObjectFormat::Sha1).is_none());

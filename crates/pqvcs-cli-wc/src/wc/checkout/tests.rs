@@ -3135,6 +3135,7 @@ fn settled_prepass_skips_step3_read_and_falls_back_on_racy_or_modified_or_missin
         .unwrap()
         .set_modified(d_mtime)
         .unwrap();
+    #[allow(clippy::disallowed_methods)]
     fs::rename(&d_tmp, &d_path).unwrap();
     let mut map4 = current_flat(&f);
     map4 = with(map4, "d.txt", Some(file(&f, b"delta-v2")));

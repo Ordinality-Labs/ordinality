@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use clap::Args;
+use pqvcs_kernel::atomic_rename::rename_with_retry;
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -450,7 +451,7 @@ fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), 
             path.display()
         )));
     }
-    if let Err(source) = fs::rename(&temp, path) {
+    if let Err(source) = rename_with_retry(&temp, path) {
         let _ = fs::remove_file(&temp);
         return Err(CliError::Io {
             path: path.to_path_buf(),

@@ -401,6 +401,7 @@ fn snapshot_keeps_tracked_hfs_aliases_without_reading_them() {
     assert_eq!(snap(&mut f).op, None);
     assert_eq!(tree(&f)[&path], file("tracked"));
 
+    #[allow(clippy::disallowed_methods)]
     fs::rename(root(&f).join(alias), root(&f).join("renamed")).unwrap();
     assert!(snap(&mut f).op.is_some());
     assert!(!tree(&f).contains_key(&path));

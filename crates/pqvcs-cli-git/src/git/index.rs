@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::HashAlgorithm;
 
@@ -652,7 +653,7 @@ fn reset_with_session(
     }
 
     let index = git.git_dir().join("index");
-    fs::rename(&temp.path, &index).map_err(|e| io_err(&index, e))?;
+    rename_with_retry(&temp.path, &index).map_err(|e| io_err(&index, e))?;
     fault::hit(fault::Point::IndexRenamed)?;
     lock.remove()?;
     flush_dir(git.git_dir())?;
@@ -926,7 +927,7 @@ tree = {}
     // The cache is rebuildable, so it does not pay for file and directory
     // fsyncs. The rename is still atomic to concurrent readers; after a power
     // loss the file may be absent or malformed, both of which fall back to Git.
-    let written = fs::write(&temp, text).and_then(|()| fs::rename(&temp, path));
+    let written = fs::write(&temp, text).and_then(|()| rename_with_retry(&temp, path));
     if let Err(error) = written {
         let _ = fs::remove_file(&temp);
         return Err(io_err(path, error));
@@ -965,14 +966,15 @@ fn write_marked(path: &Path, marked: &BTreeSet<Vec<u8>>) -> Result<(), CliError>
         bytes.extend_from_slice(path);
         bytes.push(0);
     }
-    let temp = parent.join(format!("{SKIP_WORKTREE_FILE}.tmp-{}", std::process::id()));
-    let written = fs::File::create(&temp)
-        .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| fs::rename(&temp, path));
-    if let Err(e) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(io_err(path, e));
-    }
+    let prefix = format!("{SKIP_WORKTREE_FILE}.tmp");
+    atomic_publish_file(
+        path,
+        &bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix(&prefix)
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| io_err(&err.path, err.source))?;
     flush_dir(parent)
 }
 

@@ -18,10 +18,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use pqvcs_kernel::history::ChangeId;
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions};
 
 use crate::display::escape;
 use crate::error::CliError;
@@ -54,9 +54,6 @@ pub const CONFIG_HOME_ENV: &str = "ORD_CONFIG_HOME";
 
 /// Maximum length of an alias or revset-alias identifier.
 const MAX_ALIAS_NAME_LEN: usize = 64;
-
-/// Attempts at a unique sibling temporary file name for atomic writes.
-const TEMP_TRIES: u32 = 16;
 
 /// Built-in top-level `ord` subcommands that command aliases may not shadow.
 pub const BUILTIN_COMMANDS: &[&str] = &[
@@ -704,42 +701,19 @@ pub fn write_preferences(path: &Path, prefs: &Preferences) -> Result<(), CliErro
         source,
     })?;
 
-    let (temp, mut file) = make_prefs_temp(parent)?;
-    if let Err(source) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::Io { path: temp, source });
-    }
-    drop(file);
-
-    if let Err(source) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::Io {
-            path: path.to_path_buf(),
-            source,
-        });
-    }
+    atomic_publish_file(
+        path,
+        bytes,
+        AtomicPublishOptions::default()
+            .with_temp_prefix("preferences.tmp")
+            .with_sync_parent_dir(false),
+    )
+    .map_err(|err| CliError::Io {
+        path: err.path,
+        source: err.source,
+    })?;
     flush_dir(parent)?;
     Ok(())
-}
-
-fn make_prefs_temp(parent: &Path) -> Result<(PathBuf, File), CliError> {
-    for _ in 0..TEMP_TRIES {
-        let nonce = hex::encode(ChangeId::random()?.0);
-        let path = parent.join(format!("preferences.tmp-{nonce}"));
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(source) => return Err(CliError::Io { path, source }),
-        }
-    }
-    Err(CliError::Io {
-        path: parent.to_path_buf(),
-        source: io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary preferences file name",
-        ),
-    })
 }
 
 /// Splits a command alias value into `ord` argument tokens without invoking a

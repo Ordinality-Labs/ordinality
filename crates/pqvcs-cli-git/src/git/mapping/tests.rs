@@ -247,7 +247,7 @@ mod git_tests {
         assert_eq!(recovered.revision_for_git(&git), Some(&rev));
 
         // Oversized cache is ignored via read_bounded.
-        File::create(&path)
+        fs::File::create(&path)
             .unwrap()
             .set_len(MAX_MAPPING_CACHE_BYTES + 1)
             .unwrap();

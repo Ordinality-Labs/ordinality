@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use super::fs::{create_dirs_durably, create_temp, sync_dir, MAX_OBJECT_LEN};
 use super::verified;
+use crate::atomic_rename::{atomic_publish_file, rename_with_retry, AtomicPublishOptions};
 use crate::error::KernelError;
 use crate::hash::{HashAlgorithm, ObjectId};
 use crate::log::combine_prefix_crc;
@@ -711,7 +712,7 @@ pub(crate) fn write_pack(
     let pack_path = packs_dir.join(format!("{base_name}.pack"));
     let idx_path = packs_dir.join(format!("{base_name}.idx"));
 
-    if let Err(e) = fs::rename(&pack_temp, &pack_path) {
+    if let Err(e) = rename_with_retry(&pack_temp, &pack_path) {
         let _ = fs::remove_file(&pack_temp);
         return Err(e.into());
     }
@@ -757,19 +758,12 @@ pub(crate) fn write_pack(
     let idx_crc = crc32c::crc32c(&idx_bytes_buf);
     idx_bytes_buf.extend_from_slice(&idx_crc.to_be_bytes());
 
-    let (idx_temp, mut idx_file) = create_temp(packs_dir)?;
-    let idx_write = idx_file
-        .write_all(&idx_bytes_buf)
-        .and_then(|()| idx_file.sync_data())
-        .and_then(|()| {
-            drop(idx_file);
-            fs::rename(&idx_temp, &idx_path)
-        });
-    if let Err(e) = idx_write {
-        let _ = fs::remove_file(&idx_temp);
-        return Err(e.into());
-    }
-    sync_dir(packs_dir)?;
+    atomic_publish_file(
+        &idx_path,
+        &idx_bytes_buf,
+        AtomicPublishOptions::default().with_temp_prefix(".tmp"),
+    )
+    .map_err(io::Error::from)?;
 
     let idx_bytes =
         u64::try_from(idx_bytes_buf.len()).map_err(|_| invalid_data("index length exceeds u64"))?;

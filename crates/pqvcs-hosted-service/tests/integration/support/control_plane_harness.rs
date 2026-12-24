@@ -1,5 +1,6 @@
 //! Shared file-backed control-plane store, server, and wire-scope helpers
 //! for hosted-service integration tests.
+#![allow(clippy::disallowed_methods)]
 
 use std::collections::BTreeSet;
 use std::fs;

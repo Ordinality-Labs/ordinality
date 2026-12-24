@@ -15,13 +15,13 @@ mod m8_adapter;
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
-use std::io::Write;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use pqvcs_hosted_net::{HostedScope as WireScope, PeerRole};
+use pqvcs_kernel::atomic_rename::{atomic_publish_file, AtomicPublishOptions, AtomicPublishStep};
 use pqvcs_wire::hosted_enrollment::{HostedRepositoryIdentity, HostedScope as CoreScope};
 use serde_json::{json, Map, Value};
 
@@ -1280,18 +1280,21 @@ fn build_evidence(
 
 fn write_evidence(path: &Path, evidence: &Value) -> Result<(), String> {
     scan_for_secrets(evidence)?;
-    let bytes = canonical_json(evidence)?;
-    let temporary = path.with_extension("json.tmp");
-    {
-        let mut file = fs::File::create(&temporary)
-            .map_err(|_| "ERR_M8_ADAPTER_EVIDENCE: cannot create output".to_owned())?;
-        file.write_all(&bytes)
-            .and_then(|()| file.write_all(b"\n"))
-            .and_then(|()| file.sync_all())
-            .map_err(|_| "ERR_M8_ADAPTER_EVIDENCE: cannot write output".to_owned())?;
-    }
-    fs::rename(&temporary, path)
-        .map_err(|_| "ERR_M8_ADAPTER_EVIDENCE: cannot finalize output".to_owned())
+    let mut bytes = canonical_json(evidence)?;
+    bytes.push(b'\n');
+    atomic_publish_file(path, &bytes, AtomicPublishOptions::default()).map_err(|err| {
+        match err.step {
+            AtomicPublishStep::CreateTemp => {
+                "ERR_M8_ADAPTER_EVIDENCE: cannot create output".to_owned()
+            }
+            AtomicPublishStep::WriteTemp => {
+                "ERR_M8_ADAPTER_EVIDENCE: cannot write output".to_owned()
+            }
+            AtomicPublishStep::Rename | AtomicPublishStep::SyncDir => {
+                "ERR_M8_ADAPTER_EVIDENCE: cannot finalize output".to_owned()
+            }
+        }
+    })
 }
 
 fn run(request_path: &Path, output_path: &Path) -> Result<(), String> {
