@@ -5,6 +5,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use clap::error::ErrorKind;
 use clap::{ArgAction, Args, Command as ClapCommand, CommandFactory, Parser, Subcommand};
 
 mod dispatch;
@@ -29,7 +30,7 @@ use crate::commands::log::{self, LogArgs};
 use crate::commands::merge::{self, MergeArgs};
 use crate::commands::op::{self, OpCommand};
 use crate::commands::proof_show::{self, ProofCommand};
-use crate::commands::provenance::{self, ProvenanceArgs, ProvenanceFormat};
+use crate::commands::provenance::{self, ProvenanceArgs};
 use crate::commands::range_diff::{self, RangeDiffArgs};
 use crate::commands::rebase::{self, RebaseArgs};
 use crate::commands::redo::{self, RedoArgs};
@@ -88,6 +89,9 @@ struct GlobalArgs {
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
     #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
     time: Option<TimeChoice>,
+    /// Suppress human-readable output on success.
+    #[arg(short = 'q', long = "quiet", global = true)]
+    quiet: bool,
 }
 
 /// Local-first signed, undoable version control with Git colocation,
@@ -294,7 +298,7 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>,
 fn run(cli: &Cli, presentation: Presentation) -> Result<(), CliError> {
     if let Command::Version(a) = &cli.command {
         if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
-            return version::version(a);
+            return version::version_with_quiet(a, cli.global.quiet && !a.json);
         }
     }
     if let Command::Completions(a) = &cli.command {
@@ -329,7 +333,7 @@ fn run(cli: &Cli, presentation: Presentation) -> Result<(), CliError> {
         Command::Gc(a) => gc::gc(a, &ctx),
         Command::Config(command) => config::config(command, &ctx),
         Command::Proof(command) => proof_show::proof(command, &ctx),
-        Command::Version(a) => version::version(a),
+        Command::Version(a) => version::version_with_quiet(a, cli.global.quiet && !a.json),
         Command::Agent(a) => agent::agent(a, &ctx),
         Command::Hosted(command) => hosted::hosted(command, &ctx),
         Command::Git(command) => git::git(command, &ctx),
@@ -360,7 +364,7 @@ fn json_command(command: &Command) -> Option<&'static str> {
         },
         Command::Version(args) if args.json => Some("version"),
         Command::Verify(args) if args.json => Some("verify"),
-        Command::Provenance(args) if args.format == ProvenanceFormat::Json => Some("provenance"),
+        Command::Provenance(args) if args.is_json() => Some("provenance"),
         Command::Gc(args) if args.json => Some("gc"),
         Command::Config(command) => match command {
             ConfigCommand::List(args) if args.json => Some("config list"),
@@ -525,7 +529,7 @@ fn finish_exit(
                 return ExitCode::from(*exit_code);
             }
             if let CliError::ProofVerify { output, exit_code } = &e {
-                print!("{output}");
+                let _ = crate::term::print_direct(output);
                 return ExitCode::from(*exit_code);
             }
             let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
@@ -581,12 +585,21 @@ pub fn run_binary() -> ExitCode {
     };
     let is_proof_verify = matches!(&cli.command, Command::Proof(ProofCommand::Verify(_)));
     let json_cmd = json_command(&cli.command);
+    if cli.global.quiet && json_cmd.is_some() {
+        let mut cmd = Cli::command();
+        cmd.error(
+            ErrorKind::ArgumentConflict,
+            "--json can't be combined with --quiet",
+        )
+        .exit();
+    }
     let presentation = Presentation::resolve(
         cli.global.color,
         cli.global.no_pager,
         cli.global.time,
         json_cmd.is_some(),
-    );
+    )
+    .with_quiet(cli.global.quiet && json_cmd.is_none());
     let _stderr_guard = helpers::set_stderr_color_guard(presentation.stderr_color);
     finish_exit(
         run(&cli, presentation),
