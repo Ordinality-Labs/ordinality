@@ -779,6 +779,8 @@ dependencies = [
  "pqvcs-cli-test-support",
  "pqvcs-cli-wc",
  "pqvcs-dev-feature-unify",
+ "pqvcs-hosted-client",
+ "pqvcs-hosted-net",
  "pqvcs-kernel",
  "pqvcs-keystore",
  "pqvcs-proof-verifier",
@@ -885,9 +887,13 @@ dependencies = [
 name = "pqvcs-hosted-client"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
+ "hex",
  "pqvcs-dev-feature-unify",
  "pqvcs-hosted-net",
  "pqvcs-wire",
+ "rcgen",
+ "rustls",
 ]
 
 [[package]]

@@ -10,8 +10,12 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+aws-lc-rs.workspace = true
+hex.workspace = true
 pqvcs-hosted-net.workspace = true
 pqvcs-wire.workspace = true
+rustls.workspace = true
 
 [dev-dependencies]
 pqvcs-dev-feature-unify.workspace = true
+rcgen.workspace = true
