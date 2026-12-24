@@ -19,6 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::LazyLock;
 
 use pqvcs_server_error::error::RefusalReason;
 
@@ -1193,13 +1194,25 @@ pub fn pinned_producers() -> Vec<ProducerPin> {
     }]
 }
 
+static M4_CONFORMANCE_MANIFEST: LazyLock<Result<ConformanceManifest, ConformanceError>> =
+    LazyLock::new(|| {
+        let keys = m4_registry_keys();
+        let rows = pinned_fixture_rows(&keys);
+        let producers = pinned_producers();
+        compile_manifest(REGISTRY_SCHEMA_VERSION, &keys, &rows, &producers)
+    });
+
+/// Borrow the canonical M4 conformance manifest from the process-wide cache
+/// without cloning its internal tables.
+pub fn m4_conformance_manifest_ref(
+) -> Result<&'static ConformanceManifest, &'static ConformanceError> {
+    M4_CONFORMANCE_MANIFEST.as_ref()
+}
+
 /// Build the canonical M4 conformance manifest from the executable registry
 /// inventory and pinned independent fixture rows.
 pub fn m4_conformance_manifest() -> Result<ConformanceManifest, ConformanceError> {
-    let keys = m4_registry_keys();
-    let rows = pinned_fixture_rows(&keys);
-    let producers = pinned_producers();
-    compile_manifest(REGISTRY_SCHEMA_VERSION, &keys, &rows, &producers)
+    M4_CONFORMANCE_MANIFEST.clone()
 }
 
 #[cfg(test)]
@@ -1670,5 +1683,16 @@ mod tests {
             scope_of("feature", "review-companion"),
             EvidenceScope::NarrowProduction
         );
+    }
+
+    #[test]
+    fn cached_conformance_manifest_matches_uncached_compilation() {
+        let (keys, rows, producers) = compile_parts();
+        let uncached = compile_manifest(REGISTRY_SCHEMA_VERSION, &keys, &rows, &producers).unwrap();
+        let first = m4_conformance_manifest_ref().unwrap();
+        let second = m4_conformance_manifest_ref().unwrap();
+        assert!(std::ptr::eq(first, second));
+        assert_eq!(first, &uncached);
+        assert_eq!(m4_conformance_manifest().unwrap(), *first);
     }
 }
