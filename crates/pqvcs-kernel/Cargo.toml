@@ -9,6 +9,11 @@ license.workspace = true
 [lib]
 doctest = false
 
+[[example]]
+name = "fs_store_bench"
+path = "examples/fs_store_bench.rs"
+test = false
+
 [features]
 # Spike E2 (docs/spike-e2.md): the context-string path verifies the RFC 10073
 # vectors, so it ships enabled and composite signatures use the RFC algorithm ID.
@@ -20,6 +25,7 @@ mldsa-context = ["dep:aws-lc-sys"]
 [dependencies]
 aws-lc-rs.workspace = true
 aws-lc-sys = { workspace = true, optional = true }
+fastcdc.workspace = true
 thiserror.workspace = true
 hex.workspace = true
 crc32c.workspace = true
@@ -30,7 +36,6 @@ zeroize.workspace = true
 rustix.workspace = true
 
 [dev-dependencies]
-fastcdc.workspace = true
 pqvcs-dev-feature-unify.workspace = true
 proptest.workspace = true
 rand.workspace = true
