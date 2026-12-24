@@ -211,7 +211,8 @@ fn partial_save_under_scoped_agent_ignores_unrelated_wc_edits() {
     // Agent edit inside scope.
     write(&ord, "src/lib.rs", b"pub fn a() -> i32 { 1 }\n");
 
-    let ord_bin = env!("CARGO_BIN_EXE_ord");
+    let ord_bin = crate::common::binary();
+    let ord_bin = ord_bin.to_str().unwrap();
 
     // Saving the in-scope path succeeds despite unrelated out-of-scope edits in @.
     ok(ord.run([
