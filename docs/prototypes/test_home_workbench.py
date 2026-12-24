@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from home_workbench_live_regions import (
+from home_workbench_live_regions import (  # noqa: E402
     assert_aria_state_api_mounted,
     assert_live_regions_mounted,
     verify_other_prototypes_live_regions,
