@@ -175,6 +175,10 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
 
         # Windows -CiStatic must use an in-process RunspacePool with zero Start-Job spawns.
         self.assertNotIn("Start-Job", ci_static_block)
+        # Worker B submits metadata-independent suites before cargo metadata; Worker A runs after.
+        positions = [ci_static_block.index(m) for m in ("CreateRunspacePool", "foreach ($spec in $stepSpecs)", 'Step "cargo metadata (shared static graph)"', "$psWorkerA = [powershell]::Create()")]
+        self.assertEqual(positions, sorted(positions))
+        self.assertTrue({"firewall", "check_fmt_tests"}.issubset(worker_a_steps) and {"firewall", "check_fmt_tests"}.isdisjoint(worker_b_steps))
 
     def test_check_scripts_omit_hosted_client_and_reuse_default_workspace_e5_evidence(self) -> None:
         sh_text = CHECK_SH.read_text(encoding="utf-8")

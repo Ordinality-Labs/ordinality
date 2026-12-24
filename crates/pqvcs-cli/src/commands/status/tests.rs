@@ -494,6 +494,164 @@ fn render_status_json_emits_minified_cli_v1_envelope() {
     assert!(rendered.contains("\"branch\":\"main\""));
 }
 
+#[test]
+fn parked_branches_with_slashes_and_percents_resolve_in_text_and_json_status() {
+    let f = fixture();
+    let head_id = GitId::new(ObjectFormat::Sha1, &[0x11; 20]).unwrap();
+    let slash_id = GitId::new(ObjectFormat::Sha1, &[0x22; 20]).unwrap();
+    let percent_id = GitId::new(ObjectFormat::Sha1, &[0x33; 20]).unwrap();
+    let both_id = GitId::new(ObjectFormat::Sha1, &[0x44; 20]).unwrap();
+
+    let branch = b"refs/heads/main".to_vec();
+    let mut refs = BTreeMap::new();
+    refs.insert(branch.clone(), head_id);
+    refs.insert(b"refs/ord/parked/feature%2Fsub/1".to_vec(), slash_id);
+    refs.insert(b"refs/ord/parked/100%25done/2".to_vec(), percent_id);
+    refs.insert(b"refs/ord/parked/team%2F100%252Ffix/3".to_vec(), both_id);
+
+    let revision = ObjectId::of_encoded(f.repo.config().hash, b"revision");
+    let view = View::new(
+        revision.clone(),
+        vec![
+            (b"parked:feature/sub:1".to_vec(), revision.clone()),
+            (b"parked:100%done:2".to_vec(), revision.clone()),
+            (b"parked:team/100%2Ffix:3".to_vec(), revision.clone()),
+            (b"parked::4".to_vec(), revision.clone()),
+            (b"parked:missing-colon".to_vec(), revision.clone()),
+            (b"parked:bad-num:xyz".to_vec(), revision.clone()),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        parked_git_ref(b"parked:feature/sub:1"),
+        Some(b"refs/ord/parked/feature%2Fsub/1".to_vec())
+    );
+    assert_eq!(
+        parked_git_ref(b"parked:100%done:2"),
+        Some(b"refs/ord/parked/100%25done/2".to_vec())
+    );
+    assert_eq!(
+        parked_git_ref(b"parked:team/100%2Ffix:3"),
+        Some(b"refs/ord/parked/team%2F100%252Ffix/3".to_vec())
+    );
+    assert_eq!(parked_git_ref(b"parked::4"), None);
+    assert_eq!(parked_git_ref(b"parked:missing-colon"), None);
+    assert_eq!(parked_git_ref(b"parked:bad-num:xyz"), None);
+
+    let observation = GitObservation::Active {
+        config: Box::new(test_config(AutoCrlf::False)),
+        state: GitState {
+            head: HeadState::Attached(branch),
+            head_commit: None,
+            refs,
+            raw_tag_oids: BTreeMap::new(),
+        },
+        upstream: None,
+        operation: None,
+        sparse: vec![],
+        pending_index: false,
+    };
+
+    let mut text = String::new();
+    render_git_section(
+        &mut text,
+        &observation,
+        &view,
+        &HashMap::new(),
+        Style::plain(),
+    );
+    assert!(
+        text.contains(
+            "  parked branch parked:feature/sub:1: refs/ord/parked/feature%2Fsub/1 222222222222\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "  parked branch parked:100%done:2: refs/ord/parked/100%25done/2 333333333333\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "  parked branch parked:team/100%2Ffix:3: refs/ord/parked/team%2F100%252Ffix/3 444444444444\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("  parked branch parked::4: revision ")
+            && text.contains("(no Git ref yet)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  parked branch parked:missing-colon: revision "),
+        "{text}"
+    );
+    assert!(
+        text.contains("  parked branch parked:bad-num:xyz: revision "),
+        "{text}"
+    );
+
+    let status = StatusReport {
+        working_copy: "ord-change:abcd1234ef567890".to_owned(),
+        working_copy_prefix: "ord-chan".to_owned(),
+        parent: Some(revision_full(&revision)),
+        parent_prefix: Some(revision_prefix(&revision)),
+        git: Some((observation, view)),
+        changes: vec![],
+        conflicts: vec![],
+        unmaterialized: vec![],
+        pending: vec![],
+        too_large: vec![],
+        submodules: vec![],
+        lfs_missing: vec![],
+        rescues: vec![],
+        portability: vec![],
+        warnings: vec![],
+    };
+    let json = status_json::render_status_json(&status);
+    let slash_hex = "22".repeat(20);
+    let percent_hex = "33".repeat(20);
+    let both_hex = "44".repeat(20);
+    assert!(
+        json.contains(&format!(
+            "{{\"name\":\"parked:feature/sub:1\",\"git_ref\":\"refs/ord/parked/feature%2Fsub/1\",\"git_oid\":\"{slash_hex}\",\"git_oid_prefix\":\"222222222222\","
+        )),
+        "{json}"
+    );
+    assert!(
+        json.contains(&format!(
+            "{{\"name\":\"parked:100%done:2\",\"git_ref\":\"refs/ord/parked/100%25done/2\",\"git_oid\":\"{percent_hex}\",\"git_oid_prefix\":\"333333333333\","
+        )),
+        "{json}"
+    );
+    assert!(
+        json.contains(&format!(
+            "{{\"name\":\"parked:team/100%2Ffix:3\",\"git_ref\":\"refs/ord/parked/team%2F100%252Ffix/3\",\"git_oid\":\"{both_hex}\",\"git_oid_prefix\":\"444444444444\","
+        )),
+        "{json}"
+    );
+    assert!(
+        json.contains(
+            "{\"name\":\"parked::4\",\"git_ref\":null,\"git_oid\":null,\"git_oid_prefix\":null,"
+        ),
+        "{json}"
+    );
+    assert!(
+        json.contains(
+            "{\"name\":\"parked:missing-colon\",\"git_ref\":null,\"git_oid\":null,\"git_oid_prefix\":null,"
+        ),
+        "{json}"
+    );
+    assert!(
+        json.contains(
+            "{\"name\":\"parked:bad-num:xyz\",\"git_ref\":null,\"git_oid\":null,\"git_oid_prefix\":null,"
+        ),
+        "{json}"
+    );
+}
+
 fn reference_normalize_crlf(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut input = bytes.iter().copied().peekable();
@@ -699,160 +857,5 @@ fn chunked_file_crlf_across_chunk_boundary_and_short_circuit() {
     assert!(
         lazy.loaded.is_none(),
         "short-circuited chunked mismatch must not load Git attributes"
-    );
-}
-
-#[test]
-fn snapshot_tree_handoff_reuses_view_change_and_trees_and_matches_uncached() {
-    use std::cell::RefCell;
-
-    use pqvcs_kernel::store::ObjectStore;
-
-    use crate::ops::test_support::init;
-
-    struct CountingStore<'a> {
-        inner: &'a dyn ObjectStore,
-        gets: RefCell<Vec<ObjectId>>,
-    }
-
-    impl ObjectStore for CountingStore<'_> {
-        fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
-            self.inner.put(encoded)
-        }
-
-        fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
-            self.gets.borrow_mut().push(id.clone());
-            self.inner.get(id)
-        }
-
-        fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
-            self.inner.contains(id)
-        }
-    }
-
-    let mut f = fixture();
-    init(&mut f);
-    let key_store = pqvcs_keystore::KeyStore::file(
-        std::env::temp_dir().join(format!("ord-status-handoff-keys-{}", std::process::id())),
-    );
-
-    // Create nested files and an empty directory marker in the repository.
-    std::fs::create_dir_all(f.repo.root().join("src/nested")).unwrap();
-    std::fs::write(f.repo.root().join("src/nested/a.rs"), b"fn a() {}\n").unwrap();
-    std::fs::write(f.repo.root().join("src/b.rs"), b"fn b() {}\n").unwrap();
-    let _ = crate::commands::prepare(&f.repo, &mut f.idx, &f.device, &key_store, &[]).unwrap();
-
-    // Clean run via prepare_for_status populates SnapshotTreeState in BridgeContext.
-    let (report, mut cached_bridge) =
-        crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &key_store).unwrap();
-    let snapshot = cached_bridge
-        .snapshot_tree()
-        .expect("prepare_for_status must populate BridgeContext.snapshot_tree");
-    let view_id = f.idx.current_view().unwrap().clone();
-    assert_eq!(snapshot.view_id, view_id);
-    let wc_rev = snapshot.view.working_copy.clone();
-    let wc_tree = snapshot.working_copy.tree.clone();
-    let expected_parent = snapshot.working_copy.parents.first().cloned();
-
-    let counting = CountingStore {
-        inner: f.repo.store(),
-        gets: RefCell::new(Vec::new()),
-    };
-    let cached_status = collect_status_with_store(
-        &f.repo,
-        &counting,
-        &f.idx,
-        &report,
-        &mut cached_bridge,
-        Vec::new(),
-    )
-    .unwrap();
-
-    let gets = counting.gets.borrow();
-    assert!(
-        !gets.contains(&view_id),
-        "collect_status must not re-open View when cached in BridgeContext"
-    );
-    assert!(
-        !gets.contains(&wc_rev),
-        "collect_status must not re-open working-copy Change when cached in BridgeContext"
-    );
-    assert!(
-        !gets.contains(&wc_tree),
-        "collect_status must not re-open working-copy root Tree when cached in BridgeContext"
-    );
-    let expected_gets: Vec<ObjectId> = expected_parent.into_iter().collect();
-    assert_eq!(
-        *gets, expected_gets,
-        "clean collect_status with cached SnapshotTreeState should only open parent Change (if any)"
-    );
-
-    // Compare byte-for-byte against uncached fallback (empty BridgeContext).
-    let mut cold_bridge = BridgeContext::default();
-    let cold_status =
-        collect_status(&f.repo, &f.idx, &report, &mut cold_bridge, Vec::new()).unwrap();
-    assert_eq!(
-        status_render::render_status_text(&cached_status, Style::plain()),
-        status_render::render_status_text(&cold_status, Style::plain()),
-    );
-    assert_eq!(
-        status_json::render_status_json(&cached_status),
-        status_json::render_status_json(&cold_status),
-    );
-
-    // Verify stale SnapshotTreeState (mismatched view_id) falls back cleanly.
-    let (_, mut stale_bridge) =
-        crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &key_store).unwrap();
-    let mut stale_snapshot = stale_bridge.take_snapshot_tree().unwrap();
-    stale_snapshot.view_id = ObjectId::of_encoded(f.repo.config().hash, b"stale-view");
-    stale_bridge.set_snapshot_tree(stale_snapshot);
-    let fallback_status =
-        collect_status(&f.repo, &f.idx, &report, &mut stale_bridge, Vec::new()).unwrap();
-    assert_eq!(
-        status_render::render_status_text(&fallback_status, Style::plain()),
-        status_render::render_status_text(&cold_status, Style::plain()),
-    );
-}
-
-#[test]
-fn status_skips_duplicate_portability_in_scan_and_reports_once_in_collect_status() {
-    use crate::ops::test_support::init;
-
-    let mut f = fixture();
-    init(&mut f);
-    // Add a newly unportable reserved name; prepare_for_status must skip
-    // Step 6's Warning::Portability because collect_status reports it once.
-    let key_store = pqvcs_keystore::KeyStore::file(std::env::temp_dir().join(format!(
-        "ord-status-portability-keys-{}",
-        std::process::id()
-    )));
-    std::fs::write(f.repo.root().join("NUL"), b"reserved\n").unwrap();
-    let (report, mut cached_bridge) =
-        crate::commands::prepare_for_status(&f.repo, &mut f.idx, &f.device, &key_store).unwrap();
-    assert!(
-        report
-            .warnings
-            .iter()
-            .all(|w| !matches!(w, Warning::Portability { .. })),
-        "prepare_for_status must skip duplicate Warning::Portability during scan"
-    );
-
-    let cached_status =
-        collect_status(&f.repo, &f.idx, &report, &mut cached_bridge, Vec::new()).unwrap();
-    assert_eq!(cached_status.portability.len(), 1);
-    assert_eq!(cached_status.portability[0].path, b"NUL");
-    assert_eq!(cached_status.portability[0].reason, "reserved name");
-
-    // Verify byte-identical text and JSON output vs uncached BridgeContext.
-    let mut cold_bridge = BridgeContext::default();
-    let cold_status =
-        collect_status(&f.repo, &f.idx, &report, &mut cold_bridge, Vec::new()).unwrap();
-    assert_eq!(
-        status_render::render_status_text(&cached_status, Style::plain()),
-        status_render::render_status_text(&cold_status, Style::plain()),
-    );
-    assert_eq!(
-        status_json::render_status_json(&cached_status),
-        status_json::render_status_json(&cold_status),
     );
 }

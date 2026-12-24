@@ -14,24 +14,25 @@
 #   -Worker       local static checks plus targeted nextest runs with
 #                 PROPTEST_CASES=16, not full CI (counterpart of check.sh --worker).
 #   -CiBuild      build the workspace nextest archive at -ArchiveFile for
-#                 Windows CI shards (or the FaultTests archive when combined
-#                 with -CiLane FaultTests).
+#                 Windows CI shards (or the FaultTests / NoDefaultTests archive
+#                 when combined with -CiLane FaultTests or NoDefaultTests).
 #   -CiStatic     run the Windows CI static checks (fmt, build firewall, all
 #                 three Clippy passes, standalone format conformance,
 #                 hosted-client unit tests, and cargo-deny).
 #   -CiLane       run a single Windows CI secondary test suite (FaultTests,
-#                 NoDefaultTests, or E5). FaultTests may also be combined with
-#                 -CiBuild and -ArchiveFile to build a shared fault archive, or
-#                 with -CiShard, -CiShardCount, and optional -ArchiveFile to run
-#                 a balanced partition.
+#                 NoDefaultTests, or E5). FaultTests and NoDefaultTests may also
+#                 be combined with -CiBuild and -ArchiveFile to build a shared
+#                 lane archive, or with -CiShard, -CiShardCount, and optional
+#                 -ArchiveFile to run a partitioned shard.
 #   -CiShard      run this Windows CI shard's balanced partition of the main
 #                 nextest suite (plus EvidenceGate on shard 1 when configured),
-#                 or of FaultTests when combined with -CiLane FaultTests.
+#                 or of FaultTests / NoDefaultTests when combined with -CiLane.
 #                 The default 0 runs everything locally.
 #   -CiShardCount total number of Windows CI shards (default 4, minimum 1).
 #   -ArchiveFile  path to the nextest .tar.zst archive to write (with -CiBuild)
 #                 or execute via --archive-file and --workspace-remap (with
-#                 -CiShard, optionally combined with -CiLane FaultTests).
+#                 -CiShard, optionally combined with -CiLane FaultTests or
+#                 NoDefaultTests).
 #   -TestListJson optional path to the precomputed nextest list JSON to write
 #                 (with -CiBuild) or read (with -CiShard) so shards skip
 #                 re-running `cargo-nextest nextest list`.
@@ -65,18 +66,19 @@ param(
     [string[]]$WorkerArgs = @()
 )
 
-$isFaultBuild = ($CiBuild -and $CiLane -eq "FaultTests")
-$isShardedFaultLane = ($CiLane -eq "FaultTests" -and $CiShard -ne 0)
+$isArchiveCapableLane = ($CiLane -eq "FaultTests" -or $CiLane -eq "NoDefaultTests")
+$isLaneArchiveBuild = ($CiBuild -and $isArchiveCapableLane)
+$isShardedLane = ($isArchiveCapableLane -and $CiShard -ne 0)
 if ($CiBuild -and $CiShard -ne 0) {
     throw "-CiBuild cannot be combined with -CiShard."
 }
 $ciModeCount = 0
 if ($CiBuild) { $ciModeCount++ }
 if ($CiStatic) { $ciModeCount++ }
-if ($CiLane -ne "" -and -not $isFaultBuild) { $ciModeCount++ }
-if ($CiShard -ne 0 -and -not $isShardedFaultLane) { $ciModeCount++ }
+if ($CiLane -ne "" -and -not $isLaneArchiveBuild) { $ciModeCount++ }
+if ($CiShard -ne 0 -and -not $isShardedLane) { $ciModeCount++ }
 if ($ciModeCount -gt 1) {
-    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests with -CiBuild or -CiShard)."
+    throw "-CiBuild, -CiStatic, -CiLane, and -CiShard cannot be combined (except -CiLane FaultTests or NoDefaultTests with -CiBuild or -CiShard)."
 }
 if ($CiShard -ne 0 -and $CiShard -gt $CiShardCount) {
     throw "-CiShard ($CiShard) cannot exceed -CiShardCount ($CiShardCount)."
@@ -92,9 +94,9 @@ if ($Worker -and ($WorkerArgs.Count -eq 0 -or -not (Get-Command cargo-nextest -E
     exit 2
 }
 if ($ArchiveFile -ne "" -and -not $CiBuild -and $CiShard -eq 0) {
-    throw "-ArchiveFile requires -CiBuild (optionally with -CiLane FaultTests) or -CiShard <1-N> (optionally with -CiLane FaultTests and -CiShardCount <N>)."
+    throw "-ArchiveFile requires -CiBuild (optionally with -CiLane FaultTests or NoDefaultTests) or -CiShard <1-N> (optionally with -CiLane FaultTests or NoDefaultTests and -CiShardCount <N>)."
 }
-if ($ArchiveFile -ne "" -and $CiLane -ne "" -and $CiLane -ne "FaultTests") {
+if ($ArchiveFile -ne "" -and $CiLane -ne "" -and -not $isArchiveCapableLane) {
     throw "-ArchiveFile cannot be combined with -CiLane $CiLane."
 }
 if ($CiBuild -and $ArchiveFile -eq "") {
@@ -1567,11 +1569,12 @@ try {
 
         $staticMetadataPath = Join-Path $staticTmpDir "cargo-metadata.json"
         $staticFmtReceiptPath = Join-Path $staticTmpDir "fmt-parity.json"
-        Step "cargo metadata (shared static graph)" { Invoke-StaticCargoMetadata $staticMetadataPath }
-
-        # Run Worker A (fmt + cargo-deny) and Worker B (firewall + Python suites)
-        # concurrently in one in-process RunspacePool while Clippy runs in the
-        # foreground, avoiding extra pwsh.exe child-process startup overhead.
+        # Run Worker B (metadata-independent Python conformance/corpus suites)
+        # before synchronous `cargo metadata` in one in-process RunspacePool so
+        # these suites overlap with workspace metadata resolution, then submit
+        # Worker A (metadata-dependent fmt, check_fmt_tests, firewall, and
+        # cargo-deny) after `cargo metadata` finishes, avoiding extra pwsh.exe
+        # child-process startup overhead while flushing deterministically below.
         $tmpDir = $staticTmpDir
         $metadataPath = $staticMetadataPath
         $fmtReceiptPath = $staticFmtReceiptPath
@@ -1584,7 +1587,6 @@ try {
             @{ Prefix = (Join-Path $tmpDir "m9_corpus"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "docs/m9", "-p", "test_*.py") },
             @{ Prefix = (Join-Path $tmpDir "m5_m7"); Exe = $pythonCommand; Args = @("-m", "unittest", "docs/m5/test_proof_fixtures.py", "docs/m5/test_verifier_contract.py", "docs/m5/test_demo_contract.py", "docs/m6/test_local_baseline.py", "docs/m7/test_m7_offline.py") },
             @{ Prefix = (Join-Path $tmpDir "artifact_schemas"); Exe = $pythonCommand; Args = @("-m", "unittest", "scripts/test_artifact_schemas.py") },
-            @{ Prefix = (Join-Path $tmpDir "firewall"); Exe = $firewallBin; Args = @("--metadata-path", $metadataPath, ".") },
             @{ Prefix = (Join-Path $tmpDir "m4"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "docs/m4", "-p", "test_standalone_format.py") },
             @{ Prefix = (Join-Path $tmpDir "snapshot_tests"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "scripts/automation", "-p", "test_stitch_snapshot.py") },
             @{ Prefix = (Join-Path $tmpDir "legacy_names"); Exe = $pythonCommand; Args = @("scripts/naming-guard.py") },
@@ -1595,8 +1597,7 @@ try {
             @{ Prefix = (Join-Path $tmpDir "cli_docs"); Exe = $pythonCommand; Args = @("scripts/check-cli-docs-coverage.py") },
             @{ Prefix = (Join-Path $tmpDir "snapshot_drift"); Exe = $pythonCommand; Args = @("scripts/automation/stitch_snapshot.py", "check") },
             @{ Prefix = (Join-Path $tmpDir "doc_honesty"); Exe = $pythonCommand; Args = @("-m", "unittest", "discover", "-s", "scripts", "-p", "test_doc_honesty.py") },
-            @{ Prefix = (Join-Path $tmpDir "prototype_audit"); Exe = $pythonCommand; Args = @("docs/prototypes/prototype_audit.py") },
-            @{ Prefix = (Join-Path $tmpDir "check_fmt_tests"); Exe = $pythonCommand; Args = @("-m", "unittest", "scripts/test_check_fmt.py") }
+            @{ Prefix = (Join-Path $tmpDir "prototype_audit"); Exe = $pythonCommand; Args = @("docs/prototypes/prototype_audit.py") }
         )
 
         $staticPoolMaxJobs = [Math]::Max(2, (Get-BoundedBgJobLimit) + 1)
@@ -1604,52 +1605,9 @@ try {
         $staticPool.Open()
         $staticPoolHandles = [System.Collections.Generic.List[object]]::new()
 
-        # Worker A: unified formatting + 1-to-1 discovery parity and cargo-deny policy checks
-        # (submitted first so fmt parity receipt is produced promptly for Worker B).
-        $psWorkerA = [powershell]::Create()
-        $psWorkerA.RunspacePool = $staticPool
-        $null = $psWorkerA.AddScript({
-            param([string]$root, [string]$tmpDir, [string]$metadataPath, [string]$fmtReceiptPath, [string]$pyCmd)
-            $ErrorActionPreference = "Continue"
-            $PSNativeCommandUseErrorActionPreference = $false
-            Set-Location -LiteralPath $root
-
-            function Invoke-BgStep([string]$prefix, [scriptblock]$cmd) {
-                $logPath = "$prefix.log"
-                $rcPath = "$prefix.rc"
-                $rc = 0
-                try {
-                    $global:LASTEXITCODE = 0
-                    & $cmd *> $logPath
-                    if ($null -ne $LASTEXITCODE) {
-                        $rc = [int]$LASTEXITCODE
-                    }
-                } catch {
-                    $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
-                    $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
-                }
-                [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
-            }
-
-            Invoke-BgStep (Join-Path $tmpDir "fmt") { & $pyCmd scripts/check_fmt.py --metadata-path $metadataPath --verify-parity --parity-receipt $fmtReceiptPath }
-
-            Invoke-BgStep (Join-Path $tmpDir "deny") {
-                $denyArgs = @("--metadata-path", $metadataPath, "--locked", "--all-features", "check")
-                for ($attempt = 1; $attempt -le 3; $attempt++) {
-                    cargo deny @denyArgs
-                    $denyExit = $LASTEXITCODE
-                    if ($denyExit -eq 0) { return }
-                    if ($attempt -lt 3) {
-                        $delay = 5 * $attempt
-                        Write-Output "cargo deny check failed (attempt $attempt/3, exit $denyExit); retrying in $delay seconds..."
-                        Start-Sleep -Seconds $delay
-                    }
-                }
-            }
-        }).AddArgument($workspaceRoot).AddArgument($tmpDir).AddArgument($metadataPath).AddArgument($fmtReceiptPath).AddArgument($pythonCommand)
-        $staticPoolHandles.Add([pscustomobject]@{ PowerShell = $psWorkerA; Handle = $psWorkerA.BeginInvoke() })
-
-        # Worker B: prebuilt firewall binary and Python conformance/corpus suites.
+        # Worker B: metadata-independent Python conformance/corpus suites (launched
+        # before `cargo metadata`; cleaned up via Stop-RunspacePoolHandles in `finally`
+        # if metadata resolution fails).
         foreach ($spec in $stepSpecs) {
             $ps = [powershell]::Create()
             $ps.RunspacePool = $staticPool
@@ -1680,6 +1638,56 @@ try {
             }).AddArgument($workspaceRoot).AddArgument([string]$spec.Prefix).AddArgument([string]$spec.Exe).AddArgument([string[]]$spec.Args)
             $staticPoolHandles.Add([pscustomobject]@{ PowerShell = $ps; Handle = $ps.BeginInvoke() })
         }
+
+        Step "cargo metadata (shared static graph)" { Invoke-StaticCargoMetadata $staticMetadataPath }
+
+        # Worker A: metadata-dependent checks — unified formatting + 1-to-1 discovery
+        # parity, check_fmt unit tests (reusing metadata + parity receipt), prebuilt
+        # build firewall, and cargo-deny policy checks (do not lock target/ or package cache).
+        $psWorkerA = [powershell]::Create()
+        $psWorkerA.RunspacePool = $staticPool
+        $null = $psWorkerA.AddScript({
+            param([string]$root, [string]$tmpDir, [string]$fwBin, [string]$metadataPath, [string]$fmtReceiptPath, [string]$pyCmd)
+            $ErrorActionPreference = "Continue"
+            $PSNativeCommandUseErrorActionPreference = $false
+            Set-Location -LiteralPath $root
+
+            function Invoke-BgStep([string]$prefix, [scriptblock]$cmd) {
+                $logPath = "$prefix.log"
+                $rcPath = "$prefix.rc"
+                $rc = 0
+                try {
+                    $global:LASTEXITCODE = 0
+                    & $cmd *> $logPath
+                    if ($null -ne $LASTEXITCODE) {
+                        $rc = [int]$LASTEXITCODE
+                    }
+                } catch {
+                    $_ | Out-String | Out-File -FilePath $logPath -Append -Encoding utf8
+                    $rc = if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { [int]$LASTEXITCODE } else { 1 }
+                }
+                [IO.File]::WriteAllText($rcPath, "$rc", [Text.UTF8Encoding]::new($false))
+            }
+
+            Invoke-BgStep (Join-Path $tmpDir "fmt") { & $pyCmd scripts/check_fmt.py --metadata-path $metadataPath --verify-parity --parity-receipt $fmtReceiptPath }
+            Invoke-BgStep (Join-Path $tmpDir "check_fmt_tests") { & $pyCmd -m unittest scripts/test_check_fmt.py }
+            Invoke-BgStep (Join-Path $tmpDir "firewall") { & $fwBin --metadata-path $metadataPath "." }
+
+            Invoke-BgStep (Join-Path $tmpDir "deny") {
+                $denyArgs = @("--metadata-path", $metadataPath, "--locked", "--all-features", "check")
+                for ($attempt = 1; $attempt -le 3; $attempt++) {
+                    cargo deny @denyArgs
+                    $denyExit = $LASTEXITCODE
+                    if ($denyExit -eq 0) { return }
+                    if ($attempt -lt 3) {
+                        $delay = 5 * $attempt
+                        Write-Output "cargo deny check failed (attempt $attempt/3, exit $denyExit); retrying in $delay seconds..."
+                        Start-Sleep -Seconds $delay
+                    }
+                }
+            }
+        }).AddArgument($workspaceRoot).AddArgument($tmpDir).AddArgument($firewallBin).AddArgument($metadataPath).AddArgument($fmtReceiptPath).AddArgument($pythonCommand)
+        $staticPoolHandles.Add([pscustomobject]@{ PowerShell = $psWorkerA; Handle = $psWorkerA.BeginInvoke() })
 
         $fgExit = 0
         Record-CargoJsonUnits "cargo clippy" { cargo clippy @cargoWrapperArgs --locked --workspace --all-targets @featureArgs @clippyMessageFormatArgs -- -D warnings } -NoExit
@@ -2322,6 +2330,11 @@ try {
             if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
                 Record-CargoJsonUnits "record active Cargo units (fault injection)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-cli --features fault-injection --test fault_integration }
             }
+        } elseif ($CiLane -eq "NoDefaultTests") {
+            Step "cargo nextest archive (no default features)" { cargo nextest archive --archive-file $ArchiveFile --locked @cargoWrapperArgs @interim --lib --test integration --test backend_integration }
+            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test backend_integration }
+            }
         } else {
             $e5ExcludeArgs = @(
                 "--exclude", "pqvcs-server-admission",
@@ -2460,9 +2473,21 @@ try {
             Invoke-BinaryConformanceSuites
         }
         if (Test-StepEnabled "NoDefaultTests") {
-            Step-TestRun "cargo nextest run (no default features, backend_ tests)" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @interim --lib --test integration --test backend_integration -E 'test(backend_)' }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test backend_integration }
+            $noDefaultPartitionArgs = @()
+            if ($CiShard -ne 0) {
+                $noDefaultPartitionArgs = @("--partition", "count:${CiShard}/${CiShardCount}")
+            }
+            if ($ArchiveFile -ne "") {
+                if (-not (Test-Path -LiteralPath $ArchiveFile -PathType Leaf)) {
+                    throw "Nextest archive not found: $ArchiveFile"
+                }
+                $workspaceRoot = (Get-Location).Path
+                Step-TestRun "cargo nextest run (archive, no default features, backend_ tests)$nextestShardSuffix" { cargo-nextest nextest run --archive-file $ArchiveFile --workspace-remap $workspaceRoot @nextestProfileArgs @noDefaultPartitionArgs -E 'test(backend_)' }
+            } else {
+                Step-TestRun "cargo nextest run (no default features, backend_ tests)$nextestShardSuffix" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs @noDefaultPartitionArgs @interim --lib --test integration --test backend_integration -E 'test(backend_)' }
+                if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
+                    Record-CargoJsonUnits "record active Cargo units (no default features)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json @interim --lib --test integration --test backend_integration }
+                }
             }
         }
         if (Test-StepEnabled "FaultTests") {

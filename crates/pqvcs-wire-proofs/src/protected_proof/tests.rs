@@ -10,10 +10,10 @@ use crate::change_proof::{
     evaluate_at_with_objects_and_witness, projected_envelope_digest, ProofVerdict, ProofVersion,
     RefusalCode,
 };
-use crate::hosted_witness::{WitnessPolicyPin, WitnessPublicationPin, WitnessRosterPin};
-use crate::rec_codec::{put_b, put_u64, Ctx, HashAlg, SignedHeader, TypedId};
-use crate::roster_transition::{RosterTransition, SignedTransitionPackage};
-use crate::signer_roster::{Operator, Roster};
+use pqvcs_wire::hosted_witness::{WitnessPolicyPin, WitnessPublicationPin, WitnessRosterPin};
+use pqvcs_wire::rec_codec::{put_b, put_u64, Ctx, HashAlg, SignedHeader, TypedId};
+use pqvcs_wire::roster_transition::{RosterTransition, SignedTransitionPackage};
+use pqvcs_wire::signer_roster::{Operator, Roster};
 
 fn from_hex(hex: &str) -> Vec<u8> {
     let bytes = hex.as_bytes();
