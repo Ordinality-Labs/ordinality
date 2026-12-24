@@ -38,7 +38,7 @@
     "crates/pqvcs-cli/tests/integration/cli_agent_inspect.rs": 16,
     "crates/pqvcs-cli/tests/integration/cli_context_and_config.rs": 14,
     "crates/pqvcs-cli/tests/integration/cli_evolog_op.rs": 73,
-    "crates/pqvcs-cli/tests/integration/cli_file.rs": 21,
+    "crates/pqvcs-cli/tests/integration/cli_file.rs": 12,
     "crates/pqvcs-cli/tests/integration/cli_gc.rs": 48,
     "crates/pqvcs-cli/tests/integration/cli_git_colocate.rs": 34,
     "crates/pqvcs-cli/tests/integration/cli_git_import.rs": 2,

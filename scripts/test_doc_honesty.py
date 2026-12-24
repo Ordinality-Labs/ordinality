@@ -99,65 +99,117 @@ MACOS_CI_NEGATION_RE = re.compile(
 CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
 
 WORKFLOW_DISPATCH_EQ_RE = re.compile(
-    r"github\.event_name\s*==\s*['\"]workflow_dispatch['\"]"
-)
-WORKFLOW_CONTINUOUS_OR_RE = re.compile(
-    r"\|\|\s*[^&]*github\.event_name\s*==\s*['\"](?:pull_request|push|merge_group|schedule)['\"]"
+    r"\bgithub\.event_name\s*==\s*['\"]workflow_dispatch['\"]"
 )
 
 
-def is_macos_ci_manual_only(workflow_text: str) -> bool:
-    """Return True if the `macos` job in check.yml is gated to `workflow_dispatch`."""
+def _strip_yaml_inline_comment(value: str) -> str:
+    """Strip a trailing YAML comment outside single or double quotes."""
+    in_single = False
+    in_double = False
+    for idx, ch in enumerate(value):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double:
+            if idx == 0 or value[idx - 1].isspace():
+                return value[:idx].rstrip()
+    return value.rstrip()
+
+
+def extract_workflow_job_if(workflow_text: str, job_name: str) -> str | None:
+    """Return the job-level `if:` expression for `jobs.<job_name>` in a workflow."""
     in_jobs = False
-    in_macos_job = False
-    macos_indent: int | None = None
+    in_target_job = False
+    job_indent: int | None = None
     prop_indent: int | None = None
+    job_header_re = re.compile(rf"^(\s+){re.escape(job_name)}:\s*(?:#.*)?$")
+    if_key_re = re.compile(r"^(\s+)if:\s*(.*)$")
 
-    for raw_line in workflow_text.splitlines():
-        stripped = raw_line.strip()
+    lines = workflow_text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
         if not stripped or stripped.startswith("#"):
+            i += 1
             continue
 
-        indent = len(raw_line) - len(raw_line.lstrip(" "))
-
+        indent = len(line) - len(line.lstrip(" "))
         if not in_jobs:
             if indent == 0 and re.match(r"^jobs:\s*(?:#.*)?$", stripped):
                 in_jobs = True
+            i += 1
             continue
 
         if indent == 0:
-            # Left top-level `jobs:` section.
             break
 
-        if not in_macos_job:
-            if re.match(r"^macos:\s*(?:#.*)?$", stripped):
-                in_macos_job = True
-                macos_indent = indent
+        if not in_target_job:
+            match = job_header_re.match(line)
+            if match:
+                job_indent = len(match.group(1))
+                in_target_job = True
+            i += 1
             continue
 
-        assert macos_indent is not None
-        if indent <= macos_indent:
-            # Left `macos:` job definition.
+        assert job_indent is not None
+        if indent <= job_indent:
             break
 
         if prop_indent is None:
             prop_indent = indent
         if indent != prop_indent:
+            i += 1
             continue
 
         if re.match(r"^steps:\s*(?:#.*)?$", stripped):
             # Do not inspect step-level `if:` conditions.
             break
 
-        match = re.match(r"^if:\s*(.+)$", stripped)
-        if match:
-            expr = match.group(1).split("#", 1)[0].strip()
-            return bool(
-                WORKFLOW_DISPATCH_EQ_RE.search(expr)
-                and not WORKFLOW_CONTINUOUS_OR_RE.search(expr)
-            )
+        if_match = if_key_re.match(line)
+        if if_match:
+            raw_value = _strip_yaml_inline_comment(if_match.group(2)).strip()
+            if raw_value in ("|", ">", "|-", ">-", "|+", ">+"):
+                block_lines: list[str] = []
+                block_indent = len(if_match.group(1))
+                i += 1
+                while i < len(lines):
+                    sub = lines[i]
+                    sub_stripped = sub.strip()
+                    if not sub_stripped:
+                        i += 1
+                        continue
+                    sub_indent = len(sub) - len(sub.lstrip(" "))
+                    if sub_indent <= block_indent:
+                        break
+                    block_lines.append(sub_stripped)
+                    i += 1
+                raw_value = " ".join(block_lines)
+            if (
+                len(raw_value) >= 2
+                and raw_value[0] == raw_value[-1]
+                and raw_value[0] in ("'", '"')
+            ):
+                raw_value = raw_value[1:-1].strip()
+            if raw_value.startswith("${{") and raw_value.endswith("}}"):
+                raw_value = raw_value[3:-2].strip()
+            return raw_value
+        i += 1
 
-    return False
+    return None
+
+
+def is_macos_ci_manual_only(workflow_text: str) -> bool:
+    """Return True if the `macos` job in check.yml is gated exclusively to `workflow_dispatch`."""
+    cond = extract_workflow_job_if(workflow_text, "macos")
+    if not cond:
+        return False
+    branches = [branch.strip() for branch in cond.split("||") if branch.strip()]
+    return bool(branches) and all(
+        WORKFLOW_DISPATCH_EQ_RE.search(branch) for branch in branches
+    )
 
 
 def repo_macos_ci_is_manual_only(repo_root: Path) -> bool:
@@ -354,6 +406,19 @@ class DocHonestyRepositoryTests(unittest.TestCase):
     def test_check_workflow_macos_gate_is_detected(self) -> None:
         self.assertTrue(repo_macos_ci_is_manual_only(REPO))
 
+    def test_macos_workflow_trigger_matches_public_disclaimers(self) -> None:
+        if repo_macos_ci_is_manual_only(REPO):
+            for rel in ("README.md", "docs/onramp/README.md"):
+                text = (REPO / rel).read_text(encoding="utf-8")
+                self.assertRegex(
+                    text,
+                    re.compile(
+                        r"macOS\s+is\s+not\s+a\s+supported(?:\s+native|\s+or\s+CI-validated)?\s+platform",
+                        re.IGNORECASE,
+                    ),
+                    f"{rel} must state that macOS is not a supported platform while macos CI is manual-only",
+                )
+
 
 class DocHonestySyntheticTests(unittest.TestCase):
     def test_rejects_strict_cnsa_profile_label(self) -> None:
@@ -452,8 +517,16 @@ class DocHonestySyntheticTests(unittest.TestCase):
             "      - if: github.event_name == 'workflow_dispatch'\n"
             "        run: echo ok\n"
         )
+        mixed_workflow = (
+            "name: check\n"
+            "jobs:\n"
+            "  macos:\n"
+            "    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'\n"
+            "    runs-on: macos-15\n"
+        )
         self.assertTrue(is_macos_ci_manual_only(manual_workflow))
         self.assertFalse(is_macos_ci_manual_only(continuous_workflow))
+        self.assertFalse(is_macos_ci_manual_only(mixed_workflow))
 
     def test_rejects_false_macos_ci_claims_when_manual_only(self) -> None:
         readme_sample = (

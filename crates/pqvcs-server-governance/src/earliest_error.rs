@@ -36,9 +36,8 @@
 //! inside the already certified prefix; evidence at or after the invalid entry
 //! is not independent.
 
-use std::fmt;
-
 use crate::legacy_fence::crc32c;
+use pqvcs_server_error::define_positioned_error;
 use pqvcs_server_foundation::rec_codec::{RecordError, RecordErrorKind};
 
 /// First byte of the first frame in the approved native-A server-log layout.
@@ -116,21 +115,24 @@ impl ExactErrorKind {
     }
 }
 
-/// An exact failure without uncontrolled input bytes.
-///
-/// `offset` is relative to the value being checked. For frame scanner errors it
-/// is the absolute byte offset in the supplied stream; for nested record or
-/// semantic errors it is the nested offset supplied by that verifier. `field`
-/// is a stable predicate or field name, never diagnostic text copied from the
-/// input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ExactError {
-    /// Exact refusal label.
-    pub kind: ExactErrorKind,
-    /// Byte offset when byte-backed, zero for state errors.
-    pub offset: usize,
-    /// Stable field or predicate name.
-    pub field: &'static str,
+define_positioned_error! {
+    /// An exact failure without uncontrolled input bytes.
+    ///
+    /// `offset` is relative to the value being checked. For frame scanner errors it
+    /// is the absolute byte offset in the supplied stream; for nested record or
+    /// semantic errors it is the nested offset supplied by that verifier. `field`
+    /// is a stable predicate or field name, never diagnostic text copied from the
+    /// input.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub struct ExactError {
+        /// Exact refusal label.
+        pub kind: ExactErrorKind,
+        /// Byte offset when byte-backed, zero for state errors.
+        pub offset: usize,
+        /// Stable field or predicate name.
+        pub field: &'static str,
+    }
+    format: "{} in {} at byte {}",
 }
 
 impl ExactError {
@@ -158,26 +160,7 @@ impl ExactError {
         };
         Self::new(kind, error.offset, field)
     }
-
-    /// Stable machine-readable error code.
-    pub const fn code(&self) -> &'static str {
-        self.kind.code()
-    }
 }
-
-impl fmt::Display for ExactError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} in {} at byte {}",
-            self.kind.code(),
-            self.field,
-            self.offset
-        )
-    }
-}
-
-impl std::error::Error for ExactError {}
 
 /// Whether a failure position is authenticated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

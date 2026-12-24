@@ -1431,6 +1431,7 @@ class CiScopeTest(unittest.TestCase):
             "scripts/sccache-probe.sh",
             ".github/workflows/check.yml",
             "actions/setup-rust-toolchain/action.yml",
+            "actions/cargo-registry-cache/action.yml",
             ".cargo/config.toml",
             ".config/nextest.toml",
             ".gitattributes",
@@ -1601,7 +1602,13 @@ class CiScopeTest(unittest.TestCase):
             ),
             (
                 [".github/workflows/repro.yml"],
-                ["test_repro_paths", "test_storefront_audit", "test_workflow_cache_keys", "test_workflow_concurrency"],
+                [
+                    "test_repro_paths",
+                    "test_required_checks",
+                    "test_storefront_audit",
+                    "test_workflow_cache_keys",
+                    "test_workflow_concurrency",
+                ],
             ),
             (
                 [".github/workflows/bencher.yml"],
@@ -1653,10 +1660,8 @@ class CiScopeTest(unittest.TestCase):
             (["scripts/automation/stitch_snapshot.py"], ["test_stitch_snapshot"]),
             (["scripts/automation/test_diff_pe_summary.py"], ["test_diff_pe_summary"]),
             (["scripts/sccache-probe.sh"], ["test_ci_runner"]),
-            (
-                ["actions/setup-rust-toolchain/action.yml"],
-                ["test_ci_scope", "test_workflow_cache_keys"],
-            ),
+            (["actions/setup-rust-toolchain/action.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
+            (["actions/cargo-registry-cache/action.yml"], ["test_ci_scope", "test_workflow_cache_keys"]),
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
             (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
@@ -3855,6 +3860,11 @@ elif "files" in payload:
             linux_secondary,
         )
 
+        self.assertIn(
+            "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, labeled]\n",
+            workflow_text,
+        )
+
         windows_build = self._extract_check_workflow_job_body(workflow_text, "windows_build")
         self.assertIn(
             "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || needs.scope.outputs.cache_pruning == 'true')",
@@ -4737,6 +4747,7 @@ elif "files" in payload:
             ("scripts/cargo-env.sh\n", "true"),
             (".github/workflows/check.yml\n", "true"),
             ("actions/setup-rust-toolchain/action.yml\n", "true"),
+            ("actions/cargo-registry-cache/action.yml\n", "true"),
             ("scripts/check.ps1\n", "false"),
             ("scripts/sccache-probe.sh\n", "false"),
             ("README.md\n", "false"),
@@ -4882,18 +4893,12 @@ elif "files" in payload:
 
         unix_resolve = steps_by_name["Resolve pinned Rust toolchain cache path"]
         self.assertIn("id: rust_toolchain_unix", unix_resolve)
-        self.assertIn(
-            "if: runner.environment == 'github-hosted' && runner.os != 'Windows'",
-            unix_resolve,
-        )
+        self.assertIn("if: runner.environment == 'github-hosted' && runner.os != 'Windows'", unix_resolve)
         self.assertIn("shell: bash", unix_resolve)
 
         win_resolve = steps_by_name["Resolve pinned Rust toolchain cache path (Windows)"]
         self.assertIn("id: rust_toolchain_windows", win_resolve)
-        self.assertIn(
-            "if: runner.environment == 'github-hosted' && runner.os == 'Windows'",
-            win_resolve,
-        )
+        self.assertIn("if: runner.environment == 'github-hosted' && runner.os == 'Windows'", win_resolve)
         self.assertIn("shell: pwsh", win_resolve)
         self.assertIn("$env:RUSTUP_HOME", win_resolve)
         self.assertIn("$env:USERPROFILE", win_resolve)
@@ -4903,17 +4908,11 @@ elif "files" in payload:
         self.assertIn("GITHUB_OUTPUT", win_resolve)
         self.assertNotRegex(win_resolve, r"(?i)\$host\s*=")
 
-        cache_expr = (
-            "steps.rust_toolchain_windows.outputs.toolchain_dir || "
-            "steps.rust_toolchain_unix.outputs.toolchain_dir"
-        )
+        cache_expr = "steps.rust_toolchain_windows.outputs.toolchain_dir || steps.rust_toolchain_unix.outputs.toolchain_dir"
         restore_step = steps_by_name["Restore pinned Rust toolchain cache"]
         self.assertIn(f"({cache_expr}) != ''", restore_step)
         self.assertIn(f"path: ${{{{ {cache_expr} }}}}", restore_step)
-        self.assertIn(
-            "key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}",
-            restore_step,
-        )
+        self.assertIn("key: rust-toolchain-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}", restore_step)
 
         save_step = steps_by_name["Save pinned Rust toolchain cache"]
         self.assertIn(f"({cache_expr}) != ''", save_step)
@@ -4932,6 +4931,14 @@ elif "files" in payload:
         self.assertIn("rustc --version", win_install)
         self.assertIn("cargo --version", win_install)
         self.assertIn("$LASTEXITCODE", win_install)
+
+    def test_cargo_registry_cache_action_and_consumer_contract(self) -> None:
+        self.assertTrue((ROOT / "actions" / "cargo-registry-cache" / "action.yml").is_file())
+        automation_dir = str(ROOT / "scripts" / "automation")
+        if automation_dir not in sys.path:
+            sys.path.insert(0, automation_dir)
+        import test_workflow_cache_keys  # noqa: E402
+        test_workflow_cache_keys.assert_cargo_registry_cache_contract(self)
 
 
 if __name__ == "__main__":
