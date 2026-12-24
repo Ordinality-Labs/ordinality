@@ -98,12 +98,12 @@ Read-only commands take a shared read lock (`LockMode::Read`), do not snapshot t
 
 - `ord diff`, `ord log`, `ord evolog`, `ord op` (`log`, `show`, `diff`), `ord who`, and `ord verify`;
 - `ord file` (`annotate`, `show`, `list`, `search`) and `ord blame`;
-- `ord agent list` and `ord agent show`;
+- `ord agent list`, `ord agent show`, `ord agent diff`, and `ord agent policy`;
 - `ord config list`, `ord config get`, and `ord config path`;
 - `ord tag list`;
 - `ord key list` and `ord key export`;
 - `ord git mapping`;
-- `ord resolve --list` and `ord resolve --extract`;
+- `ord resolve --list`, `ord resolve --show`, and `ord resolve --extract`;
 - `ord undo --dry-run` (including `ord undo --run <prefix> --dry-run`), `ord apply --check`, `ord apply --dry-run`, and `ord gc --dry-run`;
 - `ord proof warrant`, `ord hosted preview`, `ord hosted status`, and `ord hosted policy-import --dry-run`.
 
@@ -179,7 +179,7 @@ The following commands emit the standard `ordinality.cli.v1` JSON envelope:
 - `ord key list --json`: active device key, repository signers, and local label/trust store entries (`data.keys`);
 - `ord git mapping --json`: the recorded Git-commit/Revision mapping;
 - `ord file <annotate|list|search> --json` and `ord blame --json` (which emits `"command":"file annotate"`): read-only line attribution, tree listing, and text search results;
-- `ord agent <list|show> --json`: recorded agent runs and per-run metadata/changed files;
+- `ord agent <list|show|diff|policy|close> --json`: recorded agent runs, per-run metadata/changed files/diffs, effective guardrails, and dead-run closures;
 - `ord proof warrant --json` and `ord proof show --json`: issued agent change warrant metadata and unverified diagnostic proof projections;
 - `ord hosted <preview|status|policy-import> --json`: local-only hosted enrollment preview, installed pin status, and policy import results.
 
@@ -217,16 +217,19 @@ Exit statuses across the CLI are:
 - `2`: command-line usage error (reported by the argument parser before the command runs), or an `IncompleteProof` verdict from `ord proof verify` (missing dependency objects or capsule sections);
 - `74` (`EX_IOERR`): I/O error while reading inputs in `ord proof verify`.
 
-`ord agent -- <command>...` is an exception after a child command has successfully launched: it exits with the child command's status (or `1` if the child died from a signal) so callers can distinguish child failures. Before the child launches, and for `ord agent list` / `ord agent show`, `ord agent` uses the standard `0`/`1`/`2` rules.
+`ord agent -- <command>...` is an exception after a child command has successfully launched: it exits with the child command's status (or `1` if the child died from a signal) so callers can distinguish child failures. Before the child launches, and for `ord agent <list|show|diff|policy|close>`, `ord agent` uses the standard `0`/`1`/`2` rules.
 
 ## Command reference
 
-### Global repository context flags
+### Global flags
 
-Every command accepts one of these mutually exclusive global flags:
+Every command accepts these global options before or after the subcommand:
 
 - `-C <path>`: run as if `ord` were started in `<path>` (Git-style). May be repeated; each `-C` path is resolved relative to the previous one, and both repository-relative and external relative paths resolve against the effective `-C` directory.
 - `-R <path>` / `--repository <path>`: target the repository at `<path>` (Jujutsu-style) without changing how external relative paths (such as `PQVCS_KEY_DIR` or proof bundle output paths) resolve against the caller's working directory.
+- `--color <when>`: when to emit ANSI color in human-readable output: `auto` (default; enables color on interactive terminals unless disabled by environment), `always`, or `never`. Color is always disabled for `--json` output.
+- `--no-pager`: write output directly to standard output without spawning a pager.
+- `--time <format>`: timestamp format for human-readable output: `relative` (human-friendly relative ages such as `5m ago`, `3h ago`, or `YYYY-MM-DD`) or `utc` (exact UTC RFC 3339 timestamps `YYYY-MM-DDTHH:MM:SSZ`). Defaults to `relative` on interactive terminals and `utc` when output is redirected.
 
 Passing both `-C` and `-R`/`--repository` is a usage error (exit status `2`).
 
@@ -458,19 +461,24 @@ ord: nothing to redo
 
 Like `ord undo`, `ord redo` never deletes operations, revisions, or objects; it records a new signed undo operation targeting the undone step and clears its undo marks.
 
-### `ord agent [--name <name>] [--hours <h>] -- <command>...`
+### `ord agent [--profile <name>] [--name <name>] [--hours <h>] [--scope <glob>]... [--deny-path <glob>]... [-m <text>] [--no-default-deny] -- <command>...`
 
 Runs one command, normally a coding agent, under a key made for that one run.
 
 Flags and defaults:
 
-- `--name <name>`: the workload becomes `local:<name>`. The default is `agent`. The name must be 1 to 64 printable ASCII bytes.
-- `--hours <h>`: the delegation lasts this many hours. The default is 8. The allowed range is 1 to 168.
+- `--profile <name>`: activate a named guardrail profile defined in user-global or repository-local preferences (`agent.profile.<name>.*`).
+- `--name <name>`: the workload becomes `local:<name>`. Defaults to the configured `agent.default_name` preference or `agent`. The name must be 1 to 64 printable ASCII bytes.
+- `--hours <h>`: the delegation lasts this many hours. Defaults to the configured `agent.default_hours` preference or `8`. The allowed range is 1 to 168.
+- `--scope <glob>`: allowed repository-relative path glob(s) (repeatable; defaults to the configured `agent.default_scope` preference or `**`).
+- `--deny-path <glob>`: denied repository-relative path glob(s) overriding `--scope` (repeatable; merged additively with configured `agent.deny_paths`).
+- `-m <text>` / `--message <text>`: optional human-readable description or task label for this agent run (1 to 4096 UTF-8 bytes).
+- `--no-default-deny`: clear inherited preference and profile deny paths for this run only.
 
 Example:
 
 ```console
-ord agent --name coder --hours 2 -- ./run-agent.sh
+ord agent --name coder --hours 2 --scope "src/**" --deny-path "src/secrets/**" -m "refactor parser" -- ./run-agent.sh
 ```
 
 The command after `--` runs with its normal input, output and error. `ord agent` adds two environment variables:
@@ -490,7 +498,7 @@ The run's active lock is:
 .ord/runs/<Run_ID hex>/active
 ```
 
-The delegation covers this repository, path pattern `**`, the land action, and the time window from the run start through the chosen number of hours.
+The delegation covers this repository, the resolved path scope (default `**`, narrowed by `--scope` and `--deny-path` guardrails), the land action, and the time window from the run start through the chosen number of hours.
 
 When `ord` runs inside the agent's environment, its operations are signed by the agent key and name the delegation and Run_ID. If only one environment variable is set, if the key does not match the delegation, or if the time is outside the delegation window, `ord` refuses to run and records nothing.
 
@@ -502,12 +510,15 @@ ord: the agent run's delegation expired; recording no end operation
 
 Do not treat agent attribution as containment. The agent key is in the environment of the agent's process tree. A process running as the same OS user can also read your device key file. Local agent attribution is cooperative in this preview. Real containment needs a sandbox without access to the key directory.
 
-### `ord agent` inspection subcommands: `list` and `show`
+### `ord agent` subcommands: `list`, `show`, `diff`, `policy`, and `close`
 
-In addition to running a child command, `ord agent` provides two read-only inspection subcommands (`LockMode::Read`, no working-copy snapshot):
+In addition to running a child command, `ord agent` provides five subcommands (the first four are read-only under `LockMode::Read` with no working-copy snapshot; `close` acquires `LockMode::Write`):
 
-- `ord agent list [-n <count>] [--status <active|ended|closed|dead>] [--json]`: lists recorded agent runs newest first. Use `-n <count>` to limit results, `--status` to filter by lifecycle status (`active`, `ended`, `closed`, or `dead`), and `--json` for `ordinality.cli.v1` output.
-- `ord agent show <Run_ID prefix> [--json]`: shows metadata, delegation details, lifecycle status, and changed files for a single agent run identified by a unique `Run_ID` hex prefix. Use `--json` for `ordinality.cli.v1` output.
+- `ord agent list [-n <count>] [--status <active|ended|closed|dead>] [--failed] [--json]`: lists recorded agent runs newest first. Use `-n <count>` to limit results, `--status` to filter by lifecycle status (`active`, `ended`, `closed`, or `dead`), `--failed` to show only runs that exited with a non-zero exit code, and `--json` for `ordinality.cli.v1` output.
+- `ord agent show <Run_ID prefix> [--stat] [--patch] [--json]`: shows metadata, delegation details, lifecycle status, and changed files for a single agent run identified by a unique `Run_ID` hex prefix. Pass `--stat` for per-file change kinds and line counts, `--patch` for unified diffs, and `--json` for `ordinality.cli.v1` output.
+- `ord agent diff <Run_ID prefix> [--stat] [--json] [<path>...]`: shows unified diffs (or per-file line counts with `--stat`) for one agent run, optionally filtered by `<path>...`. Pass `--json` for `ordinality.cli.v1` output.
+- `ord agent policy [--profile <name>] [--json]`: shows the resolved effective agent guardrails (name, hours, allowed scope, and deny paths) together with the source layer (`default`, `global`, `local`, or named profile) for each value. Pass `--profile <name>` to preview a specific profile and `--json` for `ordinality.cli.v1` output.
+- `ord agent close (<Run_ID prefix> | --all) [--snapshot] [--json]`: explicitly closes one dead agent run identified by `<Run_ID prefix>`, or all dead agent runs with `--all` (`<Run_ID prefix>` and `--all` are mutually exclusive; one is required). By default records a zero-revision `run closed` operation; pass `--snapshot` to snapshot the current working copy into the `run closed` operation, and `--json` for `ordinality.cli.v1` output.
 
 ### Ctrl-C and the run closed case
 
@@ -574,19 +585,38 @@ A binary conflict writes the current side. A text conflict uses marker lines `<<
 
 Undo by run is a forward change. The run's operations, revisions and branch moves remain in the operation log.
 
-### `ord log [-n <count>] [--ops | [-r <revset>] [--all] [--no-graph] [--grep <text>] [--author <text>] [<path>...]]`
+### `ord log [-n <count>] [--author <text>] [--since <date>] [--until <date>] [--reverse] [--ops [--op-type <type>] | [-r <revset>] [--all] [--no-graph] [--graph-style <auto|unicode|ascii>] [--format <text|dot|mermaid>] [--grep <text>] [-S <text>] [-G <regex>] [-T <template>] [--stat] [--name-status] [-p | --patch] [<path>...]]`
 
-Without `--ops`, `ord log` renders revisions in deterministic topological order with an **ASCII DAG graph by default**, starting from `@` and its ancestors.
+Without `--ops`, `ord log` renders revisions in deterministic topological order with a **DAG graph by default**, starting from `@` and its ancestors.
 
-Flags (for revision mode; cannot be combined with `--ops`):
+Flags accepted in both revision mode and `--ops` mode:
 
 - `-n <count>`: limit the number of entries shown.
+- `--author <text>`: show only revisions or operations whose signer (or Git author) contains `<text>`.
+- `--since <date>`: show only entries at or after this UTC date/time or relative duration (for example, `2026-12-01` or `7d`).
+- `--until <date>`: show only entries at or before this UTC date/time or relative duration.
+- `--reverse`: reverse output order (oldest first).
+
+Revision-mode flags (mutually exclusive with `--ops`):
+
 - `-r <revset>` / `--revision <revset>`: select revisions using a revision name (including branch names, tag names, or `tag:<name>`) or revset expression (default `@`). Supported revset operators and functions include union (`a | b`), intersection (`a & b`), difference (`a ~ b`), ranges (`a..b`, `..b`, `a..`), parentheses `(expr)`, `all()`, `heads([expr])`, `ancestors(expr)`, `description(text)`, and `author(text)`.
-- `--all`: show revisions reachable from `@`, all local branches, and all tags.
-- `--no-graph`: print flat revision lines without the ASCII DAG graph.
+- `--all`: show revisions reachable from `@`, all local branches, tags, and remote branches.
+- `--no-graph`: print flat revision lines without the DAG graph.
+- `--graph-style <auto|unicode|ascii>`: graph connector and glyph style (default `auto`).
+- `--format <text|dot|mermaid>`: output format (default `text`).
 - `--grep <text>`: show only revisions whose description contains `<text>`.
-- `--author <text>`: show only revisions whose signer or Git author contains `<text>`.
+- `-S <text>`: show only revisions that change the occurrence count of literal `<text>` in a changed text file.
+- `-G <regex>`: show only revisions with an inserted or deleted line matching `<regex>` in a changed text file.
+- `-T <template>` / `--template <template>`: format each revision using `<template>` (overrides `log.template`).
+- `--stat`: show per-revision changed-file statistics.
+- `--name-status`: show per-revision changed paths with status codes (`A`/`M`/`D`/`C`).
+- `-p` / `--patch`: show unified diff patches for each listed revision.
 - `<path>...`: show only revisions where at least one requested file or directory changed relative to its parent; paths are read relative to the current directory and do not need to exist.
+
+Operation-log flags:
+
+- `--ops`: list signed operations instead of revisions.
+- `--op-type <type>`: show only operations of this type (for example, `rebase`, `save`, or `run start`); requires `--ops`.
 
 The working-copy revision (`@`) is marked with `@` in the graph/marker column; other revisions use `o` in graph mode or a space with `--no-graph`. Each revision row has:
 
@@ -708,7 +738,7 @@ The path is read relative to the current directory. It does not need to exist.
 
 Inspects or safely updates strict repository storage configuration in `.ord/config` and layered user-global or repository-local preferences.
 
-`.ord/config` defines 11 repository storage keys:
+`.ord/config` defines 14 repository storage keys:
 
 - Immutable keys fixed at repository initialization (`format`, `repository`, `hash`, `profile`, `case_insensitive`, and `normalization`). Attempting to modify them with `set` or `unset` exits with status `1` without changing `.ord/config`.
 - Mutable keys and their `unset` reset defaults:
@@ -716,16 +746,19 @@ Inspects or safely updates strict repository storage configuration in `.ord/conf
   - `git_provenance_trailers`: resets to `false`;
   - `mergetool`: clears to unset (empty string in text output, `null` in JSON);
   - `pre_save_hook`: clears to unset (empty string in text output, `null` in JSON);
-  - `git_pre_commit_hook`: resets to `false`.
+  - `allow_tracked_pre_save_hook`: resets to `false`;
+  - `git_pre_commit_hook`: resets to `false`;
+  - `git_hooks`: resets to `false`;
+  - `git_pre_push_hook`: resets to `false`.
 
-Layered user preferences (`merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
+Layered user preferences (`core.editor`, `merge.tool`, `merge.tool_cmd`, `log.default_revset`, `log.template`, `agent.default_name`, `agent.default_hours`, `agent.default_scope`, `agent.deny_paths`, `agent.profile.<name>.<name|hours|scope|deny_paths>`, `alias.<name>`, and `revset-alias.<name>`) live in separate user-global (`$ORD_CONFIG_HOME/preferences`, `$XDG_CONFIG_HOME/ord/preferences`, or `~/.config/ord/preferences` on Unix; `%APPDATA%\ord\preferences` on Windows) and repository-local (`.ord/preferences`) files written atomically.
 
 Subcommands:
 
-- `ord config list [--global | --local] [--json]`: prints all 11 `.ord/config` keys plus effective preferences under a shared read lock (or only user-global preferences with `--global`, or `.ord/config` plus repository-local preferences with `--local`).
+- `ord config list [--global | --local] [--json]`: prints all 14 `.ord/config` keys plus effective preferences under a shared read lock (or only user-global preferences with `--global`, or `.ord/config` plus repository-local preferences with `--local`).
 - `ord config get <key> [--global | --local] [--json]`: reads one `.ord/config` key or preference key under a shared read lock.
-- `ord config set <key> <value> [--global | --local] [--json]`: updates one of the 5 mutable `.ord/config` keys under an exclusive write lock, or writes a preference key atomically to the selected scope (defaults to repository-local when neither `--global` nor `--local` is passed).
-- `ord config unset <key> [--global | --local] [--json]`: resets one of the 5 mutable `.ord/config` keys to its default above, or removes a preference key from the selected scope.
+- `ord config set <key> <value> [--global | --local] [--json]`: updates one of the 8 mutable `.ord/config` keys under an exclusive write lock, or writes a preference key atomically to the selected scope (defaults to repository-local when neither `--global` nor `--local` is passed).
+- `ord config unset <key> [--global | --local] [--json]`: resets one of the 8 mutable `.ord/config` keys to its default above, or removes a preference key from the selected scope.
 - `ord config path [--global | --local] [--json]`: prints the path to `.ord/config` (default), the user-global preferences file (`--global`), or `.ord/preferences` (`--local`).
 
 Scope flags `--global` and `--local` are mutually exclusive:
@@ -833,7 +866,7 @@ Use `ord verify --trusted-only` to fail verification (exit status `1`) when any 
 
 ### `ord rehearse inventory`
 
-Lists integration candidates and says why each is or is not available. Name pending decision D5. Opens the repository with a shared read lock (`LockMode::Read`) and writes nothing to the working copy, the ord repository directory, `.git`, any ref or any remote.
+Lists integration candidates and says why each is or is not available. Opens the repository with a shared read lock (`LockMode::Read`) and writes nothing to the working copy, the ord repository directory, `.git`, any ref or any remote.
 
 `ord rehearse inventory [--candidate <rev>]... [--github <owner/repo>] [--limit <n>] [--json]`
 
@@ -841,9 +874,10 @@ Lists integration candidates and says why each is or is not available. Name pend
 - States: `available`, `missing-objects`, `shallow`, `format-mismatch`, `unsupported`, `unreadable`, `unknown`. Each unavailable row carries a reason and the next step.
 - Rows sort by source, then name (byte order). At most `--limit` rows are listed (default 256, maximum 1024); the rest are reported as truncated.
 - With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse inventory"`) whose `data.schema` is `pqvcs/rehearsal-inventory/v1` (`docs/m9/schemas/rehearsal-inventory-v1.schema.json`).
+
 ### `ord rehearse pairs`
 
-Merges every candidate onto one pinned base, then every pair of candidates, in memory. Name pending decision D5. Opens the repository with a shared read lock (`LockMode::Read`). The new objects live in an in-memory overlay that is never persisted, so nothing changes in the working copy, the ord repository directory, `.git`, any ref, the operation log or any remote.
+Merges every candidate onto one pinned base, then every pair of candidates, in memory. Opens the repository with a shared read lock (`LockMode::Read`). The new objects live in an in-memory overlay that is never persisted, so nothing changes in the working copy, the ord repository directory, `.git`, any ref, the operation log or any remote.
 
 `ord rehearse pairs [--base <rev>] [--candidate <rev>]... [--github <owner/repo>] [--limit <n>] [--overlay-cap-mib <n>] [--json]`
 
@@ -853,8 +887,31 @@ Merges every candidate onto one pinned base, then every pair of candidates, in m
 - A Git tree whose attributes hand conversion to Git (`filter`, `ident`, `working-tree-encoding`) is refused, because that needs a scratch directory.
 - `--overlay-cap-mib` (default 1024) bounds the new objects held in memory. Reaching it stops the run with `complete: false` and the reason; finished pairs are kept.
 - The same input gives byte-identical output. With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse pairs"`) whose `data.schema` is `pqvcs/rehearsal/v1` (`docs/m9/schemas/rehearsal-v1.schema.json`).
-- The corpus replay compares the result with `git merge-tree` and lists every disagreement: `python docs/m9/corpus_tool.py replay --adapter rehearsal [--corpus trail]`.
-||||||| 1f7e7988
+
+### `ord rehearse plan`
+
+Runs the full local, read-only rehearsal pipeline in one in-memory session: inventory, base rehearsal, pairwise rehearsal, bounded aggregate group and order simulation, pure conflict graph construction, deterministic greedy repair waves, and aggregate wave merge verification and splitting. Opens the repository with `LockMode::Read` and writes nothing to the working copy, `.ord`, `.git`, any ref, or any remote.
+
+`ord rehearse plan [--base <rev>] [--candidate <rev>]... [--github <owner/repo>] [--limit <n>] [--overlay-cap-mib <n>] [--group-size <n>] [--orders <n>] [--max-groups <n>] [--json]`
+
+- Bounded group simulation tests connected sets of pairwise-clean candidates that share at least one changed path up to `--group-size` (default 3, maximum 8), up to `--max-groups` groups (default 512). By default, every group is simulated with each candidate last once; `--orders <n>` caps or selects deterministic orders.
+- Group classes: `clean`, `conflict`, `order-dependent-conflict` (some orders merge cleanly while others conflict, recording exact triggering orders), `divergent-trees` (multiple orders merge cleanly to distinct tree IDs, recording both tree IDs and producing orders), or `error`.
+- The conflict graph includes only `available` candidates as nodes and adds edges only for real pair conflicts, group conflicts, order-dependent conflicts, and order effects (never for clean file overlaps).
+- Repair waves use deterministic greedy smallest-wave coloring (explicitly noted as not claiming minimum-wave optimality), report both `real_conflict_waves` and `file_overlap_waves`, exclude `unavailable` and `conflicts-with-base` candidates with their reasons, and verify each multi-candidate wave by aggregate merge (splitting and recording any wave that still conflicts).
+- Stopping early at `--max-groups` or `--overlay-cap-mib` exits with status `2` and emits `complete: false`, `incomplete_reason`, and `groups.skipped_groups`.
+- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse plan"`) whose `data.schema` is `pqvcs/rehearsal/v1` and `data.stage` is `"plan"` (`docs/m9/schemas/rehearsal-v1.schema.json`).
+
+### `ord rehearse package`
+
+Emits an advisory-only, digest-bound repair package for one conflicted candidate. Never modifies any branch, working copy, `.ord`, `.git`, ref, or remote.
+
+`ord rehearse package --candidate <rev> [--base <rev>] [--github <owner/repo>] [--limit <n>] [--overlay-cap-mib <n>] [--group-size <n>] [--orders <n>] [--max-groups <n>] [--from-rehearsal <path>] [--check <cmd>]... [--output <path>] [--json]`
+
+- `--candidate <rev>` selects one conflicted candidate by exact name, `source:name`, short branch name (`refs/heads/<name>`), or pinned head. Refuses unavailable or conflict-free candidates.
+- When `--from-rehearsal <path>` is given, parses the saved `ord rehearse plan --json` (or `pairs --json`) output and re-verifies every pinned base head, base tree, and candidate head against the local repository before emitting; mismatched or stale inputs are refused.
+- `--check <cmd>` (repeatable) records caller-provided verification commands verbatim; no checks are invented or executed.
+- `--output <path>` writes the package to a file instead of stdout.
+- With `--json`, emits the `ordinality.cli.v1` envelope (`"command":"rehearse package"`) whose `data.schema` is `pqvcs/repair-package/v1` (`docs/m9/schemas/repair-package-v1.schema.json`).
 
 ## What `verify` proves
 
