@@ -555,6 +555,8 @@ fn rescue_order_child() {
             include: vec![],
             allow_empty: false,
             no_verify: false,
+            verbose: false,
+            json: false,
             paths: Vec::new(),
         },
         &ctx,
