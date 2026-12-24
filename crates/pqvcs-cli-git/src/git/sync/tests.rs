@@ -24,13 +24,13 @@ impl IndexRetryWaitGuard {
     }
 }
 
-struct Scratch {
-    fixture: Fixture,
+pub(super) struct Scratch {
+    pub(super) fixture: Fixture,
     _env: EnvGuard,
 }
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut env = EnvGuard::new();
         let mut fixture = fixture();
         let home = fixture.repo.dir().join("test-home");
@@ -50,13 +50,13 @@ impl Scratch {
         scratch
     }
 
-    fn git(&self, args: &[&str]) -> Vec<u8> {
+    pub(super) fn git(&self, args: &[&str]) -> Vec<u8> {
         let out = real_git(self.fixture.repo.root(), args);
         assert!(out.status.success(), "git {args:?}: {out:?}");
         out.stdout
     }
 
-    fn save_empty(&mut self, tag: u8) {
+    pub(super) fn save_empty(&mut self, tag: u8) {
         self.save_tree(tag, &Tree::empty());
     }
 
@@ -129,7 +129,7 @@ impl Scratch {
         self.fixture.repo.root().join(".git")
     }
 
-    fn main(&self) -> Option<String> {
+    pub(super) fn main(&self) -> Option<String> {
         let out = real_git(
             self.fixture.repo.root(),
             &["rev-parse", "--verify", "-q", "refs/heads/main"],
@@ -139,7 +139,7 @@ impl Scratch {
             .then(|| String::from_utf8(out.stdout).unwrap().trim().to_owned())
     }
 
-    fn export(&mut self) -> Result<(), CliError> {
+    pub(super) fn export(&mut self) -> Result<(), CliError> {
         let mapping = mapping::load(&self.fixture.repo, &self.fixture.idx).unwrap();
         export(
             &self.fixture.repo,
@@ -233,7 +233,7 @@ fn detach_head_in(root: &Path) -> String {
     head
 }
 
-fn detach_head_on_unbranched_commit_in(root: &Path, message: &str) -> String {
+pub(super) fn detach_head_on_unbranched_commit_in(root: &Path, message: &str) -> String {
     let parent_out = real_git(root, &["rev-parse", "--verify", "HEAD"]);
     assert!(
         parent_out.status.success(),
