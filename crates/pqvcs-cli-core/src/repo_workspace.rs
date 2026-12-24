@@ -16,7 +16,7 @@ use crate::error::CliError;
 use crate::repo::{
     check_entry_owner, check_file_owner, check_oplog_owner, claim, create_flushed, exists,
     flush_dir, io_err, lock_open_file, make_init_dir, not_repo_dir_error, open_file_nofollow,
-    probe_repo_dir, read_config_from_file, resolve_lock_wait, set_init_metadata_owner, unclaim,
+    probe_repo_dir, read_config_from_file, resolve_lock_wait, set_metadata_entries_owner, unclaim,
     validate_repo_owner, write_lock_info, LockMode, OplogCheck, Repo, DEFAULT_WORKSPACE_NAME,
     FORMAT, LOCK_INFO_FILE, LOCK_WAIT_ENV, REPO_DIR,
 };
@@ -400,7 +400,7 @@ impl Repo {
                 format!("{}\n", initial_rev.render()).as_bytes(),
             )?;
             flush_dir(&temp)?;
-            set_init_metadata_owner(&temp)?;
+            set_metadata_entries_owner(&temp, &[WORKSPACE_POINTER_FILE, "lock", WC_REV_FILE])?;
             validate_repo_owner(&primary_dir)?;
             claim(&target)?;
             match pqvcs_kernel::atomic_rename::rename_with_retry(&temp, &target) {
