@@ -14,9 +14,8 @@ use pqvcs_kernel::error::KernelError;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
 use pqvcs_kernel::object::FileManifest;
 use pqvcs_kernel::store::{MemoryStore, ObjectStore};
-use rand_chacha::rand_core::SeedableRng;
-use rand_chacha::ChaCha20Rng;
 
+use crate::prng::BenchRng;
 use crate::runner::BenchError;
 use crate::workload::{below, random_bytes};
 
@@ -147,7 +146,7 @@ pub fn run_chunking(seed: u64, file_mib: usize) -> Result<Vec<ChunkingReport>, B
 /// offset in the current file and a length of 1 to 4096 bytes; an overwrite
 /// replaces the bytes in place with random ones.
 pub fn generate_files(config: &ChunkingConfig) -> (Vec<u8>, Vec<u8>) {
-    let mut rng = ChaCha20Rng::seed_from_u64(config.seed);
+    let mut rng = BenchRng::seed_from_u64(config.seed);
     let original = random_bytes(&mut rng, config.file_len);
     let mut edited = original.clone();
     for n in 0..config.edits {

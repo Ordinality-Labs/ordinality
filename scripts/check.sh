@@ -5,7 +5,7 @@
 #   scripts/check.sh [--with-debuginfo] [--compile-only] [features]
 #   scripts/check.sh [--with-debuginfo] --worker <nextest args...>
 #   scripts/check.sh --ci-build --archive-file <path> [--test-list-json <path>] [--firewall-graph-json <path>] [--active-units-file <path>] [features]
-#   scripts/check.sh --ci-static [--active-units-file <path>] [features]
+#   scripts/check.sh --ci-static [--scope-fault <true|false>] [--scope-no-default <true|false>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-lane <NoDefaultBackend|FaultInjection|ProductionRefusals|E5> [--archive-file <path>] [--test-list-json <path>] [--evidence-dir <dir>] [--active-units-file <path>] [features]
 #   scripts/check.sh --ci-shard <1-4> [--archive-file <path>] [--test-list-json <path>] [--firewall-graph-json <path>] [--evidence-dir <dir>] [features]
 #
@@ -20,6 +20,8 @@
 #   --test-list-json path to the precomputed nextest list JSON for --ci-build, --ci-shard, or --ci-lane ProductionRefusals
 #   --firewall-graph-json path to the precomputed Cargo.lock-bound firewall graph JSON for --ci-build or --ci-shard
 #   --evidence-dir   directory for serialized qualification lane evidence JSON files
+#   --scope-fault    whether to run cargo clippy (fault-injection) in --ci-static (default: true; fails closed on omitted/invalid values)
+#   --scope-no-default whether to run cargo clippy (no default features) in --ci-static (default: true; fails closed on omitted/invalid values)
 #   --active-units-file optional path to append Cargo JSON artifact messages for target cache pruning (also honors CARGO_ACTIVE_UNITS_FILE)
 
 set -euo pipefail
@@ -46,6 +48,10 @@ firewall_graph_json=
 evidence_dir=
 active_units_file=
 active_units_file_set=0
+ci_static_scope_fault="true"
+ci_static_scope_fault_set=0
+ci_static_scope_no_default="true"
+ci_static_scope_no_default_set=0
 positional=()
 
 while [[ "${1:-}" = --with-debuginfo ]]; do
@@ -176,6 +182,34 @@ else
                 evidence_dir="$(resolve_path "$val")"
                 shift
                 ;;
+            --scope-fault)
+                if [[ $# -lt 2 ]]; then
+                    echo "--scope-fault requires a value argument." >&2
+                    exit 2
+                fi
+                ci_static_scope_fault_set=1
+                ci_static_scope_fault="${2:-}"
+                shift 2
+                ;;
+            --scope-fault=*)
+                ci_static_scope_fault_set=1
+                ci_static_scope_fault="${1#--scope-fault=}"
+                shift
+                ;;
+            --scope-no-default)
+                if [[ $# -lt 2 ]]; then
+                    echo "--scope-no-default requires a value argument." >&2
+                    exit 2
+                fi
+                ci_static_scope_no_default_set=1
+                ci_static_scope_no_default="${2:-}"
+                shift 2
+                ;;
+            --scope-no-default=*)
+                ci_static_scope_no_default_set=1
+                ci_static_scope_no_default="${1#--scope-no-default=}"
+                shift
+                ;;
             --active-units-file)
                 if [[ $# -lt 2 ]]; then
                     echo "--active-units-file requires a path argument." >&2
@@ -256,6 +290,10 @@ if [[ -n "$firewall_graph_json" && -z "$ci_build" && -z "$ci_shard" ]]; then
 fi
 if [[ -n "$ci_build" && -z "$archive_file" ]]; then
     echo "--ci-build requires --archive-file <path>." >&2
+    exit 2
+fi
+if [[ ( "$ci_static_scope_fault_set" -eq 1 || "$ci_static_scope_no_default_set" -eq 1 ) && -z "$ci_static" ]]; then
+    echo "--scope-fault and --scope-no-default require --ci-static." >&2
     exit 2
 fi
 if [[ -n "$evidence_dir" && -z "$ci_shard" && "$ci_lane" != "NoDefaultBackend" && "$ci_lane" != "FaultInjection" && "$ci_lane" != "ProductionRefusals" ]]; then
@@ -354,6 +392,20 @@ record_cargo_json_units() {
         rc=$?
         exit "$rc"
     fi
+}
+
+run_adapter_lib_tests_rc() {
+    if [[ -z "$active_units_file" ]]; then
+        step_tests_rc "cargo test (adapter crates)" cargo test --locked -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib
+        return $?
+    fi
+    local build_rc=0
+    record_cargo_json_units_rc "build and record active Cargo units (adapter crates)" \
+        cargo test --locked --no-run --message-format=json-render-diagnostics -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib || build_rc=$?
+    if [[ "$build_rc" -ne 0 ]]; then
+        return "$build_rc"
+    fi
+    step_tests_rc "cargo test (adapter crates)" cargo test --locked -p pqvcs-e5-test-adapter -p pqvcs-feature-qualification-adapter --lib
 }
 
 # Swatinem/rust-cache removes config.json from sparse registry indices.
@@ -773,11 +825,16 @@ if [[ -n "${CI:-}" ]]; then
     fi
 fi
 
+ci_archive_exclude_args=(
+    --exclude pqvcs-e5-test-adapter
+    --exclude pqvcs-feature-qualification-adapter
+)
+
 generate_precomputed_test_list() {
     local out_path="$1"
     local tmp_path="${out_path}.tmp.$$"
     mkdir -p "$(dirname "$out_path")"
-    if cargo nextest list --locked --workspace ${feature_args[@]+"${feature_args[@]}"} --run-ignored all -E 'default()' --message-format json > "$tmp_path"; then
+    if cargo nextest list --locked --workspace "${ci_archive_exclude_args[@]}" ${feature_args[@]+"${feature_args[@]}"} --run-ignored all -E 'default()' --message-format json > "$tmp_path"; then
         mv "$tmp_path" "$out_path"
     else
         rm -f "$tmp_path"
@@ -812,12 +869,12 @@ if [[ -n "$ci_build" ]]; then
         run_bg_step "$ci_build_tmp/firewall_graph" "$python" scripts/generate-firewall-graph.py --output "$firewall_graph_json" &
         firewall_graph_pid=$!
     fi
-    step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace ${feature_args[@]+"${feature_args[@]}"}
+    step "cargo nextest archive" cargo nextest archive --archive-file "$archive_file" --zstd-level 1 --locked --workspace "${ci_archive_exclude_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
     if [[ -n "$test_list_json" ]]; then
         step "cargo nextest list (precomputed default-workspace)" generate_precomputed_test_list "$test_list_json"
     fi
     if [[ -n "$active_units_file" ]]; then
-        record_cargo_json_units "record active Cargo units (workspace)" cargo test --locked --no-run --message-format=json-render-diagnostics --workspace ${feature_args[@]+"${feature_args[@]}"}
+        record_cargo_json_units "record active Cargo units (workspace)" cargo test --locked --no-run --message-format=json-render-diagnostics --workspace "${ci_archive_exclude_args[@]}" ${feature_args[@]+"${feature_args[@]}"}
     fi
     step "cargo test --doc" run_doctests
     if [[ -n "$active_units_file" ]]; then
@@ -927,10 +984,18 @@ if [[ -n "$ci_static" ]]; then
     # Extend these target lists if new fault-injection or interim-backend
     # binaries, crates, or integration tests are added.
     if [[ "$fg_rc" -eq 0 ]]; then
-        record_cargo_json_units_rc "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+        if [[ "$ci_static_scope_fault" != "false" ]]; then
+            record_cargo_json_units_rc "cargo clippy (fault-injection)" cargo clippy --locked -p pqvcs-cli-wc -p pqvcs-cli-git -p pqvcs-cli --lib --test fault_integration --features fault-injection ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+        else
+            printf '\033[36m==> cargo clippy (fault-injection) (skipped; outside fault closure)\033[0m\n'
+        fi
     fi
     if [[ "$fg_rc" -eq 0 ]]; then
-        record_cargo_json_units_rc "cargo clippy (no default features)" cargo clippy --locked "${interim[@]}" --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+        if [[ "$ci_static_scope_no_default" != "false" ]]; then
+            record_cargo_json_units_rc "cargo clippy (no default features)" cargo clippy --locked "${interim[@]}" --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration ${clippy_message_format_args[@]+"${clippy_message_format_args[@]}"} -- -D warnings || fg_rc=$?
+        else
+            printf '\033[36m==> cargo clippy (no default features) (skipped; outside no_default closure)\033[0m\n'
+        fi
     fi
 
     onramp_launched=0
@@ -956,6 +1021,10 @@ if [[ -n "$ci_static" ]]; then
             pid_onramp_strict=$!
             onramp_launched=1
         fi
+    fi
+
+    if [[ "$fg_rc" -eq 0 ]]; then
+        run_adapter_lib_tests_rc || fg_rc=$?
     fi
 
     wait "$pid_a" || true
