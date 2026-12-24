@@ -13,7 +13,9 @@ use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_keystore::KeyStore;
 
-use crate::cli_git_colocate::{git_ok, ord_command};
+use crate::cli_git_colocate::git_ok;
+#[cfg(unix)]
+use crate::cli_git_colocate::ord_command;
 use crate::common::git::{colocated_repo, colocated_with_save_repo};
 use crate::common::{binary, shared_keys, OrdHarness};
 use crate::git_common::{append_git_config, init_git, isolate_git, RepoTemplate};
