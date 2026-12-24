@@ -1,4 +1,4 @@
-"""Live-region and ARIA-state verification helpers for prototype pages."""
+"""Live-region and ARIA state verification helpers for the prototype suite."""
 
 from __future__ import annotations
 
