@@ -48,7 +48,13 @@ ASSET_FILES = (
     "README.md",
 )
 HOME_WORKBENCH_FILES = ("Home.html", "home-fixtures.js", "home-workbench.js")
-LIVE_ANNOUNCER_PAGES = ("Home.html", "HowItWorks.html", "TryIt.html", "index.html")
+LIVE_ANNOUNCER_PAGES = (
+    "Home.html",
+    "HowItWorks.html",
+    "TryIt.html",
+    "index.html",
+    "action-log-workbench/index.html",
+)
 WALKTHROUGH_PAGES = (
     "Home.html",
     "HowItWorks.html",
@@ -601,10 +607,37 @@ def audit() -> dict[str, object]:
         a11y_errors.append("missing #sync-rail-feedback element in index.html")
     else:
         sync_tag = sync_feedback_match.group(0)
-        if 'role="status"' not in sync_tag or 'aria-live="polite"' not in sync_tag:
+        if 'aria-live=' in sync_tag or 'role="status"' in sync_tag:
             a11y_errors.append(
-                'index.html #sync-rail-feedback must include role="status" and aria-live="polite"'
+                "index.html #sync-rail-feedback must route speech via OrdLiveAnnouncer without inline aria-live or role=\"status\""
             )
+
+    for feedback_id in (
+        "resolver-save-feedback",
+        "proof-verify-feedback",
+        "log-undo-feedback",
+    ):
+        fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', html_text)
+        if not fb_match:
+            a11y_errors.append(f"missing #{feedback_id} element in index.html")
+        elif "aria-live=" in fb_match.group(0) or 'role="status"' in fb_match.group(0):
+            a11y_errors.append(
+                f'index.html #{feedback_id} must not declare inline aria-live or role="status"'
+            )
+
+    action_log_html_path = PROTOTYPE_DIR / "action-log-workbench" / "index.html"
+    if action_log_html_path.exists():
+        action_log_text = action_log_html_path.read_text(encoding="utf-8")
+        for feedback_id in ("undo-feedback", "proof-run-status"):
+            fb_match = re.search(rf'<[^>]*\bid="{feedback_id}"[^>]*>', action_log_text)
+            if not fb_match:
+                a11y_errors.append(
+                    f"missing #{feedback_id} element in action-log-workbench/index.html"
+                )
+            elif "aria-live=" in fb_match.group(0) or 'role="status"' in fb_match.group(0):
+                a11y_errors.append(
+                    f'action-log-workbench/index.html #{feedback_id} must not declare inline aria-live or role="status"'
+                )
 
     announcer_path = PROTOTYPE_DIR / "live-announcer.js"
     if announcer_path.exists():

@@ -536,7 +536,28 @@ if [ "$needs_rust" = "false" ]; then
         # shellcheck source=scripts/cargo-env.sh
         . "$repo_root/scripts/cargo-env.sh"
 
-        step "locked dependency qualification and build firewall" without_hook_git_environment_command "$python_bin" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- .
+        deps_metadata_json=""
+        cleanup_deps_metadata() {
+            if [ -n "${deps_metadata_json:-}" ]; then
+                "$python_bin" -c 'import os, sys; p = sys.argv[1]; os.path.exists(p) and os.unlink(p)' "$deps_metadata_json" 2>/dev/null || rm -f "$deps_metadata_json" 2>/dev/null || true
+                deps_metadata_json=""
+            fi
+        }
+        generate_deps_cargo_metadata() {
+            _out_path="$1"
+            if without_hook_git_environment_command "$python_bin" cargo metadata --locked --format-version 1 --all-features --offline > "$_out_path" 2>/dev/null; then
+                return 0
+            fi
+            without_hook_git_environment_command "$python_bin" cargo metadata --locked --format-version 1 --all-features > "$_out_path"
+        }
+
+        deps_metadata_json="$("$python_bin" -c 'import tempfile; f = tempfile.NamedTemporaryFile(prefix="ord-pre-push-metadata-", suffix=".json", delete=False); f.close(); print(f.name)' | tr -d '\r')"
+        trap cleanup_deps_metadata EXIT
+        trap 'cleanup_deps_metadata; exit 130' INT
+        trap 'cleanup_deps_metadata; exit 143' TERM
+
+        step "cargo metadata (shared dependency graph)" generate_deps_cargo_metadata "$deps_metadata_json"
+        step "locked dependency qualification and build firewall" without_hook_git_environment_command "$python_bin" cargo run -q --locked -p pqvcs-build-firewall --no-default-features -- --metadata-path "$deps_metadata_json" .
 
         if ! command -v cargo-deny >/dev/null 2>&1; then
             printf 'FAILED [pre-push]: cargo-deny is required for dependency policy checks but was not found on PATH.\n' >&2
@@ -545,7 +566,7 @@ if [ "$needs_rust" = "false" ]; then
             exit 1
         fi
 
-        step "cargo deny check" without_hook_git_environment_command "$python_bin" cargo deny --locked --all-features check
+        step "cargo deny check" without_hook_git_environment_command "$python_bin" cargo deny --metadata-path "$deps_metadata_json" --locked --all-features check
     fi
     printf '==> [pre-push] no Rust files changed; skipping full check suite\n'
     exit 0

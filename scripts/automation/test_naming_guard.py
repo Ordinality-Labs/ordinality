@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -146,16 +148,38 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
         *args: str,
         env_overrides: dict[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        env = os.environ.copy()
-        env.pop("GIT_INDEX_FILE", None)
-        if env_overrides:
-            env.update(env_overrides)
-        return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
-            cwd=self.repo,
-            env=env,
-            capture_output=True,
-            text=True,
+        stdout_buf = io.StringIO()
+        stderr_buf = io.StringIO()
+        old_cwd = os.getcwd()
+        old_env = os.environ.copy()
+        try:
+            os.chdir(self.repo)
+            os.environ.pop("GIT_INDEX_FILE", None)
+            if env_overrides:
+                os.environ.update(env_overrides)
+            with (
+                contextlib.redirect_stdout(stdout_buf),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                try:
+                    returncode = NG.main(list(args))
+                except SystemExit as exc:
+                    if isinstance(exc.code, int):
+                        returncode = exc.code
+                    elif exc.code is None:
+                        returncode = 0
+                    else:
+                        stderr_buf.write(f"{exc.code}\n")
+                        returncode = 1
+        finally:
+            os.chdir(old_cwd)
+            os.environ.clear()
+            os.environ.update(old_env)
+        return subprocess.CompletedProcess(
+            args=[sys.executable, str(SCRIPT), *args],
+            returncode=returncode,
+            stdout=stdout_buf.getvalue(),
+            stderr=stderr_buf.getvalue(),
         )
 
     def commit_file(self, rel_path: str, content: str, message: str) -> None:
@@ -425,6 +449,20 @@ class NamingGuardRepoIntegrationTest(unittest.TestCase):
             self.run_guard("--rev-range", "HEAD~1..HEAD", "--update-baseline").returncode, 0
         )
         self.assertNotEqual(self.run_guard("--strict-baseline", "--update-baseline").returncode, 0)
+
+    def test_cli_subprocess_smoke(self) -> None:
+        self.commit_file("README.md", "clean .ord repo\n", "initial")
+        env = os.environ.copy()
+        env.pop("GIT_INDEX_FILE", None)
+        res = subprocess.run(
+            [sys.executable, str(SCRIPT)],
+            cwd=self.repo,
+            env=env,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("Naming guard passed (1 tracked files checked).", res.stdout)
 
 
 @unittest.skipUnless(
