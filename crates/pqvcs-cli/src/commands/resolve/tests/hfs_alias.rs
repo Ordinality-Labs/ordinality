@@ -100,6 +100,7 @@ fn resolve_mark_resolved_rejects_hfs_repository_aliases_in_conflict_dir() {
             tool: None,
             all: false,
             force: false,
+            json: false,
             paths: vec![PathBuf::from("dir")],
         };
         let err = resolve(&args, &ctx).expect_err(&format!(
