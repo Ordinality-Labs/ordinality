@@ -174,7 +174,7 @@ def _verify_overlay_focus_and_clearance(browser, port: int, screenshots_dir: Pat
     for width, height in ((1280, 720), (1280, 500)):
         label = f"{width}x{height}"
         page = browser.new_page(viewport={"width": width, "height": height})
-        page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
+        page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
 
         # 1. ARIA wiring and DOM order
         assert page.locator("#toggle-cli-btn").get_attribute("aria-controls") == "cli-drawer"
@@ -213,8 +213,8 @@ def _verify_overlay_focus_and_clearance(browser, port: int, screenshots_dir: Pat
         assert page.evaluate("document.documentElement.classList.contains('cli-drawer-open')")
         _assert_active_focus_ring(page, "close-cli-btn", f"{label} open cli-drawer")
 
-        # Tab from #toggle-settings-btn reaches #cli-drawer controls (#cli-filter-btn) in 1 Tab stop (adjacent DOM order)
-        page.locator("#toggle-settings-btn").focus()
+        # Verify last header focusable -> Tab reaches #cli-drawer controls (#cli-filter-btn) in 1 Tab stop (adjacent DOM order)
+        page.locator(".header-doc-links a").last.focus()
         page.keyboard.press("Tab")
         _assert_active_focus_ring(page, "cli-filter-btn", f"{label} 1-Tab from header to cli-drawer")
 
@@ -352,8 +352,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
             )
             page.on("pageerror", lambda err: page_errors.append(str(err)))
 
-            # 1. Conflict Resolver (index.html) topbar focus rings and 3-way .diff-code panes
-            page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
+            # 1. Conflict Resolver (index.html#conflict-resolver) topbar focus rings and 3-way .diff-code panes
+            page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
 
             overflow = page.evaluate(
                 "document.documentElement.scrollWidth > document.documentElement.clientWidth"
@@ -390,8 +390,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
                 f"Expected 2px solid focus ring on .skip-link, got {skip_focus}"
             )
 
-            # Verify subsequent Tabs reach topbar controls with visible 2px #2151DA outline
-            topbar_count = page.locator(".topbar a, .topbar button").count()
+            # Verify subsequent Tabs reach visible topbar controls with visible 2px #2151DA outline
+            topbar_count = page.locator(".topbar a:visible, .topbar button:visible, .topbar select:visible, .topbar input:visible, .topbar summary:visible").count()
             assert topbar_count >= 2, f"Expected topbar controls in index.html, found {topbar_count}"
             for i in range(topbar_count):
                 page.keyboard.press("Tab")
@@ -649,7 +649,8 @@ def run_verification(screenshots_dir: Path | None) -> None:
             )
 
             # Reset page to fresh state before continuing remaining baseline checks
-            page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load")
+            page.goto(f"http://127.0.0.1:{port}/index.html#conflict-resolver", wait_until="load")
+            page.reload(wait_until="load")
 
             # 1b. Verify resolved hunk editors are native <textarea> elements with aria-labelledby
             assert page.locator('#resolved-hunks-container [contenteditable="true"]').count() == 0, (
