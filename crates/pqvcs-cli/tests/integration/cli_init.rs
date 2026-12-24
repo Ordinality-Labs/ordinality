@@ -175,7 +175,7 @@ fn a_key_failure_leaves_no_ord_or_temporary_directory() {
 }
 
 #[test]
-fn init_refuses_a_ord_dir_that_is_not_a_repository() {
+fn init_refuses_an_ord_dir_that_is_not_a_repository() {
     let ord = OrdHarness::new("init-existing-dir");
     fs::create_dir(ord.work().join(".ord")).unwrap();
     fs::write(ord.work().join(".ord/keep"), b"keep").unwrap();

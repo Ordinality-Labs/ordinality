@@ -35,6 +35,8 @@ fn sample() -> Config {
         pre_save_hook: None,
         allow_tracked_pre_save_hook: false,
         git_pre_commit_hook: false,
+        git_hooks: false,
+        git_pre_push_hook: false,
     }
 }
 
@@ -291,7 +293,7 @@ fn lock_wait_defaults_to_30_seconds_and_the_test_variable_shortens_it() {
 }
 
 #[test]
-fn a_ord_dir_created_before_the_rename_leaves_no_temporary_directory() {
+fn an_ord_dir_created_before_the_rename_leaves_no_temporary_directory() {
     let dir = TestDir::new();
     let rival = dir.0.join(".ord");
     let r = Repo::init_with(&dir.0, HashAlgorithm::Sha384, Profile::Default, || {

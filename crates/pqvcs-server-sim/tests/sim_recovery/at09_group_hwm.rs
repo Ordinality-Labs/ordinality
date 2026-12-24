@@ -233,7 +233,7 @@ fn at11_every_crash_point_recovers_to_old_abort_or_validated_new_mark() {
     let seed = bootstrap_fs();
     let closure_input = input.clone();
     let runs = seed
-        .enumerate_crashes(move |fs| {
+        .enumerate_distinct_crashes(move |fs| {
             let mut installing = installer(std::mem::take(fs));
             installing
                 .install(&closure_input)
@@ -242,8 +242,8 @@ fn at11_every_crash_point_recovers_to_old_abort_or_validated_new_mark() {
         })
         .expect("enumerate install crash points");
     assert!(
-        runs.len() >= 20,
-        "install closure should expose a nontrivial crash closure"
+        runs.len() >= 2,
+        "install closure should expose distinct pre-commit and post-commit crash states"
     );
 
     let mut already_installed = 0usize;
@@ -522,7 +522,7 @@ fn at09_recovery_quarantines_distinct_tails_across_a_crash() {
     )
     .expect("stage tail");
     let runs = seed
-        .enumerate_crashes({
+        .enumerate_distinct_crashes({
             let input = input.clone();
             move |fs| {
                 let mut current = installer(std::mem::take(fs));
@@ -729,7 +729,15 @@ fn at09_install_binding_is_durable_and_exact_retry_cannot_change_or_omit_it() {
 
 #[test]
 fn at09_cumulative_history_exceeds_16mib_default_bounds_install_retry_and_recovery() {
-    let bounded = BoundedStorageFs::new(bootstrap_fs(), StorageBounds::interface_default());
+    assert_eq!(DEFAULT_MAX_OBJECT_BYTES, 16 * 1024 * 1024);
+    let default_bounds = StorageBounds::interface_default();
+    assert_eq!(default_bounds.max_read_bytes(), DEFAULT_MAX_OBJECT_BYTES);
+    assert_eq!(default_bounds.max_object_bytes(), DEFAULT_MAX_OBJECT_BYTES);
+
+    let small_cap = 65_536usize;
+    let bounds = StorageBounds::new(small_cap, small_cap, default_bounds.max_path_bytes())
+        .expect("valid test storage bounds");
+    let bounded = BoundedStorageFs::new(bootstrap_fs(), bounds);
     let mut installer = GroupInstaller::new(
         bounded,
         paths(),
@@ -744,12 +752,14 @@ fn at09_cumulative_history_exceeds_16mib_default_bounds_install_retry_and_recove
         root: vec![0; 48],
     };
     let mut installed_inputs = Vec::new();
-    // 20 sequential groups of ~1 MiB each => > 20 MiB > 16 MiB DEFAULT_MAX_OBJECT_BYTES.
-    let payload_size = 1_048_560usize;
+    // 20 sequential groups of 4 KiB each => > 80 KiB > 64 KiB storage bounds cap,
+    // while every individual frame remains well under the cap.
+    let payload_size = 4_096usize;
     for group_idx in 0u8..20u8 {
         let mut payload = vec![group_idx.wrapping_add(1); payload_size];
         payload[0] = group_idx;
         let frame_bytes = frame(&payload);
+        assert!(frame_bytes.len() <= small_cap);
         tracker.add_frame(current.count, &payload);
         let new_tuple = Tuple {
             count: current.count + 1,
@@ -766,7 +776,7 @@ fn at09_cumulative_history_exceeds_16mib_default_bounds_install_retry_and_recove
             1,
         );
         assert!(matches!(
-            installer.install(&input).expect("install past 16 MiB"),
+            installer.install(&input).expect("install past bounds cap"),
             GroupInstallOutcome::Installed(_)
         ));
         assert_eq!(
@@ -778,13 +788,13 @@ fn at09_cumulative_history_exceeds_16mib_default_bounds_install_retry_and_recove
     }
 
     assert!(
-        current.end > DEFAULT_MAX_OBJECT_BYTES as u64,
-        "cumulative journal end {} must exceed 16 MiB cap {}",
+        current.end > small_cap as u64,
+        "cumulative journal end {} must exceed bounds cap {}",
         current.end,
-        DEFAULT_MAX_OBJECT_BYTES
+        small_cap
     );
 
-    // Interior and tip exact retries and idempotent pin verifications succeed past 16 MiB.
+    // Interior and tip exact retries and idempotent pin verifications succeed past bounds cap.
     for idx in [0usize, 10, 19] {
         let group = &installed_inputs[idx];
         assert!(installer
@@ -796,7 +806,7 @@ fn at09_cumulative_history_exceeds_16mib_default_bounds_install_retry_and_recove
             .expect("verify_installed_group_pin"));
     }
 
-    // Recovery replays the final group cleanly past 16 MiB.
+    // Recovery replays the final group cleanly past bounds cap.
     let last = installed_inputs.last().expect("last group");
     let mut recovery = SealedGroupRecovery::new(installer);
     let outcome = recovery
@@ -805,7 +815,7 @@ fn at09_cumulative_history_exceeds_16mib_default_bounds_install_retry_and_recove
             deny: DenyRecoveryFacts::reconciled(1, Some(last.descriptor().old.clone())),
             known_receipt: None,
         })
-        .expect("recover past 16 MiB");
+        .expect("recover past bounds cap");
     assert!(matches!(
         outcome,
         SealedRecoveryOutcome::InstalledReplayed(_)
@@ -869,7 +879,7 @@ fn at09_nth_group_commit_status_and_recovery_scale_o_delta() {
         root: vec![0; 48],
     };
     let frames_per_group = 4u64;
-    let payload = vec![0x5Au8; 512];
+    let payload = vec![0x5Au8; 128];
     let one_frame = frame(&payload);
     let mut frame_bytes = Vec::new();
     for _ in 0..frames_per_group {

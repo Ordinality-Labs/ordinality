@@ -317,6 +317,8 @@ pub(crate) fn type_name(t: u64) -> String {
         op_type::MERGE => "merge",
         op_type::DUPLICATE => "duplicate",
         op_type::TAG => "tag",
+        op_type::OP_RESTORE => "op restore",
+        op_type::UNDO_SELECTIVE => "undo selective",
         other => return format!("type {other}"),
     }
     .to_owned()
@@ -861,7 +863,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
         query: &RevisionQuery<'_>,
     ) -> Result<String, CliError> {
         let want_details = query.stat || query.name_status || query.patch;
-        let mut tree_cache = TreeCache::new(self.repo.store());
+        let mut tree_cache = TreeCache::new(self.store);
         let mut details_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         let style = self.presentation.style();
         if want_details {
@@ -898,7 +900,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
             }
         }
 
-        let conflict_by_rev = collect_conflicts(self.store, ordered, changes);
+        let conflict_by_rev = collect_conflicts(&mut tree_cache, ordered, changes);
         let change_id_strings: HashMap<&ObjectId, String> = ordered
             .iter()
             .filter_map(|id| changes.get(id).map(|c| (id, c.id.render())))
@@ -1407,7 +1409,7 @@ impl<'a, S: ObjectStore> Listing<'a, S> {
 
     /// The workload ID of the Delegation `op` names, read from the run's
     /// `delegation` file, if that file is the one `op` names.
-    pub(super) fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
+    pub(crate) fn workload(&mut self, op: &IndexedOp, run: &[u8]) -> Option<Vec<u8>> {
         if let Some(known) = self.workloads.get(run) {
             return known.clone();
         }
