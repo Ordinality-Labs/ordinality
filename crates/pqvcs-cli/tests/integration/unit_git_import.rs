@@ -1,6 +1,7 @@
 //! Public-API `git::import` unit tests relocated from `src/git/import.rs`.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::Write;
 use std::process::Command;
@@ -68,19 +69,37 @@ fn git(root: &std::path::Path, args: &[&str]) -> Vec<u8> {
 }
 
 fn git_stdin(root: &std::path::Path, args: &[&str], input: &[u8]) -> Vec<u8> {
-    let mut command = Command::new("git");
+    let mut command = Command::new(crate::common::git::git_executable());
     apply_to_command(&mut command);
     let mut child = command
         .current_dir(root)
         .args(args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.as_mut().unwrap().write_all(input).unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "git {args:?}: {out:?}");
     out.stdout
+}
+
+fn read_head_oid(root: &std::path::Path) -> String {
+    let git_dir = root.join(".git");
+    if let Ok(head) = fs::read_to_string(git_dir.join("HEAD")) {
+        if let Some(ref_path) = head.trim().strip_prefix("ref: ") {
+            if let Ok(oid) = fs::read_to_string(git_dir.join(ref_path)) {
+                let oid = oid.trim();
+                if (oid.len() == 40 || oid.len() == 64)
+                    && oid.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return oid.to_owned();
+                }
+            }
+        }
+    }
+    text(&git(root, &["rev-parse", "HEAD"]))
 }
 
 fn commit_empty(f: &Fixture, message: &str) -> String {
@@ -96,7 +115,7 @@ fn commit_empty(f: &Fixture, message: &str) -> String {
             message,
         ],
     );
-    text(&git(&root, &["rev-parse", "HEAD"]))
+    read_head_oid(&root)
 }
 
 fn import_now(f: &mut Fixture) {
@@ -236,13 +255,17 @@ fn save_repo_side_preserving_branches(f: &mut Fixture, tag: u8) -> ObjectId {
     tip
 }
 
+fn commit_with_tree(root: &std::path::Path, tree: &str, parent: &str, message: &str) -> String {
+    text(&git(
+        root,
+        &["commit-tree", tree, "-p", parent, "-m", message],
+    ))
+}
+
 fn commit_tree(f: &Fixture, parent: &str, message: &str) -> String {
     let root = root(f);
     let tree = text(&git(&root, &["rev-parse", &format!("{parent}^{{tree}}")]));
-    text(&git(
-        &root,
-        &["commit-tree", &tree, "-p", parent, "-m", message],
-    ))
+    commit_with_tree(&root, &tree, parent, message)
 }
 
 fn branch_revision(f: &Fixture, branch: &[u8]) -> ObjectId {
@@ -259,10 +282,16 @@ fn mapped_git(f: &Fixture, revision: &ObjectId) -> String {
     hex::encode(mapping.git_for_revision(revision).unwrap().bytes())
 }
 
+fn init_git_at(root: &std::path::Path) {
+    git(root, &["init", "--template=", "-q", "-b", "main"]);
+    crate::common::git::append_git_config_at(
+        root,
+        "\n[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n",
+    );
+}
+
 fn init_git(f: &Fixture) {
-    let root = root(f);
-    git(&root, &["init", "-q"]);
-    git(&root, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    init_git_at(&root(f));
 }
 
 #[test]
@@ -270,10 +299,11 @@ fn colocation_imports_a_tip_at_another_tips_parent() {
     let (mut f, _env) = start_repo("tip-at-parent");
     let root = root(&f);
     let parent = commit_empty(&f, "parent");
+    let tree = text(&git(&root, &["rev-parse", &format!("{parent}^{{tree}}")]));
     // The walk visits roots in sorted order; make the child sort first so
     // it reaches `release`'s tip as an ancestor before `release` itself.
     let child = (0..)
-        .map(|n| commit_tree(&f, &parent, &format!("child {n}")))
+        .map(|n| commit_with_tree(&root, &tree, &parent, &format!("child {n}")))
         .find(|child| *child < parent)
         .unwrap();
     git(&root, &["update-ref", "refs/heads/main", &child]);
@@ -294,7 +324,7 @@ fn shallow_fetch_imports_up_to_the_declared_boundary() {
     let root = root(&f);
     let source = root.join("source");
     fs::create_dir(&source).unwrap();
-    git(&source, &["init", "-q", "-b", "main"]);
+    init_git_at(&source);
     let commit = |message: &str| {
         git(
             &source,
@@ -307,7 +337,7 @@ fn shallow_fetch_imports_up_to_the_declared_boundary() {
                 message,
             ],
         );
-        text(&git(&source, &["rev-parse", "HEAD"]))
+        read_head_oid(&source)
     };
     commit("s1");
     let first = commit("s2");
@@ -779,16 +809,11 @@ fn deleting_the_only_park_does_not_hide_drift_to_its_commit() {
     // overwhelmingly likely to leave at least one of them after `main`.
     // A single park makes the old failure depend entirely on HashSet's
     // randomized iteration order.
+    let mut create_refs = String::new();
     for n in 2..=64 {
-        git(
-            &root,
-            &[
-                "update-ref",
-                &format!("refs/ord/parked/main/{n}"),
-                &git_side,
-            ],
-        );
+        writeln!(create_refs, "update refs/ord/parked/main/{n} {git_side}").unwrap();
     }
+    git_stdin(&root, &["update-ref", "--stdin"], create_refs.as_bytes());
     import_now(&mut f);
     let mapping = pqvcs_cli::git::mapping::load(&f.repo, &f.idx).unwrap();
     pqvcs_cli::git::sync::export(&f.repo, &mut f.idx, f.device, &mapping).unwrap();
@@ -799,12 +824,11 @@ fn deleting_the_only_park_does_not_hide_drift_to_its_commit() {
 
     save_repo_side_preserving_branches(&mut f, 52);
     git(&root, &["update-ref", "refs/heads/main", &git_side]);
+    let mut delete_refs = String::new();
     for n in 1..=64 {
-        git(
-            &root,
-            &["update-ref", "-d", &format!("refs/ord/parked/main/{n}")],
-        );
+        writeln!(delete_refs, "delete refs/ord/parked/main/{n}").unwrap();
     }
+    git_stdin(&root, &["update-ref", "--stdin"], delete_refs.as_bytes());
     import_now(&mut f);
 
     let view = current_view(&f);
