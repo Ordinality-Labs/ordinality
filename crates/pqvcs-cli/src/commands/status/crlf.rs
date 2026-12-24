@@ -2,6 +2,10 @@
 
 use std::io::{self, Read};
 
+use crate::git::attributes::Attributes;
+use crate::git::config::GitConfig;
+use crate::git::convert::{self, Cleaned};
+
 /// Fixed stack buffer size used when streaming files in `ord status`.
 const STREAM_BUF_SIZE: usize = 8192;
 
@@ -199,4 +203,27 @@ impl<R: Read, const N: usize> NormalizedStream<R, N> {
             }
         }
     }
+}
+
+/// Whether Git's clean conversion makes the before and after blobs equal.
+/// `None` means Git itself would have to run a filter, so no such claim is made.
+pub(super) fn clean_removes_difference(
+    attrs: &Attributes,
+    config: &GitConfig,
+    path: &[u8],
+    before: &[u8],
+    after: &[u8],
+) -> Option<bool> {
+    let path_attrs = attrs.for_path(path).ok()?;
+    let Cleaned::Bytes(before_clean) =
+        convert::clean(&path_attrs, config, before, Some(&[])).ok()?
+    else {
+        return None;
+    };
+    let parent = convert::needs_parent(&path_attrs, config, after).then_some(before);
+    let Cleaned::Bytes(after_clean) = convert::clean(&path_attrs, config, after, parent).ok()?
+    else {
+        return None;
+    };
+    Some(before_clean == after_clean)
 }
