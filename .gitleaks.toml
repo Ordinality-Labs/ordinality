@@ -140,6 +140,13 @@ paths = ['''^crates/pqvcs-cli/src/commands/bugreport\.rs$''']
 regexes = ['''^pqvcs/secretkey/v1/abc123$''']
 
 [[rules.allowlists]]
+description = "Allowlist historical synthetic init device key test literal in commit 16d02592"
+condition = "AND"
+commits = ["16d02592eb805e6811924df1c42aeb7674d37aa5"]
+paths = ['''^crates/pqvcs-cli/src/commands/init\.rs$''']
+regexes = ['''^0123456789ab$''']
+
+[[rules.allowlists]]
 description = "Allowlist historical synthetic DF-09 vector SHA-384 digests in commit 6bc4987"
 condition = "AND"
 commits = ["6bc4987b09bb3a62f8e873239b2af600fc5d4f44"]
