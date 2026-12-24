@@ -145,7 +145,7 @@ pub fn provenance(args: &ProvenanceArgs, ctx: &RunContext) -> Result<(), CliErro
         if is_json {
             warnings.push(warning);
         } else {
-            eprintln!("ord: warning: {warning}");
+            crate::helpers::write_warning(&warning);
         }
     }
     let idx = if is_json {

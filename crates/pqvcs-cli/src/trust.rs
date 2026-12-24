@@ -319,9 +319,9 @@ impl TrustStore {
         match Self::load_merged(Some(repo), global_store.as_ref()) {
             Ok(store) => store,
             Err(e) => {
-                eprintln!(
-                    "ord: warning: can't read the local trust store, so signer labels are not shown: {e}"
-                );
+                crate::helpers::write_warning(&format!(
+                    "can't read the local trust store, so signer labels are not shown: {e}"
+                ));
                 Self::default()
             }
         }
