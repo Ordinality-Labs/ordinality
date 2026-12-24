@@ -11,6 +11,7 @@ use pqvcs_wire::wire::WireErrorKind;
 use super::proof_output;
 use crate::error::CliError;
 use crate::json::Json;
+use crate::term::Style;
 
 pub(crate) fn detect_proof_version(bytes: &[u8]) -> ProofVersion {
     if bytes.starts_with(CHANGE_PROOF_TAG_V2) {
@@ -34,6 +35,7 @@ pub(crate) fn map_bundle_decode_error(
     evaluation_time: Option<u64>,
     version: ProofVersion,
     json: bool,
+    style: Style,
 ) -> CliError {
     match error {
         OfflineBundleError::IncompleteEvidence {
@@ -44,7 +46,13 @@ pub(crate) fn map_bundle_decode_error(
                 missing: BTreeSet::from([MissingDependency::CapsuleSection(11)]),
             };
             proof_output::verify_error(
-                proof_output::format_verify_incomplete(&incomplete, evaluation_time, version, json),
+                proof_output::format_verify_incomplete_styled(
+                    &incomplete,
+                    evaluation_time,
+                    version,
+                    json,
+                    style,
+                ),
                 2,
             )
         }
@@ -57,13 +65,14 @@ pub(crate) fn map_bundle_decode_error(
                 ("offset", Json::Number(offset as u64)),
             ]);
             proof_output::verify_error(
-                proof_output::format_verify_refusal(
+                proof_output::format_verify_refusal_styled(
                     &refusal,
                     None,
                     Some(cause),
                     evaluation_time,
                     version,
                     json,
+                    style,
                 ),
                 1,
             )
@@ -87,13 +96,14 @@ pub(crate) fn map_bundle_decode_error(
                 ("actual", Json::Number(actual)),
             ]);
             proof_output::verify_error(
-                proof_output::format_verify_refusal(
+                proof_output::format_verify_refusal_styled(
                     &refusal,
                     None,
                     Some(cause),
                     evaluation_time,
                     version,
                     json,
+                    style,
                 ),
                 1,
             )
@@ -119,13 +129,14 @@ pub(crate) fn map_bundle_decode_error(
                 ("offset", Json::Number(wire_err.offset as u64)),
             ]);
             proof_output::verify_error(
-                proof_output::format_verify_refusal(
+                proof_output::format_verify_refusal_styled(
                     &refusal,
                     None,
                     Some(cause),
                     evaluation_time,
                     version,
                     json,
+                    style,
                 ),
                 1,
             )
@@ -156,13 +167,14 @@ pub(crate) fn map_bundle_decode_error(
             }
             let cause = Json::Object(cause_fields);
             proof_output::verify_error(
-                proof_output::format_verify_refusal(
+                proof_output::format_verify_refusal_styled(
                     &refusal,
                     None,
                     Some(cause),
                     evaluation_time,
                     version,
                     json,
+                    style,
                 ),
                 1,
             )
@@ -176,13 +188,14 @@ pub(crate) fn map_bundle_decode_error(
                 ("detail", Json::text(detail)),
             ]);
             proof_output::verify_error(
-                proof_output::format_verify_refusal(
+                proof_output::format_verify_refusal_styled(
                     &refusal,
                     None,
                     Some(cause),
                     evaluation_time,
                     version,
                     json,
+                    style,
                 ),
                 1,
             )
@@ -194,13 +207,14 @@ pub(crate) fn map_bundle_decode_error(
                 ("code", Json::text(failure.code())),
             ]);
             proof_output::verify_error(
-                proof_output::format_verify_refusal(
+                proof_output::format_verify_refusal_styled(
                     &refusal,
                     None,
                     Some(cause),
                     evaluation_time,
                     version,
                     json,
+                    style,
                 ),
                 1,
             )
@@ -212,13 +226,14 @@ pub(crate) fn map_bundle_decode_error(
                 ("code", Json::text("ERR_STORAGE_CORRUPTED")),
             ]);
             proof_output::verify_error(
-                proof_output::format_verify_refusal(
+                proof_output::format_verify_refusal_styled(
                     &refusal,
                     None,
                     Some(cause),
                     evaluation_time,
                     version,
                     json,
+                    style,
                 ),
                 1,
             )
@@ -231,13 +246,14 @@ pub(crate) fn map_bundle_decode_error(
                 ("stage", Json::text(stage)),
             ]);
             proof_output::verify_error(
-                proof_output::format_verify_refusal(
+                proof_output::format_verify_refusal_styled(
                     &refusal,
                     None,
                     Some(cause),
                     evaluation_time,
                     version,
                     json,
+                    style,
                 ),
                 1,
             )

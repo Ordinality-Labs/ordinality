@@ -399,6 +399,18 @@ impl Attributes {
         Self::from_tree_cached_with_blobs(repo, cache, repo.store(), tree, cfg)
     }
 
+    /// Like [`Self::from_tree_cached`], reading `.gitattributes` blobs from
+    /// `blob_store` (for example an ephemeral `ScanOverlayStore`).
+    pub fn from_tree_cached_in(
+        repo: &Repo,
+        cache: &mut TreeCache<'_>,
+        blob_store: &dyn ObjectStore,
+        tree: &ObjectId,
+        cfg: &GitConfig,
+    ) -> Result<Self, CliError> {
+        Self::from_tree_cached_with_blobs(repo, cache, blob_store, tree, cfg)
+    }
+
     fn from_tree_cached_with_blobs(
         repo: &Repo,
         cache: &mut TreeCache<'_>,

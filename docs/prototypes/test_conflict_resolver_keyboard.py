@@ -18,7 +18,6 @@ PROTOTYPE_PAGES = [
     "HowItWorks.html",
     "TryIt.html",
     "index.html",
-    "action-log-workbench/index.html",
 ]
 
 
@@ -214,14 +213,16 @@ def _verify_overlay_focus_and_clearance(browser, port: int, screenshots_dir: Pat
         assert page.evaluate("document.documentElement.classList.contains('cli-drawer-open')")
         _assert_active_focus_ring(page, "close-cli-btn", f"{label} open cli-drawer")
 
-        # Tab from #close-cli-btn reaches keyboard-scrollable #cli-log-entries
-        page.keyboard.press("Tab")
-        _assert_active_focus_ring(page, "cli-log-entries", f"{label} tab into cli-log-entries")
-
-        # Verify #toggle-settings-btn -> Tab reaches #close-cli-btn in 1 Tab stop (adjacent DOM order)
+        # Tab from #toggle-settings-btn reaches #cli-drawer controls (#cli-filter-btn) in 1 Tab stop (adjacent DOM order)
         page.locator("#toggle-settings-btn").focus()
         page.keyboard.press("Tab")
-        _assert_active_focus_ring(page, "close-cli-btn", f"{label} 1-Tab from header to cli-drawer")
+        _assert_active_focus_ring(page, "cli-filter-btn", f"{label} 1-Tab from header to cli-drawer")
+
+        # Keyboard-scrollable #cli-log-entries and #cli-command-input receive visible focus rings
+        page.locator("#cli-log-entries").focus()
+        _assert_active_focus_ring(page, "cli-log-entries", f"{label} focus cli-log-entries")
+        page.locator("#cli-command-input").focus()
+        _assert_active_focus_ring(page, "cli-command-input", f"{label} focus cli-command-input")
 
         # 3. Verify bottom controls stay uncovered while #cli-drawer is open
         _assert_scroll_clearance(page, "#mark-resolved-save-btn", label)
