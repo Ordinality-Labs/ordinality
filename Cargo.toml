@@ -83,10 +83,12 @@ inherits = "release"
 lto = "thin"
 codegen-units = 1
 
-# Workspace dev builds keep debug assertions and overflow checks active while
-# keeping pqvcs-cli and pqvcs-build-firewall at opt-level = 0 for fast dev and
-# test builds, and compiling crypto and kernel hot-path crates at opt-level = 1
-# so integration subprocesses do not burn unoptimized debug CPU.
+# Workspace dev builds keep debug assertions and overflow checks active and
+# compile all workspace crates at opt-level = 0 for fast dev and test builds,
+# while hot external dependencies below remain optimized so integration and
+# property tests stay fast (set e.g.
+# CARGO_PROFILE_DEV_PACKAGE_PQVCS_KERNEL_OPT_LEVEL=1 for one-off optimized dev
+# builds).
 # Line-tables-only keeps file/line info for panic backtraces while skipping full
 # DWARF variable info; set CARGO_PROFILE_DEV_DEBUG=2 when attaching a debugger
 # to inspect locals.
@@ -98,15 +100,6 @@ codegen-units = 1
 debug = "line-tables-only"
 debug-assertions = true
 overflow-checks = true
-
-[profile.dev.package.pqvcs-kernel]
-opt-level = 1
-
-[profile.dev.package.pqvcs-keystore]
-opt-level = 1
-
-[profile.dev.package.pqvcs-sign]
-opt-level = 1
 
 # Test and check builds skip debuginfo for external crates and optimize only the
 # hot crypto, chunking, and checksum dependencies, including AWS-LC's C code.
