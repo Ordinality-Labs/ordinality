@@ -665,6 +665,7 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             "crates/pqvcs-kernel",
             "crates/pqvcs-keystore",
             "crates/pqvcs-wire",
+            "crates/pqvcs-wire-proofs",
             "crates/pqvcs-server-error",
         ):
             self.assertIn(crate_dir, text)

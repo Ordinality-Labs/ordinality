@@ -7,10 +7,10 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use pqvcs_wire::change_proof::{
+use pqvcs_wire_proofs::change_proof::{
     IncompleteProof, MissingDependency, PccRefusal, ProofDigests, ProofVersion, RefusalCode,
 };
-use pqvcs_wire::proof_composition::ProofDependency;
+use pqvcs_wire_proofs::proof_composition::ProofDependency;
 
 use crate::display::escape;
 use crate::error::CliError;
@@ -491,7 +491,7 @@ pub(crate) fn verify_error(output: String, exit_code: u8) -> CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pqvcs_wire::change_proof::RefusalCode;
+    use pqvcs_wire_proofs::change_proof::RefusalCode;
 
     #[test]
     fn create_refusal_formats_human_and_json_modes() {

@@ -7,15 +7,15 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
-use pqvcs_wire::change_proof::{
+use pqvcs_wire_proofs::change_proof::{
     evaluate_at_with_objects_and_witness, missing_dependencies, sha384, IncompleteProof,
     MissingDependency, PccRefusal, ProofVerdict, ProofVersion, RecordKind, RefusalCode,
     PCC_MAX_BYTES, W_PATHS,
 };
-use pqvcs_wire::offline_bundle::{
+use pqvcs_wire_proofs::offline_bundle::{
     read_change_proof_bundle, OfflineBundleBudget, OfflineBundleError, SliceBundleBytes,
 };
-use pqvcs_wire::protected_proof::{
+use pqvcs_wire_proofs::protected_proof::{
     AwsLcWitnessVerifiers, WitnessTrustAnchors, MAX_TRUST_ANCHORS_BYTES,
 };
 

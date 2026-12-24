@@ -1139,6 +1139,7 @@ fn is_production_scan_target(name: &str) -> bool {
             | "pqvcs-client"
             | "pqvcs-witness"
             | "pqvcs-wire"
+            | "pqvcs-wire-proofs"
     )
 }
 
@@ -1297,6 +1298,7 @@ fn check_server_core(metadata: &Metadata, sources: &[SourceFile]) -> Vec<Violati
         "pqvcs-server-proofs",
         "pqvcs-server-qualification",
         "pqvcs-wire",
+        "pqvcs-wire-proofs",
     ] {
         let Some(core) = workspace_package(metadata, crate_name) else {
             continue;
@@ -1985,6 +1987,7 @@ mod tests {
             "pqvcs-server-error",
             "pqvcs-server-qualification",
             "pqvcs-wire",
+            "pqvcs-wire-proofs",
         ] {
             let safe_root = SourceFile {
                 path: PathBuf::from(format!("/workspace/crates/{crate_name}/src/lib.rs")),
