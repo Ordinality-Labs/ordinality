@@ -681,6 +681,8 @@ class HarnessArtifactTests(unittest.TestCase):
     def test_documentation_freezes_required_contract_terms(self) -> None:
         text = DOC_PATH.read_text(encoding="utf-8")
         for required in (
+            "ord proof warrant",
+            "ord proof create --json --warrant <issued warrant_path>",
             "ERR_ACW_SCOPE",
             "zero-mutation",
             "network access actually removed",
@@ -737,6 +739,7 @@ class HarnessArtifactTests(unittest.TestCase):
             "1. Fresh repository and disposable key store: passed",
             "2. Positive in-scope agent change: passed",
             "3. Proof-producing save/sync flow: passed",
+            "Inside the same agent run: ord proof create --json --warrant <issued warrant_path>",
             "4. Fresh-process proof verification: passed",
             "5. Out-of-scope refusal with zero mutations: passed",
             "6. Copied-bundle verification with network unavailable: passed",
