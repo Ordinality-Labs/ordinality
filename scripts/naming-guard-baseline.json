@@ -28,7 +28,6 @@
     "crates/pqvcs-cli-git/src/git/import/tests.rs": 4,
     "crates/pqvcs-cli-git/src/git/index/lock.rs": 5,
     "crates/pqvcs-cli-git/src/git/index/tests.rs": 22,
-    "crates/pqvcs-cli-git/src/git/objects.rs": 1,
     "crates/pqvcs-cli-git/src/git/refs/tests.rs": 9,
     "crates/pqvcs-cli-wc/src/wc/checkout/tests.rs": 25,
     "crates/pqvcs-cli/src/commands/agent/backend_tests.rs": 1,
