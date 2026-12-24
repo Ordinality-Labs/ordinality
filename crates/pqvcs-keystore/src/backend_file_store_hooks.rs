@@ -616,3 +616,56 @@ fn invalid_durability_marker_triggers_full_barrier() {
         "{err:?}"
     );
 }
+
+/// `confirm_durability_for` reuses the already-loaded `KeyId` without
+/// re-reading the key file, skips directory flushes when confirmed, and still
+/// enforces `sync_dir_and_parents` barriers when unconfirmed or stale.
+#[cfg(unix)]
+#[test]
+fn confirm_durability_for_reuses_known_key_id_and_preserves_barriers() {
+    let t = TestDir::new("confirm-durability-for");
+    let dir = t.path().join("keys");
+    let store = KeyStore::file(&dir);
+    let entry = "device-key-strict";
+    let (created_pair, created) = store
+        .load_or_create_key_pair(entry, Profile::Strict)
+        .unwrap();
+    assert_eq!(created, Created::New);
+    let key_id = created_pair.key_id();
+    let marker_path = store.durability_marker_path(entry);
+    assert!(marker_path.is_file());
+
+    // Queue faults on both the keystore directory and its parent. Because the
+    // entry is already confirmed for `key_id`, neither fault should fire.
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    fail_next_dir_sync_for_test(t.path(), DirSyncFault::Flush);
+    store.confirm_durability_for(entry, key_id).unwrap();
+
+    // Removing the marker makes the entry unconfirmed, so `confirm_durability_for`
+    // must run `sync_dir_and_parents` and hit both queued faults before
+    // succeeding and rewriting the marker.
+    std::fs::remove_file(&marker_path).unwrap();
+    let err = store.confirm_durability_for(entry, key_id).unwrap_err();
+    assert!(
+        matches!(err, KeyStoreError::PublicationUncertain { .. }),
+        "{err:?}"
+    );
+    assert!(!marker_path.exists());
+    let err2 = store.confirm_durability_for(entry, key_id).unwrap_err();
+    assert!(
+        matches!(err2, KeyStoreError::PublicationUncertain { .. }),
+        "{err2:?}"
+    );
+    assert!(!marker_path.exists());
+    store.confirm_durability_for(entry, key_id).unwrap();
+    assert!(marker_path.is_file());
+
+    // Proves `confirm_durability_for` does not re-open or re-read the key file:
+    // even if the key file is absent, a valid marker matching `key_id` still
+    // confirms without touching the key entry or syncing directories.
+    std::fs::remove_file(store.path(entry)).unwrap();
+    fail_next_dir_sync_for_test(&dir, DirSyncFault::Flush);
+    store.confirm_durability_for(entry, key_id).unwrap();
+    // Clean up unused fault on this thread.
+    let _ = crate::file::sync_dir(&dir);
+}

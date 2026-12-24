@@ -25,7 +25,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
-use pqvcs_kernel::crypto::{KeyPair, Profile, SecretKey};
+use pqvcs_kernel::crypto::{KeyId, KeyPair, Profile, SecretKey};
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::error::{DAMAGED, NO_ATOMIC_CREATE, PERMISSIONS, WRONG_OWNER};
 use pqvcs_keystore::file::read_private_key_file;
@@ -336,7 +336,7 @@ fn laptop_key(
         .map_err(|e| store_error(e, &path, mode))?
     {
         Some(pair) => {
-            confirm_key_durability(&store, KEY_FILE_NAME)
+            confirm_key_durability(&store, KEY_FILE_NAME, pair.key_id())
                 .map_err(|e| store_error(e, &path, mode))?;
             (pair, Created::Existing)
         }
@@ -411,12 +411,20 @@ fn store_error(e: KeyStoreError, key_path: &Path, mode: OutputMode) -> ToolError
 }
 
 #[cfg(not(all(test, unix)))]
-fn confirm_key_durability(store: &KeyStore, entry: &str) -> Result<(), KeyStoreError> {
-    store.confirm_durability(entry)
+fn confirm_key_durability(
+    store: &KeyStore,
+    entry: &str,
+    key_id: KeyId,
+) -> Result<(), KeyStoreError> {
+    store.confirm_durability_for(entry, key_id)
 }
 
 #[cfg(all(test, unix))]
-fn confirm_key_durability(store: &KeyStore, entry: &str) -> Result<(), KeyStoreError> {
+fn confirm_key_durability(
+    store: &KeyStore,
+    entry: &str,
+    key_id: KeyId,
+) -> Result<(), KeyStoreError> {
     if tests::take_confirm_durability_fault(store.dir()) {
         return Err(KeyStoreError::PublicationUncertain {
             entry: entry.to_owned(),
@@ -424,7 +432,7 @@ fn confirm_key_durability(store: &KeyStore, entry: &str) -> Result<(), KeyStoreE
             source: io::Error::other("injected directory flush failure"),
         });
     }
-    store.confirm_durability(entry)
+    store.confirm_durability_for(entry, key_id)
 }
 
 #[cfg(all(test, unix))]
@@ -484,6 +492,36 @@ mod tests {
         let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
         assert_eq!(selected.pair.key_id(), created.key_id());
         assert!(marker_path.is_file());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_existing_laptop_key_with_stale_marker_reconfirms_with_loaded_key_id() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "pqvcs-sign-key-confirm-stale-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let store = KeyStore::file(&dir);
+        let (created, _) = store
+            .load_or_create(KEY_FILE_NAME, Profile::Strict)
+            .unwrap();
+        let marker_path = store.durability_marker_path(KEY_FILE_NAME);
+        let stale = "pqvcs-keystore-durable-v1\n\
+            0000000000000000000000000000000000000000000000000000000000000000\n";
+        fs::write(&marker_path, stale).unwrap();
+        fs::set_permissions(&marker_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+        let env = |name: &str| (name == KEY_DIR_VAR).then(|| dir.clone().into_os_string());
+        let selected = laptop_key(Profile::Strict, false, env, OutputMode::Human).unwrap();
+        assert_eq!(selected.pair.key_id(), created.key_id());
+        let updated = fs::read_to_string(&marker_path).unwrap();
+        assert!(
+            updated.contains(&hex::encode(created.key_id().as_bytes())),
+            "expected updated marker for loaded KeyId, got: {updated:?}"
+        );
         fs::remove_dir_all(&dir).unwrap();
     }
 }
