@@ -514,7 +514,7 @@ pub fn detect_git_hooks(repo_root: &Path) -> Vec<&'static str> {
         return Vec::new();
     };
     let hooks_dir = match git.read_hooks_path() {
-        Ok(GitHooksPath::Unset) => git.git_dir().join("hooks"),
+        Ok(GitHooksPath::Unset) => git.common_dir().join("hooks"),
         Ok(GitHooksPath::Disabled) | Err(_) => return Vec::new(),
         Ok(GitHooksPath::Custom(path)) => path,
     };
@@ -556,7 +556,7 @@ pub fn resolve_git_hook(repo_root: &Path, hook_name: &str) -> Result<Option<Path
     let git = Git::find(repo_root)
         .map_err(|unavailable| hook_failed(hook_name, &label, unavailable.0.to_owned()))?;
     let hooks_dir = match git.read_hooks_path()? {
-        GitHooksPath::Unset => git.git_dir().join("hooks"),
+        GitHooksPath::Unset => git.common_dir().join("hooks"),
         GitHooksPath::Disabled => return Ok(None),
         GitHooksPath::Custom(path) => path,
     };

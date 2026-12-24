@@ -791,7 +791,7 @@ impl<'a> Verify<'a> {
             };
 
             let mut changed = BTreeSet::new();
-            crate::ops::collect_operation_changed_paths(
+            pqvcs_cli_core::ops::collect_operation_changed_paths(
                 store,
                 &mut tree_cache,
                 Some(&before_view),
@@ -1168,6 +1168,7 @@ fn shape(op: &Op, position: usize) -> Result<(), String> {
         op_type::TAG => (1, CreatedCount::Exact(&[0]), None),
         op_type::OP_RESTORE => (2, CreatedCount::Exact(&[0]), None),
         op_type::UNDO_SELECTIVE => (2, CreatedCount::Exact(&[1]), None),
+        op_type::WORKSPACE => (1, CreatedCount::Exact(&[0, 1]), None),
         _ => return Err(format!("unknown operation type {t}")),
     };
     if (position == 0) != (t == op_type::INIT) {
