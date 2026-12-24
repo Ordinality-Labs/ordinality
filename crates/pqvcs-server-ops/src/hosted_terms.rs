@@ -17,10 +17,6 @@ use pqvcs_wire::sha384;
 
 /// Canonical external terms record tag.
 pub const EXTERNAL_TERMS_TAG: &[u8] = b"pqvcs/hosted-terms/v1\0";
-/// Schema identifier for external terms.
-pub const EXTERNAL_TERMS_SCHEMA_VERSION: &str = "pqvcs-hosted-terms/v1";
-/// Schema identifier for external approval packets.
-pub const EXTERNAL_APPROVAL_SCHEMA_VERSION: &str = "pqvcs-hosted-approval/v1";
 /// Canonical external approval record tag.
 pub const EXTERNAL_APPROVAL_TAG: &[u8] = b"pqvcs/hosted-approval/v1\0";
 /// Maximum bytes in a terms text field.
