@@ -3,15 +3,16 @@
 //!
 //! The command name is a proposal pending decision D5.
 
-use std::io::{self, Write};
-use std::path::PathBuf;
+use std::fmt::Write as _;
 
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand};
 
 use super::RunContext;
 use crate::error::CliError;
+use crate::json::{self, Json};
 use crate::rehearse::capped::DEFAULT_CAP_BYTES;
+use crate::rehearse::github;
 use crate::rehearse::inventory::{self, Request, DEFAULT_LIMIT, MAX_LIMIT};
 use crate::rehearse::pairs::{self, PairsRequest};
 use crate::rehearse::pairs_render;
@@ -26,6 +27,25 @@ pub enum RehearseCommand {
     /// Merge every candidate onto one base, then every pair, in memory.
     /// Writes nothing.
     Pairs(PairsArgs),
+    /// Inspect one GitHub pull request's metadata and diff via `gh` (read-only).
+    Pr(PrArgs),
+}
+
+/// Arguments of `ord rehearse pr`.
+#[derive(Debug, Args)]
+pub struct PrArgs {
+    /// Pull request number on GitHub.
+    #[arg(value_name = "NUMBER")]
+    pub number: u64,
+    /// GitHub repository (`OWNER/REPO`). Opt-in read-only `gh pr view`/`gh pr diff`.
+    #[arg(long, value_name = "OWNER/REPO")]
+    pub github: String,
+    /// Show only pull request metadata without fetching the unified diff.
+    #[arg(long)]
+    pub no_diff: bool,
+    /// Emit machine-readable JSON in the `ordinality.cli.v1` envelope.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments of `ord rehearse inventory`.
@@ -88,6 +108,62 @@ pub fn rehearse(command: &RehearseCommand, ctx: &RunContext) -> Result<(), CliEr
     match command {
         RehearseCommand::Inventory(args) => inventory(args, ctx),
         RehearseCommand::Pairs(args) => pairs(args, ctx),
+        RehearseCommand::Pr(args) => pr(args, ctx),
+    }
+}
+
+fn pr(args: &PrArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let view = github::view(&args.github, args.number)?;
+    let diff = if args.no_diff {
+        None
+    } else {
+        Some(github::diff(&args.github, args.number)?)
+    };
+
+    if args.json {
+        let data = Json::Object(vec![
+            ("repo", Json::text(&args.github)),
+            ("number", Json::Number(view.number)),
+            ("title", Json::text(&view.title)),
+            ("state", Json::text(&view.state)),
+            ("author", Json::text(&view.author)),
+            ("base_ref", Json::text(&view.base_ref)),
+            ("head_ref", Json::text(&view.head_ref)),
+            ("head_oid", Json::text(&view.head_oid)),
+            ("url", Json::text(&view.url)),
+            ("body", Json::text(&view.body)),
+            ("diff", diff.as_deref().map_or(Json::Null, Json::text)),
+        ]);
+        crate::term::print_direct(&json::success("rehearse pr", data))
+    } else {
+        let mut out = String::new();
+        let _ = writeln!(out, "PR #{}: {}", view.number, view.title);
+        let _ = writeln!(out, "Repo:   {}", args.github);
+        let _ = writeln!(out, "State:  {}", view.state);
+        if !view.author.is_empty() {
+            let _ = writeln!(out, "Author: {}", view.author);
+        }
+        let _ = writeln!(out, "Refs:   {} <- {}", view.base_ref, view.head_ref);
+        if !view.head_oid.is_empty() {
+            let _ = writeln!(out, "Head:   {}", view.head_oid);
+        }
+        if !view.url.is_empty() {
+            let _ = writeln!(out, "URL:    {}", view.url);
+        }
+        if !view.body.trim().is_empty() {
+            let _ = writeln!(out);
+            let _ = writeln!(out, "{}", view.body.trim_end());
+        }
+        if let Some(ref patch) = diff {
+            if !patch.is_empty() {
+                let _ = writeln!(out);
+                out.push_str(patch);
+                if !patch.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+        }
+        crate::term::print_human(&out, ctx.presentation())
     }
 }
 
@@ -99,18 +175,11 @@ fn inventory(args: &InventoryArgs, ctx: &RunContext) -> Result<(), CliError> {
         limit: args.limit.clamp(1, MAX_LIMIT),
     };
     let listing = inventory::collect(&repo, &request)?;
-    let body = if args.json {
-        render::json(&listing)
+    if args.json {
+        crate::term::print_direct(&render::json(&listing))
     } else {
-        render::text(&listing)
-    };
-    let mut out = io::stdout().lock();
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+        crate::term::print_human(&render::text(&listing), ctx.presentation())
+    }
 }
 
 fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
@@ -125,16 +194,9 @@ fn pairs(args: &PairsArgs, ctx: &RunContext) -> Result<(), CliError> {
         cap_bytes: args.overlay_cap_mib.saturating_mul(1 << 20),
     };
     let result = pairs::rehearse(&repo, &request)?;
-    let body = if args.json {
-        pairs_render::json(&result)
+    if args.json {
+        crate::term::print_direct(&pairs_render::json(&result))
     } else {
-        pairs_render::text(&result)
-    };
-    let mut out = io::stdout().lock();
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.flush())
-        .map_err(|source| CliError::Io {
-            path: PathBuf::from("<stdout>"),
-            source,
-        })
+        crate::term::print_human(&pairs_render::text(&result), ctx.presentation())
+    }
 }

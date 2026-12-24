@@ -27,8 +27,8 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 use pqvcs_kernel::artifact::{
-    read_signature_file, verify_artifact, verify_artifact_with_parsed_key, ArtifactDigest, Claims,
-    ParsedVerifyKey, SignatureFile, VerifyOptions, VerifyScratch,
+    verify_artifact, verify_artifact_with_parsed_key, ArtifactDigest, Claims, ParsedVerifyKey,
+    SignatureFile, VerifyOptions, VerifyScratch,
 };
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
@@ -38,12 +38,12 @@ use pqvcs_kernel::hash::HashAlgorithm;
 
 use crate::display::escape;
 use crate::error::ToolError;
-use crate::json::{self, Json};
+use crate::json;
 use crate::keys::{
     create_temp, profile_name, select_key_with_env_and_mode, sync_dir, ProfileArg, SelectedKey,
 };
 use crate::output::{self, BatchOut, OutputMode};
-use crate::regular_file::open_regular_file;
+use crate::regular_file::{open_regular_file, read_signature_regular_file};
 
 /// The Signature_File suffix (Requirement 7.3).
 pub const SIGNATURE_SUFFIX: &str = ".pqsig";
@@ -94,7 +94,7 @@ pub struct SignArgs {
     #[arg(long, value_name = "U")]
     pub run: Option<String>,
     /// Replace existing .pqsig files.
-    #[arg(long)]
+    #[arg(short = 'f', long)]
     pub force: bool,
     /// Use the key in this file instead of PQVCS_SIGNING_KEY or the laptop key.
     #[arg(long, value_name = "F")]
@@ -186,7 +186,7 @@ pub fn sign_with_env_and_mode(
 
     let mut signed: Vec<&Path> = Vec::new();
     let mut signatures: Vec<&Path> = Vec::new();
-    let mut json_files: Vec<Json> = Vec::new();
+    let mut json_files: Vec<SignedFileRecord<'_>> = Vec::new();
     // A closed standard output stops the printing, never the signing.
     let mut out = BatchOut::default();
     let key_id_hex = hex::encode(key.key_id().as_bytes());
@@ -262,24 +262,44 @@ pub fn sign_with_env_and_mode(
         }
         OutputMode::Quiet => {}
         OutputMode::Json => {
-            let data = Json::Object(vec![
-                ("key_id", Json::text(key_id_hex)),
-                ("profile", Json::text(profile_name(key.profile()))),
-                ("algorithm", Json::text(escape(key.alg().id()))),
-                ("files", Json::Array(json_files)),
-                ("upload_command", Json::opt_text(upload_command)),
-            ]);
-            output::write_raw_out(&json::success("sign", data))?;
+            let algorithm = escape(key.alg().id());
+            let capacity = 384usize
+                .saturating_add(json_files.len().saturating_mul(256))
+                .saturating_add(upload_command.as_ref().map_or(0, String::len));
+            let rendered = json::success_stream("sign", capacity, |w| {
+                w.object(|data| {
+                    data.field_str("key_id", &key_id_hex);
+                    data.field_str("profile", profile_name(key.profile()));
+                    data.field_str("algorithm", &algorithm);
+                    data.field_array("files", |arr| {
+                        for item in &json_files {
+                            arr.object(|entry| {
+                                entry.field_str("file", &item.input.display().to_string());
+                                entry.field_str("signature", &item.out.display().to_string());
+                                entry.field_str("digest", &item.digest);
+                            });
+                        }
+                    });
+                    data.field_opt_str("upload_command", upload_command.as_deref());
+                });
+            });
+            output::write_raw_out(&rendered)?;
         }
     }
     Ok(selected)
 }
 
-fn emit_signed(
+struct SignedFileRecord<'a> {
+    input: &'a Path,
+    out: &'a Path,
+    digest: String,
+}
+
+fn emit_signed<'a>(
     mode: OutputMode,
     out: &mut BatchOut,
-    json_files: &mut Vec<Json>,
-    p: &Plan<'_>,
+    json_files: &mut Vec<SignedFileRecord<'a>>,
+    p: &'a Plan<'a>,
     digest: &str,
     key_id_hex: &str,
 ) {
@@ -291,11 +311,11 @@ fn emit_signed(
             out.line(format_args!("  signature {}", p.out.display()));
         }
         OutputMode::Json => {
-            json_files.push(Json::Object(vec![
-                ("file", Json::text(p.input.display().to_string())),
-                ("signature", Json::text(p.out.display().to_string())),
-                ("digest", Json::text(digest.to_owned())),
-            ]));
+            json_files.push(SignedFileRecord {
+                input: p.input,
+                out: &p.out,
+                digest: digest.to_owned(),
+            });
         }
         OutputMode::Quiet => {}
     }
@@ -335,7 +355,7 @@ fn sign_batch<'a>(
     out: &mut BatchOut,
     signed: &mut Vec<&'a Path>,
     signatures: &mut Vec<&'a Path>,
-    json_files: &mut Vec<Json>,
+    json_files: &mut Vec<SignedFileRecord<'a>>,
 ) -> Result<(), ToolError> {
     let parsed_key = ParsedVerifyKey::from_public_key(key.public());
     let staged = stage_batch(plans, key, &parsed_key, args);
@@ -594,7 +614,7 @@ fn write_and_verify_staged(
 
     // Verify the bytes as written to disk against a fresh artifact read
     // (Requirement 8.6), reusing the parsed key and worker scratch state.
-    let written = read_signature_file(&mut open_regular_file(tmp)?)?;
+    let written = read_signature_regular_file(tmp)?;
     let pins = [key.key_id()];
     let opts = verify_options(p, args, &pins);
     input.rewind().map_err(|source| io_error(p.input, source))?;
@@ -793,7 +813,7 @@ fn write_and_place(
     drop(file);
 
     // Verify the bytes as written to disk (Requirement 8.6).
-    let written = read_signature_file(&mut open_regular_file(tmp)?)?;
+    let written = read_signature_regular_file(tmp)?;
     let pins = [key.key_id()];
     let opts = verify_options(p, args, &pins);
     input.rewind().map_err(|source| io_error(p.input, source))?;
