@@ -270,6 +270,124 @@ def run_verification(screenshots_dir: Path | None) -> None:
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "workbench-4090-verify-focus.png"), full_page=False)
 
+            # 7. Fluid grid reflow across mid-width (1219, 1024, 961) and stacked (960, 320) viewports
+            for vw in (1219, 1024, 961, 960, 320):
+                rpage = browser.new_page(viewport={"width": vw, "height": 800})
+                rpage.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+                rpage.on("pageerror", lambda err: page_errors.append(str(err)))
+                rpage.goto(f"http://127.0.0.1:{port}/action-log-workbench/index.html", wait_until="load")
+
+                layout = rpage.evaluate(
+                    """() => {
+                        const l = document.querySelector('.left-rail').getBoundingClientRect();
+                        const c = document.querySelector('.center-stream').getBoundingClientRect();
+                        const r = document.querySelector('.right-inspector').getBoundingClientRect();
+                        return {
+                            vw: window.innerWidth,
+                            sw: document.documentElement.scrollWidth,
+                            ly: Math.round(l.y),
+                            cy: Math.round(c.y),
+                            ry: Math.round(r.y),
+                            rRight: Math.round(r.right),
+                        };
+                    }"""
+                )
+                assert layout["sw"] == vw, f"Horizontal overflow at {vw}px: {layout}"
+                assert layout["rRight"] <= vw, f".right-inspector clipped at {vw}px: {layout}"
+                if vw >= 961:
+                    assert layout["ly"] == layout["cy"] == layout["ry"], (
+                        f"Expected three side-by-side columns at {vw}px, got {layout}"
+                    )
+                else:
+                    assert layout["ly"] < layout["cy"] < layout["ry"], (
+                        f"Expected stacked single column in DOM order at {vw}px, got {layout}"
+                    )
+
+                for tab_btn_id, action_btn_id, panel_id in (
+                    ("#tab-btn-proof", "#reverify-proof-btn", "#tab-proof"),
+                    ("#tab-btn-warrant", "#filter-by-warrant-btn", "#tab-warrant"),
+                ):
+                    rpage.locator(tab_btn_id).click()
+                    bounds = rpage.evaluate(
+                        """([btnSel, panelSel]) => {
+                            const btn = document.querySelector(btnSel).getBoundingClientRect();
+                            const dds = [...document.querySelectorAll(panelSel + ' dd')].map((el) => ({
+                                id: el.id,
+                                left: Math.round(el.getBoundingClientRect().left),
+                                right: Math.round(el.getBoundingClientRect().right),
+                            }));
+                            return {
+                                sw: document.documentElement.scrollWidth,
+                                btnLeft: Math.round(btn.left),
+                                btnRight: Math.round(btn.right),
+                                dds,
+                            };
+                        }""",
+                        [action_btn_id, panel_id],
+                    )
+                    assert bounds["sw"] == vw, f"Overflow on {panel_id} at {vw}px: {bounds}"
+                    assert 0 <= bounds["btnLeft"] and bounds["btnRight"] <= vw, (
+                        f"{action_btn_id} clipped at {vw}px: {bounds}"
+                    )
+                    for dd in bounds["dds"]:
+                        assert 0 <= dd["left"] and dd["right"] <= vw, (
+                            f"Inspector <dd> {dd['id']} clipped at {vw}px: {dd}"
+                        )
+                rpage.close()
+
+            # 8. 200% text resize on 1280x800: .topbar and .btn variants must not clip
+            for rel_url in ("action-log-workbench/index.html", "index.html"):
+                tpage = browser.new_page(viewport={"width": 1280, "height": 800})
+                tpage.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+                tpage.on("pageerror", lambda err: page_errors.append(str(err)))
+                tpage.goto(f"http://127.0.0.1:{port}/{rel_url}", wait_until="load")
+                tpage.evaluate(
+                    """() => {
+                        document.querySelectorAll('*').forEach((el) => {
+                            const fs = parseFloat(window.getComputedStyle(el).fontSize);
+                            if (fs) el.dataset.origFs = String(fs);
+                        });
+                        document.querySelectorAll('*').forEach((el) => {
+                            if (el.dataset.origFs) {
+                                el.style.fontSize = (parseFloat(el.dataset.origFs) * 2) + 'px';
+                            }
+                        });
+                    }"""
+                )
+                resize_check = tpage.evaluate(
+                    """() => {
+                        const tb = document.querySelector('.topbar');
+                        const controls = [...document.querySelectorAll('.btn, .btn-sm, .btn-full, .btn-outline')]
+                            .filter((el) => el.offsetParent !== null)
+                            .map((el) => ({
+                                cls: el.className,
+                                sh: el.scrollHeight,
+                                ch: el.clientHeight,
+                                sw: el.scrollWidth,
+                                cw: el.clientWidth,
+                            }));
+                        return {
+                            topbar: {
+                                sh: tb.scrollHeight,
+                                ch: tb.clientHeight,
+                                sw: tb.scrollWidth,
+                                cw: tb.clientWidth,
+                            },
+                            clipped: controls.filter((c) => c.sh > c.ch + 1 || c.sw > c.cw + 1),
+                        };
+                    }"""
+                )
+                assert resize_check["topbar"]["sh"] <= resize_check["topbar"]["ch"] + 1, (
+                    f".topbar vertical clip at 200% text resize on {rel_url}: {resize_check['topbar']}"
+                )
+                assert resize_check["topbar"]["sw"] <= resize_check["topbar"]["cw"] + 1, (
+                    f".topbar horizontal clip at 200% text resize on {rel_url}: {resize_check['topbar']}"
+                )
+                assert not resize_check["clipped"], (
+                    f"Button clipping at 200% text resize on {rel_url}: {resize_check['clipped']}"
+                )
+                tpage.close()
+
             browser.close()
     finally:
         server.shutdown()
