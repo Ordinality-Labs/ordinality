@@ -266,7 +266,15 @@ fn help_copy_matches_preview_scope_and_subcommands() {
         );
     }
 
-    for cmd in ["undo", "restore", "rebase", "merge", "duplicate", "resolve"] {
+    for cmd in [
+        "undo",
+        "redo",
+        "restore",
+        "rebase",
+        "merge",
+        "duplicate",
+        "resolve",
+    ] {
         let out = ord.run([cmd, "--help"]);
         assert_eq!(out.status.code(), Some(0), "ord {cmd} --help");
         let text = String::from_utf8_lossy(&out.stdout);
@@ -277,6 +285,88 @@ fn help_copy_matches_preview_scope_and_subcommands() {
         assert!(
             text.contains("overrides the Git-operation guard"),
             "ord {cmd} --help must describe --force as overriding the Git-operation guard:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn help_describes_network_commands_and_current_flag_contracts() {
+    let ord = OrdHarness::new("help-flag-contracts");
+
+    let top_help = ord.run(["--help"]);
+    assert_eq!(top_help.status.code(), Some(0));
+    let top_text = String::from_utf8_lossy(&top_help.stdout);
+    assert!(
+        !top_text.contains("runs entirely locally"),
+        "ord --help must not claim it runs entirely locally:\n{top_text}"
+    );
+    for needle in [
+        "ord git fetch",
+        "ord git push",
+        "ord rehearse --github",
+        "commit mappings",
+    ] {
+        assert!(
+            top_text.contains(needle),
+            "expected {needle:?} in `ord --help`:\n{top_text}"
+        );
+    }
+
+    let redo_help = ord.run(["redo", "--help"]);
+    assert_eq!(redo_help.status.code(), Some(0));
+    let redo_text = String::from_utf8_lossy(&redo_help.stdout);
+    assert!(
+        !redo_text.contains("reserved for the Git bridge"),
+        "ord redo --help must not contain stale Git bridge placeholder:\n{redo_text}"
+    );
+    assert!(
+        redo_text.contains("overrides the Git-operation guard"),
+        "ord redo --help must describe --force as overriding the Git-operation guard:\n{redo_text}"
+    );
+
+    let log_help = ord.run(["log", "--help"]);
+    assert_eq!(log_help.status.code(), Some(0));
+    let log_text = String::from_utf8_lossy(&log_help.stdout);
+    for needle in ["local branches", "tags", "remote branches"] {
+        assert!(
+            log_text.contains(needle),
+            "expected {needle:?} in `ord log --help`:\n{log_text}"
+        );
+    }
+    assert!(
+        !log_text.contains("ASCII DAG graph"),
+        "ord log --help must not assume ASCII-only graph in --no-graph:\n{log_text}"
+    );
+
+    let proof_help = ord.run(["proof", "--help"]);
+    assert_eq!(proof_help.status.code(), Some(0));
+    let proof_text = String::from_utf8_lossy(&proof_help.stdout);
+    assert!(
+        !proof_text.contains("without repository or network access"),
+        "ord proof --help must not claim verify runs without repository access:\n{proof_text}"
+    );
+    for needle in ["--repo", "--object-root"] {
+        assert!(
+            proof_text.contains(needle),
+            "expected {needle:?} in `ord proof --help`:\n{proof_text}"
+        );
+    }
+
+    let proof_show_help = ord.run(["proof", "show", "--help"]);
+    assert_eq!(proof_show_help.status.code(), Some(0));
+    let proof_show_text = String::from_utf8_lossy(&proof_show_help.stdout);
+    assert!(
+        proof_show_text.contains("ordinality.cli.v1"),
+        "expected `ordinality.cli.v1` in `ord proof show --help`:\n{proof_show_text}"
+    );
+
+    let proof_verify_help = ord.run(["proof", "verify", "--help"]);
+    assert_eq!(proof_verify_help.status.code(), Some(0));
+    let proof_verify_text = String::from_utf8_lossy(&proof_verify_help.stdout);
+    for needle in ["`.ocp`", "pqvcs/proof-verify-result/v1"] {
+        assert!(
+            proof_verify_text.contains(needle),
+            "expected {needle:?} in `ord proof verify --help`:\n{proof_verify_text}"
         );
     }
 }
