@@ -20,7 +20,7 @@ PATH_ATTR_RE = re.compile(r"#\s*!?\s*\[\s*path\s*=")
 
 
 def strip_comments_and_strings(source: str) -> str:
-    """Replace Rust comments and string literals with spaces while preserving newlines."""
+    """Replace Rust comments, strings, and char/byte literals with spaces while preserving newlines."""
     out: list[str] = []
     i = 0
     n = len(source)
@@ -83,6 +83,31 @@ def strip_comments_and_strings(source: str) -> str:
                     out.append("\n" if source[i] == "\n" else " ")
                     i += 1
                 continue
+
+        # Byte/char literal (distinguish from lifetimes like `'a` or `'static`)
+        if ch == "'" or (ch == "b" and nxt == "'"):
+            start = i + (1 if ch == "'" else 2)
+            if start < n:
+                if (
+                    source[start] == "\\"
+                    and start + 1 < n
+                    and source[start + 1] != "\n"
+                ):
+                    j = start + 2
+                    while j < n and source[j] not in ("'", "\n"):
+                        j += 1
+                    if j < n and source[j] == "'":
+                        out.append(" " * (j + 1 - i))
+                        i = j + 1
+                        continue
+                elif (
+                    start + 1 < n
+                    and source[start] != "\n"
+                    and source[start + 1] == "'"
+                ):
+                    out.append(" " * (start + 2 - i))
+                    i = start + 2
+                    continue
 
         # Normal string literal: "..."
         if ch == '"':

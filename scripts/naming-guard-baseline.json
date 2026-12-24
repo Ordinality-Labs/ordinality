@@ -17,7 +17,7 @@
     "crates/pqvcs-cli-core/src/repo/tests.rs": 12,
     "crates/pqvcs-cli-core/src/tree_path.rs": 2,
     "crates/pqvcs-cli-core/src/wc/ignore.rs": 3,
-    "crates/pqvcs-cli-core/src/wc/ignore_tests.rs": 16,
+    "crates/pqvcs-cli-core/src/wc/ignore/tests.rs": 16,
     "crates/pqvcs-cli-git/src/git/binary.rs": 2,
     "crates/pqvcs-cli-git/src/git/colocate/tests.rs": 13,
     "crates/pqvcs-cli-git/src/git/config/tests.rs": 1,

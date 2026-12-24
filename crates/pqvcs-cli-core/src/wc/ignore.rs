@@ -944,5 +944,4 @@ fn parse_class(mut rest: &[u8]) -> Option<(Tok, &[u8])> {
 }
 
 #[cfg(test)]
-#[path = "ignore_tests.rs"]
 mod tests;
