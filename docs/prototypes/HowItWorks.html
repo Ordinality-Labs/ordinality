@@ -5,289 +5,274 @@
   <meta content="width=device-width, initial-scale=1.0" name="viewport">
   <title>Ordinality — How It Works</title>
   <link rel="stylesheet" href="./tokens.css">
-  <link href="https://fonts.googleapis.com" rel="preconnect">
-  <link crossorigin href="https://fonts.gstatic.com" rel="preconnect">
-  <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&amp;family=Geist:wght@400;500;600&amp;family=Metrophobic&amp;display=swap" rel="stylesheet">
-  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
-  <style>
-    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
-    @keyframes fadeSlide { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
-    .animate-fade-slide { animation: fadeSlide 200ms ease-out; }
-  </style>
-  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
-  <script id="tailwind-config">
-globalThis.tailwind = globalThis.tailwind || {};
-globalThis.tailwind.config = {
-  darkMode: 'class',
-  theme: {
-    extend: {
-      colors: {
-        'canvas': '#F8FAFC',
-        'panel': '#FFFFFF',
-        'hairline': '#E2E8F0',
-        'control-border': 'var(--control-border, #64748B)',
-        'control-border-hover': 'var(--control-border-hover, #475569)',
-        'ink': '#0F172A',
-        'ink-secondary': '#475569',
-        'ink-muted': '#64748B',
-        'primary': '#2151DA',
-        'on-primary': '#FFFFFF',
-        'primary-hover': '#1D4ED8',
-        'secondary': '#0039B5',
-        'tertiary': '#3158E0',
-        'error': '#BA1A1A',
-        'success': '#047857',
-      },
-      borderRadius: {
-        'sm': '2px',
-        'DEFAULT': '4px',
-        'md': '6px',
-        'lg': '8px',
-        'xl': '10px',
-        'full': '9999px',
-      },
-      fontFamily: {
-        'display': ['"Metrophobic"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'headline': ['"Metrophobic"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'title': ['"Geist"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'body': ['"Geist"', 'ui-sans-serif', 'system-ui', 'sans-serif'],
-        'label': ['"Geist Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
-      },
-      fontSize: {
-        'headline-lg': ['38px', { lineHeight: '1.2', fontWeight: '400' }],
-        'headline-lg-mobile': ['28px', { lineHeight: '1.25', fontWeight: '400' }],
-        'headline-md': ['26px', { lineHeight: '1.25', fontWeight: '400' }],
-        'headline-sm': ['20px', { lineHeight: '1.3', fontWeight: '400' }],
-        'title-lg': ['18px', { lineHeight: '1.35', fontWeight: '600' }],
-        'body-lg': ['16px', { lineHeight: '1.5', fontWeight: '400' }],
-        'body-md': ['14px', { lineHeight: '1.5', fontWeight: '400' }],
-        'body-sm': ['13px', { lineHeight: '1.45', fontWeight: '400' }],
-        'label-lg': ['13px', { lineHeight: '1.4', fontWeight: '500' }],
-        'label-md': ['12px', { lineHeight: '1.4', fontWeight: '500' }],
-        'label-sm': ['11px', { lineHeight: '1.4', fontWeight: '500' }],
-      },
-      transitionDuration: {
-        'fast': '150ms',
-      },
-    },
-  },
-};
-if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
-  </script>
+  <link rel="stylesheet" href="./walkthrough-chrome.css">
 </head>
-<body class="bg-[#F8FAFC] text-[#0F172A] font-body text-body-md antialiased selection:bg-[#2151DA] selection:text-[#FFFFFF] min-h-screen flex flex-col">
+<body class="ord-page">
 
   <!-- Flat Opaque Sticky Header -->
-  <header class="sticky top-0 z-50 border-b border-[#E2E8F0] bg-[#FFFFFF]">
-    <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 h-16 flex items-center justify-between gap-4">
-      <div class="flex items-center gap-8">
-        <a class="flex items-baseline gap-2.5" href="Home.html">
-          <span class="font-headline text-headline-sm text-[#0F172A] tracking-tight inline-flex items-baseline">
+  <header class="ord-header">
+    <div class="ord-container ord-header-inner">
+      <div class="ord-header-left">
+        <a class="ord-brand-link" href="Home.html">
+          <span class="ord-brand-wordmark">
             <svg aria-hidden="true" width="16" height="19" viewBox="0 0 56 68" fill="none" style="transform:translateY(2px);margin-right:-0.5px;">
-              <path class="fill-primary" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
+              <path fill="#2151DA" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
               <line stroke="#2151DA" x1="6.5" y1="59" x2="49.5" y2="9" stroke-width="5.5" stroke-linecap="round"></line>
             </svg>
             <span>rdinality</span>
           </span>
-          <span class="hidden sm:inline font-label text-label-sm text-ink-secondary">ordinality.dev</span>
+          <span class="ord-brand-domain">ordinality.dev</span>
         </a>
-        <nav aria-label="Primary Navigation" class="hidden md:flex items-center gap-6">
-          <a class="font-label text-label-md text-ink-secondary hover:text-[#0F172A] transition-colors duration-fast" href="Home.html">Home</a>
-          <a class="font-label text-label-md text-[#2151DA] font-medium" href="HowItWorks.html">How It Works</a>
-          <a class="font-label text-label-md text-ink-secondary hover:text-[#0F172A] transition-colors duration-fast" href="TryIt.html">Try It</a>
+        <nav aria-label="Primary Navigation" class="ord-header-nav">
+          <a href="Home.html">Home</a>
+          <a href="HowItWorks.html" aria-current="page">How It Works</a>
+          <a href="index.html">Core Suite</a>
+          <a href="action-log-workbench/index.html">Action Log</a>
+          <a href="TryIt.html">Try It</a>
         </nav>
       </div>
-      <div class="flex items-center gap-3">
-        <span class="hidden lg:inline-flex items-center px-3 py-1 rounded border border-[#E2E8F0] bg-[#F8FAFC] font-label text-label-sm text-[#0F172A]">
+      <div class="ord-header-right">
+        <span class="ord-badge-chip ord-badge-chip--desktop">
           EARLY PREVIEW · APACHE 2.0
         </span>
-        <a class="inline-flex items-center gap-2 px-4 py-2 rounded bg-[#2151DA] text-[#FFFFFF] font-label text-label-md hover:bg-primary-hover transition-colors duration-fast" href="TryIt.html">
+        <a class="ord-btn ord-btn-primary ord-btn-sm" href="TryIt.html">
           <span>Try Locally</span>
-          <span class="material-symbols-outlined text-body-md">arrow_forward</span>
+          <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="M3 8h10M9 4l4 4-4 4"></path>
+          </svg>
         </a>
-        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" class="md:hidden inline-flex items-center justify-center p-2 rounded border border-control-border hover:border-control-border-hover bg-[#FFFFFF] text-[#0F172A]">
-          <span class="material-symbols-outlined text-headline-sm">menu</span>
+        <button id="mobile-menu-btn" type="button" aria-label="Toggle navigation menu" aria-expanded="false" class="ord-mobile-btn">
+          <svg class="ord-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <path d="M3 5h14M3 10h14M3 15h14"></path>
+          </svg>
         </button>
       </div>
     </div>
-    <div id="mobile-menu" class="hidden md:hidden border-t border-[#E2E8F0] bg-[#FFFFFF] px-6 py-4">
-      <nav aria-label="Mobile Navigation" class="flex flex-col gap-3">
-        <a class="font-label text-label-md text-ink-secondary" href="Home.html">Home</a>
-        <a class="font-label text-label-md text-[#2151DA] font-medium" href="HowItWorks.html">How It Works</a>
-        <a class="font-label text-label-md text-ink-secondary" href="TryIt.html">Try It</a>
+    <div id="mobile-menu" class="hidden ord-mobile-menu">
+      <nav aria-label="Mobile Navigation">
+        <a href="Home.html">Home</a>
+        <a href="HowItWorks.html" aria-current="page">How It Works</a>
+        <a href="index.html">Core Suite</a>
+        <a href="action-log-workbench/index.html">Action Log Inspector</a>
+        <a href="TryIt.html">Try It</a>
+        <a href="https://github.com/Ordinality-Labs/ordinality">GitHub Repository</a>
       </nav>
     </div>
   </header>
 
-  <main class="flex-1">
+  <!-- Static Prototype Disclosure & Cross-Page Walkthrough Bar -->
+  <div class="ord-walkthrough-bar">
+    <div class="ord-preview-banner" role="region" aria-label="Static prototype disclosure" data-prototype-disclosure="static-preview">
+      <div class="ord-preview-banner-inner">
+        <span class="ord-preview-pill">Static Prototype</span>
+        <p class="ord-preview-copy">
+          <strong>Interactive browser walkthrough using simulated local fixtures</strong> — no live backend, daemon, or server is connected.
+        </p>
+      </div>
+    </div>
+    <div class="ord-walkthrough-nav-wrap">
+      <nav aria-label="Prototype walkthrough" class="ord-walkthrough-nav">
+        <div class="ord-walkthrough-links">
+          <span class="ord-walkthrough-label">Walkthrough</span>
+          <a class="ord-walkthrough-link" href="Home.html">Home Workbench</a>
+          <a class="ord-walkthrough-link is-current" href="HowItWorks.html" aria-current="page">How It Works</a>
+          <a class="ord-walkthrough-link" href="index.html">Core Suite</a>
+          <a class="ord-walkthrough-link" href="action-log-workbench/index.html">Action Log</a>
+          <a class="ord-walkthrough-link" href="TryIt.html">Try It</a>
+        </div>
+        <a class="ord-walkthrough-repo" href="https://github.com/Ordinality-Labs/ordinality">GitHub: Ordinality-Labs/ordinality</a>
+      </nav>
+    </div>
+  </div>
+
+  <main class="ord-main">
     <!-- Hero + Interactive 3-Stage Stepper -->
-    <section class="bg-[#F8FAFC] border-b border-[#E2E8F0]">
-      <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 py-12 space-y-8">
-        <div class="max-w-3xl space-y-4">
-          <div class="inline-flex items-center px-3 py-1 rounded border border-[#E2E8F0] bg-[#FFFFFF]">
-            <span class="font-label text-label-sm text-[#2151DA]">HOW IT WORKS · PLAYBOOK</span>
+    <section class="ord-hero-section">
+      <div class="ord-container ord-stack-lg">
+        <div class="ord-stack-md" style="max-width:760px;">
+          <div>
+            <span class="ord-eyebrow ord-text-cobalt">HOW IT WORKS · PLAYBOOK</span>
           </div>
-          <h1 class="font-headline text-headline-lg-mobile md:text-headline-lg text-[#0F172A] text-balance">
+          <h1 class="ord-h1">
             A clear timeline for humans and AI—verifiable offline anytime.
           </h1>
-          <p class="font-body text-body-lg text-ink-secondary max-w-prose">
+          <p class="ord-lead">
             Step through how Ordinality captures saves, isolates agent runs, and keeps your existing Git workflow intact.
           </p>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <button type="button" data-stage="1" class="stage-card text-left p-5 rounded-lg border border-[#2151DA] bg-[#FFFFFF] hover:border-[#2151DA] space-y-2 transition-colors duration-fast">
-            <div class="flex items-center justify-between">
-              <span class="font-label text-label-sm text-[#2151DA]">STAGE 01 · CAPTURE</span>
-              <span class="material-symbols-outlined text-[#2151DA] text-title-lg">bolt</span>
+        <div class="ord-grid-3">
+          <button type="button" data-stage="1" class="stage-card ord-stage-card is-active" aria-pressed="true">
+            <div class="ord-row-between">
+              <span class="ord-mono ord-text-cobalt" style="font-size:11px;font-weight:600;">STAGE 01 · CAPTURE</span>
+              <svg class="ord-icon ord-text-cobalt" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M9 1.5L3.5 9H8l-1 5.5L12.5 7H8l1-5.5z"></path>
+              </svg>
             </div>
-            <h2 class="font-headline text-headline-sm text-[#0F172A]">Auto-snapshot first</h2>
-            <p class="font-body text-body-sm text-ink-secondary">Every command saves your working copy before making changes, so nothing unsaved is ever lost.</p>
+            <h2 class="ord-h3">Auto-snapshot first</h2>
+            <p class="ord-body-sm">Every command saves your working copy before making changes, so nothing unsaved is ever lost.</p>
           </button>
 
-          <button type="button" data-stage="2" class="stage-card text-left p-5 rounded-lg border border-control-border bg-[#FFFFFF] hover:border-[#2151DA] space-y-2 transition-colors duration-fast">
-            <div class="flex items-center justify-between">
-              <span class="font-label text-label-sm text-tertiary">STAGE 02 · ISOLATE</span>
-              <span class="material-symbols-outlined text-tertiary text-title-lg">smart_toy</span>
+          <button type="button" data-stage="2" class="stage-card ord-stage-card" aria-pressed="false">
+            <div class="ord-row-between">
+              <span class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STAGE 02 · ISOLATE</span>
+              <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <rect x="2.5" y="4" width="11" height="8.5" rx="1.5"></rect>
+                <path d="M8 1.5V4M5.5 8h.01M10.5 8h.01M5.5 10.5h5"></path>
+              </svg>
             </div>
-            <h2 class="font-headline text-headline-sm text-[#0F172A]">Scoped agent keys</h2>
-            <p class="font-body text-body-sm text-ink-secondary">AI tools run under a temporary delegation tied to you, making their edits easy to inspect or undo.</p>
+            <h2 class="ord-h3">Scoped agent keys</h2>
+            <p class="ord-body-sm">AI tools run under a temporary delegation tied to you, making their edits easy to inspect or undo.</p>
           </button>
 
-          <button type="button" data-stage="3" class="stage-card text-left p-5 rounded-lg border border-control-border bg-[#FFFFFF] hover:border-[#2151DA] space-y-2 transition-colors duration-fast">
-            <div class="flex items-center justify-between">
-              <span class="font-label text-label-sm text-secondary">STAGE 03 · VERIFY</span>
-              <span class="material-symbols-outlined text-secondary text-title-lg">verified</span>
+          <button type="button" data-stage="3" class="stage-card ord-stage-card" aria-pressed="false">
+            <div class="ord-row-between">
+              <span class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STAGE 03 · VERIFY</span>
+              <svg class="ord-icon ord-text-secondary" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                <path d="M8 1.8l5 2v4.3c0 3.1-2.1 5.4-5 6.3-2.9-.9-5-3.2-5-6.3V3.8l5-2z"></path>
+                <path d="M5.7 8.1l1.6 1.6 3-3.2"></path>
+              </svg>
             </div>
-            <h2 class="font-headline text-headline-sm text-[#0F172A]">Signed offline proofs</h2>
-            <p class="font-body text-body-sm text-ink-secondary">Every action is signed locally and can be verified offline with one command.</p>
+            <h2 class="ord-h3">Signed offline proofs</h2>
+            <p class="ord-body-sm">Every action is signed locally and can be verified offline with one command.</p>
           </button>
         </div>
 
-        <div id="stage-readout" class="p-4 rounded bg-[#FFFFFF] border border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3 animate-fade-slide">
-          <div class="font-body text-body-sm text-ink-secondary">
-            <span class="font-label text-[#2151DA] mr-2">Stage 01:</span> Before any edit or agent run starts, <code class="font-label text-[#0F172A]">ord</code> captures a local snapshot so you can always step back.
+        <div id="stage-readout" class="ord-stage-readout">
+          <div>
+            <span class="ord-mono ord-text-cobalt" style="margin-right:8px;font-weight:600;">Stage 01:</span>
+            Before any edit or agent run starts, <code class="ord-code">ord</code> captures a local snapshot so you can always step back.
           </div>
-          <span class="px-2.5 py-0.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] font-label text-label-sm text-[#0F172A]">Automatic · Local</span>
+          <span class="ord-badge-chip">Automatic · Local</span>
         </div>
       </div>
     </section>
 
-    <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 py-12 space-y-12">
+    <div class="ord-container ord-section-body">
       <!-- Flat Hairline Action Log Inspector -->
-      <section class="rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] overflow-hidden">
-        <div class="bg-[#F8FAFC] border-b border-[#E2E8F0] px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
-          <div class="flex items-center gap-3 font-label text-label-md text-[#0F172A]">
-            <span class="material-symbols-outlined text-ink-secondary text-body-lg">folder_data</span>
-            <span>my-team/app-repo</span>
-            <span class="px-2 py-0.5 rounded bg-[#FFFFFF] border border-[#E2E8F0] text-label-sm text-ink-secondary">main</span>
+      <section class="ord-inspector" aria-label="Action Log Preview">
+        <div class="ord-inspector-head">
+          <div class="ord-row-wrap ord-mono" style="font-size:12px;">
+            <svg class="ord-icon ord-text-muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+              <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v6a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 12V4.5z"></path>
+            </svg>
+            <span style="font-weight:600;">my-team/app-repo</span>
+            <span class="ord-badge-chip">main</span>
           </div>
-          <div class="flex items-center gap-2.5">
-            <button id="verify-offline-btn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1 rounded border border-control-border bg-[#FFFFFF] font-label text-label-sm text-[#2151DA] hover:border-[#2151DA] hover:bg-[#2151DA] hover:text-[#FFFFFF] transition-colors duration-fast">
-              <span class="material-symbols-outlined text-body-sm">shield</span>
+          <div class="ord-row-wrap">
+            <button id="verify-offline-btn" type="button" class="ord-btn ord-btn-sm ord-text-cobalt">
+              <svg class="ord-icon ord-icon-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                <path d="M8 1.8l5 2v4.3c0 3.1-2.1 5.4-5 6.3-2.9-.9-5-3.2-5-6.3V3.8l5-2z"></path>
+              </svg>
               <span>ord proof verify</span>
             </button>
-            <span class="inline-flex items-center px-2.5 py-1 rounded bg-[#FFFFFF] border border-[#E2E8F0] font-label text-label-sm text-[#0F172A]">
-              OFFLINE VERIFIED · #4092
-            </span>
+            <span class="ord-badge-chip">OFFLINE VERIFIED · #4092</span>
           </div>
         </div>
 
-        <div id="verify-drawer" class="hidden border-b border-[#E2E8F0] bg-[#F8FAFC] px-6 py-3 flex flex-wrap items-center justify-between gap-3 font-label text-label-sm animate-fade-slide">
-          <span class="text-secondary">✓ Offline receipt verified: SHA-384 + ML-DSA-87/ECDSA P-384 chain intact across 3 actions.</span>
-          <span class="text-ink-muted">0 network calls</span>
+        <div id="verify-drawer" class="hidden ord-verify-drawer">
+          <span>Offline receipt verified: SHA-384 + ML-DSA-87/ECDSA P-384 chain intact across 3 actions.</span>
+          <span class="ord-text-muted">0 network calls</span>
         </div>
 
-        <div class="grid grid-cols-1 lg:grid-cols-12">
-          <aside class="lg:col-span-3 border-b lg:border-b-0 lg:border-r border-[#E2E8F0] bg-[#F8FAFC] p-5 space-y-6">
-            <div class="space-y-2">
-              <div class="font-label text-label-sm text-ink-muted">FILTER LOG</div>
-              <button class="filter-btn w-full flex items-center justify-between px-3 py-2 rounded bg-[#FFFFFF] border border-[#2151DA] text-[#2151DA] font-label text-label-md" data-filter="all" type="button"><span>All Actions</span><span>3</span></button>
-              <button class="filter-btn w-full flex items-center justify-between px-3 py-2 rounded border border-transparent text-ink-secondary hover:bg-[#FFFFFF] hover:border-[#E2E8F0] font-label text-label-md" data-filter="human" type="button"><span>Human Saves</span><span>2</span></button>
-              <button class="filter-btn w-full flex items-center justify-between px-3 py-2 rounded border border-transparent text-ink-secondary hover:bg-[#FFFFFF] hover:border-[#E2E8F0] font-label text-label-md" data-filter="agent" type="button"><span>Agent Runs</span><span>1</span></button>
+        <div class="ord-inspector-grid">
+          <aside class="ord-inspector-aside">
+            <div class="ord-stack-sm">
+              <div class="ord-mono ord-text-muted" style="font-size:11px;font-weight:600;">FILTER LOG</div>
+              <button class="filter-btn ord-filter-btn is-active" data-filter="all" type="button"><span>All Actions</span><span>3</span></button>
+              <button class="filter-btn ord-filter-btn" data-filter="human" type="button"><span>Human Saves</span><span>2</span></button>
+              <button class="filter-btn ord-filter-btn" data-filter="agent" type="button"><span>Agent Runs</span><span>1</span></button>
             </div>
-            <div class="pt-4 border-t border-[#E2E8F0] space-y-2 font-label text-label-sm">
-              <div class="text-ink-muted">DELEGATION TREE</div>
-              <div class="text-[#0F172A]">Repo Root</div>
-              <div class="pl-3 border-l border-[#E2E8F0] text-secondary">Human: dan</div>
-              <div class="pl-6 border-l border-[#E2E8F0] text-tertiary">Agent: claude (#8f2a)</div>
+            <div class="ord-delegation-tree">
+              <div class="ord-text-muted" style="font-size:11px;font-weight:600;">DELEGATION TREE</div>
+              <div>Repo Root</div>
+              <div class="ord-tree-lvl1">Human: dan</div>
+              <div class="ord-tree-lvl2">Agent: claude (#8f2a)</div>
             </div>
           </aside>
 
-          <div class="lg:col-span-9 p-6 space-y-4">
-            <article class="action-card bg-[#FFFFFF] border border-[#E2E8F0] rounded p-4 space-y-1.5" data-type="human">
-              <div class="flex items-center justify-between font-label text-label-sm">
-                <span class="text-secondary">#4092 · Human · Signed</span>
-                <span class="text-ink-muted">2m ago</span>
+          <div class="ord-inspector-feed">
+            <article class="action-card ord-action-card" data-type="human">
+              <div class="ord-row-between ord-mono" style="font-size:11px;">
+                <span class="ord-text-secondary">#4092 · Human · Signed</span>
+                <span class="ord-text-muted">2m ago</span>
               </div>
-              <p class="font-body text-body-md text-[#0F172A]"><span class="font-label text-[#2151DA]">dan</span> saved &#34;Fix session cookie expiry check&#34;</p>
+              <p class="ord-body"><span class="ord-mono ord-text-cobalt">dan</span> saved &#34;Fix session cookie expiry check&#34;</p>
             </article>
 
-            <article class="action-card bg-[#FFFFFF] border border-[#2151DA] rounded p-4 space-y-3" data-type="agent">
-              <div class="flex items-center justify-between font-label text-label-sm">
-                <span class="text-tertiary">#4091 · AI Run #8f2a · Quarantined</span>
-                <span class="text-ink-muted">Authorized by dan</span>
+            <article class="action-card ord-action-card ord-action-card--agent" data-type="agent">
+              <div class="ord-row-between ord-mono" style="font-size:11px;">
+                <span class="ord-text-cobalt">#4091 · AI Run #8f2a · Quarantined</span>
+                <span class="ord-text-muted">Authorized by dan</span>
               </div>
-              <p class="font-body text-body-md text-[#0F172A]"><span class="font-label text-[#2151DA]">agent/claude</span> modified 4 files in <code class="font-label text-label-sm">src/auth/</code></p>
-              <div class="p-3 rounded bg-[#F8FAFC] border border-[#E2E8F0] font-label text-label-sm space-y-1">
-                <div class="text-success">+ session.ts: add sliding refresh window</div>
-                <div class="text-error">- auth.ts: bypass legacy token check</div>
+              <p class="ord-body"><span class="ord-mono ord-text-cobalt">agent/claude</span> modified 4 files in <code class="ord-code">src/auth/</code></p>
+              <div class="ord-diff-snippet">
+                <div class="ord-text-ok">+ session.ts: add sliding refresh window</div>
+                <div class="ord-text-del">- auth.ts: bypass legacy token check</div>
               </div>
-              <div class="flex flex-wrap gap-3">
-                <span class="px-3 py-1.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] font-label text-label-sm text-[#2151DA]">ord undo --run 8f2a (Keep #4092)</span>
+              <div class="ord-row-wrap">
+                <span class="ord-badge-chip ord-text-cobalt">ord undo --run 8f2a (Keep #4092)</span>
+                <a class="ord-btn ord-btn-sm" href="action-log-workbench/index.html">Open Full Action Log Inspector</a>
               </div>
             </article>
 
-            <article class="action-card bg-[#FFFFFF] border border-[#E2E8F0] rounded p-4 space-y-1.5" data-type="human">
-              <div class="flex items-center justify-between font-label text-label-sm">
-                <span class="text-[#2151DA]">#4090 · .git Bridge · Synced</span>
-                <span class="text-ink-muted">14m ago</span>
+            <article class="action-card ord-action-card" data-type="human">
+              <div class="ord-row-between ord-mono" style="font-size:11px;">
+                <span class="ord-text-cobalt">#4090 · .git Bridge · Synced</span>
+                <span class="ord-text-muted">14m ago</span>
               </div>
-              <p class="font-body text-body-md text-ink-secondary">Imported existing Git history alongside <code class="font-label text-[#0F172A]">.git</code> via <code class="font-label text-[#0F172A]">ord git sync</code></p>
+              <p class="ord-body">Imported existing Git history alongside <code class="ord-code">.git</code> via <code class="ord-code">ord git sync</code></p>
             </article>
           </div>
         </div>
       </section>
 
       <!-- Under the Hood -->
-      <section class="pt-10 border-t border-[#E2E8F0] grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        <div class="lg:col-span-5 space-y-2">
-          <div class="font-label text-label-sm text-secondary">UNDER THE HOOD</div>
-          <h2 class="font-headline text-headline-md text-[#0F172A]">Post-quantum signatures, verified offline.</h2>
-          <p class="font-body text-body-md text-ink-secondary">Composite ML-DSA-87 + ECDSA P-384 signing with SHA-384 object IDs (optional <code class="font-label text-[#0F172A]">--sha512</code>) and draft proof bundles checked via <code class="font-label text-[#0F172A]">ord proof verify</code>.</p>
+      <section class="ord-section-divider ord-split-12">
+        <div class="ord-stack-sm">
+          <div class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">UNDER THE HOOD</div>
+          <h2 class="ord-h2">Post-quantum signatures, verified offline.</h2>
+          <p class="ord-body">Composite ML-DSA-87 + ECDSA P-384 signing with SHA-384 object IDs (optional <code class="ord-code">--sha512</code>) and draft proof bundles checked via <code class="ord-code">ord proof verify</code>.</p>
         </div>
-        <div class="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div class="p-5 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] space-y-1.5">
-            <div class="font-label text-label-sm text-[#2151DA]">DEFAULT PROFILE</div>
-            <h3 class="font-headline text-headline-sm text-[#0F172A]">Composite Hybrid</h3>
-            <p class="font-body text-body-sm text-ink-secondary">Automatic ML-DSA-87 + ECDSA P-384 signatures on every local operation.</p>
+        <div class="ord-grid-2">
+          <div class="ord-card">
+            <div class="ord-stack-sm">
+              <div class="ord-mono ord-text-cobalt" style="font-size:11px;font-weight:600;">DEFAULT PROFILE</div>
+              <h3 class="ord-h3">Composite Hybrid</h3>
+              <p class="ord-body-sm">Automatic ML-DSA-87 + ECDSA P-384 signatures on every local operation.</p>
+            </div>
           </div>
-          <div class="p-5 rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] space-y-1.5">
-            <div class="font-label text-label-sm text-secondary">STRICT FLAG</div>
-            <h3 class="font-headline text-headline-sm text-[#0F172A]">ML-DSA-87 Strict</h3>
-            <p class="font-body text-body-sm text-ink-secondary">Opt-in strict post-quantum mode configured with <code class="font-label text-[#0F172A]">ord init --strict</code>.</p>
+          <div class="ord-card">
+            <div class="ord-stack-sm">
+              <div class="ord-mono ord-text-secondary" style="font-size:11px;font-weight:600;">STRICT FLAG</div>
+              <h3 class="ord-h3">ML-DSA-87 Strict</h3>
+              <p class="ord-body-sm">Opt-in strict post-quantum mode configured with <code class="ord-code">ord init --strict</code>.</p>
+            </div>
           </div>
         </div>
       </section>
     </div>
   </main>
 
-  <footer class="border-t border-[#E2E8F0] bg-[#FFFFFF]">
-    <div class="w-full max-w-[1280px] mx-auto px-6 md:px-8 py-8 flex flex-col md:flex-row items-center justify-between gap-6">
-      <div class="flex items-center gap-3">
-        <span class="font-headline text-headline-sm text-[#0F172A] inline-flex items-baseline">
+  <footer class="ord-footer">
+    <div class="ord-container ord-footer-inner">
+      <div class="ord-row-wrap">
+        <span class="ord-brand-wordmark" style="font-size:18px;">
           <svg aria-hidden="true" width="15" height="18" viewBox="0 0 56 68" fill="none" style="transform:translateY(2px);margin-right:-0.5px;">
-            <path class="fill-primary" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
+            <path fill="#2151DA" fill-rule="evenodd" clip-rule="evenodd" d="M28 7C16 7 6.5 19 6.5 34C6.5 49 16 61 28 61C40 61 49.5 49 49.5 34C49.5 19 40 7 28 7ZM28 13C19.8 13 13.5 22.4 13.5 34C13.5 45.6 19.8 55 28 55C36.2 55 42.5 45.6 42.5 34C42.5 22.4 36.2 13 28 13Z"></path>
             <line stroke="#2151DA" x1="6.5" y1="59" x2="49.5" y2="9" stroke-width="5.5" stroke-linecap="round"></line>
           </svg>
           <span>rdinality</span>
         </span>
-        <span class="font-body text-body-sm text-ink-secondary">Apache 2.0 Open Source · Early Developer Preview.</span>
+        <span class="ord-body-sm">Apache 2.0 Open Source · Early Developer Preview · Static Walkthrough.</span>
       </div>
-      <nav aria-label="Footer Navigation" class="flex gap-6 font-label text-label-sm text-ink-secondary">
-        <a href="Home.html" class="hover:text-[#0F172A]">Home</a>
-        <a href="HowItWorks.html" class="hover:text-[#0F172A]">How It Works</a>
-        <a href="TryIt.html" class="hover:text-[#0F172A]">Try It</a>
+      <nav aria-label="Footer Navigation" class="ord-footer-nav">
+        <a href="Home.html">Home</a>
+        <a href="HowItWorks.html">How It Works</a>
+        <a href="index.html">Core Suite</a>
+        <a href="action-log-workbench/index.html">Action Log</a>
+        <a href="TryIt.html">Try It</a>
+        <a href="https://github.com/Ordinality-Labs/ordinality">GitHub</a>
       </nav>
     </div>
   </footer>
@@ -304,22 +289,22 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
       });
     }
     var stageCopy = {
-      '1': ['Stage 01:', 'Before any edit or agent run starts, <code class="font-label text-[#0F172A]">ord</code> captures a local snapshot so you can always step back.', 'Automatic · Local'],
-      '2': ['Stage 02:', 'AI tools run under a scoped delegation (<code class="font-label text-[#0F172A]">#8f2a</code>), keeping agent edits isolated from your commits.', 'Isolated · One-command undo'],
-      '3': ['Stage 03:', 'Every action is signed with composite post-quantum keys and verified offline with <code class="font-label text-[#0F172A]">ord verify</code> or <code class="font-label text-[#0F172A]">ord proof verify</code>.', 'Local-only · Offline ready']
+      '1': ['Stage 01:', 'Before any edit or agent run starts, <code class="ord-code">ord</code> captures a local snapshot so you can always step back.', 'Automatic · Local'],
+      '2': ['Stage 02:', 'AI tools run under a scoped delegation (<code class="ord-code">#8f2a</code>), keeping agent edits isolated from your commits.', 'Isolated · One-command undo'],
+      '3': ['Stage 03:', 'Every action is signed with composite post-quantum keys and verified offline with <code class="ord-code">ord verify</code> or <code class="ord-code">ord proof verify</code>.', 'Local-only · Offline ready']
     };
     var readout = document.getElementById('stage-readout');
     document.querySelectorAll('.stage-card').forEach(function (card) {
       card.addEventListener('click', function () {
         var s = card.getAttribute('data-stage');
         document.querySelectorAll('.stage-card').forEach(function (c) {
-          c.classList.remove('border-[#2151DA]');
-          c.classList.add('border-control-border');
+          c.classList.remove('is-active');
+          c.setAttribute('aria-pressed', 'false');
         });
-        card.classList.remove('border-control-border');
-        card.classList.add('border-[#2151DA]');
+        card.classList.add('is-active');
+        card.setAttribute('aria-pressed', 'true');
         if (readout && stageCopy[s]) {
-          readout.innerHTML = '<div class="font-body text-body-sm text-ink-secondary"><span class="font-label text-[#2151DA] mr-2">' + stageCopy[s][0] + '</span> ' + stageCopy[s][1] + '</div><span class="px-2.5 py-0.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] font-label text-label-sm text-[#0F172A]">' + stageCopy[s][2] + '</span>';
+          readout.innerHTML = '<div><span class="ord-mono ord-text-cobalt" style="margin-right:8px;font-weight:600;">' + stageCopy[s][0] + '</span> ' + stageCopy[s][1] + '</div><span class="ord-badge-chip">' + stageCopy[s][2] + '</span>';
           if (window.OrdLiveAnnouncer) {
             window.OrdLiveAnnouncer.announceStatus(readout.textContent.replace(/\s+/g, ' ').trim());
           }
@@ -330,9 +315,9 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
       btn.addEventListener('click', function () {
         var f = btn.getAttribute('data-filter');
         document.querySelectorAll('.filter-btn').forEach(function (b) {
-          b.className = 'filter-btn w-full flex items-center justify-between px-3 py-2 rounded border border-transparent text-ink-secondary hover:bg-[#FFFFFF] hover:border-[#E2E8F0] font-label text-label-md';
+          b.classList.remove('is-active');
         });
-        btn.className = 'filter-btn w-full flex items-center justify-between px-3 py-2 rounded bg-[#FFFFFF] border border-[#2151DA] text-[#2151DA] font-label text-label-md';
+        btn.classList.add('is-active');
         var visibleCount = 0;
         document.querySelectorAll('.action-card').forEach(function (c) {
           var hide = f !== 'all' && c.getAttribute('data-type') !== f;
@@ -357,7 +342,7 @@ if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
         var isHidden = verifyDrawer.classList.toggle('hidden');
         if (window.OrdLiveAnnouncer) {
           if (!isHidden) {
-            var verifyText = verifyDrawer.textContent.replace(/\s+/g, ' ').trim().replace(/^✓\s*/, '');
+            var verifyText = verifyDrawer.textContent.replace(/\s+/g, ' ').trim();
             window.OrdLiveAnnouncer.announceStatus(verifyText);
           } else {
             window.OrdLiveAnnouncer.announceStatus('Offline verification details hidden.');
