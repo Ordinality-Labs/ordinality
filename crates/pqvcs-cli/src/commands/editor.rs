@@ -130,7 +130,7 @@ pub(crate) fn write_draft_message(repo_dir: &Path, message: &str) -> Result<Path
         ));
         match write_private_file(&tmp, message.as_bytes()) {
             Ok(()) => {
-                if let Err(source) = fs::rename(&tmp, &dest) {
+                if let Err(source) = pqvcs_kernel::atomic_rename::rename_with_retry(&tmp, &dest) {
                     let _ = fs::remove_file(&tmp);
                     return Err(CliError::Io { path: dest, source });
                 }
