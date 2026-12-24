@@ -32,6 +32,8 @@ pub mod temp_name;
 pub mod tree_path;
 pub mod wc;
 #[cfg(windows)]
+pub mod windows_file_info;
+#[cfg(windows)]
 mod windows_owner;
 
 #[cfg(any(test, debug_assertions))]
