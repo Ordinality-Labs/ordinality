@@ -347,7 +347,10 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
         skip_paths: BTreeSet::new(),
         skip_folded: BTreeSet::new(),
         new: BTreeMap::new(),
-        new_state: WcState::new(0),
+        started: 0,
+        visited_records: Vec::new(),
+        upserts: BTreeMap::new(),
+        gains_freshness: false,
         seen: HashSet::new(),
         kept: Vec::new(),
         small_batch: Vec::new(),
@@ -368,13 +371,10 @@ fn small_file_scan_handles_growth_vanish_symlink_and_fifo_races() {
     scan.flush_small_batch().unwrap();
     assert_eq!(scan.new[b"grown.bin".as_slice()].target, expected_grown_id);
     assert_eq!(
-        scan.new_state.records[b"grown.bin".as_slice()].size,
+        scan.upserts[b"grown.bin".as_slice()].size,
         grown_bytes.len() as u64
     );
-    assert_eq!(
-        scan.new_state.records[b"grown.bin".as_slice()].fingerprint,
-        None
-    );
+    assert_eq!(scan.upserts[b"grown.bin".as_slice()].fingerprint, None);
 
     // Simulate vanish race.
     scan.seen.insert(b"vanished.txt".to_vec());

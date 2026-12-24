@@ -1916,6 +1916,18 @@ pub fn import(
     Ok(())
 }
 
+/// Imports Git-side changes using the command's signer and returns a summary of
+/// imported commits and parked refs.
+pub fn import_with_summary(
+    repo: &Repo,
+    idx: &mut OpIndex,
+    signer: &(impl SignerProvider + ?Sized),
+) -> Result<ImportSummary, CliError> {
+    Ok(import_impl(repo, idx, signer, None, None, None)?
+        .map(|(_, summary)| summary)
+        .unwrap_or_default())
+}
+
 /// Imports Git-side changes using the command's signer, populating `ctx` with
 /// any `Mapping`, `Git`, `GitConfig`, and `GitState` read during the import.
 pub(crate) fn import_with_context(

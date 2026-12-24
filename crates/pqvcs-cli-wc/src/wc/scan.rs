@@ -1263,50 +1263,7 @@ impl<'a> Scan<'a> {
                 },
             );
         }
-        for (idx, (path, rec)) in old_state.records.as_slice().iter().enumerate() {
-            if self.visited_records.get(idx).copied().unwrap_or(false) {
-                continue;
-            }
-            let keep = match &rec.state {
-                // Requirement 8.9.
-                PathState::Unmaterialized { entry, .. } => {
-                    let displaced = self.put_entry(path.clone(), entry.clone());
-                    if displaced || self.seen.contains(path) {
-                        self.warn(Warning::UnmaterializedKept { path: path.clone() });
-                    }
-                    true
-                }
-                // Not on disk at all: a Pending_Path's file gone missing is
-                // not a deletion to record (Requirement 8.12), and a conflict
-                // that Checkout wrote no file for is untouched (Requirement 8.10).
-                PathState::Pending {
-                    wanted: Some(w), ..
-                } if !self.seen.contains(path) => {
-                    self.put_entry(path.clone(), w.clone());
-                    true
-                }
-                PathState::ConflictWritten {
-                    conflict,
-                    written: None,
-                } if !self.seen.contains(path) => {
-                    let entry = Entry {
-                        kind: EntryKind::Conflict,
-                        target: conflict.clone(),
-                    };
-                    self.put_entry(path.clone(), entry);
-                    true
-                }
-                _ => false,
-            };
-            if keep {
-                let rec = WcRecord {
-                    mtime_ns: 0,
-                    fingerprint: None,
-                    ..rec.clone()
-                };
-                self.record_state_only(path, rec);
-            }
-        }
+        self.add_back_unvisited_records();
     }
 }
 
