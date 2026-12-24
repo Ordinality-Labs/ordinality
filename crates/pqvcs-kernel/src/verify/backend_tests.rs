@@ -4,7 +4,7 @@ use super::*;
 use crate::clock::{Clock, FixedClock};
 use crate::crypto::{KeyPair, Signature};
 use crate::encoding::Canonical;
-use crate::error::DelegationError;
+use crate::error::{DelegationError, SigError};
 use crate::identity::{KeyState, MAX_DELEGATION_MS};
 use crate::log::{ActionLog, LogConfig, LogKind, LogStorage, MemoryLogStorage, ServerEnvelope};
 use crate::merkle::MerkleTree;

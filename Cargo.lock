@@ -761,7 +761,6 @@ name = "pqvcs-build-firewall"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
- "rustix",
 ]
 
 [[package]]
