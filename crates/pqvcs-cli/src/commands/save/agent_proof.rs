@@ -26,7 +26,7 @@ pub(super) fn create_agent_proof(
     signer: &crate::keys::Signer,
     key_store: &VerifiedKeyStore<'_>,
     snapshot: &proof::ProofSnapshot,
-) -> Result<PathBuf, CliError> {
+) -> Result<(PathBuf, ObjectId), CliError> {
     let crate::keys::Signer::Agent {
         key: agent_key,
         delegation,
@@ -150,5 +150,5 @@ pub(super) fn create_agent_proof(
     // Stage the validated device-signed ACW in the caller's store/batch before
     // the save commits its reference in the agent authorization evidence.
     store.put(&signed_warrant.payload)?;
-    Ok(repo.store().object_path(&warrant_object))
+    Ok((repo.store().object_path(&warrant_object), warrant_object))
 }

@@ -91,6 +91,12 @@ impl Signer {
 pub trait SignerProvider {
     /// Returns the resolved [`Signer`], loading or creating it on first use.
     fn resolve(&self) -> Result<&Signer, CliError>;
+
+    /// Returns a witness attesting that [`ensure_key_store_outside_repo`]
+    /// already succeeded, if this provider verified it at construction.
+    fn verified_key_store(&self) -> Option<&VerifiedKeyStore<'_>> {
+        None
+    }
 }
 
 impl SignerProvider for Signer {
@@ -126,6 +132,11 @@ impl<'a> VerifiedKeyStore<'a> {
     /// The repository root path this proof token was validated against.
     pub fn repo_root(&self) -> &Path {
         &self.repo_root
+    }
+
+    /// Returns `true` when this proof covers the exact `(repo_root, store)` pair.
+    pub fn matches(&self, repo_root: &Path, store: &KeyStore) -> bool {
+        self.repo_root == repo_root && self.store.dir() == store.dir()
     }
 
     /// Confirms this proof covers `repo_root`, performing zero filesystem
@@ -194,7 +205,7 @@ impl<'a> LazySigner<'a> {
         store: VerifiedKeyStore<'a>,
         now: u64,
     ) -> Result<Self, CliError> {
-        Self::from_verified_env(repo, store, now, |name| std::env::var_os(name))
+        Self::from_verified_env(repo, store, now, crate::env::var_os)
     }
 
     /// Like [`Self::new`], reading variables through `env`.
@@ -282,6 +293,10 @@ impl<'a> LazySigner<'a> {
 impl SignerProvider for LazySigner<'_> {
     fn resolve(&self) -> Result<&Signer, CliError> {
         LazySigner::resolve(self)
+    }
+
+    fn verified_key_store(&self) -> Option<&VerifiedKeyStore<'_>> {
+        Some(&self.store)
     }
 }
 

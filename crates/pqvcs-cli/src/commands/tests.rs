@@ -444,7 +444,14 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
 
     // 2. `ord status --json` validates the key store once.
     pqvcs_cli_core::keys::reset_key_store_check_count();
-    status::status(&status::StatusArgs { json: true }, &ctx).unwrap();
+    status::status(
+        &status::StatusArgs {
+            json: true,
+            no_snapshot: false,
+        },
+        &ctx,
+    )
+    .unwrap();
     assert_eq!(
         pqvcs_cli_core::keys::key_store_check_count(),
         1,
@@ -471,6 +478,43 @@ fn status_json_and_save_allow_empty_validate_key_store_once() {
         1,
         "ord save -m x --allow-empty must invoke ensure_key_store_outside_repo once"
     );
+}
+
+#[test]
+fn prepare_rejects_keystore_inside_repo_without_matching_witness() {
+    let mut f = crate::ops::test_support::fixture();
+    crate::ops::test_support::init(&mut f);
+
+    let inside_store = KeyStore::file(f.repo.root().join(".keys"));
+
+    // 1. Direct verification rejects inside_store.
+    let err = ensure_key_store_outside_repo(f.repo.root(), &inside_store).unwrap_err();
+    assert!(
+        matches!(err, CliError::KeyStoreInWorkingCopy { .. }),
+        "ensure_key_store_outside_repo must reject inside_store: {err:?}"
+    );
+
+    // 2. A VerifiedKeyStore minted for another repository must NOT bypass the
+    //    check when passed to prepare for f.repo (with either Signer or LazySigner).
+    let other_dir = crate::ops::test_support::TestDir::new();
+    let mismatched_verified = ensure_key_store_outside_repo(&other_dir.0, &inside_store).unwrap();
+    let err = prepare(&f.repo, &mut f.idx, &f.device, &mismatched_verified, &[]).unwrap_err();
+    assert!(
+        matches!(err, CliError::KeyStoreInWorkingCopy { .. }),
+        "raw Signer with mismatched VerifiedKeyStore must not bypass keystore check: {err:?}"
+    );
+
+    let outside_dir = crate::ops::test_support::TestDir::new();
+    let outside_store = KeyStore::file(outside_dir.0.clone());
+    let lazy = crate::keys::LazySigner::new(&f.repo, &outside_store, 0).unwrap();
+    let err = prepare(&f.repo, &mut f.idx, &lazy, &mismatched_verified, &[]).unwrap_err();
+    assert!(
+        matches!(err, CliError::KeyStoreInWorkingCopy { .. }),
+        "LazySigner with mismatched VerifiedKeyStore must not bypass keystore check: {err:?}"
+    );
+
+    // 3. LazySigner verified for (f.repo, outside_store) succeeds.
+    prepare(&f.repo, &mut f.idx, &lazy, lazy.verified_key_store(), &[]).unwrap();
 }
 
 #[test]
