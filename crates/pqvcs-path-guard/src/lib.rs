@@ -67,24 +67,41 @@ pub fn is_repository_alias(name: &[u8]) -> bool {
     folded == b".ORD" || folded == b".GIT" || short_name(b"ORD~") || short_name(b"GIT~")
 }
 
-/// Whether `c` is an HFS+ ignorable format or ASCII control code point.
+/// Returns whether `c` is ignored by HFS+ `FastUnicodeCompare`.
 fn is_hfs_ignorable(c: char) -> bool {
-    c.is_ascii_control()
-        || matches!(
-            c,
-            '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}'
-        )
+    matches!(
+        c,
+        '\u{0001}'..='\u{0008}'
+            | '\u{000e}'..='\u{001f}'
+            | '\u{007f}'
+            | '\u{200c}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{206a}'..='\u{206f}'
+            | '\u{feff}'
+    )
 }
 
-/// Returns whether `name` folds to `.ORD` or `.GIT` after stripping HFS+
-/// ignorable format and ASCII control code points and applying [`fold`].
+/// Returns whether `name` folds to `.ORD` or `.GIT` under HFS+
+/// `FastUnicodeCompare` ignorable-codepoint and case-folding rules.
 pub fn is_hfs_repository_alias(name: &[u8]) -> bool {
     let Ok(name) = std::str::from_utf8(name) else {
         return false;
     };
-    let significant: String = name.chars().filter(|&c| !is_hfs_ignorable(c)).collect();
-    let folded = fold(&significant);
-    folded == ".ORD" || folded == ".GIT"
+    let mut significant = name.chars().filter(|&c| !is_hfs_ignorable(c));
+    let (Some(a), Some(b), Some(c), Some(d), None) = (
+        significant.next(),
+        significant.next(),
+        significant.next(),
+        significant.next(),
+        significant.next(),
+    ) else {
+        return false;
+    };
+    if a != '.' {
+        return false;
+    }
+    let candidate: String = [a, b, c, d].into_iter().collect();
+    matches!(fold(&candidate).as_str(), ".GIT" | ".ORD")
 }
 
 /// Returns whether the stem of `segment` before its first `.` is a Windows
@@ -182,8 +199,10 @@ mod tests {
             ".g\u{206f}i\u{202a}t",
             ".g\u{200c}ıt",
             ".g\x01it",
+            ".\x08ord",
+            ".\x0egit",
+            ".\x1ford",
             ".o\x7frd",
-            "\x00.ord",
         ] {
             assert!(is_hfs_repository_alias(alias.as_bytes()), "{alias:?}");
         }
@@ -191,6 +210,12 @@ mod tests {
             &b".g\xe2\x80\x8citignore"[..],
             b".gitignore",
             b"ord",
+            b".\x00git",
+            b".\tgit",
+            b".\ngit",
+            b".\x0bgit",
+            b".\x0cgit",
+            b".\rgit",
             b"\xff.git",
         ] {
             assert!(!is_hfs_repository_alias(allowed), "{allowed:?}");
