@@ -509,23 +509,34 @@ impl Attributes {
     /// Reports whether any loaded rule or macro can activate a delegated Git
     /// conversion attribute (`filter`, `ident`, or `working-tree-encoding`).
     pub fn has_delegated_rules(&self) -> bool {
-        let activates_delegated = |assignment: &Assignment| {
+        self.any_assignment(|assignment| {
             matches!(
                 assignment.name.as_slice(),
                 b"filter" | b"ident" | b"working-tree-encoding"
             ) && matches!(assignment.value, Value::Set | Value::String(_))
-        };
+        })
+    }
+
+    /// Reports whether any loaded rule or macro assigns `filter=lfs`.
+    pub fn has_lfs_filter(&self) -> bool {
+        self.any_assignment(|assignment| {
+            assignment.name.as_slice() == b"filter"
+                && matches!(&assignment.value, Value::String(value) if value.as_slice() == b"lfs")
+        })
+    }
+
+    fn any_assignment(&self, predicate: impl Fn(&Assignment) -> bool) -> bool {
         self.info
             .iter()
             .flat_map(|rule| &rule.assignments)
-            .any(activates_delegated)
+            .any(&predicate)
             || self
                 .files
                 .values()
                 .flatten()
                 .flat_map(|rule| &rule.assignments)
-                .any(activates_delegated)
-            || self.macros.values().flatten().any(activates_delegated)
+                .any(&predicate)
+            || self.macros.values().flatten().any(predicate)
     }
 
     /// Resolves attributes independently, from highest to lowest precedence.

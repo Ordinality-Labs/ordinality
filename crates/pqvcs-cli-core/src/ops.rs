@@ -401,6 +401,8 @@ fn is_undoable_op(op: &IndexedOp) -> bool {
         | op_type::MERGE
         | op_type::DUPLICATE
         | op_type::TAG
+        | op_type::OP_RESTORE
+        | op_type::UNDO_SELECTIVE
         | op_type::WORKSPACE => true,
         op_type::GIT_IMPORT => op.input_view.as_ref() != Some(&op.output_view),
         _ => false,
@@ -481,6 +483,8 @@ fn shape(t: u64) -> Option<Shape> {
             s(OutputCount::AtLeast(1), false, false, None)
         }
         op_type::TAG => s(OutputCount::Exact(&[0]), false, false, None),
+        op_type::OP_RESTORE => s(OutputCount::Exact(&[0]), true, false, None),
+        op_type::UNDO_SELECTIVE => s(OutputCount::Exact(&[1]), true, false, None),
         op_type::WORKSPACE => s(OutputCount::Exact(&[0, 1]), false, false, None),
         _ => return None,
     })

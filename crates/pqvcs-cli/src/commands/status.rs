@@ -202,19 +202,30 @@ fn collect_status(
     bridge: &mut BridgeContext,
     warnings: Vec<String>,
 ) -> Result<StatusReport, CliError> {
+    collect_status_with_store(repo, repo.store(), idx, report, bridge, warnings)
+}
+
+fn collect_status_with_store(
+    repo: &Repo,
+    store: &dyn ObjectStore,
+    idx: &OpIndex,
+    report: &scan::SnapshotReport,
+    bridge: &mut BridgeContext,
+    warnings: Vec<String>,
+) -> Result<StatusReport, CliError> {
     let view_id = idx.current_view().ok_or(KernelError::InvalidParams(
         "status needs the init operation first",
     ))?;
-    let view = load_view(repo.store(), view_id)?;
-    let change = load_change(repo.store(), repo.workspace_working_copy(&view)?)?;
+    let view = load_view(store, view_id)?;
+    let change = load_change(store, repo.workspace_working_copy(&view)?)?;
     let (parent_revision, parent_tree_id) = match change.parents.first() {
         Some(parent) => {
-            let parent_change = load_change(repo.store(), parent)?;
+            let parent_change = load_change(store, parent)?;
             (Some(parent.clone()), Some(parent_change.tree))
         }
         None => (None, None),
     };
-    let mut cache = TreeCache::new(repo.store());
+    let mut cache = TreeCache::new(store);
     let mut current_entries = BTreeMap::new();
     cache.flatten(&change.tree, &mut current_entries, None, EmptyDirs::Omit)?;
     let git = observe_git(repo, idx, bridge)?;
@@ -251,9 +262,9 @@ fn collect_status(
         .iter()
         .filter(|(_, entry)| entry.kind == EntryKind::Conflict)
     {
-        let conflict = MultiConflict::decode_any(&repo.store().get(&entry.target)?)
-            .map_err(KernelError::from)?;
-        let summary = conflict::summarize_multi(repo.store(), &conflict)?;
+        let conflict =
+            MultiConflict::decode_any(&store.get(&entry.target)?).map_err(KernelError::from)?;
+        let summary = conflict::summarize_multi(store, &conflict)?;
         let (current_label, base_label, other_label) = conflict::side_labels(summary.origin);
         conflicts.push(ConflictItem {
             path: path.clone(),
@@ -278,7 +289,7 @@ fn collect_status(
             reason: problem.reason(),
         })
         .collect();
-    let rescues = rescue_items(repo, idx, &mut cache)?;
+    let rescues = rescue_items(repo, store, idx, &mut cache)?;
     let unmaterialized = state
         .records
         .iter()
@@ -309,7 +320,7 @@ fn collect_status(
             bytes: *bytes,
         })
         .collect();
-    let submodules = submodule::report(repo.store(), repo.root(), &current_entries)?
+    let submodules = submodule::report(store, repo.root(), &current_entries)?
         .into_iter()
         .filter(|state| {
             !matches!(&state.worktree, submodule::SubmoduleWorktree::At(head) if *head == state.recorded)
@@ -319,20 +330,28 @@ fn collect_status(
             path: state.path,
         })
         .collect();
-    let lfs_missing = if let Some(GitObservation::Active { config, .. }) = &git {
-        let lfs_git_dir = crate::git::colocate::resolve_git_dirs(repo.root())
-            .map(|d| d.common_dir)
-            .unwrap_or_else(|_| repo.root().join(".git"));
-        let storage_dir =
-            lfs::storage_dir(&lfs_git_dir, repo.root(), config.lfs_storage.as_deref());
-        lfs::missing_objects_in(repo.store(), &storage_dir, &current_entries)?
-            .into_iter()
-            .map(|item| LfsMissingItem {
-                oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
-                size: item.pointer.size,
-                path: item.path,
-            })
-            .collect()
+    let lfs_missing = if let Some(lazy) = lazy_attrs.as_mut() {
+        if let Some((attrs, config)) = lazy.get(&mut cache)? {
+            if attrs.has_lfs_filter() {
+                let lfs_git_dir = crate::git::colocate::resolve_git_dirs(repo.root())
+                    .map(|d| d.common_dir)
+                    .unwrap_or_else(|_| repo.root().join(".git"));
+                let storage_dir =
+                    lfs::storage_dir(&lfs_git_dir, repo.root(), config.lfs_storage.as_deref());
+                lfs::missing_objects_in(store, &storage_dir, &current_entries, attrs)?
+                    .into_iter()
+                    .map(|item| LfsMissingItem {
+                        oid_prefix: prefix(&item.pointer.oid, 12).to_owned(),
+                        size: item.pointer.size,
+                        path: item.path,
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        }
     } else {
         Vec::new()
     };
@@ -1048,20 +1067,21 @@ fn kind_name(kind: EntryKind) -> &'static str {
 
 fn rescue_items(
     repo: &Repo,
+    store: &dyn ObjectStore,
     idx: &OpIndex,
     cache: &mut TreeCache<'_>,
 ) -> Result<Vec<RescueItem>, CliError> {
     let mut out = Vec::new();
     for op in idx.ops().iter().filter(|op| op.op_type == op_type::RESCUE) {
         for revision in &op.created {
-            let change = load_change(repo.store(), revision)?;
+            let change = load_change(store, revision)?;
             let count = match &op.input_view {
                 Some(input_view) => {
-                    let before_view = load_view(repo.store(), input_view)?;
+                    let before_view = load_view(store, input_view)?;
                     let before_wc = repo
                         .workspace_working_copy(&before_view)
                         .unwrap_or(&before_view.working_copy);
-                    let before_change = load_change(repo.store(), before_wc)?;
+                    let before_change = load_change(store, before_wc)?;
                     let mut changed = BTreeSet::new();
                     cache.diff_paths_into(&before_change.tree, &change.tree, &mut changed)?;
                     changed.len()
@@ -1098,6 +1118,8 @@ fn line(out: &mut String, text: &str) {
 }
 
 mod crlf;
+#[cfg(test)]
+mod lfs_tests;
 mod status_json;
 mod status_render;
 #[cfg(test)]

@@ -13,6 +13,7 @@ mod tests;
 
 use crate::commands::agent::{self, AgentArgs, AgentCommand};
 use crate::commands::apply::{self, ApplyArgs};
+use crate::commands::bugreport::{self, BugreportArgs};
 use crate::commands::config::{self, ConfigCommand, ConfigListArgs, ConfigPathArgs};
 use crate::commands::diff::{self, DiffArgs};
 use crate::commands::duplicate::{self, DuplicateArgs};
@@ -48,7 +49,8 @@ use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice};
 use crate::CliError;
 
-#[derive(Debug, Args)]
+/// Global options accepted before or after any `ord` subcommand.
+#[derive(Debug, Default, PartialEq, Eq, Args)]
 struct GlobalArgs {
     /// Run as if ord was started in <PATH> instead of the current directory.
     /// May be repeated; each path is resolved relative to the previous one.
@@ -180,6 +182,8 @@ enum Command {
     /// Add, list, forget, or update linked workspaces sharing this repository.
     #[command(subcommand)]
     Workspace(WorkspaceCommand),
+    /// Generate a sanitized diagnostic bundle for bug reports (read-only).
+    Bugreport(BugreportArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,12 +322,14 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Key(command) => key::key(command, &ctx),
         Command::Rehearse(command) => rehearse::rehearse(command, &ctx),
         Command::Workspace(command) => workspace::workspace(command, &ctx),
+        Command::Bugreport(a) => bugreport::bugreport(a, &ctx),
     }
 }
 
 fn json_command(command: &Command) -> Option<&'static str> {
     match command {
         Command::Apply(args) if args.json => Some("apply"),
+        Command::Bugreport(args) if args.json => Some("bugreport"),
         Command::Status(args) if args.json => Some("status"),
         Command::Diff(args) if args.json => Some("diff"),
         Command::Show(args) if args.json => Some("show"),
@@ -436,6 +442,21 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
                 idx = idx.saturating_add(1);
                 continue;
             }
+        }
+        if text == "--no-pager" {
+            idx = idx.saturating_add(1);
+            continue;
+        }
+        if text == "--color" || text == "--time" {
+            if raw_args.get(idx.saturating_add(1)).is_some() {
+                idx = idx.saturating_add(2);
+                continue;
+            }
+            return Ok(raw_args);
+        }
+        if text.starts_with("--color=") || text.starts_with("--time=") {
+            idx = idx.saturating_add(1);
+            continue;
         }
         if text.starts_with('-') {
             return Ok(raw_args);

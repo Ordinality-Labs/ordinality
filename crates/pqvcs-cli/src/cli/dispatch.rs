@@ -14,6 +14,7 @@ use clap::{Args, Command as ClapCommand, FromArgMatches, Parser, Subcommand};
 use super::{Cli, Command, GlobalArgs};
 use crate::commands::agent::AgentArgs;
 use crate::commands::apply::ApplyArgs;
+use crate::commands::bugreport::BugreportArgs;
 use crate::commands::config::{
     ConfigCommand, ConfigGetArgs, ConfigListArgs, ConfigPathArgs, ConfigSetArgs, ConfigUnsetArgs,
 };
@@ -35,7 +36,7 @@ use crate::commands::key::{
 };
 use crate::commands::log::LogArgs;
 use crate::commands::merge::MergeArgs;
-use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpShowArgs};
+use crate::commands::op::{OpCommand, OpDiffArgs, OpLogArgs, OpRestoreArgs, OpShowArgs};
 use crate::commands::proof_create::{ProofCreateArgs, ProofWarrantArgs};
 use crate::commands::proof_protect::ProofProtectArgs;
 use crate::commands::proof_show::{ProofCommand, ShowArgs as ProofShowArgs};
@@ -93,6 +94,7 @@ pub(super) enum TopCommand {
     Key,
     Rehearse,
     Workspace,
+    Bugreport,
 }
 
 impl TopCommand {
@@ -130,6 +132,7 @@ impl TopCommand {
             "key" => Some(Self::Key),
             "rehearse" => Some(Self::Rehearse),
             "workspace" => Some(Self::Workspace),
+            "bugreport" => Some(Self::Bugreport),
             _ => None,
         }
     }
@@ -168,6 +171,7 @@ impl TopCommand {
             Self::Key => "key",
             Self::Rehearse => "rehearse",
             Self::Workspace => "workspace",
+            Self::Bugreport => "bugreport",
         }
     }
 
@@ -283,6 +287,9 @@ impl TopCommand {
             Self::Workspace => cmd
                 .about("Add, list, forget, or update linked workspaces sharing this repository")
                 .long_about(None),
+            Self::Bugreport => cmd
+                .about("Generate a sanitized diagnostic bundle for bug reports (read-only)")
+                .long_about(None),
         }
     }
 }
@@ -292,6 +299,7 @@ pub(super) enum NestedChild {
     OpLog,
     OpShow,
     OpDiff,
+    OpRestore,
     ConfigList,
     ConfigGet,
     ConfigSet,
@@ -344,6 +352,7 @@ impl NestedChild {
             (TopCommand::Op, "log") => Some(Self::OpLog),
             (TopCommand::Op, "show") => Some(Self::OpShow),
             (TopCommand::Op, "diff") => Some(Self::OpDiff),
+            (TopCommand::Op, "restore") => Some(Self::OpRestore),
             (TopCommand::Config, "list") => Some(Self::ConfigList),
             (TopCommand::Config, "get") => Some(Self::ConfigGet),
             (TopCommand::Config, "set") => Some(Self::ConfigSet),
@@ -397,6 +406,7 @@ impl NestedChild {
             Self::OpLog => OpLogArgs::augment_args(ClapCommand::new("log")),
             Self::OpShow => OpShowArgs::augment_args(ClapCommand::new("show")),
             Self::OpDiff => OpDiffArgs::augment_args(ClapCommand::new("diff")),
+            Self::OpRestore => OpRestoreArgs::augment_args(ClapCommand::new("restore")),
             Self::ConfigList => ConfigListArgs::augment_args(ClapCommand::new("list")),
             Self::ConfigGet => ConfigGetArgs::augment_args(ClapCommand::new("get")),
             Self::ConfigSet => ConfigSetArgs::augment_args(ClapCommand::new("set")),
@@ -455,6 +465,9 @@ impl NestedChild {
             Self::OpLog => Command::Op(OpCommand::Log(OpLogArgs::from_arg_matches(matches)?)),
             Self::OpShow => Command::Op(OpCommand::Show(OpShowArgs::from_arg_matches(matches)?)),
             Self::OpDiff => Command::Op(OpCommand::Diff(OpDiffArgs::from_arg_matches(matches)?)),
+            Self::OpRestore => Command::Op(OpCommand::Restore(OpRestoreArgs::from_arg_matches(
+                matches,
+            )?)),
             Self::ConfigList => Command::Config(ConfigCommand::List(
                 ConfigListArgs::from_arg_matches(matches)?,
             )),
@@ -726,6 +739,7 @@ fn build_top_subcommand(top: TopCommand, child: Option<NestedChild>) -> ClapComm
             TopCommand::Workspace => WorkspaceCommand::augment_subcommands(
                 base.subcommand_required(true).arg_required_else_help(true),
             ),
+            TopCommand::Bugreport => BugreportArgs::augment_args(base),
         }
     };
     top.apply_about(cmd)
@@ -794,6 +808,7 @@ fn extract_top_command(
         TopCommand::Workspace => {
             Command::Workspace(WorkspaceCommand::from_arg_matches(sub_matches)?)
         }
+        TopCommand::Bugreport => Command::Bugreport(BugreportArgs::from_arg_matches(sub_matches)?),
     };
     Ok(Some(command))
 }
