@@ -49,7 +49,7 @@ struct PreparedRevision {
 }
 
 /// Reverts a single revision's file changes via 3-way merge, keeping later edits.
-pub fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn undo_revision(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError> {
     if args.dry_run {
         return undo_revision_dry_run(args, ctx);
     }
