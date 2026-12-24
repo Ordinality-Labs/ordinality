@@ -20,7 +20,9 @@ use crate::wc::state::{
 use crate::wc::tree::join;
 
 use super::batch::{file_fingerprint, FileOutcome, Read};
-use super::helpers::{has_nested_repository, list_dir, nested_repository, Warning};
+use super::helpers::{
+    has_nested_repository, list_dir, nested_repository, symlink_metadata, Warning,
+};
 use super::paths::{folded_path_key, os_bytes, store_blob, under};
 use super::Scan;
 
@@ -30,6 +32,10 @@ impl<'a> Scan<'a> {
     pub(super) fn walk(&mut self, abs: &Path, rel: &[u8], ignored: bool) -> Result<(), CliError> {
         let names = match list_dir(abs) {
             Ok(n) => n,
+            Err(e) if !rel.is_empty() && e.kind() == io::ErrorKind::NotFound => {
+                self.unmark_seen(rel);
+                return Ok(());
+            }
             Err(e) => {
                 // An execute-only (`0111`) nested repository fails `list_dir`
                 // with `PermissionDenied` but still allows `symlink_metadata`
@@ -70,13 +76,15 @@ impl<'a> Scan<'a> {
         // finds `.GitIgnore` too, as Git does there.
         let mut pushed_scope = false;
         if !ignored
-            && names.iter().any(|(name, _)| {
-                name.as_deref()
+            && names.iter().any(|entry| {
+                entry
+                    .name
+                    .as_deref()
                     .is_some_and(|n| n.eq_ignore_ascii_case(b".gitignore"))
             })
         {
             let file = abs.join(".gitignore");
-            match fs::symlink_metadata(&file).and_then(|m| {
+            match symlink_metadata(&file).and_then(|m| {
                 if m.is_file() {
                     fs::read(&file).map(Some)
                 } else {
@@ -99,9 +107,9 @@ impl<'a> Scan<'a> {
             }
         }
         let mut result = Ok(());
-        for (name, os) in names {
-            let Some(name) = name else {
-                let lossy = os.to_string_lossy().into_owned().into_bytes();
+        for mut dir_entry in names {
+            let Some(name) = dir_entry.name.take() else {
+                let lossy = dir_entry.os.to_string_lossy().into_owned().into_bytes();
                 self.warn(Warning::BadName {
                     path: join(rel, &lossy),
                 });
@@ -123,7 +131,16 @@ impl<'a> Scan<'a> {
                 continue;
             }
             let basename_start = path.len().saturating_sub(name.len());
-            if let Err(e) = self.entry(&abs.join(&os), path, basename_start, ignored) {
+            let cached_ft = dir_entry.file_type;
+            let cached_meta = dir_entry.take_metadata();
+            if let Err(e) = self.entry(
+                &abs.join(&dir_entry.os),
+                path,
+                basename_start,
+                ignored,
+                cached_ft,
+                cached_meta,
+            ) {
                 result = Err(e);
                 break;
             }
@@ -149,6 +166,48 @@ impl<'a> Scan<'a> {
                 .contains(&folded_path_key(self.folding, path))
     }
 
+    /// Directory handling for Step 3: submodule non-descent, ignore filtering,
+    /// and recursive walk.
+    fn entry_dir(
+        &mut self,
+        abs: &Path,
+        path: Vec<u8>,
+        basename_start: usize,
+        ignored: bool,
+    ) -> Result<(), CliError> {
+        // A Submodule_Entry is kept whole and its path is not entered,
+        // whatever the submodule checkout holds (Requirement 11.2). Check
+        // for nested-repository markers directly here so checked-out
+        // submodules still emit `Warning::NestedRepository` without
+        // listing their contents.
+        if self
+            .old
+            .get(&path)
+            .is_some_and(|entry| entry.kind == EntryKind::Submodule)
+        {
+            match nested_repository(abs) {
+                Ok(false) => {}
+                Ok(true) => {
+                    if self.tracked_under(&path) {
+                        self.kept.push(path.clone());
+                        self.warn(Warning::NestedRepository { path });
+                    }
+                }
+                Err(e) => self.unreadable(&path, &e),
+            }
+            return Ok(());
+        }
+        let basename = path.get(basename_start..).unwrap_or(&path);
+        let ignored = ignored
+            || self
+                .rules
+                .is_ignored_in_scope_with_basename(&path, basename, true);
+        if ignored && !self.tracked_under(&path) {
+            return Ok(());
+        }
+        self.walk(abs, &path, ignored)
+    }
+
     /// Step 3 for one directory entry.
     fn entry(
         &mut self,
@@ -156,6 +215,8 @@ impl<'a> Scan<'a> {
         path: Vec<u8>,
         basename_start: usize,
         ignored: bool,
+        cached_ft: Option<fs::FileType>,
+        cached_meta: Option<Metadata>,
     ) -> Result<(), CliError> {
         // Git's sparse checkout or `ord resolve`'s preserved conflict list owns
         // this path. It is added back from the Tree in step 4, whatever is or
@@ -163,71 +224,81 @@ impl<'a> Scan<'a> {
         if self.is_skipped(&path) {
             return Ok(());
         }
-        let meta = match fs::symlink_metadata(abs) {
-            Ok(m) => m,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                self.seen.insert(path.clone());
-                self.unreadable(&path, &e);
-                return Ok(());
+        let mut prechecked = None;
+        if let Some(ft) = cached_ft {
+            if ft.is_dir() && !ft.is_symlink() {
+                self.mark_seen(&path);
+                return self.entry_dir(abs, path, basename_start, ignored);
+            }
+            if ft.is_file() || ft.is_symlink() {
+                // A file or link has nothing below it, so only an entry or a
+                // Checkout record at exactly this path makes it tracked.
+                let old_entry = self.old.get(&path);
+                let old_rec = self.old_state.records.get(&path);
+                // Empty-directory markers are Git round-trip metadata, not
+                // tracked file content, so they do not make a replacement file
+                // tracked.
+                let has_nondirectory_entry =
+                    old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+                let checkout_record =
+                    old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+                let basename = path.get(basename_start..).unwrap_or(&path);
+                if !has_nondirectory_entry
+                    && !checkout_record
+                    && (ignored
+                        || self
+                            .rules
+                            .is_ignored_in_scope_with_basename(&path, basename, false))
+                {
+                    return Ok(());
+                }
+                prechecked = Some((old_entry, old_rec));
+            }
+        }
+        let meta = match cached_meta {
+            Some(m) => m,
+            None => match symlink_metadata(abs) {
+                Ok(m) => m,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => {
+                    self.mark_seen(&path);
+                    self.unreadable(&path, &e);
+                    return Ok(());
+                }
+            },
+        };
+        self.mark_seen(&path);
+        let ft = meta.file_type();
+        if ft.is_dir() && !ft.is_symlink() {
+            return self.entry_dir(abs, path, basename_start, ignored);
+        }
+        let (old_entry, old_rec) = match prechecked {
+            Some(pair) => pair,
+            None => {
+                // A file or link has nothing below it, so only an entry or a
+                // Checkout record at exactly this path makes it tracked.
+                let old_entry = self.old.get(&path);
+                let old_rec = self.old_state.records.get(&path);
+                // Empty-directory markers are Git round-trip metadata, not
+                // tracked file content, so they do not make a replacement file
+                // tracked.
+                let has_nondirectory_entry =
+                    old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
+                let checkout_record =
+                    old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
+                let basename = path.get(basename_start..).unwrap_or(&path);
+                if !has_nondirectory_entry
+                    && !checkout_record
+                    && (ignored
+                        || self
+                            .rules
+                            .is_ignored_in_scope_with_basename(&path, basename, false))
+                {
+                    return Ok(());
+                }
+                (old_entry, old_rec)
             }
         };
-        self.seen.insert(path.clone());
-        let ft = meta.file_type();
-        if ft.is_dir() {
-            // A Submodule_Entry is kept whole and its path is not entered,
-            // whatever the submodule checkout holds (Requirement 11.2). Check
-            // for nested-repository markers directly here so checked-out
-            // submodules still emit `Warning::NestedRepository` without
-            // listing their contents.
-            if self
-                .old
-                .get(&path)
-                .is_some_and(|entry| entry.kind == EntryKind::Submodule)
-            {
-                match nested_repository(abs) {
-                    Ok(false) => {}
-                    Ok(true) => {
-                        if self.tracked_under(&path) {
-                            self.kept.push(path.clone());
-                            self.warn(Warning::NestedRepository { path });
-                        }
-                    }
-                    Err(e) => self.unreadable(&path, &e),
-                }
-                return Ok(());
-            }
-            let basename = path.get(basename_start..).unwrap_or(&path);
-            let ignored = ignored
-                || self
-                    .rules
-                    .is_ignored_in_scope_with_basename(&path, basename, true);
-            if ignored && !self.tracked_under(&path) {
-                return Ok(());
-            }
-            return self.walk(abs, &path, ignored);
-        }
-        // A file or link has nothing below it, so only an entry or a
-        // Checkout record at exactly this path makes it tracked.
-        let old = self.old;
-        let old_state = self.old_state;
-        let old_entry = old.get(&path);
-        let old_rec = old_state.records.get(&path);
-        // Empty-directory markers are Git round-trip metadata, not tracked
-        // file content, so they do not make a replacement file tracked.
-        let has_nondirectory_entry =
-            old_entry.is_some_and(|entry| entry.kind != EntryKind::Directory);
-        let checkout_record = old_rec.is_some_and(|r| !matches!(r.state, PathState::Normal(_)));
-        let basename = path.get(basename_start..).unwrap_or(&path);
-        if !has_nondirectory_entry
-            && !checkout_record
-            && (ignored
-                || self
-                    .rules
-                    .is_ignored_in_scope_with_basename(&path, basename, false))
-        {
-            return Ok(());
-        }
         // Step 4 keeps an Unmaterialized_Path's entry over whatever is here,
         // file, link or anything else, and warns.
         if matches!(
@@ -277,7 +348,7 @@ impl<'a> Scan<'a> {
         let target = match fs::read_link(abs) {
             Ok(t) => t,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.seen.remove(&path);
+                self.unmark_seen(&path);
                 return Ok(());
             }
             Err(e) => {
@@ -391,7 +462,7 @@ impl<'a> Scan<'a> {
         let mut file = match open_read_only(abs) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                self.seen.remove(&path);
+                self.unmark_seen(&path);
                 return Ok(());
             }
             Err(e) => {
@@ -405,7 +476,7 @@ impl<'a> Scan<'a> {
             let (encoded, size) = match read_blob_from_reader(&mut file, meta.len()) {
                 Ok(pair) => pair,
                 Err(KernelError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
-                    self.seen.remove(&path);
+                    self.unmark_seen(&path);
                     return Ok(());
                 }
                 Err(KernelError::Io(e)) => {
@@ -466,7 +537,7 @@ impl<'a> Scan<'a> {
                     return Ok(());
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    self.seen.remove(&path);
+                    self.unmark_seen(&path);
                     return Ok(());
                 }
                 Err(e) => {
