@@ -87,7 +87,7 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         )
 
         self.assertIn(
-            'bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" -m unittest discover -s scripts/automation',
+            'bg_pool_launch "$local_tail_jobs" "$local_tmp/automation_tests" "$python" scripts/automation/run_tests.py -j "$local_tail_jobs"',
             local_tail_block,
         )
         self.assertIn(
@@ -153,6 +153,44 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertEqual(len(launched), len(set(launched)))
         self.assertEqual(len(flushed_steps), len(set(flushed_steps)))
         self.assertEqual(set(launched), set(flushed_steps))
+
+        # Windows -CiStatic must use an in-process RunspacePool with zero Start-Job spawns.
+        self.assertNotIn("Start-Job", ci_static_block)
+        self.assertIn("Invoke-HostedClientLibTests -NoExit", ci_static_block)
+
+    def test_check_ps1_record_cargo_json_units_hosted_client_and_local_overlap_contracts(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+
+        record_block = _extract_block(
+            text,
+            "    function Record-CargoJsonUnits(",
+            "    function Invoke-HostedClientLibTests(",
+        )
+        self.assertNotIn("ForEach-Object", record_block)
+        self.assertIn("[IO.File]::AppendAllLines($ActiveUnitsFile", record_block)
+
+        hosted_block = _extract_block(
+            text,
+            "    function Invoke-HostedClientLibTests(",
+            "    $isDeferred8WayArchiveShard =",
+        )
+        self.assertIn(
+            "cargo test @cargoWrapperArgs --locked --no-run --message-format=json-render-diagnostics -p pqvcs-hosted-client --lib",
+            hosted_block,
+        )
+        self.assertIn('Step-TestRun "cargo test (hosted-client)" { & $hostedClientTestExe }', hosted_block)
+
+        local_block = _extract_block(
+            text,
+            '    $runFormat = Test-StepEnabled "Format"',
+            "    function Invoke-BinaryConformanceSuites {",
+        )
+        self.assertIn("Invoke-StaticCargoMetadata $localStaticMetadataPath", local_block)
+        self.assertIn("CreateRunspacePool", local_block)
+        self.assertIn('"scripts/check_fmt.py", "--metadata-path", $localStaticMetadataPath', local_block)
+        self.assertIn('Args = @("--metadata-path", $localStaticMetadataPath, ".")', local_block)
+        self.assertIn('"--metadata-path", $metadataPath, "--locked", "--all-features", "check"', local_block)
+        self.assertNotIn('if (Test-StepEnabled "CargoDeny") {', text)
 
 
 class CheckShCiStaticBehaviorTest(unittest.TestCase):
@@ -422,6 +460,158 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertIn("==> context doc and snapshot drift check", fail_proc.stdout)
         self.assertIn("==> cargo deny check", fail_proc.stdout)
         self.assertNotIn("Windows CI static checks passed.", fail_proc.stdout)
+
+    @unittest.skipIf(os.name == "nt", "scripts/check.sh requires POSIX bash")
+    def test_check_sh_local_mode_shares_metadata_overlaps_checks_and_preserves_compile_only(self) -> None:
+        repo, bin_dir, target_dir, py_log = self._prepare_synthetic_repo()
+        cargo_log = self.tmp_root / "local-cargo-invocations.jsonl"
+        fw_log = self.tmp_root / "local-firewall-invocations.jsonl"
+
+        cargo_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            log_file = Path(os.environ["STUB_CARGO_LOG"])
+            with log_file.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(args) + "\\n")
+
+            target_dir = Path(os.environ["CARGO_TARGET_DIR"])
+            debug_dir = target_dir / "debug"
+            debug_dir.mkdir(parents=True, exist_ok=True)
+
+            if args[:1] == ["build"] and "pqvcs-build-firewall" in args:
+                fw = debug_dir / "pqvcs-build-firewall"
+                fw.write_text(
+                    '#!/bin/sh\\n'
+                    'printf "%s\\\\n" "$*" >> "$STUB_FW_LOG"\\n'
+                    'echo "firewall ok"\\n',
+                    encoding="utf-8",
+                )
+                fw.chmod(0o755)
+                raise SystemExit(0)
+
+            if args[:1] == ["build"] and "pqvcs-cli" in args:
+                ord_bin = debug_dir / "ord"
+                ord_bin.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                ord_bin.chmod(0o755)
+                raise SystemExit(0)
+
+            if args[:1] == ["build"] and "pqvcs-sign" in args:
+                sign = debug_dir / "pqvcs-sign"
+                sign.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                sign.chmod(0o755)
+                raise SystemExit(0)
+
+            if args[:1] == ["metadata"]:
+                print(json.dumps({"packages": [{"name": "pqvcs-kernel", "targets": [{"doctest": True}]}]}))
+                raise SystemExit(0)
+
+            if args[:1] == ["test"] or args[:1] == ["nextest"]:
+                print("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
+                raise SystemExit(0)
+
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "cargo", cargo_stub)
+
+        python_stub = textwrap.dedent(
+            """\
+            import json
+            import os
+            import sys
+            from pathlib import Path
+
+            args = sys.argv[1:]
+            if len(args) >= 2 and args[0] == "-c":
+                print("pqvcs-kernel")
+                raise SystemExit(0)
+
+            log_file = Path(os.environ["STUB_PYTHON_LOG"])
+            with log_file.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"args": args}) + "\\n")
+
+            fail_substr = os.environ.get("STUB_FAIL_ARG_SUBSTR", "")
+            joined = " ".join(args)
+            if fail_substr and fail_substr in joined:
+                print(f"simulated local failure for: {joined}", file=sys.stderr)
+                raise SystemExit(19)
+
+            print(f"stub python ok: {joined}")
+            raise SystemExit(0)
+            """
+        )
+        _write_stub_binary(bin_dir, "python3", python_stub)
+
+        def run_local(extra_args: list[str], fail_substr: str = "") -> tuple[subprocess.CompletedProcess[str], list[list[str]], list[list[str]], list[list[str]]]:
+            for p in (cargo_log, fw_log, py_log):
+                if p.exists():
+                    p.unlink()
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+            env["CARGO_TARGET_DIR"] = str(target_dir)
+            env["STUB_CARGO_LOG"] = str(cargo_log)
+            env["STUB_FW_LOG"] = str(fw_log)
+            env["STUB_PYTHON_LOG"] = str(py_log)
+            env["STUB_FAIL_ARG_SUBSTR"] = fail_substr
+            env.pop("CI", None)
+            proc = subprocess.run(
+                ["bash", str(repo / "scripts" / "check.sh"), *extra_args],
+                cwd=repo,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            cargo_calls = [json.loads(l) for l in cargo_log.read_text(encoding="utf-8").splitlines() if l.strip()] if cargo_log.exists() else []
+            fw_calls = [l.split() for l in fw_log.read_text(encoding="utf-8").splitlines() if l.strip()] if fw_log.exists() else []
+            py_calls = [json.loads(l)["args"] for l in py_log.read_text(encoding="utf-8").splitlines() if l.strip()] if py_log.exists() else []
+            return proc, cargo_calls, fw_calls, py_calls
+
+        # 1. Full local mode: single shared metadata (--all-features) shared across fmt, firewall, and deny.
+        ok_proc, cargo_calls, fw_calls, py_calls = run_local([])
+        self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        self.assertIn("All checks passed.", ok_proc.stdout)
+
+        all_feat_meta_calls = [c for c in cargo_calls if c[:1] == ["metadata"] and "--all-features" in c]
+        self.assertEqual(len(all_feat_meta_calls), 1, all_feat_meta_calls)
+
+        fmt_calls = [c for c in py_calls if c[:1] == ["scripts/check_fmt.py"]]
+        self.assertEqual(len(fmt_calls), 1, fmt_calls)
+        self.assertIn("--metadata-path", fmt_calls[0])
+        fmt_meta = fmt_calls[0][fmt_calls[0].index("--metadata-path") + 1]
+
+        self.assertEqual(len(fw_calls), 1, fw_calls)
+        self.assertIn("--metadata-path", fw_calls[0])
+        fw_meta = fw_calls[0][fw_calls[0].index("--metadata-path") + 1]
+
+        deny_calls = [c for c in cargo_calls if c[:1] == ["deny"]]
+        self.assertEqual(len(deny_calls), 1, deny_calls)
+        self.assertIn("--metadata-path", deny_calls[0])
+        deny_meta = deny_calls[0][deny_calls[0].index("--metadata-path") + 1]
+
+        self.assertEqual(fmt_meta, fw_meta)
+        self.assertEqual(fw_meta, deny_meta)
+        self.assertFalse(Path(fmt_meta).exists(), f"temp metadata dir not cleaned up: {fmt_meta}")
+
+        # 2. --compile-only skips fmt, 3 pre-clippy guards, and cargo deny, but still runs firewall & wildcard guard.
+        co_proc, co_cargo, co_fw, co_py = run_local(["--compile-only"])
+        self.assertEqual(co_proc.returncode, 0, co_proc.stdout + co_proc.stderr)
+        self.assertEqual([c for c in co_cargo if c[:1] == ["deny"]], [], co_cargo)
+        self.assertEqual([c for c in co_py if c[:1] == ["scripts/check_fmt.py"]], [], co_py)
+        self.assertEqual(len(co_fw), 1, co_fw)
+        self.assertIn("--metadata-path", co_fw[0])
+        self.assertTrue(any(c[:1] == ["scripts/check-wildcard-reexports.py"] for c in co_py), co_py)
+
+        # 3. Failing background static step reports exact step name and exit code.
+        fail_proc, _, _, _ = run_local([], fail_substr="check-no-path-attrs.py")
+        self.assertEqual(fail_proc.returncode, 19, fail_proc.stdout + fail_proc.stderr)
+        self.assertIn("FAILED: no #[path] attributes", fail_proc.stdout)
+        self.assertIn("==> cargo deny check", fail_proc.stdout)
+        self.assertNotIn("All checks passed.", fail_proc.stdout)
 
 
 if __name__ == "__main__":
