@@ -610,7 +610,7 @@ fn proof_verify_human_mode_prints_readable_errors_instead_of_json() {
     );
     assert!(bad_stdout.contains("proof refused:"), "{bad_stdout}");
     assert!(
-        bad_stdout.contains("ERR_PCC_CAPSULE_MISMATCH"),
+        bad_stdout.contains("ERR_PCC_SCHEMA_UNSUPPORTED"),
         "{bad_stdout}"
     );
     assert!(bad_stdout.contains("next action:"), "{bad_stdout}");
