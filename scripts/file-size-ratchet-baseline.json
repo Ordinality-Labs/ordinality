@@ -29,7 +29,7 @@
     "crates/pqvcs-hosted-service/src/daemon_backup.rs": 2089,
     "crates/pqvcs-hosted-service/src/lib.rs": 4766,
     "crates/pqvcs-hosted-store/src/custody.rs": 2073,
-    "crates/pqvcs-hosted-store/src/lib.rs": 1907,
+    "crates/pqvcs-hosted-store/src/lib.rs": 1969,
     "crates/pqvcs-hosted-store/src/recovery.rs": 3022,
     "crates/pqvcs-hosted-store/src/transaction.rs": 2417,
     "crates/pqvcs-kernel/src/crypto/keys.rs": 1136,
