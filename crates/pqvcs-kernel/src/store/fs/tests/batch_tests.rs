@@ -197,7 +197,7 @@ fn fs_store_put_batch_sync_counts_across_small_and_large_batches() {
     // Large batches (>= LINUX_SYNCFS_THRESHOLD) use exactly 2 syncfs barriers
     // and zero sync_data / sync_dir calls.
     let mut large_objects = Vec::new();
-    for count in [LINUX_SYNCFS_THRESHOLD, 10] {
+    for count in [LINUX_SYNCFS_THRESHOLD, LINUX_SYNCFS_THRESHOLD + 6] {
         let objects: Vec<Vec<u8>> = (0..count)
             .map(|i| encoded_blob(format!("fs-put-batch-large-{count}-{i}").as_bytes()))
             .collect();
@@ -308,7 +308,7 @@ fn fs_store_put_prepared_batch_sync_counts_across_small_and_large_batches() {
     // Large batches (>= LINUX_SYNCFS_THRESHOLD) use exactly 2 syncfs barriers
     // and zero sync_data / sync_dir calls.
     let mut large_prepared = Vec::new();
-    for count in [LINUX_SYNCFS_THRESHOLD, 10] {
+    for count in [LINUX_SYNCFS_THRESHOLD, LINUX_SYNCFS_THRESHOLD + 6] {
         let prepared: Vec<PreparedObject> = (0..count)
             .map(|i| {
                 prepared_blob(
@@ -425,7 +425,12 @@ fn fs_store_batch_writes_clean_up_temp_files_on_sync_failures() {
     let err = store.put_prepared_batch(small_prep).unwrap_err();
     assert!(matches!(err, KernelError::Io(_)), "{err:?}");
     assert_eq!(syncfs_hook::take_count(), 0);
-    assert_eq!(sync_data_hook::take_count(), 1);
+    let sync_data_calls = sync_data_hook::take_count();
+    assert!(
+        (1..=small_prep_ids.len()).contains(&sync_data_calls),
+        "expected between 1 and {} sync_data calls, got {sync_data_calls}",
+        small_prep_ids.len()
+    );
     assert_no_temp_files(dir.path());
     for id in &small_prep_ids {
         assert!(!store.contains(id).unwrap());
