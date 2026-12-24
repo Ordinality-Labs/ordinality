@@ -1,19 +1,22 @@
 import ast
+import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 _AUTOMATION_DIR = str(Path(__file__).resolve().parent)
 if _AUTOMATION_DIR not in sys.path:
     sys.path.insert(0, _AUTOMATION_DIR)
 
-from harness_helpers import git, write_executable  # noqa: E402
+from harness_helpers import git as _harness_git, write_executable  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "ci-scope.sh"
@@ -24,6 +27,41 @@ CHECK_WORKFLOW = ROOT / ".github" / "workflows" / "check.yml"
 CODEQL_WORKFLOW = ROOT / ".github" / "workflows" / "codeql.yml"
 CODEQL_CONFIG = ROOT / ".github" / "codeql" / "codeql-config.yml"
 ZERO_OID = "0" * 40
+
+
+def _load_ci_scope_graph_module() -> Any:
+    spec = importlib.util.spec_from_file_location("ci_scope_graph", GRAPH_HELPER)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+_CLASSIFY_WORKER_SCRIPT = (
+    'source "$1"\n'
+    "while IFS=' ' read -r _req_mode _req_n; do\n"
+    '  mode="$_req_mode"; _input=""; _i=0\n'
+    '  while (( _i < _req_n )); do IFS= read -r _line; (( _i == 0 )) && _input="$_line" || _input+=$'"'"'\\n'"'"'"$_line"; _i=$(( _i + 1 )); done\n'
+    '  classify_paths "$_input"\n'
+    '  printf "rust=%s\\nlinux_rust=%s\\nwindows_rust=%s\\nmacos_rust=%s\\nstatic_scripts=%s\\nconformance_static=%s\\nbinary_replay=%s\\ndeps=%s\\nactions=%s\\naction_pins=%s\\nautomation=%s\\nm8_lab=%s\\ncache_pruning=%s\\nsign_action=%s\\ntier=%s\\naffected_crates=%s\\n__END__\\n" '
+    '"$rust" "$linux_rust" "$windows_rust" "$macos_rust" "$static_scripts" "$conformance_static" "$binary_replay" "$deps" "$actions" "$action_pins" "$automation" "$m8_lab" "$cache_pruning" "$sign_action" "$tier" "$affected_crates"\n'
+    "done\n"
+)
+
+
+def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
+    if env is None and args == ("rev-parse", "HEAD"):
+        head_file = repo / ".git" / "HEAD"
+        if head_file.is_file():
+            head_text = head_file.read_text(encoding="utf-8").strip()
+            if head_text.startswith("ref: "):
+                ref_file = repo / ".git" / head_text[5:].strip()
+                if ref_file.is_file():
+                    return ref_file.read_text(encoding="utf-8").strip()
+            elif len(head_text) in (40, 64) and all(c in "0123456789abcdefABCDEF" for c in head_text):
+                return head_text
+    return _harness_git(repo, *args, env=env)
 
 
 def parse_kv(text: str) -> dict[str, str]:
@@ -100,6 +138,12 @@ class CiScopeTest(unittest.TestCase):
     _template_tmp: tempfile.TemporaryDirectory[str]
     _template_repo: Path
     _template_head_sha: str
+    _workspace_template_repo: Path
+    _workspace_base_sha: str
+    _workspace_pr_shas: dict[str, str]
+    _ci_scope_graph: Any
+    _workspace_graph: Any
+    _classify_worker: subprocess.Popen[str]
 
     def _extract_check_workflow_job_body(self, workflow_text: str, job_name: str) -> str:
         match = re.search(
@@ -113,21 +157,76 @@ class CiScopeTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
+        cls._ci_scope_graph = _load_ci_scope_graph_module()
+        cls._workspace_graph = cls._ci_scope_graph.load_workspace_graph(ROOT)
+        cls._referenced_repo_paths_cache: dict[Path, frozenset[str]] = {}
+        cls._classify_worker = subprocess.Popen(
+            [BASH, "-euo", "pipefail", "-c", _CLASSIFY_WORKER_SCRIPT, "--", SCRIPT.as_posix()],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
         cls._template_tmp = tempfile.TemporaryDirectory()
         cls._template_repo = Path(cls._template_tmp.name) / "repo"
         cls._template_repo.mkdir()
         git(cls._template_repo, "init")
-        git(cls._template_repo, "symbolic-ref", "HEAD", "refs/heads/main")
-        git(cls._template_repo, "config", "user.name", "Scope Test")
-        git(cls._template_repo, "config", "user.email", "scope-test@example.invalid")
-        git(cls._template_repo, "config", "commit.gpgsign", "false")
+        (cls._template_repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        with (cls._template_repo / ".git" / "config").open("a", encoding="utf-8") as cfg:
+            cfg.write("\n[user]\n\tname = Scope Test\n\temail = scope-test@example.invalid\n[commit]\n\tgpgsign = false\n")
         (cls._template_repo / "README.md").write_text("init\n", encoding="utf-8")
         git(cls._template_repo, "add", "README.md")
         git(cls._template_repo, "commit", "-m", "initial")
         cls._template_head_sha = git(cls._template_repo, "rev-parse", "HEAD")
 
+        # Read-only workspace git fixture with representative PR commits initialized once per class.
+        ws_repo = Path(cls._template_tmp.name) / "workspace_repo"
+        cls._workspace_template_repo = ws_repo
+        shutil.copytree(cls._template_repo, ws_repo)
+        root_cargo = ROOT.joinpath("Cargo.toml").read_text(encoding="utf-8")
+        (ws_repo / "Cargo.toml").write_text(root_cargo, encoding="utf-8")
+        for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
+            dest_dir = ws_repo / manifest.parent.relative_to(ROOT)
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(manifest, dest_dir / "Cargo.toml")
+            if (manifest.parent / "src" / "lib.rs").is_file():
+                (dest_dir / "src").mkdir(parents=True, exist_ok=True)
+                (dest_dir / "src" / "lib.rs").write_text("// stub\n", encoding="utf-8")
+        git(ws_repo, "add", "Cargo.toml", "crates")
+        git(ws_repo, "commit", "-m", "workspace manifests")
+        cls._workspace_base_sha = git(ws_repo, "rev-parse", "HEAD")
+
+        cls._workspace_pr_shas = {}
+        pr_fixtures: tuple[tuple[str, dict[str, str]], ...] = (
+            ("sim_tests_only", {"crates/pqvcs-server-sim/tests/pr545.rs": "// change sim_tests_only\n"}),
+            ("sim_tests_plus_ci_scope_fails_closed", {"crates/pqvcs-server-sim/tests/pr545.rs": "// fc\n", "scripts/ci-scope.sh": "# fc\n"}),
+            ("root_cargo_toml", {"Cargo.toml": root_cargo + "\n# touch\n"}),
+            ("static_only", {"scripts/check_fmt.py": "# static script edit\n"}),
+            ("static_plus_crate", {"scripts/check_fmt.py": "# static script edit\n", "crates/pqvcs-bench/src/lib.rs": "// bench\n"}),
+            ("sidecar_cargo", {"sidecars/sentry-telemetry/Cargo.toml": '[package]\nname = "sentry-telemetry"\n'}),
+        )
+        for label, files in pr_fixtures:
+            git(ws_repo, "checkout", "-B", f"pr-{label}", cls._workspace_base_sha)
+            for rel_path, content in files.items():
+                target = ws_repo / rel_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            git(ws_repo, "add", *files.keys())
+            git(ws_repo, "commit", "-m", label)
+            cls._workspace_pr_shas[label] = git(ws_repo, "rev-parse", "HEAD")
+        git(ws_repo, "checkout", "main")
+
     @classmethod
     def tearDownClass(cls) -> None:
+        worker = getattr(cls, "_classify_worker", None)
+        if worker is not None:
+            if worker.stdin is not None:
+                worker.stdin.close()
+            try:
+                worker.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.wait()
+            for stream in (worker.stdout, worker.stderr):
+                if stream is not None:
+                    stream.close()
         cls._template_tmp.cleanup()
 
     def setUp(self) -> None:
@@ -135,31 +234,75 @@ class CiScopeTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.tmp_root = Path(self.tmp.name)
 
-    def run_classify_stdin(
-        self,
-        paths: str,
-        mode: str | None = None,
-        include_metadata: bool = False,
-    ) -> dict[str, str]:
-        cmd = [BASH, SCRIPT.as_posix()]
-        if mode is not None:
-            cmd.extend(["--mode", mode])
-        cmd.append("--classify-stdin")
-        result = subprocess.run(
-            cmd,
-            input=paths,
-            capture_output=True,
-            text=True,
-            check=True,
+    def classify_graph_in_process(self, paths: list[str]) -> dict[str, str]:
+        lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, paths)
+        return {k: ("true" if lanes[k] else "false") for k in ("fault", "no_default", "e5")}
+
+    def evaluate_check_pr_in_process(self, rel_paths: list[str]) -> dict[str, str]:
+        s = self.run_classify_stdin("\n".join(rel_paths) + "\n", mode="check", include_metadata=True)
+        deps_on = s["deps"] == "true"
+        gha_rust = s["rust"] == "true" or deps_on
+        lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(self._workspace_graph, rel_paths) if gha_rust else {"fault": False, "no_default": False, "e5": False}
+        return expected_check_outputs(
+            gha_rust, s["actions"] == "true",
+            linux_rust=True if deps_on else s["linux_rust"] == "true",
+            windows_rust=True if deps_on else s["windows_rust"] == "true",
+            cache_pruning=s["cache_pruning"] == "true", sign_action=s["sign_action"] == "true",
+            fault=lanes["fault"], no_default=lanes["no_default"], e5=lanes["e5"],
         )
-        parsed = parse_kv(result.stdout)
+
+    def run_gate_script_cases(
+        self, gate_script: str, cases: list[tuple[str, dict[str, str], int, str | None]],
+        *, base_env: dict[str, str] | None = None, use_github_output: bool = True, subtest_key: str = "case",
+    ) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tp = Path(tmp)
+            gate_file = tp / "gate.sh"
+            gate_file.write_text(gate_script + "\n", encoding="utf-8")
+            driver = ["set +e"]
+            for i, (_lbl, env_ov, _rc, _ver) in enumerate(cases):
+                env = dict(base_env or {}, **env_ov)
+                if use_github_output:
+                    (tp / f"{i}.gh").write_text("", encoding="utf-8")
+                    env["GITHUB_OUTPUT"] = str(tp / f"{i}.gh")
+                exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items())
+                driver.append(
+                    f"( set -e; export {exports}; source {shlex.quote(str(gate_file))} ) >{shlex.quote(str(tp / f'{i}.out'))} 2>{shlex.quote(str(tp / f'{i}.err'))}\n"
+                    f"printf '%s\\n' \"$?\" >{shlex.quote(str(tp / f'{i}.rc'))}"
+                )
+            (tp / "driver.sh").write_text("\n".join(driver) + "\n", encoding="utf-8")
+            subprocess.run([BASH, str(tp / "driver.sh")], check=True, capture_output=True, text=True)
+            for i, (label, _env_ov, expected_rc, expected_verify) in enumerate(cases):
+                with self.subTest(**{subtest_key: label}):
+                    rc = int((tp / f"{i}.rc").read_text(encoding="utf-8").strip())
+                    out_s = (tp / f"{i}.out").read_text(encoding="utf-8")
+                    err_s = (tp / f"{i}.err").read_text(encoding="utf-8")
+                    self.assertEqual(rc, expected_rc, f"{label}: stdout={out_s!r} stderr={err_s!r}")
+                    if use_github_output:
+                        gh_txt = (tp / f"{i}.gh").read_text(encoding="utf-8").strip()
+                        self.assertEqual(gh_txt, "" if expected_verify is None else expected_verify)
+
+    def run_classify_stdin(
+        self, paths: str, mode: str | None = None, include_metadata: bool = False, *, use_subprocess: bool = False,
+    ) -> dict[str, str]:
+        if use_subprocess:
+            cmd = [BASH, SCRIPT.as_posix(), *(["--mode", mode] if mode is not None else []), "--classify-stdin"]
+            parsed = parse_kv(subprocess.run(cmd, input=paths, capture_output=True, text=True, check=True).stdout)
+        else:
+            lines = paths.splitlines()
+            w = self._classify_worker
+            assert w.stdin is not None and w.stdout is not None
+            w.stdin.write(f"{mode or 'check'} {len(lines)}\n" + "".join(f"{ln}\n" for ln in lines))
+            w.stdin.flush()
+            out_lines: list[str] = []
+            while (ln := w.stdout.readline()) and ln.rstrip("\r\n") != "__END__":
+                out_lines.append(ln)
+            if not ln:
+                raise RuntimeError(f"classify worker exited unexpectedly: {w.stderr.read() if w.stderr else ''}")
+            parsed = parse_kv("".join(out_lines))
         if include_metadata:
             return parsed
-        return {
-            key: value
-            for key, value in parsed.items()
-            if key in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action"}
-        }
+        return {k: v for k, v in parsed.items() if k in {"rust", "linux_rust", "windows_rust", "deps", "actions", "action_pins", "automation", "m8_lab", "cache_pruning", "sign_action"}}
 
     def run_gha_mode(
         self,
@@ -207,10 +350,24 @@ class CiScopeTest(unittest.TestCase):
 
     def test_classify_stdin_emits_tier_and_affected_crates(self) -> None:
         scoped_crate = self.run_classify_stdin(
-            "crates/pqvcs-cli/src/main.rs\n", mode="check", include_metadata=True
+            "crates/pqvcs-cli/src/main.rs\n",
+            mode="check",
+            include_metadata=True,
+            use_subprocess=True,
         )
         self.assertEqual(scoped_crate["tier"], "crate-local")
         self.assertEqual(scoped_crate["affected_crates"], "pqvcs-cli")
+
+        # Explicit CLI contract check: invalid --mode exits 2 with usage on stderr.
+        invalid_mode = subprocess.run(
+            [BASH, SCRIPT.as_posix(), "--mode", "invalid", "--classify-stdin"],
+            input="README.md\n",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(invalid_mode.returncode, 2)
+        self.assertIn("Usage:", invalid_mode.stderr)
 
         high_risk_crate = self.run_classify_stdin(
             "crates/pqvcs-kernel/src/lib.rs\n", mode="check", include_metadata=True
@@ -244,7 +401,10 @@ class CiScopeTest(unittest.TestCase):
         }
         for mode in ("check", "codeql"):
             with self.subTest(mode=mode):
-                self.assertEqual(self.run_classify_stdin("", mode=mode), expected)
+                self.assertEqual(
+                    self.run_classify_stdin("", mode=mode, use_subprocess=(mode == "check")),
+                    expected,
+                )
                 self.assertEqual(self.run_classify_stdin("\n  \n", mode=mode), expected)
 
     def test_classify_stdin_codeql_workflow_edit_fails_open(self) -> None:
@@ -513,15 +673,8 @@ class CiScopeTest(unittest.TestCase):
                         "sign_action": "false",
                     },
                 )
-                graph_proc = subprocess.run(
-                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
-                    input=f"{binary_replay_path}\n",
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
                 self.assertEqual(
-                    parse_kv(graph_proc.stdout),
+                    self.classify_graph_in_process([binary_replay_path]),
                     {"fault": "false", "no_default": "false", "e5": "true"},
                 )
 
@@ -599,6 +752,7 @@ class CiScopeTest(unittest.TestCase):
         for path, expected_check_rust, expected_static_scripts, expected_cache_pruning in (
             ("scripts/prune-gha-target-caches.py", "false", "false", "true"),
             ("scripts/prune-target-cache.py", "false", "true", "true"),
+            ("scripts/prune_target_cache_units.py", "false", "true", "true"),
         ):
             with self.subTest(cache_or_mtime_script=path):
                 out_check = self.run_classify_stdin(
@@ -1302,6 +1456,9 @@ class CiScopeTest(unittest.TestCase):
                 self.assertEqual(out["rust"], "true")
 
     def _extract_referenced_repo_paths(self, test_file: Path) -> set[str]:
+        cached = self._referenced_repo_paths_cache.get(test_file)
+        if cached is not None:
+            return set(cached)
         tree = ast.parse(test_file.read_text(encoding="utf-8"), filename=str(test_file))
         root_names: set[str] = {"ROOT"}
         for node in ast.walk(tree):
@@ -1309,6 +1466,7 @@ class CiScopeTest(unittest.TestCase):
                 isinstance(node, ast.Assign)
                 and len(node.targets) == 1
                 and isinstance(node.targets[0], ast.Name)
+                and isinstance(node.value, ast.Subscript)
                 and "Path(__file__).resolve().parents[2]" in ast.unparse(node.value)
             ):
                 root_names.add(node.targets[0].id)
@@ -1369,6 +1527,7 @@ class CiScopeTest(unittest.TestCase):
                 visit(child, loop_vars)
 
         visit(tree, {})
+        self._referenced_repo_paths_cache[test_file] = frozenset(discovered)
         return discovered
 
     def test_automation_suite_referenced_non_rust_paths_classify_as_automation(self) -> None:
@@ -1450,16 +1609,20 @@ class CiScopeTest(unittest.TestCase):
             ),
             (
                 [".github/workflows/repro.yml"],
-                ["test_repro_paths", "test_workflow_cache_keys", "test_workflow_concurrency"],
+                ["test_repro_paths", "test_storefront_audit", "test_workflow_cache_keys", "test_workflow_concurrency"],
             ),
             (
                 [".github/workflows/bencher.yml"],
-                ["test_workflow_cache_keys", "test_workflow_concurrency"],
+                [
+                    "test_required_checks",
+                    "test_workflow_cache_keys",
+                    "test_workflow_concurrency",
+                ],
             ),
             ([".github/workflows/nightly.yml"], ["test_workflow_cache_keys"]),
             (["scripts/ci-runner/runner_staleness.py"], ["test_ci_runner"]),
             (["scripts/ci-scope.sh"], ["test_ci_scope", "test_githooks", "test_naming_guard"]),
-            ([".githooks/pre-commit"], ["test_githooks"]),
+            ([".githooks/pre-commit"], ["test_githooks", "test_githooks_zero_diff"]),
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
                 ["scripts/check.sh"],
@@ -1487,6 +1650,7 @@ class CiScopeTest(unittest.TestCase):
             ),
             (["scripts/privacy-guard.py"], ["test_githooks", "test_privacy_guard"]),
             (["scripts/prune-target-cache.py"], ["test_check_ps1", "test_prune_target_cache"]),
+            (["scripts/prune_target_cache_units.py"], ["test_check_ps1", "test_prune_target_cache"]),
             (["scripts/prune-gha-target-caches.py"], ["test_prune_gha_target_caches"]),
             (["scripts/diff-pe-summary.py"], ["test_diff_pe_summary"]),
             (["scripts/automation/pr_brief.py"], ["test_preflight"]),
@@ -1502,10 +1666,10 @@ class CiScopeTest(unittest.TestCase):
                 ["test_ci_scope", "test_workflow_cache_keys"],
             ),
             (["actions/compare-repro-records/action.yml"], ["test_workflow_cache_keys"]),
-            (["AGENTS.md"], ["test_stitch_snapshot"]),
+            (["AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (["docs/agent-context/README.md"], ["test_stitch_snapshot"]),
             (["Cargo.toml"], ["test_ci_scope", "test_repro_paths", "test_stitch_snapshot"]),
-            (["README.md", "AGENTS.md"], ["test_stitch_snapshot"]),
+            (["README.md", "AGENTS.md"], ["test_agent_navigation_hygiene", "test_stitch_snapshot"]),
             (
                 ["README.md", ".github/workflows/privacy-guard.yml"],
                 ["test_required_checks", "test_workflow_concurrency"],
@@ -3131,33 +3295,16 @@ elif "files" in payload:
             ("rust_ready_pr_fails_when_automation_fails", rust_env(LINUX_AUTOMATION_RESULT="failure"), 1, None),
         ]
 
-        with tempfile.TemporaryDirectory() as tmp:
-            for label, env_overrides, expected_rc, expected_verify in cases:
-                with self.subTest(case=label):
-                    gh_output = Path(tmp) / f"{label}.out"
-                    gh_output.write_text("", encoding="utf-8")
-                    env = os.environ.copy()
-                    env["SCOPE_CONFORMANCE_STATIC"] = "false"
-                    env["LINUX_CONFORMANCE_STATIC_RESULT"] = "skipped"
-                    env.update(env_overrides)
-                    env["GITHUB_OUTPUT"] = str(gh_output)
-                    proc = subprocess.run(
-                        [BASH, "-e", "-c", gate_script],
-                        env=env,
-                        text=True,
-                        capture_output=True,
-                        check=False,
-                    )
-                    self.assertEqual(
-                        proc.returncode,
-                        expected_rc,
-                        f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
-                    )
-                    output_text = gh_output.read_text(encoding="utf-8").strip()
-                    if expected_verify is None:
-                        self.assertEqual(output_text, "")
-                    else:
-                        self.assertEqual(output_text, expected_verify)
+        self.run_gate_script_cases(
+            gate_script,
+            cases,
+            base_env={
+                "SCOPE_CONFORMANCE_STATIC": "false",
+                "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+            },
+            use_github_output=True,
+            subtest_key="case",
+        )
 
     def test_check_workflow_linux_sign_action_smoke_job(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
@@ -3313,6 +3460,7 @@ elif "files" in payload:
             "scripts/check.ps1",
             "scripts/check.sh",
             "scripts/prune-target-cache.py",
+            "scripts/prune_target_cache_units.py",
             "scripts/prune-gha-target-caches.py",
         )
         for path in trigger_paths:
@@ -3449,23 +3597,11 @@ elif "files" in payload:
         self.assertIn("prune_target_caches_dry_run", linux_body)
 
     def init_workspace_repo(self) -> tuple[Path, str]:
-        repo, _ = self.init_repo()
-        shutil.copy2(ROOT.joinpath("Cargo.toml"), repo / "Cargo.toml")
-        for manifest in sorted((ROOT / "crates").glob("*/Cargo.toml")):
-            rel_dir = manifest.parent.relative_to(ROOT)
-            dest_dir = repo / rel_dir
-            dest_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(manifest, dest_dir / "Cargo.toml")
-            if (manifest.parent / "src" / "lib.rs").is_file():
-                src_dir = dest_dir / "src"
-                src_dir.mkdir(parents=True, exist_ok=True)
-                (src_dir / "lib.rs").write_text("// stub\n", encoding="utf-8")
-        git(repo, "add", "Cargo.toml", "crates")
-        git(repo, "commit", "-m", "workspace manifests")
-        return repo, git(repo, "rev-parse", "HEAD")
+        repo = self.tmp_root / f"workspace_repo_{len(list(self.tmp_root.iterdir()))}"
+        shutil.copytree(self._workspace_template_repo, repo)
+        return repo, self._workspace_base_sha
 
     def test_check_mode_pr_secondary_lane_closures_against_real_workspace(self) -> None:
-        repo, base = self.init_workspace_repo()
         cases = (
             ("sim_tests_only", ["crates/pqvcs-server-sim/tests/pr545.rs"], False, False, False),
             ("bench_crate_only", ["crates/pqvcs-bench/src/lib.rs"], False, False, False),
@@ -3482,37 +3618,28 @@ elif "files" in payload:
             ("sim_tests_plus_readme", ["crates/pqvcs-server-sim/tests/pr545.rs", "README.md"], False, False, False),
             ("sim_tests_plus_ci_scope_fails_closed", ["crates/pqvcs-server-sim/tests/pr545.rs", "scripts/ci-scope.sh"], True, True, True),
         )
-        for idx, (label, rel_paths, exp_fault, exp_no_default, exp_e5) in enumerate(cases):
+        for label, rel_paths, exp_fault, exp_no_default, exp_e5 in cases:
+            expected = expected_check_outputs(
+                True,
+                False,
+                sign_action=any(p.startswith("crates/pqvcs-sign/") for p in rel_paths),
+                fault=exp_fault,
+                no_default=exp_no_default,
+                e5=exp_e5,
+            )
             with self.subTest(case=label):
-                git(repo, "checkout", "-B", f"pr-{idx}", base)
-                for rel_path in rel_paths:
-                    target = repo / rel_path
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_text(f"// change {label}\n", encoding="utf-8")
-                    git(repo, "add", rel_path)
-                git(repo, "commit", "-m", label)
-                head = git(repo, "rev-parse", "HEAD")
-
-                out = self.run_gha_mode(
-                    repo,
-                    {
-                        "EVENT_NAME": "pull_request",
-                        "BASE_SHA": base,
-                        "HEAD_SHA": head,
-                    },
-                    mode="check",
-                )
-                self.assertEqual(
-                    out,
-                    expected_check_outputs(
-                        True,
-                        False,
-                        sign_action=any(p.startswith("crates/pqvcs-sign/") for p in rel_paths),
-                        fault=exp_fault,
-                        no_default=exp_no_default,
-                        e5=exp_e5,
-                    ),
-                )
+                self.assertEqual(self.evaluate_check_pr_in_process(rel_paths), expected)
+                if label in self._workspace_pr_shas:
+                    out = self.run_gha_mode(
+                        self._workspace_template_repo,
+                        {
+                            "EVENT_NAME": "pull_request",
+                            "BASE_SHA": self._workspace_base_sha,
+                            "HEAD_SHA": self._workspace_pr_shas[label],
+                        },
+                        mode="check",
+                    )
+                    self.assertEqual(out, expected)
 
     def test_check_mode_pr_doctest_enabled_crate_and_dev_dep_trigger_e5(self) -> None:
         repo, _ = self.init_workspace_repo()
@@ -3521,46 +3648,51 @@ elif "files" in payload:
             hosted_manifest.read_text(encoding="utf-8").replace("doctest = false\n", ""),
             encoding="utf-8",
         )
-        git(repo, "add", "crates/pqvcs-hosted-service/Cargo.toml")
-        git(repo, "commit", "-m", "enable doctests on pqvcs-hosted-service")
-        base = git(repo, "rev-parse", "HEAD")
+        mutated_graph = self._ci_scope_graph.load_workspace_graph(repo)
 
         cases = (
             ("hosted_service_doctest", "crates/pqvcs-hosted-service/src/lib.rs"),
             ("sim_lib_dev_dep_of_doctest", "crates/pqvcs-server-sim/src/lib.rs"),
         )
-        for idx, (label, rel_path) in enumerate(cases):
+        for label, rel_path in cases:
             with self.subTest(case=label):
-                git(repo, "checkout", "-B", f"doctest-{idx}", base)
-                target = repo / rel_path
-                target.write_text(f"// change {label}\n", encoding="utf-8")
-                git(repo, "add", rel_path)
-                git(repo, "commit", "-m", label)
-                head = git(repo, "rev-parse", "HEAD")
+                lanes = self._ci_scope_graph.classify_secondary_lanes_for_graph(
+                    mutated_graph, [rel_path]
+                )
+                self.assertEqual(lanes, {"fault": False, "no_default": False, "e5": True})
 
-                out = self.run_gha_mode(
-                    repo,
-                    {
-                        "EVENT_NAME": "pull_request",
-                        "BASE_SHA": base,
-                        "HEAD_SHA": head,
-                    },
-                    mode="check",
-                )
-                self.assertEqual(
-                    out,
-                    expected_check_outputs(
-                        True,
-                        False,
-                        sign_action=False,
-                        fault=False,
-                        no_default=False,
-                        e5=True,
-                    ),
-                )
+        # Verify end-to-end GHA check mode on the mutated workspace repo.
+        git(repo, "add", "crates/pqvcs-hosted-service/Cargo.toml")
+        git(repo, "commit", "-m", "enable doctests on pqvcs-hosted-service")
+        base = git(repo, "rev-parse", "HEAD")
+        target = repo / "crates/pqvcs-server-sim/src/lib.rs"
+        target.write_text("// change sim_lib_dev_dep_of_doctest\n", encoding="utf-8")
+        git(repo, "add", "crates/pqvcs-server-sim/src/lib.rs")
+        git(repo, "commit", "-m", "sim_lib_dev_dep_of_doctest")
+        head = git(repo, "rev-parse", "HEAD")
+
+        out = self.run_gha_mode(
+            repo,
+            {
+                "EVENT_NAME": "pull_request",
+                "BASE_SHA": base,
+                "HEAD_SHA": head,
+            },
+            mode="check",
+        )
+        self.assertEqual(
+            out,
+            expected_check_outputs(
+                True,
+                False,
+                sign_action=False,
+                fault=False,
+                no_default=False,
+                e5=True,
+            ),
+        )
 
     def test_check_mode_pr_fail_closed_triggers_and_graph_errors(self) -> None:
-        repo, base = self.init_workspace_repo()
         fail_closed_cases = (
             ("root_cargo_toml", "Cargo.toml", False, True, True, False),
             ("cargo_lock", "Cargo.lock", False, True, True, False),
@@ -3575,56 +3707,65 @@ elif "files" in payload:
             ("unknown_crate_dir", "crates/pqvcs-unknown/src/lib.rs", False, True, True, False),
             ("unknown_top_level", "new-top-level/file.txt", False, True, True, False),
         )
-        for idx, (label, rel_path, exp_actions, exp_linux_rust, exp_windows_rust, exp_cache_pruning) in enumerate(fail_closed_cases):
+        for label, rel_path, exp_actions, exp_linux_rust, exp_windows_rust, exp_cache_pruning in fail_closed_cases:
+            expected = expected_check_outputs(
+                True,
+                exp_actions,
+                linux_rust=exp_linux_rust,
+                windows_rust=exp_windows_rust,
+                cache_pruning=exp_cache_pruning,
+                sign_action=rel_path in {
+                    "Cargo.toml",
+                    "Cargo.lock",
+                    "rust-toolchain.toml",
+                    ".github/workflows/check.yml",
+                },
+                fault=True,
+                no_default=True,
+                e5=True,
+            )
             with self.subTest(case=label):
-                git(repo, "checkout", "-B", f"fc-{idx}", base)
-                target = repo / rel_path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if rel_path == "Cargo.toml":
-                    target.write_text(target.read_text(encoding="utf-8") + "\n# touch\n", encoding="utf-8")
-                else:
-                    target.write_text(f"# touch {label}\n", encoding="utf-8")
-                git(repo, "add", rel_path)
-                git(repo, "commit", "-m", label)
-                head = git(repo, "rev-parse", "HEAD")
-
-                out = self.run_gha_mode(
-                    repo,
-                    {
-                        "EVENT_NAME": "pull_request",
-                        "BASE_SHA": base,
-                        "HEAD_SHA": head,
-                    },
-                    mode="check",
-                )
-                self.assertEqual(
-                    out,
-                    expected_check_outputs(
-                        True,
-                        exp_actions,
-                        linux_rust=exp_linux_rust,
-                        windows_rust=exp_windows_rust,
-                        cache_pruning=exp_cache_pruning,
-                        sign_action=rel_path in {
-                            "Cargo.toml",
-                            "Cargo.lock",
-                            "rust-toolchain.toml",
-                            ".github/workflows/check.yml",
+                self.assertEqual(self.evaluate_check_pr_in_process([rel_path]), expected)
+                if label in self._workspace_pr_shas:
+                    out = self.run_gha_mode(
+                        self._workspace_template_repo,
+                        {
+                            "EVENT_NAME": "pull_request",
+                            "BASE_SHA": self._workspace_base_sha,
+                            "HEAD_SHA": self._workspace_pr_shas[label],
                         },
-                        fault=True,
-                        no_default=True,
-                        e5=True,
-                    ),
-                )
+                        mode="check",
+                    )
+                    self.assertEqual(out, expected)
+
+        # Explicit subprocess CLI contract checks for scripts/ci-scope-graph.py:
+        # valid invocation stdout format and non-zero exit on invalid CLI / missing manifest.
+        with self.subTest(case="graph_cli_valid"):
+            graph_ok = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
+                input="crates/pqvcs-bench/src/lib.rs\nREADME.md\n",
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(
+                parse_kv(graph_ok.stdout),
+                {"fault": "false", "no_default": "false", "e5": "false"},
+            )
+
+        with self.subTest(case="graph_cli_invalid_repo_root"):
+            graph_err = subprocess.run(
+                [sys.executable, str(GRAPH_HELPER), "--repo-root", str(self.tmp_root / "missing")],
+                input="crates/pqvcs-bench/src/lib.rs\n",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(graph_err.returncode, 0)
 
         # Malformed root Cargo.toml on an isolated crate PR must fail closed.
-        git(repo, "checkout", "-B", "bad-manifest", base)
-        sim_test = repo / "crates" / "pqvcs-server-sim" / "tests" / "case.rs"
-        sim_test.parent.mkdir(parents=True, exist_ok=True)
-        sim_test.write_text("// isolated\n", encoding="utf-8")
-        git(repo, "add", "crates/pqvcs-server-sim/tests/case.rs")
-        git(repo, "commit", "-m", "isolated sim test")
-        head = git(repo, "rev-parse", "HEAD")
+        # Copy the read-only workspace fixture so mutation stays isolated.
+        repo, base = self.init_workspace_repo()
         (repo / "Cargo.toml").write_text("[workspace\nbroken toml\n", encoding="utf-8")
 
         out = self.run_gha_mode(
@@ -3632,20 +3773,16 @@ elif "files" in payload:
             {
                 "EVENT_NAME": "pull_request",
                 "BASE_SHA": base,
-                "HEAD_SHA": head,
+                "HEAD_SHA": self._workspace_pr_shas["sim_tests_only"],
             },
             mode="check",
         )
         self.assertEqual(out, expected_check_outputs(True, False, fault=True, no_default=True, e5=True))
 
     def test_check_mode_non_pr_events_always_enable_all_secondary_lanes(self) -> None:
-        repo, base = self.init_workspace_repo()
-        sim_test = repo / "crates" / "pqvcs-server-sim" / "tests" / "pr545.rs"
-        sim_test.parent.mkdir(parents=True, exist_ok=True)
-        sim_test.write_text("// isolated test\n", encoding="utf-8")
-        git(repo, "add", "crates/pqvcs-server-sim/tests/pr545.rs")
-        git(repo, "commit", "-m", "isolated sim test")
-        head = git(repo, "rev-parse", "HEAD")
+        repo = self._workspace_template_repo
+        base = self._workspace_base_sha
+        head = self._workspace_pr_shas["sim_tests_only"]
 
         # Push to main with an isolated crate change still runs all secondary lanes.
         bin_dir, config_path, _ = self.install_gh_json_stub()
@@ -4041,33 +4178,16 @@ elif "files" in payload:
             ),
         )
 
-        with tempfile.TemporaryDirectory() as tmp:
-            for label, env_overrides, expected_rc, expected_verify in linux_cases:
-                with self.subTest(linux_gate_case=label):
-                    gh_output = Path(tmp) / f"linux_{label}.out"
-                    gh_output.write_text("", encoding="utf-8")
-                    env = os.environ.copy()
-                    env["SCOPE_CONFORMANCE_STATIC"] = "false"
-                    env["LINUX_CONFORMANCE_STATIC_RESULT"] = "skipped"
-                    env.update(env_overrides)
-                    env["GITHUB_OUTPUT"] = str(gh_output)
-                    proc = subprocess.run(
-                        [BASH, "-e", "-c", linux_gate_script],
-                        env=env,
-                        text=True,
-                        capture_output=True,
-                        check=False,
-                    )
-                    self.assertEqual(
-                        proc.returncode,
-                        expected_rc,
-                        f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
-                    )
-                    output_text = gh_output.read_text(encoding="utf-8").strip()
-                    if expected_verify is None:
-                        self.assertEqual(output_text, "")
-                    else:
-                        self.assertEqual(output_text, expected_verify)
+        self.run_gate_script_cases(
+            linux_gate_script,
+            list(linux_cases),
+            base_env={
+                "SCOPE_CONFORMANCE_STATIC": "false",
+                "LINUX_CONFORMANCE_STATIC_RESULT": "skipped",
+            },
+            use_github_output=True,
+            subtest_key="linux_gate_case",
+        )
 
         # Exercise check (windows) gate script with per-lane combinations.
         windows_gate_body = self._extract_check_workflow_job_body(workflow_text, "windows")
@@ -4422,22 +4542,12 @@ elif "files" in payload:
             ),
         )
 
-        for label, env_overrides, expected_rc in windows_cases:
-            with self.subTest(windows_gate_case=label):
-                env = os.environ.copy()
-                env.update(env_overrides)
-                proc = subprocess.run(
-                    [BASH, "-e", "-c", windows_gate_script],
-                    env=env,
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                )
-                self.assertEqual(
-                    proc.returncode,
-                    expected_rc,
-                    f"{label}: stdout={proc.stdout!r} stderr={proc.stderr!r}",
-                )
+        self.run_gate_script_cases(
+            windows_gate_script,
+            [(label, env_overrides, expected_rc, None) for label, env_overrides, expected_rc in windows_cases],
+            use_github_output=False,
+            subtest_key="windows_gate_case",
+        )
 
 
     def test_static_jobs_check_preinstalled_cargo_deny_before_cache(self) -> None:
@@ -4520,6 +4630,7 @@ elif "files" in payload:
             "scripts/file-size-ratchet-baseline.json",
             "scripts/check-cli-docs-coverage.py",
             "scripts/prune-target-cache.py",
+            "scripts/prune_target_cache_units.py",
             "scripts/test_artifact_schemas.py",
             "scripts/validate_artifact_schemas.py",
             "scripts/test_doc_honesty.py",
@@ -4528,142 +4639,97 @@ elif "files" in payload:
         # Empty diff must fail open to static_scripts=true, conformance_static=true, and binary_replay=true as well.
         for mode in ("check", "codeql"):
             empty_out = self.run_classify_stdin("", mode=mode, include_metadata=True)
-            self.assertEqual(empty_out["static_scripts"], "true")
-            self.assertEqual(empty_out["conformance_static"], "true")
-            self.assertEqual(empty_out["binary_replay"], "true")
-            self.assertEqual(empty_out["rust"], "true")
+            self.assertEqual({k: empty_out[k] for k in ("static_scripts", "conformance_static", "binary_replay", "rust")}, {"static_scripts": "true", "conformance_static": "true", "binary_replay": "true", "rust": "true"})
 
         for path in non_rust_paths:
             for mode in ("check", "codeql"):
                 with self.subTest(non_rust_path=path, mode=mode):
                     out = self.run_classify_stdin(f"{path}\n", mode=mode, include_metadata=True)
-                    self.assertEqual(out["rust"], "false")
-                    self.assertEqual(out["linux_rust"], "false")
-                    self.assertEqual(out["windows_rust"], "false")
-                    self.assertEqual(out["static_scripts"], "false")
-                    self.assertEqual(out["deps"], "false")
+                    self.assertEqual({k: out[k] for k in ("rust", "linux_rust", "windows_rust", "static_scripts", "deps")}, {"rust": "false", "linux_rust": "false", "windows_rust": "false", "static_scripts": "false", "deps": "false"})
 
         for path in static_script_paths:
             with self.subTest(static_script_path=path):
                 out_check = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
-                self.assertEqual(out_check["static_scripts"], "true")
-                self.assertEqual(out_check["rust"], "false")
-                self.assertEqual(out_check["linux_rust"], "false")
-                self.assertEqual(out_check["windows_rust"], "false")
-                self.assertEqual(out_check["deps"], "false")
-                self.assertEqual(out_check["tier"], "automation")
-
+                self.assertEqual({k: out_check[k] for k in ("static_scripts", "rust", "linux_rust", "windows_rust", "deps", "tier")}, {"static_scripts": "true", "rust": "false", "linux_rust": "false", "windows_rust": "false", "deps": "false", "tier": "automation"})
                 out_codeql = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
-                self.assertEqual(out_codeql["static_scripts"], "true")
-                self.assertEqual(out_codeql["rust"], "false")
+                self.assertEqual((out_codeql["static_scripts"], out_codeql["rust"]), ("true", "false"))
 
         # All 20 non-Rust paths and 12 static scripts must remain allowlisted in ci-scope-graph.py
         # when paired with a crate-local change that needs no secondary lanes.
         for path in (*non_rust_paths, *static_script_paths):
             with self.subTest(graph_allowlist_path=path):
-                proc = subprocess.run(
-                    [sys.executable, str(GRAPH_HELPER), "--repo-root", str(ROOT)],
-                    input=f"crates/pqvcs-bench/src/lib.rs\n{path}\n",
-                    capture_output=True,
-                    text=True,
-                    check=True,
+                self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]), {"fault": "false", "no_default": "false", "e5": "false"})
+
+        # Preserve existing Rust and dependency coverage for artifacts/* and sidecars/sentry-telemetry/Cargo.{toml,lock}.
+        artifact_out = self.run_classify_stdin("artifacts/m5-handoff/m5-handoff-packet.schema.json\n", mode="check", include_metadata=True)
+        self.assertEqual({k: artifact_out[k] for k in ("rust", "linux_rust", "windows_rust", "static_scripts")}, {"rust": "true", "linux_rust": "true", "windows_rust": "true", "static_scripts": "false"})
+
+        for sidecar_manifest in ("sidecars/sentry-telemetry/Cargo.toml", "sidecars/sentry-telemetry/Cargo.lock"):
+            with self.subTest(sidecar_manifest=sidecar_manifest):
+                out = self.run_classify_stdin(f"{sidecar_manifest}\n", mode="check", include_metadata=True)
+                self.assertEqual((out["deps"], out["tier"]), ("true", "high-risk-core"))
+
+        # Verify GHA check mode emits static_scripts=true on static-script-only and mixed PR diffs.
+        repo, base = self._workspace_template_repo, self._workspace_base_sha
+        for pr_key, expected in (
+            ("static_only", {"static_scripts": "true", "rust": "false", "linux_rust": "false", "windows_rust": "false", "tier": "automation", "fault": "false", "no_default": "false", "e5": "false"}),
+            ("static_plus_crate", {"static_scripts": "true", "rust": "true", "linux_rust": "true", "windows_rust": "true", "tier": "crate-local", "fault": "false", "no_default": "false", "e5": "false"}),
+            ("sidecar_cargo", {"rust": "true", "linux_rust": "true", "windows_rust": "true", "fault": "true", "no_default": "true", "e5": "true"}),
+        ):
+            with self.subTest(gha_pr=pr_key):
+                gha = self.run_gha_mode(
+                    repo,
+                    {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas[pr_key]},
+                    mode="check",
+                    include_metadata=True,
                 )
+                self.assertEqual({k: gha[k] for k in expected}, expected)
+
+    def test_tracked_non_crate_files_allowlist_parity(self) -> None:
+        graph = self._ci_scope_graph
+        tracked = [p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")]
+        self.assertGreater(len(tracked), 0)
+
+        missing_from_allowlist: list[str] = []
+        fail_closed_leaks: list[str] = []
+        unexpected_allowlisted: list[str] = []
+        for path in tracked:
+            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+            is_non_rust = scoped["rust"] == "false" and scoped["deps"] == "false" and scoped["binary_replay"] == "false"
+            in_fail_closed = graph._matches_any(path, graph.FAIL_CLOSED_PATTERNS)
+            in_allowlist = graph._matches_any(path, graph.NON_RUST_ALLOWLIST_PATTERNS)
+            in_replay = graph._matches_any(path, graph.E5_BINARY_REPLAY_PATTERNS)
+            if is_non_rust:
+                if in_fail_closed:
+                    if self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "true", "no_default": "true", "e5": "true"}:
+                        fail_closed_leaks.append(path)
+                elif not in_allowlist or self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "false", "no_default": "false", "e5": "false"}:
+                    missing_from_allowlist.append(path)
+            elif in_allowlist and not in_fail_closed and not in_replay:
+                unexpected_allowlisted.append(path)
+
+        self.assertEqual(missing_from_allowlist, [], "Non-Rust tracked files missing from NON_RUST_ALLOWLIST_PATTERNS in scripts/ci-scope-graph.py")
+        self.assertEqual(fail_closed_leaks, [], "FAIL_CLOSED_PATTERNS files did not fail closed in scripts/ci-scope-graph.py")
+        self.assertEqual(unexpected_allowlisted, [], "Rust/deps/replay tracked files matched NON_RUST_ALLOWLIST_PATTERNS")
+
+        for synced_script in (
+            "scripts/naming-guard.py",
+            "scripts/naming-guard-baseline.json",
+            "scripts/diff-pe-summary.py",
+            "scripts/prune-gha-target-caches.py",
+            "scripts/stitch_loop_sync.py",
+            "scripts/update-windows-shard-weights.py",
+        ):
+            with self.subTest(synced_script=synced_script):
                 self.assertEqual(
-                    parse_kv(proc.stdout),
+                    self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", synced_script]),
                     {"fault": "false", "no_default": "false", "e5": "false"},
                 )
 
-        # Preserve existing Rust and dependency coverage for artifacts/* and sidecars/sentry-telemetry/Cargo.{toml,lock}.
-        artifact_out = self.run_classify_stdin(
-            "artifacts/m5-handoff/m5-handoff-packet.schema.json\n",
-            mode="check",
-            include_metadata=True,
+        self.assertEqual(
+            self.classify_graph_in_process(["crates/pqvcs-server-ops/src/lib.rs", "scripts/naming-guard-baseline.json"]),
+            {"fault": "false", "no_default": "false", "e5": "true"},
         )
-        self.assertEqual(artifact_out["rust"], "true")
-        self.assertEqual(artifact_out["linux_rust"], "true")
-        self.assertEqual(artifact_out["windows_rust"], "true")
-        self.assertEqual(artifact_out["static_scripts"], "false")
-
-        for sidecar_manifest in (
-            "sidecars/sentry-telemetry/Cargo.toml",
-            "sidecars/sentry-telemetry/Cargo.lock",
-        ):
-            with self.subTest(sidecar_manifest=sidecar_manifest):
-                out = self.run_classify_stdin(
-                    f"{sidecar_manifest}\n", mode="check", include_metadata=True
-                )
-                self.assertEqual(out["deps"], "true")
-                self.assertEqual(out["tier"], "high-risk-core")
-
-        # Verify GHA check mode emits static_scripts=true on static-script-only and mixed PR diffs.
-        repo, base = self.init_workspace_repo()
-        git(repo, "checkout", "-B", "static-only", base)
-        target = repo / "scripts" / "check_fmt.py"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text("# static script edit\n", encoding="utf-8")
-        git(repo, "add", "scripts/check_fmt.py")
-        git(repo, "commit", "-m", "edit static script")
-        static_head = git(repo, "rev-parse", "HEAD")
-
-        static_gha = self.run_gha_mode(
-            repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": static_head},
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(static_gha["static_scripts"], "true")
-        self.assertEqual(static_gha["rust"], "false")
-        self.assertEqual(static_gha["linux_rust"], "false")
-        self.assertEqual(static_gha["windows_rust"], "false")
-        self.assertEqual(static_gha["tier"], "automation")
-        self.assertEqual(static_gha["fault"], "false")
-        self.assertEqual(static_gha["no_default"], "false")
-        self.assertEqual(static_gha["e5"], "false")
-
-        git(repo, "checkout", "-B", "static-plus-crate", base)
-        (repo / "scripts").mkdir(parents=True, exist_ok=True)
-        (repo / "scripts" / "check_fmt.py").write_text("# static script edit\n", encoding="utf-8")
-        (repo / "crates" / "pqvcs-bench" / "src" / "lib.rs").write_text("// bench\n", encoding="utf-8")
-        git(repo, "add", "scripts/check_fmt.py", "crates/pqvcs-bench/src/lib.rs")
-        git(repo, "commit", "-m", "edit static script and bench crate")
-        mixed_head = git(repo, "rev-parse", "HEAD")
-
-        mixed_gha = self.run_gha_mode(
-            repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": mixed_head},
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(mixed_gha["static_scripts"], "true")
-        self.assertEqual(mixed_gha["rust"], "true")
-        self.assertEqual(mixed_gha["linux_rust"], "true")
-        self.assertEqual(mixed_gha["windows_rust"], "true")
-        self.assertEqual(mixed_gha["tier"], "crate-local")
-        self.assertEqual(mixed_gha["fault"], "false")
-        self.assertEqual(mixed_gha["no_default"], "false")
-        self.assertEqual(mixed_gha["e5"], "false")
-
-        # Sidecar Cargo.toml in GHA check mode still promotes rust=true and fails closed on secondary lanes.
-        git(repo, "checkout", "-B", "sidecar-cargo", base)
-        sidecar_toml = repo / "sidecars" / "sentry-telemetry" / "Cargo.toml"
-        sidecar_toml.parent.mkdir(parents=True, exist_ok=True)
-        sidecar_toml.write_text("[package]\nname = \"sentry-telemetry\"\n", encoding="utf-8")
-        git(repo, "add", "sidecars/sentry-telemetry/Cargo.toml")
-        git(repo, "commit", "-m", "edit sidecar cargo toml")
-        sidecar_head = git(repo, "rev-parse", "HEAD")
-
-        sidecar_gha = self.run_gha_mode(
-            repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": sidecar_head},
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(sidecar_gha["rust"], "true")
-        self.assertEqual(sidecar_gha["linux_rust"], "true")
-        self.assertEqual(sidecar_gha["windows_rust"], "true")
-        self.assertEqual(sidecar_gha["fault"], "true")
-        self.assertEqual(sidecar_gha["no_default"], "true")
-        self.assertEqual(sidecar_gha["e5"], "true")
 
     def test_macos_rust_scope_and_workflow_contract(self) -> None:
         cases = (

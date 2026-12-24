@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 _AUTOMATION_DIR = str(Path(__file__).resolve().parent)
@@ -18,6 +20,94 @@ from harness_helpers import (  # noqa: E402
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+_TEMPLATE_CACHE: tuple[tempfile.TemporaryDirectory[str], Path, str, Path, str] | None = None
+_TEMPLATE_CACHE_PID: int | None = None
+_CLEANUP_REGISTERED_PID: int | None = None
+
+
+def cleanup_template_cache() -> None:
+    global _TEMPLATE_CACHE, _TEMPLATE_CACHE_PID
+    cache = _TEMPLATE_CACHE
+    if cache is None or _TEMPLATE_CACHE_PID != os.getpid():
+        return
+    _TEMPLATE_CACHE = None
+    _TEMPLATE_CACHE_PID = None
+    try:
+        cache[0].cleanup()
+    except FileNotFoundError:
+        pass
+    except OSError:
+        shutil.rmtree(cache[0].name, ignore_errors=True)
+
+
+def get_template_fixture(
+    noreply_email: str,
+    pinned_sha: str,
+) -> tuple[tempfile.TemporaryDirectory[str], Path, str, Path, str]:
+    global _TEMPLATE_CACHE, _TEMPLATE_CACHE_PID, _CLEANUP_REGISTERED_PID
+    pid = os.getpid()
+    if (
+        _TEMPLATE_CACHE is not None
+        and _TEMPLATE_CACHE_PID == pid
+        and _TEMPLATE_CACHE[1].exists()
+        and _TEMPLATE_CACHE[3].exists()
+    ):
+        return _TEMPLATE_CACHE
+
+    template_tmp = tempfile.TemporaryDirectory()
+    template_root = Path(template_tmp.name)
+
+    rename_repo = template_root / "rename_repo"
+    rename_repo.mkdir()
+    git(rename_repo, "init")
+    git(rename_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+    git(rename_repo, "config", "user.name", "Hook Test")
+    git(rename_repo, "config", "user.email", noreply_email)
+    git(rename_repo, "config", "commit.gpgsign", "false")
+    git(rename_repo, "config", "diff.renames", "true")
+    with open(rename_repo / "deny.toml", "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("[graph]\nall-features = true\n")
+    git(rename_repo, "add", "deny.toml")
+    git(rename_repo, "commit", "-m", "initial policy")
+    rename_old_sha = git(rename_repo, "rev-parse", "HEAD")
+    (rename_repo / "docs").mkdir()
+    git(rename_repo, "mv", "deny.toml", "docs/deny.md")
+
+    hook_repo = template_root / "hook_repo"
+    hook_repo.mkdir()
+    git(hook_repo, "init")
+    git(hook_repo, "symbolic-ref", "HEAD", "refs/heads/main")
+    git(hook_repo, "config", "user.name", "Hook Test")
+    git(hook_repo, "config", "user.email", noreply_email)
+    git(hook_repo, "config", "commit.gpgsign", "false")
+    copy_hook_support_into(hook_repo)
+    write_text(
+        hook_repo / ".github" / "workflows" / "sample.yml",
+        f"name: sample\njobs:\n  t:\n    steps:\n      - uses: actions/checkout@{pinned_sha}\n",
+    )
+    write_text(
+        hook_repo / "scripts" / "automation" / "test_sample.py",
+        "import unittest\n\n\nclass SampleTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+    )
+    write_executable(
+        hook_repo / "scripts" / "check.sh",
+        "#!/usr/bin/env bash\n"
+        "if [ -n \"${GIT_DIR:-}\" ] || [ -n \"${GIT_WORK_TREE:-}\" ] || [ -n \"${GIT_INDEX_FILE:-}\" ]; then\n"
+        "  printf 'git environment leaked\\n' >&2\n"
+        "  exit 99\n"
+        "fi\n"
+        "printf 'ran\\n' >> \"$HOOK_TEST_CHECK_LOG\"\n",
+    )
+    git(hook_repo, "add", ".")
+    git(hook_repo, "commit", "-m", "initial")
+    hook_head_sha = git(hook_repo, "rev-parse", "HEAD")
+
+    _TEMPLATE_CACHE = (template_tmp, rename_repo, rename_old_sha, hook_repo, hook_head_sha)
+    _TEMPLATE_CACHE_PID = pid
+    if _CLEANUP_REGISTERED_PID != pid:
+        atexit.register(cleanup_template_cache)
+        _CLEANUP_REGISTERED_PID = pid
+    return _TEMPLATE_CACHE
 
 
 def write_executable(path: Path, content: str) -> None:
