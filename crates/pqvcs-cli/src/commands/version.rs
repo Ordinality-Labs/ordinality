@@ -3,7 +3,7 @@
 use clap::Args;
 
 use crate::error::CliError;
-use crate::json::{self, Json};
+use crate::json;
 
 /// Version string passed to `clap`, which prepends the `ord` binary name.
 pub const CLAP_VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (Ordinality)");
@@ -23,18 +23,25 @@ pub struct VersionArgs {
 /// also the name of unrelated software; installers must not guess from the
 /// file name alone.
 pub fn version(args: &VersionArgs) -> Result<(), CliError> {
+    version_with_quiet(args, false)
+}
+
+/// Prints the CLI identity unless `quiet` is true in human-readable mode.
+pub(crate) fn version_with_quiet(args: &VersionArgs, quiet: bool) -> Result<(), CliError> {
+    if quiet && !args.json {
+        return Ok(());
+    }
     let text = if args.json {
-        json::success(
-            "version",
-            Json::Object(vec![
-                ("product", Json::text("Ordinality")),
-                ("binary", Json::text("ord")),
-                ("version", Json::text(env!("CARGO_PKG_VERSION"))),
-                ("package", Json::text(env!("CARGO_PKG_NAME"))),
-            ]),
-        )
+        json::success_stream("version", 256, |w| {
+            w.object(|data| {
+                data.field_str("product", "Ordinality");
+                data.field_str("binary", "ord");
+                data.field_str("version", env!("CARGO_PKG_VERSION"));
+                data.field_str("package", env!("CARGO_PKG_NAME"));
+            });
+        })
     } else {
         format!("{VERSION_BANNER}\n")
     };
-    super::save::write_stdout(&text)
+    crate::term::print_direct(&text)
 }
