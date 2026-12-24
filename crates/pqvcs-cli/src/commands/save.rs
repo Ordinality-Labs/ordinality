@@ -380,9 +380,10 @@ fn save_with_terminal(
         text.push('\n');
         text
     };
+    let mut scan = scan;
     let persist_wc_state = || -> Result<(), CliError> {
         if scan.changed.is_some() || scan.save_state() {
-            scan.state.save(&repo)?;
+            scan.persist_state(&repo)?;
         }
         bridge.set_wc_state(scan.state);
         Ok(())

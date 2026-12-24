@@ -1,26 +1,32 @@
 //! Display options, DAG export assembly, and local-operation summaries for `ord log`.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use clap::ValueEnum;
+use pqvcs_kernel::chunk::read_file;
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::ObjectId;
-use pqvcs_kernel::history::Change;
+use pqvcs_kernel::history::{Change, EntryKind};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 
 use super::super::diff::{self, DiffOptions};
+use super::super::file_diff;
 use super::super::log_export::{self, ExportNode};
 use super::super::log_graph::{GraphStyle, NodeKind, RenderOptions};
-use super::{hex_prefix, prefix, GitOperationInfo, CHANGE_PREFIX, HEX_PREFIX};
+use super::{hex_prefix, prefix, CHANGE_PREFIX, HEX_PREFIX};
 use crate::display::escape;
 use crate::error::CliError;
+use crate::git::mapping::{self, Mapping};
 use crate::ops::OpIndex;
 use crate::repo::Repo;
 use crate::term::Style;
+use crate::wc::merge::split_lines;
+use crate::wc::state::Entry;
 use crate::wc::tree::TreeCache;
 
 /// Graph connector and glyph style for `ord log`.
@@ -86,25 +92,17 @@ pub(super) fn classify_node(is_working_copy: bool, has_conflict: bool, is_agent:
     }
 }
 
-pub(super) fn collect_conflicts<S: ObjectStore>(
-    store: &S,
+pub(super) fn collect_conflicts(
+    tree_cache: &mut TreeCache<'_>,
     ordered: &[ObjectId],
     changes: &HashMap<ObjectId, Change>,
 ) -> HashMap<ObjectId, bool> {
-    let mut tree_cache = TreeCache::new(store);
-    let mut conflict_by_tree: HashMap<ObjectId, bool> = HashMap::with_capacity(ordered.len());
     let mut conflict_by_rev: HashMap<ObjectId, bool> = HashMap::with_capacity(ordered.len());
     for id in ordered {
         let Some(change) = changes.get(id) else {
             continue;
         };
-        let has_conflict = if let Some(&cached) = conflict_by_tree.get(&change.tree) {
-            cached
-        } else {
-            let found = tree_cache.has_conflict(&change.tree).unwrap_or(false);
-            conflict_by_tree.insert(change.tree.clone(), found);
-            found
-        };
+        let has_conflict = tree_cache.has_conflict(&change.tree).unwrap_or(false);
         conflict_by_rev.insert(id.clone(), has_conflict);
     }
     conflict_by_rev
@@ -269,8 +267,95 @@ pub(crate) fn render_git_operation(op_type_value: u64, info: &GitOperationInfo) 
     )
 }
 
+/// Replays recorded Git sync operations once to populate per-operation summaries
+/// (and returns the reconstructed [`Mapping`]).
+pub(super) fn load_git_operations(
+    repo: &Repo,
+    store: &impl ObjectStore,
+    idx: &OpIndex,
+) -> Result<(Mapping, HashMap<usize, GitOperationInfo>), CliError> {
+    let git_op_positions: Vec<usize> = idx
+        .ops()
+        .iter()
+        .filter(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
+        .map(|op| op.position)
+        .collect();
+    if git_op_positions.len() != idx.git_syncs().len() {
+        return Err(CliError::GitData(
+            "git sync operation has no Git_Sync_Record output",
+        ));
+    }
+    let mut git_operations = HashMap::new();
+    let mapping = mapping::load_single_pass_with_store(
+        repo,
+        store,
+        idx,
+        |sync_index, previous, sync| {
+            let position = *git_op_positions.get(sync_index).ok_or(CliError::GitData(
+                "git sync operation has no Git_Sync_Record output",
+            ))?;
+            git_operations.insert(
+                position,
+                GitOperationInfo {
+                    commits: sync.commits.len(),
+                    refs_since_previous_sync: changed_git_refs(previous, sync),
+                },
+            );
+            Ok(())
+        },
+        |_sync, _commit_id, _commit| Ok(()),
+    )?;
+    Ok((mapping, git_operations))
+}
+
 /// Maximum width of the `+/-` bar in `--stat` output.
 const MAX_STAT_BAR_WIDTH: usize = 20;
+/// Largest blob read for line-level `--stat` diffing before reporting `Bin`.
+const MAX_STAT_BLOB_BYTES: usize = 1024 * 1024;
+
+pub(super) enum StatCounts {
+    Text { insertions: usize, deletions: usize },
+    Binary,
+}
+
+fn read_text_blob(repo: &Repo, entry: Option<&Entry>) -> Result<Option<Vec<u8>>, CliError> {
+    let Some(entry) = entry else {
+        return Ok(Some(Vec::new()));
+    };
+    if !matches!(entry.kind, EntryKind::File | EntryKind::Executable) {
+        return Ok(None);
+    }
+    let bytes = read_file(repo.store(), &entry.target)?;
+    if bytes.len() > MAX_STAT_BLOB_BYTES
+        || bytes.contains(&0)
+        || std::str::from_utf8(&bytes).is_err()
+    {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
+pub(super) fn compute_stat_counts(
+    repo: &Repo,
+    before: Option<&Entry>,
+    after: Option<&Entry>,
+) -> Result<StatCounts, CliError> {
+    let Some(old_bytes) = read_text_blob(repo, before)? else {
+        return Ok(StatCounts::Binary);
+    };
+    let Some(new_bytes) = read_text_blob(repo, after)? else {
+        return Ok(StatCounts::Binary);
+    };
+    let old_refs = split_lines(&old_bytes);
+    let new_refs = split_lines(&new_bytes);
+    let matched = file_diff::match_lines(&old_refs, &new_refs).len();
+    let deletions = old_refs.len().saturating_sub(matched);
+    let insertions = new_refs.len().saturating_sub(matched);
+    Ok(StatCounts::Text {
+        insertions,
+        deletions,
+    })
+}
 
 pub(super) fn format_stat_bar(insertions: usize, deletions: usize) -> String {
     let total = insertions.saturating_add(deletions);
@@ -351,4 +436,190 @@ pub(super) fn revision_patch_lines(
     let mut rendered = String::new();
     diff::render_patches_styled(&mut rendered, &diffs, style);
     Ok(rendered.lines().map(str::to_owned).collect())
+}
+
+pub(super) struct ObservedIdentity {
+    pub(super) author: Vec<u8>,
+    pub(super) committer: Vec<u8>,
+}
+
+pub(in crate::commands) struct GitOperationInfo {
+    pub(in crate::commands) commits: usize,
+    /// Refs that differ from the previous Git_Sync_Record. A record holds
+    /// every live ref, so this includes moves made in Git, not only the
+    /// ref updates this Operation applied.
+    pub(in crate::commands) refs_since_previous_sync: Vec<Vec<u8>>,
+}
+
+pub(super) struct CachedReadStore<'a, S> {
+    inner: &'a S,
+    cache: RefCell<&'a mut HashMap<ObjectId, Vec<u8>>>,
+}
+
+impl<'a, S> CachedReadStore<'a, S> {
+    pub(super) fn new(inner: &'a S, cache: &'a mut HashMap<ObjectId, Vec<u8>>) -> Self {
+        Self {
+            inner,
+            cache: RefCell::new(cache),
+        }
+    }
+}
+
+impl<S: ObjectStore> ObjectStore for CachedReadStore<'_, S> {
+    fn put(&self, encoded: &[u8]) -> Result<ObjectId, KernelError> {
+        self.inner.put(encoded)
+    }
+
+    fn get(&self, id: &ObjectId) -> Result<Vec<u8>, KernelError> {
+        if let Some(bytes) = self.cache.borrow().get(id) {
+            return Ok(bytes.clone());
+        }
+        let bytes = self.inner.get(id)?;
+        self.cache.borrow_mut().insert(id.clone(), bytes.clone());
+        Ok(bytes)
+    }
+
+    fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
+        if self.cache.borrow().contains_key(id) {
+            return Ok(true);
+        }
+        self.inner.contains(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::time::Instant;
+
+    use pqvcs_kernel::encoding::Canonical;
+    use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
+    use pqvcs_kernel::history::{Change, ChangeId, EntryKind, Tree, TreeEntry};
+    use pqvcs_kernel::store::{MemoryStore, ObjectStore};
+
+    use super::collect_conflicts;
+
+    /// Synthetic benchmark for `collect_conflicts` across 100 revisions over
+    /// a hierarchical repository with 1,000 leaf directories (10 × 10 × 10)
+    /// and 10,000 files (1 changed file per revision).
+    ///
+    /// Run with:
+    /// `CARGO_PROFILE_TEST_OPT_LEVEL=3 cargo test -p pqvcs-cli --lib commands::log::format::tests::bench_collect_conflicts_100_revs_1000_dirs_10000_files -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_collect_conflicts_100_revs_1000_dirs_10000_files() {
+        const TOP_DIRS: usize = 10;
+        const MID_DIRS: usize = 10;
+        const LEAF_DIRS: usize = 10;
+        const FILES_PER_DIR: usize = 10;
+        const NUM_REVS: usize = 100;
+
+        let store = MemoryStore::new(HashAlgorithm::Sha384);
+        let put_tree = |entries: Vec<TreeEntry>| -> ObjectId {
+            let tree = Tree::new(entries).unwrap();
+            store.put(&tree.encode().unwrap()).unwrap()
+        };
+
+        let mut leaf_entries: Vec<Vec<Vec<Vec<TreeEntry>>>> = Vec::with_capacity(TOP_DIRS);
+        let mut mid_entries: Vec<Vec<Vec<TreeEntry>>> = Vec::with_capacity(TOP_DIRS);
+        let mut top_entries: Vec<Vec<TreeEntry>> = Vec::with_capacity(TOP_DIRS);
+        let mut root_entries: Vec<TreeEntry> = Vec::with_capacity(TOP_DIRS);
+
+        for t in 0..TOP_DIRS {
+            let mut t_leaves = Vec::with_capacity(MID_DIRS);
+            let mut t_mids = Vec::with_capacity(MID_DIRS);
+            let mut t_entries = Vec::with_capacity(MID_DIRS);
+            for m in 0..MID_DIRS {
+                let mut m_leaves = Vec::with_capacity(LEAF_DIRS);
+                let mut m_entries = Vec::with_capacity(LEAF_DIRS);
+                for l in 0..LEAF_DIRS {
+                    let mut files = Vec::with_capacity(FILES_PER_DIR);
+                    for f in 0..FILES_PER_DIR {
+                        let target = ObjectId::of_encoded(
+                            HashAlgorithm::Sha384,
+                            format!("blob-{t:02}-{m:02}-{l:02}-{f:02}").as_bytes(),
+                        );
+                        files.push(TreeEntry {
+                            name: format!("file_{f:02}.txt").into_bytes(),
+                            kind: EntryKind::File,
+                            target,
+                        });
+                    }
+                    let leaf_id = put_tree(files.clone());
+                    m_leaves.push(files);
+                    m_entries.push(TreeEntry {
+                        name: format!("leaf_{l:02}").into_bytes(),
+                        kind: EntryKind::Directory,
+                        target: leaf_id,
+                    });
+                }
+                let mid_id = put_tree(m_entries.clone());
+                t_leaves.push(m_leaves);
+                t_mids.push(m_entries);
+                t_entries.push(TreeEntry {
+                    name: format!("mid_{m:02}").into_bytes(),
+                    kind: EntryKind::Directory,
+                    target: mid_id,
+                });
+            }
+            let top_id = put_tree(t_entries.clone());
+            leaf_entries.push(t_leaves);
+            mid_entries.push(t_mids);
+            top_entries.push(t_entries);
+            root_entries.push(TreeEntry {
+                name: format!("top_{t:02}").into_bytes(),
+                kind: EntryKind::Directory,
+                target: top_id,
+            });
+        }
+
+        let mut ordered = Vec::with_capacity(NUM_REVS);
+        let mut changes = HashMap::with_capacity(NUM_REVS);
+
+        for rev_idx in 0..NUM_REVS {
+            let t = rev_idx % TOP_DIRS;
+            let m = (rev_idx / TOP_DIRS) % MID_DIRS;
+            let l = (rev_idx / (TOP_DIRS * MID_DIRS)) % LEAF_DIRS;
+            let f = rev_idx % FILES_PER_DIR;
+            leaf_entries[t][m][l][f].target = ObjectId::of_encoded(
+                HashAlgorithm::Sha384,
+                format!("blob-rev-{rev_idx:04}").as_bytes(),
+            );
+            let updated_leaf = put_tree(leaf_entries[t][m][l].clone());
+            mid_entries[t][m][l].target = updated_leaf;
+            let updated_mid = put_tree(mid_entries[t][m].clone());
+            top_entries[t][m].target = updated_mid;
+            let updated_top = put_tree(top_entries[t].clone());
+            root_entries[t].target = updated_top;
+            let root_tree = put_tree(root_entries.clone());
+
+            let change = Change {
+                id: ChangeId::random().unwrap(),
+                parents: Vec::new(),
+                predecessors: Vec::new(),
+                tree: root_tree,
+                description: format!("rev {rev_idx}").into_bytes(),
+                time: rev_idx as u64,
+            };
+            let rev_id = store.put(&change.encode().unwrap()).unwrap();
+            ordered.push(rev_id.clone());
+            changes.insert(rev_id, change);
+        }
+
+        let mut samples_ms = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let mut tree_cache = crate::wc::tree::TreeCache::new(&store);
+            let start = Instant::now();
+            let result = collect_conflicts(&mut tree_cache, &ordered, &changes);
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(result.len(), NUM_REVS);
+            assert!(result.values().all(|&c| !c));
+            samples_ms.push(elapsed_ms);
+        }
+        samples_ms.sort_by(|a, b| a.total_cmp(b));
+        let median_ms = samples_ms[samples_ms.len() / 2];
+        println!(
+            "collect_conflicts (100 revs, 1000 dirs, 10000 files): median={median_ms:.3} ms, samples={samples_ms:.3?}"
+        );
+    }
 }

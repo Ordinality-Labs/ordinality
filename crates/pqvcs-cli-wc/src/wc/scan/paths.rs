@@ -189,6 +189,144 @@ pub(super) fn store_blob(store: &dyn ObjectStore, data: &[u8]) -> Result<ObjectI
     Ok(store.put(&e.finish()?)?)
 }
 
+impl Scan<'_> {
+    /// Whether scanning or another keep rule already put a structurally
+    /// overlapping entry in the new Tree.
+    fn overlaps_new_entry(&self, path: &[u8]) -> bool {
+        !keys_under(&self.new, path).is_empty()
+            || ancestors(path).any(|ancestor| self.new.contains_key(ancestor))
+    }
+
+    /// Step 4, and the paths kept in step 3.
+    pub(super) fn add_back(&mut self, opaque: &[Vec<u8>]) {
+        let old = self.old;
+        let old_state = self.old_state;
+        for prefix in std::mem::take(&mut self.kept) {
+            for k in keys_under(old, &prefix) {
+                if let Some(e) = old.get(&k) {
+                    self.put_entry(k, e.clone());
+                }
+            }
+            for k in old_state.records.keys_under(&prefix) {
+                if let Some(r) = old_state.records.get(&k) {
+                    // Not looked at now, so never trusted without reading.
+                    let rec = WcRecord {
+                        mtime_ns: 0,
+                        fingerprint: None,
+                        ..r.clone()
+                    };
+                    self.record_state_only(&k, rec);
+                }
+            }
+        }
+        for path in opaque {
+            let Some(e) = old.get(path) else {
+                continue;
+            };
+            if e.kind != EntryKind::Submodule {
+                if e.kind == EntryKind::Directory && self.overlaps_new_entry(path) {
+                    continue;
+                }
+                self.put_entry(path.clone(), e.clone());
+                continue;
+            }
+            // Checkout never writes a submodule, so it is an
+            // Unmaterialized_Path even without Checkout's record, never a
+            // deletion. A record already there is kept, but its entry follows
+            // the current Tree: the record may have been written for an older
+            // submodule commit before a restore that Checkout did not touch.
+            if let Some(rec) = old_state
+                .records
+                .get(path)
+                .filter(|r| matches!(r.state, PathState::Unmaterialized { .. }))
+            {
+                let kept = self.new.get(path) == Some(e);
+                let displaced = self.put_entry(path.clone(), e.clone());
+                if !kept && (displaced || self.seen.contains(path)) {
+                    self.warn(Warning::UnmaterializedKept { path: path.clone() });
+                }
+                if let PathState::Unmaterialized { reason: why, .. } = &rec.state {
+                    self.record_state_only(
+                        path,
+                        WcRecord {
+                            state: PathState::Unmaterialized {
+                                entry: e.clone(),
+                                reason: why.clone(),
+                            },
+                            size: 0,
+                            mtime_ns: 0,
+                            fingerprint: None,
+                        },
+                    );
+                }
+                continue;
+            }
+            // Already put back as part of a nested repository's kept entries.
+            let kept = self.new.get(path) == Some(e);
+            let displaced = self.put_entry(path.clone(), e.clone());
+            if !kept && (displaced || self.seen.contains(path)) {
+                self.warn(Warning::UnmaterializedKept { path: path.clone() });
+            }
+            self.record_state_only(
+                path,
+                WcRecord {
+                    state: PathState::Unmaterialized {
+                        entry: e.clone(),
+                        reason: reason::UNSUPPORTED_KIND.to_vec(),
+                    },
+                    size: 0,
+                    mtime_ns: 0,
+                    fingerprint: None,
+                },
+            );
+        }
+        for (idx, (path, rec)) in old_state.records.as_slice().iter().enumerate() {
+            if self.visited_records.get(idx).copied().unwrap_or(false) {
+                continue;
+            }
+            let keep = match &rec.state {
+                // Requirement 8.9.
+                PathState::Unmaterialized { entry, .. } => {
+                    let displaced = self.put_entry(path.clone(), entry.clone());
+                    if displaced || self.seen.contains(path) {
+                        self.warn(Warning::UnmaterializedKept { path: path.clone() });
+                    }
+                    true
+                }
+                // Not on disk at all: a Pending_Path's file gone missing is
+                // not a deletion to record (Requirement 8.12), and a conflict
+                // that Checkout wrote no file for is untouched (Requirement 8.10).
+                PathState::Pending {
+                    wanted: Some(w), ..
+                } if !self.seen.contains(path) => {
+                    self.put_entry(path.clone(), w.clone());
+                    true
+                }
+                PathState::ConflictWritten {
+                    conflict,
+                    written: None,
+                } if !self.seen.contains(path) => {
+                    let entry = Entry {
+                        kind: EntryKind::Conflict,
+                        target: conflict.clone(),
+                    };
+                    self.put_entry(path.clone(), entry);
+                    true
+                }
+                _ => false,
+            };
+            if keep {
+                let rec = WcRecord {
+                    mtime_ns: 0,
+                    fingerprint: None,
+                    ..rec.clone()
+                };
+                self.record_state_only(path, rec);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
