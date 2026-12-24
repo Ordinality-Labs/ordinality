@@ -252,6 +252,16 @@ fn validate_git_arg(value: &str, label: &'static str) -> Result<(), CliError> {
 }
 
 fn find_checked_git(repo: &Repo, command: &str) -> Result<Git, CliError> {
+    if repo.lock_mode() == LockMode::Read {
+        return match crate::git::config::find_and_read_read_only(repo)? {
+            crate::git::config::FoundGitConfig::Ready(git, _cfg) => Ok(git),
+            crate::git::config::FoundGitConfig::Unavailable(reason) => Err(CliError::Git {
+                command: command.to_owned(),
+                status: None,
+                stderr: reason.0.to_owned(),
+            }),
+        };
+    }
     let git = Git::find(repo.root()).map_err(|reason| CliError::Git {
         command: command.to_owned(),
         status: None,
@@ -313,6 +323,62 @@ fn fetch(args: &FetchArgs, ctx: &RunContext) -> Result<(), CliError> {
     super::save::write_stdout(&output)
 }
 
+struct PushPlan {
+    git: Git,
+    remote: String,
+    push_specs: Vec<String>,
+    use_force_with_lease: bool,
+}
+
+fn resolve_push_plan(repo: &Repo, idx: &OpIndex, args: &PushArgs) -> Result<PushPlan, CliError> {
+    let git = find_checked_git(repo, "push")?;
+    let current_branch = current_attached_branch(&git);
+    let remote = resolve_push_remote(&git, args.remote.as_deref(), current_branch.as_deref())?;
+
+    let mut push_specs: Vec<String> = Vec::new();
+    let use_force_with_lease;
+    if args.stack {
+        use_force_with_lease = true;
+        push_specs = collect_stack_branches(repo, idx, &git, &remote, args.include_trunk)?;
+    } else {
+        use_force_with_lease = args.force;
+        if !args.refspecs.is_empty() {
+            push_specs.extend(args.refspecs.iter().cloned());
+        } else if let Some(branch) = current_branch {
+            push_specs.push(branch);
+        } else {
+            return Err(CliError::Git {
+                command: "push".to_owned(),
+                status: None,
+                stderr: "HEAD is detached; pass a branch or refspec to push".to_owned(),
+            });
+        }
+    }
+
+    Ok(PushPlan {
+        git,
+        remote,
+        push_specs,
+        use_force_with_lease,
+    })
+}
+
+fn push_dry_run(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
+    let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
+    let idx = super::open_index_read_only(&repo)?;
+    if !crate::git::colocate::is_colocated(&repo) {
+        return Err(CliError::NotColocated);
+    }
+    crate::git::import::warn_if_git_stale(&repo, &idx);
+
+    let plan = resolve_push_plan(&repo, &idx, args)?;
+    if args.stack && plan.push_specs.is_empty() {
+        return super::save::write_stdout("Git push: stack is already up to date.\n");
+    }
+    let output = format_push_dry_run(&plan.remote, &plan.push_specs, plan.use_force_with_lease);
+    super::save::write_stdout(&output)
+}
+
 fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     if let Some(remote) = &args.remote {
         validate_git_arg(
@@ -322,6 +388,9 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     for refspec in &args.refspecs {
         validate_git_arg(refspec, "refspec must be non-empty and not start with '-'")?;
+    }
+    if args.dry_run {
+        return push_dry_run(args, ctx);
     }
     let (repo, mut idx, key_store) = open_write(ctx)?;
     let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
@@ -338,37 +407,14 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let export_summary =
         super::finish_sync_with_context(&repo, &mut idx, &signer, Some(&mut bridge))?;
 
-    let git = find_checked_git(&repo, "push")?;
-    let current_branch = current_attached_branch(&git);
-    let remote = resolve_push_remote(&git, args.remote.as_deref(), current_branch.as_deref())?;
-
-    let mut push_specs: Vec<String> = Vec::new();
-    let use_force_with_lease;
-    if args.stack {
-        use_force_with_lease = true;
-        push_specs = collect_stack_branches(&repo, &idx, &git, &remote, args.include_trunk)?;
-        if push_specs.is_empty() {
-            return super::save::write_stdout("Git push: stack is already up to date.\n");
-        }
-    } else {
-        use_force_with_lease = args.force;
-        if !args.refspecs.is_empty() {
-            push_specs.extend(args.refspecs.iter().cloned());
-        } else if let Some(branch) = current_branch {
-            push_specs.push(branch);
-        } else {
-            return Err(CliError::Git {
-                command: "push".to_owned(),
-                status: None,
-                stderr: "HEAD is detached; pass a branch or refspec to push".to_owned(),
-            });
-        }
-    }
-
-    if args.dry_run {
-        let output =
-            format_push_dry_run(&remote, &push_specs, use_force_with_lease, &export_summary);
-        return super::save::write_stdout(&output);
+    let PushPlan {
+        git,
+        remote,
+        push_specs,
+        use_force_with_lease,
+    } = resolve_push_plan(&repo, &idx, args)?;
+    if args.stack && push_specs.is_empty() {
+        return super::save::write_stdout("Git push: stack is already up to date.\n");
     }
 
     let mut git_args: Vec<&OsStr> = vec![OsStr::new("push")];
@@ -651,6 +697,7 @@ fn collect_stack_branches(
     let view = View::decode(&repo.store().get(view_id)?).map_err(KernelError::from)?;
     let wc = Change::decode(&repo.store().get(&view.working_copy)?).map_err(KernelError::from)?;
     let reachable = crate::revset::ancestors_of(repo, wc.parents)?;
+    let mapping = crate::git::mapping::load_read_only(repo, idx)?;
     let remote_trunk = (!include_trunk)
         .then(|| resolve_remote_trunk(git, remote))
         .flatten();
@@ -670,33 +717,54 @@ fn collect_stack_branches(
             continue;
         }
         let local_ref = format!("refs/heads/{branch}");
-        let remote_ref = format!("refs/remotes/{remote}/{branch}");
-        // Skip branches that are already equal to or behind their remote-tracking ref.
-        let remote_exists = git
+        let exported_hex = mapping
+            .git_for_revision(rev)
+            .map(|git_id| hex::encode(git_id.bytes()));
+        let local_head_hex = git
             .run(
                 &[
                     OsStr::new("rev-parse"),
                     OsStr::new("--verify"),
                     OsStr::new("--quiet"),
-                    OsStr::new(remote_ref.as_str()),
+                    OsStr::new(local_ref.as_str()),
                 ],
                 b"",
             )
-            .is_ok();
-        if remote_exists
-            && git
+            .ok()
+            .and_then(|out| std::str::from_utf8(&out).ok().map(|s| s.trim().to_owned()));
+        let needs_export = match (&exported_hex, &local_head_hex) {
+            (Some(expected), Some(actual)) => expected != actual,
+            _ => true,
+        };
+        if !needs_export {
+            let remote_ref = format!("refs/remotes/{remote}/{branch}");
+            // Skip branches that are already equal to or behind their remote-tracking ref.
+            let remote_exists = git
                 .run(
                     &[
-                        OsStr::new("merge-base"),
-                        OsStr::new("--is-ancestor"),
-                        OsStr::new(local_ref.as_str()),
+                        OsStr::new("rev-parse"),
+                        OsStr::new("--verify"),
+                        OsStr::new("--quiet"),
                         OsStr::new(remote_ref.as_str()),
                     ],
                     b"",
                 )
-                .is_ok()
-        {
-            continue;
+                .is_ok();
+            if remote_exists
+                && git
+                    .run(
+                        &[
+                            OsStr::new("merge-base"),
+                            OsStr::new("--is-ancestor"),
+                            OsStr::new(local_ref.as_str()),
+                            OsStr::new(remote_ref.as_str()),
+                        ],
+                        b"",
+                    )
+                    .is_ok()
+            {
+                continue;
+            }
         }
         branches.push(branch.to_owned());
     }
@@ -727,21 +795,8 @@ fn format_fetch_summary(imported: &ImportSummary) -> String {
     out
 }
 
-fn format_push_dry_run(
-    remote: &str,
-    specs: &[String],
-    force_with_lease: bool,
-    export: &ExportSummary,
-) -> String {
+fn format_push_dry_run(remote: &str, specs: &[String], force_with_lease: bool) -> String {
     let mut out = String::new();
-    if export.commits > 0 {
-        let _ = writeln!(
-            out,
-            "Exported {} {} to Git.",
-            export.commits,
-            commit_noun(export.commits)
-        );
-    }
     let mode = if force_with_lease {
         " (--force-with-lease)"
     } else {
@@ -865,86 +920,4 @@ fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::git::sync::ExportRefChange;
-
-    #[test]
-    fn format_sync_summary_reports_nothing_changed_when_empty() {
-        let out = format_sync_summary(&ImportSummary::default(), &ExportSummary::default());
-        assert_eq!(out, "Git sync: nothing changed.\n");
-    }
-
-    #[test]
-    fn format_sync_summary_reports_imports_exports_refs_head_and_warnings() {
-        let import = ImportSummary {
-            commits: 2,
-            parked_refs: vec![b"refs/ord/parked/main/1".to_vec()],
-        };
-        let export = ExportSummary {
-            commits: 1,
-            updates: vec![
-                ExportRefChange {
-                    name: b"refs/heads/main".to_vec(),
-                    kind: RefChangeKind::Updated,
-                },
-                ExportRefChange {
-                    name: b"refs/heads/old".to_vec(),
-                    kind: RefChangeKind::Deleted,
-                },
-            ],
-            head: Some(HeadState::Attached(b"refs/heads/main".to_vec())),
-            warnings: vec!["could not export parent".to_owned()],
-            reimported: ImportSummary {
-                commits: 1,
-                parked_refs: Vec::new(),
-            },
-        };
-        let out = format_sync_summary(&import, &export);
-        assert_eq!(
-            out,
-            concat!(
-                "Imported 3 commits from Git.\n",
-                "Parked refs:\n",
-                "  refs/ord/parked/main/1\n",
-                "Exported 1 commit to Git.\n",
-                "Updated refs:\n",
-                "  updated refs/heads/main\n",
-                "  deleted refs/heads/old\n",
-                "Updated HEAD: refs/heads/main\n",
-                "Warnings (1):\n",
-                "  could not export parent\n",
-            )
-        );
-    }
-
-    #[test]
-    fn is_excluded_trunk_uses_remote_head_or_falls_back_to_main_and_master() {
-        assert!(is_excluded_trunk("main", None));
-        assert!(is_excluded_trunk("master", None));
-        assert!(!is_excluded_trunk("develop", None));
-        assert!(!is_excluded_trunk("feat-1", None));
-
-        assert!(is_excluded_trunk("develop", Some("develop")));
-        assert!(!is_excluded_trunk("main", Some("develop")));
-        assert!(!is_excluded_trunk("master", Some("develop")));
-    }
-
-    #[test]
-    fn format_push_dry_run_includes_remote_branches_and_force_mode() {
-        let specs = vec!["feat-1".to_owned(), "feat-2".to_owned()];
-        let out = format_push_dry_run("origin", &specs, true, &ExportSummary::default());
-        assert_eq!(
-            out,
-            "Would push feat-1, feat-2 to origin (--force-with-lease).\n"
-        );
-
-        let plain = format_push_dry_run(
-            "upstream",
-            &["feat-1".to_owned()],
-            false,
-            &ExportSummary::default(),
-        );
-        assert_eq!(plain, "Would push feat-1 to upstream.\n");
-    }
-}
+mod tests;
