@@ -47,9 +47,11 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
             'if [[ -n "$ci_lane" ]]; then',
         )
 
-        # Duplicate automation unittest discovery is owned by check (linux automation).
+        # Duplicate automation and M8 lab unittest discovery are owned by check (linux automation).
         self.assertNotIn("automation_tests", ci_static_block)
         self.assertNotIn("discover -s scripts/automation", ci_static_block)
+        self.assertNotIn("m8_lab", ci_static_block)
+        self.assertNotIn("discover -s scripts/m8-lab", ci_static_block)
 
         # Snapshot drift check must remain in --ci-static.
         self.assertIn("$static_tmp/snapshot_drift", ci_static_block)
@@ -99,6 +101,14 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
             'flush_bg_step "automation and snapshot contract tests" "$local_tmp/automation_tests"',
             local_tail_block,
         )
+        self.assertIn(
+            'bg_pool_launch "$local_tail_jobs" "$local_tmp/m8_lab" "$python" -m unittest discover -s scripts/m8-lab -p \'test_*.py\'',
+            local_tail_block,
+        )
+        self.assertIn(
+            'flush_bg_step "M8 lab harness unit tests" "$local_tmp/m8_lab"',
+            local_tail_block,
+        )
 
         launched = re.findall(
             r'bg_pool_launch\s+"[^"]+"\s+"\$local_tmp/([a-z0-9_]+)"',
@@ -119,6 +129,10 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
             "    if ($CiStatic) {",
             "    if ($Worker) {",
         )
+
+        # Duplicate M8 lab unittest discovery is owned by check (linux automation).
+        self.assertNotIn('"m8_lab"', ci_static_block)
+        self.assertNotIn("scripts/m8-lab", ci_static_block)
 
         self.assertIn('$env:PYTHONDONTWRITEBYTECODE = "1"', ci_static_block)
         self.assertIn("CreateRunspacePool", ci_static_block)
@@ -268,6 +282,7 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
         self.assertIn("==> context doc and snapshot drift check", ok_proc.stdout)
         self.assertNotIn("==> automation and snapshot contract tests", ok_proc.stdout)
+        self.assertNotIn("==> M8 lab harness unit tests", ok_proc.stdout)
         self.assertIn("Linux CI static checks passed.", ok_proc.stdout)
 
         records = [
@@ -278,6 +293,10 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
         self.assertFalse(
             any("scripts/automation" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
             f"unexpected scripts/automation unittest run in --ci-static: {records}",
+        )
+        self.assertFalse(
+            any("scripts/m8-lab" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
+            f"unexpected scripts/m8-lab unittest run in --ci-static: {records}",
         )
         worker_b_records = [r for r in records if r["args"][:1] != ["scripts/check_fmt.py"]]
         self.assertTrue(worker_b_records)
@@ -344,6 +363,7 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
 
         ok_proc = run_ps1_ci_static()
         self.assertEqual(ok_proc.returncode, 0, ok_proc.stdout + ok_proc.stderr)
+        self.assertNotIn("==> M8 lab harness unit tests", ok_proc.stdout)
         self.assertIn("Windows CI static checks passed.", ok_proc.stdout)
 
         records = [
@@ -351,6 +371,10 @@ class CheckShCiStaticBehaviorTest(unittest.TestCase):
             for line in py_log.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
+        self.assertFalse(
+            any("scripts/m8-lab" in " ".join(r["args"]) and "unittest" in r["args"] for r in records),
+            f"unexpected scripts/m8-lab unittest run in -CiStatic: {records}",
+        )
         worker_b_records = [r for r in records if r["args"][:1] != ["scripts/check_fmt.py"]]
         self.assertTrue(worker_b_records)
         for rec in worker_b_records:

@@ -36,6 +36,8 @@ jobs:
       static_scripts: ${{ steps.scope.outputs.static_scripts }}
       conformance_static: ${{ steps.scope.outputs.conformance_static }}
       actions: ${{ steps.scope.outputs.actions }}
+      automation: ${{ steps.scope.outputs.automation }}
+      m8_lab: ${{ steps.scope.outputs.m8_lab }}
       cache_pruning: ${{ steps.scope.outputs.cache_pruning }}
       sign_action: ${{ steps.scope.outputs.sign_action }}
       tier: ${{ steps.scope.outputs.tier }}
@@ -80,7 +82,8 @@ jobs:
 
   linux_automation:
     name: check (linux automation)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft != true
+    needs: [scope]
+    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.automation == 'true' || needs.scope.outputs.m8_lab == 'true' || (github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -89,11 +92,13 @@ jobs:
           # The PR merge result and its first parent are enough for review prompts.
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
       - name: Test worker helpers
+        if: needs.scope.outputs.automation == 'true'
         run: python3 scripts/automation/run_tests.py
       - name: Test M8 lab harness
+        if: needs.scope.outputs.m8_lab == 'true'
         run: python3 -m unittest discover -s scripts/m8-lab -p 'test_*.py'
       - name: Check M4 review risks
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && needs.scope.outputs.linux_rust == 'true'
         run: |
           python3 scripts/automation/review_check.py --base HEAD^1 --head HEAD >> "$GITHUB_STEP_SUMMARY"
 
@@ -787,6 +792,8 @@ jobs:
           SCOPE_STATIC_SCRIPTS: ${{ needs.scope.outputs.static_scripts }}
           SCOPE_CONFORMANCE_STATIC: ${{ needs.scope.outputs.conformance_static }}
           SCOPE_ACTIONS: ${{ needs.scope.outputs.actions }}
+          SCOPE_AUTOMATION: ${{ needs.scope.outputs.automation }}
+          SCOPE_M8_LAB: ${{ needs.scope.outputs.m8_lab }}
           SCOPE_CACHE_PRUNING: ${{ needs.scope.outputs.cache_pruning }}
           SCOPE_SIGN_ACTION: ${{ needs.scope.outputs.sign_action }}
           SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
@@ -803,7 +810,7 @@ jobs:
           LINUX_VERIFY_PROOF_ACTION_RESULT: ${{ needs.linux_verify_proof_action.result }}
           PRUNE_TARGET_CACHES_DRY_RUN_RESULT: ${{ needs.prune_target_caches_dry_run.result }}
         run: |
-          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, actions=$SCOPE_ACTIONS, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
+          echo "scope result: $SCOPE_RESULT (skip=$SCOPE_SKIP, linux_rust=$SCOPE_LINUX_RUST, static_scripts=$SCOPE_STATIC_SCRIPTS, conformance_static=$SCOPE_CONFORMANCE_STATIC, actions=$SCOPE_ACTIONS, automation=$SCOPE_AUTOMATION, m8_lab=$SCOPE_M8_LAB, cache_pruning=$SCOPE_CACHE_PRUNING, sign_action=$SCOPE_SIGN_ACTION, fault=$SCOPE_FAULT, no_default=$SCOPE_NO_DEFAULT, e5=$SCOPE_E5, lanes=$LINUX_SECONDARY_LANES)"
           echo "linux_automation result: $LINUX_AUTOMATION_RESULT"
           echo "linux_conformance_static result: $LINUX_CONFORMANCE_STATIC_RESULT"
           echo "linux_build result: $LINUX_BUILD_RESULT"
@@ -821,6 +828,20 @@ jobs:
             if [[ "$PRUNE_TARGET_CACHES_DRY_RUN_RESULT" != "success" ]]; then
               echo "prune_target_caches_dry_run failed, was cancelled, or did not complete (result=$PRUNE_TARGET_CACHES_DRY_RUN_RESULT)."
               exit 1
+            fi
+          fi
+          need_linux_automation=false
+          if [[ "$SCOPE_AUTOMATION" == "true" || "$SCOPE_M8_LAB" == "true" || ( "$EVENT_NAME" == "pull_request" && "$SCOPE_LINUX_RUST" == "true" ) ]]; then
+            need_linux_automation=true
+          fi
+          linux_automation_ok=false
+          if [[ "$need_linux_automation" == "true" ]]; then
+            if [[ "$LINUX_AUTOMATION_RESULT" == "success" ]]; then
+              linux_automation_ok=true
+            fi
+          else
+            if [[ "$LINUX_AUTOMATION_RESULT" == "skipped" || "$LINUX_AUTOMATION_RESULT" == "success" ]]; then
+              linux_automation_ok=true
             fi
           fi
           need_sign_action=false
@@ -887,7 +908,7 @@ jobs:
                 linux_conformance_static_ok=true
               fi
             fi
-            if [[ "$LINUX_AUTOMATION_RESULT" == "success" &&
+            if [[ "$linux_automation_ok" == "true" &&
                   "$linux_conformance_static_ok" == "true" &&
                   ( "$LINUX_BUILD_RESULT" == "skipped" || "$LINUX_BUILD_RESULT" == "success" ) &&
                   "$linux_static_ok" == "true" &&
@@ -899,8 +920,8 @@ jobs:
               echo "verify=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            if [[ "$LINUX_AUTOMATION_RESULT" != "success" ]]; then
-              echo "linux_automation failed, was cancelled, or did not complete (result=$LINUX_AUTOMATION_RESULT)."
+            if [[ "$linux_automation_ok" != "true" ]]; then
+              echo "linux_automation failed, was cancelled, or did not complete (result=$LINUX_AUTOMATION_RESULT, required=$need_linux_automation)."
             fi
             if [[ "$linux_conformance_static_ok" != "true" ]]; then
               echo "linux_conformance_static failed, was cancelled, or was unexpectedly skipped (result=$LINUX_CONFORMANCE_STATIC_RESULT, conformance_static=$SCOPE_CONFORMANCE_STATIC)."
@@ -928,8 +949,11 @@ jobs:
             fi
           done
           failed=0
+          if [[ "$linux_automation_ok" != "true" ]]; then
+            echo "linux_automation failed, was cancelled, or did not complete (result=$LINUX_AUTOMATION_RESULT, required=$need_linux_automation)."
+            failed=1
+          fi
           for pair in \
-            "linux_automation:$LINUX_AUTOMATION_RESULT" \
             "linux_build:$LINUX_BUILD_RESULT" \
             "linux_static:$LINUX_STATIC_RESULT" \
             "linux_shard:$LINUX_SHARD_RESULT"; do
