@@ -1069,52 +1069,6 @@ fn owner_is_trusted(
     Ok(false)
 }
 
-#[cfg(test)]
-struct LazyAdminCache<S> {
-    administrators: Option<S>,
-    is_admin_member: Option<bool>,
-}
-
-#[cfg(test)]
-impl<S: PartialEq> LazyAdminCache<S> {
-    fn new() -> Self {
-        Self {
-            administrators: None,
-            is_admin_member: None,
-        }
-    }
-
-    fn is_trusted(
-        &mut self,
-        owner: &S,
-        user: &S,
-        get_administrators: impl FnOnce() -> io::Result<S>,
-        get_admin_member: impl FnOnce(&S) -> io::Result<bool>,
-    ) -> io::Result<bool> {
-        if owner == user {
-            return Ok(true);
-        }
-        let administrators = match &self.administrators {
-            Some(sid) => sid,
-            None => self.administrators.insert(get_administrators()?),
-        };
-        let is_admin = owner == administrators;
-        if let Some(cached) = self.is_admin_member {
-            return owner_is_trusted(false, is_admin, || Ok(cached));
-        }
-        let mut queried = None;
-        let trusted = owner_is_trusted(false, is_admin, || {
-            let member = get_admin_member(administrators)?;
-            queried = Some(member);
-            Ok(member)
-        })?;
-        if let Some(member) = queried {
-            self.is_admin_member = Some(member);
-        }
-        Ok(trusted)
-    }
-}
-
 #[cfg(windows)]
 fn builtin_administrators_sid() -> io::Result<&'static crate::windows_owner::Sid> {
     crate::windows_owner::builtin_administrators_sid()
@@ -1520,5 +1474,7 @@ fn io_err(path: &Path, source: io::Error) -> CliError {
     }
 }
 
+#[cfg(test)]
+mod owner_tests;
 #[cfg(test)]
 mod tests;

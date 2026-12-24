@@ -1,0 +1,246 @@
+#[cfg(windows)]
+use super::tests::TestDir;
+use super::*;
+
+#[test]
+fn set_owner_uses_single_handle_and_falls_back_on_permission_denied() {
+    let path = Path::new("repo-entry");
+
+    // 1. Matching owner: opens one READ_CONTROL | WRITE_OWNER handle and skips write.
+    let mut rw_opens = 0usize;
+    let mut ro_opens = 0usize;
+    let mut writes = 0usize;
+    set_owner_with(
+        path,
+        &"user",
+        |_| {
+            rw_opens += 1;
+            Ok(1u32)
+        },
+        |_| {
+            ro_opens += 1;
+            Ok(2u32)
+        },
+        |handle| {
+            assert_eq!(*handle, 1);
+            Ok(Some("user"))
+        },
+        |_, _| {
+            writes += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(rw_opens, 1);
+    assert_eq!(ro_opens, 0);
+    assert_eq!(writes, 0);
+
+    // 2. Differing owner (e.g. elevated Administrators): reuses the same handle to set owner.
+    let mut rw_opens = 0usize;
+    let mut ro_opens = 0usize;
+    let mut wrote_handle = None;
+    set_owner_with(
+        path,
+        &"user",
+        |_| {
+            rw_opens += 1;
+            Ok(7u32)
+        },
+        |_| {
+            ro_opens += 1;
+            Ok(8u32)
+        },
+        |handle| {
+            assert_eq!(*handle, 7);
+            Ok(Some("admins"))
+        },
+        |handle, target| {
+            assert_eq!(*target, "user");
+            wrote_handle = Some(*handle);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(rw_opens, 1);
+    assert_eq!(ro_opens, 0);
+    assert_eq!(wrote_handle, Some(7));
+
+    // 3. Read-only DACL blocks WRITE_OWNER on an already-owned file: falls back to READ_CONTROL.
+    let mut rw_opens = 0usize;
+    let mut ro_opens = 0usize;
+    let mut writes = 0usize;
+    set_owner_with(
+        path,
+        &"user",
+        |_| {
+            rw_opens += 1;
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "WRITE_OWNER denied",
+            ))
+        },
+        |_| {
+            ro_opens += 1;
+            Ok(9u32)
+        },
+        |handle| {
+            assert_eq!(*handle, 9);
+            Ok(Some("user"))
+        },
+        |_, _| {
+            writes += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(rw_opens, 1);
+    assert_eq!(ro_opens, 1);
+    assert_eq!(writes, 0);
+
+    // 4. Read-only DACL blocks WRITE_OWNER and owner does NOT match: returns PermissionDenied.
+    let mut ro_opens = 0usize;
+    let err = set_owner_with(
+        path,
+        &"user",
+        |_| {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "WRITE_OWNER denied",
+            ))
+        },
+        |_| {
+            ro_opens += 1;
+            Ok(10u32)
+        },
+        |_| Ok(Some("other")),
+        |_, _| unreachable!(),
+    )
+    .unwrap_err();
+    assert_eq!(ro_opens, 1);
+    assert!(matches!(
+        err,
+        CliError::Io { path: err_path, source }
+            if err_path == path && source.kind() == io::ErrorKind::PermissionDenied
+    ));
+
+    // 5. Non-PermissionDenied open error fails immediately without fallback.
+    let mut ro_opens = 0usize;
+    let err = set_owner_with(
+        path,
+        &"user",
+        |_| Err(io::Error::new(io::ErrorKind::NotFound, "missing")),
+        |_| {
+            ro_opens += 1;
+            Ok(11u32)
+        },
+        |_| unreachable!(),
+        |_, _| unreachable!(),
+    )
+    .unwrap_err();
+    assert_eq!(ro_opens, 0);
+    assert!(matches!(
+        err,
+        CliError::Io { path: err_path, source }
+            if err_path == path && source.kind() == io::ErrorKind::NotFound
+    ));
+}
+
+#[cfg(windows)]
+#[test]
+fn builtin_administrators_sid_and_admin_membership_are_cached_per_process() {
+    let first_sid = crate::windows_owner::builtin_administrators_sid().unwrap();
+    let sid_queries_after_first = crate::windows_owner::builtin_admin_sid_query_count();
+    let second_sid = crate::windows_owner::builtin_administrators_sid().unwrap();
+    let sid_queries_after_second = crate::windows_owner::builtin_admin_sid_query_count();
+
+    assert!(std::ptr::eq(first_sid, second_sid));
+    assert_eq!(first_sid, second_sid);
+    assert_eq!(sid_queries_after_first, 1);
+    assert_eq!(sid_queries_after_second, sid_queries_after_first);
+
+    let first_member = crate::windows_owner::current_token_is_admin_member().unwrap();
+    let member_queries_after_first = crate::windows_owner::admin_member_query_count();
+    let second_member = crate::windows_owner::current_token_is_admin_member().unwrap();
+    let member_queries_after_second = crate::windows_owner::admin_member_query_count();
+
+    assert_eq!(first_member, second_member);
+    assert_eq!(member_queries_after_first, 1);
+    assert_eq!(member_queries_after_second, member_queries_after_first);
+
+    // Repeated WindowsOwnerChecker::check_handle calls reuse the cached
+    // process SID and administrator membership state. Prime current_process_sid
+    // as well so no parallel test can initialize any token cache mid-assertion.
+    let _ = crate::windows_owner::current_process_sid().unwrap();
+    let dir = TestDir::new();
+    let file_path = dir.0.join("sample");
+    fs::write(&file_path, b"ok").unwrap();
+    let (file, _) = open_file_nofollow(&file_path, FileAccess::SecurityOnly).unwrap();
+    let token_opens_before = crate::windows_owner::open_process_token_count();
+    let token_info_before = crate::windows_owner::get_token_information_count();
+    let mut checker = WindowsOwnerChecker::current_process();
+    for _ in 0..4 {
+        checker.check_handle(&file_path, &file).unwrap();
+    }
+    assert_eq!(
+        crate::windows_owner::open_process_token_count(),
+        token_opens_before
+    );
+    assert_eq!(
+        crate::windows_owner::get_token_information_count(),
+        token_info_before
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn init_and_open_minimize_security_handle_opens_and_token_queries() {
+    // Prime all process-wide token caches once so we can verify zero extra
+    // Win32 token queries across Repo::init and Repo::open even when tests run
+    // in parallel.
+    let user = crate::windows_owner::current_process_sid().unwrap();
+    let _ = crate::windows_owner::current_token_is_admin_member().unwrap();
+    let token_opens_before = crate::windows_owner::open_process_token_count();
+    let token_info_before = crate::windows_owner::get_token_information_count();
+
+    let dir = TestDir::new();
+
+    // Repo::init: 7 metadata entries in set_init_metadata_owner (1 handle each)
+    // + 4 entries in validate_repo_owner = 11 dedicated security handle opens.
+    security_handle_log::reset();
+    drop(Repo::init(&dir.0, HashAlgorithm::Sha384, Profile::Default).unwrap());
+    let init_handles = security_handle_log::count();
+    assert_eq!(
+        init_handles, 11,
+        "expected 7 set_owner + 4 validate_repo_owner security handles during Repo::init"
+    );
+
+    // Repo::open: 1 open_dir_handle (.ord) + 1 SecurityOnly handle (oplog) = 2
+    // dedicated security handles (config and lock are checked on their data
+    // handles, for 4 owner-checked handles total).
+    security_handle_log::reset();
+    drop(Repo::open(&dir.0, LockMode::Write).unwrap());
+    let open_handles = security_handle_log::count();
+    assert_eq!(
+        open_handles, 2,
+        "expected 2 dedicated security handles during Repo::open (.ord + oplog)"
+    );
+    assert!(
+        init_handles + open_handles <= 15,
+        "combined init + open security handles should stay within 11..=15"
+    );
+
+    // Single-handle set_owner on an already-owned path.
+    security_handle_log::reset();
+    set_owner(&dir.0.join(".ord/config"), user).unwrap();
+    assert_eq!(security_handle_log::count(), 1);
+
+    // Zero additional OpenProcessToken or GetTokenInformation calls after warm-up.
+    assert_eq!(
+        crate::windows_owner::open_process_token_count(),
+        token_opens_before
+    );
+    assert_eq!(
+        crate::windows_owner::get_token_information_count(),
+        token_info_before
+    );
+}
