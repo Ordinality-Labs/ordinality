@@ -502,6 +502,7 @@ fn pop_dry_run(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
             &header,
             &plan.current_wc.tree,
             &plan.merged_tree,
+            ctx.presentation().style(),
         )?;
         if !plan.conflicts.is_empty() {
             let _ = writeln!(

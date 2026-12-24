@@ -388,6 +388,7 @@ fn pull_dry_run(args: &PullArgs, ctx: &RunContext) -> Result<(), CliError> {
                 &header,
                 &current_wc.tree,
                 &upstream_change.tree,
+                ctx.presentation().style(),
             )?;
             super::super::save::write_stdout(&out)
         } else if args.ff_only {

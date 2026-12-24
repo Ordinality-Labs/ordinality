@@ -1283,15 +1283,7 @@ fn plan_refs(
         };
         desired_refs.insert(name, target);
     }
-    if matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase {
-        filter_case_colliding_refs(&mut desired_refs, report);
-        for (name, target) in &mut branches {
-            if desired_refs.get(name).is_none_or(Option::is_none) {
-                *target = None;
-            }
-        }
-    }
-    let mut candidates: BTreeSet<_> = report
+    let candidates: BTreeSet<_> = report
         .observed
         .refs
         .keys()
@@ -1301,6 +1293,16 @@ fn plan_refs(
         })
         .cloned()
         .collect();
+    let deletions = repository_deletion_intent(repo, idx, mapping, &candidates)?;
+    let ignorecase = matches!(cfg.ref_storage, RefStorage::Files) && cfg.ignorecase;
+    if ignorecase {
+        filter_case_colliding_refs(&mut desired_refs, &deletions, report);
+        for (name, target) in &mut branches {
+            if desired_refs.get(name).is_none_or(Option::is_none) {
+                *target = None;
+            }
+        }
+    }
     let mut updates = Vec::new();
     for (name, target) in &desired_refs {
         if let Some(git) = target {
@@ -1315,15 +1317,13 @@ fn plan_refs(
             }
         }
     }
-    for name in repository_deletion_intent(repo, idx, mapping, &candidates)? {
-        if candidates.remove(&name) {
-            let old = report.observed.raw_ref_oid(&name).cloned();
-            updates.push(RefUpdate {
-                name,
-                old,
-                new: None,
-            });
-        }
+    for name in deletions {
+        let old = report.observed.raw_ref_oid(&name).cloned();
+        updates.push(RefUpdate {
+            name,
+            old,
+            new: None,
+        });
     }
     updates.sort_by(|left, right| left.name.cmp(&right.name));
     report.updates = updates;
@@ -1340,6 +1340,7 @@ fn plan_refs(
                     &branches,
                     git,
                     desired_head,
+                    ignorecase,
                 )),
                 Some(git.clone()),
             ),

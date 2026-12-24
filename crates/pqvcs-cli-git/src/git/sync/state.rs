@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 
 use super::{Interference, Marker};
-use crate::git::refs::GitState;
+use crate::git::refs::{GitState, RefUpdate};
 use pqvcs_cli_core::error::CliError;
 
 pub(super) fn copy_state(state: &GitState) -> GitState {
@@ -99,4 +99,27 @@ pub(super) fn marker_observed_state(marker: &Marker) -> Option<GitState> {
         refs,
         raw_tag_oids: BTreeMap::new(),
     })
+}
+
+pub(super) fn sync_ref_map(sync: &GitSyncRecord) -> BTreeMap<Vec<u8>, GitId> {
+    sync.refs().iter().cloned().collect()
+}
+
+pub(super) fn head_commit(head: &HeadState, refs: &BTreeMap<Vec<u8>, GitId>) -> Option<GitId> {
+    match head {
+        HeadState::Attached(name) => refs.get(name).cloned(),
+        HeadState::Detached(id) => Some(id.clone()),
+        HeadState::Unborn(_) => None,
+    }
+}
+
+pub(super) fn copy_updates(updates: &[RefUpdate]) -> Vec<RefUpdate> {
+    updates
+        .iter()
+        .map(|update| RefUpdate {
+            name: update.name.clone(),
+            old: update.old.clone(),
+            new: update.new.clone(),
+        })
+        .collect()
 }

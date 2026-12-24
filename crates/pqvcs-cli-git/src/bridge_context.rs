@@ -335,6 +335,7 @@ fn git_wc_rules_inner(
     };
     let (git, cfg) = if let Some((cached_git, cfg)) = cached {
         rules.symlinks_as_files |= !cfg.symlinks;
+        rules.ignore_case = cfg.ignorecase;
         rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
         let sparse_file = match ctx.as_deref_mut() {
             Some(ctx) => ctx.sparse_checkout_exists(&dot_git),
@@ -394,6 +395,7 @@ fn git_wc_rules_inner(
                     Ok(config::FoundGitConfig::Unavailable(_)) => {
                         if let Some(cfg) = config::read_cached_config_when_git_unavailable(repo)? {
                             rules.symlinks_as_files |= !cfg.symlinks;
+                            rules.ignore_case = cfg.ignorecase;
                             rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
                         }
                         return Ok(rules);
@@ -404,6 +406,7 @@ fn git_wc_rules_inner(
             }
         };
         rules.symlinks_as_files |= !cfg.symlinks;
+        rules.ignore_case = cfg.ignorecase;
         rules.excludes = Some(excludes_from_config(&dot_git, &cfg));
         (git, cfg)
     };
@@ -556,5 +559,49 @@ mod tests {
         assert_eq!(ctx.cached_export_pending(), None);
         assert!(!ctx.export_pending(&f.repo));
         assert_eq!(ctx.cached_export_pending(), Some(false));
+    }
+
+    #[test]
+    fn git_wc_rules_propagates_core_ignorecase_true_and_false() {
+        let (f, _env, _home) = init_colocated();
+
+        let set_true = real_git(f.repo.root(), &["config", "core.ignorecase", "true"]);
+        assert!(set_true.status.success(), "{set_true:?}");
+
+        // Cold read + cache write.
+        let mut ctx = BridgeContext::default();
+        let rules = git_wc_rules(&f.repo, Some(&mut ctx)).unwrap();
+        assert!(
+            rules.ignore_case,
+            "git_wc_rules must propagate core.ignorecase = true"
+        );
+
+        // Warm cache hit via fresh BridgeContext and read-only path.
+        let mut warm_ctx = BridgeContext::default();
+        let warm_rules = git_wc_rules(&f.repo, Some(&mut warm_ctx)).unwrap();
+        assert!(
+            warm_rules.ignore_case,
+            "warm cache hit must preserve core.ignorecase = true"
+        );
+        let ro_rules = git_wc_rules_read_only(&f.repo).unwrap();
+        assert!(
+            ro_rules.ignore_case,
+            "git_wc_rules_read_only must propagate core.ignorecase = true"
+        );
+
+        // Explicit `core.ignorecase = false` override.
+        let set_false = real_git(f.repo.root(), &["config", "core.ignorecase", "false"]);
+        assert!(set_false.status.success(), "{set_false:?}");
+
+        let rules_false = git_wc_rules(&f.repo, None).unwrap();
+        assert!(
+            !rules_false.ignore_case,
+            "git_wc_rules must honor explicit core.ignorecase = false"
+        );
+        let ro_rules_false = git_wc_rules_read_only(&f.repo).unwrap();
+        assert!(
+            !ro_rules_false.ignore_case,
+            "git_wc_rules_read_only must honor explicit core.ignorecase = false"
+        );
     }
 }
