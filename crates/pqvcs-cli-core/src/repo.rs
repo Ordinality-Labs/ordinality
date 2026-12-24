@@ -46,6 +46,8 @@ const CONFIG_READ_CAP: usize = 4097;
 const _: () = assert!(CONFIG_READ_CAP as u64 == MAX_CONFIG_LEN.saturating_add(1));
 /// Test-only: the lock wait in milliseconds, in place of 30 seconds.
 pub const LOCK_WAIT_ENV: &str = "ORD_TEST_LOCK_WAIT_MS";
+/// Test-only: the hook execution timeout in milliseconds, in place of `hook_timeout_seconds`.
+pub const HOOK_TIMEOUT_ENV: &str = "ORD_TEST_HOOK_TIMEOUT_MS";
 
 mod lock;
 #[cfg(test)]
