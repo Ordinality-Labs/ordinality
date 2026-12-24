@@ -8,27 +8,15 @@ import textwrap
 import unittest
 from pathlib import Path
 
+_AUTOMATION_DIR = str(Path(__file__).resolve().parent)
+if _AUTOMATION_DIR not in sys.path:
+    sys.path.insert(0, _AUTOMATION_DIR)
+
+from harness_helpers import write_stub_binary as _write_stub_binary  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 CHECK_PS1 = ROOT / "scripts" / "check.ps1"
 PRUNE_SCRIPT = ROOT / "scripts" / "prune-target-cache.py"
-
-
-def _write_stub_binary(bin_dir: Path, name: str, python_body: str) -> None:
-    impl_path = bin_dir / f"{name}_stub.py"
-    impl_path.write_text(python_body, encoding="utf-8")
-    if os.name == "nt":
-        wrapper = bin_dir / f"{name}.cmd"
-        wrapper.write_text(
-            f'@echo off\r\n"{sys.executable}" "{impl_path}" %*\r\n',
-            encoding="utf-8",
-        )
-    else:
-        wrapper = bin_dir / name
-        wrapper.write_text(
-            f'#!/bin/sh\nexec "{sys.executable}" "{impl_path}" "$@"\n',
-            encoding="utf-8",
-        )
-        wrapper.chmod(0o755)
 
 
 class CheckPs1ActiveUnitsTest(unittest.TestCase):
@@ -113,6 +101,16 @@ class CheckPs1ActiveUnitsTest(unittest.TestCase):
         text = CHECK_PS1.read_text(encoding="utf-8")
         self.assertIn('[string]$ActiveUnitsFile = ""', text)
         self.assertIn("function Record-CargoJsonUnits", text)
+
+    def test_check_ps1_declares_precomputed_test_list_json_parameter(self) -> None:
+        text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn('[string]$TestListJson = ""', text)
+        self.assertIn('Step "cargo nextest list (precomputed windows shard list)"', text)
+        self.assertIn('$listJson = [IO.File]::ReadAllText($TestListJson)', text)
+        self.assertIn(
+            "cargo-nextest nextest run --archive-file $ArchiveFile --extract-to $extractDir --workspace-remap $workspaceRoot --config-file $shardConfigPath --profile ci-windows-shard-combined",
+            text,
+        )
 
     def test_check_ps1_e5_binary_conformance_builds_ord_and_records_active_units(self) -> None:
         text = CHECK_PS1.read_text(encoding="utf-8")
