@@ -1627,21 +1627,11 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, unittest.Test
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
                 ["scripts/check.sh"],
-                [
-                    "test_check_static_workers",
-                    "test_generate_firewall_graph",
-                    "test_githooks",
-                    "test_sparse_registry_config",
-                ],
+                ["test_check_debuginfo", "test_check_static_workers", "test_generate_firewall_graph", "test_githooks", "test_sparse_registry_config"],
             ),
             (
                 ["scripts/check.ps1"],
-                [
-                    "test_check_ps1",
-                    "test_check_static_workers",
-                    "test_generate_firewall_graph",
-                    "test_sparse_registry_config",
-                ],
+                ["test_check_debuginfo", "test_check_ps1", "test_check_static_workers", "test_generate_firewall_graph", "test_sparse_registry_config"],
             ),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
