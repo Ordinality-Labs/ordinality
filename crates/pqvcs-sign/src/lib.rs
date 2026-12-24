@@ -20,11 +20,6 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
 
-#[cfg(all(not(debug_assertions), feature = "test-utils"))]
-compile_error!(
-    "pqvcs-sign feature `test-utils` is test-only and must not be enabled in release builds"
-);
-
 #[macro_use]
 pub mod output;
 pub(crate) mod base64;
@@ -39,9 +34,6 @@ mod regular_file;
 pub(crate) mod revocation;
 pub mod setup_ci;
 pub mod sign;
-#[cfg(all(debug_assertions, feature = "test-utils"))]
-#[doc(hidden)]
-pub mod test_utils;
 pub mod verify;
 pub mod version;
 
