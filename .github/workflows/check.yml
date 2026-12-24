@@ -404,7 +404,10 @@ jobs:
           restore-keys: |
             cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
       - name: Run Linux static checks
-        run: scripts/check.sh --ci-static --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
+        env:
+          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
+          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
+        run: scripts/check.sh --ci-static --scope-fault "${SCOPE_FAULT}" --scope-no-default "${SCOPE_NO_DEFAULT}" --active-units-file "${CARGO_ACTIVE_UNITS_FILE:-}"
       - name: Prune stale target artifacts
         if: runner.environment == 'github-hosted' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.target_cache.outputs.cache-hit != 'true') || (github.event_name == 'pull_request' && needs.scope.outputs.cache_pruning == 'true'))
         env:
@@ -1570,7 +1573,7 @@ jobs:
   windows_static:
     name: check (windows static)
     needs: [scope]
-    if: needs.scope.outputs.skip != 'true' && (needs.scope.outputs.windows_rust == 'true' || needs.scope.outputs.static_scripts == 'true')
+    if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.windows_rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -1653,34 +1656,6 @@ jobs:
           Remove-Item -LiteralPath $activeUnits -Force -ErrorAction SilentlyContinue
           python scripts/prune-target-cache.py --prepare --target target --marker "$env:RUNNER_TEMP\target-cache-marker.json"
           "CARGO_ACTIVE_UNITS_FILE=$activeUnits" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Check preinstalled cargo-deny
-        id: preinstalled
-        shell: bash
-        run: |
-          if [[ "$(cargo deny --version 2>/dev/null)" == "cargo-deny 0.22.3" ]]; then
-            echo "deny=true" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Cache cargo-deny
-        id: cargo_deny_cache
-        if: runner.environment == 'github-hosted' && steps.preinstalled.outputs.deny != 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/cargo-deny*
-          key: cargo-deny-${{ runner.os }}-${{ runner.arch }}-0.22.3
-      - name: Install cargo-deny
-        if: steps.preinstalled.outputs.deny != 'true' && steps.cargo_deny_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2
-        with:
-          tool: cargo-deny@0.22.3
-      - name: Restore cargo-deny advisory-db cache
-        id: cargo_deny_advisory_db_cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/advisory-dbs
-          key: cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-${{ needs.scope.outputs.cache_bucket }}
-          restore-keys: |
-            cargo-deny-advisory-db-${{ runner.os }}-${{ runner.arch }}-
       - name: Cache cargo-nextest
         if: runner.environment == 'github-hosted' && needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1702,7 +1677,10 @@ jobs:
           tool: nextest@0.9.152
       - name: Run Windows static checks
         shell: pwsh
-        run: ./scripts/check.ps1 -CiStatic -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
+        env:
+          SCOPE_FAULT: ${{ needs.scope.outputs.fault }}
+          SCOPE_NO_DEFAULT: ${{ needs.scope.outputs.no_default }}
+        run: ./scripts/check.ps1 -CiStatic -ScopeFault "$env:SCOPE_FAULT" -ScopeNoDefault "$env:SCOPE_NO_DEFAULT" -ActiveUnitsFile "$env:CARGO_ACTIVE_UNITS_FILE"
       - name: Run Windows E5 checks
         if: needs.scope.outputs.windows_rust == 'true' && needs.scope.outputs.e5 == 'true'
         shell: pwsh
@@ -1733,12 +1711,6 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/git/db
           key: ${{ steps.cargo_registry_cache.outputs.cache-primary-key }}
-      - name: Save cargo-deny advisory-db cache
-        if: runner.environment == 'github-hosted' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.cargo_deny_advisory_db_cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/advisory-dbs
-          key: ${{ steps.cargo_deny_advisory_db_cache.outputs.cache-primary-key }}
 
   windows_secondary:
     name: check (windows ${{ matrix.lane }})
@@ -2001,26 +1973,14 @@ jobs:
             echo "Draft pull request had unexpected Windows job result."
             exit 1
           elif [[ "$SCOPE_WINDOWS_RUST" != "true" ]]; then
-            windows_static_ok=false
-            if [[ "$SCOPE_STATIC_SCRIPTS" == "true" ]]; then
-              if [[ "$WINDOWS_STATIC_RESULT" == "success" ]]; then
-                windows_static_ok=true
-              fi
-            else
-              if [[ "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ]]; then
-                windows_static_ok=true
-              fi
-            fi
             if [[ ( "$WINDOWS_BUILD_RESULT" == "skipped" || "$WINDOWS_BUILD_RESULT" == "success" ) &&
-                  "$windows_static_ok" == "true" &&
+                  ( "$WINDOWS_STATIC_RESULT" == "skipped" || "$WINDOWS_STATIC_RESULT" == "success" ) &&
                   ( "$WINDOWS_SECONDARY_RESULT" == "skipped" || "$WINDOWS_SECONDARY_RESULT" == "success" ) &&
                   ( "$WINDOWS_SHARD_RESULT" == "skipped" || "$WINDOWS_SHARD_RESULT" == "success" ) ]]; then
               echo "Windows Rust checks were skipped because this run did not require Windows Rust checks."
               exit 0
             fi
-            if [[ "$windows_static_ok" != "true" ]]; then
-              echo "windows_static failed, was cancelled, or was unexpectedly skipped (result=$WINDOWS_STATIC_RESULT, static_scripts=$SCOPE_STATIC_SCRIPTS)."
-            fi
+            echo "Windows job had unexpected result when Windows Rust checks were not required (build=$WINDOWS_BUILD_RESULT, static=$WINDOWS_STATIC_RESULT, secondary=$WINDOWS_SECONDARY_RESULT, shard=$WINDOWS_SHARD_RESULT)."
             exit 1
           fi
           for flag_pair in \
