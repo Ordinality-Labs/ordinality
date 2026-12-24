@@ -329,7 +329,7 @@ fn untrust_keeps_signer_file_and_verify_trusted_only_checks_device_and_agent_del
 
 #[test]
 fn readonly_commands_use_device_key_metadata_and_export_verifies_key_pair() {
-    let mut b = Built::new("meta-key-cli", Profile::Default, true);
+    let mut b = Built::new_isolated("meta-key-cli", Profile::Default, true);
     let empty = b.tree(&[]);
     let r0 = b.change(
         ChangeId::random().unwrap(),
