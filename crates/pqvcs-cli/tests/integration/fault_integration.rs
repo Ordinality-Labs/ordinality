@@ -3,8 +3,6 @@
 //! Built only when the `fault-injection` feature is enabled.
 
 mod backend_prop_git_crash;
-// This crate uses a subset of `common`; `cli_core_integration` checks the full module.
-#[allow(dead_code)]
-mod common;
+use pqvcs_cli_test_support as common;
 mod export_fault_env;
 mod prop_checkout_safety;

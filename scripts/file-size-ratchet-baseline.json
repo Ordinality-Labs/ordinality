@@ -186,7 +186,6 @@
     "crates/pqvcs-cli/tests/integration/cli_log_who.rs": 2319,
     "crates/pqvcs-cli/tests/integration/cli_preferences.rs": 1164,
     "crates/pqvcs-cli/tests/integration/cli_resolve.rs": 2638,
-    "crates/pqvcs-cli/tests/integration/common/fixture.rs": 1140,
     "crates/pqvcs-cli/tests/integration/git_commands.rs": 1416,
     "crates/pqvcs-cli/tests/integration/m8_evidence.rs": 1179,
     "crates/pqvcs-cli/tests/integration/proof_verify.rs": 1307,

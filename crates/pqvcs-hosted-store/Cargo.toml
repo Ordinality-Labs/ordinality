@@ -20,4 +20,5 @@ pqvcs-wire.workspace = true
 
 [dev-dependencies]
 hex.workspace = true
+pqvcs-dev-feature-unify.workspace = true
 serde_json.workspace = true

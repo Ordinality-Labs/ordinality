@@ -26,7 +26,7 @@ zeroize.workspace = true
 # Effective UID ownership checks, O_NOFOLLOW opens on Unix, and the no-replace
 # rename for volumes without hard links (issue #30) on Linux, Android and Apple.
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process"] }
+rustix.workspace = true
 
 [dev-dependencies]
 pqvcs-dev-feature-unify.workspace = true

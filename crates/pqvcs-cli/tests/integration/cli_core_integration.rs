@@ -21,8 +21,7 @@ mod cli_status;
 mod cli_undo;
 mod cli_usage;
 mod cli_verify;
-#[allow(dead_code)]
-mod common;
+use pqvcs_cli_test_support as common;
 mod common_tests;
 mod golden_wc_state;
 mod undo_run;

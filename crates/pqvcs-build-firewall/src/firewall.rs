@@ -17,7 +17,11 @@ use crate::toml_input::{
 use crate::{FirewallError, QualificationReport};
 
 const TRUST_CRATES: [&str; 3] = ["pqvcs-kernel", "pqvcs-keystore", "pqvcs-sign"];
-const DEV_ONLY_SUPPORT_CRATES: [&str; 2] = ["pqvcs-wire-test-support", "pqvcs-dev-feature-unify"];
+const DEV_ONLY_SUPPORT_CRATES: [&str; 3] = [
+    "pqvcs-wire-test-support",
+    "pqvcs-dev-feature-unify",
+    "pqvcs-cli-test-support",
+];
 const TEST_DOUBLE_FEATURES: [&str; 6] = [
     "test-utils",
     "test-hooks",
@@ -755,7 +759,8 @@ fn check_crypto_provider(metadata: &Metadata) -> Vec<Violation> {
             let allowed_crypto =
                 is_scoped_postgres_crypto(metadata, &production_reachable, &id, &name)
                     || is_inert_webpki_ring(metadata, &production_reachable, &id, &name)
-                    || (name == "chacha20" && root.name == "pqvcs-bench");
+                    || (name == "chacha20"
+                        && matches!(root.name.as_str(), "pqvcs-bench" | "pqvcs-cli-test-support"));
             if controlled_crypto && !allowed_crypto {
                 out.push(Violation::SecondaryCrypto {
                     dependent: root.name.clone(),

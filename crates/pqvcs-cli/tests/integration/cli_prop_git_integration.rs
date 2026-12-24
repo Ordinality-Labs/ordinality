@@ -1,8 +1,7 @@
 //! Git bridge property-based integration tests for `pqvcs-cli`.
 
-#[allow(dead_code)]
-mod common;
 use common::git as git_common;
+use pqvcs_cli_test_support as common;
 mod prop_git_agent;
 mod prop_git_clean;
 mod prop_git_drift;

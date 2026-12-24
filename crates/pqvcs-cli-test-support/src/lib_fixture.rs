@@ -32,7 +32,7 @@ pub struct OpsTestDir(pub PathBuf);
 
 impl OpsTestDir {
     pub fn new() -> Self {
-        Self::new_named("sor-ops-ext")
+        Self::new_named("ord-ops-ext")
     }
 
     pub fn new_named(prefix: &str) -> Self {
@@ -44,6 +44,12 @@ impl OpsTestDir {
         ));
         fs::create_dir_all(&path).unwrap();
         Self(path)
+    }
+}
+
+impl Default for OpsTestDir {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -227,9 +233,9 @@ pub fn isolate_git_env(env: &mut EnvGuard, home: &Path) {
     env.set("XDG_CONFIG_HOME", home.join(".config"));
     env.set("GIT_CONFIG_NOSYSTEM", "1");
     env.set("GIT_ATTR_NOSYSTEM", "1");
-    env.set("GIT_AUTHOR_NAME", "Sor Test Author");
+    env.set("GIT_AUTHOR_NAME", "Ord Test Author");
     env.set("GIT_AUTHOR_EMAIL", "author@ord.invalid");
-    env.set("GIT_COMMITTER_NAME", "Sor Test Committer");
+    env.set("GIT_COMMITTER_NAME", "Ord Test Committer");
     env.set("GIT_COMMITTER_EMAIL", "committer@ord.invalid");
     for variable in ISOLATED_REMOVED_VARS {
         env.remove(variable);

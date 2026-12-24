@@ -52,7 +52,6 @@
     "crates/pqvcs-cli/tests/integration/cli_resolve.rs": 73,
     "crates/pqvcs-cli/tests/integration/cli_restore.rs": 13,
     "crates/pqvcs-cli/tests/integration/cli_undo.rs": 53,
-    "crates/pqvcs-cli/tests/integration/common/lib_fixture.rs": 3,
     "crates/pqvcs-cli/tests/integration/export_fault_env.rs": 14,
     "crates/pqvcs-cli/tests/integration/git_commands.rs": 59,
     "crates/pqvcs-cli/tests/integration/proof_verify.rs": 2,

@@ -12,3 +12,6 @@ doctest = false
 [dependencies]
 pqvcs-hosted-net.workspace = true
 pqvcs-wire.workspace = true
+
+[dev-dependencies]
+pqvcs-dev-feature-unify.workspace = true

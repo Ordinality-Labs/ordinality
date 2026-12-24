@@ -761,6 +761,7 @@ name = "pqvcs-build-firewall"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "pqvcs-dev-feature-unify",
  "rustix",
 ]
 
@@ -775,6 +776,7 @@ dependencies = [
  "libc",
  "pqvcs-cli-core",
  "pqvcs-cli-git",
+ "pqvcs-cli-test-support",
  "pqvcs-cli-wc",
  "pqvcs-dev-feature-unify",
  "pqvcs-kernel",
@@ -817,6 +819,17 @@ dependencies = [
  "pqvcs-kernel",
  "rand",
  "rustix",
+]
+
+[[package]]
+name = "pqvcs-cli-test-support"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "pqvcs-cli",
+ "pqvcs-kernel",
+ "pqvcs-keystore",
+ "proptest",
 ]
 
 [[package]]
@@ -872,6 +885,7 @@ dependencies = [
 name = "pqvcs-hosted-client"
 version = "0.1.0"
 dependencies = [
+ "pqvcs-dev-feature-unify",
  "pqvcs-hosted-net",
  "pqvcs-wire",
 ]
@@ -881,6 +895,7 @@ name = "pqvcs-hosted-net"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "pqvcs-dev-feature-unify",
  "rcgen",
  "rustls",
  "zeroize",
@@ -892,6 +907,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "hex",
+ "pqvcs-dev-feature-unify",
  "pqvcs-hosted-net",
  "pqvcs-hosted-store",
  "pqvcs-kernel",
@@ -917,6 +933,7 @@ dependencies = [
  "native-tls",
  "postgres",
  "postgres-native-tls",
+ "pqvcs-dev-feature-unify",
  "pqvcs-server-error",
  "pqvcs-server-foundation",
  "pqvcs-wire",

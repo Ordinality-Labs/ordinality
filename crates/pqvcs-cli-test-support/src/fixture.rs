@@ -19,7 +19,7 @@ use pqvcs_cli::wc::scan;
 use pqvcs_cli::CliError;
 use pqvcs_kernel::chunk::{read_file, ChunkerParams, CHUNKER_ID};
 use pqvcs_kernel::clock::{Clock, SystemClock};
-use pqvcs_kernel::crypto::{default_composite_algorithm, KeyPair, Profile};
+use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::git::GitSyncRecord;
 use pqvcs_kernel::hash::{HashAlgorithm, ObjectId};
@@ -31,13 +31,13 @@ use pqvcs_kernel::record::{
     op_type, ActionType, DelegationRecord, DelegationScope, SignedRecord, StoredRecord,
 };
 use pqvcs_kernel::store::ObjectStore;
-use pqvcs_keystore::{device_entry_name, KeyStore};
+use pqvcs_keystore::KeyStore;
 
-use super::{join, key_store, OrdHarness};
+use super::{join, OrdHarness};
 
 /// What a snapshot puts in its Tree.
 #[derive(Debug, Clone)]
-pub(crate) enum Item {
+pub enum Item {
     /// A small file stored as a blob.
     File(Vec<u8>),
     /// A file stored as a manifest of these chunks.
@@ -57,18 +57,18 @@ pub(crate) enum Item {
 }
 
 /// A repository being built, with its open index and Device_Key.
-pub(crate) struct Hist {
-    pub(crate) root: PathBuf,
-    pub(crate) repo: Option<Repo>,
-    pub(crate) idx: Option<OpIndex>,
-    pub(crate) device: Signer,
-    pub(crate) profile: Profile,
+pub struct Hist {
+    pub root: PathBuf,
+    pub repo: Option<Repo>,
+    pub idx: Option<OpIndex>,
+    pub device: Signer,
+    pub profile: Profile,
 }
 
 impl Hist {
     /// `Repo::init` in `root` (which must exist) and a new Device_Key;
     /// nothing recorded yet.
-    pub(crate) fn new(root: &Path, hash: HashAlgorithm, profile: Profile) -> Self {
+    pub fn new(root: &Path, hash: HashAlgorithm, profile: Profile) -> Self {
         Self::new_with_signer(
             root,
             hash,
@@ -79,7 +79,7 @@ impl Hist {
 
     /// `Repo::init` in `root` (which must exist) with a caller-supplied
     /// Device_Key; nothing recorded yet.
-    pub(crate) fn new_with_signer(
+    pub fn new_with_signer(
         root: &Path,
         hash: HashAlgorithm,
         profile: Profile,
@@ -97,18 +97,18 @@ impl Hist {
     }
 
     /// Consumes the fixture and returns its Device_Key for reuse across cases.
-    pub(crate) fn into_signer(self) -> Signer {
+    pub fn into_signer(self) -> Signer {
         self.device
     }
 
     /// `Repo::init` in `ord.work()` using `ord`'s device key store, so
     /// subsequent `ord` subprocesses share the same device identity.
-    pub(crate) fn for_ord(ord: &OrdHarness) -> Self {
+    pub fn for_ord(ord: &OrdHarness) -> Self {
         Self::with_ord(ord, HashAlgorithm::Sha384, Profile::Default)
     }
 
     /// [`Hist::for_ord`] with explicit hash algorithm and profile.
-    pub(crate) fn with_ord(ord: &OrdHarness, hash: HashAlgorithm, profile: Profile) -> Self {
+    pub fn with_ord(ord: &OrdHarness, hash: HashAlgorithm, profile: Profile) -> Self {
         let repo = Repo::init(&ord.work(), hash, profile).unwrap();
         let (idx, _) = OpIndex::open(&repo).unwrap();
         let keys = KeyStore::file(ord.key_dir());
@@ -124,7 +124,7 @@ impl Hist {
 
     /// Opens an existing repository in `ord.work()` under a write lock with
     /// `ord`'s device key.
-    pub(crate) fn open_ord(ord: &OrdHarness) -> Self {
+    pub fn open_ord(ord: &OrdHarness) -> Self {
         let repo = Repo::open(&ord.work(), LockMode::Write).unwrap();
         let profile = repo.config().profile;
         let (idx, _) = OpIndex::open(&repo).unwrap();
@@ -139,36 +139,36 @@ impl Hist {
         }
     }
 
-    pub(crate) fn repo(&self) -> &Repo {
+    pub fn repo(&self) -> &Repo {
         self.repo.as_ref().unwrap()
     }
 
-    pub(crate) fn idx(&self) -> &OpIndex {
+    pub fn idx(&self) -> &OpIndex {
         self.idx.as_ref().unwrap()
     }
 
-    pub(crate) fn ord(&self) -> PathBuf {
+    pub fn ord(&self) -> PathBuf {
         self.root.join(".ord")
     }
 
-    pub(crate) fn alg(&self) -> HashAlgorithm {
+    pub fn alg(&self) -> HashAlgorithm {
         self.repo().config().hash
     }
 
     /// Lets go of the lock and the open log, so another process or a
     /// copy can use the repository.
-    pub(crate) fn close(&mut self) {
+    pub fn close(&mut self) {
         self.idx = None;
         self.repo = None;
     }
 
-    pub(crate) fn put(&self, obj: &impl Canonical) -> ObjectId {
+    pub fn put(&self, obj: &impl Canonical) -> ObjectId {
         self.repo().store().put(&obj.encode().unwrap()).unwrap()
     }
 
     /// Writes bytes of an unknown kind straight into the store, as a later
     /// version would; `put` refuses them.
-    pub(crate) fn put_unknown(&self, content: &[u8]) -> ObjectId {
+    pub fn put_unknown(&self, content: &[u8]) -> ObjectId {
         let mut bytes = b"pqvcs/sealed/v1\0".to_vec();
         bytes.extend_from_slice(content);
         let id = ObjectId::of_encoded(self.alg(), &bytes);
@@ -178,20 +178,20 @@ impl Hist {
         id
     }
 
-    pub(crate) fn blob(&self, content: &[u8]) -> ObjectId {
+    pub fn blob(&self, content: &[u8]) -> ObjectId {
         self.put(&Blob {
             content: content.to_vec(),
         })
     }
 
-    pub(crate) fn chunk(&self, content: &[u8]) -> ObjectId {
+    pub fn chunk(&self, content: &[u8]) -> ObjectId {
         self.put(&Chunk {
             content: content.to_vec(),
         })
     }
 
     /// Stores a Tree of `items` and everything it names.
-    pub(crate) fn tree(&self, items: &[(Vec<u8>, Item)]) -> ObjectId {
+    pub fn tree(&self, items: &[(Vec<u8>, Item)]) -> ObjectId {
         let mut entries = Vec::new();
         for (name, item) in items {
             let (kind, target) = match item {
@@ -253,12 +253,12 @@ impl Hist {
         self.put(&Tree::new(entries).unwrap())
     }
 
-    pub(crate) fn get<T: Canonical>(&self, id: &ObjectId) -> T {
+    pub fn get<T: Canonical>(&self, id: &ObjectId) -> T {
         T::decode(&self.repo().store().get(id).unwrap()).unwrap()
     }
 
     /// The current View.
-    pub(crate) fn view(&self) -> View {
+    pub fn view(&self) -> View {
         let id = self.idx().current_view().unwrap().clone();
         self.get(&id)
     }
@@ -290,7 +290,7 @@ impl Hist {
 
     /// The init Operation, as `ord init` records it: a Change with no
     /// parents, the empty Tree and an empty description.
-    pub(crate) fn init(&mut self) -> ObjectId {
+    pub fn init(&mut self) -> ObjectId {
         let tree = self.tree(&[]);
         let rev = self.put(&Change {
             id: ChangeId::random().unwrap(),
@@ -307,7 +307,7 @@ impl Hist {
 
     /// Records the init Operation and captures the initial working-copy state,
     /// matching `ord init --no-git` in-process.
-    pub(crate) fn init_wc(&mut self) -> ObjectId {
+    pub fn init_wc(&mut self) -> ObjectId {
         let op = self.init();
         let repo = self.repo.as_ref().unwrap();
         let idx = self.idx.as_mut().unwrap();
@@ -318,7 +318,7 @@ impl Hist {
     /// Scans the working copy, records a snapshot if changed, and saves the
     /// current working-copy change with `message`, matching `ord save -m`
     /// in-process (without Git export).
-    pub(crate) fn save_worktree(&mut self, message: &str) -> ObjectId {
+    pub fn save_worktree(&mut self, message: &str) -> ObjectId {
         {
             let repo = self.repo.as_ref().unwrap();
             let idx = self.idx.as_mut().unwrap();
@@ -362,7 +362,7 @@ impl Hist {
     }
 
     /// A snapshot (or, with `t`, a restore) giving the Tree of `items`.
-    pub(crate) fn snapshot_as(
+    pub fn snapshot_as(
         &mut self,
         signer: Option<&Signer>,
         t: u64,
@@ -372,12 +372,12 @@ impl Hist {
         self.record(signer, t, &view, &[rev], None).unwrap()
     }
 
-    pub(crate) fn snapshot(&mut self, items: &[(Vec<u8>, Item)]) -> ObjectId {
+    pub fn snapshot(&mut self, items: &[(Vec<u8>, Item)]) -> ObjectId {
         self.snapshot_as(None, op_type::SNAPSHOT, items)
     }
 
     /// A save: the described Revision and a new Working_Copy_Change.
-    pub(crate) fn save(&mut self, message: &[u8]) -> ObjectId {
+    pub fn save(&mut self, message: &[u8]) -> ObjectId {
         let view = self.view();
         let current: Change = self.get(&view.working_copy);
         let tree = current.tree.clone();
@@ -400,13 +400,13 @@ impl Hist {
     }
 
     /// A plain undo of the current undo target, if there is one.
-    pub(crate) fn undo(&mut self) -> Option<ObjectId> {
+    pub fn undo(&mut self) -> Option<ObjectId> {
         let target = self.idx().undo_target()?.op_id.clone();
         Some(self.undo_op(&target))
     }
 
     /// An undo naming `target` (a redo when `target` is an undo).
-    pub(crate) fn undo_op(&mut self, target: &ObjectId) -> ObjectId {
+    pub fn undo_op(&mut self, target: &ObjectId) -> ObjectId {
         let before = self
             .idx()
             .by_id(target)
@@ -420,7 +420,7 @@ impl Hist {
     }
 
     /// A rescue: the View unchanged and a Rescue_Revision of `content`.
-    pub(crate) fn rescue(&mut self, content: &[u8]) -> ObjectId {
+    pub fn rescue(&mut self, content: &[u8]) -> ObjectId {
         let view = self.view();
         let tree = self.tree(&[(b"rescued".to_vec(), Item::File(content.to_vec()))]);
         let rev = self.put(&Change {
@@ -436,7 +436,7 @@ impl Hist {
     }
 
     /// A git import or export Operation naming this sync record.
-    pub(crate) fn git_sync(&mut self, t: u64, sync: &GitSyncRecord) -> ObjectId {
+    pub fn git_sync(&mut self, t: u64, sync: &GitSyncRecord) -> ObjectId {
         let view = self.view();
         let sync_id = self.put(sync);
         self.record(None, t, &view, &[sync_id], None).unwrap()
@@ -444,7 +444,7 @@ impl Hist {
 
     /// An Agent signer for a new run, with its Delegation written to
     /// `.ord/runs/<run>/delegation`, valid from an hour ago for `hours`.
-    pub(crate) fn agent(&self, run: [u8; 16], hours: u64) -> Signer {
+    pub fn agent(&self, run: [u8; 16], hours: u64) -> Signer {
         let key = KeyPair::generate(self.profile).unwrap();
         let now = SystemClock.now();
         let record = DelegationRecord {
@@ -478,20 +478,20 @@ impl Hist {
     }
 
     /// The run start Operation, signed by `agent`.
-    pub(crate) fn run_start(&mut self, agent: &Signer) -> ObjectId {
+    pub fn run_start(&mut self, agent: &Signer) -> ObjectId {
         let view = self.view();
         self.record(Some(agent), op_type::RUN_START, &view, &[], None)
             .unwrap()
     }
 
-    pub(crate) fn run_end(&mut self, agent: &Signer) -> ObjectId {
+    pub fn run_end(&mut self, agent: &Signer) -> ObjectId {
         let view = self.view();
         self.record(Some(agent), op_type::RUN_END, &view, &[], None)
             .unwrap()
     }
 
     /// A Device-signed run closed Operation for the run started at `start`.
-    pub(crate) fn run_closed(&mut self, start: &ObjectId) -> ObjectId {
+    pub fn run_closed(&mut self, start: &ObjectId) -> ObjectId {
         let view = self.view();
         self.record(None, op_type::RUN_CLOSED, &view, &[], Some(start))
             .unwrap()
@@ -499,7 +499,7 @@ impl Hist {
 
     /// Appends a hand-made Operation signed by `signer` (the Device_Key
     /// when `None`), bypassing `record`'s checks.
-    pub(crate) fn append_raw(
+    pub fn append_raw(
         &mut self,
         signer: Option<&Signer>,
         rec: &pqvcs_kernel::record::LocalOperationRecord,
@@ -514,7 +514,7 @@ impl Hist {
     }
 
     /// `ord verify`'s result on the repository as it is now.
-    pub(crate) fn verify(&self) -> Result<pqvcs_cli::commands::verify::Summary, CliError> {
+    pub fn verify(&self) -> Result<pqvcs_cli::commands::verify::Summary, CliError> {
         match &self.repo {
             Some(repo) => verify_repo(repo),
             None => verify_at(&self.root),
@@ -523,13 +523,13 @@ impl Hist {
 }
 
 /// `ord verify`'s result for the repository at `root`, opened read-only.
-pub(crate) fn verify_at(root: &Path) -> Result<pqvcs_cli::commands::verify::Summary, CliError> {
+pub fn verify_at(root: &Path) -> Result<pqvcs_cli::commands::verify::Summary, CliError> {
     let repo = Repo::open(root, LockMode::Read).unwrap();
     verify_repo(&repo)
 }
 
 /// The bodies of the Operation_Log's frames.
-pub(crate) fn frames(oplog: &Path) -> Vec<Vec<u8>> {
+pub fn frames(oplog: &Path) -> Vec<Vec<u8>> {
     let bytes = fs::read(oplog).unwrap();
     let mut out = Vec::new();
     let mut rest = &bytes[..];
@@ -542,7 +542,7 @@ pub(crate) fn frames(oplog: &Path) -> Vec<Vec<u8>> {
 }
 
 /// Writes `bodies` as an Operation_Log: length, body and CRC32C each.
-pub(crate) fn write_frames(oplog: &Path, bodies: &[Vec<u8>]) {
+pub fn write_frames(oplog: &Path, bodies: &[Vec<u8>]) {
     let mut out = Vec::new();
     for body in bodies {
         out.extend_from_slice(&(body.len() as u32).to_be_bytes());
@@ -569,7 +569,7 @@ fn crc32c(bytes: &[u8]) -> u32 {
 }
 
 /// Copies a directory tree.
-pub(crate) fn copy_dir(from: &Path, to: &Path) {
+pub fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -586,7 +586,7 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) {
 /// `.ord/objects` and `.git/objects` (falling back to `fs::copy` if hardlinking
 /// fails, e.g. across filesystems or link-count limits) while copying all other
 /// files normally.
-pub(crate) fn copy_dir_linking_objects(from: &Path, to: &Path) {
+pub fn copy_dir_linking_objects(from: &Path, to: &Path) {
     let parent_is_repo_meta = from
         .file_name()
         .is_some_and(|name| name == ".ord" || name == ".git");
@@ -625,11 +625,11 @@ fn copy_dir_linking_objects_inner(
 }
 
 /// Map of `/`-separated working-copy file paths to their raw bytes.
-pub(crate) type FileState = BTreeMap<Vec<u8>, Vec<u8>>;
+pub type FileState = BTreeMap<Vec<u8>, Vec<u8>>;
 
 /// Which metadata directories [`disk_files`] skips when walking a working copy.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum DiskSkip {
+pub enum DiskSkip {
     /// Skip `.ord` at the working-copy root only.
     RootSor,
     /// Skip `.ord` and `.git` at the working-copy root.
@@ -650,7 +650,7 @@ impl DiskSkip {
 
 /// Recursively reads all files under `root` into a [`FileState`], applying
 /// `skip` to metadata directories.
-pub(crate) fn disk_files(root: &Path, skip: DiskSkip) -> FileState {
+pub fn disk_files(root: &Path, skip: DiskSkip) -> FileState {
     let mut out = FileState::new();
     collect_disk(root, b"", skip, &mut out);
     out
@@ -679,7 +679,7 @@ fn collect_disk(dir: &Path, prefix: &[u8], skip: DiskSkip, out: &mut FileState) 
 /// Decodes `view_id`'s working-copy tree (including `UndoRun` conflicts) using
 /// caller-provided constructors for file/directory conflict sides, conflicts,
 /// and the resulting tree type.
-pub(crate) fn tree_in_view<S, C, T>(
+pub fn tree_in_view<S, C, T>(
     repo: &Repo,
     view_id: &ObjectId,
     make_file: fn(Vec<u8>) -> S,
@@ -751,7 +751,7 @@ fn flatten_view_tree<S, C>(
 }
 
 /// Decodes one [`ConflictSide`] into a file or directory side value.
-pub(crate) fn read_side<S, C>(
+pub fn read_side<S, C>(
     repo: &Repo,
     side: &ConflictSide,
     make_file: fn(Vec<u8>) -> S,
@@ -786,10 +786,10 @@ pub(crate) fn read_side<S, C>(
 
 /// Snapshot of `.ord`'s persisted store state (`oplog`, `wc-state`, and `objects/`).
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct OrdStoreSnapshot {
-    pub(crate) oplog: Vec<u8>,
-    pub(crate) wc_state: Option<Vec<u8>>,
-    pub(crate) objects: BTreeMap<PathBuf, Vec<u8>>,
+pub struct OrdStoreSnapshot {
+    pub oplog: Vec<u8>,
+    pub wc_state: Option<Vec<u8>>,
+    pub objects: BTreeMap<PathBuf, Vec<u8>>,
 }
 
 fn collect_dir_bytes(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
@@ -809,7 +809,7 @@ fn collect_dir_bytes(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8
 }
 
 /// Reads `.ord/oplog`, `.ord/wc-state`, and every file under `.ord/objects`.
-pub(crate) fn ord_store_snapshot(ord: &OrdHarness) -> OrdStoreSnapshot {
+pub fn ord_store_snapshot(ord: &OrdHarness) -> OrdStoreSnapshot {
     let ord_dir = ord.work().join(".ord");
     let oplog = fs::read(ord_dir.join("oplog")).unwrap();
     let wc_state = fs::read(ord_dir.join("wc-state")).ok();
@@ -823,218 +823,4 @@ pub(crate) fn ord_store_snapshot(ord: &OrdHarness) -> OrdStoreSnapshot {
     }
 }
 
-/// Who signs an Operation in a [`Built`] repository fixture.
-#[derive(Clone, Copy)]
-pub(crate) enum By {
-    /// This test's Device_Key.
-    You,
-    /// Another device's key.
-    Other,
-    /// The agent run at this index of [`Built::agents`].
-    Agent(usize),
-}
-
-/// A repository in the test's working directory, open for building history
-/// directly through the library.
-pub(crate) struct Built {
-    pub(crate) ord: OrdHarness,
-    pub(crate) repo: Repo,
-    pub(crate) idx: OpIndex,
-    pub(crate) you: Signer,
-    pub(crate) other: Signer,
-    pub(crate) agents: Vec<Signer>,
-}
-
-const BUILT_ALG: HashAlgorithm = HashAlgorithm::Sha384;
-
-impl Built {
-    /// A repository with `profile`; the Device_Key is stored in the key
-    /// directory only when `store_key` is set.
-    pub(crate) fn new(name: &str, profile: Profile, store_key: bool) -> Self {
-        let ord = OrdHarness::new(name);
-        let repo = Repo::init(&ord.work(), BUILT_ALG, profile).unwrap();
-        let (idx, _) = OpIndex::open(&repo).unwrap();
-        let you = if store_key {
-            let alg = default_composite_algorithm();
-            let (secret, _) = key_store(&ord)
-                .load_or_create(device_entry_name(alg), profile)
-                .unwrap();
-            Signer::Device(secret.key_pair().unwrap())
-        } else {
-            Signer::Device(KeyPair::generate(profile).unwrap())
-        };
-        let other = Signer::Device(KeyPair::generate(profile).unwrap());
-        Self {
-            ord,
-            repo,
-            idx,
-            you,
-            other,
-            agents: Vec::new(),
-        }
-    }
-
-    /// A repository with [`Profile::Default`] and its Device_Key persisted in
-    /// the key directory.
-    pub(crate) fn new_default(name: &str) -> Self {
-        Self::new(name, Profile::Default, true)
-    }
-
-    /// An agent run `run` of workload `workload`, with its Delegation file
-    /// where `ord` reads it.
-    pub(crate) fn agent(&mut self, run: [u8; 16], workload: &[u8]) -> By {
-        let key = KeyPair::generate(self.repo.config().profile).unwrap();
-        let delegation = SignedRecord::sign(
-            &DelegationRecord {
-                delegator: self.you.key().key_id(),
-                agent_public_key: key.public().clone(),
-                workload: workload.to_vec(),
-                agent_run: run.to_vec(),
-                scopes: vec![DelegationScope {
-                    repository: self.repo.config().repository.to_vec(),
-                    patterns: vec![b"**".to_vec()],
-                    actions: vec![ActionType::Land],
-                }],
-                not_before: 0,
-                expiry: u64::MAX,
-            },
-            self.you.key(),
-            self.repo.config().profile,
-        )
-        .unwrap();
-        let path = delegation_path(&self.repo, &run);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(
-            &path,
-            StoredRecord::from_signed(&delegation).encode().unwrap(),
-        )
-        .unwrap();
-        let delegation_id = delegation.entry_id(BUILT_ALG);
-        self.agents.push(Signer::Agent {
-            key,
-            delegation,
-            delegation_id,
-            run,
-        });
-        By::Agent(self.agents.len() - 1)
-    }
-
-    pub(crate) fn put<T: Canonical>(&self, object: &T) -> ObjectId {
-        self.repo.store().put(&object.encode().unwrap()).unwrap()
-    }
-
-    pub(crate) fn blob(&self, bytes: &[u8]) -> ObjectId {
-        self.put(&Blob {
-            content: bytes.to_vec(),
-        })
-    }
-
-    /// A stored Tree of `(name, kind, target)` entries.
-    pub(crate) fn tree(&self, entries: &[(&[u8], EntryKind, &ObjectId)]) -> ObjectId {
-        let entries = entries
-            .iter()
-            .map(|(name, kind, target)| TreeEntry {
-                name: name.to_vec(),
-                kind: *kind,
-                target: (*target).clone(),
-            })
-            .collect();
-        self.put(&Tree::new(entries).unwrap())
-    }
-
-    /// A stored Revision with arbitrary parents.
-    pub(crate) fn change_with_parents(
-        &self,
-        id: ChangeId,
-        parents: &[&ObjectId],
-        tree: &ObjectId,
-        description: &[u8],
-        time: u64,
-    ) -> ObjectId {
-        self.put(&Change {
-            id,
-            parents: parents.iter().map(|p| (*p).clone()).collect(),
-            predecessors: vec![],
-            tree: tree.clone(),
-            description: description.to_vec(),
-            time,
-        })
-    }
-
-    /// A stored Revision with an optional single parent.
-    pub(crate) fn change(
-        &self,
-        id: ChangeId,
-        parent: Option<&ObjectId>,
-        tree: &ObjectId,
-        description: &[u8],
-        time: u64,
-    ) -> ObjectId {
-        self.put(&Change {
-            id,
-            parents: parent.into_iter().cloned().collect(),
-            predecessors: vec![],
-            tree: tree.clone(),
-            description: description.to_vec(),
-            time,
-        })
-    }
-
-    /// The View of the last Operation, unchanged.
-    pub(crate) fn same_view(&self) -> View {
-        let id = self.idx.current_view().unwrap();
-        View::decode(&self.repo.store().get(id).unwrap()).unwrap()
-    }
-
-    /// Records an Operation whose Working_Copy_Change is `wc` and whose only
-    /// created object is `wc`.
-    pub(crate) fn record_wc(&mut self, by: By, kind: u64, wc: &ObjectId) -> ObjectId {
-        self.record(by, kind, wc, std::slice::from_ref(wc), None)
-    }
-
-    /// Records an Operation whose Working_Copy_Change is `wc`.
-    pub(crate) fn record(
-        &mut self,
-        by: By,
-        t: u64,
-        wc: &ObjectId,
-        created: &[ObjectId],
-        second: Option<&ObjectId>,
-    ) -> ObjectId {
-        let view = View::new(wc.clone(), vec![]).unwrap();
-        self.record_view(by, t, &view, created, second)
-    }
-
-    pub(crate) fn record_view(
-        &mut self,
-        by: By,
-        t: u64,
-        view: &View,
-        created: &[ObjectId],
-        second: Option<&ObjectId>,
-    ) -> ObjectId {
-        let signer = match by {
-            By::You => &self.you,
-            By::Other => &self.other,
-            By::Agent(i) => &self.agents[i],
-        };
-        record(&self.repo, &mut self.idx, signer, t, view, created, second).unwrap()
-    }
-
-    pub(crate) fn you_prefix(&self) -> String {
-        hex::encode(self.you.key().key_id().as_bytes())[..12].to_owned()
-    }
-
-    pub(crate) fn other_prefix(&self) -> String {
-        hex::encode(self.other.key().key_id().as_bytes())[..12].to_owned()
-    }
-
-    /// Releases the repository lock (dropping `OpIndex` before `Repo`) and
-    /// returns the environment.
-    pub(crate) fn finish(self) -> OrdHarness {
-        let Self { ord, repo, idx, .. } = self;
-        drop(idx);
-        drop(repo);
-        ord
-    }
-}
+pub use crate::fixture_built::{Built, By};

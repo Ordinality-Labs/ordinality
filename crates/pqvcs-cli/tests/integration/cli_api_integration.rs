@@ -1,7 +1,6 @@
 //! External public-API unit suites relocated out of `crates/pqvcs-cli/src/`.
 
-#[allow(dead_code)]
-mod common;
+use pqvcs_cli_test_support as common;
 mod unit_git_binary;
 mod unit_git_import;
 mod unit_git_objects;

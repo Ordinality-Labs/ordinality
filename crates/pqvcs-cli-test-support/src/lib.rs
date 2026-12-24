@@ -1,12 +1,20 @@
-//! Helpers shared by the CLI test files. Each test file includes this with
-//! `mod common;`.
+//! `pqvcs-cli-test-support`: dev-only shared helpers for `pqvcs-cli`
+//! integration tests.
 //!
 //! - [`TestDir`]: a temporary directory made by hand, as in
 //!   `crates/pqvcs-kernel/tests/test_dir.rs` (no `tempfile` crate is pinned).
 //! - [`OrdHarness`]: runs the `ord` binary with an isolated environment, so no test
 //!   reads or writes the real user's keys (design.md, "Testing Strategy").
 
+#![forbid(unsafe_code)]
+
+#[cfg(not(debug_assertions))]
+compile_error!(
+    "pqvcs-cli-test-support is dev-only and must never be compiled into a release build"
+);
+
 pub mod fixture;
+mod fixture_built;
 pub mod git;
 pub mod lib_fixture;
 pub mod rng;
@@ -101,7 +109,7 @@ pub fn binary() -> PathBuf {
     std::env::var_os("NEXTEST_BIN_EXE_ord")
         .or_else(|| std::env::var_os("CARGO_BIN_EXE_ord"))
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_ord")))
+        .expect("NEXTEST_BIN_EXE_ord or CARGO_BIN_EXE_ord must be set by Cargo or nextest")
 }
 
 /// Runs `ord` in an isolated environment inside one [`TestDir`], on every

@@ -1,7 +1,6 @@
 //! Core (non-Git) property-based integration tests for `pqvcs-cli`.
 
-#[allow(dead_code)]
-mod common;
+use pqvcs_cli_test_support as common;
 mod prop_display;
 mod prop_ignore;
 mod prop_no_escape;
