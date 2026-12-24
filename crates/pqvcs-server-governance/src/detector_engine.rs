@@ -30,6 +30,7 @@
 //! never clean.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use crate::signed_rule_loader::AuthorizedRuleSet;
 use pqvcs_server_error::error::{DomainError, RefusalReason};
@@ -244,6 +245,79 @@ impl EngineReport {
     }
 }
 
+struct CompiledRule {
+    rule_index: usize,
+    rule_id: Vec<u8>,
+    tier: RuleTier,
+    nfa: Nfa,
+}
+
+/// Precompiled, owned ruleset bound to one policy-authorized manifest and
+/// engine digest.
+///
+/// [`fmt::Debug`] is redacted and emits only counts, limits, and digests,
+/// never NFA states or rule-pattern bytes (requirements 10.4 and 10.6).
+pub struct CompiledRuleSet {
+    manifest_digest: [u8; 48],
+    engine_digest: [u8; 48],
+    overlap_bytes: u64,
+    max_rule_bytes: usize,
+    max_states: usize,
+    rules: Vec<CompiledRule>,
+    compile_unknowns: Vec<EngineUnknown>,
+}
+
+impl CompiledRuleSet {
+    /// SHA-384 digest of the canonical manifest this ruleset was compiled from.
+    pub const fn manifest_digest(&self) -> [u8; 48] {
+        self.manifest_digest
+    }
+
+    /// SHA-384 digest of the engine executable pinned by the manifest.
+    pub const fn engine_digest(&self) -> [u8; 48] {
+        self.engine_digest
+    }
+
+    /// Authorized scan window overlap in bytes.
+    pub const fn overlap_bytes(&self) -> u64 {
+        self.overlap_bytes
+    }
+
+    /// Maximum rule-pattern byte length enforced when compiling this ruleset.
+    pub const fn max_rule_bytes(&self) -> usize {
+        self.max_rule_bytes
+    }
+
+    /// Maximum compiled NFA state count enforced when compiling this ruleset.
+    pub const fn max_states(&self) -> usize {
+        self.max_states
+    }
+
+    /// Number of rules that compiled cleanly within the overlap and state bounds.
+    pub fn compiled_rule_count(&self) -> usize {
+        self.rules.len()
+    }
+
+    /// Compile-time unknown conditions recorded in canonical manifest rule order.
+    pub fn compile_unknowns(&self) -> &[EngineUnknown] {
+        &self.compile_unknowns
+    }
+}
+
+impl fmt::Debug for CompiledRuleSet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompiledRuleSet")
+            .field("manifest_digest", &self.manifest_digest)
+            .field("engine_digest", &self.engine_digest)
+            .field("overlap_bytes", &self.overlap_bytes)
+            .field("max_rule_bytes", &self.max_rule_bytes)
+            .field("max_states", &self.max_states)
+            .field("compiled_rules", &self.rules.len())
+            .field("compile_unknowns", &self.compile_unknowns.len())
+            .finish()
+    }
+}
+
 /// Detector engine bound to deterministic limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetectorEngine {
@@ -261,18 +335,78 @@ impl DetectorEngine {
         self.limits
     }
 
-    /// Scans one logical input with the exact pinned prevalidated rules.
+    /// Compiles every rule in the authorized ruleset once into an owned
+    /// [`CompiledRuleSet`].
     ///
-    /// The function is total: malformed or unsupported rules, planning
-    /// refusals, output bounds and deterministic timeout are represented in
-    /// the report instead of being thrown or converted to clean. Valid rules
-    /// are still scanned when another rule is individually unsupported, so the
-    /// adapter can preserve positive findings alongside the unknown status.
-    pub fn scan(&self, rules: &AuthorizedRuleSet<'_>, input: &LogicalInput) -> EngineReport {
-        let logical = input.bytes();
+    /// Rules that exceed `max_rule_bytes`, fail UTF-8 or regex parsing, exceed
+    /// `max_states`, or have a maximum match span exceeding `overlap_bytes` are
+    /// recorded in canonical manifest rule order as compile-time unknowns while
+    /// valid rules remain compiled for scanning.
+    pub fn compile_rules(&self, rules: &AuthorizedRuleSet<'_>) -> CompiledRuleSet {
         let overlap = rules.manifest().overlap_bytes;
+        let overlap_usize = usize::try_from(overlap).unwrap_or(usize::MAX);
+        let version = rules.version();
+        let mut compiled = Vec::new();
+        let mut compile_unknowns = Vec::new();
+        for (rule_index, rule) in rules.rules().iter().enumerate() {
+            if rule.bytes().len() > self.limits.max_rule_bytes {
+                compile_unknowns.push(EngineUnknown {
+                    kind: EngineUnknownKind::UnsupportedRule,
+                    rule_index: Some(rule_index),
+                    position: rule.bytes().len(),
+                });
+                continue;
+            }
+            match compile_rule(rule.bytes(), self.limits.max_states) {
+                Ok(rule_nfa) => {
+                    if rule_nfa.max_span > overlap_usize {
+                        compile_unknowns.push(EngineUnknown {
+                            kind: EngineUnknownKind::SpanExceedsOverlap,
+                            rule_index: Some(rule_index),
+                            position: rule_nfa.max_span,
+                        });
+                    } else {
+                        compiled.push(CompiledRule {
+                            rule_index,
+                            rule_id: rule.rule_id().to_vec(),
+                            tier: rule.tier(),
+                            nfa: rule_nfa,
+                        });
+                    }
+                }
+                Err(error) => compile_unknowns.push(EngineUnknown {
+                    kind: error.kind.engine_kind(),
+                    rule_index: Some(rule_index),
+                    position: error.position,
+                }),
+            }
+        }
+        CompiledRuleSet {
+            manifest_digest: version.manifest_digest,
+            engine_digest: version.engine_digest,
+            overlap_bytes: overlap,
+            max_rule_bytes: self.limits.max_rule_bytes,
+            max_states: self.limits.max_states,
+            rules: compiled,
+            compile_unknowns,
+        }
+    }
+
+    /// Scans one logical input with a precompiled [`CompiledRuleSet`].
+    ///
+    /// Preserves the exact same `EngineReport` and `unknowns` ordering as
+    /// [`DetectorEngine::scan`]: [`EngineUnknownKind::WindowPlan`] first when
+    /// window planning fails, followed by compile-time unknowns in canonical
+    /// `rule_index` order, followed by scan-time unknowns (`Internal`,
+    /// `OutputLimit`, `Timeout`).
+    pub fn scan_compiled(&self, compiled: &CompiledRuleSet, input: &LogicalInput) -> EngineReport {
+        let logical = input.bytes();
         let mut unknowns = Vec::new();
-        let windows = match plan_windows(logical.len(), self.limits.window_bytes, overlap) {
+        let windows = match plan_windows(
+            logical.len(),
+            self.limits.window_bytes,
+            compiled.overlap_bytes,
+        ) {
             Ok(windows) => windows,
             Err(error) => {
                 unknowns.push(EngineUnknown {
@@ -284,59 +418,23 @@ impl DetectorEngine {
             }
         };
 
-        let mut compiled = Vec::new();
-        for (rule_index, rule) in rules.rules().iter().enumerate() {
-            if rule.bytes().len() > self.limits.max_rule_bytes {
-                unknowns.push(EngineUnknown {
-                    kind: EngineUnknownKind::UnsupportedRule,
-                    rule_index: Some(rule_index),
-                    position: rule.bytes().len(),
-                });
-                continue;
-            }
-            match compile_rule(rule.bytes(), self.limits.max_states) {
-                Ok(rule_nfa) => {
-                    if rule_nfa.max_span > usize::try_from(overlap).unwrap_or(usize::MAX) {
-                        unknowns.push(EngineUnknown {
-                            kind: EngineUnknownKind::SpanExceedsOverlap,
-                            rule_index: Some(rule_index),
-                            position: rule_nfa.max_span,
-                        });
-                    } else {
-                        compiled.push((rule_index, rule_nfa));
-                    }
-                }
-                Err(error) => unknowns.push(EngineUnknown {
-                    kind: error.kind.engine_kind(),
-                    rule_index: Some(rule_index),
-                    position: error.position,
-                }),
-            }
-        }
+        unknowns.extend_from_slice(&compiled.compile_unknowns);
 
         let mut meter = WorkMeter::new(self.limits.max_work_units);
         let mut found: BTreeMap<(usize, usize, usize), EngineMatch> = BTreeMap::new();
         if !windows.is_empty() || logical.is_empty() {
-            'rules: for (rule_index, nfa) in &compiled {
-                let Some(rule) = rules.rules().get(*rule_index) else {
-                    unknowns.push(EngineUnknown {
-                        kind: EngineUnknownKind::Internal,
-                        rule_index: Some(*rule_index),
-                        position: 0,
-                    });
-                    break 'rules;
-                };
+            'rules: for rule in &compiled.rules {
                 for window in &windows {
-                    match scan_compiled_window(nfa, logical, *window, &mut meter) {
+                    match scan_compiled_window(&rule.nfa, logical, *window, &mut meter) {
                         Ok(spans) => {
                             for (start, end) in spans {
-                                let key = (start, end, *rule_index);
+                                let key = (start, end, rule.rule_index);
                                 if !found.contains_key(&key)
                                     && found.len() >= self.limits.max_matches
                                 {
                                     unknowns.push(EngineUnknown {
                                         kind: EngineUnknownKind::OutputLimit,
-                                        rule_index: Some(*rule_index),
+                                        rule_index: Some(rule.rule_index),
                                         position: self.limits.max_matches,
                                     });
                                     break 'rules;
@@ -344,9 +442,9 @@ impl DetectorEngine {
                                 found.insert(
                                     key,
                                     EngineMatch {
-                                        rule_index: *rule_index,
-                                        rule_id: rule.rule_id().to_vec(),
-                                        tier: rule.tier(),
+                                        rule_index: rule.rule_index,
+                                        rule_id: rule.rule_id.clone(),
+                                        tier: rule.tier,
                                         start,
                                         end,
                                     },
@@ -356,7 +454,7 @@ impl DetectorEngine {
                         Err(ScanFailure::Timeout) => {
                             unknowns.push(EngineUnknown {
                                 kind: EngineUnknownKind::Timeout,
-                                rule_index: Some(*rule_index),
+                                rule_index: Some(rule.rule_index),
                                 position: 0,
                             });
                             break 'rules;
@@ -364,7 +462,7 @@ impl DetectorEngine {
                         Err(ScanFailure::Internal) => {
                             unknowns.push(EngineUnknown {
                                 kind: EngineUnknownKind::Internal,
-                                rule_index: Some(*rule_index),
+                                rule_index: Some(rule.rule_index),
                                 position: 0,
                             });
                             break 'rules;
@@ -392,6 +490,18 @@ impl DetectorEngine {
             windows_planned: windows.len(),
             work_units: meter.used(),
         }
+    }
+
+    /// Scans one logical input with the exact pinned prevalidated rules.
+    ///
+    /// The function is total: malformed or unsupported rules, planning
+    /// refusals, output bounds and deterministic timeout are represented in
+    /// the report instead of being thrown or converted to clean. Valid rules
+    /// are still scanned when another rule is individually unsupported, so the
+    /// adapter can preserve positive findings alongside the unknown status.
+    pub fn scan(&self, rules: &AuthorizedRuleSet<'_>, input: &LogicalInput) -> EngineReport {
+        let compiled = self.compile_rules(rules);
+        self.scan_compiled(&compiled, input)
     }
 }
 

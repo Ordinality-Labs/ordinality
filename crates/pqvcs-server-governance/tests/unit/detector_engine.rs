@@ -363,3 +363,165 @@ fn report_debug_output_never_contains_input_or_rule_bytes() {
     assert!(!rendered.contains("A3T[A-Z0-9]"));
     assert!(!rendered.contains("PRIVATE KEY-----"));
 }
+
+#[test]
+fn scan_compiled_matches_scan_across_all_outcomes() {
+    let aws_token = aws_token();
+
+    // 1. Clean input
+    let clean_rules = synthetic_ruleset();
+    let clean_input = logical_input(b"ordinary clean source text").unwrap();
+    let default_engine = DetectorEngine::default();
+    let compiled_clean = default_engine.compile_rules(&clean_rules);
+    assert_eq!(
+        default_engine.scan_compiled(&compiled_clean, &clean_input),
+        default_engine.scan(&clean_rules, &clean_input)
+    );
+    assert_eq!(
+        default_engine
+            .scan_compiled(&compiled_clean, &clean_input)
+            .status,
+        EngineStatus::Clean
+    );
+
+    // 2. Matched input across overlapping windows
+    let mut multi_match_bytes = vec![b' '; 140];
+    multi_match_bytes[40..40 + aws_token.len()].copy_from_slice(&aws_token);
+    multi_match_bytes[90..90 + aws_token.len()].copy_from_slice(&aws_token);
+    let multi_match_input = logical_input(&multi_match_bytes).unwrap();
+    let overlap_rules = ruleset(&[(b"aws-access-token", RuleTier::Quarantine, AWS_RULE)], 32);
+    let windowed_engine = engine(64, 1_000_000);
+    let compiled_overlap = windowed_engine.compile_rules(&overlap_rules);
+    assert_eq!(
+        windowed_engine.scan_compiled(&compiled_overlap, &multi_match_input),
+        windowed_engine.scan(&overlap_rules, &multi_match_input)
+    );
+
+    // 3. Mixed malformed (invalid UTF-8 + bad syntax), unsupported (* + oversized),
+    //    span-exceeding, and valid rules in canonical order
+    let mixed_rules = ruleset(
+        &[
+            (b"01-invalid-utf8", RuleTier::Quarantine, &[0xff, 0xfe]),
+            (b"02-invalid-syntax", RuleTier::Quarantine, br"(unclosed"),
+            (b"03-unsupported-star", RuleTier::Quarantine, br"abc*"),
+            (
+                b"04-oversized-pattern",
+                RuleTier::Quarantine,
+                br"ABCDEFGHIJKLMNOP",
+            ),
+            (b"05-span-exceeds", RuleTier::Quarantine, br"Z{9}"),
+            (b"06-valid-literal", RuleTier::Advisory, br"MATCHME"),
+        ],
+        8,
+    );
+    let small_rule_engine =
+        DetectorEngine::new(DetectorLimits::new(64, 12, 2048, 1_000_000, 1024).unwrap());
+    let mixed_input = logical_input(b"prefix MATCHME suffix").unwrap();
+    let compiled_mixed = small_rule_engine.compile_rules(&mixed_rules);
+    let direct_mixed = small_rule_engine.scan(&mixed_rules, &mixed_input);
+    let precompiled_mixed = small_rule_engine.scan_compiled(&compiled_mixed, &mixed_input);
+    assert_eq!(precompiled_mixed, direct_mixed);
+    assert_eq!(precompiled_mixed.status, EngineStatus::Unknown);
+    assert_eq!(precompiled_mixed.matches.len(), 1);
+    assert_eq!(
+        precompiled_mixed
+            .unknowns
+            .iter()
+            .map(|u| (u.kind, u.rule_index))
+            .collect::<Vec<_>>(),
+        vec![
+            (EngineUnknownKind::InvalidRule, Some(0)),
+            (EngineUnknownKind::InvalidRule, Some(1)),
+            (EngineUnknownKind::UnsupportedRule, Some(2)),
+            (EngineUnknownKind::UnsupportedRule, Some(3)),
+            (EngineUnknownKind::SpanExceedsOverlap, Some(4)),
+        ]
+    );
+
+    // 4. WindowPlan error combined with compile-time unknowns: WindowPlan MUST come first
+    let bad_window_engine =
+        DetectorEngine::new(DetectorLimits::new(8, 12, 2048, 1_000_000, 1024).unwrap());
+    let compiled_bad_window = bad_window_engine.compile_rules(&mixed_rules);
+    let direct_bad_window = bad_window_engine.scan(&mixed_rules, &mixed_input);
+    let precompiled_bad_window =
+        bad_window_engine.scan_compiled(&compiled_bad_window, &mixed_input);
+    assert_eq!(precompiled_bad_window, direct_bad_window);
+    assert_eq!(
+        precompiled_bad_window.unknowns[0].kind,
+        EngineUnknownKind::WindowPlan
+    );
+    assert_eq!(
+        precompiled_bad_window.unknowns[1].kind,
+        EngineUnknownKind::InvalidRule
+    );
+
+    // 5. OutputLimit combined with compile-time unknown: compile-time unknown before OutputLimit
+    let out_limit_rules = ruleset(
+        &[
+            (b"01-unsupported", RuleTier::Quarantine, br"foo*"),
+            (b"02-valid", RuleTier::Quarantine, br"abc"),
+        ],
+        32,
+    );
+    let out_limit_engine =
+        DetectorEngine::new(DetectorLimits::new(64, 1024, 2048, 1_000_000, 1).unwrap());
+    let out_limit_input = logical_input(b"abc abc").unwrap();
+    let compiled_out_limit = out_limit_engine.compile_rules(&out_limit_rules);
+    let direct_out_limit = out_limit_engine.scan(&out_limit_rules, &out_limit_input);
+    let precompiled_out_limit =
+        out_limit_engine.scan_compiled(&compiled_out_limit, &out_limit_input);
+    assert_eq!(precompiled_out_limit, direct_out_limit);
+    assert_eq!(
+        precompiled_out_limit
+            .unknowns
+            .iter()
+            .map(|u| u.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            EngineUnknownKind::UnsupportedRule,
+            EngineUnknownKind::OutputLimit,
+        ]
+    );
+
+    // 6. Timeout combined with compile-time unknown: compile-time unknown before Timeout
+    let timeout_engine = DetectorEngine::new(DetectorLimits::new(64, 1024, 2048, 1, 1024).unwrap());
+    let compiled_timeout = timeout_engine.compile_rules(&out_limit_rules);
+    let direct_timeout = timeout_engine.scan(&out_limit_rules, &out_limit_input);
+    let precompiled_timeout = timeout_engine.scan_compiled(&compiled_timeout, &out_limit_input);
+    assert_eq!(precompiled_timeout, direct_timeout);
+    assert_eq!(
+        precompiled_timeout
+            .unknowns
+            .iter()
+            .map(|u| u.kind)
+            .collect::<Vec<_>>(),
+        vec![
+            EngineUnknownKind::UnsupportedRule,
+            EngineUnknownKind::Timeout,
+        ]
+    );
+}
+
+#[test]
+fn compiled_ruleset_debug_never_contains_rule_pattern_bytes() {
+    let rules = ruleset(
+        &[
+            (b"aws-access-token", RuleTier::Quarantine, AWS_RULE),
+            (b"private-key-block", RuleTier::Advisory, PRIVATE_KEY_RULE),
+            (
+                b"sentinel-rule",
+                RuleTier::Quarantine,
+                br"SECRET_PATTERN_SENTINEL_[A-Z]{4}",
+            ),
+        ],
+        64,
+    );
+    let compiled = DetectorEngine::default().compile_rules(&rules);
+    let rendered = format!("{compiled:?}");
+    assert!(rendered.contains("CompiledRuleSet"));
+    assert!(rendered.contains("manifest_digest"));
+    assert!(rendered.contains("compiled_rules: 3"));
+    assert!(!rendered.contains("A3T[A-Z0-9]"));
+    assert!(!rendered.contains("PRIVATE KEY-----"));
+    assert!(!rendered.contains("SECRET_PATTERN_SENTINEL"));
+}
