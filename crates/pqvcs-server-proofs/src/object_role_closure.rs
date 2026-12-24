@@ -650,6 +650,3 @@ pub fn verify_object_role_closure(
         redacted_count,
     })
 }
-
-#[cfg(test)]
-mod tests;

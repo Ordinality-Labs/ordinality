@@ -217,7 +217,7 @@ fn save_with_terminal(
         };
         // `repo` and its read lock are dropped before spawning the editor or any hook.
         let (final_message, draft_guard, hooks_ran) = if args.no_verify {
-            eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+            ctx.write_stderr_line("ord: warning: skipping pre-save hooks (--no-verify)");
             let prompted = editor::prompt_message_with(&editor_spec, &template)?;
             let draft_path = editor::write_draft_message(&repo_dir, &prompted)?;
             (prompted, DraftRecoveryGuard::new(draft_path), false)
@@ -266,7 +266,7 @@ fn save_with_terminal(
             if signer_kind == crate::hooks::SignerKind::Agent {
                 return Err(CliError::AgentNoVerify);
             }
-            eprintln!("ord: warning: skipping pre-save hooks (--no-verify)");
+            ctx.write_stderr_line("ord: warning: skipping pre-save hooks (--no-verify)");
         } else {
             let colocated = crate::git::colocate::is_colocated(&repo);
             if crate::hooks::has_save_hooks(repo.root(), repo.config(), colocated)? {
@@ -341,7 +341,7 @@ fn save_with_terminal(
             Some(&mut bridge),
         )?
     };
-    print_snapshot_warnings(&scan.report);
+    print_snapshot_warnings(ctx, &scan.report);
 
     let (view, working_copy_rev, current) = match &scan.changed {
         Some((snap_view, snap_rev)) => (
@@ -488,7 +488,7 @@ fn save_with_terminal(
             error => CliError::Proof(error.to_string()),
         })?;
         let (path, warrant_id) =
-            agent_proof::create_agent_proof(&repo, &batch, resolved, key_store, &snapshot)?;
+            agent_proof::create_agent_proof(&repo, &batch, resolved, key_store, &snapshot, ctx)?;
         (Some(path), Some(warrant_id))
     } else {
         (None, None)
@@ -566,7 +566,7 @@ fn save_with_terminal(
         });
         persist_wc_state()
             .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
-            .and_then(|()| write_stdout(&out))
+            .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
@@ -588,7 +588,7 @@ fn save_with_terminal(
             ctx.presentation().style(),
         );
         persist_wc_state()
-            .and_then(|()| crate::term::print_human(&text, ctx.presentation()))
+            .and_then(|()| ctx.print_human(&text))
             .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
@@ -596,7 +596,9 @@ fn save_with_terminal(
             })?;
     }
     if let Err(err) = super::auto_pack::maybe_auto_pack(&repo, preserve_loose.as_ref()) {
-        eprintln!("ord: warning: automatic packfile compaction skipped: {err}");
+        ctx.write_stderr_line(&format!(
+            "ord: warning: automatic packfile compaction skipped: {err}"
+        ));
     }
     // Release the repository write lock before running `post-save` hooks so
     // hooks can invoke read-only `ord` commands without lock contention.
@@ -610,12 +612,12 @@ fn save_with_terminal(
                 if let Err(err) =
                     crate::hooks::run_post_save(&post_save_root, &post_save_config, signer_kind)
                 {
-                    eprintln!("ord: warning: {err}");
+                    ctx.write_stderr_line(&format!("ord: warning: {err}"));
                 }
             }
             Ok(false) => {}
             Err(err) => {
-                eprintln!("ord: warning: {err}");
+                ctx.write_stderr_line(&format!("ord: warning: {err}"));
             }
         }
     }
@@ -893,15 +895,15 @@ pub(super) fn id_prefix(id: &ObjectId) -> String {
 
 /// Prints a Snapshot's warnings on standard error. Printing is best-effort,
 /// as it is for warnings everywhere else in the CLI.
-pub(crate) fn print_snapshot_warnings(report: &SnapshotReport) {
+pub(crate) fn print_snapshot_warnings(ctx: &RunContext, report: &SnapshotReport) {
     for warning in &report.warnings {
-        eprintln!("ord: warning: {warning}");
+        ctx.write_stderr_line(&format!("ord: warning: {warning}"));
     }
 }
 
 /// Writes command output to standard output as one pipe-safe operation.
-pub(crate) fn write_stdout(text: &str) -> Result<(), CliError> {
-    crate::term::print_direct(text)
+pub(crate) fn write_stdout(ctx: &RunContext, text: &str) -> Result<(), CliError> {
+    ctx.print_stdout(text)
 }
 
 #[cfg(test)]

@@ -11,7 +11,6 @@ use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::integrate::after_snapshot;
 use super::save::{id_prefix, write_stdout};
@@ -53,11 +52,12 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
     let repo = ctx.open_repo(LockMode::Write)?;
     crate::commands::undo::refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, _) = crate::commands::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let prepared = prepare_selective(repo.store(), &idx, args, None)
@@ -75,15 +75,15 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
                 target: None,
                 checkout_report: None,
             });
-            return write_stdout(&out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+            return write_stdout(ctx, &out).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
         }
         let text = format!("nothing to undo for operation {}\n", prepared.op_hex);
-        return write_stdout(&text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
+        return write_stdout(ctx, &text).map_err(|e| after_snapshot(snapshot_op.as_ref(), e));
     }
     let style = ctx.presentation().style();
     if !args.json {
         let preview = render_preview(&prepared.plans, style);
-        if let Err(e) = write_stdout(&preview) {
+        if let Err(e) = write_stdout(ctx, &preview) {
             return Err(after_snapshot(snapshot_op.as_ref(), e));
         }
     }
@@ -100,7 +100,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         ));
     }
     let mut diff_cache = PlanDiffCache::new(repo.store(), &prepared.plans);
-    let confirmed = confirm(args.yes, &mut diff_cache, style)
+    let confirmed = confirm(ctx, args.yes, &mut diff_cache, style)
         .map_err(|e| after_snapshot(snapshot_op.as_ref(), e))?;
     if !confirmed {
         return Ok(());
@@ -154,7 +154,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
             checkout_report: Some(&checkout_report),
         });
         return super::finish(&repo, &mut idx, &signer)
-            .and_then(|()| write_stdout(&out))
+            .and_then(|()| write_stdout(ctx, &out))
             .map_err(|source| CliError::RecordedThenFailed {
                 op: id_prefix(&op),
                 source: Box::new(source),
@@ -168,7 +168,7 @@ pub fn undo_selective(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliError>
         &checkout_report,
         style,
     );
-    write_stdout(&text)
+    write_stdout(ctx, &text)
         .and_then(|()| super::finish(&repo, &mut idx, &signer))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -189,7 +189,7 @@ fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliEr
         {
             if !args.json {
                 let preview = render_preview(&prepared.plans, style);
-                write_stdout(&preview)?;
+                write_stdout(ctx, &preview)?;
             }
             return Err(CliError::UndoRunExistingConflict {
                 path: escape(&plan.path),
@@ -207,14 +207,14 @@ fn undo_selective_dry_run(args: &UndoArgs, ctx: &RunContext) -> Result<(), CliEr
                 target: None,
                 checkout_report: None,
             });
-            return write_stdout(&out);
+            return write_stdout(ctx, &out);
         }
         if prepared.plans.is_empty() {
             let text = format!("nothing to undo for operation {}\n", prepared.op_hex);
-            return write_stdout(&text);
+            return write_stdout(ctx, &text);
         }
         let preview = render_preview(&prepared.plans, style);
-        write_stdout(&preview)?;
+        write_stdout(ctx, &preview)?;
         Ok(())
     })
 }

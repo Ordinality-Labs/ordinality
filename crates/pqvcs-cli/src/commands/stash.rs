@@ -12,7 +12,6 @@ use pqvcs_kernel::history::{Change, ChangeId, ConflictOrigin, Tree, View};
 use pqvcs_kernel::record::op_type;
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
-use pqvcs_keystore::KeyStore;
 
 use super::dry_run::{render_dry_run_preview, run_dry_run};
 use super::integrate::{after_snapshot, load_change};
@@ -193,11 +192,12 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let (view, current, parent_tree) = (|| -> Result<_, CliError> {
@@ -290,7 +290,7 @@ fn push(args: &StashPushArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
     out.push('\n');
 
-    write_stdout(&out)
+    write_stdout(ctx, &out)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -357,11 +357,12 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     refuse_git_in_progress(&repo, args.force)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, mut bridge) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let (view, plan) = (|| -> Result<_, CliError> {
@@ -458,7 +459,7 @@ fn pop(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
         );
     }
 
-    write_stdout(&out)
+    write_stdout(ctx, &out)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
@@ -505,7 +506,7 @@ fn pop_dry_run(args: &StashPopArgs, ctx: &RunContext) -> Result<(), CliError> {
                 },
             );
         }
-        write_stdout(&out)
+        write_stdout(ctx, &out)
     })
 }
 
@@ -532,7 +533,7 @@ fn list(args: &StashListArgs, ctx: &RunContext) -> Result<(), CliError> {
             "stash list",
             Json::Object(vec![("stashes", Json::Array(items))]),
         );
-        return write_stdout(&body);
+        return write_stdout(ctx, &body);
     }
 
     let mut out = String::new();
@@ -550,18 +551,19 @@ fn list(args: &StashListArgs, ctx: &RunContext) -> Result<(), CliError> {
         }
         out.push('\n');
     }
-    write_stdout(&out)
+    write_stdout(ctx, &out)
 }
 
 fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), CliError> {
     let repo = Repo::open(ctx.repo_dir(), LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
-    let key_store = KeyStore::device_default()?;
-    let signer = LazySigner::new(&repo, &key_store, SystemClock.now())?;
+    let key_store = crate::keys::device_key_store()?;
+    let signer =
+        LazySigner::new(&repo, &key_store, SystemClock.now())?.with_notice(ctx.stderr_writer());
 
     let (report, mut bridge) =
         super::prepare_for_recovery(&repo, &mut idx, &signer, &key_store, &[])?;
-    print_snapshot_warnings(&report);
+    print_snapshot_warnings(ctx, &report);
     let snapshot_op = report.op.clone();
 
     let (view, index, entry) = (|| -> Result<_, CliError> {
@@ -596,7 +598,7 @@ fn drop_stash(args: &StashDropArgs, ctx: &RunContext) -> Result<(), CliError> {
         "dropped stash@{{{index}}} ({})\n",
         hex_prefix(entry.revision.digest(), HEX_PREFIX),
     );
-    write_stdout(&text)
+    write_stdout(ctx, &text)
         .and_then(|()| super::finish_with_context(&repo, &mut idx, &signer, Some(&mut bridge)))
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
