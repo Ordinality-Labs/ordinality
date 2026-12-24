@@ -1449,7 +1449,7 @@ fn detect_interference(
 mod state;
 use state::{
     copy_state, derive_post_export_state, first_sync_has_unreconciled_commit, logical_sync_state,
-    marker_observed_state, same_git_state, state_from_sync, sync_for_state,
+    marker_observed_state, resolve_git_and_config, same_git_state, state_from_sync, sync_for_state,
 };
 
 fn deletion_names(updates: &[RefUpdate]) -> BTreeSet<Vec<u8>> {
@@ -1593,55 +1593,6 @@ enum AttemptOutcome {
         summary: ExportSummary,
     },
     Written(ExportSummary),
-}
-
-fn resolve_git_and_config(
-    repo: &Repo,
-    ctx: Option<&mut BridgeContext>,
-) -> Result<Option<(Git, GitConfig)>, CliError> {
-    let (cached_git, cached_cfg) = match ctx {
-        Some(ctx) => (ctx.take_git(), ctx.take_config()),
-        None => (None, None),
-    };
-    match (cached_git, cached_cfg) {
-        (Some(git), Some(cfg)) => {
-            super::colocate::validate_git_dir(git.git_dir())?;
-            super::colocate::validate_supported_layout(&cfg)?;
-            Ok(Some((git, cfg)))
-        }
-        (Some(git), None) => match config::read(&git, repo) {
-            Ok(cfg) => Ok(Some((git, cfg))),
-            Err(CliError::GitOwnershipRefused(message)) => {
-                print_git_ownership_refused(&message);
-                Ok(None)
-            }
-            Err(error) => Err(error),
-        },
-        (None, Some(cfg)) => {
-            let git = match Git::find(repo.root()) {
-                Ok(git) => git,
-                Err(unavailable) => {
-                    print_git_unavailable(unavailable.0);
-                    return Ok(None);
-                }
-            };
-            super::colocate::validate_git_dir(git.git_dir())?;
-            super::colocate::validate_supported_layout(&cfg)?;
-            Ok(Some((git, cfg)))
-        }
-        (None, None) => match config::find_and_read(repo) {
-            Ok(FoundGitConfig::Ready(git, cfg)) => Ok(Some((git, *cfg))),
-            Ok(FoundGitConfig::Unavailable(unavailable)) => {
-                print_git_unavailable(unavailable.0);
-                Ok(None)
-            }
-            Err(CliError::GitOwnershipRefused(message)) => {
-                print_git_ownership_refused(&message);
-                Ok(None)
-            }
-            Err(error) => Err(error),
-        },
-    }
 }
 
 /// Runs export steps 3 to 6 for a planned export.
@@ -2511,5 +2462,7 @@ fn resume_export_with_policy(
     Ok(())
 }
 
+#[cfg(test)]
+mod context_tests;
 #[cfg(test)]
 mod tests;

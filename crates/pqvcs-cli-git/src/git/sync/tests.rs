@@ -22,13 +22,13 @@ impl IndexRetryWaitGuard {
     }
 }
 
-struct Scratch {
-    fixture: Fixture,
+pub(super) struct Scratch {
+    pub(super) fixture: Fixture,
     _env: EnvGuard,
 }
 
 impl Scratch {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut env = EnvGuard::new();
         let mut fixture = fixture();
         let home = fixture.repo.dir().join("test-home");
@@ -48,13 +48,13 @@ impl Scratch {
         scratch
     }
 
-    fn git(&self, args: &[&str]) -> Vec<u8> {
+    pub(super) fn git(&self, args: &[&str]) -> Vec<u8> {
         let out = real_git(self.fixture.repo.root(), args);
         assert!(out.status.success(), "git {args:?}: {out:?}");
         out.stdout
     }
 
-    fn save_empty(&mut self, tag: u8) {
+    pub(super) fn save_empty(&mut self, tag: u8) {
         self.save_tree(tag, &Tree::empty());
     }
 
@@ -127,7 +127,7 @@ impl Scratch {
         self.fixture.repo.root().join(".git")
     }
 
-    fn main(&self) -> Option<String> {
+    pub(super) fn main(&self) -> Option<String> {
         let out = real_git(
             self.fixture.repo.root(),
             &["rev-parse", "--verify", "-q", "refs/heads/main"],
@@ -137,7 +137,7 @@ impl Scratch {
             .then(|| String::from_utf8(out.stdout).unwrap().trim().to_owned())
     }
 
-    fn export(&mut self) -> Result<(), CliError> {
+    pub(super) fn export(&mut self) -> Result<(), CliError> {
         let mapping = mapping::load(&self.fixture.repo, &self.fixture.idx).unwrap();
         export(
             &self.fixture.repo,
@@ -231,7 +231,7 @@ fn detach_head_in(root: &Path) -> String {
     head
 }
 
-fn detach_head_on_unbranched_commit_in(root: &Path, message: &str) -> String {
+pub(super) fn detach_head_on_unbranched_commit_in(root: &Path, message: &str) -> String {
     let parent_out = real_git(root, &["rev-parse", "--verify", "HEAD"]);
     assert!(
         parent_out.status.success(),
@@ -3564,242 +3564,4 @@ fn rescue_unborn_and_unmapped_fallback_reads_each_git_tree_at_most_once() {
         "fallback rescue with ParsedGitTreeCache must read each of the 6 Git trees once, got {tree_reads}"
     );
     assert_eq!(blob_reads, 5);
-}
-
-#[test]
-fn clean_atomic_export_with_context_skips_config_reload_skip_worktree_and_ref_rescan() {
-    let mut scratch = Scratch::new();
-    scratch.save_empty(1);
-    scratch.export().unwrap();
-
-    let root = scratch.fixture.repo.root().to_path_buf();
-    let git = Git::find(&root).unwrap();
-    let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
-    let mapping = crate::git::mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
-    let observed =
-        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping)).unwrap();
-    let wc_state = WcState::load(&scratch.fixture.repo).unwrap();
-    let bridge_marked = index::bridge_marked(&scratch.fixture.repo).unwrap();
-
-    let mut ctx = BridgeContext::default();
-    ctx.set_git(git);
-    ctx.set_config(cfg);
-    ctx.set_git_state(observed);
-    ctx.set_wc_state(wc_state);
-    ctx.set_bridge_marked(bridge_marked);
-
-    scratch.save_empty(2);
-
-    config::reset_find_and_read_count();
-    index::reset_read_marked_count();
-    refs::reset_read_state_count();
-    refs::reset_files_state_scan_count();
-    pqvcs_cli_core::wc::state::reset_load_count();
-
-    export_with_context(
-        &scratch.fixture.repo,
-        &mut scratch.fixture.idx,
-        &scratch.fixture.device,
-        &mapping,
-        Some(&mut ctx),
-    )
-    .unwrap();
-
-    assert_eq!(
-        config::find_and_read_count(),
-        0,
-        "export_once must reuse cached Git and GitConfig from BridgeContext"
-    );
-    assert_eq!(
-        index::read_marked_count(),
-        0,
-        "export_once must reuse cached bridge_marked and skip read_marked when mark/unmark are empty"
-    );
-    assert_eq!(
-        refs::read_state_count(),
-        0,
-        "clean atomic export must derive post-export GitState without calling read_state_with_mapping"
-    );
-    assert_eq!(
-        refs::files_state_scan_count(),
-        0,
-        "clean atomic export must perform zero full files ref scans"
-    );
-    assert_eq!(
-        pqvcs_cli_core::wc::state::load_count(),
-        0,
-        "export_once must reuse cached WcState from BridgeContext"
-    );
-
-    let updated_mapping =
-        crate::git::mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
-    let sync = updated_mapping.sync_point().expect("sync point recorded");
-    assert_eq!(sync.head, HeadState::Attached(b"refs/heads/main".to_vec()));
-    let main_hex = scratch.main().expect("refs/heads/main exists");
-    let recorded_main = sync
-        .refs()
-        .iter()
-        .find(|(name, _)| name == b"refs/heads/main")
-        .map(|(_, id)| hex::encode(id.bytes()));
-    assert_eq!(recorded_main.as_deref(), Some(main_hex.as_str()));
-}
-
-#[test]
-fn clean_atomic_export_with_context_skips_post_export_ref_rescan_on_reftable() {
-    let mut scratch = Scratch::new();
-    let root = scratch.fixture.repo.root().to_path_buf();
-    // Re-initialize .git with the reftable ref backend if supported by Git.
-    fs::remove_dir_all(root.join(".git")).unwrap();
-    let init = real_git(
-        &root,
-        &["init", "--ref-format=reftable", "-q", "-b", "main"],
-    );
-    if !init.status.success() {
-        return;
-    }
-    scratch.git(&["config", "user.name", "Test"]);
-    scratch.git(&["config", "user.email", "test@example.com"]);
-    let _ = fs::remove_file(scratch.fixture.repo.dir().join("git").join("config-cache"));
-
-    scratch.save_empty(1);
-    scratch.export().unwrap();
-
-    let git = Git::find(&root).unwrap();
-    let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
-    assert!(matches!(cfg.ref_storage, config::RefStorage::Reftable));
-    let mapping = crate::git::mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
-    let observed =
-        refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping)).unwrap();
-    let wc_state = WcState::load(&scratch.fixture.repo).unwrap();
-    let bridge_marked = index::bridge_marked(&scratch.fixture.repo).unwrap();
-
-    let mut ctx = BridgeContext::default();
-    ctx.set_git(git);
-    ctx.set_config(cfg);
-    ctx.set_git_state(observed);
-    ctx.set_wc_state(wc_state);
-    ctx.set_bridge_marked(bridge_marked);
-
-    scratch.save_empty(2);
-
-    config::reset_find_and_read_count();
-    index::reset_read_marked_count();
-    refs::reset_read_state_count();
-
-    export_with_context(
-        &scratch.fixture.repo,
-        &mut scratch.fixture.idx,
-        &scratch.fixture.device,
-        &mapping,
-        Some(&mut ctx),
-    )
-    .unwrap();
-
-    assert_eq!(config::find_and_read_count(), 0);
-    assert_eq!(index::read_marked_count(), 0);
-    assert_eq!(
-        refs::read_state_count(),
-        0,
-        "clean atomic export on reftable backend must perform zero post-export read_state_with_mapping scans"
-    );
-    let updated_mapping =
-        crate::git::mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
-    let sync = updated_mapping.sync_point().expect("sync point recorded");
-    let main_hex = scratch.main().expect("refs/heads/main exists");
-    let recorded_main = sync
-        .refs()
-        .iter()
-        .find(|(name, _)| name == b"refs/heads/main")
-        .map(|(_, id)| hex::encode(id.bytes()));
-    assert_eq!(recorded_main.as_deref(), Some(main_hex.as_str()));
-}
-
-#[test]
-fn split_transaction_and_atomic_head_drift_fall_back_to_read_state_with_mapping() {
-    // 1. Split transaction (`fault::split_refs_and_head`) falls back to read_state_with_mapping.
-    {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let git = Git::find(&root).unwrap();
-        let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
-        let mapping =
-            crate::git::mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
-        let observed =
-            refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping)).unwrap();
-        let mut ctx = BridgeContext::default();
-        ctx.set_git(git);
-        ctx.set_config(cfg);
-        ctx.set_git_state(observed);
-        scratch.save_empty(2);
-
-        fault::set(|_| false);
-        refs::reset_read_state_count();
-        export_with_context(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-            &mapping,
-            Some(&mut ctx),
-        )
-        .unwrap();
-        fault::clear();
-        assert_eq!(
-            refs::read_state_count(),
-            1,
-            "split transaction must fall back to read_state_with_mapping"
-        );
-    }
-
-    // 2. Concurrent detached HEAD drift without fault::split_refs_and_head is still
-    //    detected via the single HEAD check and parks the detached commit.
-    {
-        let mut scratch = Scratch::new();
-        scratch.save_empty(1);
-        scratch.export().unwrap();
-        let root = scratch.fixture.repo.root().to_path_buf();
-        let git = Git::find(&root).unwrap();
-        let cfg = config::read(&git, &scratch.fixture.repo).unwrap();
-        let mapping =
-            crate::git::mapping::load(&scratch.fixture.repo, &scratch.fixture.idx).unwrap();
-        let observed =
-            refs::read_state_with_mapping(git.git_dir(), &cfg, &git, Some(&mapping)).unwrap();
-        let mut ctx = BridgeContext::default();
-        ctx.set_git(git);
-        ctx.set_config(cfg);
-        ctx.set_git_state(observed);
-        scratch.save_empty(2);
-
-        let detached = detach_head_on_unbranched_commit_in(&root, "concurrent detached HEAD");
-        refs::reset_read_state_count();
-        export_with_context(
-            &scratch.fixture.repo,
-            &mut scratch.fixture.idx,
-            &scratch.fixture.device,
-            &mapping,
-            Some(&mut ctx),
-        )
-        .unwrap();
-        assert!(
-            refs::read_state_count() >= 1,
-            "HEAD drift detected on atomic path must fall back to read_state_with_mapping"
-        );
-        let view: View = load(
-            &scratch.fixture.repo,
-            scratch.fixture.idx.current_view().unwrap(),
-        )
-        .unwrap();
-        assert!(
-            view.branch(b"parked:HEAD:1").is_some(),
-            "concurrent detached HEAD commit must be parked"
-        );
-        scratch.export().unwrap();
-        assert_eq!(
-            String::from_utf8(scratch.git(&["rev-parse", "refs/ord/parked/HEAD/1"]))
-                .unwrap()
-                .trim(),
-            detached
-        );
-    }
 }

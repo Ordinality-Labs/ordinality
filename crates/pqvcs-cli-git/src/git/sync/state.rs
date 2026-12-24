@@ -2,9 +2,63 @@ use std::collections::BTreeMap;
 
 use pqvcs_kernel::git::{GitId, GitSyncRecord, HeadState, ObjectFormat};
 
-use super::{Interference, Marker};
+use super::{print_git_ownership_refused, print_git_unavailable, Interference, Marker};
+use crate::bridge_context::BridgeContext;
+use crate::git::binary::Git;
+use crate::git::colocate;
+use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::refs::{GitState, RefUpdate};
 use pqvcs_cli_core::error::CliError;
+use pqvcs_cli_core::repo::Repo;
+
+pub(super) fn resolve_git_and_config(
+    repo: &Repo,
+    ctx: Option<&mut BridgeContext>,
+) -> Result<Option<(Git, GitConfig)>, CliError> {
+    let (cached_git, cached_cfg) = match ctx {
+        Some(ctx) => (ctx.take_git(), ctx.take_config()),
+        None => (None, None),
+    };
+    match (cached_git, cached_cfg) {
+        (Some(git), Some(cfg)) => {
+            colocate::validate_git_dir(git.git_dir())?;
+            colocate::validate_supported_layout(&cfg)?;
+            Ok(Some((git, cfg)))
+        }
+        (Some(git), None) => match config::read(&git, repo) {
+            Ok(cfg) => Ok(Some((git, cfg))),
+            Err(CliError::GitOwnershipRefused(message)) => {
+                print_git_ownership_refused(&message);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        },
+        (None, Some(cfg)) => {
+            let git = match Git::find(repo.root()) {
+                Ok(git) => git,
+                Err(unavailable) => {
+                    print_git_unavailable(unavailable.0);
+                    return Ok(None);
+                }
+            };
+            colocate::validate_git_dir(git.git_dir())?;
+            colocate::validate_supported_layout(&cfg)?;
+            Ok(Some((git, cfg)))
+        }
+        (None, None) => match config::find_and_read(repo) {
+            Ok(FoundGitConfig::Ready(git, cfg)) => Ok(Some((git, *cfg))),
+            Ok(FoundGitConfig::Unavailable(unavailable)) => {
+                print_git_unavailable(unavailable.0);
+                Ok(None)
+            }
+            Err(CliError::GitOwnershipRefused(message)) => {
+                print_git_ownership_refused(&message);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        },
+    }
+}
 
 pub(super) fn derive_post_export_state(
     observed: &GitState,
