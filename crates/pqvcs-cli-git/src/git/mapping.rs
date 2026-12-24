@@ -99,13 +99,30 @@ impl Mapping {
 /// on-disk cache under `.ord/git/mapping-cache` when valid and updating it
 /// atomically when `repo` holds [`LockMode::Write`].
 pub fn load(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
-    load_inner(repo, idx, repo.lock_mode() == LockMode::Write, None)
+    load_inner(
+        repo,
+        repo.store(),
+        idx,
+        repo.lock_mode() == LockMode::Write,
+        None,
+    )
 }
 
 /// Loads the mapping without ever writing or creating cache files under
 /// `.ord/git/`. Reads a valid on-disk cache if one is already present.
 pub fn load_read_only(repo: &Repo, idx: &OpIndex) -> Result<Mapping, CliError> {
-    load_inner(repo, idx, false, None)
+    load_read_only_with_store(repo, repo.store(), idx)
+}
+
+/// Store-generic variant of [`load_read_only`] that reads a valid on-disk
+/// `.ord/git/mapping-cache` in O(1) and reads any uncached tail or full replay
+/// objects from `store` without ever writing under `.ord/git/`.
+pub fn load_read_only_with_store<S: ObjectStore>(
+    repo: &Repo,
+    store: &S,
+    idx: &OpIndex,
+) -> Result<Mapping, CliError> {
+    load_inner(repo, store, idx, false, None)
 }
 
 /// Like [`load`], reusing a pre-read `.ord/git/config` [`ObjectFormat`] when
@@ -115,7 +132,7 @@ pub(crate) fn load_with_format(
     idx: &OpIndex,
     config_format: Option<ObjectFormat>,
 ) -> Result<Mapping, CliError> {
-    load_inner(repo, idx, true, Some(config_format))
+    load_inner(repo, repo.store(), idx, true, Some(config_format))
 }
 
 /// Loads and validates the first `count` Git sync operations from `idx`.
@@ -186,8 +203,9 @@ where
     Ok(mapping)
 }
 
-fn load_inner(
+fn load_inner<S: ObjectStore>(
     repo: &Repo,
+    store: &S,
     idx: &OpIndex,
     allow_write: bool,
     known_config_format: Option<Option<ObjectFormat>>,
@@ -224,7 +242,7 @@ fn load_inner(
                                 .or_else(|| mapping.sync_point().map(|sync| sync.format));
                             let mut claims = mapping.by_git.clone();
                             replay_entries(
-                                repo.store(),
+                                store,
                                 &mut mapping,
                                 &mut expected_format,
                                 &mut claims,
@@ -248,7 +266,7 @@ fn load_inner(
     let mut expected_format = config_format;
     let mut claims = HashMap::new();
     replay_entries(
-        repo.store(),
+        store,
         &mut mapping,
         &mut expected_format,
         &mut claims,

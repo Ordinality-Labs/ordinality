@@ -16,7 +16,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use super::save::{id_prefix, write_stdout};
+use super::save::id_prefix;
 use super::RunContext;
 use crate::display::escape;
 use crate::error::CliError;
@@ -104,7 +104,7 @@ pub fn init(args: &InitArgs, ctx: &RunContext) -> Result<(), CliError> {
     let result = (|| {
         flush_dir(&root)?;
         fs::remove_dir(&staging).map_err(|source| CliError::io(staging.as_path(), source))?;
-        finish_snapshot(&root, &signer, !args.no_git, preflight)
+        finish_snapshot(&root, &signer, !args.no_git, preflight, ctx.presentation())
     })();
     if let Err(source) = result {
         return Err(CliError::RecordedThenFailed {
@@ -185,6 +185,7 @@ fn finish_snapshot(
     signer: &crate::keys::Signer,
     colocate: bool,
     preflight: Option<crate::git::colocate::PreflightGit>,
+    presentation: crate::term::Presentation,
 ) -> Result<(), CliError> {
     let repo = Repo::open(cwd, LockMode::Write)?;
     let mut idx = super::open_index_write(&repo)?;
@@ -238,7 +239,7 @@ fn finish_snapshot(
             bridge.config(),
         )?);
     }
-    write_stdout(&text)?;
+    crate::term::print_human(&text, presentation)?;
     super::finish_with_context(&repo, &mut idx, signer, Some(&mut bridge))
 }
 
