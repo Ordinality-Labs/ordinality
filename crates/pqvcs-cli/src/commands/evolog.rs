@@ -197,7 +197,7 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
     let position_of: HashMap<&ObjectId, usize> =
         ordered.iter().enumerate().map(|(i, id)| (id, i)).collect();
 
-    if matches!(args.format, LogFormat::Dot | LogFormat::Mermaid) {
+    if args.format != LogFormat::Text {
         let displayed_set: HashSet<&ObjectId> = ordered.iter().collect();
         let mut effective_parents: HashMap<ObjectId, Vec<ObjectId>> =
             HashMap::with_capacity(ordered.len());
@@ -213,12 +213,17 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             effective_parents.insert(id.clone(), parents);
         }
         let mut branch_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let mut tag_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
+        let remote_map: HashMap<ObjectId, Vec<String>> = HashMap::new();
         if let Some(view) = view.as_ref() {
             for (name, rev) in view.branches() {
                 branch_map
                     .entry(rev.clone())
                     .or_default()
                     .push(escape(name));
+            }
+            for (name, rev) in view.tags() {
+                tag_map.entry(rev.clone()).or_default().push(escape(name));
             }
         }
         let exported = render_export_format(&ExportInput {
@@ -229,6 +234,8 @@ pub fn evolog(args: &EvologArgs, ctx: &RunContext) -> Result<(), CliError> {
             changes: &changes,
             conflict_by_rev: &conflict_by_rev,
             branch_map: &branch_map,
+            tag_map: &tag_map,
+            remote_map: &remote_map,
             working_copy: working_copy.as_ref(),
             idx: &idx,
         });

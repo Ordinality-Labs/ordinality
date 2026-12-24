@@ -1629,16 +1629,11 @@ class CiScopeTest(CiScopeConformanceMixin, CiScopeWorkerPlanMixin, PulumiCiScope
             (["scripts/cargo-env.sh"], ["test_cargo_env_windows_linker", "test_githooks"]),
             (
                 ["scripts/check.sh"],
-                ["test_check_static_workers", "test_generate_firewall_graph", "test_gha_sccache_and_scoped_caches", "test_githooks", "test_sparse_registry_config"],
+                ["test_check_debuginfo", "test_check_static_workers", "test_generate_firewall_graph", "test_gha_sccache_and_scoped_caches", "test_githooks", "test_sparse_registry_config"],
             ),
             (
                 ["scripts/check.ps1"],
-                [
-                    "test_check_ps1",
-                    "test_check_static_workers",
-                    "test_generate_firewall_graph",
-                    "test_sparse_registry_config",
-                ],
+                ["test_check_debuginfo", "test_check_ps1", "test_check_static_workers", "test_generate_firewall_graph", "test_sparse_registry_config"],
             ),
             (["scripts/check-action-pins.py"], ["test_check_action_pins", "test_githooks"]),
             (["scripts/check-cli-docs-coverage.py"], ["test_cli_docs_coverage"]),
@@ -3050,7 +3045,7 @@ elif "files" in payload:
         self.assertIn("python3 docs/m7/gen_wire_table.py --check", conformance_static_block)
         self.assertIn("! -name 'test_qualification_cases.py'", conformance_static_block)
 
-        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_e5"):
+        for job_name in ("linux_build", "linux_secondary", "linux_shard", "linux_refusals", "linux_e5"):
             with self.subTest(linux_job=job_name):
                 self.assertIn(
                     "if: needs.scope.outputs.skip != 'true' && needs.scope.outputs.linux_rust == 'true'",
@@ -3257,6 +3252,7 @@ elif "files" in payload:
                 "LINUX_STATIC_RESULT": "skipped",
                 "LINUX_SECONDARY_RESULT": "skipped",
                 "LINUX_SHARD_RESULT": "skipped",
+                "LINUX_REFUSALS_RESULT": "skipped",
                 "LINUX_E5_RESULT": "skipped",
                 "LINUX_SIGN_ACTION_RESULT": "skipped",
                 "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
@@ -3276,6 +3272,7 @@ elif "files" in payload:
                 LINUX_STATIC_RESULT="success",
                 LINUX_SECONDARY_RESULT="success",
                 LINUX_SHARD_RESULT="success",
+                LINUX_REFUSALS_RESULT="success",
                 LINUX_E5_RESULT="success",
             )
             base_env.update(overrides)
@@ -3923,97 +3920,52 @@ elif "files" in payload:
             for line in linux_gate_match.group(1).splitlines()
         )
 
+        base_linux_env = {
+            "SCOPE_RESULT": "success",
+            "SCOPE_SKIP": "false",
+            "SCOPE_LINUX_RUST": "true",
+            "SCOPE_ACTIONS": "false",
+            "SCOPE_SIGN_ACTION": "false",
+            "SCOPE_FAULT": "false",
+            "SCOPE_NO_DEFAULT": "false",
+            "SCOPE_E5": "false",
+            "LINUX_SECONDARY_LANES": "[]",
+            "LINUX_AUTOMATION_RESULT": "success",
+            "LINUX_BUILD_RESULT": "success",
+            "LINUX_STATIC_RESULT": "success",
+            "LINUX_SECONDARY_RESULT": "skipped",
+            "LINUX_SHARD_RESULT": "success",
+            "LINUX_REFUSALS_RESULT": "success",
+            "LINUX_SIGN_ACTION_RESULT": "skipped",
+            "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
+        }
         linux_cases = (
             (
                 "all_secondary_disabled_and_skipped_passes_without_verify",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "SCOPE_FAULT": "false",
-                    "SCOPE_NO_DEFAULT": "false",
-                    "SCOPE_E5": "false",
-                    "LINUX_SECONDARY_LANES": "[]",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
+                dict(base_linux_env),
                 0,
                 "verify=false",
             ),
             (
                 "e5_only_succeeds_without_four_lane_verify",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "SCOPE_FAULT": "false",
-                    "SCOPE_NO_DEFAULT": "false",
-                    "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": "[]",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_E5_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
+                {**base_linux_env, "SCOPE_E5": "true", "LINUX_E5_RESULT": "success"},
                 0,
                 "verify=false",
             ),
             (
                 "e5_enabled_but_linux_e5_skipped_fails",
-                {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
-                    "SCOPE_FAULT": "false",
-                    "SCOPE_NO_DEFAULT": "false",
-                    "SCOPE_E5": "true",
-                    "LINUX_SECONDARY_LANES": "[]",
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
-                    "LINUX_SECONDARY_RESULT": "skipped",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_E5_RESULT": "skipped",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
-                },
+                {**base_linux_env, "SCOPE_E5": "true", "LINUX_E5_RESULT": "skipped"},
                 1,
                 None,
             ),
             (
                 "fault_and_no_default_enabled_verifies_evidence",
                 {
-                    "SCOPE_RESULT": "success",
-                    "SCOPE_SKIP": "false",
-                    "SCOPE_LINUX_RUST": "true",
-                    "SCOPE_ACTIONS": "false",
-                    "SCOPE_SIGN_ACTION": "false",
+                    **base_linux_env,
                     "SCOPE_FAULT": "true",
                     "SCOPE_NO_DEFAULT": "true",
-                    "SCOPE_E5": "false",
                     "LINUX_SECONDARY_LANES": '["NoDefaultBackend","FaultInjection"]',
-                    "LINUX_AUTOMATION_RESULT": "success",
-                    "LINUX_BUILD_RESULT": "success",
-                    "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "success",
-                    "LINUX_SHARD_RESULT": "success",
-                    "LINUX_SIGN_ACTION_RESULT": "skipped",
-                    "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
                 0,
                 "verify=true",
@@ -4035,6 +3987,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "success",
+                    "LINUX_REFUSALS_RESULT": "success",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4059,6 +4012,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "success",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4083,6 +4037,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4107,6 +4062,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "failure",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4133,6 +4089,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4159,6 +4116,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4185,6 +4143,7 @@ elif "files" in payload:
                     "LINUX_STATIC_RESULT": "skipped",
                     "LINUX_SECONDARY_RESULT": "skipped",
                     "LINUX_SHARD_RESULT": "skipped",
+                    "LINUX_REFUSALS_RESULT": "skipped",
                     "LINUX_SIGN_ACTION_RESULT": "skipped",
                     "LINUX_VERIFY_PROOF_ACTION_RESULT": "skipped",
                 },
@@ -4647,7 +4606,7 @@ elif "files" in payload:
         static_script_paths = (
             "scripts/check_fmt.py",
             "scripts/test_check_fmt.py",
-            "scripts/check-legacy-names.py",
+            "scripts/naming-guard.py", "scripts/naming-guard-baseline.json",
             "scripts/check-no-path-attrs.py",
             "scripts/check-wildcard-reexports.py",
             "scripts/check-file-size-ratchet.py",
@@ -4678,7 +4637,7 @@ elif "files" in payload:
                 out_codeql = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
                 self.assertEqual((out_codeql["static_scripts"], out_codeql["rust"]), ("true", "false"))
 
-        # All 20 non-Rust paths and 12 static scripts must remain allowlisted in ci-scope-graph.py
+        # All 20 non-Rust paths and 13 static scripts must remain allowlisted in ci-scope-graph.py
         # when paired with a crate-local change that needs no secondary lanes.
         for path in (*non_rust_paths, *static_script_paths):
             with self.subTest(graph_allowlist_path=path):
@@ -4863,9 +4822,9 @@ elif "files" in payload:
                 self.assertIn("CARGO_PROFILE_DEV_DEBUG: 0", env_lines)
                 self.assertIn("CARGO_PROFILE_TEST_DEBUG: 0", env_lines)
 
-    def test_prebuilt_shards_gate_toolchain_to_shard_one_and_probe_cargo_nextest_directly(self) -> None:
+    def test_prebuilt_shards_skip_toolchain_and_probe_cargo_nextest_directly(self) -> None:
         workflow_text = CHECK_WORKFLOW.read_text(encoding="utf-8")
-        for job_name in ("linux_shard", "windows_shard"):
+        for job_name in ("linux_shard", "linux_refusals", "windows_shard"):
             with self.subTest(job=job_name):
                 job_match = re.search(
                     rf"^  {re.escape(job_name)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)",
@@ -4875,15 +4834,7 @@ elif "files" in payload:
                 self.assertIsNotNone(job_match, f"missing job {job_name} in check.yml")
                 assert job_match is not None
                 job_body = job_match.group(1)
-                if job_name == "linux_shard":
-                    self.assertIn(
-                        "      - name: Setup pinned Rust toolchain\n"
-                        "        if: matrix.shard == 1\n"
-                        "        uses: ./actions/setup-rust-toolchain",
-                        job_body,
-                    )
-                else:
-                    self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
+                self.assertNotIn("uses: ./actions/setup-rust-toolchain", job_body)
                 self.assertNotIn("Swatinem/rust-cache", job_body)
                 self.assertIn(
                     'if [[ "$(cargo-nextest nextest --version 2>/dev/null)" == "cargo-nextest ',
