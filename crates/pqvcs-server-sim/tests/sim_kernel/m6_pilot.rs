@@ -825,8 +825,53 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     );
     make_read_only(replay.path());
     let before = snapshot(replay.path());
-    let self_contained = disconnected_verify_in(replay.path(), false);
-    let with_objects = disconnected_verify_in(replay.path(), true);
+    let replay_path = replay.path();
+    let (self_contained, with_objects, missing_proof, missing_object, altered_object) =
+        std::thread::scope(|scope| {
+            let self_contained_handle = scope.spawn(|| disconnected_verify_in(replay_path, false));
+            let with_objects_handle = scope.spawn(|| disconnected_verify_in(replay_path, true));
+            let missing_proof_handle = scope.spawn(|| {
+                negative_replay_variant(
+                    replay_path,
+                    "pilot-replay-missing-proof",
+                    |directory| fs::remove_file(directory.join("change.ocp")).unwrap(),
+                    false,
+                )
+            });
+            let missing_object_handle = scope.spawn(|| {
+                negative_replay_variant(
+                    replay_path,
+                    "pilot-replay-missing-object",
+                    remove_first_object_root_file,
+                    true,
+                )
+            });
+            let altered_object_handle = scope.spawn(|| {
+                negative_replay_variant(
+                    replay_path,
+                    "pilot-replay-altered-object",
+                    alter_first_object_root_file,
+                    true,
+                )
+            });
+            (
+                self_contained_handle
+                    .join()
+                    .expect("self-contained replay thread"),
+                with_objects_handle
+                    .join()
+                    .expect("object-root replay thread"),
+                missing_proof_handle
+                    .join()
+                    .expect("missing-proof replay thread"),
+                missing_object_handle
+                    .join()
+                    .expect("missing-object replay thread"),
+                altered_object_handle
+                    .join()
+                    .expect("altered-object replay thread"),
+            )
+        });
     for label in [&self_contained.isolation, &with_objects.isolation] {
         assert!(!label.is_empty());
         assert_ne!(label, "process-environment-only-no-network-namespace");
@@ -847,25 +892,6 @@ fn m6_pilot_internal_synthetic_walkthrough_records_g2_evidence() {
     );
     let after = snapshot(replay.path());
     assert_eq!(after, before, "offline verification wrote bytes");
-
-    let missing_proof = negative_replay_variant(
-        replay.path(),
-        "pilot-replay-missing-proof",
-        |directory| fs::remove_file(directory.join("change.ocp")).unwrap(),
-        false,
-    );
-    let missing_object = negative_replay_variant(
-        replay.path(),
-        "pilot-replay-missing-object",
-        remove_first_object_root_file,
-        true,
-    );
-    let altered_object = negative_replay_variant(
-        replay.path(),
-        "pilot-replay-altered-object",
-        alter_first_object_root_file,
-        true,
-    );
 
     let audit_events = reviewed_report
         .audit

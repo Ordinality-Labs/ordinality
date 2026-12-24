@@ -7,13 +7,20 @@
 //! time; no test sleeps or uses wall-clock evidence time.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
-use crate::common::m6_signed_proof::{load_repo_trust_anchors, scope_from_proof};
+use crate::common::m6_signed_proof::{
+    load_repo_signer_keys, scope_from_proof, trust_anchors_from_signer_keys,
+};
+use crate::m6_cache::{
+    current_linux_unshare_cache_key, load_or_probe_linux_unshare_candidate_in,
+    load_or_produce_real_proof_in, m6_cache_dir, ord_binary_sha384_hex, target_dir, target_tmp_dir,
+    LinuxUnshareCandidate, SignerKeyPairs,
+};
 use pqvcs_server_hosted::hosted_archive::{
     decode_export_package, ArchiveObjectInput, ArchiveObjectKind, ArchiveReceipt, ExportArtifact,
     HostedArchiveError, HostedArchiveService, ProofSetInput,
@@ -101,7 +108,7 @@ pub(crate) fn make_read_only(path: &Path) {
     fs::set_permissions(path, permissions).unwrap();
 }
 
-fn hex_bytes(bytes: &[u8]) -> String {
+pub(crate) fn hex_bytes(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         out.push(char::from_digit((byte >> 4) as u32, 16).unwrap());
@@ -110,7 +117,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
     out
 }
 
-fn workspace_root() -> PathBuf {
+pub(crate) fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -125,10 +132,12 @@ fn target_debug() -> PathBuf {
             return ancestor.to_path_buf();
         }
     }
-    workspace_root().join("target/debug")
+    target_dir().join("debug")
 }
 
 pub(crate) fn ord_binary() -> PathBuf {
+    static BUILD_MUTEX: Mutex<()> = Mutex::new(());
+
     if let Some(path) =
         std::env::var_os("NEXTEST_BIN_EXE_ord").or_else(|| std::env::var_os("CARGO_BIN_EXE_ord"))
     {
@@ -136,13 +145,40 @@ pub(crate) fn ord_binary() -> PathBuf {
     }
     let binary = target_debug().join(if cfg!(windows) { "ord.exe" } else { "ord" });
     if !binary.is_file() {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-        let status = Command::new(cargo)
-            .args(["build", "--locked", "-p", "pqvcs-cli"])
-            .current_dir(workspace_root())
-            .status()
-            .unwrap();
-        assert!(status.success(), "cargo build -p pqvcs-cli failed");
+        let _in_process_guard = BUILD_MUTEX
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tmp_dir = target_tmp_dir();
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let lock_path = tmp_dir.join("ord-build.lock");
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "failed to open ord build lock {}: {error}",
+                    lock_path.display()
+                )
+            });
+        lock_file.lock().unwrap_or_else(|error| {
+            panic!(
+                "failed to acquire ord build lock {}: {error}",
+                lock_path.display()
+            )
+        });
+        if !binary.is_file() {
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+            let status = Command::new(cargo)
+                .args(["build", "--locked", "-p", "pqvcs-cli"])
+                .current_dir(workspace_root())
+                .status()
+                .unwrap();
+            assert!(status.success(), "cargo build -p pqvcs-cli failed");
+        }
+        let _ = lock_file.unlock();
     }
     assert!(
         binary.is_file(),
@@ -259,7 +295,7 @@ pub(crate) fn archive_objects_for_proof(
     objects
 }
 
-pub(crate) fn produce_real_proof() -> ProducedProof {
+pub(crate) fn produce_real_proof_with_signer_keys() -> (ProducedProof, SignerKeyPairs) {
     let dir = TestDir::new("producer");
     let work = dir.path().join("work");
     let keys = dir.path().join("device-keys");
@@ -306,23 +342,34 @@ pub(crate) fn produce_real_proof() -> ProducedProof {
         String::from_utf8_lossy(&original_verify.stderr)
     );
     let objects = archive_objects_for_proof(&work, &proof_bytes);
-    let trust_anchors = load_repo_trust_anchors(&work, true);
+    let signer_keys = load_repo_signer_keys(&work);
+    let trust_anchors = trust_anchors_from_signer_keys(&signer_keys, true).expect("trust anchors");
     let mut stderr_bytes = init.stderr;
     stderr_bytes.extend_from_slice(&create.stderr);
     stderr_bytes.extend_from_slice(&original_verify.stderr);
-    ProducedProof {
-        proof_bytes,
-        objects,
-        trust_anchors,
-        original_verify_stdout: original_verify.stdout,
-        create_stdout: create.stdout,
-        stderr_bytes,
-        ord_invocations: 3,
-    }
+    (
+        ProducedProof {
+            proof_bytes,
+            objects,
+            trust_anchors,
+            original_verify_stdout: original_verify.stdout,
+            create_stdout: create.stdout,
+            stderr_bytes,
+            ord_invocations: 3,
+        },
+        signer_keys,
+    )
 }
 
 pub(crate) fn cached_real_proof() -> &'static ProducedProof {
-    static PROOF: LazyLock<ProducedProof> = LazyLock::new(produce_real_proof);
+    static PROOF: LazyLock<ProducedProof> = LazyLock::new(|| {
+        let ord_digest = ord_binary_sha384_hex();
+        load_or_produce_real_proof_in(
+            &m6_cache_dir(),
+            &ord_digest,
+            produce_real_proof_with_signer_keys,
+        )
+    });
     &PROOF
 }
 
@@ -706,7 +753,7 @@ fn split_offline_runner(command_line: &str) -> Vec<String> {
     }
 }
 
-const LINUX_READ_ONLY_BOOTSTRAP: &str = r#"
+pub(crate) const LINUX_READ_ONLY_BOOTSTRAP: &str = r#"
 import os
 import subprocess
 import sys
@@ -731,8 +778,6 @@ mount(["-o", "remount,bind,ro", root])
 os.chdir(root)
 os.execvp(child_command[0], child_command)
 "#;
-
-type LinuxUnshareCandidate = Option<(Vec<String>, &'static str)>;
 
 fn probe_linux_unshare_candidate() -> LinuxUnshareCandidate {
     let unshare = executable_on_path("unshare")?;
@@ -780,7 +825,14 @@ where
 
 fn linux_unshare_candidate() -> LinuxUnshareCandidate {
     static CACHED_CANDIDATE: OnceLock<LinuxUnshareCandidate> = OnceLock::new();
-    cached_linux_unshare_candidate_with(&CACHED_CANDIDATE, probe_linux_unshare_candidate)
+    cached_linux_unshare_candidate_with(&CACHED_CANDIDATE, || {
+        let key = current_linux_unshare_cache_key();
+        load_or_probe_linux_unshare_candidate_in(
+            &m6_cache_dir(),
+            &key,
+            probe_linux_unshare_candidate,
+        )
+    })
 }
 
 fn resolve_offline_prefix_with<F>(
