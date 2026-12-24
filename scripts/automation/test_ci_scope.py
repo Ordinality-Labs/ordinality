@@ -4647,6 +4647,7 @@ elif "files" in payload:
             "scripts/test_check_wildcard_reexports.py",
             "scripts/check-python-imports.py",
             "scripts/test_check_python_imports.py",
+            "scripts/check-cli-mldsa-cfg.py",
             "scripts/check-file-size-ratchet.py",
             "scripts/file-size-ratchet-baseline.json",
             "scripts/check-cli-docs-coverage.py",
