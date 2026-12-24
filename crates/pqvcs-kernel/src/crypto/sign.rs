@@ -268,6 +268,11 @@ impl ParsedVerifyKey {
         }
     }
 
+    /// The algorithm this key is bound to.
+    pub const fn alg(&self) -> SigAlgorithm {
+        self.alg
+    }
+
     /// The precomputed Key_ID of this key.
     pub fn key_id(&self) -> KeyId {
         self.key_id
@@ -316,7 +321,7 @@ impl ParsedVerifyKey {
 
     /// Verifies `sig` over `payload` using the cached parsed key handles and
     /// `scratch`, preserving exact `verify_signature` semantics.
-    pub(crate) fn verify_signature(
+    pub fn verify_signature(
         &self,
         scratch: &mut VerifyScratch,
         payload: &[u8],
@@ -327,7 +332,7 @@ impl ParsedVerifyKey {
 
     /// Verifies borrowed signature bytes over `payload` using the cached parsed
     /// key handles and `scratch`, preserving exact `verify_signature` semantics.
-    pub(crate) fn verify_signature_bytes(
+    pub fn verify_signature_bytes(
         &self,
         scratch: &mut VerifyScratch,
         payload: &[u8],

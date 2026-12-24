@@ -65,6 +65,7 @@ default = [
     "pqvcs-cli-git/default",
     "pqvcs-kernel/default",
     "pqvcs-keystore/default",
+    "pqvcs-proof-verifier/default",
 ]
 mldsa-context = [
     "pqvcs-cli-core/mldsa-context",
@@ -72,6 +73,7 @@ mldsa-context = [
     "pqvcs-cli-git/mldsa-context",
     "pqvcs-kernel/mldsa-context",
     "pqvcs-keystore/mldsa-context",
+    "pqvcs-proof-verifier/mldsa-context",
 ]
 # Test-only hooks that stop a Checkout or an export at chosen points
 # (design.md, "Testing Strategy"), including the ORD_TEST_FAULT process faults
@@ -90,6 +92,7 @@ pqvcs-cli-git = { path = "../pqvcs-cli-git", default-features = false }
 pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
 # Device_Key files (M2 Requirement 1.1), with features passed on as above.
 pqvcs-keystore = { path = "../pqvcs-keystore", default-features = false }
+pqvcs-proof-verifier = { path = "../pqvcs-proof-verifier", default-features = false }
 pqvcs-wire.workspace = true
 clap.workspace = true
 getrandom.workspace = true

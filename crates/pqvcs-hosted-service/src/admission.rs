@@ -15,8 +15,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
-use pqvcs_kernel::crypto::{verify_signature, PublicKey, Signature};
+use pqvcs_kernel::crypto::{ParsedVerifyKey, PublicKey, VerifyTask, VerifyWorkerPool};
 use pqvcs_server_foundation::time::TimeIntervalMs;
 use pqvcs_server_hosted::hosted_scope::{HostedCaller, HostedOperation, HostedScopeService};
 use pqvcs_server_ops::hosted_terms::{
@@ -146,7 +147,9 @@ pub fn tenant_consent_message(consent: &TenantConsent, terms_digest: &[u8; 48]) 
 #[derive(Debug, Clone)]
 pub struct PinnedApprovalKeys {
     signer_keys: BTreeMap<[u8; 48], PublicKey>,
+    parsed_signer_keys: BTreeMap<[u8; 48], Arc<ParsedVerifyKey>>,
     tenant_consent_key: PublicKey,
+    parsed_tenant_consent_key: Arc<ParsedVerifyKey>,
 }
 
 impl PinnedApprovalKeys {
@@ -157,13 +160,21 @@ impl PinnedApprovalKeys {
         signer_keys: impl IntoIterator<Item = PublicKey>,
         tenant_consent_key: PublicKey,
     ) -> Self {
-        let signer_keys = signer_keys
-            .into_iter()
-            .map(|pk| (*pk.key_id().as_bytes(), pk))
-            .collect();
+        let mut raw_map = BTreeMap::new();
+        let mut parsed_map = BTreeMap::new();
+        for pk in signer_keys {
+            let key_id = *pk.key_id().as_bytes();
+            let parsed = Arc::new(ParsedVerifyKey::from_public_key(&pk));
+            raw_map.insert(key_id, pk);
+            parsed_map.insert(key_id, parsed);
+        }
+        let parsed_tenant_consent_key =
+            Arc::new(ParsedVerifyKey::from_public_key(&tenant_consent_key));
         Self {
-            signer_keys,
+            signer_keys: raw_map,
+            parsed_signer_keys: parsed_map,
             tenant_consent_key,
+            parsed_tenant_consent_key,
         }
     }
 
@@ -172,9 +183,17 @@ impl PinnedApprovalKeys {
         self.signer_keys.get(key_id)
     }
 
+    fn parsed_signer_key(&self, key_id: &[u8; 48]) -> Option<&ParsedVerifyKey> {
+        self.parsed_signer_keys.get(key_id).map(Arc::as_ref)
+    }
+
     /// Pinned tenant consent public key.
     pub const fn tenant_consent_key(&self) -> &PublicKey {
         &self.tenant_consent_key
+    }
+
+    fn parsed_tenant_consent_key(&self) -> &ParsedVerifyKey {
+        self.parsed_tenant_consent_key.as_ref()
     }
 }
 
@@ -265,6 +284,9 @@ impl SignedRevisionInputs {
         self.approval.tenant_consent.signature_valid = false;
 
         let terms_digest = self.terms_digest;
+        let mut prepared: Vec<(&'static str, &ParsedVerifyKey, Vec<u8>, &[u8])> =
+            Vec::with_capacity(4);
+        let mut structural_err: Option<ServiceAdmissionError> = None;
 
         for (role, sig) in [
             ("founder", &self.approval.founder),
@@ -272,29 +294,54 @@ impl SignedRevisionInputs {
             ("legal", &self.approval.legal),
         ] {
             if sig.signed_terms_digest != terms_digest {
-                return Err(ServiceAdmissionError::RevisionInputMismatch);
+                structural_err = Some(ServiceAdmissionError::RevisionInputMismatch);
+                break;
             }
-            let pk = pinned_keys
-                .signer_key(&sig.signer_key_id)
-                .ok_or(ServiceAdmissionError::UnknownSignerKey(role))?;
+            let Some(parsed_pk) = pinned_keys.parsed_signer_key(&sig.signer_key_id) else {
+                structural_err = Some(ServiceAdmissionError::UnknownSignerKey(role));
+                break;
+            };
             let message = g1_signature_message(role, &sig.signer_key_id, &terms_digest);
-            let signature = Signature::new(pk.alg(), sig.signature.clone());
-            verify_signature(pk, &message, &signature)
-                .map_err(|_| ServiceAdmissionError::InvalidSignature(role))?;
+            prepared.push((role, parsed_pk, message, sig.signature.as_slice()));
         }
 
-        let consent = &self.approval.tenant_consent;
-        if consent.tenant_id != self.terms.tenant_id
-            || consent.revision != self.terms.revision
-            || consent.accepted_terms_digest != terms_digest
-        {
-            return Err(ServiceAdmissionError::RevisionInputMismatch);
+        if structural_err.is_none() {
+            let consent = &self.approval.tenant_consent;
+            if consent.tenant_id != self.terms.tenant_id
+                || consent.revision != self.terms.revision
+                || consent.accepted_terms_digest != terms_digest
+            {
+                structural_err = Some(ServiceAdmissionError::RevisionInputMismatch);
+            } else {
+                let consent_pk = pinned_keys.parsed_tenant_consent_key();
+                let consent_message = tenant_consent_message(consent, &terms_digest);
+                prepared.push((
+                    "tenant_consent",
+                    consent_pk,
+                    consent_message,
+                    consent.signature.as_slice(),
+                ));
+            }
         }
-        let consent_pk = pinned_keys.tenant_consent_key();
-        let consent_message = tenant_consent_message(consent, &terms_digest);
-        let consent_sig = Signature::new(consent_pk.alg(), consent.signature.clone());
-        verify_signature(consent_pk, &consent_message, &consent_sig)
-            .map_err(|_| ServiceAdmissionError::InvalidSignature("tenant_consent"))?;
+
+        if !prepared.is_empty() {
+            let tasks: Vec<VerifyTask<'_>> = prepared
+                .iter()
+                .map(|(_, parsed_pk, message, sig_bytes)| {
+                    VerifyTask::new(parsed_pk, message, parsed_pk.alg(), sig_bytes)
+                })
+                .collect();
+            let outcomes = VerifyWorkerPool::global().verify_batch(&tasks);
+            for ((role, _, _, _), outcome) in prepared.iter().zip(outcomes) {
+                if outcome.is_err() {
+                    return Err(ServiceAdmissionError::InvalidSignature(role));
+                }
+            }
+        }
+
+        if let Some(err) = structural_err {
+            return Err(err);
+        }
 
         // Mark all flags true only after every signature verifies.
         self.approval.founder.signature_valid = true;

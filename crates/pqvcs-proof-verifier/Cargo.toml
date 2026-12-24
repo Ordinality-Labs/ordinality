@@ -1,0 +1,21 @@
+[package]
+name = "pqvcs-proof-verifier"
+description = "Shared kernel-backed ProofSignatureVerifier with bounded ParsedVerifyKey cache and persistent worker pool"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+
+[features]
+default = ["mldsa-context"]
+mldsa-context = ["pqvcs-kernel/mldsa-context"]
+
+[dependencies]
+pqvcs-kernel = { path = "../pqvcs-kernel", default-features = false }
+pqvcs-wire.workspace = true
+
+[dev-dependencies]
+pqvcs-dev-feature-unify.workspace = true

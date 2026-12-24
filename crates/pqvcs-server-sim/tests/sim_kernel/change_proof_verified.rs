@@ -590,3 +590,84 @@ fn positive_proof_with_empty_object_roots_is_refused_at_intake() {
         "intake must refuse missing closure objects even when object_roots is empty"
     );
 }
+
+#[test]
+fn verify_envelope_cryptography_preserves_exact_precedence_across_all_corruption_subsets() {
+    let fixture = signed_agent_proof_fixture();
+    let base_env = decode(&fixture.proof_bytes).unwrap();
+    let anchors = &fixture.trust_anchors;
+
+    // Exhaustively test all 7 non-empty subsets of (warrant, delegation, action).
+    for mask in 1u8..8u8 {
+        let mut env = base_env.clone();
+        if mask & 0b001 != 0 {
+            let w = env
+                .records
+                .iter_mut()
+                .find(|r| r.kind == RecordKind::Warrant)
+                .unwrap();
+            let mut sig = w.bytes(24).unwrap().to_vec();
+            let last = sig.len() - 1;
+            sig[last] ^= 0xff;
+            set_record_field(w, 24, PccValue::Bytes(sig));
+            let d = warrant_digest(w).unwrap().to_vec();
+            set_record_field(w, 25, PccValue::Bytes(d));
+        }
+        if mask & 0b010 != 0 {
+            let a = env
+                .records
+                .iter_mut()
+                .find(|r| r.kind == RecordKind::Authorization)
+                .unwrap();
+            let mut delegation = a.bytes(13).unwrap().to_vec();
+            let last = delegation.len() - 1;
+            delegation[last] ^= 0xff;
+            set_record_field(a, 13, PccValue::Bytes(delegation));
+            let d = authorization_digest(a).unwrap().to_vec();
+            set_record_field(a, 16, PccValue::Bytes(d));
+        }
+        if mask & 0b100 != 0 {
+            let a = env
+                .records
+                .iter_mut()
+                .find(|r| r.kind == RecordKind::Authorization)
+                .unwrap();
+            let mut action_sig = a.bytes(12).unwrap().to_vec();
+            let last = action_sig.len() - 1;
+            action_sig[last] ^= 0xff;
+            set_record_field(a, 12, PccValue::Bytes(action_sig));
+            let d = authorization_digest(a).unwrap().to_vec();
+            set_record_field(a, 16, PccValue::Bytes(d));
+        }
+
+        let (expected_code, expected_field) = if mask & 0b001 != 0 {
+            (
+                RefusalCode::AcwSignatureInvalid,
+                "warrant.deviceSignatureBytes",
+            )
+        } else if mask & 0b010 != 0 {
+            (
+                RefusalCode::AcwDelegationRejected,
+                "authorization.delegationBytes",
+            )
+        } else {
+            (
+                RefusalCode::PccActionSignatureInvalid,
+                "authorization.signature",
+            )
+        };
+
+        let err = change_proof::verify_envelope_cryptography(&env, 150, anchors).unwrap_err();
+        assert_eq!(err.code, expected_code, "mask={mask:03b}");
+        assert_eq!(err.field, expected_field, "mask={mask:03b}");
+
+        let encoded = encode(&env).unwrap();
+        match evaluate_verified(&encoded, 150, anchors) {
+            ProofVerdict::Refused(r) => {
+                assert_eq!(r.code, expected_code, "evaluate_verified mask={mask:03b}");
+                assert_eq!(r.field, expected_field, "evaluate_verified mask={mask:03b}");
+            }
+            other => panic!("expected refusal for mask={mask:03b}, got {other:?}"),
+        }
+    }
+}

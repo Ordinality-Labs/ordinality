@@ -3,17 +3,12 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use clap::Args;
-use pqvcs_kernel::crypto::{verify_signature, PublicKey, SigAlgorithm, Signature};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::record::PublicKeyFile;
 use pqvcs_kernel::regular_file::{self, BoundedFile};
-use pqvcs_wire::change_proof::{
-    ProofSignatureVerifier, ProofTrustAnchors, SignatureVerificationRefusal, TrustedProofKey,
-    PCC_V2_MAX_BYTES,
-};
+use pqvcs_wire::change_proof::{ProofTrustAnchors, TrustedProofKey, PCC_V2_MAX_BYTES};
 
 use super::RunContext;
 use crate::protected_compose::{compose_protected_v2, ProtectedComposeInput};
@@ -53,26 +48,6 @@ pub struct ProofProtectArgs {
     /// Compose non-strict protected evidence when policy permits it.
     #[arg(long)]
     pub non_strict_witness: bool,
-}
-
-#[derive(Debug)]
-struct KernelProofSignatureVerifier;
-
-impl ProofSignatureVerifier for KernelProofSignatureVerifier {
-    fn verify_signature(
-        &self,
-        algorithm: &[u8],
-        public_key_bytes: &[u8],
-        payload: &[u8],
-        signature: &[u8],
-    ) -> Result<(), SignatureVerificationRefusal> {
-        let alg = SigAlgorithm::from_id(algorithm)
-            .ok_or(SignatureVerificationRefusal::UnsupportedAlgorithm)?;
-        let pk = PublicKey::from_encoded(alg, public_key_bytes)
-            .map_err(|_| SignatureVerificationRefusal::Malformed)?;
-        let sig = Signature::new(alg, signature.to_vec());
-        verify_signature(&pk, payload, &sig).map_err(|_| SignatureVerificationRefusal::Invalid)
-    }
 }
 
 fn read_bounded_limit(path: &Path, limit: u64, what: &str) -> Result<Vec<u8>, CliError> {
@@ -255,7 +230,7 @@ fn load_trust_anchors(
             error.field
         ))
     })?;
-    Ok(anchors.with_verifier(Arc::new(KernelProofSignatureVerifier)))
+    Ok(anchors.with_verifier(pqvcs_proof_verifier::shared_kernel_proof_verifier()))
 }
 
 /// Compose a protected proof without network access or repository mutation.

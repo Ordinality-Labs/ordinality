@@ -44,7 +44,7 @@ use crate::witness_intake_reconciliation::ProtectedWriteEvaluation;
 pub use crate::change_proof_verify::{
     evaluate_verified, evaluate_verified_with_objects, verify_envelope_cryptography,
     DefaultProofSignatureVerifier, ProofSignatureVerifier, ProofTrustAnchors,
-    SignatureVerificationRefusal, TrustedProofKey,
+    SignatureVerificationRefusal, SignatureVerificationRequest, TrustedProofKey,
 };
 
 /// Canonical v1 schema identifier, without the terminating NUL.

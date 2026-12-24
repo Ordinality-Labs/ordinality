@@ -193,6 +193,19 @@ impl TrustedProofKey {
     }
 }
 
+/// One borrowed signature verification request for batch execution.
+#[derive(Debug, Clone, Copy)]
+pub struct SignatureVerificationRequest<'a> {
+    /// Signature algorithm identifier bytes.
+    pub algorithm: &'a [u8],
+    /// Encoded public key bytes.
+    pub public_key: &'a [u8],
+    /// Exact signed payload bytes.
+    pub payload: &'a [u8],
+    /// Signature bytes to verify.
+    pub signature: &'a [u8],
+}
+
 /// Pure sans-I/O signature verifier used during cryptographic proof verification.
 pub trait ProofSignatureVerifier: fmt::Debug + Send + Sync {
     /// Verifies `signature` over `payload` using the typed `algorithm` and `public_key`.
@@ -203,6 +216,20 @@ pub trait ProofSignatureVerifier: fmt::Debug + Send + Sync {
         payload: &[u8],
         signature: &[u8],
     ) -> Result<(), SignatureVerificationRefusal>;
+
+    /// Verifies a batch of independent signature requests, returning one result
+    /// per request in identical index order.
+    fn verify_signatures_batch(
+        &self,
+        requests: &[SignatureVerificationRequest<'_>],
+    ) -> Vec<Result<(), SignatureVerificationRefusal>> {
+        requests
+            .iter()
+            .map(|req| {
+                self.verify_signature(req.algorithm, req.public_key, req.payload, req.signature)
+            })
+            .collect()
+    }
 }
 
 /// Built-in `aws-lc-rs` verifier supporting strict `ML-DSA-87` and interim composite
@@ -311,6 +338,18 @@ impl ProofTrustAnchors {
             Some(verifier) => verifier.verify_signature(algorithm, public_key, payload, signature),
             None => DefaultProofSignatureVerifier
                 .verify_signature(algorithm, public_key, payload, signature),
+        }
+    }
+
+    /// Verifies a batch of independent signature requests using either the
+    /// configured verifier or the built-in [`DefaultProofSignatureVerifier`].
+    pub fn verify_signatures_batch(
+        &self,
+        requests: &[SignatureVerificationRequest<'_>],
+    ) -> Vec<Result<(), SignatureVerificationRefusal>> {
+        match &self.verifier {
+            Some(verifier) => verifier.verify_signatures_batch(requests),
+            None => DefaultProofSignatureVerifier.verify_signatures_batch(requests),
         }
     }
 }
@@ -583,14 +622,18 @@ fn copy_key_id48(
     Ok(out)
 }
 
-fn verify_action_signature_and_bindings(
-    envelope: &ProofEnvelope,
+struct PreparedActionSignature<'a> {
+    signed_action_bytes: &'a [u8],
+    sig_bytes: &'a [u8],
+}
+
+fn prepare_action_signature_and_bindings<'a>(
+    envelope: &'a ProofEnvelope,
     header_repo: &[u8],
     signer_key: &TrustedProofKey,
     expected_delegation: Option<&[u8]>,
     expected_run: Option<&[u8]>,
-    trust_anchors: &ProofTrustAnchors,
-) -> Result<(), PccRefusal> {
+) -> Result<PreparedActionSignature<'a>, PccRefusal> {
     let signed_action_bytes = bytes_field(
         envelope,
         RecordKind::Authorization,
@@ -627,19 +670,6 @@ fn verify_action_signature_and_bindings(
             "authorization.signature",
         ));
     }
-    trust_anchors
-        .verify_signature(
-            &signer_key.algorithm,
-            &signer_key.public_key,
-            signed_action_bytes,
-            sig_bytes,
-        )
-        .map_err(|_| {
-            refusal(
-                RefusalCode::PccActionSignatureInvalid,
-                "authorization.signature",
-            )
-        })?;
 
     let action_code = uint_field(
         envelope,
@@ -693,20 +723,108 @@ fn verify_action_signature_and_bindings(
             "authorization.signedActionBytes",
         ));
     }
-    Ok(())
+    Ok(PreparedActionSignature {
+        signed_action_bytes,
+        sig_bytes,
+    })
 }
 
-/// Cryptographically verifies the warrant, delegation, and signed-action
-/// signatures in `envelope` against `trust_anchors` at `evaluation_time`.
-///
-/// Always fails closed when `trust_anchors` is empty, when any signer key is
-/// untrusted, when any signature is missing or invalid, or when signed payload
-/// fields contradict the envelope records.
-pub fn verify_envelope_cryptography(
-    envelope: &ProofEnvelope,
+enum PreparedEnvelopeSignatures<'a> {
+    Warranted {
+        delegator_key: &'a TrustedProofKey,
+        warrant_payload: &'a [u8],
+        warrant_sig: &'a [u8],
+        delegation_payload: &'a [u8],
+        delegation_sig: &'a [u8],
+        agent_key: TrustedProofKey,
+        action_payload: &'a [u8],
+        action_sig: &'a [u8],
+    },
+    HumanDevice {
+        device_key: &'a TrustedProofKey,
+        action_payload: &'a [u8],
+        action_sig: &'a [u8],
+    },
+}
+
+impl<'a> PreparedEnvelopeSignatures<'a> {
+    fn push_requests_and_refusals<'b>(
+        &'b self,
+        requests: &mut Vec<SignatureVerificationRequest<'b>>,
+        refusals: &mut Vec<PccRefusal>,
+    ) where
+        'a: 'b,
+    {
+        match self {
+            Self::Warranted {
+                delegator_key,
+                warrant_payload,
+                warrant_sig,
+                delegation_payload,
+                delegation_sig,
+                agent_key,
+                action_payload,
+                action_sig,
+            } => {
+                // Deterministic order: warrant, delegation, action.
+                requests.push(SignatureVerificationRequest {
+                    algorithm: &delegator_key.algorithm,
+                    public_key: &delegator_key.public_key,
+                    payload: warrant_payload,
+                    signature: warrant_sig,
+                });
+                refusals.push(refusal(
+                    RefusalCode::AcwSignatureInvalid,
+                    "warrant.deviceSignatureBytes",
+                ));
+
+                requests.push(SignatureVerificationRequest {
+                    algorithm: &delegator_key.algorithm,
+                    public_key: &delegator_key.public_key,
+                    payload: delegation_payload,
+                    signature: delegation_sig,
+                });
+                refusals.push(refusal(
+                    RefusalCode::AcwDelegationRejected,
+                    "authorization.delegationBytes",
+                ));
+
+                requests.push(SignatureVerificationRequest {
+                    algorithm: &agent_key.algorithm,
+                    public_key: &agent_key.public_key,
+                    payload: action_payload,
+                    signature: action_sig,
+                });
+                refusals.push(refusal(
+                    RefusalCode::PccActionSignatureInvalid,
+                    "authorization.signature",
+                ));
+            }
+            Self::HumanDevice {
+                device_key,
+                action_payload,
+                action_sig,
+            } => {
+                requests.push(SignatureVerificationRequest {
+                    algorithm: &device_key.algorithm,
+                    public_key: &device_key.public_key,
+                    payload: action_payload,
+                    signature: action_sig,
+                });
+                refusals.push(refusal(
+                    RefusalCode::PccActionSignatureInvalid,
+                    "authorization.signature",
+                ));
+            }
+        }
+    }
+}
+
+fn prepare_envelope_cryptography<'a>(
+    envelope: &'a ProofEnvelope,
     evaluation_time: u64,
-    trust_anchors: &ProofTrustAnchors,
-) -> Result<(), PccRefusal> {
+    trust_anchors: &'a ProofTrustAnchors,
+) -> Result<PreparedEnvelopeSignatures<'a>, PccRefusal> {
     let header_repo = bytes_field(
         envelope,
         RecordKind::Header,
@@ -739,7 +857,7 @@ pub fn verify_envelope_cryptography(
             ));
         };
 
-        // 1. Verify warrant payload decoding, exact field bindings, and device signature.
+        // 1. Decode warrant payload and verify exact field bindings.
         let signed_acw_bytes =
             bytes_field(envelope, RecordKind::Warrant, 23, "warrant.signedAcwBytes")?;
         let device_signature_bytes = bytes_field(
@@ -762,19 +880,6 @@ pub fn verify_envelope_cryptography(
                 "warrant.deviceSignatureBytes",
             ));
         }
-        trust_anchors
-            .verify_signature(
-                &delegator_key.algorithm,
-                &delegator_key.public_key,
-                signed_acw_bytes,
-                device_signature_bytes,
-            )
-            .map_err(|_| {
-                refusal(
-                    RefusalCode::AcwSignatureInvalid,
-                    "warrant.deviceSignatureBytes",
-                )
-            })?;
 
         let warrant_agent_key_id = copy_key_id48(
             bytes_field(envelope, RecordKind::Warrant, 9, "warrant.agentKeyId")?,
@@ -866,7 +971,7 @@ pub fn verify_envelope_cryptography(
             return Err(refusal(RefusalCode::AcwMalformed, "warrant.signedAcwBytes"));
         }
 
-        // 2. Verify delegation StoredRecord, delegator signature, window, and agent key binding.
+        // 2. Decode delegation StoredRecord and verify window, scope, and agent key binding.
         let delegation_bytes = bytes_field(
             envelope,
             RecordKind::Authorization,
@@ -917,19 +1022,6 @@ pub fn verify_envelope_cryptography(
                 "authorization.delegationBytes",
             ));
         }
-        trust_anchors
-            .verify_signature(
-                &delegator_key.algorithm,
-                &delegator_key.public_key,
-                stored.payload,
-                stored.sig_bytes,
-            )
-            .map_err(|_| {
-                refusal(
-                    RefusalCode::AcwDelegationRejected,
-                    "authorization.delegationBytes",
-                )
-            })?;
         if delegation.delegator != delegator_key_id || delegation.agent_run != proposal_run {
             return Err(refusal(
                 RefusalCode::AcwDelegationMismatch,
@@ -966,16 +1058,25 @@ pub fn verify_envelope_cryptography(
             return Err(refusal(RefusalCode::AcwKeyMismatch, "warrant.agentKeyId"));
         }
 
-        // 3. Verify signed action using the delegated agent public key.
-        verify_action_signature_and_bindings(
+        // 3. Decode signed action and verify bindings against the delegated agent public key.
+        let action = prepare_action_signature_and_bindings(
             envelope,
             header_repo,
             &agent_key,
             Some(delegation_id),
             Some(proposal_run),
-            trust_anchors,
         )?;
-        Ok(())
+
+        Ok(PreparedEnvelopeSignatures::Warranted {
+            delegator_key,
+            warrant_payload: signed_acw_bytes,
+            warrant_sig: device_signature_bytes,
+            delegation_payload: stored.payload,
+            delegation_sig: stored.sig_bytes,
+            agent_key,
+            action_payload: action.signed_action_bytes,
+            action_sig: action.sig_bytes,
+        })
     } else {
         if !explicit_human_warrant_absence(envelope) {
             return Err(refusal(RefusalCode::AcwRequired, "warrant"));
@@ -996,15 +1097,74 @@ pub fn verify_envelope_cryptography(
                 "authorization.signerKeyId",
             ));
         };
-        verify_action_signature_and_bindings(
-            envelope,
-            header_repo,
+        let action =
+            prepare_action_signature_and_bindings(envelope, header_repo, device_key, None, None)?;
+        Ok(PreparedEnvelopeSignatures::HumanDevice {
             device_key,
-            None,
-            None,
-            trust_anchors,
-        )
+            action_payload: action.signed_action_bytes,
+            action_sig: action.sig_bytes,
+        })
     }
+}
+
+/// Cryptographically verifies the warrant, delegation, and signed-action
+/// signatures in `envelope` against `trust_anchors` at `evaluation_time`.
+///
+/// Always fails closed when `trust_anchors` is empty, when any signer key is
+/// untrusted, when any signature is missing or invalid, or when signed payload
+/// fields contradict the envelope records.
+pub fn verify_envelope_cryptography(
+    envelope: &ProofEnvelope,
+    evaluation_time: u64,
+    trust_anchors: &ProofTrustAnchors,
+) -> Result<(), PccRefusal> {
+    let prepared = prepare_envelope_cryptography(envelope, evaluation_time, trust_anchors)?;
+    let mut requests = Vec::with_capacity(3);
+    let mut refusals = Vec::with_capacity(3);
+    prepared.push_requests_and_refusals(&mut requests, &mut refusals);
+    let outcomes = trust_anchors.verify_signatures_batch(&requests);
+    for (index, refusal_err) in refusals.into_iter().enumerate() {
+        if !matches!(outcomes.get(index), Some(Ok(()))) {
+            return Err(refusal_err);
+        }
+    }
+    Ok(())
+}
+
+struct DeferredWitnessSignature {
+    error: crate::protected_proof::ProtectedEvidenceError,
+    algorithm: Vec<u8>,
+    public_key: Vec<u8>,
+    payload: Vec<u8>,
+    signature: Vec<u8>,
+}
+
+fn verify_deferred_witness_only(
+    deferred: &[DeferredWitnessSignature],
+    trust_anchors: &ProofTrustAnchors,
+) -> Result<(), PccRefusal> {
+    if deferred.is_empty() {
+        return Ok(());
+    }
+    let requests: Vec<SignatureVerificationRequest<'_>> = deferred
+        .iter()
+        .map(|entry| SignatureVerificationRequest {
+            algorithm: &entry.algorithm,
+            public_key: &entry.public_key,
+            payload: &entry.payload,
+            signature: &entry.signature,
+        })
+        .collect();
+    let outcomes = trust_anchors.verify_signatures_batch(&requests);
+    for (index, entry) in deferred.iter().enumerate() {
+        if !matches!(outcomes.get(index), Some(Ok(()))) {
+            return Err(refusal(
+                RefusalCode::PccWitnessMismatch,
+                entry.error.field(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Evaluates a canonical envelope with mandatory logical evaluation time and
@@ -1038,6 +1198,7 @@ pub fn evaluate_verified_with_objects(
         Ok(envelope) => envelope,
         Err(error) => return ProofVerdict::Refused(error),
     };
+    let deferred_witness_cell = std::sync::Mutex::new(Vec::<DeferredWitnessSignature>::new());
     let verdict = match envelope.version {
         ProofVersion::V1 => {
             evaluate_decoded_with_witness(&envelope, Some(evaluation_time), Some(objects), None)
@@ -1049,14 +1210,26 @@ pub fn evaluate_verified_with_objects(
                     "publication.evidenceDescriptor.trustAnchors",
                 ));
             };
-            let sig_cb = |alg: &[u8], pk: &[u8], payload: &[u8], sig: &[u8]| {
-                trust_anchors
-                    .verify_signature(alg, pk, payload, sig)
-                    .is_ok()
+            let collect_cb = |error: crate::protected_proof::ProtectedEvidenceError,
+                              alg: &[u8],
+                              pk: &[u8],
+                              payload: &[u8],
+                              sig: &[u8]| {
+                let mut guard = match deferred_witness_cell.lock() {
+                    Ok(g) => g,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                guard.push(DeferredWitnessSignature {
+                    error,
+                    algorithm: alg.to_vec(),
+                    public_key: pk.to_vec(),
+                    payload: payload.to_vec(),
+                    signature: sig.to_vec(),
+                });
             };
             let witness_verifiers =
                 crate::protected_proof::AwsLcWitnessVerifiers::new(witness_anchors)
-                    .with_signature_verifier(&sig_cb);
+                    .with_deferred_signature_collector(&collect_cb);
             let witness_context = witness_verifiers.context();
             evaluate_decoded_with_witness(
                 &envelope,
@@ -1066,21 +1239,90 @@ pub fn evaluate_verified_with_objects(
             )
         }
     };
+    let deferred_witness = match deferred_witness_cell.into_inner() {
+        Ok(vec) => vec,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+
     match verdict {
-        ProofVerdict::Refused(error) => ProofVerdict::Refused(error),
+        ProofVerdict::Refused(error) => {
+            // Preserve exact precedence: any deferred witness signature collected
+            // before `error` was reached would have failed first sequentially.
+            if let Err(sig_error) = verify_deferred_witness_only(&deferred_witness, trust_anchors) {
+                return ProofVerdict::Refused(sig_error);
+            }
+            ProofVerdict::Refused(error)
+        }
         ProofVerdict::Accepted(accepted) => {
-            if let Err(error) =
-                verify_envelope_cryptography(&envelope, evaluation_time, trust_anchors)
-            {
-                return ProofVerdict::Refused(error);
+            let prepared =
+                match prepare_envelope_cryptography(&envelope, evaluation_time, trust_anchors) {
+                    Ok(prepared) => prepared,
+                    Err(env_error) => {
+                        if let Err(sig_error) =
+                            verify_deferred_witness_only(&deferred_witness, trust_anchors)
+                        {
+                            return ProofVerdict::Refused(sig_error);
+                        }
+                        return ProofVerdict::Refused(env_error);
+                    }
+                };
+            let mut requests = Vec::with_capacity(deferred_witness.len().saturating_add(3));
+            let mut refusals = Vec::with_capacity(deferred_witness.len().saturating_add(3));
+            // Witness signatures precede envelope signatures in refusal order.
+            for entry in &deferred_witness {
+                requests.push(SignatureVerificationRequest {
+                    algorithm: &entry.algorithm,
+                    public_key: &entry.public_key,
+                    payload: &entry.payload,
+                    signature: &entry.signature,
+                });
+                refusals.push(refusal(
+                    RefusalCode::PccWitnessMismatch,
+                    entry.error.field(),
+                ));
+            }
+            prepared.push_requests_and_refusals(&mut requests, &mut refusals);
+            let outcomes = trust_anchors.verify_signatures_batch(&requests);
+            for (index, refusal_err) in refusals.into_iter().enumerate() {
+                if !matches!(outcomes.get(index), Some(Ok(()))) {
+                    return ProofVerdict::Refused(refusal_err);
+                }
             }
             ProofVerdict::Accepted(accepted)
         }
         ProofVerdict::Incomplete(incomplete) => {
-            if let Err(error) =
-                verify_envelope_cryptography(&envelope, evaluation_time, trust_anchors)
-            {
-                return ProofVerdict::Refused(error);
+            let prepared =
+                match prepare_envelope_cryptography(&envelope, evaluation_time, trust_anchors) {
+                    Ok(prepared) => prepared,
+                    Err(env_error) => {
+                        if let Err(sig_error) =
+                            verify_deferred_witness_only(&deferred_witness, trust_anchors)
+                        {
+                            return ProofVerdict::Refused(sig_error);
+                        }
+                        return ProofVerdict::Refused(env_error);
+                    }
+                };
+            let mut requests = Vec::with_capacity(deferred_witness.len().saturating_add(3));
+            let mut refusals = Vec::with_capacity(deferred_witness.len().saturating_add(3));
+            for entry in &deferred_witness {
+                requests.push(SignatureVerificationRequest {
+                    algorithm: &entry.algorithm,
+                    public_key: &entry.public_key,
+                    payload: &entry.payload,
+                    signature: &entry.signature,
+                });
+                refusals.push(refusal(
+                    RefusalCode::PccWitnessMismatch,
+                    entry.error.field(),
+                ));
+            }
+            prepared.push_requests_and_refusals(&mut requests, &mut refusals);
+            let outcomes = trust_anchors.verify_signatures_batch(&requests);
+            for (index, refusal_err) in refusals.into_iter().enumerate() {
+                if !matches!(outcomes.get(index), Some(Ok(()))) {
+                    return ProofVerdict::Refused(refusal_err);
+                }
             }
             ProofVerdict::Incomplete(incomplete)
         }
