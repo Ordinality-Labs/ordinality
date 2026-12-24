@@ -49,6 +49,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".github/workflows/ruleset-drift.yml": ("test_required_checks",),
     ".github/workflows/repro.yml": (
+        "test_repro_paths",
         "test_workflow_cache_keys",
         "test_workflow_concurrency",
     ),
@@ -68,7 +69,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     ),
     ".githooks/pre-push": ("test_githooks", "test_naming_guard"),
     "scripts/ci-scope.sh": ("test_ci_scope", "test_githooks", "test_naming_guard"),
-    "scripts/ci-scope-graph.py": ("test_ci_scope",),
+    "scripts/ci-scope-graph.py": ("test_ci_scope", "test_repro_paths"),
     "scripts/sccache-probe.sh": ("test_ci_runner",),
     "scripts/cargo-env.sh": ("test_cargo_env_windows_linker", "test_githooks"),
     "scripts/check.sh": (
@@ -99,7 +100,7 @@ EXACT_PATH_MODULES: dict[str, tuple[str, ...]] = {
     "actions/compare-repro-records/action.yml": ("test_workflow_cache_keys",),
     "actions/sign/action.yml": ("test_workflow_cache_keys",),
     "actions/verify-proof/action.yml": ("test_workflow_cache_keys",),
-    "Cargo.toml": ("test_ci_scope", "test_stitch_snapshot"),
+    "Cargo.toml": ("test_ci_scope", "test_repro_paths", "test_stitch_snapshot"),
     "AGENTS.md": ("test_stitch_snapshot",),
     "scripts/automation/pr_brief.py": ("test_preflight",),
     "scripts/automation/review_check.py": ("test_preflight",),
@@ -153,6 +154,9 @@ def select_modules_for_paths(
                 if path.startswith(prefix):
                     mapped = modules
                     break
+
+        if mapped is None and path.startswith("crates/") and path.endswith("/Cargo.toml"):
+            mapped = ("test_ci_scope", "test_repro_paths")
 
         if mapped is None and path.startswith("scripts/automation/"):
             rel = path[len("scripts/automation/") :]
