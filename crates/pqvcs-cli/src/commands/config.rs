@@ -25,6 +25,7 @@ use crate::prefs::{
 };
 use crate::repo::{
     bad, parse_bool_setting, parse_hook_command, parse_size, Config, LockMode, Repo,
+    DEFAULT_AUTO_PACK_LOOSE_BYTES, DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
     DEFAULT_GIT_PROVENANCE_TRAILERS, DEFAULT_MAX_NEW_FILE_SIZE,
 };
 
@@ -158,9 +159,11 @@ enum ConfigKey {
     GitPreCommitHook,
     GitHooks,
     GitPrePushHook,
+    AutoPackLooseObjects,
+    AutoPackLooseBytes,
 }
 
-const ALL_STORAGE_KEYS: [ConfigKey; 14] = [
+const ALL_STORAGE_KEYS: [ConfigKey; 16] = [
     ConfigKey::Format,
     ConfigKey::Repository,
     ConfigKey::Hash,
@@ -175,6 +178,8 @@ const ALL_STORAGE_KEYS: [ConfigKey; 14] = [
     ConfigKey::GitPreCommitHook,
     ConfigKey::GitHooks,
     ConfigKey::GitPrePushHook,
+    ConfigKey::AutoPackLooseObjects,
+    ConfigKey::AutoPackLooseBytes,
 ];
 
 impl ConfigKey {
@@ -194,6 +199,8 @@ impl ConfigKey {
             "git_pre_commit_hook" => Some(Self::GitPreCommitHook),
             "git_hooks" => Some(Self::GitHooks),
             "git_pre_push_hook" => Some(Self::GitPrePushHook),
+            "auto_pack_loose_objects" => Some(Self::AutoPackLooseObjects),
+            "auto_pack_loose_bytes" => Some(Self::AutoPackLooseBytes),
             _ => None,
         }
     }
@@ -214,6 +221,8 @@ impl ConfigKey {
             Self::GitPreCommitHook => "git_pre_commit_hook",
             Self::GitHooks => "git_hooks",
             Self::GitPrePushHook => "git_pre_push_hook",
+            Self::AutoPackLooseObjects => "auto_pack_loose_objects",
+            Self::AutoPackLooseBytes => "auto_pack_loose_bytes",
         }
     }
 
@@ -228,6 +237,8 @@ impl ConfigKey {
                 | Self::GitPreCommitHook
                 | Self::GitHooks
                 | Self::GitPrePushHook
+                | Self::AutoPackLooseObjects
+                | Self::AutoPackLooseBytes
         )
     }
 
@@ -254,7 +265,9 @@ impl ConfigKey {
             | Self::AllowTrackedPreSaveHook
             | Self::GitPreCommitHook
             | Self::GitHooks
-            | Self::GitPrePushHook => None,
+            | Self::GitPrePushHook
+            | Self::AutoPackLooseObjects
+            | Self::AutoPackLooseBytes => None,
         }
     }
 
@@ -274,6 +287,8 @@ impl ConfigKey {
             Self::GitPreCommitHook => config.git_pre_commit_hook.to_string(),
             Self::GitHooks => config.git_hooks.to_string(),
             Self::GitPrePushHook => config.git_pre_push_hook.to_string(),
+            Self::AutoPackLooseObjects => config.auto_pack_loose_objects.to_string(),
+            Self::AutoPackLooseBytes => config.auto_pack_loose_bytes.to_string(),
         }
     }
 
@@ -295,6 +310,8 @@ impl ConfigKey {
             Self::GitPreCommitHook => obj.field_bool(field, config.git_pre_commit_hook),
             Self::GitHooks => obj.field_bool(field, config.git_hooks),
             Self::GitPrePushHook => obj.field_bool(field, config.git_pre_push_hook),
+            Self::AutoPackLooseObjects => obj.field_u64(field, config.auto_pack_loose_objects),
+            Self::AutoPackLooseBytes => obj.field_u64(field, config.auto_pack_loose_bytes),
         }
     }
 }
@@ -523,6 +540,8 @@ enum ParsedUpdate {
     GitPreCommitHook(bool),
     GitHooks(bool),
     GitPrePushHook(bool),
+    AutoPackLooseObjects(u64),
+    AutoPackLooseBytes(u64),
 }
 
 fn validate_pref_value(
@@ -607,6 +626,12 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::GitPrePushHook => ParsedUpdate::GitPrePushHook(
                 parse_bool_setting(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
             ),
+            ConfigKey::AutoPackLooseObjects => ParsedUpdate::AutoPackLooseObjects(
+                parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
+            ConfigKey::AutoPackLooseBytes => ParsedUpdate::AutoPackLooseBytes(
+                parse_size(&args.value).ok_or_else(|| bad(key.as_str(), &args.value))?,
+            ),
             _ => {
                 return Err(CliError::ConfigImmutable {
                     key: key.as_str(),
@@ -630,6 +655,8 @@ fn set(args: &ConfigSetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ParsedUpdate::GitPreCommitHook(enabled) => updated.git_pre_commit_hook = enabled,
             ParsedUpdate::GitHooks(enabled) => updated.git_hooks = enabled,
             ParsedUpdate::GitPrePushHook(enabled) => updated.git_pre_push_hook = enabled,
+            ParsedUpdate::AutoPackLooseObjects(count) => updated.auto_pack_loose_objects = count,
+            ParsedUpdate::AutoPackLooseBytes(bytes) => updated.auto_pack_loose_bytes = bytes,
         }
         repo.write_config(updated)?;
 
@@ -725,6 +752,12 @@ fn unset(args: &ConfigUnsetArgs, ctx: &RunContext) -> Result<(), CliError> {
             ConfigKey::GitPreCommitHook => updated.git_pre_commit_hook = false,
             ConfigKey::GitHooks => updated.git_hooks = false,
             ConfigKey::GitPrePushHook => updated.git_pre_push_hook = false,
+            ConfigKey::AutoPackLooseObjects => {
+                updated.auto_pack_loose_objects = DEFAULT_AUTO_PACK_LOOSE_OBJECTS;
+            }
+            ConfigKey::AutoPackLooseBytes => {
+                updated.auto_pack_loose_bytes = DEFAULT_AUTO_PACK_LOOSE_BYTES;
+            }
             _ => {}
         }
         repo.write_config(updated)?;

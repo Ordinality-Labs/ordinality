@@ -213,7 +213,7 @@ fn save_with_terminal(
         &batch,
         Some(&mut bridge),
     )?;
-    let proof_path = if signer.is_agent() {
+    let (proof_path, preserve_loose) = if signer.is_agent() {
         let resolved = signer.resolve()?;
         let intent = message.as_deref().unwrap_or("").as_bytes();
         let snapshot = proof::capture_scan_with_store(
@@ -235,11 +235,10 @@ fn save_with_terminal(
             proof::ProofSnapshotError::Cli(error) => error,
             error => CliError::Proof(error.to_string()),
         })?;
-        Some(create_agent_proof(
-            &repo, &batch, resolved, key_store, &snapshot,
-        )?)
+        let (path, warrant_id) = create_agent_proof(&repo, &batch, resolved, key_store, &snapshot)?;
+        (Some(path), Some(warrant_id))
     } else {
-        None
+        (None, None)
     };
     print_snapshot_warnings(&scan.report);
 
@@ -348,7 +347,11 @@ fn save_with_terminal(
         .map_err(|source| CliError::RecordedThenFailed {
             op: id_prefix(&op),
             source: Box::new(source),
-        })
+        })?;
+    if let Err(err) = super::auto_pack::maybe_auto_pack(&repo, preserve_loose.as_ref()) {
+        eprintln!("ord: warning: automatic packfile compaction skipped: {err}");
+    }
+    Ok(())
 }
 
 struct TreeDiffSummary {
@@ -420,7 +423,7 @@ fn create_agent_proof(
     signer: &crate::keys::Signer,
     key_store: &KeyStore,
     snapshot: &proof::ProofSnapshot,
-) -> Result<PathBuf, CliError> {
+) -> Result<(PathBuf, ObjectId), CliError> {
     let crate::keys::Signer::Agent {
         key: agent_key,
         delegation,
@@ -544,7 +547,7 @@ fn create_agent_proof(
     // Stage the validated device-signed ACW in the caller's store/batch before
     // the save commits its reference in the agent authorization evidence.
     store.put(&signed_warrant.payload)?;
-    Ok(repo.store().object_path(&warrant_object))
+    Ok((repo.store().object_path(&warrant_object), warrant_object))
 }
 
 /// Result of recording a save commit shared by `ord save` and `ord proof create`.

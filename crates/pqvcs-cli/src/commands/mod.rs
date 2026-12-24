@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod apply;
+pub(crate) mod auto_pack;
 pub(crate) mod bugreport;
 pub(crate) mod config;
 pub mod diff;
