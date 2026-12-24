@@ -58,6 +58,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use pqvcs_cli_core::keys::{
+    signer_with_credentials, AgentCredentials, LazySigner, Signer, SignerProvider,
+};
+use pqvcs_cli_git::git::binary::{override_executable, GitExecutableGuard};
 use pqvcs_kernel::encoding::Canonical;
 use pqvcs_kernel::hash::ObjectId;
 use pqvcs_kernel::history::{Change, View};
@@ -68,11 +72,9 @@ use pqvcs_keystore::KeyStore;
 
 pub use crate::bridge_context::BridgeContext;
 use crate::error::CliError;
-use crate::git::binary::GitExecutableGuard;
 use crate::git::import::ImportSummary;
 use crate::git::mapping::{self, Mapping};
 use crate::git::sync::ExportSummary;
-use crate::keys::{AgentCredentials, LazySigner, Signer, SignerProvider};
 use crate::ops::OpIndex;
 pub(crate) use crate::ops::{open_index_read_only, open_index_write};
 use crate::repo::Repo;
@@ -317,7 +319,7 @@ impl RunContext {
     /// credentials when configured, falling back to process environment
     /// variables otherwise.
     pub fn signer(&self, repo: &Repo, key_store: &KeyStore, now: u64) -> Result<Signer, CliError> {
-        crate::keys::signer_with_credentials(repo, key_store, now, self.agent_credentials.as_ref())
+        signer_with_credentials(repo, key_store, now, self.agent_credentials.as_ref())
     }
 
     /// Attaches an explicit Git executable path override, bypassing `ORD_GIT`
@@ -335,9 +337,7 @@ impl RunContext {
     /// Installs a thread-local Git executable override guard for this context's
     /// [`Self::git_executable`], returning `None` when no override is configured.
     pub fn scope_git_executable(&self) -> Option<GitExecutableGuard> {
-        self.git_executable
-            .clone()
-            .map(crate::git::binary::override_executable)
+        self.git_executable.clone().map(override_executable)
     }
 }
 

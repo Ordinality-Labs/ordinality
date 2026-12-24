@@ -6,6 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use clap::Args;
+use pqvcs_cli_git::git::lfs;
 use pqvcs_kernel::chunk::{open_file, read_file};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::git::{GitId, HeadState};
@@ -26,7 +27,7 @@ use crate::git::binary::Git;
 use crate::git::config::{self, FoundGitConfig, GitConfig};
 use crate::git::convert::{self, Cleaned};
 use crate::git::refs::{self, GitState};
-use crate::git::{index, lfs, submodule, MAX_EXPORT_MARKER_BYTES};
+use crate::git::{index, submodule, MAX_EXPORT_MARKER_BYTES};
 use crate::helpers::{load_view, write_warning};
 use crate::ops::OpIndex;
 use crate::repo::{LockMode, Repo};
