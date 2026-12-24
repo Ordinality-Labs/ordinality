@@ -44,6 +44,8 @@ fn sample() -> Config {
         git_hooks: false,
         git_pre_push_hook: false,
         hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_SECONDS,
+        auto_pack_loose_objects: DEFAULT_AUTO_PACK_LOOSE_OBJECTS,
+        auto_pack_loose_bytes: DEFAULT_AUTO_PACK_LOOSE_BYTES,
     }
 }
 
