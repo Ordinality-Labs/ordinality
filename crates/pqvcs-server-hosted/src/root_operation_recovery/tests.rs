@@ -1,6 +1,7 @@
 use super::*;
+use pqvcs_server_foundation::rec_codec::{put_b, put_n, put_u64};
 use pqvcs_server_foundation::storage::{FenceToken, StorageFs, StorageObjectMetadata};
-use pqvcs_server_identity::sign::VerifiedPackageParts;
+use pqvcs_server_identity::sign::{Remaining, VerifiedPackageParts};
 use pqvcs_server_identity::strict_cert_fixtures::{decode_vector, VECTOR_Q0};
 
 // Replaying an idle result must only read and sync the stored record.
