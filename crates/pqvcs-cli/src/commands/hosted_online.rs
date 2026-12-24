@@ -32,7 +32,7 @@ const ARCHIVE_OBJECT_KIND_PROOF: u64 = 1;
 
 /// Arguments for `ord hosted policy-pull`.
 #[derive(Debug, Args)]
-pub struct PolicyPullArgs {
+pub(crate) struct PolicyPullArgs {
     /// Path to a `pqvcs/hosted-client-credentials/v1` mTLS credentials file.
     #[arg(long)]
     pub credentials: Option<PathBuf>,
@@ -49,7 +49,7 @@ pub struct PolicyPullArgs {
 
 /// Arguments for `ord hosted proof-push`.
 #[derive(Debug, Args)]
-pub struct ProofPushArgs {
+pub(crate) struct ProofPushArgs {
     /// Path to the `.ocp` change proof bundle to push for evidence retention.
     pub proof: PathBuf,
     /// Path to a `pqvcs/hosted-client-credentials/v1` mTLS credentials file.
@@ -65,7 +65,7 @@ pub struct ProofPushArgs {
 
 /// Arguments for `ord hosted sync-status`.
 #[derive(Debug, Args)]
-pub struct SyncStatusArgs {
+pub(crate) struct SyncStatusArgs {
     /// Path to a `pqvcs/hosted-client-credentials/v1` mTLS credentials file.
     #[arg(long)]
     pub credentials: Option<PathBuf>,
@@ -162,7 +162,11 @@ fn transport_error(error: TransportError) -> CliError {
 }
 
 /// Executes `ord hosted policy-pull`.
-pub fn policy_pull(repo: &Repo, args: &PolicyPullArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn policy_pull(
+    repo: &Repo,
+    args: &PolicyPullArgs,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
     let mut pin = read_pin(repo)?;
     let client = build_hosted_client(
         repo,
@@ -267,7 +271,11 @@ fn proof_file_name(path: &Path) -> String {
 }
 
 /// Executes `ord hosted proof-push`.
-pub fn proof_push(repo: &Repo, args: &ProofPushArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn proof_push(
+    repo: &Repo,
+    args: &ProofPushArgs,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
     let pin = read_pin(repo)?;
     let client = build_hosted_client(
         repo,
@@ -334,7 +342,11 @@ pub fn proof_push(repo: &Repo, args: &ProofPushArgs, ctx: &RunContext) -> Result
 }
 
 /// Executes `ord hosted sync-status`.
-pub fn sync_status(repo: &Repo, args: &SyncStatusArgs, ctx: &RunContext) -> Result<(), CliError> {
+pub(crate) fn sync_status(
+    repo: &Repo,
+    args: &SyncStatusArgs,
+    ctx: &RunContext,
+) -> Result<(), CliError> {
     let pin = read_pin(repo)?;
     let client = build_hosted_client(
         repo,

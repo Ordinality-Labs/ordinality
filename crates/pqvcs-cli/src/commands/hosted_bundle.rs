@@ -27,7 +27,7 @@ const TRANSPORT_PROFILE_SCHEMA: &str = "pqvcs/hosted-transport-profile/v1";
 /// Optional inline enrollment input for `ord hosted preview`, mutually exclusive
 /// with `--from-bundle`.
 #[derive(Debug, Args)]
-pub struct OptionalPreviewEnrollmentArgs {
+pub(crate) struct OptionalPreviewEnrollmentArgs {
     /// Hexadecimal 16-byte hosted team identifier.
     #[arg(
         long,
@@ -137,7 +137,7 @@ impl OptionalPreviewEnrollmentArgs {
 /// Optional inline enrollment input for `ord hosted enroll`, mutually exclusive
 /// with `--from-preview` and `--from-bundle`.
 #[derive(Debug, Args)]
-pub struct OptionalEnrollmentArgs {
+pub(crate) struct OptionalEnrollmentArgs {
     /// Hexadecimal 16-byte hosted team identifier.
     #[arg(
         long,

@@ -31,9 +31,9 @@ use pqvcs_wire::hosted_policy::{
 use pqvcs_wire::wire::{PROFILE_DEFAULT_ID, PROFILE_STRICT_ID};
 
 use super::hosted_bundle::{load_and_verify_bundle, write_transport_profile};
-pub use super::hosted_bundle::{OptionalEnrollmentArgs, OptionalPreviewEnrollmentArgs};
+pub(crate) use super::hosted_bundle::{OptionalEnrollmentArgs, OptionalPreviewEnrollmentArgs};
 #[cfg(feature = "hosted-client")]
-pub use super::hosted_online::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
+pub(crate) use super::hosted_online::{PolicyPullArgs, ProofPushArgs, SyncStatusArgs};
 use super::RunContext;
 use crate::error::CliError;
 use crate::json::{self, Json};
