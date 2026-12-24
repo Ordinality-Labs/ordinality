@@ -522,6 +522,18 @@ class WorkflowCacheKeysTest(unittest.TestCase):
             '-TestListJson "$env:RUNNER_TEMP\\windows-nextest-list.json"',
             windows_shard,
         )
+        self.assertIn(
+            '-JunitOutput "$env:RUNNER_TEMP\\windows-shard-${{ matrix.shard }}-junit.xml"',
+            windows_shard,
+        )
+        self.assertIn(
+            "name: windows-shard-junit-${{ matrix.shard }}",
+            windows_shard,
+        )
+        self.assertIn(
+            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
+            windows_shard,
+        )
 
     def test_codeql_prunes_rust_target_cache_and_hashes_prune_script(self) -> None:
         codeql_path = ROOT / ".github" / "workflows" / "codeql.yml"
