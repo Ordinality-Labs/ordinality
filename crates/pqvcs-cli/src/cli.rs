@@ -64,7 +64,10 @@ use pqvcs_cli_core::helpers;
 const CLI_AFTER_HELP: &str = "\
 Additional help topics:
   ord help revsets     Complete revset syntax, operators, and all 17 functions
-  ord help templates   Complete log template placeholders, escapes, and styling rules";
+  ord help templates   Complete log template placeholders, escapes, and styling rules
+
+Experimental preview commands (hidden from the default list):
+  Run `ord hosted --help` (local-only offline pins/policies; no remote server) or `ord rehearse --help` (unstable candidate rehearsal preview) to opt in.";
 
 const REVSETS_HELP: &str = "\
 Ordinality Revset Syntax Guide
@@ -307,7 +310,7 @@ enum Command {
     /// Manage local-only enrollment pins, signed policies, and sync gates (no remote server).
     ///
     /// These subcommands manage local pins and policy state and never contact a remote host.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Hosted(Box<HostedCommand>),
     /// Set up, sync, fetch, push, or inspect commit mappings for a colocated Git repository.
     #[command(subcommand)]
@@ -329,7 +332,7 @@ enum Command {
     #[command(subcommand)]
     Key(KeyCommand),
     /// Rehearse integrating several candidates without changing anything.
-    #[command(subcommand)]
+    #[command(subcommand, hide = true)]
     Rehearse(RehearseCommand),
     /// Generate shell completion scripts for bash, zsh, fish, or powershell.
     Completions(CompletionsArgs),
@@ -737,6 +740,11 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
     Ok(out)
 }
 
+fn write_cli_error(e: &CliError) {
+    let rendered = e.diagnostic().render_terminal();
+    helpers::write_error(rendered.strip_prefix("ord: ").unwrap_or(&rendered));
+}
+
 fn finish_exit(
     result: Result<(), CliError>,
     json_cmd: Option<&'static str>,
@@ -758,13 +766,13 @@ fn finish_exit(
             }
             let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
             if is_proof_verify && matches!(e, CliError::Io { .. }) {
-                helpers::write_error(&e.to_string());
+                write_cli_error(&e);
                 return ExitCode::from(74);
             }
             if let Some(command) = json_cmd {
                 eprintln!("{}", crate::json::error(command, &e).trim_end());
             } else {
-                helpers::write_error(&e.to_string());
+                write_cli_error(&e);
             }
             ExitCode::FAILURE
         }
@@ -808,7 +816,7 @@ pub fn run_binary() -> ExitCode {
         Err(e) => {
             let stderr_color = Presentation::resolve_stderr_color(early_color, early_json);
             let _stderr_guard = helpers::set_stderr_color_guard(stderr_color);
-            helpers::write_error(&e.to_string());
+            write_cli_error(&e);
             return ExitCode::FAILURE;
         }
     };
