@@ -10,7 +10,8 @@ use std::path::PathBuf;
 
 use crate::error::ToolError;
 use crate::output;
-pub use pqvcs_kernel::json::{IoSink, Json, JsonArray, JsonObject, JsonSink, JsonWriter};
+pub use pqvcs_kernel::json::Json;
+pub(crate) use pqvcs_kernel::json::{IoSink, JsonObject, JsonSink, JsonWriter};
 
 /// The JSON envelope version. Additive fields do not change it; a breaking
 /// change needs a new value.
@@ -59,30 +60,10 @@ pub fn success(command: &str, data: Json) -> String {
     pqvcs_kernel::json::success_envelope(SCHEMA, command, data)
 }
 
-/// One success envelope, terminated by a newline, streamed directly into a
-/// pre-sized buffer without materializing a [`Json`] DOM tree.
-pub fn success_stream(
-    command: &str,
-    capacity: usize,
-    write_data: impl FnOnce(&mut JsonWriter),
-) -> String {
-    pqvcs_kernel::json::success_envelope_stream(SCHEMA, command, capacity, write_data)
-}
-
-/// Fallible counterpart to [`success_stream`] for commands whose payload
-/// emission may fail mid-stream.
-pub fn try_success_stream<E>(
-    command: &str,
-    capacity: usize,
-    write_data: impl FnOnce(&mut JsonWriter) -> Result<(), E>,
-) -> Result<String, E> {
-    pqvcs_kernel::json::try_success_envelope_stream(SCHEMA, command, capacity, write_data)
-}
-
 /// Streams one minified, newline-terminated success envelope directly into
 /// locked buffered standard output without materializing an intermediate
 /// [`String`] or [`Json`] DOM tree.
-pub fn write_success_stream(
+pub(crate) fn write_success_stream(
     command: &str,
     write_data: impl FnOnce(&mut JsonWriter<IoSink<io::StdoutLock<'_>>>),
 ) -> Result<(), ToolError> {
@@ -97,7 +78,7 @@ pub fn write_success_stream(
 
 /// One runtime-error envelope, terminated by a newline, streamed directly into
 /// a pre-sized buffer without building [`Json::Object`] wrappers.
-pub fn error_stream(
+fn error_stream(
     command: &str,
     kind: &str,
     message: &str,
@@ -171,7 +152,7 @@ mod tests {
             dom,
             "{\"schema\":\"ordinality.sign.v1\",\"command\":\"version\",\"ok\":true,\"data\":{\"product\":\"pqvcs-sign\"}}\n"
         );
-        let streamed = success_stream("version", 128, |w| {
+        let streamed = pqvcs_kernel::json::success_envelope_stream(SCHEMA, "version", 128, |w| {
             w.object(|obj| {
                 obj.field_str("product", "pqvcs-sign");
             });

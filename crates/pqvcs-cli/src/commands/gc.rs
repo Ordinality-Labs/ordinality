@@ -759,6 +759,7 @@ pub fn write_summary_json<S: json::JsonSink>(w: &mut json::JsonWriter<S>, summar
             summary.unreachable_bytes_removed,
         );
         obj.field_u64("temp_files_removed", summary.temp_files_removed);
+        obj.field_u64("temp_dirs_removed", summary.temp_dirs_removed);
         obj.field_u64("temp_bytes_removed", summary.temp_bytes_removed);
         obj.field_u64(
             "discarded_sidecars_removed",
@@ -772,6 +773,25 @@ pub fn write_summary_json<S: json::JsonSink>(w: &mut json::JsonWriter<S>, summar
         obj.field_u64("metadata_bytes_after", summary.metadata_bytes_after);
         obj.field_u64("metadata_files_before", summary.metadata_files_before);
         obj.field_u64("metadata_files_after", summary.metadata_files_after);
+        obj.field_bool("guard_blocked", summary.guard_blocked);
+        obj.field_array("blocking_orphans", |arr| {
+            for item in &summary.blocking_orphans {
+                arr.object(|o| {
+                    o.field_str("class", item.class.as_str());
+                    o.field_str("id", &item.id);
+                    o.field_str("summary", &item.summary);
+                    o.field_bool("reachable_elsewhere", item.reachable_elsewhere);
+                    o.field_array("reachability_locations", |locs| {
+                        for loc in &item.reachability_locations {
+                            locs.str(loc);
+                        }
+                    });
+                    o.field_str("recovery_command", &item.recovery_command);
+                    o.field_bool("blocks_gc", item.blocks_gc);
+                });
+            }
+        });
+        obj.field_opt_str("rescued_revision", summary.rescued_revision.as_deref());
     });
 }
 
