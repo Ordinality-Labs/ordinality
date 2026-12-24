@@ -402,3 +402,164 @@ fn batch_directory_sync_failure_marks_all_dir_files_uncertain() {
         fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+#[test]
+fn batch_sign_large_files_last_preserves_input_order_and_cleans_up() {
+    let dir =
+        std::env::temp_dir().join(format!("pqvcs-sign-batch-lpt-order-{}", std::process::id()));
+    let out_dir = dir.join("sigs");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let (key, _) = KeyPair::generate_exportable(Profile::Default).unwrap();
+    let specs: [(&str, usize); 6] = [
+        ("01-small.bin", 64),
+        ("02-small.bin", 128),
+        ("03-small.bin", 64),
+        ("04-medium.bin", 8 * 1024),
+        ("05-large.bin", 128 * 1024),
+        ("06-largest.bin", 256 * 1024),
+    ];
+    let mut files = Vec::new();
+    let mut sizes = Vec::new();
+    for (idx, (name, len)) in specs.iter().enumerate() {
+        let path = dir.join(name);
+        fs::write(&path, vec![u8::try_from(idx).unwrap(); *len]).unwrap();
+        files.push(path);
+        sizes.push(u64::try_from(*len).unwrap());
+    }
+
+    let sign_args = SignArgs {
+        files: files.clone(),
+        out_dir: Some(out_dir.clone()),
+        ..args(false)
+    };
+    let plans = plan(&sign_args, &sizes).unwrap();
+    assert_eq!(
+        plans.iter().map(|bp| bp.size).collect::<Vec<_>>(),
+        sizes,
+        "BatchPlan must record each file's size"
+    );
+
+    let key_id_hex = hex::encode(key.key_id().as_bytes());
+    let mut out = BatchOut::default();
+    let mut signed = Vec::new();
+    let mut signatures = Vec::new();
+    let mut json_files = Vec::new();
+    sign_batch(
+        &plans,
+        &key,
+        &sign_args,
+        OutputMode::Json,
+        &key_id_hex,
+        &mut out,
+        &mut signed,
+        &mut signatures,
+        &mut json_files,
+    )
+    .unwrap();
+
+    let expected_inputs: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+    assert_eq!(signed, expected_inputs);
+    assert_eq!(signatures.len(), files.len());
+    assert_eq!(json_files.len(), files.len());
+
+    let pins = [key.key_id()];
+    for (input, sig_path) in files.iter().zip(&signatures) {
+        let file_name = input.file_name().unwrap();
+        let mut expected_sig_name = OsString::from(file_name);
+        expected_sig_name.push(SIGNATURE_SUFFIX);
+        assert_eq!(*sig_path, out_dir.join(&expected_sig_name).as_path());
+        let sig_bytes = read_signature_file(&mut open_regular_file(sig_path).unwrap()).unwrap();
+        let expected_name = name_bytes(file_name);
+        let opts = VerifyOptions {
+            pins: &pins,
+            profile: None,
+            digest_pin: None,
+            expected_name: &expected_name,
+            expected_repo: None,
+            expected_revision: None,
+            expected_tag: None,
+            expected_run: None,
+        };
+        verify_artifact(
+            &sig_bytes,
+            &mut BufReader::new(open_regular_file(input).unwrap()),
+            &opts,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        fs::read_dir(&out_dir).unwrap().count(),
+        files.len(),
+        "no temporary files left in out_dir"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn batch_sign_large_files_last_mid_failure_reports_order_and_cleans_temps() {
+    let dir = std::env::temp_dir().join(format!(
+        "pqvcs-sign-batch-lpt-midfail-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let (_key, secret) = KeyPair::generate_exportable(Profile::Strict).unwrap();
+    let secret_text = secret.to_text().unwrap().as_str().to_owned();
+    let a = dir.join("01-small-a.bin");
+    let b = dir.join("02-fail-b");
+    let c = dir.join("03-small-c.bin");
+    let d = dir.join("04-large-d.bin");
+    fs::write(&a, b"alpha").unwrap();
+    std::os::unix::fs::symlink("/proc/sys/kernel/random/uuid", &b).unwrap();
+    fs::write(&c, b"charlie").unwrap();
+    fs::write(&d, vec![0x42u8; 256 * 1024]).unwrap();
+
+    let sign_args = SignArgs {
+        files: vec![a.clone(), b.clone(), c.clone(), d.clone()],
+        ..args(false)
+    };
+    let err = sign_with_env_and_mode(
+        &sign_args,
+        |name| (name == crate::keys::SIGNING_KEY_VAR).then(|| OsString::from(&secret_text)),
+        OutputMode::Json,
+    )
+    .unwrap_err();
+    match err {
+        ToolError::BatchSign {
+            failed,
+            source,
+            signed,
+            uncertain,
+            not_signed,
+        } => {
+            assert_eq!(failed, b);
+            assert!(
+                matches!(*source, ToolError::Verify(ArtifactError::DigestMismatch)),
+                "{source:?}"
+            );
+            assert_eq!(signed, vec![a.clone()]);
+            assert!(uncertain.is_empty(), "{uncertain:?}");
+            assert_eq!(not_signed, vec![b.clone(), c.clone(), d.clone()]);
+        }
+        other => panic!("{other:?}"),
+    }
+
+    assert!(dir.join("01-small-a.bin.pqsig").is_file());
+    assert!(!dir.join("02-fail-b.pqsig").exists());
+    assert!(!dir.join("03-small-c.bin.pqsig").exists());
+    assert!(!dir.join("04-large-d.bin.pqsig").exists());
+    let left: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        left.len(),
+        5,
+        "only the 4 inputs and 01-small-a.bin.pqsig should remain (no .tmp-* files): {left:?}"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}

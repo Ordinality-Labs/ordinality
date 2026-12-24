@@ -5,9 +5,11 @@
 //! the files, parses the flags and prints. Text from a Signature_File is
 //! shown through [`escape`] (Requirement 10.3).
 
+use std::cmp::Reverse;
 use std::ffi::OsString;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clap::Args;
 use pqvcs_kernel::artifact::{
@@ -31,7 +33,7 @@ const MAX_KEY_FILE_LEN: usize = 64 * 1024;
 /// Read cap for `--key-file`: one byte over [`MAX_KEY_FILE_LEN`].
 const KEY_FILE_READ_CAP: u64 = 65_537;
 /// Minimum number of files in a batch before spawning scoped worker threads.
-const PARALLEL_BATCH_THRESHOLD: usize = 4;
+const PARALLEL_BATCH_THRESHOLD: usize = 2;
 
 /// Flags for `pqvcs-sign verify`.
 #[derive(Debug, Args)]
@@ -336,6 +338,67 @@ fn verify_batch_chunk(
     }
 }
 
+/// Best-effort regular-file size hint for LPT batch scheduling.
+///
+/// Uses [`std::fs::symlink_metadata`] so symlinks are never followed during
+/// scheduling; missing, non-regular, or unreadable paths fall back to `0` so
+/// [`open_regular_file`] remains the authoritative check.
+fn size_hint(path: &Path) -> u64 {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map_or(0, |meta| meta.len())
+}
+
+/// Returns original item indices ordered by descending size (Longest Processing
+/// Time first), breaking ties by ascending original index.
+pub(crate) fn lpt_order(sizes: impl IntoIterator<Item = u64>) -> Vec<usize> {
+    let mut indexed: Vec<(usize, u64)> = sizes.into_iter().enumerate().collect();
+    indexed.sort_by_key(|&(idx, size)| (Reverse(size), idx));
+    indexed.into_iter().map(|(idx, _)| idx).collect()
+}
+
+fn verify_batch_worker(
+    verifier: &ArtifactVerifier,
+    files: &[PathBuf],
+    order: &[usize],
+    next: &AtomicUsize,
+    pins: &[KeyId],
+    args: &VerifyArgs,
+) -> Vec<(usize, FileVerifyOutcome)> {
+    let mut results = Vec::new();
+    let mut scratch = match ArtifactVerifyScratch::new() {
+        Ok(s) => s,
+        Err(e) => {
+            loop {
+                let pos = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&orig_idx) = order.get(pos) else {
+                    break;
+                };
+                results.push((
+                    orig_idx,
+                    Err(ToolError::Verify(ArtifactError::BadSignature(e.clone()))),
+                ));
+            }
+            return results;
+        }
+    };
+    loop {
+        let pos = next.fetch_add(1, Ordering::Relaxed);
+        let Some(&orig_idx) = order.get(pos) else {
+            break;
+        };
+        let Some(input) = files.get(orig_idx) else {
+            continue;
+        };
+        results.push((
+            orig_idx,
+            verify_one_with(input, pins, args, verifier, &mut scratch),
+        ));
+    }
+    results
+}
+
 /// Verifies `files` using `workers` threads (inline when `workers <= 1`),
 /// returning per-file outcomes in exact input argument order without writing
 /// to stdout or stderr from worker threads.
@@ -355,20 +418,38 @@ fn verify_batch_with_workers(
     if workers <= 1 {
         verify_batch_chunk(&verifier, files, pins, args, &mut slots);
     } else {
-        let chunk_size = files.len().div_ceil(workers);
-        std::thread::scope(|scope| {
-            let mut in_chunks = files.chunks(chunk_size);
-            let mut out_chunks = slots.chunks_mut(chunk_size);
-            let last_in = in_chunks.next_back();
-            let last_out = out_chunks.next_back();
-            for (in_chunk, out_chunk) in in_chunks.zip(out_chunks) {
-                let verifier = &verifier;
-                scope.spawn(move || verify_batch_chunk(verifier, in_chunk, pins, args, out_chunk));
+        let order = lpt_order(files.iter().map(|p| size_hint(p)));
+        let next = AtomicUsize::new(0);
+        let worker_results = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers.saturating_sub(1))
+                .map(|_| {
+                    let verifier = &verifier;
+                    let order = &order;
+                    let next = &next;
+                    scope.spawn(move || {
+                        verify_batch_worker(verifier, files, order, next, pins, args)
+                    })
+                })
+                .collect();
+            let mut all = Vec::with_capacity(workers);
+            all.push(verify_batch_worker(
+                &verifier, files, &order, &next, pins, args,
+            ));
+            for handle in handles {
+                match handle.join() {
+                    Ok(res) => all.push(res),
+                    Err(payload) => std::panic::resume_unwind(payload),
+                }
             }
-            if let (Some(in_chunk), Some(out_chunk)) = (last_in, last_out) {
-                verify_batch_chunk(&verifier, in_chunk, pins, args, out_chunk);
-            }
+            all
         });
+        for batch in worker_results {
+            for (orig_idx, outcome) in batch {
+                if let Some(slot) = slots.get_mut(orig_idx) {
+                    *slot = Some(outcome);
+                }
+            }
+        }
     }
     slots
         .into_iter()
@@ -834,6 +915,142 @@ mod tests {
 
         let seq = verify_batch_with_workers(&files, &pins, &args, 1);
         let par = verify_batch_with_workers(&files, &pins, &args, 4);
+        assert_eq!(seq.len(), par.len());
+        for (idx, (a, b)) in seq.into_iter().zip(par).enumerate() {
+            match (a, b) {
+                (Ok(va), Ok(vb)) => assert_eq!(va, vb, "mismatch at index {idx}"),
+                (Err(ea), Err(eb)) => {
+                    assert_eq!(ea.stable_kind(), eb.stable_kind(), "kind mismatch at {idx}");
+                    assert_eq!(ea.to_string(), eb.to_string(), "msg mismatch at {idx}");
+                }
+                (a, b) => panic!("outcome mismatch at index {idx}: {a:?} vs {b:?}"),
+            }
+        }
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn batch_worker_count_enables_parallel_at_two_files() {
+        let avail = std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1);
+        assert_eq!(batch_worker_count(0), 1);
+        assert_eq!(batch_worker_count(1), 1);
+        assert_eq!(batch_worker_count(2), avail.min(2));
+        assert_eq!(batch_worker_count(3), avail.min(3));
+        assert_eq!(batch_worker_count(16), avail.min(16));
+    }
+
+    #[test]
+    fn lpt_order_sorts_descending_and_breaks_ties_by_original_index() {
+        assert_eq!(lpt_order([]), Vec::<usize>::new());
+        assert_eq!(lpt_order([42]), vec![0]);
+        assert_eq!(
+            lpt_order([100, 5_000, 100, 10_000, 5_000, 0]),
+            vec![3, 1, 4, 0, 2, 5]
+        );
+        // Large files at the end move to the front while preserving tie order.
+        assert_eq!(
+            lpt_order([16, 16, 16, 1_000_000, 1_000_000]),
+            vec![3, 4, 0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn size_hint_returns_len_for_regular_files_and_zero_otherwise() {
+        let dir = std::env::temp_dir().join(format!("pqvcs-sign-size-hint-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let regular = dir.join("regular.bin");
+        fs::write(&regular, vec![0xabu8; 12_345]).unwrap();
+        assert_eq!(size_hint(&regular), 12_345);
+
+        let missing = dir.join("does-not-exist.bin");
+        assert_eq!(size_hint(&missing), 0);
+
+        let subdir = dir.join("subdir");
+        fs::create_dir(&subdir).unwrap();
+        assert_eq!(size_hint(&subdir), 0);
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link-to-regular.bin");
+            std::os::unix::fs::symlink(&regular, &link).unwrap();
+            assert_eq!(
+                size_hint(&link),
+                0,
+                "symlink_metadata must not follow symlinks"
+            );
+        }
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn backend_batch_verify_large_files_last_and_non_regular_match_single_worker() {
+        use pqvcs_kernel::artifact::{ArtifactDigest, Claims, SignatureFile};
+        use pqvcs_kernel::crypto::{KeyPair, Profile};
+        use pqvcs_kernel::hash::HashAlgorithm;
+
+        let dir =
+            std::env::temp_dir().join(format!("pqvcs-sign-batch-lpt-order-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let key = KeyPair::generate(Profile::Default).unwrap();
+        let pins = vec![key.key_id()];
+
+        let sign_file = |path: &Path, data: &[u8]| {
+            fs::write(path, data).unwrap();
+            let (digest, length) =
+                ArtifactDigest::of_reader(HashAlgorithm::Sha384, &mut &data[..]).unwrap();
+            let name = path.file_name().unwrap().as_encoded_bytes();
+            let sig = SignatureFile::sign(&key, digest, length, Claims::new(200).with_name(name))
+                .unwrap()
+                .encode()
+                .unwrap();
+            let mut sig_path = path.as_os_str().to_os_string();
+            sig_path.push(SIGNATURE_SUFFIX);
+            fs::write(PathBuf::from(sig_path), sig).unwrap();
+        };
+
+        let small_a = dir.join("a-small.bin");
+        sign_file(&small_a, b"tiny-a");
+
+        let missing = dir.join("b-missing.bin");
+        let subdir = dir.join("c-dir");
+        fs::create_dir(&subdir).unwrap();
+
+        let small_d = dir.join("d-small.bin");
+        sign_file(&small_d, b"tiny-d");
+
+        let large_e = dir.join("e-large.bin");
+        sign_file(&large_e, &vec![0x5au8; 128 * 1024]);
+
+        let large_f = dir.join("f-large.bin");
+        sign_file(&large_f, &vec![0xa5u8; 256 * 1024]);
+
+        let files = vec![small_a, missing, subdir, small_d, large_e, large_f];
+        let args = VerifyArgs {
+            files: files.clone(),
+            keys: pins.clone(),
+            key_files: Vec::new(),
+            sig: None,
+            sig_dir: None,
+            digest: None,
+            profile: None,
+            name: None,
+            repo: None,
+            revision: None,
+            tag: None,
+            run: None,
+        };
+
+        let seq = verify_batch_with_workers(&files, &pins, &args, 1);
+        let par = verify_batch_with_workers(&files, &pins, &args, 4);
+        assert_eq!(seq.len(), files.len());
         assert_eq!(seq.len(), par.len());
         for (idx, (a, b)) in seq.into_iter().zip(par).enumerate() {
             match (a, b) {

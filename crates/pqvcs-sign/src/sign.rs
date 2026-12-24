@@ -24,6 +24,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use clap::{Args, ValueEnum};
 use pqvcs_kernel::artifact::{
@@ -33,7 +34,7 @@ use pqvcs_kernel::artifact::{
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::crypto::{KeyPair, Profile};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::error::ArtifactError;
+use pqvcs_kernel::error::{ArtifactError, SigError};
 use pqvcs_kernel::hash::HashAlgorithm;
 
 use crate::display::escape;
@@ -44,6 +45,7 @@ use crate::keys::{
 };
 use crate::output::{self, BatchOut, OutputMode};
 use crate::regular_file::open_regular_file;
+use crate::verify::lpt_order;
 
 /// The Signature_File suffix (Requirement 7.3).
 pub const SIGNATURE_SUFFIX: &str = ".pqsig";
@@ -120,6 +122,7 @@ struct Plan<'a> {
 struct BatchPlan<'a> {
     plan: Plan<'a>,
     canonical_dir: PathBuf,
+    size: u64,
 }
 
 /// A signed and verified temporary `.pqsig` file ready to be linked or renamed
@@ -168,9 +171,10 @@ pub fn sign_with_env_and_mode(
         mode,
     )?;
     let key = &selected.pair;
+    let mut input_sizes: Vec<u64> = Vec::with_capacity(args.files.len());
     for input in &args.files {
-        match open_regular_file(input) {
-            Ok(_) => {}
+        let size = match open_regular_file(input) {
+            Ok(file) => file.metadata().map(|m| m.len()).unwrap_or(0),
             Err(ToolError::Io { source, .. })
                 if source.kind() == io::ErrorKind::PermissionDenied =>
             {
@@ -178,11 +182,13 @@ pub fn sign_with_env_and_mode(
                 if !meta.is_file() {
                     return Err(ToolError::NotRegularFile(input.clone()));
                 }
+                0
             }
             Err(e) => return Err(e),
-        }
+        };
+        input_sizes.push(size);
     }
-    let plans = plan(args)?;
+    let plans = plan(args, &input_sizes)?;
 
     let mut signed: Vec<&Path> = Vec::new();
     let mut signatures: Vec<&Path> = Vec::new();
@@ -487,29 +493,101 @@ fn stage_batch(
         .map(std::num::NonZeroUsize::get)
         .unwrap_or(1)
         .min(plans.len());
+    stage_batch_with_workers(plans, key, parsed_key, args, workers)
+}
+
+fn stage_batch_with_workers(
+    plans: &[BatchPlan<'_>],
+    key: &KeyPair,
+    parsed_key: &ParsedVerifyKey,
+    args: &SignArgs,
+    workers: usize,
+) -> Vec<Result<StagedSignature, ToolError>> {
+    if plans.is_empty() {
+        return Vec::new();
+    }
+    let workers = workers.max(1).min(plans.len());
     if workers <= 1 {
         return stage_chunk(plans, key, parsed_key, args);
     }
-    let chunk_size = plans.len().div_ceil(workers);
-    let mut staged = Vec::with_capacity(plans.len());
-    std::thread::scope(|scope| {
-        let mut chunks = plans.chunks(chunk_size);
-        let last_chunk = chunks.next_back();
-        let handles: Vec<_> = chunks
-            .map(|chunk| scope.spawn(move || stage_chunk(chunk, key, parsed_key, args)))
+    let order = lpt_order(plans.iter().map(|bp| bp.size));
+    let next = AtomicUsize::new(0);
+    let worker_results = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers.saturating_sub(1))
+            .map(|_| {
+                let order = &order;
+                let next = &next;
+                scope.spawn(move || stage_worker(plans, order, next, key, parsed_key, args))
+            })
             .collect();
-        let last_results = last_chunk
-            .map(|chunk| stage_chunk(chunk, key, parsed_key, args))
-            .unwrap_or_default();
+        let mut all = Vec::with_capacity(workers);
+        all.push(stage_worker(plans, &order, &next, key, parsed_key, args));
         for handle in handles {
             match handle.join() {
-                Ok(chunk_results) => staged.extend(chunk_results),
+                Ok(res) => all.push(res),
                 Err(payload) => std::panic::resume_unwind(payload),
             }
         }
-        staged.extend(last_results);
+        all
     });
-    staged
+    let mut slots: Vec<Option<Result<StagedSignature, ToolError>>> =
+        std::iter::repeat_with(|| None).take(plans.len()).collect();
+    for batch in worker_results {
+        for (orig_idx, outcome) in batch {
+            if let Some(slot) = slots.get_mut(orig_idx) {
+                *slot = Some(outcome);
+            }
+        }
+    }
+    slots
+        .into_iter()
+        .map(|slot| {
+            slot.unwrap_or(Err(ToolError::Verify(ArtifactError::BadSignature(
+                SigError::Malformed,
+            ))))
+        })
+        .collect()
+}
+
+fn stage_worker(
+    plans: &[BatchPlan<'_>],
+    order: &[usize],
+    next: &AtomicUsize,
+    key: &KeyPair,
+    parsed_key: &ParsedVerifyKey,
+    args: &SignArgs,
+) -> Vec<(usize, Result<StagedSignature, ToolError>)> {
+    let mut results = Vec::new();
+    let mut scratch = match VerifyScratch::new() {
+        Ok(s) => s,
+        Err(e) => {
+            loop {
+                let pos = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&orig_idx) = order.get(pos) else {
+                    break;
+                };
+                results.push((
+                    orig_idx,
+                    Err(ToolError::Verify(ArtifactError::BadSignature(e.clone()))),
+                ));
+            }
+            return results;
+        }
+    };
+    loop {
+        let pos = next.fetch_add(1, Ordering::Relaxed);
+        let Some(&orig_idx) = order.get(pos) else {
+            break;
+        };
+        let Some(bp) = plans.get(orig_idx) else {
+            continue;
+        };
+        results.push((
+            orig_idx,
+            stage_one(&bp.plan, key, parsed_key, &mut scratch, args),
+        ));
+    }
+    results
 }
 
 fn stage_chunk(
@@ -658,7 +736,7 @@ fn report_partial(signed: &[&Path], uncertain: &[&Path], not_signed: &[&Path]) {
 
 /// Computes every output path and checks them before anything is written
 /// (Requirement 8.4).
-fn plan(args: &SignArgs) -> Result<Vec<BatchPlan<'_>>, ToolError> {
+fn plan<'a>(args: &'a SignArgs, input_sizes: &[u64]) -> Result<Vec<BatchPlan<'a>>, ToolError> {
     let mut plans = Vec::with_capacity(args.files.len());
     // Canonical forms, so `a` and `./a` are seen as one path.
     let mut seen_outputs: Vec<PathBuf> = Vec::new();
@@ -666,7 +744,7 @@ fn plan(args: &SignArgs) -> Result<Vec<BatchPlan<'_>>, ToolError> {
     for input in &args.files {
         inputs.push(fs::canonicalize(input).map_err(|source| io_error(input, source))?);
     }
-    for input in &args.files {
+    for (idx, input) in args.files.iter().enumerate() {
         let file_name = input
             .file_name()
             .ok_or_else(|| ToolError::NotRegularFile(input.clone()))?;
@@ -697,6 +775,7 @@ fn plan(args: &SignArgs) -> Result<Vec<BatchPlan<'_>>, ToolError> {
                 out,
             },
             canonical_dir,
+            size: input_sizes.get(idx).copied().unwrap_or(0),
         });
     }
     if !args.force {
