@@ -153,20 +153,21 @@ and Git colocation.
   represented as CNSA 2.0 compliant, and no FIPS-validated build or
   cryptographic certification is offered.
 - Native source builds are validated in CI on Linux (`x86_64`) and Windows
-  (`x86_64`) only. macOS is not a supported native platform in this preview,
-  and prebuilt binaries, notarized packages, and Homebrew formulae are not
-  published; macOS evaluators should run the Linux CLI inside the evaluation
-  container below, and this remains early developer preview software.
+  (`x86_64`). macOS is not a supported platform in this preview (the `macos-15`
+  workflow job runs only on manual dispatch, and prebuilt binaries, notarized
+  packages, and Homebrew formulae are not published); macOS evaluators should
+  run the Linux CLI inside the evaluation container or Dev Container below, and
+  this remains early developer preview software.
 - No binaries, release tags, packages, Marketplace listings, or production
   migration path are published as part of this source snapshot.
 
 ## Evaluate in a container
 
-macOS is not a supported native platform in this preview. On macOS — or on
-Linux and Windows without installing Rust 1.100.1 or MSVC Build Tools locally —
-the supported evaluation path is the Linux evaluation container (`Dockerfile`)
-built from the repository root, or a VS Code Dev Container / GitHub Codespace
-via `.devcontainer/devcontainer.json`.
+If you are evaluating `ord` and `pqvcs-sign` on macOS — or on Linux or Windows
+without installing Rust 1.100.1 or MSVC Build Tools locally — build and run the
+Linux evaluation container from the repository root. Because macOS is not a
+supported native platform in this preview, macOS evaluators should use this
+Linux evaluation container or the Dev Container below.
 
 ```console
 docker build -t ordinality-eval .
@@ -191,7 +192,7 @@ Prerequisites:
   local validation scripts, and tracked Git hooks.
 - On Linux, Bash for source builds, `scripts/install-ord.sh`, and
   `scripts/check.sh`. (macOS is not a supported native platform in this preview;
-  use the Linux evaluation container above.)
+  use the Linux evaluation container or Dev Container above.)
 - On native Windows, Visual Studio 2022 Build Tools with the **Desktop
   development with C++** workload, including the MSVC x64 compiler and linker,
   plus PowerShell 7 (`pwsh`) for `scripts/install-ord.ps1` and
@@ -220,7 +221,7 @@ the freshly built binary by path, or use the collision-aware installer. The
 installer never overwrites or shadows an unrelated `ord`; it can install only
 the explicit `ordinality` invocation name:
 
-On Linux (POSIX):
+On Linux:
 
 ```console
 scripts/install-ord.sh --alias-only

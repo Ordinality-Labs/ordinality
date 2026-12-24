@@ -229,7 +229,7 @@ A successful `verify` means: the holder of the pinned key signed a statement tha
 - **No revocation, no recovery.** A stolen key keeps producing valid signatures until users stop pinning its Key_ID. A lost key can't be recovered; the project must publish a new Key_ID.
 - **File bytes only.** A signature says nothing about how a file was built (it is not build provenance), and nothing about the repository's Git history.
 - **Compliance.** Neither the default composite profile nor the strict ML-DSA-87 profile is represented as CNSA 2.0 compliant. The strict profile (ML-DSA-87 alone) is also out of line with BSI and ANSSI guidance, which asks for hybrid signatures. No FIPS-validated build or cryptographic certification is offered.
-- **Supported platforms and tested runners.** CI tests `pqvcs-sign` on Linux and Windows runners, and tests the GitHub Action on Linux runners only. macOS is not a supported platform in this preview, and prebuilt release binaries are not published.
+- **Supported platforms and tested runners.** CI tests `pqvcs-sign` on Linux and Windows, and tests the GitHub Action on Linux runners only. macOS is not a supported or CI-validated platform in this preview (the `macos-15` workflow job runs only on manual dispatch), and prebuilt release binaries are not yet published.
 - **Windows key file.** On Windows the laptop key file inherits the access rules of `%LOCALAPPDATA%`; the tool sets none of its own.
 
 ## Planned: recording signatures in a transparency log
