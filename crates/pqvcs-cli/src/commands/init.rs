@@ -250,14 +250,14 @@ fn colocate_after_init(
     repo: &Repo,
     preflight: Option<crate::git::colocate::PreflightGit>,
 ) -> Result<Option<(crate::git::binary::Git, crate::git::config::GitConfig)>, CliError> {
-    if preflight.is_none() {
-        if let Err(unavailable) = crate::git::binary::Git::find(repo.root()) {
-            write_warning(&format!(
-                "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
-                unavailable.0
-            ));
-            return Ok(None);
-        }
+    if preflight.is_none()
+        && let Err(unavailable) = crate::git::binary::Git::find(repo.root())
+    {
+        write_warning(&format!(
+            "Git colocation is off: {}; run `ord git colocate` after installing or repairing Git",
+            unavailable.0
+        ));
+        return Ok(None);
     }
     let (_, git, config) = crate::git::colocate::colocate_with_preflight(repo, preflight)?;
     Ok(git.zip(config))

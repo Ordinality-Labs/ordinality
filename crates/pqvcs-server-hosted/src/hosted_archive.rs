@@ -935,23 +935,21 @@ impl HostedArchiveService {
             entry.state = EntryState::Stored;
         }
         self.remove_pending_entry(scope, proof_id);
-        if let Some(intake_keys) = self.pending_intakes.remove(&(scope.clone(), proof_id)) {
-            if let Some(scope_intakes) = self.intakes.get_mut(scope) {
-                for intake_key in intake_keys {
-                    if let Some(record) = scope_intakes.get_mut(&intake_key) {
-                        if let IntakeRecord::Pending {
-                            input_digest,
-                            proof_id: pending_proof,
-                        } = record
-                        {
-                            if *pending_proof == proof_id {
-                                *record = IntakeRecord::Completed {
-                                    input_digest: *input_digest,
-                                    receipt: receipt.clone(),
-                                };
-                            }
-                        }
-                    }
+        if let Some(intake_keys) = self.pending_intakes.remove(&(scope.clone(), proof_id))
+            && let Some(scope_intakes) = self.intakes.get_mut(scope)
+        {
+            for intake_key in intake_keys {
+                if let Some(record) = scope_intakes.get_mut(&intake_key)
+                    && let IntakeRecord::Pending {
+                        input_digest,
+                        proof_id: pending_proof,
+                    } = record
+                    && *pending_proof == proof_id
+                {
+                    *record = IntakeRecord::Completed {
+                        input_digest: *input_digest,
+                        receipt: receipt.clone(),
+                    };
                 }
             }
         }
@@ -1204,10 +1202,10 @@ impl HostedArchiveService {
             if self.marker_expired(scope, proof_id) {
                 return HostOutcome::RetentionExpired;
             }
-            if let Some(entry) = scope_entries.and_then(|entries| entries.get(proof_id)) {
-                if Self::entry_expired(entry, now_ms) {
-                    return HostOutcome::RetentionExpired;
-                }
+            if let Some(entry) = scope_entries.and_then(|entries| entries.get(proof_id))
+                && Self::entry_expired(entry, now_ms)
+            {
+                return HostOutcome::RetentionExpired;
             }
         }
         let Ok(bytes) = store.read_export_package(scope, &record.receipt.export_digest) else {
@@ -1464,10 +1462,10 @@ fn validate_names_sorted(input: &ProofSetInput) -> Result<(), HostedArchiveError
         if !portable_names.insert(object.name.to_ascii_lowercase()) {
             return Err(HostedArchiveError::MalformedInput("duplicate object name"));
         }
-        if let Some(before) = previous {
-            if object.name.as_str() <= before {
-                return Err(HostedArchiveError::MalformedInput("object name ordering"));
-            }
+        if let Some(before) = previous
+            && object.name.as_str() <= before
+        {
+            return Err(HostedArchiveError::MalformedInput("object name ordering"));
         }
         previous = Some(&object.name);
     }
@@ -1519,10 +1517,10 @@ fn prepare_proof_set(
             "proof evidence disclosure",
         ));
     }
-    if let Some(caller_time) = input.evaluation_time_ms {
-        if caller_time < now_ms {
-            return Err(HostedArchiveError::MalformedInput("evaluation time"));
-        }
+    if let Some(caller_time) = input.evaluation_time_ms
+        && caller_time < now_ms
+    {
+        return Err(HostedArchiveError::MalformedInput("evaluation time"));
     }
     let Some(trust_anchors) = scope_service.proof_trust_anchors(&input.scope) else {
         return Err(HostedArchiveError::ProofRefused(
@@ -1570,20 +1568,20 @@ fn prepare_proof_set(
         }
         ProofVerdict::Incomplete(_) => return Err(HostedArchiveError::ProofIncomplete),
     };
-    if let Some(caller_time) = input.evaluation_time_ms {
-        if caller_time > now_ms {
-            match evaluate_verified_with_objects(
-                &input.proof_bytes,
-                caller_time,
-                &evaluation_objects,
-                trust_anchors,
-            ) {
-                ProofVerdict::Accepted(_) => {}
-                ProofVerdict::Refused(refusal) => {
-                    return Err(HostedArchiveError::ProofRefused(refusal.code_str()))
-                }
-                ProofVerdict::Incomplete(_) => return Err(HostedArchiveError::ProofIncomplete),
+    if let Some(caller_time) = input.evaluation_time_ms
+        && caller_time > now_ms
+    {
+        match evaluate_verified_with_objects(
+            &input.proof_bytes,
+            caller_time,
+            &evaluation_objects,
+            trust_anchors,
+        ) {
+            ProofVerdict::Accepted(_) => {}
+            ProofVerdict::Refused(refusal) => {
+                return Err(HostedArchiveError::ProofRefused(refusal.code_str()))
             }
+            ProofVerdict::Incomplete(_) => return Err(HostedArchiveError::ProofIncomplete),
         }
     }
     let closure_roots =
@@ -1835,10 +1833,10 @@ fn decode_proof_set(
     }
     let mut previous: Option<&str> = None;
     for object in &objects {
-        if let Some(before) = previous {
-            if object.name.as_str() <= before {
-                return Err(HostedArchiveError::MalformedInput("object name ordering"));
-            }
+        if let Some(before) = previous
+            && object.name.as_str() <= before
+        {
+            return Err(HostedArchiveError::MalformedInput("object name ordering"));
         }
         previous = Some(&object.name);
     }
@@ -1907,10 +1905,10 @@ fn decode_archived_proof_set(
     }
     let mut previous: Option<&str> = None;
     for object in &objects {
-        if let Some(before) = previous {
-            if object.name.as_str() <= before {
-                return Err(HostedArchiveError::MalformedInput("object name ordering"));
-            }
+        if let Some(before) = previous
+            && object.name.as_str() <= before
+        {
+            return Err(HostedArchiveError::MalformedInput("object name ordering"));
         }
         previous = Some(&object.name);
     }
@@ -2444,15 +2442,13 @@ fn decode_state_snapshot_tail(
                     .entries
                     .get(&scope)
                     .and_then(|entries| entries.get(&proof_id))
-                {
-                    if entry.input_digest != input_digest
+                    && (entry.input_digest != input_digest
                         || entry.state != EntryState::Stored
-                        || entry.receipt != receipt
-                    {
-                        return Err(HostedArchiveError::MalformedInput(
-                            "completed intake binding",
-                        ));
-                    }
+                        || entry.receipt != receipt)
+                {
+                    return Err(HostedArchiveError::MalformedInput(
+                        "completed intake binding",
+                    ));
                 }
                 IntakeRecord::Completed {
                     input_digest,

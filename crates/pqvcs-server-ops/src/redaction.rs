@@ -186,10 +186,10 @@ impl Redaction {
             let row = CopyRow::read(&mut r)?;
             let mut encoded = Vec::new();
             row.write(&mut encoded)?;
-            if let Some(prev) = previous.as_ref() {
-                if prev >= &encoded {
-                    return Err(RecordError::new(RecordErrorKind::InvalidValue, row_at));
-                }
+            if let Some(prev) = previous.as_ref()
+                && prev >= &encoded
+            {
+                return Err(RecordError::new(RecordErrorKind::InvalidValue, row_at));
             }
             previous = Some(encoded);
             copy_rows.push(row);

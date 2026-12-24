@@ -348,10 +348,9 @@ pub fn output_log(stream: OutputStream, line: &str) -> Log {
             if let Some(level_value) = take_value(
                 &mut object,
                 &["level", "severity", "severity_text", "severity_number"],
-            ) {
-                if let Some(parsed) = level_from_value(&level_value) {
-                    level = parsed;
-                }
+            ) && let Some(parsed) = level_from_value(&level_value)
+            {
+                level = parsed;
             }
             body = match take_value(&mut object, &["message", "msg", "body"]) {
                 Some(Value::String(text)) => text,

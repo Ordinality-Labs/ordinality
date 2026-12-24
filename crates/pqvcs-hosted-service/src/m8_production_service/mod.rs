@@ -1309,22 +1309,19 @@ where
         }
         if request.operation == "enroll" {
             let mut reader = Reader::new(&request.payload);
-            if let Ok(preview_bytes) = reader.b() {
-                if let Ok(preview) = EnrollmentPreview::decode(preview_bytes.bytes) {
-                    if let Ok(target) = String::from_utf8(preview.scope.target.clone()) {
-                        if let Ok(wire) = WireScope::new(
-                            preview.scope.team_id,
-                            preview.scope.repository.repository_id,
-                            preview.scope.authority_journal_id,
-                            preview.scope.target_log_id,
-                            target,
-                        ) {
-                            if wire == request.scope {
-                                return hosted_scope_digest(&preview.scope);
-                            }
-                        }
-                    }
-                }
+            if let Ok(preview_bytes) = reader.b()
+                && let Ok(preview) = EnrollmentPreview::decode(preview_bytes.bytes)
+                && let Ok(target) = String::from_utf8(preview.scope.target.clone())
+                && let Ok(wire) = WireScope::new(
+                    preview.scope.team_id,
+                    preview.scope.repository.repository_id,
+                    preview.scope.authority_journal_id,
+                    preview.scope.target_log_id,
+                    target,
+                )
+                && wire == request.scope
+            {
+                return hosted_scope_digest(&preview.scope);
             }
         }
         if self.scope_digests.is_empty() {
@@ -1603,10 +1600,10 @@ impl<S: HostedStateStore + Send + 'static> IngressContextProvider
             .map_err(|_| IngressError::InternalError)?;
         let mut enrolled_scopes = BTreeMap::new();
         for (wire, core) in replayed_scopes {
-            if let Some(configured) = self.configured_scopes.get(&wire) {
-                if configured != &core {
-                    return Err(IngressError::InternalError);
-                }
+            if let Some(configured) = self.configured_scopes.get(&wire)
+                && configured != &core
+            {
+                return Err(IngressError::InternalError);
             }
             enrolled_scopes.insert(wire, core);
         }

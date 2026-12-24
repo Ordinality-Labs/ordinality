@@ -334,10 +334,10 @@ fn verify_leaf<C: TlsConn>(
         .leaf_cert()
         .ok_or(TransportError::AuthenticationFailed)?;
     let (identity, role, digest) = trust.leaf_status(&leaf)?;
-    if let Some(expected) = expected_identity {
-        if identity != expected {
-            return Err(TransportError::AuthenticationFailed);
-        }
+    if let Some(expected) = expected_identity
+        && identity != expected
+    {
+        return Err(TransportError::AuthenticationFailed);
     }
     record.pin_match = true;
     record.peer_identity = Some(identity.clone());
@@ -713,25 +713,25 @@ impl<H: ServiceHandler> TlsServiceListener<H> {
             cancel,
             &mut record,
         );
-        if let Err(error) = &result {
-            if record.failure_phase.is_none() {
-                let phase = if record.reached == TlsPhase::PeerVerification {
-                    TlsPhase::FrameExchange
-                } else {
-                    record.reached
-                };
-                let detail: &'static str = match error {
-                    TransportError::DeadlineExceeded => "deadline",
-                    TransportError::AuthenticationFailed => "authentication",
-                    TransportError::StaleChallenge => "stale-challenge",
-                    TransportError::ScopeDenied => "scope-denied",
-                    TransportError::FrameTooLarge => "frame-too-large",
-                    TransportError::MalformedFrame(_) => "malformed-frame",
-                    TransportError::UnknownFrame => "unknown-frame",
-                    _ => "io-or-rejected",
-                };
-                record = record.fail(phase, detail);
-            }
+        if let Err(error) = &result
+            && record.failure_phase.is_none()
+        {
+            let phase = if record.reached == TlsPhase::PeerVerification {
+                TlsPhase::FrameExchange
+            } else {
+                record.reached
+            };
+            let detail: &'static str = match error {
+                TransportError::DeadlineExceeded => "deadline",
+                TransportError::AuthenticationFailed => "authentication",
+                TransportError::StaleChallenge => "stale-challenge",
+                TransportError::ScopeDenied => "scope-denied",
+                TransportError::FrameTooLarge => "frame-too-large",
+                TransportError::MalformedFrame(_) => "malformed-frame",
+                TransportError::UnknownFrame => "unknown-frame",
+                _ => "io-or-rejected",
+            };
+            record = record.fail(phase, detail);
         }
         observations.push(record);
         result

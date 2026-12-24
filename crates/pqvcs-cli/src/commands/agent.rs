@@ -756,10 +756,9 @@ impl<'a> RunListIndex<'a> {
                         if let Some(entry) = run_index_by_run
                             .get(run)
                             .and_then(|&entry_idx| entries.get_mut(entry_idx))
+                            && entry.closing_end.is_none()
                         {
-                            if entry.closing_end.is_none() {
-                                entry.closing_end = Some(op);
-                            }
+                            entry.closing_end = Some(op);
                         }
                     }
                 }
@@ -1246,13 +1245,12 @@ fn agent_show(args: &AgentShowArgs, ctx: &RunContext) -> Result<(), CliError> {
             }
         }
     }
-    if args.patch {
-        if let Some(diffs) = &diffs {
-            if !diffs.is_empty() {
-                out.push('\n');
-                render_patches(&mut out, diffs);
-            }
-        }
+    if args.patch
+        && let Some(diffs) = &diffs
+        && !diffs.is_empty()
+    {
+        out.push('\n');
+        render_patches(&mut out, diffs);
     }
     let _ = writeln!(
         out,

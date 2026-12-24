@@ -179,13 +179,12 @@ fn collect_conflict_paths_in_tree(
     for entry in tree.entries() {
         if entry.kind == EntryKind::Conflict {
             out.push(join(prefix, &entry.name));
-        } else if entry.kind == EntryKind::Directory {
-            if let Some(sub) = cache.try_load(&entry.target)? {
-                if !sub.entries().is_empty() {
-                    let path = join(prefix, &entry.name);
-                    collect_conflict_paths_in_tree(cache, &entry.target, &path, budget, out)?;
-                }
-            }
+        } else if entry.kind == EntryKind::Directory
+            && let Some(sub) = cache.try_load(&entry.target)?
+            && !sub.entries().is_empty()
+        {
+            let path = join(prefix, &entry.name);
+            collect_conflict_paths_in_tree(cache, &entry.target, &path, budget, out)?;
         }
     }
     Ok(())
@@ -198,19 +197,18 @@ fn collect_entry_conflicts(
 ) -> Result<(), CliError> {
     if entry.kind == EntryKind::Conflict {
         ctx.conflicts.push(join(prefix, &entry.name));
-    } else if entry.kind == EntryKind::Directory {
-        if let Some(sub) = ctx.cache.try_load(&entry.target)? {
-            if !sub.entries().is_empty() {
-                let path = join(prefix, &entry.name);
-                collect_conflict_paths_in_tree(
-                    ctx.cache,
-                    &entry.target,
-                    &path,
-                    &mut ctx.budget,
-                    &mut ctx.conflicts,
-                )?;
-            }
-        }
+    } else if entry.kind == EntryKind::Directory
+        && let Some(sub) = ctx.cache.try_load(&entry.target)?
+        && !sub.entries().is_empty()
+    {
+        let path = join(prefix, &entry.name);
+        collect_conflict_paths_in_tree(
+            ctx.cache,
+            &entry.target,
+            &path,
+            &mut ctx.budget,
+            &mut ctx.conflicts,
+        )?;
     }
     Ok(())
 }
@@ -747,8 +745,7 @@ fn compose_with_crisscross_guard(
     if base.is_some_and(|e| e.kind == EntryKind::Conflict)
         && composed.bases.is_empty()
         && composed.adds.len() == 1
-    {
-        if let (Some(only), Some(o_side), Some(t_side)) = (
+        && let (Some(only), Some(o_side), Some(t_side)) = (
             composed.adds.first(),
             (ours_expr.bases.is_empty())
                 .then(|| ours_expr.adds.first())
@@ -756,14 +753,14 @@ fn compose_with_crisscross_guard(
             (theirs_expr.bases.is_empty())
                 .then(|| theirs_expr.adds.first())
                 .flatten(),
-        ) {
-            if only != o_side && only != t_side {
-                composed = ConflictExpr {
-                    bases: vec![only.clone()],
-                    adds: vec![o_side.clone(), t_side.clone()],
-                };
-            }
-        }
+        )
+        && only != o_side
+        && only != t_side
+    {
+        composed = ConflictExpr {
+            bases: vec![only.clone()],
+            adds: vec![o_side.clone(), t_side.clone()],
+        };
     }
 
     Ok(composed)
@@ -884,20 +881,20 @@ fn resolve_expr(
     origin: ConflictOrigin,
     allow_text_merge: bool,
 ) -> Result<MergedPath, CliError> {
-    if expr.bases.is_empty() {
-        if let [only] = expr.adds.as_slice() {
-            return side_to_merged_path(only);
-        }
+    if expr.bases.is_empty()
+        && let [only] = expr.adds.as_slice()
+    {
+        return side_to_merged_path(only);
     }
 
-    if allow_text_merge {
-        if let ([base], [ours, theirs]) = (expr.bases.as_slice(), expr.adds.as_slice()) {
-            if ours == theirs {
-                return side_to_merged_path(ours);
-            }
-            if let Some(merged_entry) = try_merge_text_sides(store, hash_alg, base, ours, theirs)? {
-                return Ok(MergedPath::Clean(merged_entry));
-            }
+    if allow_text_merge
+        && let ([base], [ours, theirs]) = (expr.bases.as_slice(), expr.adds.as_slice())
+    {
+        if ours == theirs {
+            return side_to_merged_path(ours);
+        }
+        if let Some(merged_entry) = try_merge_text_sides(store, hash_alg, base, ours, theirs)? {
+            return Ok(MergedPath::Clean(merged_entry));
         }
     }
 

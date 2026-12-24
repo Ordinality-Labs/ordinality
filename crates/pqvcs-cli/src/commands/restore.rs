@@ -68,10 +68,9 @@ pub fn restore(args: &RestoreArgs, ctx: &RunContext) -> Result<(), CliError> {
         let current_view = load_view(repo.store(), view_id)?;
         if let Ok(source_revision) =
             revset::resolve_with(&repo, repo.store(), &idx, Some(&current_view), from_expr)
+            && source_revision == current_view.working_copy
         {
-            if source_revision == current_view.working_copy {
-                return Err(CliError::RestoreFromWorkingCopy);
-            }
+            return Err(CliError::RestoreFromWorkingCopy);
         }
     }
     let (report, _) = super::prepare(&repo, &mut idx, &signer, &key_store, &[])?;
@@ -442,10 +441,10 @@ fn collect_case_matches_at(
             if cache.entry_has_content(entry, depth, EmptyDirs::Omit, &ctx.budget)? {
                 ctx.out.insert(path);
             }
-        } else if entry.kind == EntryKind::Directory {
-            if let Some(sub) = cache.try_load(&entry.target)? {
-                collect_case_matches_at(cache, &sub, &path, child_depth, rest, ctx)?;
-            }
+        } else if entry.kind == EntryKind::Directory
+            && let Some(sub) = cache.try_load(&entry.target)?
+        {
+            collect_case_matches_at(cache, &sub, &path, child_depth, rest, ctx)?;
         }
     }
     Ok(())

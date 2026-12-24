@@ -3033,23 +3033,21 @@ fn intrinsic_missing_dependencies(envelope: &ProofEnvelope) -> BTreeSet<MissingD
     if policy_bytes_empty && policy_object_empty {
         missing.insert(MissingDependency::PolicyEvidence);
     }
-    if let Ok(authorization) = record_field(envelope, RecordKind::Authorization) {
-        if authorization.bytes(1).is_none_or(|bytes| bytes.is_empty())
+    if let Ok(authorization) = record_field(envelope, RecordKind::Authorization)
+        && (authorization.bytes(1).is_none_or(|bytes| bytes.is_empty())
             || (!explicit_human_warrant_absence(envelope)
                 && authorization
                     .bytes(A_DELEGATION_BYTES)
-                    .is_none_or(|bytes| bytes.is_empty()))
-        {
-            missing.insert(MissingDependency::AuthorizationEvidence);
-        }
+                    .is_none_or(|bytes| bytes.is_empty())))
+    {
+        missing.insert(MissingDependency::AuthorizationEvidence);
     }
-    if let Ok(durability) = record_field(envelope, RecordKind::Durability) {
-        if durability.bytes(7).is_none_or(|bytes| bytes.is_empty())
+    if let Ok(durability) = record_field(envelope, RecordKind::Durability)
+        && (durability.bytes(7).is_none_or(|bytes| bytes.is_empty())
             || durability.bool(12) != Some(true)
-            || durability.bool(13) != Some(true)
-        {
-            missing.insert(MissingDependency::DurabilityEvidence);
-        }
+            || durability.bool(13) != Some(true))
+    {
+        missing.insert(MissingDependency::DurabilityEvidence);
     }
     if let Ok(publication) = record_field(envelope, RecordKind::Publication) {
         if publication.bytes(8).is_none_or(|bytes| bytes.is_empty())
@@ -3138,52 +3136,47 @@ fn collect_object_closure_roots(
             }
         }
     }
-    if let Some(policy) = envelope.record(RecordKind::Policy) {
-        if let Some(object_id) = policy.bytes(5) {
-            if let Ok(object_id) = <[u8; 48]>::try_from(object_id) {
-                roots.insert(object_id);
-            }
-        }
+    if let Some(policy) = envelope.record(RecordKind::Policy)
+        && let Some(object_id) = policy.bytes(5)
+        && let Ok(object_id) = <[u8; 48]>::try_from(object_id)
+    {
+        roots.insert(object_id);
     }
     if let Some(capsule_bytes) = envelope
         .record(RecordKind::Capsule)
         .and_then(|record| record.bytes(C_BYTES))
+        && let Ok(capsule) = crate::capsule::decode(capsule_bytes)
     {
-        if let Ok(capsule) = crate::capsule::decode(capsule_bytes) {
-            for (algorithm, digest) in &capsule.manifest.objects {
-                if algorithm != b"sha384" {
-                    if reject_non_sha384_capsule_objects {
-                        return Err(refusal(
-                            RefusalCode::PccCapsuleMismatch,
-                            "capsule.manifest.objects",
-                        ));
-                    }
-                    continue;
-                }
-                if let Ok(object_id) = <[u8; 48]>::try_from(digest.as_slice()) {
-                    roots.insert(object_id);
-                } else if reject_non_sha384_capsule_objects {
+        for (algorithm, digest) in &capsule.manifest.objects {
+            if algorithm != b"sha384" {
+                if reject_non_sha384_capsule_objects {
                     return Err(refusal(
-                        RefusalCode::PccCapsuleMalformed,
+                        RefusalCode::PccCapsuleMismatch,
                         "capsule.manifest.objects",
                     ));
                 }
+                continue;
+            }
+            if let Ok(object_id) = <[u8; 48]>::try_from(digest.as_slice()) {
+                roots.insert(object_id);
+            } else if reject_non_sha384_capsule_objects {
+                return Err(refusal(
+                    RefusalCode::PccCapsuleMalformed,
+                    "capsule.manifest.objects",
+                ));
             }
         }
     }
-    if envelope.version == ProofVersion::V2 {
-        if let Some(descriptor_bytes) = envelope
+    if envelope.version == ProofVersion::V2
+        && let Some(descriptor_bytes) = envelope
             .record(RecordKind::Publication)
             .and_then(|record| record.bytes(13))
-        {
-            if let Ok(descriptor) =
-                crate::protected_proof::WitnessEvidenceDescriptor::decode(descriptor_bytes)
-            {
-                for object_id in descriptor.required_external_objects() {
-                    if let Ok(object_id) = <[u8; 48]>::try_from(object_id.as_slice()) {
-                        roots.insert(object_id);
-                    }
-                }
+        && let Ok(descriptor) =
+            crate::protected_proof::WitnessEvidenceDescriptor::decode(descriptor_bytes)
+    {
+        for object_id in descriptor.required_external_objects() {
+            if let Ok(object_id) = <[u8; 48]>::try_from(object_id.as_slice()) {
+                roots.insert(object_id);
             }
         }
     }
@@ -3223,36 +3216,31 @@ pub fn missing_dependencies(
         .ok()
         .and_then(|record| record.bytes(POLICY_BYTES))
         .is_none_or(|bytes| bytes.is_empty());
-    if policy_needs_object {
-        if let Some(object_id) = record_field(envelope, RecordKind::Policy)
+    if policy_needs_object
+        && let Some(object_id) = record_field(envelope, RecordKind::Policy)
             .ok()
             .and_then(|record| record.bytes(5))
             .filter(|object_id| !object_id.is_empty())
-        {
-            if !available_objects.contains(object_id) {
-                missing.insert(MissingDependency::Object {
-                    field: "policy.evidenceObjectId",
-                    object_id: object_id.to_vec(),
-                });
-            }
-        }
+        && !available_objects.contains(object_id)
+    {
+        missing.insert(MissingDependency::Object {
+            field: "policy.evidenceObjectId",
+            object_id: object_id.to_vec(),
+        });
     }
-    if envelope.version == ProofVersion::V2 {
-        if let Some(descriptor_bytes) = record_field(envelope, RecordKind::Publication)
+    if envelope.version == ProofVersion::V2
+        && let Some(descriptor_bytes) = record_field(envelope, RecordKind::Publication)
             .ok()
             .and_then(|record| record.bytes(13))
-        {
-            if let Ok(descriptor) =
-                crate::protected_proof::WitnessEvidenceDescriptor::decode(descriptor_bytes)
-            {
-                for object_id in descriptor.required_external_objects() {
-                    if !available_objects.contains(object_id.as_slice()) {
-                        missing.insert(MissingDependency::Object {
-                            field: "publication.evidenceDescriptor",
-                            object_id,
-                        });
-                    }
-                }
+        && let Ok(descriptor) =
+            crate::protected_proof::WitnessEvidenceDescriptor::decode(descriptor_bytes)
+    {
+        for object_id in descriptor.required_external_objects() {
+            if !available_objects.contains(object_id.as_slice()) {
+                missing.insert(MissingDependency::Object {
+                    field: "publication.evidenceDescriptor",
+                    object_id,
+                });
             }
         }
     }
@@ -4095,14 +4083,14 @@ pub fn evaluate_inner_impl_with_witness(
         )
         .into());
     }
-    if let Some(capsule) = decoded_capsule.as_ref() {
-        if capsule.manifest.result.1 != integrated_tree {
-            return Err(refusal(
-                RefusalCode::PccIntegrationMismatch,
-                "integration.integratedTree",
-            )
-            .into());
-        }
+    if let Some(capsule) = decoded_capsule.as_ref()
+        && capsule.manifest.result.1 != integrated_tree
+    {
+        return Err(refusal(
+            RefusalCode::PccIntegrationMismatch,
+            "integration.integratedTree",
+        )
+        .into());
     }
     let integration_digest = check_evidence_digest(
         envelope,

@@ -950,13 +950,13 @@ pub fn capture_git_publication(
                 "publication.afterGitCommit",
             ));
         };
-        if let HeadState::Attached(name) = &sync.head {
-            if sync_refs.get(name) != Some(commit) {
-                return Err(publication_refusal(
-                    RefusalCode::PccPublicationMismatch,
-                    "publication.targetRef",
-                ));
-            }
+        if let HeadState::Attached(name) = &sync.head
+            && sync_refs.get(name) != Some(commit)
+        {
+            return Err(publication_refusal(
+                RefusalCode::PccPublicationMismatch,
+                "publication.targetRef",
+            ));
         }
 
         let ordinal_id = ObjectId::from_digest(HashAlgorithm::Sha384, &input.ordinal_head)?;
@@ -1205,10 +1205,10 @@ impl<'a> DiffContext<'a> {
         if entry.kind != EntryKind::Directory {
             return Ok(EntryClass::Leaf);
         }
-        if let Some(sub) = self.try_decode_tree(&entry.target)? {
-            if !sub.entries().is_empty() {
-                return Ok(EntryClass::ExpandedDir(sub));
-            }
+        if let Some(sub) = self.try_decode_tree(&entry.target)?
+            && !sub.entries().is_empty()
+        {
+            return Ok(EntryClass::ExpandedDir(sub));
         }
         Ok(EntryClass::Leaf)
     }

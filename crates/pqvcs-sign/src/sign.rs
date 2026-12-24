@@ -699,13 +699,12 @@ fn plan(args: &SignArgs) -> Result<Vec<BatchPlan<'_>>, ToolError> {
             canonical_dir,
         });
     }
-    if !args.force {
-        if let Some(bp) = plans
+    if !args.force
+        && let Some(bp) = plans
             .iter()
             .find(|bp| fs::symlink_metadata(&bp.plan.out).is_ok())
-        {
-            return Err(ToolError::OutputExists(bp.plan.out.clone()));
-        }
+    {
+        return Err(ToolError::OutputExists(bp.plan.out.clone()));
     }
     Ok(plans)
 }

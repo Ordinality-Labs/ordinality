@@ -670,16 +670,16 @@ fn resolve_commit_tree(
     allow_recorded: bool,
     commit: &GitId,
 ) -> Result<Option<GitId>, CliError> {
-    if allow_recorded {
-        if let Some(tree) = recorded_target_tree(
+    if allow_recorded
+        && let Some(tree) = recorded_target_tree(
             repo,
             mapping,
             cfg,
             planned,
             &ResetTarget::Commit(commit.clone()),
-        )? {
-            return Ok(Some(tree));
-        }
+        )?
+    {
+        return Ok(Some(tree));
     }
     commit_tree_with(git, reader, commit)
 }
@@ -2029,15 +2029,15 @@ fn finish_interrupted_refs(
                 continue;
             }
             if now == *before {
-                if let Some(target_id) = &target {
-                    if !commit_exists(git, &mut checker, target_id)? {
-                        print_warning(&format!(
+                if let Some(target_id) = &target
+                    && !commit_exists(git, &mut checker, target_id)?
+                {
+                    print_warning(&format!(
                             "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
                             escape(name),
                             hex::encode(target_id.bytes())
                         ));
-                        continue;
-                    }
+                    continue;
                 }
                 updates.push(RefUpdate {
                     name: name.clone(),
@@ -2070,15 +2070,15 @@ fn finish_interrupted_refs(
                 continue;
             }
             if no_previous || now == before || now == target {
-                if let Some(target_id) = &target {
-                    if !commit_exists(git, &mut checker, target_id)? {
-                        print_warning(&format!(
+                if let Some(target_id) = &target
+                    && !commit_exists(git, &mut checker, target_id)?
+                {
+                    print_warning(&format!(
                             "left {} unchanged during export recovery: target commit {} is missing from Git; run 'ord git sync'",
                             escape(&name),
                             hex::encode(target_id.bytes())
                         ));
-                        continue;
-                    }
+                    continue;
                 }
                 updates.push(RefUpdate {
                     name,
@@ -2174,15 +2174,14 @@ fn recovery_interference_baseline(
     marker: &Marker,
     previous: Option<&GitSyncRecord>,
 ) -> Result<RecoveryBaseline, CliError> {
-    if let Some(exported) = &marker.exported {
-        if let Some(latest) = idx.git_syncs().last() {
-            if latest != exported {
-                return load(repo, latest).map(|sync| RecoveryBaseline {
-                    sync: Some(sync),
-                    reconciled: true,
-                });
-            }
-        }
+    if let Some(exported) = &marker.exported
+        && let Some(latest) = idx.git_syncs().last()
+        && latest != exported
+    {
+        return load(repo, latest).map(|sync| RecoveryBaseline {
+            sync: Some(sync),
+            reconciled: true,
+        });
     }
     Ok(RecoveryBaseline {
         sync: previous.cloned(),
@@ -2271,11 +2270,11 @@ fn resume_export_with_policy(
     let _mapping = super::mapping::load(repo, idx)?;
     let recorded_sync = export_recorded_sync(idx, &marker);
     let recorded = recorded_sync.is_some();
-    if marker.exported.is_none() {
-        if let Some(sync) = recorded_sync {
-            marker.exported = Some(sync);
-            write_marker(repo, &marker)?;
-        }
+    if marker.exported.is_none()
+        && let Some(sync) = recorded_sync
+    {
+        marker.exported = Some(sync);
+        write_marker(repo, &marker)?;
     }
     let interference_previous =
         recovery_interference_baseline(repo, idx, &marker, previous.as_ref())?;

@@ -238,10 +238,10 @@ fn check_device(candidate: &Candidate, pre: &PreState) -> Result<(), MetadataErr
     if candidate.device_label_present {
         return Err(MetadataError::new(Reason::SignedLabel, "device_label", 0));
     }
-    if let Some(id) = candidate.device_id {
-        if id == [0; DEVICE_ID_LEN] || !pre.issued_devices.contains(&id) {
-            return Err(MetadataError::new(Reason::DeviceId, "deviceID", 0));
-        }
+    if let Some(id) = candidate.device_id
+        && (id == [0; DEVICE_ID_LEN] || !pre.issued_devices.contains(&id))
+    {
+        return Err(MetadataError::new(Reason::DeviceId, "deviceID", 0));
     }
     Ok(())
 }

@@ -909,14 +909,13 @@ impl NonceTable {
             if *expires_ms > now {
                 break;
             }
-            if let Some(Reverse((exp, key))) = self.expiry.pop() {
-                if self
+            if let Some(Reverse((exp, key))) = self.expiry.pop()
+                && self
                     .entries
                     .get(&key)
                     .is_some_and(|&stored| stored == exp && stored <= now)
-                {
-                    self.entries.remove(&key);
-                }
+            {
+                self.entries.remove(&key);
             }
         }
     }
@@ -1246,10 +1245,10 @@ pub(crate) fn serve_framed_session<S: Read + Write, H: ServiceHandler>(
         let Some(peer) = config.peers.iter().find(|p| p.identity == identity) else {
             return send_error(stream, TransportError::AuthenticationFailed, cancel);
         };
-        if let Some((expected_identity, expected_role)) = expected_peer {
-            if identity != expected_identity || peer.role != expected_role {
-                return send_error(stream, TransportError::AuthenticationFailed, cancel);
-            }
+        if let Some((expected_identity, expected_role)) = expected_peer
+            && (identity != expected_identity || peer.role != expected_role)
+        {
+            return send_error(stream, TransportError::AuthenticationFailed, cancel);
         }
         if !peer.scopes.is_empty() && !peer.scopes.contains(&request.scope) {
             return send_error(stream, TransportError::ScopeDenied, cancel);

@@ -1232,14 +1232,14 @@ fn validate_positive(
             .invalid_text_fields
             .push(format!("{prefix}.selector: invalid exact selector"));
     }
-    if let Some(platform) = spec.platform {
-        if positive.platform != platform {
-            incomplete.wrong_platform.push(format!(
-                "{prefix}.platform: expected {}, got {}",
-                platform.id(),
-                positive.platform.id()
-            ));
-        }
+    if let Some(platform) = spec.platform
+        && positive.platform != platform
+    {
+        incomplete.wrong_platform.push(format!(
+            "{prefix}.platform: expected {}, got {}",
+            platform.id(),
+            positive.platform.id()
+        ));
     }
     if positive.comparison != EXACT_PASS {
         incomplete.invalid_positive_evidence.push(format!(
@@ -1279,15 +1279,14 @@ fn validate_positive(
     }
     validate_facts(&prefix, &positive.facts, incomplete);
     validate_details(spec, &positive.details, &prefix, incomplete);
-    if let Some(task) = prerequisite(packet, spec.owning_task) {
-        if task.artifact_sha256 != positive.owning_task_bundle_sha256
-            || task.report_sha256 != positive.owning_task_report_sha256
-        {
-            incomplete.cross_binding_failures.push(format!(
-                "{prefix}.owning-task-binding: artifact/report does not match task {}",
-                spec.owning_task
-            ));
-        }
+    if let Some(task) = prerequisite(packet, spec.owning_task)
+        && (task.artifact_sha256 != positive.owning_task_bundle_sha256
+            || task.report_sha256 != positive.owning_task_report_sha256)
+    {
+        incomplete.cross_binding_failures.push(format!(
+            "{prefix}.owning-task-binding: artifact/report does not match task {}",
+            spec.owning_task
+        ));
     }
 }
 
@@ -1447,10 +1446,10 @@ pub fn evaluate_closure_checkpoint(
                 .missing_cases
                 .push(format!("cases[{}]: missing", spec.case_id));
         }
-        if let Some(pair) = spec.paired_case {
-            if spec.case_id < pair {
-                validate_platform_pair(&mut incomplete, packet, spec.case_id, pair);
-            }
+        if let Some(pair) = spec.paired_case
+            && spec.case_id < pair
+        {
+            validate_platform_pair(&mut incomplete, packet, spec.case_id, pair);
         }
     }
 

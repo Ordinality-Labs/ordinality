@@ -426,36 +426,35 @@ impl Parser {
             } else {
                 ClassItem::Single(c)
             };
-            if let ClassItem::Single(start) = item {
-                if self.peek() == Some('-')
-                    && self.chars.get(self.pos.saturating_add(1)) != Some(&']')
-                {
-                    self.next(); // consume '-'
-                    let Some(end_raw) = self.next() else {
-                        return Err(CliError::InvalidPattern(
-                            "unclosed character class '['".to_owned(),
-                        ));
-                    };
-                    let end = if end_raw == '\\' {
-                        match self.parse_class_escape()? {
-                            ClassItem::Single(ec) => ec,
-                            _ => {
-                                return Err(CliError::InvalidPattern(
-                                    "invalid character range in class".to_owned(),
-                                ));
-                            }
+            if let ClassItem::Single(start) = item
+                && self.peek() == Some('-')
+                && self.chars.get(self.pos.saturating_add(1)) != Some(&']')
+            {
+                self.next(); // consume '-'
+                let Some(end_raw) = self.next() else {
+                    return Err(CliError::InvalidPattern(
+                        "unclosed character class '['".to_owned(),
+                    ));
+                };
+                let end = if end_raw == '\\' {
+                    match self.parse_class_escape()? {
+                        ClassItem::Single(ec) => ec,
+                        _ => {
+                            return Err(CliError::InvalidPattern(
+                                "invalid character range in class".to_owned(),
+                            ));
                         }
-                    } else {
-                        end_raw
-                    };
-                    if start > end {
-                        return Err(CliError::InvalidPattern(format!(
-                            "invalid character range '{start}-{end}'"
-                        )));
                     }
-                    items.push(ClassItem::Range(start, end));
-                    continue;
+                } else {
+                    end_raw
+                };
+                if start > end {
+                    return Err(CliError::InvalidPattern(format!(
+                        "invalid character range '{start}-{end}'"
+                    )));
                 }
+                items.push(ClassItem::Range(start, end));
+                continue;
             }
             items.push(item);
         }
@@ -729,10 +728,10 @@ impl Nfa {
 
             next.clear();
             for &state in &current {
-                if let Some(Inst::Char { pred, next: target }) = self.insts.get(state) {
-                    if pred.matches(ch) {
-                        next.push(*target);
-                    }
+                if let Some(Inst::Char { pred, next: target }) = self.insts.get(state)
+                    && pred.matches(ch)
+                {
+                    next.push(*target);
                 }
             }
             std::mem::swap(&mut current, &mut next);

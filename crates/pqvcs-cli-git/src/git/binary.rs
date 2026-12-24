@@ -196,10 +196,10 @@ impl Git {
         let exe = selected_executable().ok_or(Unavailable("git not found"))?;
         let cached_version = cached_process_version(&exe)
             .or_else(|| crate::git::config::cached_version(&root, &exe));
-        if let Some(version) = cached_version {
-            if let Some(git) = Self::from_cached_version(root.clone(), exe.clone(), version) {
-                return Ok(git);
-            }
+        if let Some(version) = cached_version
+            && let Some(git) = Self::from_cached_version(root.clone(), exe.clone(), version)
+        {
+            return Ok(git);
         }
         Self::find_without_config_cache(root, exe)
     }
@@ -232,15 +232,15 @@ impl Git {
         root: PathBuf,
         exe: PathBuf,
     ) -> Result<Git, Unavailable> {
-        if let Some(version) = cached_process_version(&exe) {
-            if version >= MINIMUM_VERSION {
-                return Ok(Git {
-                    exe,
-                    version,
-                    git_dir: root.join(".git"),
-                    work_tree: root,
-                });
-            }
+        if let Some(version) = cached_process_version(&exe)
+            && version >= MINIMUM_VERSION
+        {
+            return Ok(Git {
+                exe,
+                version,
+                git_dir: root.join(".git"),
+                work_tree: root,
+            });
         }
         let git = Git {
             exe,

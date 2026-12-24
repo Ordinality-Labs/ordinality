@@ -279,14 +279,14 @@ pub fn validate_commit_record(
         commit.id.format(),
         format!("git commit record {}", commit_id.render()),
     )?;
-    if let Some(expected) = expected_origin {
-        if commit.origin != expected {
-            return Err(BridgeViolation::WrongOrigin {
-                commit_id: commit_id.clone(),
-                expected,
-                actual: commit.origin,
-            });
-        }
+    if let Some(expected) = expected_origin
+        && commit.origin != expected
+    {
+        return Err(BridgeViolation::WrongOrigin {
+            commit_id: commit_id.clone(),
+            expected,
+            actual: commit.origin,
+        });
     }
     let computed = git_object_id(
         commit.id.format(),
@@ -333,13 +333,12 @@ pub fn validate_commit_record(
         });
     }
     if !unmapped_parents.is_empty() {
-        if let Some(sync_git_ids) = sync_git_ids {
-            if unmapped_parents
+        if let Some(sync_git_ids) = sync_git_ids
+            && unmapped_parents
                 .iter()
                 .any(|parent| sync_git_ids.contains(*parent))
-            {
-                return Err(BridgeViolation::ChildBeforeParent);
-            }
+        {
+            return Err(BridgeViolation::ChildBeforeParent);
         }
         return Err(BridgeViolation::ParentMismatch {
             commit_id: commit_id.clone(),

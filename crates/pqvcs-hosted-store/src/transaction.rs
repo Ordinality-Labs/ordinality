@@ -592,10 +592,10 @@ fn validate_commit(commit: &CommitInput) -> Result<(), &'static str> {
             return Err("duplicate quota resource");
         }
     }
-    if let Some(entry) = &commit.journal_entry {
-        if entry.is_empty() || entry.len() > MAX_RECORD_BYTES {
-            return Err("journal entry boundary");
-        }
+    if let Some(entry) = &commit.journal_entry
+        && (entry.is_empty() || entry.len() > MAX_RECORD_BYTES)
+    {
+        return Err("journal entry boundary");
     }
     if !commit.journal_backfill.is_empty() {
         if commit.journal_entry.is_none() {
@@ -1909,13 +1909,11 @@ mod tests {
             let should_remove = self.intents.get(&key).is_some_and(|row| {
                 row.receipt.is_none() && row.reservation_fence == reservation_fence
             });
-            if should_remove {
-                if let Some(removed) = self.intents.remove(&key) {
-                    self.subjects.remove(&Self::subject_key(
-                        &removed.intent.operation,
-                        &removed.intent.subject,
-                    ));
-                }
+            if should_remove && let Some(removed) = self.intents.remove(&key) {
+                self.subjects.remove(&Self::subject_key(
+                    &removed.intent.operation,
+                    &removed.intent.subject,
+                ));
             }
             Ok(())
         }

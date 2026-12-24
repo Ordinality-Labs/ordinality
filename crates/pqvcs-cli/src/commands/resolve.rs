@@ -72,21 +72,21 @@ impl FromStr for ConflictSideArg {
                     .strip_prefix("side-")
                     .or_else(|| lower.strip_prefix("add-"))
                 {
-                    if let Ok(n) = rest.parse::<usize>() {
-                        if let Some(idx) = n.checked_sub(1) {
-                            return Ok(Self::AddIndex(idx));
-                        }
-                    }
-                } else if let Some(rest) = lower.strip_prefix("base-") {
-                    if let Ok(n) = rest.parse::<usize>() {
-                        if let Some(idx) = n.checked_sub(1) {
-                            return Ok(Self::BaseIndex(idx));
-                        }
-                    }
-                } else if let Ok(n) = lower.parse::<usize>() {
-                    if let Some(idx) = n.checked_sub(1) {
+                    if let Ok(n) = rest.parse::<usize>()
+                        && let Some(idx) = n.checked_sub(1)
+                    {
                         return Ok(Self::AddIndex(idx));
                     }
+                } else if let Some(rest) = lower.strip_prefix("base-") {
+                    if let Ok(n) = rest.parse::<usize>()
+                        && let Some(idx) = n.checked_sub(1)
+                    {
+                        return Ok(Self::BaseIndex(idx));
+                    }
+                } else if let Ok(n) = lower.parse::<usize>()
+                    && let Some(idx) = n.checked_sub(1)
+                {
+                    return Ok(Self::AddIndex(idx));
                 }
                 Err(format!(
                     "invalid conflict side '{s}': expected current/ours, after/base, before/theirs, side-<N>, or base-<N>"
@@ -434,27 +434,27 @@ fn is_conflict_modified_on_disk(
         Err(source) => return Err(CliError::Io { path: abs, source }),
     };
 
-    if let Some(rec) = wc_state.records.get(path) {
-        if let PathState::ConflictWritten { written, .. } = &rec.state {
-            return match (written, meta) {
-                (None, None) => Ok(false),
-                (None, Some(_)) | (Some(_), None) => Ok(true),
-                (Some(written_id), Some(meta)) => {
-                    if !meta.file_type().is_file() {
-                        return Ok(true);
-                    }
-                    if wc_state.is_fresh(rec, meta.len(), mtime_ns(&meta)) {
-                        return Ok(false);
-                    }
-                    let disk_bytes = fs::read(&abs).map_err(|source| CliError::Io {
-                        path: abs.clone(),
-                        source,
-                    })?;
-                    let expected_bytes = read_file(repo.store(), written_id)?;
-                    Ok(disk_bytes != expected_bytes)
+    if let Some(rec) = wc_state.records.get(path)
+        && let PathState::ConflictWritten { written, .. } = &rec.state
+    {
+        return match (written, meta) {
+            (None, None) => Ok(false),
+            (None, Some(_)) | (Some(_), None) => Ok(true),
+            (Some(written_id), Some(meta)) => {
+                if !meta.file_type().is_file() {
+                    return Ok(true);
                 }
-            };
-        }
+                if wc_state.is_fresh(rec, meta.len(), mtime_ns(&meta)) {
+                    return Ok(false);
+                }
+                let disk_bytes = fs::read(&abs).map_err(|source| CliError::Io {
+                    path: abs.clone(),
+                    source,
+                })?;
+                let expected_bytes = read_file(repo.store(), written_id)?;
+                Ok(disk_bytes != expected_bytes)
+            }
+        };
     }
 
     let expected = conflict::render_multi(repo.store(), conflict)?;
@@ -1769,10 +1769,10 @@ fn write_extracted_file(
     executable: bool,
     trusted_anchor: Option<&Path>,
 ) -> Result<(), CliError> {
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            ensure_dir_no_symlinks(parent, trusted_anchor)?;
-        }
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_dir_no_symlinks(parent, trusted_anchor)?;
     }
     reject_symlink_leaf(dest)?;
     let mut file = open_extracted_file_nofollow(dest)?;
@@ -1799,21 +1799,21 @@ fn write_extracted_symlink(
     target_bytes: &[u8],
     trusted_anchor: Option<&Path>,
 ) -> Result<(), CliError> {
-    if let Some(parent) = dest.parent() {
-        if !parent.as_os_str().is_empty() {
-            ensure_dir_no_symlinks(parent, trusted_anchor)?;
-        }
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_dir_no_symlinks(parent, trusted_anchor)?;
     }
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        if let Ok(meta) = fs::symlink_metadata(dest) {
-            if !meta.file_type().is_dir() {
-                fs::remove_file(dest).map_err(|source| CliError::Io {
-                    path: dest.to_path_buf(),
-                    source,
-                })?;
-            }
+        if let Ok(meta) = fs::symlink_metadata(dest)
+            && !meta.file_type().is_dir()
+        {
+            fs::remove_file(dest).map_err(|source| CliError::Io {
+                path: dest.to_path_buf(),
+                source,
+            })?;
         }
         let target = OsStr::from_bytes(target_bytes);
         std::os::unix::fs::symlink(target, dest).map_err(|source| CliError::Io {
@@ -1907,10 +1907,10 @@ fn rewrite_macos_os_prefix(path: &Path) -> PathBuf {
         ("/tmp", "/private/tmp"),
         ("/etc", "/private/etc"),
     ] {
-        if let Ok(rest) = path.strip_prefix(alias) {
-            if !rest.as_os_str().is_empty() {
-                return Path::new(real).join(rest);
-            }
+        if let Ok(rest) = path.strip_prefix(alias)
+            && !rest.as_os_str().is_empty()
+        {
+            return Path::new(real).join(rest);
         }
     }
     path.to_path_buf()

@@ -101,14 +101,14 @@ pub(super) mod syncfs_hook {
             let mut state = s.borrow_mut();
             let current = state.calls;
             state.calls = state.calls.saturating_add(1);
-            if let Some((target, errno)) = state.fail_on_call {
-                if target == current {
-                    state.fail_on_call = None;
-                    return match errno {
-                        Some(code) => Err(io::Error::from_raw_os_error(code)),
-                        None => Err(io::Error::other("injected syncfs failure")),
-                    };
-                }
+            if let Some((target, errno)) = state.fail_on_call
+                && target == current
+            {
+                state.fail_on_call = None;
+                return match errno {
+                    Some(code) => Err(io::Error::from_raw_os_error(code)),
+                    None => Err(io::Error::other("injected syncfs failure")),
+                };
             }
             Ok(())
         })
@@ -481,19 +481,18 @@ impl<'a> Ctx<'a> {
                     staged,
                     pending_sync,
                 } = &mut prepared
+                    && let PendingSync::SyncFs { dev, bytes } = std::mem::take(pending_sync)
                 {
-                    if let PendingSync::SyncFs { dev, bytes } = std::mem::take(pending_sync) {
-                        wave_bytes = wave_bytes.saturating_add(bytes);
-                        if syncfs_devs.insert(dev) {
-                            let dir = abs
-                                .parent()
-                                .map(Path::to_path_buf)
-                                .unwrap_or_else(|| self.root().to_path_buf());
-                            syncfs_dirs.push(dir);
-                        }
-                        if let Staged::Temp { temp, .. } = staged {
-                            fallback_temps.push((wave_idx, abs.clone(), temp.clone()));
-                        }
+                    wave_bytes = wave_bytes.saturating_add(bytes);
+                    if syncfs_devs.insert(dev) {
+                        let dir = abs
+                            .parent()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_else(|| self.root().to_path_buf());
+                        syncfs_dirs.push(dir);
+                    }
+                    if let Staged::Temp { temp, .. } = staged {
+                        fallback_temps.push((wave_idx, abs.clone(), temp.clone()));
                     }
                 }
                 guard.0.push_back(prepared);
@@ -544,10 +543,9 @@ impl<'a> Ctx<'a> {
             if let PreparedWrite::Staged {
                 abs, pending_sync, ..
             } = &mut prepared
+                && let PendingSync::File(file) = std::mem::take(pending_sync)
             {
-                if let PendingSync::File(file) = std::mem::take(pending_sync) {
-                    pending_syncs.push((idx, abs.clone(), file));
-                }
+                pending_syncs.push((idx, abs.clone(), file));
             }
             guard.0.push_back(prepared);
         }

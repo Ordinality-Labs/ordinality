@@ -40,15 +40,13 @@ fn flatten_tree(
             path.push(b'/');
         }
         path.extend_from_slice(&entry.name);
-        if entry.kind == EntryKind::Directory {
-            if let Ok(bytes) = repo.store().get(&entry.target) {
-                if let Ok(sub) = Tree::decode(&bytes) {
-                    if !sub.entries().is_empty() {
-                        flatten_tree(repo, &entry.target, &path, out)?;
-                        continue;
-                    }
-                }
-            }
+        if entry.kind == EntryKind::Directory
+            && let Ok(bytes) = repo.store().get(&entry.target)
+            && let Ok(sub) = Tree::decode(&bytes)
+            && !sub.entries().is_empty()
+        {
+            flatten_tree(repo, &entry.target, &path, out)?;
+            continue;
         }
         out.insert(
             path,

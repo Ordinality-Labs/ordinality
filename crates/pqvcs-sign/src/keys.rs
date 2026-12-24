@@ -187,13 +187,13 @@ pub fn select_key_with_env_and_mode(
             mode,
         )?
     };
-    if let Some(asked) = profile {
-        if selected.pair.profile() != asked {
-            return Err(ToolError::ProfileFixed {
-                key: selected.pair.profile(),
-                asked,
-            });
-        }
+    if let Some(asked) = profile
+        && selected.pair.profile() != asked
+    {
+        return Err(ToolError::ProfileFixed {
+            key: selected.pair.profile(),
+            asked,
+        });
     }
     Ok(selected)
 }

@@ -372,10 +372,10 @@ pub fn write_json_u64(mut value: u64, out: &mut String) {
         }
         value /= 10;
     }
-    if let Some(slice) = buf.get(pos..) {
-        if let Ok(text) = std::str::from_utf8(slice) {
-            out.push_str(text);
-        }
+    if let Some(slice) = buf.get(pos..)
+        && let Ok(text) = std::str::from_utf8(slice)
+    {
+        out.push_str(text);
     }
 }
 
@@ -413,10 +413,10 @@ pub fn write_json_string(value: &str, out: &mut String) {
             0x00..=0x1f => None,
             _ => continue,
         };
-        if let Some(clean) = value.get(start..idx) {
-            if !clean.is_empty() {
-                out.push_str(clean);
-            }
+        if let Some(clean) = value.get(start..idx)
+            && !clean.is_empty()
+        {
+            out.push_str(clean);
         }
         if let Some(seq) = escaped {
             out.push_str(seq);
@@ -425,10 +425,10 @@ pub fn write_json_string(value: &str, out: &mut String) {
         }
         start = idx.saturating_add(1);
     }
-    if let Some(tail) = value.get(start..) {
-        if !tail.is_empty() {
-            out.push_str(tail);
-        }
+    if let Some(tail) = value.get(start..)
+        && !tail.is_empty()
+    {
+        out.push_str(tail);
     }
     out.push('"');
 }

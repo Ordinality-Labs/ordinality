@@ -519,10 +519,10 @@ impl<'a> Reader<'a> {
             let id = self.id()?;
             let mut enc = Vec::new();
             put_id(&mut enc, &id)?;
-            if let (false, Some(p)) = (ordered, prev.as_ref()) {
-                if *p >= enc {
-                    return Err(err(RecordErrorKind::InvalidValue, at));
-                }
+            if let (false, Some(p)) = (ordered, prev.as_ref())
+                && *p >= enc
+            {
+                return Err(err(RecordErrorKind::InvalidValue, at));
             }
             prev = Some(enc);
             out.push(id);

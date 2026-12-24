@@ -771,19 +771,19 @@ fn render_parked_branches(
         .iter()
         .filter(|(name, _)| name.starts_with(b"parked:"))
     {
-        if let Some(refname) = parked_git_ref(name) {
-            if let Some(id) = state.refs.get(&refname) {
-                line(
-                    out,
-                    &format!(
-                        "  parked branch {}: {} {}",
-                        style.branch_badge(&escape(name)),
-                        escape(&refname),
-                        style.revision_id_unique(&git_prefix(id))
-                    ),
-                );
-                continue;
-            }
+        if let Some(refname) = parked_git_ref(name)
+            && let Some(id) = state.refs.get(&refname)
+        {
+            line(
+                out,
+                &format!(
+                    "  parked branch {}: {} {}",
+                    style.branch_badge(&escape(name)),
+                    escape(&refname),
+                    style.revision_id_unique(&git_prefix(id))
+                ),
+            );
+            continue;
         }
         let rev_hex = hex::encode(revision.digest());
         let rev_u = rev_unique
@@ -981,17 +981,17 @@ fn line_endings(
     if !crlf::readers_differ_only_in_crlf(before, after).unwrap_or(false) {
         return Ok(LineEndings::No);
     }
-    if let Some(lazy) = git {
-        if let Some((attrs, config)) = lazy.get(cache)? {
-            let (Ok(before), Ok(after)) = (
-                read_file(repo.store(), &old.target),
-                read_file(repo.store(), &new.target),
-            ) else {
-                return Ok(LineEndings::No);
-            };
-            if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
-                return Ok(LineEndings::GitIgnoresOnly);
-            }
+    if let Some(lazy) = git
+        && let Some((attrs, config)) = lazy.get(cache)?
+    {
+        let (Ok(before), Ok(after)) = (
+            read_file(repo.store(), &old.target),
+            read_file(repo.store(), &new.target),
+        ) else {
+            return Ok(LineEndings::No);
+        };
+        if clean_removes_difference(attrs, config, path, &before, &after) == Some(true) {
+            return Ok(LineEndings::GitIgnoresOnly);
         }
     }
     Ok(LineEndings::Only)

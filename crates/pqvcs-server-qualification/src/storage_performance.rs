@@ -512,10 +512,10 @@ impl StorageTiming {
                 if index == 8 && later_index >= 9 {
                     continue;
                 }
-                if let (Some(earlier_ns), Some(later_ns)) = (earlier, later) {
-                    if earlier_ns > later_ns {
-                        return Err(StoragePerformanceError::TimingOrderViolation(name));
-                    }
+                if let (Some(earlier_ns), Some(later_ns)) = (earlier, later)
+                    && earlier_ns > later_ns
+                {
+                    return Err(StoragePerformanceError::TimingOrderViolation(name));
                 }
             }
         }
@@ -925,10 +925,10 @@ fn validate_attempt(
             return Err(StoragePerformanceError::FactBindingMismatch);
         }
     }
-    if let (Some(durable), Some(finality)) = (&attempt.durable, &attempt.finality) {
-        if !durable.same_fact_as(finality) {
-            return Err(StoragePerformanceError::FinalityFactMismatch);
-        }
+    if let (Some(durable), Some(finality)) = (&attempt.durable, &attempt.finality)
+        && !durable.same_fact_as(finality)
+    {
+        return Err(StoragePerformanceError::FinalityFactMismatch);
     }
     if attempt.durable.is_none() && attempt.finality.is_some() {
         return Err(StoragePerformanceError::FinalityFactMismatch);
@@ -970,12 +970,12 @@ fn validate_submission_order(row: &StoragePerformanceRow) -> Result<(), StorageP
                 "attempt.sequence",
             ));
         }
-        if let Some(previous_sequence) = previous {
-            if attempt.sequence < previous_sequence {
-                return Err(StoragePerformanceError::InvalidConfiguration(
-                    "attempt.sequence",
-                ));
-            }
+        if let Some(previous_sequence) = previous
+            && attempt.sequence < previous_sequence
+        {
+            return Err(StoragePerformanceError::InvalidConfiguration(
+                "attempt.sequence",
+            ));
         }
         previous = Some(attempt.sequence);
     }
@@ -1002,10 +1002,10 @@ fn validate_retry_and_serial_facts(
     for attempt in &row.attempts {
         if let Some(fact) = attempt.durable.or(attempt.finality) {
             let key = (fact.repository, fact.serial);
-            if let Some(existing) = serial_heads.insert(key, fact.head_digest) {
-                if existing != fact.head_digest {
-                    return Err(StoragePerformanceError::SerializationConflict);
-                }
+            if let Some(existing) = serial_heads.insert(key, fact.head_digest)
+                && existing != fact.head_digest
+            {
+                return Err(StoragePerformanceError::SerializationConflict);
             }
         }
 
@@ -1039,10 +1039,10 @@ fn validate_retry_and_serial_facts(
         }
 
         exact_retries = exact_retries.saturating_add(1);
-        if let (Some(existing), Some(observed)) = (binding.durable_fact, attempt.durable) {
-            if existing != observed {
-                return Err(StoragePerformanceError::RetryDivergence);
-            }
+        if let (Some(existing), Some(observed)) = (binding.durable_fact, attempt.durable)
+            && existing != observed
+        {
+            return Err(StoragePerformanceError::RetryDivergence);
         }
         if binding.durable_fact.is_none() && attempt.durable.is_some() {
             binding.durable_fact = attempt.durable;
@@ -1217,12 +1217,12 @@ fn validate_topology(row: &StoragePerformanceRow) -> Result<(), StoragePerforman
                 .next()
                 .unwrap_or(path.as_slice())
                 .to_vec();
-            if let Some(owner) = owners.insert(namespace.clone(), attempt.key.writer) {
-                if owner != attempt.key.writer {
-                    return Err(StoragePerformanceError::TopologyMismatch(
-                        "disjointWriters.touchedPaths",
-                    ));
-                }
+            if let Some(owner) = owners.insert(namespace.clone(), attempt.key.writer)
+                && owner != attempt.key.writer
+            {
+                return Err(StoragePerformanceError::TopologyMismatch(
+                    "disjointWriters.touchedPaths",
+                ));
             }
         }
     }
@@ -1282,10 +1282,10 @@ fn validate_group_population(row: &StoragePerformanceRow) -> Result<(), StorageP
     for serials in serials_by_repository.values() {
         let mut expected_serial = None;
         for serial in serials {
-            if let Some(expected) = expected_serial {
-                if *serial != expected {
-                    return Err(StoragePerformanceError::GroupSweepMismatch);
-                }
+            if let Some(expected) = expected_serial
+                && *serial != expected
+            {
+                return Err(StoragePerformanceError::GroupSweepMismatch);
             }
             expected_serial = Some(
                 serial

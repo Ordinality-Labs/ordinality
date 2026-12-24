@@ -33,15 +33,15 @@ impl TreeCache<'_> {
             match entry.kind {
                 EntryKind::Conflict => return Ok(true),
                 EntryKind::Directory => {
-                    if let Some(sub) = self.try_load(&entry.target)? {
-                        if self.subtree_has_conflict(
+                    if let Some(sub) = self.try_load(&entry.target)?
+                        && self.subtree_has_conflict(
                             &sub,
                             child_depth,
                             sep_prefix_len.saturating_add(entry.name.len()),
                             budget,
-                        )? {
-                            return Ok(true);
-                        }
+                        )?
+                    {
+                        return Ok(true);
                     }
                 }
                 EntryKind::File

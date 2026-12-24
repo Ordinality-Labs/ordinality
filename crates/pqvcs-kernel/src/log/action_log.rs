@@ -994,11 +994,11 @@ impl<S: LogStorage> ConcurrentActionLog<S> {
             };
 
             let server_time = log.clock.now();
-            if let Some((ref action, ref del)) = item.delegated_action {
-                if let Err(err) = delegation_covers(&del.record, action, server_time) {
-                    outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err.into())));
-                    continue;
-                }
+            if let Some((ref action, ref del)) = item.delegated_action
+                && let Err(err) = delegation_covers(&del.record, action, server_time)
+            {
+                outcomes.push((id, BatchItemOutcome::AlreadyCommittedError(err.into())));
+                continue;
             }
             let envelope = ServerEnvelope {
                 index: next_index,

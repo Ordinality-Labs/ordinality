@@ -557,11 +557,11 @@ fn skip_global_flags(args: &[OsString], mut idx: usize) -> Option<usize> {
             idx = idx.saturating_add(1);
             continue;
         }
-        if let Some(rest) = text.strip_prefix("-C").or_else(|| text.strip_prefix("-R")) {
-            if !rest.is_empty() {
-                idx = idx.saturating_add(1);
-                continue;
-            }
+        if let Some(rest) = text.strip_prefix("-C").or_else(|| text.strip_prefix("-R"))
+            && !rest.is_empty()
+        {
+            idx = idx.saturating_add(1);
+            continue;
         }
         if text.starts_with('-') {
             return None;
@@ -735,10 +735,10 @@ pub(super) fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
         let cmd = build_scoped_command(stage_one);
         let matches = cmd.try_get_matches_from(args)?;
         let global = GlobalArgs::from_arg_matches(&matches)?;
-        if let Some((_, sub_matches)) = matches.subcommand() {
-            if let Some(command) = extract_top_command(stage_one, sub_matches)? {
-                return Ok(Cli { global, command });
-            }
+        if let Some((_, sub_matches)) = matches.subcommand()
+            && let Some(command) = extract_top_command(stage_one, sub_matches)?
+        {
+            return Ok(Cli { global, command });
         }
     }
     Cli::try_parse_from(args)

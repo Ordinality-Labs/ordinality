@@ -1039,10 +1039,10 @@ mod f2_transactional_lifecycle {
         ) -> Result<(), StorageFailure> {
             let mut guard = self.inner.lock().unwrap();
             let key = (operation.to_vec(), request_id.to_vec());
-            if let Some((_, fence)) = guard.pending.get(&key) {
-                if *fence == reservation_fence {
-                    guard.pending.remove(&key);
-                }
+            if let Some((_, fence)) = guard.pending.get(&key)
+                && *fence == reservation_fence
+            {
+                guard.pending.remove(&key);
             }
             Ok(())
         }

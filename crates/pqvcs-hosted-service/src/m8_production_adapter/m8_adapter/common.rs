@@ -257,10 +257,10 @@ pub(crate) fn endpoint_for_logical(request: &Value, logical: &str) -> Result<Str
         "$.operatorProfile",
     )?;
     for key in ["hostedService", "postgres", "backupCustody", "telemetry"] {
-        if let Some(service) = services.get(key) {
-            if service.get("logicalId").and_then(Value::as_str) == Some(logical) {
-                return string(service, "endpoint", "$.operatorProfile.services");
-            }
+        if let Some(service) = services.get(key)
+            && service.get("logicalId").and_then(Value::as_str) == Some(logical)
+        {
+            return string(service, "endpoint", "$.operatorProfile.services");
         }
     }
     if let Some(witnesses) = services.get("witnessOperators").and_then(Value::as_array) {
@@ -440,12 +440,11 @@ pub(crate) fn tls_client_for_server(
     let cacheable = !wrong_service_pin && !binding.negative_control;
     let cache_key =
         cacheable.then(|| TlsClientCacheKey::from_bindings(binding, endpoint, server_binding));
-    if let Some(key) = &cache_key {
-        if let Ok(cache) = tls_client_cache().lock() {
-            if let Some(cached) = cache.get(key) {
-                return Ok(cached.with_fresh_observations());
-            }
-        }
+    if let Some(key) = &cache_key
+        && let Ok(cache) = tls_client_cache().lock()
+        && let Some(cached) = cache.get(key)
+    {
+        return Ok(cached.with_fresh_observations());
     }
     let secret = read_runtime_file(&binding.secret_file, true, "secretFile")?;
     if secret.len() < 32 || secret.len() > 256 {
@@ -468,13 +467,13 @@ pub(crate) fn tls_client_for_server(
         &server_binding.service_identity,
     )
     .map_err(|error| format!("ERR_M8_ADAPTER_PREREQUISITE: TLS client pin invalid: {error}"))?;
-    if let Some(key) = cache_key {
-        if let Ok(mut cache) = tls_client_cache().lock() {
-            if cache.len() >= MAX_CACHED_TLS_CLIENTS {
-                cache.clear();
-            }
-            cache.insert(key, client.clone());
+    if let Some(key) = cache_key
+        && let Ok(mut cache) = tls_client_cache().lock()
+    {
+        if cache.len() >= MAX_CACHED_TLS_CLIENTS {
+            cache.clear();
         }
+        cache.insert(key, client.clone());
     }
     Ok(client.with_fresh_observations())
 }

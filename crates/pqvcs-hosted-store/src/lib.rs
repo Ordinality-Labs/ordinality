@@ -1713,10 +1713,10 @@ fn sha384(bytes: &[u8]) -> [u8; 48] {
     out
 }
 fn verify_leaf_pin(expected: Option<[u8; 48]>, actual: &[u8; 48]) -> Result<(), StorageFailure> {
-    if let Some(pin) = expected {
-        if actual != &pin {
-            return Err(UNAVAILABLE);
-        }
+    if let Some(pin) = expected
+        && actual != &pin
+    {
+        return Err(UNAVAILABLE);
     }
     Ok(())
 }

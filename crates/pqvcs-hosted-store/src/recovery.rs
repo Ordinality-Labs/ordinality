@@ -1818,13 +1818,13 @@ impl RecoveryStore for PgHostedStore {
                 &[&&self.scope_key[..]],
             )?
             .get::<_, Option<i64>>(0);
-        if let Some(latest) = latest {
-            if key.previous_version != u64_exact(latest)? {
-                return Err(StorageFailure::GenerationMismatch {
-                    expected: u64_exact(latest)?,
-                    actual: key.previous_version,
-                });
-            }
+        if let Some(latest) = latest
+            && key.previous_version != u64_exact(latest)?
+        {
+            return Err(StorageFailure::GenerationMismatch {
+                expected: u64_exact(latest)?,
+                actual: key.previous_version,
+            });
         }
         tx.execute(
             "INSERT INTO pqvcs_hosted_store.recovery_keys(scope_key,version,previous_version,wrapped_key,custody_receipt) VALUES($1,$2,$3,$4,$5)",
@@ -2354,13 +2354,13 @@ mod tests {
             if key.scope != self.scope {
                 return Err(StorageFailure::PermissionDenied);
             }
-            if let Some((latest, _)) = self.key_versions.iter().next_back() {
-                if *latest != key.previous_version {
-                    return Err(StorageFailure::GenerationMismatch {
-                        expected: *latest,
-                        actual: key.previous_version,
-                    });
-                }
+            if let Some((latest, _)) = self.key_versions.iter().next_back()
+                && *latest != key.previous_version
+            {
+                return Err(StorageFailure::GenerationMismatch {
+                    expected: *latest,
+                    actual: key.previous_version,
+                });
             }
             self.key_versions.insert(key.version, key.clone());
             Ok(())

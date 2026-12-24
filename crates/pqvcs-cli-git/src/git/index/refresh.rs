@@ -139,10 +139,10 @@ pub(super) fn refresh_zeroed_entries(
     if !matches!(cfg.autocrlf, AutoCrlf::False) {
         return TargetedRefresh::FallbackToGit;
     }
-    if let Some(attr_file) = &cfg.attributes_file {
-        if file_has_attribute_rules(&git.work_tree().join(attr_file)) {
-            return TargetedRefresh::FallbackToGit;
-        }
+    if let Some(attr_file) = &cfg.attributes_file
+        && file_has_attribute_rules(&git.work_tree().join(attr_file))
+    {
+        return TargetedRefresh::FallbackToGit;
     }
     if file_has_attribute_rules(&git.git_dir().join("info").join("attributes")) {
         return TargetedRefresh::FallbackToGit;
@@ -393,10 +393,10 @@ pub(super) fn refresh_zeroed_entries(
                 if actual.bytes() != entry.oid.as_slice() {
                     continue;
                 }
-                if let Some(stat) = StatFields::from_metadata(&meta) {
-                    if stat.write_into(buf, entry.offset).is_some() {
-                        updated = true;
-                    }
+                if let Some(stat) = StatFields::from_metadata(&meta)
+                    && stat.write_into(buf, entry.offset).is_some()
+                {
+                    updated = true;
                 }
             }
             0o120000 =>
@@ -421,10 +421,10 @@ pub(super) fn refresh_zeroed_entries(
                     if actual.bytes() != entry.oid.as_slice() {
                         continue;
                     }
-                    if let Some(stat) = StatFields::from_metadata(&meta) {
-                        if stat.write_into(buf, entry.offset).is_some() {
-                            updated = true;
-                        }
+                    if let Some(stat) = StatFields::from_metadata(&meta)
+                        && stat.write_into(buf, entry.offset).is_some()
+                    {
+                        updated = true;
                     }
                 }
             }

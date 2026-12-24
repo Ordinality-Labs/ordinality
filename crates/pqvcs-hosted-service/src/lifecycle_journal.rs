@@ -544,15 +544,14 @@ where
             {
                 self.cached_service = None;
             }
-            if let Some(reservation_fence) = pending_fence {
-                if let Err(failure) = self
+            if let Some(reservation_fence) = pending_fence
+                && let Err(failure) = self
                     .transaction_executor
                     .as_mut()
                     .expect("transactional executor checked")
                     .abort_pending_operation(operation, request_id.as_bytes(), reservation_fence)
-                {
-                    return Self::map_tx_outcome(failure);
-                }
+            {
+                return Self::map_tx_outcome(failure);
             }
             return Ok(outcome);
         }

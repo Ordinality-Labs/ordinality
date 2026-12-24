@@ -440,16 +440,16 @@ impl DirFdCache {
     }
 
     fn insert(&mut self, rel: Vec<u8>, fd: OwnedFd) {
-        if !self.entries.contains_key(&rel) && self.entries.len() >= self.cap {
-            if let Some(evict_key) = self
+        if !self.entries.contains_key(&rel)
+            && self.entries.len() >= self.cap
+            && let Some(evict_key) = self
                 .entries
                 .iter()
                 .min_by_key(|(_, v)| v.last_used)
                 .map(|(k, _)| k.clone())
-            {
-                self.entries.remove(&evict_key);
-                note_dir_fd_eviction();
-            }
+        {
+            self.entries.remove(&evict_key);
+            note_dir_fd_eviction();
         }
         self.clock = self.clock.saturating_add(1);
         self.entries.insert(

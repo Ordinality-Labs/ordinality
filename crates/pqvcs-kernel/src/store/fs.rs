@@ -689,10 +689,10 @@ impl FsStoreBatch<'_> {
         if state.pack_snapshot.is_none() {
             state.pack_snapshot = Some(self.store.pack_index_snapshot()?);
         }
-        if let Some(snapshot) = state.pack_snapshot.as_ref() {
-            if snapshot.contains(&id)? {
-                return Ok(id);
-            }
+        if let Some(snapshot) = state.pack_snapshot.as_ref()
+            && snapshot.contains(&id)?
+        {
+            return Ok(id);
         }
 
         let (temp, mut file) = create_temp(&dir)?;

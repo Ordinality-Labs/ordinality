@@ -264,10 +264,11 @@ fn run_fast_path(fast: FastPath) -> (Result<(), CliError>, Option<&'static str>)
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
-    if let Command::Version(a) = &cli.command {
-        if cli.global.change_dir.is_empty() && cli.global.repository.is_none() {
-            return version::version(a);
-        }
+    if let Command::Version(a) = &cli.command
+        && cli.global.change_dir.is_empty()
+        && cli.global.repository.is_none()
+    {
+        return version::version(a);
     }
     let presentation = Presentation::resolve(
         cli.global.color,
@@ -392,12 +393,12 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
             }
             return Ok(raw_args);
         }
-        if let Some(rest) = text.strip_prefix("-C") {
-            if !rest.is_empty() {
-                change_dir.push(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
+        if let Some(rest) = text.strip_prefix("-C")
+            && !rest.is_empty()
+        {
+            change_dir.push(PathBuf::from(rest));
+            idx = idx.saturating_add(1);
+            continue;
         }
         if text == "-R" || text == "--repository" {
             if let Some(dir) = raw_args.get(idx.saturating_add(1)) {
@@ -412,12 +413,12 @@ fn expand_cli_aliases(raw_args: Vec<OsString>) -> Result<Vec<OsString>, CliError
             idx = idx.saturating_add(1);
             continue;
         }
-        if let Some(rest) = text.strip_prefix("-R") {
-            if !rest.is_empty() {
-                repository = Some(PathBuf::from(rest));
-                idx = idx.saturating_add(1);
-                continue;
-            }
+        if let Some(rest) = text.strip_prefix("-R")
+            && !rest.is_empty()
+        {
+            repository = Some(PathBuf::from(rest));
+            idx = idx.saturating_add(1);
+            continue;
         }
         if text.starts_with('-') {
             return Ok(raw_args);
@@ -493,11 +494,11 @@ fn finish_exit(
 /// returning the process exit code (0 success, 1 failure, 2 usage error).
 pub fn run_binary() -> ExitCode {
     let raw_args: Vec<OsString> = std::env::args_os().collect();
-    if let Some(rest) = raw_args.get(1..) {
-        if let Some(fast) = match_fast_path(rest) {
-            let (result, json_cmd) = run_fast_path(fast);
-            return finish_exit(result, json_cmd, false);
-        }
+    if let Some(rest) = raw_args.get(1..)
+        && let Some(fast) = match_fast_path(rest)
+    {
+        let (result, json_cmd) = run_fast_path(fast);
+        return finish_exit(result, json_cmd, false);
     }
 
     let expanded_args = match expand_cli_aliases(raw_args) {

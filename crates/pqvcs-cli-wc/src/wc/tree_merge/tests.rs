@@ -78,8 +78,7 @@ mod reference_flat {
         if base.is_some_and(|e| e.kind == EntryKind::Conflict)
             && composed.bases.is_empty()
             && composed.adds.len() == 1
-        {
-            if let (Some(only), Some(o_side), Some(t_side)) = (
+            && let (Some(only), Some(o_side), Some(t_side)) = (
                 composed.adds.first(),
                 (ours_expr.bases.is_empty())
                     .then(|| ours_expr.adds.first())
@@ -87,14 +86,14 @@ mod reference_flat {
                 (theirs_expr.bases.is_empty())
                     .then(|| theirs_expr.adds.first())
                     .flatten(),
-            ) {
-                if only != o_side && only != t_side {
-                    composed = ConflictExpr {
-                        bases: vec![only.clone()],
-                        adds: vec![o_side.clone(), t_side.clone()],
-                    };
-                }
-            }
+            )
+            && only != o_side
+            && only != t_side
+        {
+            composed = ConflictExpr {
+                bases: vec![only.clone()],
+                adds: vec![o_side.clone(), t_side.clone()],
+            };
         }
         Ok(composed)
     }

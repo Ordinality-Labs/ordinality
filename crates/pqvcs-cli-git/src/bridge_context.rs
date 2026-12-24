@@ -190,10 +190,10 @@ fn git_wc_rules_inner(
             .try_exists()
             .unwrap_or(false);
         if !cfg.sparse_checkout && !sparse_file {
-            if let Some(ctx) = ctx.as_deref_mut() {
-                if ctx.config().is_none() {
-                    ctx.set_config(cfg);
-                }
+            if let Some(ctx) = ctx.as_deref_mut()
+                && ctx.config().is_none()
+            {
+                ctx.set_config(cfg);
             }
             return Ok(rules);
         }

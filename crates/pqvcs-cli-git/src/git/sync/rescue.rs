@@ -184,45 +184,45 @@ impl RescueTreeImporter<'_> {
                     }
                     let base_entry = frame.base_git_entries.get(&entry.name);
                     let base_ord_entry = frame.base_ord_tree.get(&entry.name);
-                    if base_entry.is_some_and(|(mode, id)| *mode == entry.mode && *id == entry.id) {
-                        if let Some(base_ord_entry) = base_ord_entry {
-                            let can_reuse = if entry.mode == 0o040000 {
-                                base_ord_entry.kind == EntryKind::Directory
-                                    && !frame.ancestor_attr_changed
-                                    && !self.attrs.has_delegated_rules()
-                            } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
-                                let expected_kind = if entry.mode == 0o100755 {
-                                    EntryKind::Executable
-                                } else {
-                                    EntryKind::File
-                                };
-                                if base_ord_entry.kind != expected_kind {
-                                    false
-                                } else if !frame.ancestor_attr_changed
-                                    && !self.attrs.has_delegated_rules()
-                                {
-                                    true
-                                } else {
-                                    let path_attrs = self.attrs.for_path(&path)?;
-                                    if convert::asks_git(&path_attrs) {
-                                        false
-                                    } else if let Some(parent_attrs) = self.parent_attrs {
-                                        parent_attrs.for_path(&path)? == path_attrs
-                                    } else {
-                                        false
-                                    }
-                                }
-                            } else if entry.mode == 0o120000 {
-                                base_ord_entry.kind == EntryKind::Symlink
-                            } else if entry.mode == 0o160000 {
-                                base_ord_entry.kind == EntryKind::Submodule
+                    if base_entry.is_some_and(|(mode, id)| *mode == entry.mode && *id == entry.id)
+                        && let Some(base_ord_entry) = base_ord_entry
+                    {
+                        let can_reuse = if entry.mode == 0o040000 {
+                            base_ord_entry.kind == EntryKind::Directory
+                                && !frame.ancestor_attr_changed
+                                && !self.attrs.has_delegated_rules()
+                        } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
+                            let expected_kind = if entry.mode == 0o100755 {
+                                EntryKind::Executable
                             } else {
-                                false
+                                EntryKind::File
                             };
-                            if can_reuse {
-                                frame.converted.push(base_ord_entry.clone());
-                                continue;
+                            if base_ord_entry.kind != expected_kind {
+                                false
+                            } else if !frame.ancestor_attr_changed
+                                && !self.attrs.has_delegated_rules()
+                            {
+                                true
+                            } else {
+                                let path_attrs = self.attrs.for_path(&path)?;
+                                if convert::asks_git(&path_attrs) {
+                                    false
+                                } else if let Some(parent_attrs) = self.parent_attrs {
+                                    parent_attrs.for_path(&path)? == path_attrs
+                                } else {
+                                    false
+                                }
                             }
+                        } else if entry.mode == 0o120000 {
+                            base_ord_entry.kind == EntryKind::Symlink
+                        } else if entry.mode == 0o160000 {
+                            base_ord_entry.kind == EntryKind::Submodule
+                        } else {
+                            false
+                        };
+                        if can_reuse {
+                            frame.converted.push(base_ord_entry.clone());
+                            continue;
                         }
                     }
                     if entry.mode == 0o040000 {

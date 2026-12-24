@@ -719,25 +719,25 @@ fn verify_artifact_core(
     if record.claims.name.as_deref() != Some(opts.expected_name) {
         return Err(ArtifactError::NameMismatch);
     }
-    if let Some(repo) = opts.expected_repo {
-        if record.claims.source_repository.as_deref() != Some(repo) {
-            return Err(ArtifactError::RepoMismatch);
-        }
+    if let Some(repo) = opts.expected_repo
+        && record.claims.source_repository.as_deref() != Some(repo)
+    {
+        return Err(ArtifactError::RepoMismatch);
     }
-    if let Some(revision) = opts.expected_revision {
-        if record.claims.source_revision.as_deref() != Some(revision) {
-            return Err(ArtifactError::RevisionMismatch);
-        }
+    if let Some(revision) = opts.expected_revision
+        && record.claims.source_revision.as_deref() != Some(revision)
+    {
+        return Err(ArtifactError::RevisionMismatch);
     }
-    if let Some(tag) = opts.expected_tag {
-        if record.claims.release_tag.as_deref() != Some(tag) {
-            return Err(ArtifactError::TagMismatch);
-        }
+    if let Some(tag) = opts.expected_tag
+        && record.claims.release_tag.as_deref() != Some(tag)
+    {
+        return Err(ArtifactError::TagMismatch);
     }
-    if let Some(run) = opts.expected_run {
-        if record.claims.ci_run.as_deref() != Some(run) {
-            return Err(ArtifactError::RunMismatch);
-        }
+    if let Some(run) = opts.expected_run
+        && record.claims.ci_run.as_deref() != Some(run)
+    {
+        return Err(ArtifactError::RunMismatch);
     }
     // 9.
     if let Some(pin) = opts.digest_pin {

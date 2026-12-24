@@ -355,10 +355,10 @@ fn validate_output_target(path: &Path) -> Result<(), CliError> {
 
 fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), CliError> {
     if allow_identical && fs::symlink_metadata(path).is_ok() {
-        if let Ok(existing) = fs::read(path) {
-            if existing == bytes {
-                return Ok(());
-            }
+        if let Ok(existing) = fs::read(path)
+            && existing == bytes
+        {
+            return Ok(());
         }
         return Err(CliError::Proof(format!(
             "proof artifact already exists at {}",
@@ -390,12 +390,11 @@ fn write_atomic(path: &Path, bytes: &[u8], allow_identical: bool) -> Result<(), 
     }
     if fs::symlink_metadata(path).is_ok() {
         let _ = fs::remove_file(&temp);
-        if allow_identical {
-            if let Ok(existing) = fs::read(path) {
-                if existing == bytes {
-                    return Ok(());
-                }
-            }
+        if allow_identical
+            && let Ok(existing) = fs::read(path)
+            && existing == bytes
+        {
+            return Ok(());
         }
         return Err(CliError::Proof(format!(
             "proof artifact already exists at {}",
@@ -423,20 +422,20 @@ fn capture_working_copy_for_proof<'a>(
     let overlay = proof::ScanOverlayStore::new(backing, repo.config().hash);
     let mut scan =
         crate::wc::scan::scan_revision_with_store_at(repo, idx, &[], &overlay, change_time)?;
-    if let Some(message) = message.filter(|message| !message.is_empty()) {
-        if let Some((scan_view, scan_revision)) = scan.changed.take() {
-            let mut change =
-                Change::decode(&overlay.get(&scan_revision)?).map_err(KernelError::from)?;
-            change.description = message.as_bytes().to_vec();
-            let described_revision = overlay.put(&change.encode()?)?;
-            let described_view = View::new_with_tags(
-                described_revision.clone(),
-                scan_view.branches().to_vec(),
-                scan_view.tags().to_vec(),
-            )?;
-            overlay.put(&described_view.encode()?)?;
-            scan.changed = Some((described_view, described_revision));
-        }
+    if let Some(message) = message.filter(|message| !message.is_empty())
+        && let Some((scan_view, scan_revision)) = scan.changed.take()
+    {
+        let mut change =
+            Change::decode(&overlay.get(&scan_revision)?).map_err(KernelError::from)?;
+        change.description = message.as_bytes().to_vec();
+        let described_revision = overlay.put(&change.encode()?)?;
+        let described_view = View::new_with_tags(
+            described_revision.clone(),
+            scan_view.branches().to_vec(),
+            scan_view.tags().to_vec(),
+        )?;
+        overlay.put(&described_view.encode()?)?;
+        scan.changed = Some((described_view, described_revision));
     }
     let snapshot = proof::capture_scan_with_store(repo, idx, &scan, input, &overlay)?;
     Ok((proof::CapturedSnapshot { scan, snapshot }, overlay))
@@ -697,7 +696,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         .map(|op| op.position as u64)
         .unwrap_or(0);
 
-    let post_record = (|| -> Result<String, CliError> {
+    (|| -> Result<String, CliError> {
         captured.scan.state.save(&repo)?;
         super::finish(&repo, &mut idx, &signer)?;
 
@@ -982,10 +981,9 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
             .records
             .iter_mut()
             .find(|record| record.kind == RecordKind::Result)
+            && let Some(field) = result.fields.iter_mut().find(|field| field.id == 6)
         {
-            if let Some(field) = result.fields.iter_mut().find(|field| field.id == 6) {
-                field.value = change_proof::PccValue::Bytes(proof_digest.to_vec());
-            }
+            field.value = change_proof::PccValue::Bytes(proof_digest.to_vec());
         }
         let envelope_bytes =
             change_proof::encode(&envelope).map_err(|error| CliError::Proof(error.to_string()))?;
@@ -1130,9 +1128,7 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
     .map_err(|source| CliError::RecordedThenFailed {
         op: super::save::id_prefix(&save_op),
         source: Box::new(source),
-    });
-
-    post_record
+    })
 }
 
 #[cfg(test)]

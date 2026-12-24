@@ -85,10 +85,10 @@ impl Mapping {
         };
         let mut out = BTreeMap::new();
         for (name, git_id) in sync.refs() {
-            if let Some(short) = super::drift::remote_branch_for_ref(name) {
-                if let Some(revision) = self.revision_for_git(git_id) {
-                    out.insert(short, revision.clone());
-                }
+            if let Some(short) = super::drift::remote_branch_for_ref(name)
+                && let Some(revision) = self.revision_for_git(git_id)
+            {
+                out.insert(short, revision.clone());
             }
         }
         out
@@ -191,37 +191,33 @@ fn load_inner(repo: &Repo, idx: &OpIndex, allow_write: bool) -> Result<Mapping, 
                 .sync_point()
                 .is_some_and(|sync| sync.format == fmt)
         });
-        if format_matches_config {
-            if let Ok(cached_count) = usize::try_from(cached.sync_count) {
-                if cached_count == entries.len() && last_sync_id == &cached.last_sync_id {
-                    return Ok(cached.mapping);
+        if format_matches_config && let Ok(cached_count) = usize::try_from(cached.sync_count) {
+            if cached_count == entries.len() && last_sync_id == &cached.last_sync_id {
+                return Ok(cached.mapping);
+            }
+            if let Some(prev_idx) = cached_count.checked_sub(1)
+                && let Some(tail) = entries.get(cached_count..)
+                && !tail.is_empty()
+                && entries.get(prev_idx).map(|(_, id)| id) == Some(&cached.last_sync_id)
+            {
+                let mut mapping = cached.mapping;
+                let mut expected_format =
+                    config_format.or_else(|| mapping.sync_point().map(|sync| sync.format));
+                let mut claims = mapping.by_git.clone();
+                replay_entries(
+                    repo.store(),
+                    &mut mapping,
+                    &mut expected_format,
+                    &mut claims,
+                    tail,
+                    cached_count,
+                    |_, _, _| Ok(()),
+                    |_, _, _| Ok(()),
+                )?;
+                if can_write {
+                    write_cache(repo, entries.len() as u64, last_sync_id, &mapping)?;
                 }
-                if let Some(prev_idx) = cached_count.checked_sub(1) {
-                    if let Some(tail) = entries.get(cached_count..) {
-                        if !tail.is_empty()
-                            && entries.get(prev_idx).map(|(_, id)| id) == Some(&cached.last_sync_id)
-                        {
-                            let mut mapping = cached.mapping;
-                            let mut expected_format = config_format
-                                .or_else(|| mapping.sync_point().map(|sync| sync.format));
-                            let mut claims = mapping.by_git.clone();
-                            replay_entries(
-                                repo.store(),
-                                &mut mapping,
-                                &mut expected_format,
-                                &mut claims,
-                                tail,
-                                cached_count,
-                                |_, _, _| Ok(()),
-                                |_, _, _| Ok(()),
-                            )?;
-                            if can_write {
-                                write_cache(repo, entries.len() as u64, last_sync_id, &mapping)?;
-                            }
-                            return Ok(mapping);
-                        }
-                    }
-                }
+                return Ok(mapping);
             }
         }
     }

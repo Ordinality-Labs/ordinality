@@ -42,17 +42,17 @@ fn resolve_ord_binary(request: &Value) -> Result<PathBuf, String> {
         }
     }
     let exe_name = if cfg!(windows) { "ord.exe" } else { "ord" };
-    if let Ok(current) = env::current_exe() {
-        if let Some(dir) = current.parent() {
-            let candidate = dir.join(exe_name);
+    if let Ok(current) = env::current_exe()
+        && let Some(dir) = current.parent()
+    {
+        let candidate = dir.join(exe_name);
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+        if let Some(parent) = dir.parent() {
+            let candidate = parent.join(exe_name);
             if candidate.is_file() {
                 return Ok(candidate);
-            }
-            if let Some(parent) = dir.parent() {
-                let candidate = parent.join(exe_name);
-                if candidate.is_file() {
-                    return Ok(candidate);
-                }
             }
         }
     }
@@ -88,10 +88,10 @@ fn resolve_evidence_helper() -> Result<PathBuf, String> {
             .parent()
             .and_then(Path::parent)
             .map(|r| r.join("docs/m7/protected_journey_evidence.py"));
-        if let Some(path) = p {
-            if path.is_file() {
-                return Ok(path);
-            }
+        if let Some(path) = p
+            && path.is_file()
+        {
+            return Ok(path);
         }
     }
     error(

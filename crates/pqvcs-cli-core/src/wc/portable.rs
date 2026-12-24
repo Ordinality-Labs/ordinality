@@ -367,10 +367,10 @@ fn exact_utf16_units(bytes: &[u8]) -> usize {
             }
             Err(error) => {
                 let valid_len = error.valid_up_to();
-                if let Some(valid) = rest.get(..valid_len) {
-                    if let Ok(valid) = std::str::from_utf8(valid) {
-                        units = units.saturating_add(valid.encode_utf16().count());
-                    }
+                if let Some(valid) = rest.get(..valid_len)
+                    && let Ok(valid) = std::str::from_utf8(valid)
+                {
+                    units = units.saturating_add(valid.encode_utf16().count());
                 }
                 let invalid_len = error
                     .error_len()
@@ -449,10 +449,11 @@ pub fn portability_warnings<'a>(root: &Path, tree_paths: &[&'a [u8]]) -> Vec<(&'
     let mut bad_names: HashMap<&'a [u8], Problem> = HashMap::new();
     for &path in tree_paths {
         for (parent, name, _) in components(path) {
-            if siblings.entry(parent).or_default().insert(name) && checked_names.insert(name) {
-                if let Some(problem) = windows_name_problem(name) {
-                    bad_names.insert(name, problem);
-                }
+            if siblings.entry(parent).or_default().insert(name)
+                && checked_names.insert(name)
+                && let Some(problem) = windows_name_problem(name)
+            {
+                bad_names.insert(name, problem);
             }
         }
     }

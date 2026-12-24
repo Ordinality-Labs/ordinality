@@ -113,21 +113,19 @@ fn sync_head_commit(
     }
     if sync_override.is_none()
         && matches!(&sync.head, HeadState::Attached(name) if !refs.contains_key(name))
-    {
-        if let Some(op) = idx
+        && let Some(op) = idx
             .ops()
             .iter()
             .rev()
             .find(|op| matches!(op.op_type, op_type::GIT_IMPORT | op_type::GIT_EXPORT))
-        {
-            let view: View = load(repo.store(), &op.output_view)?;
-            let working: Change = load(repo.store(), &view.working_copy)?;
-            return Ok(working
-                .parents
-                .first()
-                .and_then(|rev| mapping.git_for_revision(rev))
-                .cloned());
-        }
+    {
+        let view: View = load(repo.store(), &op.output_view)?;
+        let working: Change = load(repo.store(), &view.working_copy)?;
+        return Ok(working
+            .parents
+            .first()
+            .and_then(|rev| mapping.git_for_revision(rev))
+            .cloned());
     }
     Ok(None)
 }
@@ -688,42 +686,41 @@ impl Conversion<'_> {
                     let parent_entry = frame.parent_git_entries.get(&entry.name);
                     let parent_sor_entry = frame.parent_sor_tree.get(&entry.name);
                     if parent_entry.is_some_and(|(mode, id)| *mode == entry.mode && *id == entry.id)
+                        && let Some(parent_sor_entry) = parent_sor_entry
                     {
-                        if let Some(parent_sor_entry) = parent_sor_entry {
-                            let can_reuse = match self.attr_reuse {
-                                #[cfg(test)]
-                                AttrReuse::Ignore => true,
-                                AttrReuse::Check { parent_attrs, .. } => {
-                                    if entry.mode == 0o040000 {
-                                        !frame.ancestor_attr_changed
-                                            && !self.attrs.has_delegated_rules()
-                                    } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
-                                        if !frame.ancestor_attr_changed
-                                            && !self.attrs.has_delegated_rules()
-                                        {
-                                            true
-                                        } else {
-                                            let path_attrs = self.attrs.for_path(&path)?;
-                                            if convert::asks_git(&path_attrs) {
-                                                false
-                                            } else if let Some(parent_attrs) = parent_attrs {
-                                                parent_attrs.for_path(&path)? == path_attrs
-                                            } else {
-                                                false
-                                            }
-                                        }
-                                    } else {
-                                        true
-                                    }
-                                }
-                            };
-                            if can_reuse {
+                        let can_reuse = match self.attr_reuse {
+                            #[cfg(test)]
+                            AttrReuse::Ignore => true,
+                            AttrReuse::Check { parent_attrs, .. } => {
                                 if entry.mode == 0o040000 {
-                                    self.carry_foreign(&path, commit);
+                                    !frame.ancestor_attr_changed
+                                        && !self.attrs.has_delegated_rules()
+                                } else if matches!(entry.mode, 0o100644 | 0o100664 | 0o100755) {
+                                    if !frame.ancestor_attr_changed
+                                        && !self.attrs.has_delegated_rules()
+                                    {
+                                        true
+                                    } else {
+                                        let path_attrs = self.attrs.for_path(&path)?;
+                                        if convert::asks_git(&path_attrs) {
+                                            false
+                                        } else if let Some(parent_attrs) = parent_attrs {
+                                            parent_attrs.for_path(&path)? == path_attrs
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                } else {
+                                    true
                                 }
-                                frame.converted.push(parent_sor_entry.clone());
-                                continue;
                             }
+                        };
+                        if can_reuse {
+                            if entry.mode == 0o040000 {
+                                self.carry_foreign(&path, commit);
+                            }
+                            frame.converted.push(parent_sor_entry.clone());
+                            continue;
                         }
                     }
                     if entry.mode == 0o040000 {
@@ -932,10 +929,10 @@ fn changed_values(state: &GitState, sync: Option<&GitSyncRecord>) -> Vec<GitId> 
     names.extend(old_refs.keys().map(Vec::as_slice));
     let mut values = Vec::new();
     for name in names {
-        if state.refs.get(name) != old_refs.get(name) {
-            if let Some(id) = state.refs.get(name) {
-                values.push(id.clone());
-            }
+        if state.refs.get(name) != old_refs.get(name)
+            && let Some(id) = state.refs.get(name)
+        {
+            values.push(id.clone());
         }
     }
     let old_head = head_commit(&sync.head, &old_refs);
@@ -1297,14 +1294,13 @@ fn prepare_import(
         let mut parents = Vec::new();
         let mut boundary_parents = Vec::new();
         for parent in &parsed.parents {
-            if !is_shallow {
-                if let Some(revision) = mapping
+            if !is_shallow
+                && let Some(revision) = mapping
                     .revision_for_git(parent)
                     .or_else(|| imported.get(parent))
-                {
-                    parents.push(revision.clone());
-                    continue;
-                }
+            {
+                parents.push(revision.clone());
+                continue;
             }
             boundary_parents.push(parent.clone());
         }
@@ -1574,26 +1570,27 @@ fn prepare_import(
             working_copy = revision;
             wc_state = filter_wc_state(repo, object_store, &tree)?;
         }
-    } else if git_head_changed && repo_head_changed {
-        if let Some(head_git) = &new_head {
-            let head_revision = revision_for_git(mapping, &imported, head_git)
-                .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
-            let mut branch_reaches = false;
-            for branch_revision in branches.values() {
-                if revision_reaches(object_store, branch_revision, &head_revision)? {
-                    branch_reaches = true;
-                    break;
-                }
+    } else if git_head_changed
+        && repo_head_changed
+        && let Some(head_git) = &new_head
+    {
+        let head_revision = revision_for_git(mapping, &imported, head_git)
+            .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
+        let mut branch_reaches = false;
+        for branch_revision in branches.values() {
+            if revision_reaches(object_store, branch_revision, &head_revision)? {
+                branch_reaches = true;
+                break;
             }
-            if !branch_reaches {
-                let name = numbering.allocate(b"HEAD");
-                branches.insert(name.branch.clone(), head_revision.clone());
-                parked.push(Parked {
-                    branch: name.branch,
-                    git_ref: name.git_ref,
-                    revision: head_revision,
-                });
-            }
+        }
+        if !branch_reaches {
+            let name = numbering.allocate(b"HEAD");
+            branches.insert(name.branch.clone(), head_revision.clone());
+            parked.push(Parked {
+                branch: name.branch,
+                git_ref: name.git_ref,
+                revision: head_revision,
+            });
         }
     }
 
@@ -1693,10 +1690,10 @@ pub fn has_pending_import(repo: &Repo, idx: &OpIndex) -> Result<bool, CliError> 
         Err(error) => return Err(error),
     };
     let state = resolve_fast_state(&git, &cfg, &mapping, None, fast_fallback)?;
-    if let Some(sync) = effective_sync {
-        if same_state_for_sync(repo, idx, &mapping, &state, sync, None)? {
-            return Ok(false);
-        }
+    if let Some(sync) = effective_sync
+        && same_state_for_sync(repo, idx, &mapping, &state, sync, None)?
+    {
+        return Ok(false);
     }
     Ok(!(effective_sync.is_none()
         && state.refs.is_empty()
@@ -1741,24 +1738,24 @@ fn import_impl(
     let effective_sync = baseline.or_else(|| mapping.sync_point());
     let mut fast_state = None;
     let mut fast_fallback = None;
-    if baseline.is_none() {
-        if let Some(bridge) = super::colocate::read_config(repo)? {
-            match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
-                FastFilesRead::State(state) => {
-                    if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
-                        if let Some(ctx) = ctx.as_deref_mut() {
-                            ctx.set_mapping(idx, mapping);
-                            ctx.set_git_state(state.clone());
-                        }
-                        return Ok(Some((state, ImportSummary::default())));
+    if baseline.is_none()
+        && let Some(bridge) = super::colocate::read_config(repo)?
+    {
+        match fast_files_state_with_mapping(repo, bridge.object_format, Some(&mapping)) {
+            FastFilesRead::State(state) => {
+                if effective_sync.is_some_and(|sync| same_state(&state, sync)) {
+                    if let Some(ctx) = ctx.as_deref_mut() {
+                        ctx.set_mapping(idx, mapping);
+                        ctx.set_git_state(state.clone());
                     }
-                    fast_state = Some((repo.root().join(".git"), bridge.object_format, state));
+                    return Ok(Some((state, ImportSummary::default())));
                 }
-                FastFilesRead::Fallback { git_dir, format } => {
-                    fast_fallback = Some((git_dir, format));
-                }
-                FastFilesRead::Skipped => {}
+                fast_state = Some((repo.root().join(".git"), bridge.object_format, state));
             }
+            FastFilesRead::Fallback { git_dir, format } => {
+                fast_fallback = Some((git_dir, format));
+            }
+            FastFilesRead::Skipped => {}
         }
     }
     let found = match (
@@ -1794,16 +1791,16 @@ fn import_impl(
         Err(error) => return Err(error),
     };
     let state = resolve_fast_state(&git, &cfg, &mapping, fast_state, fast_fallback)?;
-    if let Some(sync) = effective_sync {
-        if same_state_for_sync(repo, idx, &mapping, &state, sync, baseline)? {
-            if let Some(ctx) = ctx.as_deref_mut() {
-                ctx.set_mapping(idx, mapping);
-                ctx.set_git(git);
-                ctx.set_config(cfg);
-                ctx.set_git_state(state.clone());
-            }
-            return Ok(Some((state, ImportSummary::default())));
+    if let Some(sync) = effective_sync
+        && same_state_for_sync(repo, idx, &mapping, &state, sync, baseline)?
+    {
+        if let Some(ctx) = ctx.as_deref_mut() {
+            ctx.set_mapping(idx, mapping);
+            ctx.set_git(git);
+            ctx.set_config(cfg);
+            ctx.set_git_state(state.clone());
         }
+        return Ok(Some((state, ImportSummary::default())));
     }
     if effective_sync.is_none()
         && state.refs.is_empty()

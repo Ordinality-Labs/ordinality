@@ -315,8 +315,8 @@ impl<'a> Ctx<'a> {
                 };
             }
 
-            if allow_settled {
-                if let Some(disk) = Self::try_settled_prepass(
+            if allow_settled
+                && let Some(disk) = Self::try_settled_prepass(
                     repo,
                     &self.old,
                     self.observed_ns,
@@ -324,9 +324,9 @@ impl<'a> Ctx<'a> {
                     parent_fd,
                     name_os,
                     path,
-                )? {
-                    return Ok(disk);
-                }
+                )?
+            {
+                return Ok(disk);
             }
 
             // Open regular files once via `openat(O_RDONLY | O_NOFOLLOW | O_CLOEXEC)`
@@ -690,13 +690,13 @@ impl<'a> Ctx<'a> {
                     return Ok(());
                 }
                 Err(e) if is_busy(&e) => {
-                    if self.retry {
-                        if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
-                            retrying = true;
-                            continue;
-                        }
+                    if self.retry
+                        && let Some(&ms) = waits.next()
+                    {
+                        fault::hit(Point::RetryWait(path.to_vec()))?;
+                        wait_for_retry(ms);
+                        retrying = true;
+                        continue;
                     }
                     self.pending(path, None, state::reason::IN_USE);
                     return Ok(());
@@ -749,13 +749,13 @@ impl<'a> Ctx<'a> {
                     return Ok(true);
                 }
                 Err(e) if is_busy(&e) => {
-                    if self.retry {
-                        if let Some(&ms) = waits.next() {
-                            fault::hit(Point::RetryWait(path.to_vec()))?;
-                            wait_for_retry(ms);
-                            retrying = true;
-                            continue;
-                        }
+                    if self.retry
+                        && let Some(&ms) = waits.next()
+                    {
+                        fault::hit(Point::RetryWait(path.to_vec()))?;
+                        wait_for_retry(ms);
+                        retrying = true;
+                        continue;
                     }
                     return Ok(false);
                 }

@@ -1012,8 +1012,8 @@ pub fn validate_persistent_relationships(state: &DurableState) -> Result<(), Rec
                 return Err(cross_field());
             }
         }
-        if let Some(prior) = previous {
-            if evidence.head.heartbeat_serial <= prior.heartbeat_serial
+        if let Some(prior) = previous
+            && (evidence.head.heartbeat_serial <= prior.heartbeat_serial
                 || evidence.head.anchor_position <= prior.anchor_position
                 || evidence.head.dependent_position <= prior.dependent_position
                 || evidence.head.publication_size <= prior.publication_size
@@ -1021,10 +1021,9 @@ pub fn validate_persistent_relationships(state: &DurableState) -> Result<(), Rec
                 || (evidence.head.native_size == prior.native_size
                     && evidence.head.native_root != prior.native_root)
                 || evidence.head.checkpoint_ms < prior.checkpoint_ms
-                || evidence.head.covered_through_ms < prior.covered_through_ms
-            {
-                return Err(ReconciliationError::Codec(monotone(0)));
-            }
+                || evidence.head.covered_through_ms < prior.covered_through_ms)
+        {
+            return Err(ReconciliationError::Codec(monotone(0)));
         }
         previous = Some(&evidence.head);
     }

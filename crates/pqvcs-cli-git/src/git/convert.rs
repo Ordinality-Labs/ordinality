@@ -705,10 +705,10 @@ pub fn clean_batch_with_git(
             continue;
         };
         let target = work_tree.join(rel);
-        if let Some(parent) = target.parent() {
-            if let Err(source) = fs::create_dir_all(parent) {
-                return Err(io_error(parent, source));
-            }
+        if let Some(parent) = target.parent()
+            && let Err(source) = fs::create_dir_all(parent)
+        {
+            return Err(io_error(parent, source));
         }
         match OpenOptions::new()
             .write(true)

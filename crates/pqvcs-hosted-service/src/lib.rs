@@ -778,10 +778,10 @@ impl<S: HostedStateStore> Plane<S> {
                         chain_hash = next_journal_chain_hash(&chain_hash, &entry.payload);
                         events.push(entry.payload);
                     }
-                    if let Some(expected_hash) = head_hash {
-                        if chain_hash != expected_hash {
-                            return Err(bad());
-                        }
+                    if let Some(expected_hash) = head_hash
+                        && chain_hash != expected_hash
+                    {
+                        return Err(bad());
                     }
                     Ok(LoadedJournal {
                         revision,
@@ -999,10 +999,10 @@ impl<S: HostedStateStore> Plane<S> {
                 let eval_time = evaluation_time_ms.ok_or_else(bad)?;
                 let input = ProofIngest::new(attempt_id, proof_bytes, service, eval_time)
                     .map_err(|_| bad())?;
-                if let Some(active) = self.scopes.active_policy_release(&scope) {
-                    if !proof_matches_active_release(&input.proof_bytes, active) {
-                        return Ok(Applied::new("host-conflict", Vec::new(), false));
-                    }
+                if let Some(active) = self.scopes.active_policy_release(&scope)
+                    && !proof_matches_active_release(&input.proof_bytes, active)
+                {
+                    return Ok(Applied::new("host-conflict", Vec::new(), false));
                 }
                 let ingested = match self.queue.ingest_proof(&scope, &input) {
                     Ok(x) => x,
@@ -1456,15 +1456,14 @@ impl<S: HostedStateStore> Plane<S> {
         let evaluation = self.evaluate_inner(actor, &request, allow_bootstrap_enroll)?;
         let (kind, outcome, result, evaluation_time_ms) = match evaluation {
             Evaluation::Direct(response) => {
-                if let Some(reservation_fence) = pending_fence {
-                    if let Err(failure) = self
+                if let Some(reservation_fence) = pending_fence
+                    && let Err(failure) = self
                         .transaction_executor
                         .as_mut()
                         .expect("executor presence checked")
                         .abort_pending_operation(&operation, &request_id, reservation_fence)
-                    {
-                        return Self::transaction_failure_response(request.request_id, failure);
-                    }
+                {
+                    return Self::transaction_failure_response(request.request_id, failure);
                 }
                 return Ok(response);
             }
@@ -1474,15 +1473,14 @@ impl<S: HostedStateStore> Plane<S> {
                 evaluation_time_ms,
             } => {
                 if !applied.journal {
-                    if let Some(reservation_fence) = pending_fence {
-                        if let Err(failure) = self
+                    if let Some(reservation_fence) = pending_fence
+                        && let Err(failure) = self
                             .transaction_executor
                             .as_mut()
                             .expect("executor presence checked")
                             .abort_pending_operation(&operation, &request_id, reservation_fence)
-                        {
-                            return Self::transaction_failure_response(request.request_id, failure);
-                        }
+                    {
+                        return Self::transaction_failure_response(request.request_id, failure);
                     }
                     return HostedResponse::new(
                         request.request_id,
@@ -1765,14 +1763,14 @@ impl<S: HostedStateStore> Plane<S> {
                         Vec::new(),
                     )?));
                 }
-                if !matches!(op, R_GET | R_LIST) {
-                    if let Some((outcome, result)) = self.cached(EV_REVIEW, request) {
-                        return Ok(Evaluation::Direct(HostedResponse::new(
-                            request.request_id.clone(),
-                            outcome,
-                            result,
-                        )?));
-                    }
+                if !matches!(op, R_GET | R_LIST)
+                    && let Some((outcome, result)) = self.cached(EV_REVIEW, request)
+                {
+                    return Ok(Evaluation::Direct(HostedResponse::new(
+                        request.request_id.clone(),
+                        outcome,
+                        result,
+                    )?));
                 }
                 let evaluation_time_ms =
                     if matches!(op, R_PROOF | R_REPORT | R_CLAIM | R_HANDOFF | R_REVIEWED) {

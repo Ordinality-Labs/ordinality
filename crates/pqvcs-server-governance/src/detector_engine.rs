@@ -1355,10 +1355,10 @@ fn scan_compiled_window(
     }
     let mut spans = BTreeSet::new();
     for start in candidates {
-        if let Some(end) = longest_anchored_end(nfa, logical, window, start, meter)? {
-            if end > start {
-                spans.insert((start, end));
-            }
+        if let Some(end) = longest_anchored_end(nfa, logical, window, start, meter)?
+            && end > start
+        {
+            spans.insert((start, end));
         }
     }
     Ok(spans)

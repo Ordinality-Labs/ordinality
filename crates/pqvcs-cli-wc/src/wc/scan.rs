@@ -758,23 +758,21 @@ impl Scan<'_> {
         old_rec: Option<&WcRecord>,
     ) -> Result<(), CliError> {
         let mtime = mtime_ns(meta);
-        if let Some(rec) = old_rec {
-            if let PathState::Normal(entry) = &rec.state {
-                if entry.kind == EntryKind::Symlink
-                    && self.old_state.is_fresh(rec, meta.len(), mtime)
-                {
-                    let entry = entry.clone();
-                    self.record(
-                        path,
-                        PathState::Normal(entry.clone()),
-                        entry,
-                        meta.len(),
-                        mtime,
-                        None,
-                    );
-                    return Ok(());
-                }
-            }
+        if let Some(rec) = old_rec
+            && let PathState::Normal(entry) = &rec.state
+            && entry.kind == EntryKind::Symlink
+            && self.old_state.is_fresh(rec, meta.len(), mtime)
+        {
+            let entry = entry.clone();
+            self.record(
+                path,
+                PathState::Normal(entry.clone()),
+                entry,
+                meta.len(),
+                mtime,
+                None,
+            );
+            return Ok(());
         }
         let target = match fs::read_link(abs) {
             Ok(t) => t,
@@ -817,10 +815,10 @@ impl Scan<'_> {
         known: Option<(&WcRecord, &ObjectId)>,
         link: bool,
     ) -> Result<Read, CliError> {
-        if let Some((rec, id)) = known {
-            if self.old_state.is_fresh(rec, meta.len(), mtime_ns(meta)) {
-                return Ok(Read::Stored(id.clone(), meta.len()));
-            }
+        if let Some((rec, id)) = known
+            && self.old_state.is_fresh(rec, meta.len(), mtime_ns(meta))
+        {
+            return Ok(Read::Stored(id.clone(), meta.len()));
         }
         if link {
             return match fs::read(abs) {

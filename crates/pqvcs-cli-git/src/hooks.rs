@@ -102,11 +102,12 @@ pub fn run_pre_save(
         run_shell_command(repo_root, command, "config pre_save_hook", signer_kind)?;
     }
 
-    if config.git_pre_commit_hook && colocated {
-        if let Some(git_hook) = resolve_git_pre_commit_hook(repo_root)? {
-            let label = format!("git pre-commit ({})", git_hook.display());
-            run_hook_file(repo_root, &git_hook, &label, signer_kind)?;
-        }
+    if config.git_pre_commit_hook
+        && colocated
+        && let Some(git_hook) = resolve_git_pre_commit_hook(repo_root)?
+    {
+        let label = format!("git pre-commit ({})", git_hook.display());
+        run_hook_file(repo_root, &git_hook, &label, signer_kind)?;
     }
 
     Ok(())
@@ -250,13 +251,13 @@ fn verify_no_symlink_components(
             cursor.push(component);
             last_meta = Some(check_entry(&cursor)?);
         }
-        if let Some(meta) = last_meta {
-            if !meta.is_file() {
-                return Err(CliError::HookFailed {
-                    hook: label.to_owned(),
-                    reason: format!("refusing non-regular file at {}", hook_path.display()),
-                });
-            }
+        if let Some(meta) = last_meta
+            && !meta.is_file()
+        {
+            return Err(CliError::HookFailed {
+                hook: label.to_owned(),
+                reason: format!("refusing non-regular file at {}", hook_path.display()),
+            });
         }
     } else {
         if let Some(parent) = hook_path.parent() {

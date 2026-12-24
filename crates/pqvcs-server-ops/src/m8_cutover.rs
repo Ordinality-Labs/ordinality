@@ -695,10 +695,10 @@ impl ShadowReadiness {
             if role == PeerRole::Reader {
                 continue;
             }
-            if let Some(report) = self.reports.get(&instance) {
-                if reader_missing || report.ready_sequence() < maximum_reader_sequence {
-                    return Err(CutoverError::ReadersNotFirst);
-                }
+            if let Some(report) = self.reports.get(&instance)
+                && (reader_missing || report.ready_sequence() < maximum_reader_sequence)
+            {
+                return Err(CutoverError::ReadersNotFirst);
             }
         }
         Ok(())
@@ -1876,13 +1876,14 @@ impl CutoverDurableState {
             return Err(CutoverError::ForwardOnlyRecovery);
         }
         if self.phase == CutoverPhase::Aborted {
-            if let (Some(plan), Some(abort)) = (self.plan.as_ref(), self.last_abort.as_ref()) {
-                if abort.reason == reason && abort.review_digest == plan.review_digest() {
-                    return Ok(AbortReceipt {
-                        generation: abort.generation,
-                        inert: true,
-                    });
-                }
+            if let (Some(plan), Some(abort)) = (self.plan.as_ref(), self.last_abort.as_ref())
+                && abort.reason == reason
+                && abort.review_digest == plan.review_digest()
+            {
+                return Ok(AbortReceipt {
+                    generation: abort.generation,
+                    inert: true,
+                });
             }
             return Err(CutoverError::ShadowAttemptFinalized);
         }

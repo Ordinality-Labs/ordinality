@@ -94,11 +94,10 @@ impl BlobCache {
                 .entries
                 .get(&cand_id)
                 .is_some_and(|entry| entry.last_used == cand_tick)
+                && let Some(removed) = self.entries.remove(&cand_id)
             {
-                if let Some(removed) = self.entries.remove(&cand_id) {
-                    self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
-                    return true;
-                }
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+                return true;
             }
         }
         if let Some(oldest_id) = self
@@ -106,11 +105,10 @@ impl BlobCache {
             .iter()
             .min_by_key(|(_, entry)| entry.last_used)
             .map(|(k, _)| k.clone())
+            && let Some(removed) = self.entries.remove(&oldest_id)
         {
-            if let Some(removed) = self.entries.remove(&oldest_id) {
-                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
-                return true;
-            }
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+            return true;
         }
         false
     }

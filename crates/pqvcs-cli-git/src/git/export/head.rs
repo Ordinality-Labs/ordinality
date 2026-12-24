@@ -23,26 +23,25 @@ pub(super) fn target_head(
     git: &GitId,
 ) -> HeadState {
     let points_to_head = |name: &[u8]| branches.get(name).and_then(Option::as_ref) == Some(git);
-    if let HeadState::Attached(name) = &observed.head {
-        if !refs::is_writable_ref_name(name) {
-            return if observed.head_commit() == Some(git) {
-                HeadState::Attached(name.clone())
-            } else {
-                HeadState::Detached(git.clone())
-            };
-        }
+    if let HeadState::Attached(name) = &observed.head
+        && !refs::is_writable_ref_name(name)
+    {
+        return if observed.head_commit() == Some(git) {
+            HeadState::Attached(name.clone())
+        } else {
+            HeadState::Detached(git.clone())
+        };
     }
     if let Some(HeadState::Attached(name) | HeadState::Unborn(name)) =
         mapping.sync_point().map(|sync| &sync.head)
+        && points_to_head(name)
     {
-        if points_to_head(name) {
-            return HeadState::Attached(name.clone());
-        }
+        return HeadState::Attached(name.clone());
     }
-    if let HeadState::Unborn(name) = &observed.head {
-        if points_to_head(name) {
-            return HeadState::Attached(name.clone());
-        }
+    if let HeadState::Unborn(name) = &observed.head
+        && points_to_head(name)
+    {
+        return HeadState::Attached(name.clone());
     }
     if points_to_head(MAIN_REF) {
         HeadState::Attached(MAIN_REF.to_vec())

@@ -270,34 +270,33 @@ pub(crate) fn parse_patch(
         if pending_git_header
             && (pending_new_file || pending_deleted_file)
             && !pending_rename_or_copy
+            && let Some((ref old_git, ref new_git)) = pending_git_paths
         {
-            if let Some((ref old_git, ref new_git)) = pending_git_paths {
-                let old_raw = if pending_new_file {
-                    b"/dev/null".to_vec()
-                } else {
-                    old_git.clone()
-                };
-                let new_raw = if pending_deleted_file {
-                    b"/dev/null".to_vec()
-                } else {
-                    new_git.clone()
-                };
-                let file_patch = build_file_patch(
-                    &old_raw,
-                    &new_raw,
-                    Vec::new(),
-                    pending_executable,
-                    strip,
-                    reverse,
-                )?;
-                patches.push(file_patch);
-                pending_git_header = false;
-                pending_executable = false;
-                pending_new_file = false;
-                pending_deleted_file = false;
-                pending_git_paths = None;
-                continue;
-            }
+            let old_raw = if pending_new_file {
+                b"/dev/null".to_vec()
+            } else {
+                old_git.clone()
+            };
+            let new_raw = if pending_deleted_file {
+                b"/dev/null".to_vec()
+            } else {
+                new_git.clone()
+            };
+            let file_patch = build_file_patch(
+                &old_raw,
+                &new_raw,
+                Vec::new(),
+                pending_executable,
+                strip,
+                reverse,
+            )?;
+            patches.push(file_patch);
+            pending_git_header = false;
+            pending_executable = false;
+            pending_new_file = false;
+            pending_deleted_file = false;
+            pending_git_paths = None;
+            continue;
         }
 
         idx = idx.saturating_add(1);
@@ -309,28 +308,29 @@ pub(crate) fn parse_patch(
         ));
     }
 
-    if pending_git_header && (pending_new_file || pending_deleted_file) {
-        if let Some((old_git, new_git)) = pending_git_paths {
-            let old_raw = if pending_new_file {
-                b"/dev/null".to_vec()
-            } else {
-                old_git
-            };
-            let new_raw = if pending_deleted_file {
-                b"/dev/null".to_vec()
-            } else {
-                new_git
-            };
-            let file_patch = build_file_patch(
-                &old_raw,
-                &new_raw,
-                Vec::new(),
-                pending_executable,
-                strip,
-                reverse,
-            )?;
-            patches.push(file_patch);
-        }
+    if pending_git_header
+        && (pending_new_file || pending_deleted_file)
+        && let Some((old_git, new_git)) = pending_git_paths
+    {
+        let old_raw = if pending_new_file {
+            b"/dev/null".to_vec()
+        } else {
+            old_git
+        };
+        let new_raw = if pending_deleted_file {
+            b"/dev/null".to_vec()
+        } else {
+            new_git
+        };
+        let file_patch = build_file_patch(
+            &old_raw,
+            &new_raw,
+            Vec::new(),
+            pending_executable,
+            strip,
+            reverse,
+        )?;
+        patches.push(file_patch);
     }
 
     if patches.is_empty() {
@@ -811,10 +811,10 @@ fn split_raw_lines(input: &[u8]) -> Vec<&[u8]> {
             start = end;
         }
     }
-    if start < input.len() {
-        if let Some(slice) = input.get(start..) {
-            out.push(slice);
-        }
+    if start < input.len()
+        && let Some(slice) = input.get(start..)
+    {
+        out.push(slice);
     }
     out
 }

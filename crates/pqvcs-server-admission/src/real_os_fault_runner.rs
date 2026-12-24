@@ -345,14 +345,14 @@ fn validate_canonical_sequence(
                 ))
             }
         }
-        if let (Some(left), Some(right)) = (previous.completion, current.completion) {
-            if left != right {
-                return Err(RealOsFaultError::new(
-                    RealOsFaultErrorKind::NonCanonicalSequence,
-                    "versions.completion",
-                    index,
-                ));
-            }
+        if let (Some(left), Some(right)) = (previous.completion, current.completion)
+            && left != right
+        {
+            return Err(RealOsFaultError::new(
+                RealOsFaultErrorKind::NonCanonicalSequence,
+                "versions.completion",
+                index,
+            ));
         }
         let previous_metadata = versions
             .get(index.wrapping_sub(1))

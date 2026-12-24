@@ -55,10 +55,10 @@ pub fn who(args: &WhoArgs, ctx: &RunContext) -> Result<(), CliError> {
     let presentation = ctx.presentation();
     let text = match &args.path {
         None => {
-            if crate::git::colocate::is_colocated(&repo) {
-                if let Ok(idx) = super::open_index_read_only(&repo) {
-                    crate::git::import::warn_if_git_stale(&repo, &idx);
-                }
+            if crate::git::colocate::is_colocated(&repo)
+                && let Ok(idx) = super::open_index_read_only(&repo)
+            {
+                crate::git::import::warn_if_git_stale(&repo, &idx);
             }
             key_report(&repo, presentation.style())?
         }

@@ -203,11 +203,11 @@ impl<S: SignerProvider + ?Sized> Exporter<'_, S> {
                             .insert(id, Err("it names the working-copy change".to_owned()));
                         continue;
                     }
-                    if let Some(git) = self.mapping.git_for_revision(&id) {
-                        if self.objects.exists(git, GitObjectType::Commit)? {
-                            self.resolved.insert(id, Ok(git.clone()));
-                            continue;
-                        }
+                    if let Some(git) = self.mapping.git_for_revision(&id)
+                        && self.objects.exists(git, GitObjectType::Commit)?
+                    {
+                        self.resolved.insert(id, Ok(git.clone()));
+                        continue;
                     }
                     let change =
                         load_from::<Change>(self.objects.store, &id).map_err(BuildError::from);
@@ -1001,19 +1001,17 @@ impl TreeBuilder<'_, '_> {
         let body = match entry.kind {
             EntryKind::File | EntryKind::Executable => {
                 let attrs = self.attrs.for_path(path)?;
-                if attrs.filter.is_none() {
-                    if let (Some(prev), Some(had), Some(parent_attrs)) =
+                if attrs.filter.is_none()
+                    && let (Some(prev), Some(had), Some(parent_attrs)) =
                         (parent_sor, parent, self.parent_attrs)
+                {
+                    let attrs_match = self.same_tree_attrs || parent_attrs.for_path(path)? == attrs;
+                    if (prev.kind, &prev.target) == (entry.kind, &entry.target)
+                        && had.mode == mode(entry.kind)
+                        && attrs_match
+                        && self.objects.exists(&had.id, GitObjectType::Blob)?
                     {
-                        let attrs_match =
-                            self.same_tree_attrs || parent_attrs.for_path(path)? == attrs;
-                        if (prev.kind, &prev.target) == (entry.kind, &entry.target)
-                            && had.mode == mode(entry.kind)
-                            && attrs_match
-                            && self.objects.exists(&had.id, GitObjectType::Blob)?
-                        {
-                            return Ok(LeafOutcome::Ready(had.id.clone()));
-                        }
+                        return Ok(LeafOutcome::Ready(had.id.clone()));
                     }
                 }
                 let bytes = read_blob_source(store, &entry.target)?;

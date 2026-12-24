@@ -191,13 +191,12 @@ pub fn render_sides_for_origin(
         };
     }
     let markers = markers_for_origin(origin);
-    if let (Side::Bytes(cur), Side::Bytes(b), Side::Bytes(oth)) = (current, base, other) {
-        if let MergeOutcome::Conflict {
+    if let (Side::Bytes(cur), Side::Bytes(b), Side::Bytes(oth)) = (current, base, other)
+        && let MergeOutcome::Conflict {
             bytes: rendered, ..
         } = merge::merge_text_with_markers(cur, b, oth, markers)
-        {
-            return Some(rendered);
-        }
+    {
+        return Some(rendered);
     }
     render_whole_file(current, base, other, markers)
 }
@@ -684,16 +683,16 @@ pub fn format_bounded_diff3(rendered: &[u8], markers: MarkerSet, context_lines: 
         let trimmed = strip_crlf(line);
         if block_start.is_none() && trimmed == open_marker {
             block_start = Some(idx);
-        } else if let Some(start) = block_start {
-            if trimmed == close_marker {
-                let win_start = start.saturating_sub(context_lines);
-                let win_end = idx
-                    .saturating_add(context_lines)
-                    .saturating_add(1)
-                    .min(lines.len());
-                push_merged_window(&mut windows, win_start, win_end);
-                block_start = None;
-            }
+        } else if let Some(start) = block_start
+            && trimmed == close_marker
+        {
+            let win_start = start.saturating_sub(context_lines);
+            let win_end = idx
+                .saturating_add(context_lines)
+                .saturating_add(1)
+                .min(lines.len());
+            push_merged_window(&mut windows, win_start, win_end);
+            block_start = None;
         }
     }
     if let Some(start) = block_start {
@@ -736,11 +735,11 @@ fn strip_crlf(line: &[u8]) -> &[u8] {
 }
 
 fn push_merged_window(windows: &mut Vec<(usize, usize)>, start: usize, end: usize) {
-    if let Some((_, last_end)) = windows.last_mut() {
-        if start <= *last_end {
-            *last_end = (*last_end).max(end);
-            return;
-        }
+    if let Some((_, last_end)) = windows.last_mut()
+        && start <= *last_end
+    {
+        *last_end = (*last_end).max(end);
+        return;
     }
     windows.push((start, end));
 }

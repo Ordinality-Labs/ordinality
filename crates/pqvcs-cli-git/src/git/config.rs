@@ -120,14 +120,13 @@ fn find_and_read_inner(repo: &Repo, write_cache_on_miss: bool) -> Result<FoundGi
     } else {
         stat_key(&exe).ok()
     };
-    if let (Some(cache), Some(binary)) = (read_cache(&cache_path), binary.as_ref()) {
-        if cache_key_matches(&cache, binary) {
-            if let Some(git) = Git::from_cached_version(root.clone(), exe.clone(), cache.version) {
-                super::colocate::validate_git_dir(git.git_dir())?;
-                super::colocate::validate_supported_layout(&cache.config)?;
-                return Ok(FoundGitConfig::Ready(git, Box::new(cache.config)));
-            }
-        }
+    if let (Some(cache), Some(binary)) = (read_cache(&cache_path), binary.as_ref())
+        && cache_key_matches(&cache, binary)
+        && let Some(git) = Git::from_cached_version(root.clone(), exe.clone(), cache.version)
+    {
+        super::colocate::validate_git_dir(git.git_dir())?;
+        super::colocate::validate_supported_layout(&cache.config)?;
+        return Ok(FoundGitConfig::Ready(git, Box::new(cache.config)));
     }
     let git = match Git::find_without_config_cache(root, exe) {
         Ok(git) => git,
@@ -146,11 +145,12 @@ pub fn read(git: &Git, repo: &Repo) -> Result<GitConfig, CliError> {
     super::colocate::validate_git_dir(git.git_dir())?;
     let cache_path = repo.dir().join("git").join("config-cache");
     let binary = stat_key(git.exe()).map_err(|e| io_err(git.exe(), e))?;
-    if let Some(cache) = read_cache(&cache_path) {
-        if cache.version == git.version() && cache_key_matches(&cache, &binary) {
-            super::colocate::validate_supported_layout(&cache.config)?;
-            return Ok(cache.config);
-        }
+    if let Some(cache) = read_cache(&cache_path)
+        && cache.version == git.version()
+        && cache_key_matches(&cache, &binary)
+    {
+        super::colocate::validate_supported_layout(&cache.config)?;
+        return Ok(cache.config);
     }
     read_fresh(git, repo, &cache_path, binary)
 }
@@ -265,10 +265,10 @@ pub(crate) fn read_cache_valid(repo: &Repo) -> Result<Option<GitConfig>, CliErro
     let Some(cache) = read_cache(&cache_path) else {
         return Ok(None);
     };
-    if let Some(selected) = super::binary::selected_executable() {
-        if selected != cache.binary.path {
-            return Ok(None);
-        }
+    if let Some(selected) = super::binary::selected_executable()
+        && selected != cache.binary.path
+    {
+        return Ok(None);
     }
     let Ok(binary) = stat_key(&cache.binary.path) else {
         return Ok(None);
@@ -690,10 +690,10 @@ fn optional_config_path(entry: &ConfigEntry) -> Result<Option<PathBuf>, CliError
 
 /// Expands a leading `~/` in a configured path and converts it to a host path.
 fn expand_tilde_path(bytes: &[u8]) -> Result<PathBuf, CliError> {
-    if bytes == b"~" {
-        if let Some(home) = home_dir() {
-            return Ok(home);
-        }
+    if bytes == b"~"
+        && let Some(home) = home_dir()
+    {
+        return Ok(home);
     }
     let rest = bytes
         .strip_prefix(b"~/")

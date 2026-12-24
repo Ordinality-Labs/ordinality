@@ -626,10 +626,9 @@ impl<'a, S: StorageFs> HostedWitnessCoordinator<'a, S> {
         let request_path = self.paths.request_path(record.input_digest)?;
         if let Some(bytes) = read_object(&mut self.storage, &request_path, MAX_REQUEST_BYTES)
             .map_err(HostedWitnessError::Storage)?
+            && bytes != record.request_bytes
         {
-            if bytes != record.request_bytes {
-                return Ok(HostedWitnessReconciliation::Conflicting("requestBytes"));
-            }
+            return Ok(HostedWitnessReconciliation::Conflicting("requestBytes"));
         }
         let path = self.paths.receipt_path(record.input_digest)?;
         let present = match read_object(&mut self.storage, &path, MAX_RECEIPT_BYTES)

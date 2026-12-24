@@ -1245,32 +1245,32 @@ impl<'a> Parser<'a> {
         }
 
         // Expand exact revset alias (when not shadowed by a branch, tag, or remote ref).
-        if resolve_exact_base(self.view, self.remotes, word).is_none() {
-            if let Some(target) = self.aliases.get(word) {
-                if !self.seen.insert(word.to_owned()) {
-                    return Err(CliError::InvalidRevset(format!(
-                        "recursive revset alias '{}'",
-                        escape(word.as_bytes())
-                    )));
-                }
-                if self.depth >= MAX_REVSET_ALIAS_DEPTH {
-                    self.seen.remove(word);
-                    return Err(CliError::InvalidRevset(format!(
-                        "revset alias expansion exceeded maximum depth ({MAX_REVSET_ALIAS_DEPTH})"
-                    )));
-                }
-                let expanded = parse_revset_with_aliases(
-                    target,
-                    self.view,
-                    self.remotes,
-                    self.aliases,
-                    self.seen,
-                    self.depth.saturating_add(1),
-                );
-                self.seen.remove(word);
-                self.rest = after_word;
-                return expanded;
+        if resolve_exact_base(self.view, self.remotes, word).is_none()
+            && let Some(target) = self.aliases.get(word)
+        {
+            if !self.seen.insert(word.to_owned()) {
+                return Err(CliError::InvalidRevset(format!(
+                    "recursive revset alias '{}'",
+                    escape(word.as_bytes())
+                )));
             }
+            if self.depth >= MAX_REVSET_ALIAS_DEPTH {
+                self.seen.remove(word);
+                return Err(CliError::InvalidRevset(format!(
+                    "revset alias expansion exceeded maximum depth ({MAX_REVSET_ALIAS_DEPTH})"
+                )));
+            }
+            let expanded = parse_revset_with_aliases(
+                target,
+                self.view,
+                self.remotes,
+                self.aliases,
+                self.seen,
+                self.depth.saturating_add(1),
+            );
+            self.seen.remove(word);
+            self.rest = after_word;
+            return expanded;
         }
 
         // Split on the first `~` that is NOT a `~N` parent offset (where N is ASCII digits).

@@ -225,10 +225,10 @@ pub trait ConcealmentKeyRoster {
     /// must use the exact replayed typed-key/component mapping; the default
     /// fails closed for composite headers.
     fn concealment_signer_key(&self, header: &SignedHeader) -> Option<[u8; 48]> {
-        if header.profile == Profile::Strict {
-            if let [key] = header.key_ids.as_slice() {
-                return Some(*key);
-            }
+        if header.profile == Profile::Strict
+            && let [key] = header.key_ids.as_slice()
+        {
+            return Some(*key);
         }
         None
     }

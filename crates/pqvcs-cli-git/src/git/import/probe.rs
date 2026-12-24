@@ -156,15 +156,13 @@ fn enter_probe_frame(
                     Some(tree_cache.get_or_parse(reader, format, parent_git_id)?)
                 }
             };
-            if track_attr_changes {
-                if let Some(parent_entries) = parent_git_entries.as_ref() {
-                    let parent_attr = parent_entries
-                        .iter()
-                        .find(|entry| is_gitattributes_entry(entry))
-                        .map(|entry| (entry.mode, &entry.id));
-                    let cur_attr = current_attr.as_ref().map(|(mode, id, _, _)| (*mode, id));
-                    dir_attr_changed = cur_attr != parent_attr;
-                }
+            if track_attr_changes && let Some(parent_entries) = parent_git_entries.as_ref() {
+                let parent_attr = parent_entries
+                    .iter()
+                    .find(|entry| is_gitattributes_entry(entry))
+                    .map(|entry| (entry.mode, &entry.id));
+                let cur_attr = current_attr.as_ref().map(|(mode, id, _, _)| (*mode, id));
+                dir_attr_changed = cur_attr != parent_attr;
             }
             #[cfg(test)]
             if allow_missing_parent {
@@ -245,29 +243,29 @@ fn enter_probe_frame(
             0o040000 => {
                 let mut child_parent_git = None;
                 let mut child_parent_sor = None;
-                if !child_ancestor_attr_changed {
-                    if let Some((_, parent_sor_tree)) = parent_context.as_ref() {
-                        let parent_sor_dir = parent_sor_tree
-                            .get(&entry.name)
-                            .filter(|sor_entry| sor_entry.kind == EntryKind::Directory)
-                            .map(|sor_entry| &sor_entry.target);
-                        let parent_git_entry = match parent_git_by_name.as_ref() {
-                            Some(by_name) => by_name.get(entry.name.as_slice()).copied(),
-                            None => Some((entry.mode, &entry.id)),
-                        };
-                        if parent_git_entry
-                            .is_some_and(|(mode, id)| mode == 0o040000 && *id == entry.id)
-                            && parent_sor_dir.is_some()
-                        {
-                            pruned = true;
-                            stats.add_entry(entry.name.len(), None)?;
-                            continue;
-                        }
-                        child_parent_git = parent_git_entry
-                            .filter(|(mode, _)| *mode == 0o040000)
-                            .map(|(_, id)| id.clone());
-                        child_parent_sor = parent_sor_dir.cloned();
+                if !child_ancestor_attr_changed
+                    && let Some((_, parent_sor_tree)) = parent_context.as_ref()
+                {
+                    let parent_sor_dir = parent_sor_tree
+                        .get(&entry.name)
+                        .filter(|sor_entry| sor_entry.kind == EntryKind::Directory)
+                        .map(|sor_entry| &sor_entry.target);
+                    let parent_git_entry = match parent_git_by_name.as_ref() {
+                        Some(by_name) => by_name.get(entry.name.as_slice()).copied(),
+                        None => Some((entry.mode, &entry.id)),
+                    };
+                    if parent_git_entry
+                        .is_some_and(|(mode, id)| mode == 0o040000 && *id == entry.id)
+                        && parent_sor_dir.is_some()
+                    {
+                        pruned = true;
+                        stats.add_entry(entry.name.len(), None)?;
+                        continue;
                     }
+                    child_parent_git = parent_git_entry
+                        .filter(|(mode, _)| *mode == 0o040000)
+                        .map(|(_, id)| id.clone());
+                    child_parent_sor = parent_sor_dir.cloned();
                 }
                 let child_prefix = join(&prefix, &entry.name);
                 pending_dirs.push(PendingProbeDir {

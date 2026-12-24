@@ -39,12 +39,12 @@ pub(super) fn filter_case_colliding_refs(
                 ));
             }
         }
-        if !report.observed.refs.contains_key(&winner) {
-            if let Some(existing) = observed_by_fold
+        if !report.observed.refs.contains_key(&winner)
+            && let Some(existing) = observed_by_fold
                 .get(&folded)
                 .and_then(|list| list.iter().find(|obs| *obs != &winner))
-            {
-                skipped.push((
+        {
+            skipped.push((
                     winner.clone(),
                     format!(
                         "skipped {}: case collision with existing ref {} on case-insensitive Git files ref backend",
@@ -52,7 +52,6 @@ pub(super) fn filter_case_colliding_refs(
                         escape(existing)
                     ),
                 ));
-            }
         }
     }
     for (name, warning) in skipped {
