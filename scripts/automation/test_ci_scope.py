@@ -4631,113 +4631,96 @@ elif "files" in payload:
         # Empty diff must fail open to static_scripts=true, conformance_static=true, and binary_replay=true as well.
         for mode in ("check", "codeql"):
             empty_out = self.run_classify_stdin("", mode=mode, include_metadata=True)
-            self.assertEqual(empty_out["static_scripts"], "true")
-            self.assertEqual(empty_out["conformance_static"], "true")
-            self.assertEqual(empty_out["binary_replay"], "true")
-            self.assertEqual(empty_out["rust"], "true")
+            self.assertEqual({k: empty_out[k] for k in ("static_scripts", "conformance_static", "binary_replay", "rust")}, {"static_scripts": "true", "conformance_static": "true", "binary_replay": "true", "rust": "true"})
 
         for path in non_rust_paths:
             for mode in ("check", "codeql"):
                 with self.subTest(non_rust_path=path, mode=mode):
                     out = self.run_classify_stdin(f"{path}\n", mode=mode, include_metadata=True)
-                    self.assertEqual(out["rust"], "false")
-                    self.assertEqual(out["linux_rust"], "false")
-                    self.assertEqual(out["windows_rust"], "false")
-                    self.assertEqual(out["static_scripts"], "false")
-                    self.assertEqual(out["deps"], "false")
+                    self.assertEqual({k: out[k] for k in ("rust", "linux_rust", "windows_rust", "static_scripts", "deps")}, {"rust": "false", "linux_rust": "false", "windows_rust": "false", "static_scripts": "false", "deps": "false"})
 
         for path in static_script_paths:
             with self.subTest(static_script_path=path):
                 out_check = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
-                self.assertEqual(out_check["static_scripts"], "true")
-                self.assertEqual(out_check["rust"], "false")
-                self.assertEqual(out_check["linux_rust"], "false")
-                self.assertEqual(out_check["windows_rust"], "false")
-                self.assertEqual(out_check["deps"], "false")
-                self.assertEqual(out_check["tier"], "automation")
-
+                self.assertEqual({k: out_check[k] for k in ("static_scripts", "rust", "linux_rust", "windows_rust", "deps", "tier")}, {"static_scripts": "true", "rust": "false", "linux_rust": "false", "windows_rust": "false", "deps": "false", "tier": "automation"})
                 out_codeql = self.run_classify_stdin(f"{path}\n", mode="codeql", include_metadata=True)
-                self.assertEqual(out_codeql["static_scripts"], "true")
-                self.assertEqual(out_codeql["rust"], "false")
+                self.assertEqual((out_codeql["static_scripts"], out_codeql["rust"]), ("true", "false"))
 
         # All 20 non-Rust paths and 12 static scripts must remain allowlisted in ci-scope-graph.py
         # when paired with a crate-local change that needs no secondary lanes.
         for path in (*non_rust_paths, *static_script_paths):
             with self.subTest(graph_allowlist_path=path):
+                self.assertEqual(self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]), {"fault": "false", "no_default": "false", "e5": "false"})
+
+        # Preserve existing Rust and dependency coverage for artifacts/* and sidecars/sentry-telemetry/Cargo.{toml,lock}.
+        artifact_out = self.run_classify_stdin("artifacts/m5-handoff/m5-handoff-packet.schema.json\n", mode="check", include_metadata=True)
+        self.assertEqual({k: artifact_out[k] for k in ("rust", "linux_rust", "windows_rust", "static_scripts")}, {"rust": "true", "linux_rust": "true", "windows_rust": "true", "static_scripts": "false"})
+
+        for sidecar_manifest in ("sidecars/sentry-telemetry/Cargo.toml", "sidecars/sentry-telemetry/Cargo.lock"):
+            with self.subTest(sidecar_manifest=sidecar_manifest):
+                out = self.run_classify_stdin(f"{sidecar_manifest}\n", mode="check", include_metadata=True)
+                self.assertEqual((out["deps"], out["tier"]), ("true", "high-risk-core"))
+
+        # Verify GHA check mode emits static_scripts=true on static-script-only and mixed PR diffs.
+        repo, base = self._workspace_template_repo, self._workspace_base_sha
+        for pr_key, expected in (
+            ("static_only", {"static_scripts": "true", "rust": "false", "linux_rust": "false", "windows_rust": "false", "tier": "automation", "fault": "false", "no_default": "false", "e5": "false"}),
+            ("static_plus_crate", {"static_scripts": "true", "rust": "true", "linux_rust": "true", "windows_rust": "true", "tier": "crate-local", "fault": "false", "no_default": "false", "e5": "false"}),
+            ("sidecar_cargo", {"rust": "true", "linux_rust": "true", "windows_rust": "true", "fault": "true", "no_default": "true", "e5": "true"}),
+        ):
+            with self.subTest(gha_pr=pr_key):
+                gha = self.run_gha_mode(
+                    repo,
+                    {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas[pr_key]},
+                    mode="check",
+                    include_metadata=True,
+                )
+                self.assertEqual({k: gha[k] for k in expected}, expected)
+
+    def test_tracked_non_crate_files_allowlist_parity(self) -> None:
+        graph = self._ci_scope_graph
+        tracked = [p for p in git(ROOT, "ls-files").splitlines() if p and not p.startswith("crates/")]
+        self.assertGreater(len(tracked), 0)
+
+        missing_from_allowlist: list[str] = []
+        fail_closed_leaks: list[str] = []
+        unexpected_allowlisted: list[str] = []
+        for path in tracked:
+            scoped = self.run_classify_stdin(f"{path}\n", mode="check", include_metadata=True)
+            is_non_rust = scoped["rust"] == "false" and scoped["deps"] == "false" and scoped["binary_replay"] == "false"
+            in_fail_closed = graph._matches_any(path, graph.FAIL_CLOSED_PATTERNS)
+            in_allowlist = graph._matches_any(path, graph.NON_RUST_ALLOWLIST_PATTERNS)
+            in_replay = graph._matches_any(path, graph.E5_BINARY_REPLAY_PATTERNS)
+            if is_non_rust:
+                if in_fail_closed:
+                    if self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "true", "no_default": "true", "e5": "true"}:
+                        fail_closed_leaks.append(path)
+                elif not in_allowlist or self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]) != {"fault": "false", "no_default": "false", "e5": "false"}:
+                    missing_from_allowlist.append(path)
+            elif in_allowlist and not in_fail_closed and not in_replay:
+                unexpected_allowlisted.append(path)
+
+        self.assertEqual(missing_from_allowlist, [], "Non-Rust tracked files missing from NON_RUST_ALLOWLIST_PATTERNS in scripts/ci-scope-graph.py")
+        self.assertEqual(fail_closed_leaks, [], "FAIL_CLOSED_PATTERNS files did not fail closed in scripts/ci-scope-graph.py")
+        self.assertEqual(unexpected_allowlisted, [], "Rust/deps/replay tracked files matched NON_RUST_ALLOWLIST_PATTERNS")
+
+        for synced_script in (
+            "scripts/naming-guard.py",
+            "scripts/naming-guard-baseline.json",
+            "scripts/diff-pe-summary.py",
+            "scripts/prune-gha-target-caches.py",
+            "scripts/update-windows-shard-weights.py",
+        ):
+            with self.subTest(synced_script=synced_script):
                 self.assertEqual(
-                    self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", path]),
+                    self.classify_graph_in_process(["crates/pqvcs-bench/src/lib.rs", synced_script]),
                     {"fault": "false", "no_default": "false", "e5": "false"},
                 )
 
-        # Preserve existing Rust and dependency coverage for artifacts/* and sidecars/sentry-telemetry/Cargo.{toml,lock}.
-        artifact_out = self.run_classify_stdin(
-            "artifacts/m5-handoff/m5-handoff-packet.schema.json\n",
-            mode="check",
-            include_metadata=True,
+        self.assertEqual(
+            self.classify_graph_in_process(["crates/pqvcs-server-ops/src/lib.rs", "scripts/naming-guard-baseline.json"]),
+            {"fault": "false", "no_default": "false", "e5": "true"},
         )
-        self.assertEqual(artifact_out["rust"], "true")
-        self.assertEqual(artifact_out["linux_rust"], "true")
-        self.assertEqual(artifact_out["windows_rust"], "true")
-        self.assertEqual(artifact_out["static_scripts"], "false")
-
-        for sidecar_manifest in (
-            "sidecars/sentry-telemetry/Cargo.toml",
-            "sidecars/sentry-telemetry/Cargo.lock",
-        ):
-            with self.subTest(sidecar_manifest=sidecar_manifest):
-                out = self.run_classify_stdin(
-                    f"{sidecar_manifest}\n", mode="check", include_metadata=True
-                )
-                self.assertEqual(out["deps"], "true")
-                self.assertEqual(out["tier"], "high-risk-core")
-
-        # Verify GHA check mode emits static_scripts=true on static-script-only and mixed PR diffs.
-        repo = self._workspace_template_repo
-        base = self._workspace_base_sha
-
-        static_gha = self.run_gha_mode(
-            repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas["static_only"]},
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(static_gha["static_scripts"], "true")
-        self.assertEqual(static_gha["rust"], "false")
-        self.assertEqual(static_gha["linux_rust"], "false")
-        self.assertEqual(static_gha["windows_rust"], "false")
-        self.assertEqual(static_gha["tier"], "automation")
-        self.assertEqual(static_gha["fault"], "false")
-        self.assertEqual(static_gha["no_default"], "false")
-        self.assertEqual(static_gha["e5"], "false")
-
-        mixed_gha = self.run_gha_mode(
-            repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas["static_plus_crate"]},
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(mixed_gha["static_scripts"], "true")
-        self.assertEqual(mixed_gha["rust"], "true")
-        self.assertEqual(mixed_gha["linux_rust"], "true")
-        self.assertEqual(mixed_gha["windows_rust"], "true")
-        self.assertEqual(mixed_gha["tier"], "crate-local")
-        self.assertEqual(mixed_gha["fault"], "false")
-        self.assertEqual(mixed_gha["no_default"], "false")
-        self.assertEqual(mixed_gha["e5"], "false")
-
-        # Sidecar Cargo.toml in GHA check mode still promotes rust=true and fails closed on secondary lanes.
-        sidecar_gha = self.run_gha_mode(
-            repo,
-            {"EVENT_NAME": "pull_request", "BASE_SHA": base, "HEAD_SHA": self._workspace_pr_shas["sidecar_cargo"]},
-            mode="check",
-            include_metadata=True,
-        )
-        self.assertEqual(sidecar_gha["rust"], "true")
-        self.assertEqual(sidecar_gha["linux_rust"], "true")
-        self.assertEqual(sidecar_gha["windows_rust"], "true")
-        self.assertEqual(sidecar_gha["fault"], "true")
-        self.assertEqual(sidecar_gha["no_default"], "true")
-        self.assertEqual(sidecar_gha["e5"], "true")
 
     def test_macos_rust_scope_and_workflow_contract(self) -> None:
         cases = (
