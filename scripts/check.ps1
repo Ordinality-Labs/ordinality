@@ -494,7 +494,6 @@ try {
         CheckFmtTests = "static"
         DocHonesty = "static"
         DocTests = "lane:E5"
-        HostedClientTests = "static"
         CargoDeny = "static"
         FaultTests = "lane:FaultTests"
         NoDefaultTests = "lane:NoDefaultTests"
@@ -1433,14 +1432,6 @@ try {
             Record-CargoJsonUnits "cargo clippy (no default features)" { cargo clippy @cargoWrapperArgs --locked @interim --lib --bin pqvcs-sign --bin ord --test integration --test backend_integration @clippyMessageFormatArgs -- -D warnings } -NoExit
             if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
         }
-        if ($fgExit -eq 0) {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib } -NoExit
-            if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
-        }
-        if ($fgExit -eq 0 -and -not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-            Record-CargoJsonUnits "record active Cargo units (hosted-client)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-hosted-client --lib } -NoExit
-            if ($script:lastStepExitCode -ne 0) { $fgExit = $script:lastStepExitCode }
-        }
 
         Wait-Job -Job $staticJobs | Out-Null
         $jobFailed = $false
@@ -1994,12 +1985,6 @@ if not fail_closed:
         }
     } elseif ($CiStatic) {
         # Static checks have already run above; doctests run in the E5 lane.
-        if (Test-StepEnabled "HostedClientTests") {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib }
-            if (-not [string]::IsNullOrEmpty($ActiveUnitsFile)) {
-                Record-CargoJsonUnits "record active Cargo units (hosted-client)" { cargo test @cargoWrapperArgs --locked --no-run --message-format=json -p pqvcs-hosted-client --lib }
-            }
-        }
     } elseif ($CiLane -ne "") {
         if (Test-StepEnabled "E5") {
             $e5AdapterArgs = @()
@@ -2194,28 +2179,53 @@ if not fail_closed:
                 "--exclude", "pqvcs-server-qualification"
             )
             Step-TestRun "cargo nextest run" { cargo nextest run --locked @nextestProfileArgs @cargoWrapperArgs --workspace @e5ExcludeArgs @featureArgs }
-        }
-        if (Test-StepEnabled "E5") {
-            $e5AdapterArgs = @("--workspace-build")
-            if (-not $Quick -and $featureArgs.Count -eq 0) {
-                $e5AdapterArgs += "--e5-only"
+            if (Test-StepEnabled "E5") {
+                $e5AdapterArgs = @("--workspace-build")
+                $e5AdapterArgs += $nextestProfileArgs
+                Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
             }
-            $e5AdapterArgs += $nextestProfileArgs
-            Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- @e5AdapterArgs @cargoWrapperArgs @featureArgs }
-        }
-        if (Test-StepEnabled "DocTests") {
-            Step "cargo test --doc" { Invoke-DocTests }
-        }
-        if (Test-StepEnabled "HostedClientTests") {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib }
-        }
-        if ($Quick) {
-            Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
+            if (Test-StepEnabled "DocTests") {
+                Step "cargo test --doc" { Invoke-DocTests }
+            }
+            if ($Quick) {
+                Write-Host "==> skipping the no-default-features and checkout crash-safety test runs (-Quick)" -ForegroundColor Yellow
+            } else {
+                # The adapter is the execution lane for the canonical default, backend,
+                # fault-injection and production-refusal selectors; running those lanes
+                # separately would duplicate the full test matrix.
+                Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
+            }
         } else {
-            # The adapter is the execution lane for the canonical default, backend,
-            # fault-injection and production-refusal selectors; running those lanes
-            # separately would duplicate the full test matrix.
-            Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
+            $prevEvidenceDir = $env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR
+            $createdEvidenceDir = [string]::IsNullOrEmpty($prevEvidenceDir)
+            $evidenceDir = if ($createdEvidenceDir) {
+                $dir = Join-Path ([IO.Path]::GetTempPath()) ("ord-e5-evidence-{0}" -f [guid]::NewGuid())
+                New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                $env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR = $dir
+                $dir
+            } else {
+                $prevEvidenceDir
+            }
+            try {
+                # The adapter is the execution lane for the canonical default, backend,
+                # fault-injection and production-refusal selectors; reuse its captured
+                # DefaultWorkspace streams for E5 verification instead of running the
+                # nine pqvcs-server-* suites twice.
+                Step "feature qualification exact-selector execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-feature-qualification-adapter -- @cargoWrapperArgs }
+                if (Test-StepEnabled "E5") {
+                    $e5ListPath = Join-Path $evidenceDir "default-workspace-list.json"
+                    $e5ExecutionPath = Join-Path $evidenceDir "default-workspace-execution.jsonl"
+                    Step "E5 qualified-test execution comparison" { cargo run @cargoWrapperArgs -q --locked -p pqvcs-e5-test-adapter -- --from-evidence $e5ListPath $e5ExecutionPath }
+                }
+            } finally {
+                if ($createdEvidenceDir) {
+                    Remove-Item Env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR -ErrorAction SilentlyContinue
+                    Remove-Item -LiteralPath $evidenceDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
+            if (Test-StepEnabled "DocTests") {
+                Step "cargo test --doc" { Invoke-DocTests }
+            }
         }
         if ($env:EVIDENCE_GATE_ARTIFACTS -and (Test-StepEnabled "EvidenceGate")) {
             Step "evidence-only gate artifact validation" { ./scripts/evidence-gate.ps1 -ArtifactDir $env:EVIDENCE_GATE_ARTIFACTS }
@@ -2228,9 +2238,6 @@ if not fail_closed:
         } else {
             Step-TestRun "cargo test (no default features, backend_ tests)" { cargo test @cargoWrapperArgs --locked @interim --lib --test integration --test backend_integration backend_ }
             Step-TestRun "cargo test (checkout, bridge and export fault injection)" { cargo test @cargoWrapperArgs --locked -p pqvcs-cli --features fault-injection --test fault_integration -- prop_checkout_safety backend_prop_git_crash export_fault_env }
-        }
-        if (Test-StepEnabled "HostedClientTests") {
-            Step-TestRun "cargo test (hosted-client)" { cargo test @cargoWrapperArgs --locked -p pqvcs-hosted-client --lib }
         }
     }
     if (-not $isCiMode -and (Test-StepEnabled "ConformanceBinary")) {

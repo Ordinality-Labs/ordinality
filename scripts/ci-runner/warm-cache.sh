@@ -22,5 +22,4 @@ scripts/check.sh --compile-only
 cargo build --locked -p pqvcs-e5-test-adapter
 cargo build --locked -p pqvcs-feature-qualification-adapter
 cargo nextest run --locked --no-run --profile ci -p pqvcs-cli --features fault-injection --test fault_integration
-cargo test --locked --no-run -p pqvcs-hosted-client --lib
 sccache --show-stats

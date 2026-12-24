@@ -166,6 +166,55 @@ class CheckStaticWorkersContractTest(unittest.TestCase):
         self.assertEqual(len(flushed_steps), len(set(flushed_steps)))
         self.assertEqual(set(launched), set(flushed_steps))
 
+    def test_check_scripts_omit_standalone_hosted_client_test_runs(self) -> None:
+        sh_text = CHECK_SH.read_text(encoding="utf-8")
+        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertNotIn("-p pqvcs-hosted-client --lib", sh_text)
+        self.assertNotIn("-p pqvcs-hosted-client --lib", ps1_text)
+        self.assertNotIn("HostedClientTests", ps1_text)
+
+    def test_check_sh_local_python_static_checks_run_in_parallel_and_pair_flushes(self) -> None:
+        text = CHECK_SH.read_text(encoding="utf-8")
+        local_py_block = _extract_block(
+            text,
+            'local_py_tmp="$(mktemp -d "${local_py_tmp_base%/}/ord-local-py-XXXXXX")"',
+            'step "locked dependency qualification and build firewall"',
+        )
+        launched = re.findall(
+            r'bg_pool_launch\s+"[^"]+"\s+"\$local_py_tmp/([a-z0-9_]+)"',
+            local_py_block,
+        )
+        flushed = re.findall(
+            r'flush_bg_step\s+"[^"]+"\s+"\$local_py_tmp/([a-z0-9_]+)"',
+            local_py_block,
+        )
+        expected = [
+            "fmt",
+            "legacy_names",
+            "no_path_attrs",
+            "file_size_ratchet",
+            "wildcard_reexports",
+        ]
+        self.assertEqual(launched, expected)
+        self.assertEqual(flushed, expected)
+        self.assertIn("PYTHONDONTWRITEBYTECODE=1", local_py_block)
+        self.assertIn("trap cleanup_local_py EXIT INT TERM", local_py_block)
+
+    def test_check_scripts_reuse_default_workspace_evidence_for_local_e5(self) -> None:
+        sh_text = CHECK_SH.read_text(encoding="utf-8")
+        self.assertIn("PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR=", sh_text)
+        self.assertIn(
+            'pqvcs-e5-test-adapter -- --from-evidence "$e5_evidence_dir/default-workspace-list.json" "$e5_evidence_dir/default-workspace-execution.jsonl"',
+            sh_text,
+        )
+
+        ps1_text = CHECK_PS1.read_text(encoding="utf-8")
+        self.assertIn("$env:PQVCS_FEATURE_QUALIFICATION_EVIDENCE_DIR", ps1_text)
+        self.assertIn(
+            "pqvcs-e5-test-adapter -- --from-evidence $e5ListPath $e5ExecutionPath",
+            ps1_text,
+        )
+
 
 class CheckShCiStaticBehaviorTest(unittest.TestCase):
     def setUp(self) -> None:

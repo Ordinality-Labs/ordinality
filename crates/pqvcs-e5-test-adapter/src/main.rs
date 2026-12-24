@@ -10,7 +10,7 @@ fn main() {
         .any(|arg| arg == "--help" || arg == "-h")
     {
         println!(
-            "Usage: pqvcs-e5-test-adapter [--workspace-build] [--e5-only] [--profile <NAME>] [CARGO-ARG]...\n\nList, run and compare pqvcs-server-core nextest evidence (defaults to `-p pqvcs-server-core`).\n\nOptions:\n  --workspace-build  Pass `--workspace` instead of `-p pqvcs-server-core` to keep workspace build fingerprints aligned.\n  --e5-only          Keep `nextest list` unfiltered, but narrow `nextest run` to the E5 inventory modules.\n  --profile <NAME>   Pass `--profile <NAME>` to `cargo nextest run` (defaults to `NEXTEST_PROFILE`, or `ci` when `CI` is set).\n\nRemaining arguments are forwarded to cargo nextest list and run."
+            "Usage: pqvcs-e5-test-adapter [--workspace-build] [--e5-only] [--profile <NAME>] [CARGO-ARG]...\n       pqvcs-e5-test-adapter --from-evidence <LIST-JSON> <EXECUTION-JSONL>\n\nList, run and compare pqvcs-server-core nextest evidence (defaults to `-p pqvcs-server-core`).\n\nOptions:\n  --workspace-build                       Pass `--workspace` instead of `-p pqvcs-server-core` to keep workspace build fingerprints aligned.\n  --e5-only                               Keep `nextest list` unfiltered, but narrow `nextest run` to the E5 inventory modules.\n  --profile <NAME>                        Pass `--profile <NAME>` to `cargo nextest run` (defaults to `NEXTEST_PROFILE`, or `ci` when `CI` is set).\n  --from-evidence <LIST> <EXECUTION>      Verify pre-captured workspace nextest list JSON and execution JSONL without invoking cargo.\n\nRemaining arguments are forwarded to cargo nextest list and run."
         );
         return;
     }
