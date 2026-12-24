@@ -523,7 +523,8 @@ fn preflight_missing_dot_git_reuses_git_handle_and_skips_rev_parse_after_init() 
         preflight.is_some(),
         "preflight_init must preserve the discovered Git handle even when .git is absent"
     );
-    let repo = sor_repo(&root);
+    fs::create_dir_all(&root).unwrap();
+    let repo = Repo::init(&root, HashAlgorithm::Sha384, Profile::Default).unwrap();
     let (bridge, git, config) = colocate_with_preflight(&repo, preflight).unwrap();
     assert!(git.is_some());
     assert!(config.is_some());
