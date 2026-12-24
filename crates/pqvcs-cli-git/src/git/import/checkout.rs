@@ -6,11 +6,10 @@ use pqvcs_kernel::history::{EntryKind, Tree};
 use pqvcs_kernel::store::ObjectStore;
 
 use super::{
-    available_commit_tree, flatten_git_tree, load, GitTreeShape, ParsedGitTreeCache,
+    available_commit_tree, flatten_git_tree, load, GitTreeShape, LazyCatFile, ParsedGitTreeCache,
     TreeBudgetCache,
 };
 use crate::git::config::GitConfig;
-use crate::git::objects::CatFile;
 use pqvcs_cli_core::error::CliError;
 use pqvcs_cli_core::wc::state::Entry;
 
@@ -34,7 +33,7 @@ fn checkout_entries(
 pub(super) fn checkout_tree_for_unborn(
     object_store: &dyn ObjectStore,
     cfg: &GitConfig,
-    reader: &mut CatFile,
+    reader: &mut LazyCatFile<'_>,
     old_commit: Option<&GitId>,
     old_working_tree: &ObjectId,
     empty_tree: &ObjectId,
@@ -44,7 +43,7 @@ pub(super) fn checkout_tree_for_unborn(
     let old_git_tree = match old_commit {
         None => None,
         Some(commit) => {
-            let Some(tree) = available_commit_tree(reader, commit)? else {
+            let Some(tree) = available_commit_tree(reader.get_mut()?, commit)? else {
                 return Ok(empty_tree.clone());
             };
             Some(tree)
@@ -54,7 +53,7 @@ pub(super) fn checkout_tree_for_unborn(
     let mut old_shape = GitTreeShape::default();
     if let Some(tree) = old_git_tree.as_ref() {
         flatten_git_tree(
-            reader,
+            reader.get_mut()?,
             cfg.object_format,
             tree,
             b"",

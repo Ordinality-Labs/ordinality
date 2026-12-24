@@ -24,7 +24,7 @@ use super::config::{self, FoundGitConfig, GitConfig, RefStorage};
 use super::convert::{self, AttributeScratch, Smudged};
 use super::drift::{
     base_for_parked_branch, base_for_ref, branch_for_ref, parked_message, ref_for_branch,
-    ref_for_tag, tag_for_ref, Parked, ParkedNumbering,
+    ref_for_tag, tag_for_ref, Parked, ParkedName, ParkedNumbering,
 };
 use super::mapping::Mapping;
 use super::objects::{parse_tree, CatFile, GitTreeEntry};
@@ -276,9 +276,70 @@ fn available_commit_tree(reader: &mut CatFile, commit: &GitId) -> Result<Option<
     Ok(Some(tree))
 }
 
+/// Lazily starts a single `git --no-replace-objects cat-file --batch` child on
+/// first use, avoiding subprocess overhead on imports that never read Git
+/// objects.
+pub(super) struct LazyCatFile<'a> {
+    git: &'a Git,
+    reader: Option<CatFile>,
+}
+
+impl<'a> LazyCatFile<'a> {
+    fn new(git: &'a Git) -> Self {
+        Self { git, reader: None }
+    }
+
+    pub(super) fn get_mut(&mut self) -> Result<&mut CatFile, CliError> {
+        match self.reader {
+            Some(ref mut reader) => Ok(reader),
+            None => Ok(self
+                .reader
+                .insert(CatFile::start_without_replacements(self.git)?)),
+        }
+    }
+}
+
+/// Commit-import and working-copy checkout caches, initialized on demand only
+/// when commit walking or working-copy checkout runs.
+struct ImportCaches {
+    empty_tree: ObjectId,
+    probe_cache: ProbeCache,
+    budget_cache: TreeBudgetCache,
+    tree_cache: ParsedGitTreeCache,
+    attrs_loader: AttributesLoader,
+    scratch: AttributeScratch,
+}
+
+impl ImportCaches {
+    fn get_or_init<'a>(
+        slot: &'a mut Option<Self>,
+        repo: &Repo,
+        object_store: &dyn ObjectStore,
+        cfg: &GitConfig,
+    ) -> Result<&'a mut Self, CliError> {
+        match slot {
+            Some(caches) => Ok(caches),
+            None => {
+                #[cfg(test)]
+                record_import_caches_init();
+                Ok(slot.insert(Self {
+                    empty_tree: store(object_store, &Tree::empty())?,
+                    probe_cache: HashMap::new(),
+                    budget_cache: HashMap::new(),
+                    tree_cache: ParsedGitTreeCache::default(),
+                    attrs_loader: AttributesLoader::new(repo, cfg),
+                    scratch: AttributeScratch::new(repo, cfg),
+                }))
+            }
+        }
+    }
+}
+
 /// The commits Git's shallow file declares as history boundaries: Git treats
 /// them as roots although their bodies still name the omitted parents.
 pub fn shallow_commits(git: &Git, format: ObjectFormat) -> Result<HashSet<GitId>, CliError> {
+    #[cfg(test)]
+    record_shallow_commits_call();
     let path = git.git_dir().join("shallow");
     let text = match read_bounded(&path, MAX_SHALLOW_FILE_BYTES) {
         Ok(BoundedFile::Bytes(text)) => text,
@@ -320,6 +381,8 @@ fn reachable_from_sync(
     shallow: &HashSet<GitId>,
     sync: Option<&GitSyncRecord>,
 ) -> Result<HashSet<GitId>, CliError> {
+    #[cfg(test)]
+    record_reachable_from_sync_call();
     let mut reachable = HashSet::new();
     let Some(sync) = sync else {
         return Ok(reachable);
@@ -350,6 +413,72 @@ std::thread_local! {
     static CHECKOUT_MOVE_GIT_TREE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CHECKOUT_MOVE_ORD_TREE_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static FLATTEN_TREE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SHALLOW_COMMITS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static REACHABLE_FROM_SYNC_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LATEST_REVISIONS_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PARKED_NUMBERING_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PARKED_NUMBERING_VIEW_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static IMPORT_CACHES_INITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_shallow_commits_call() {
+    SHALLOW_COMMITS_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_shallow_commits_calls() -> usize {
+    SHALLOW_COMMITS_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+fn record_reachable_from_sync_call() {
+    REACHABLE_FROM_SYNC_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_reachable_from_sync_calls() -> usize {
+    REACHABLE_FROM_SYNC_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+fn record_latest_revisions_load() {
+    LATEST_REVISIONS_LOADS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_latest_revisions_loads() -> usize {
+    LATEST_REVISIONS_LOADS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+fn record_parked_numbering_call() {
+    PARKED_NUMBERING_CALLS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_parked_numbering_calls() -> usize {
+    PARKED_NUMBERING_CALLS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+fn record_parked_numbering_view_load() {
+    PARKED_NUMBERING_VIEW_LOADS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_parked_numbering_view_loads() -> usize {
+    PARKED_NUMBERING_VIEW_LOADS.with(|count| count.replace(0))
+}
+
+#[cfg(test)]
+fn record_import_caches_init() {
+    IMPORT_CACHES_INITS.with(|count| count.set(count.get().saturating_add(1)));
+}
+
+#[cfg(test)]
+fn take_import_caches_inits() -> usize {
+    IMPORT_CACHES_INITS.with(|count| count.replace(0))
 }
 
 #[cfg(test)]
@@ -907,6 +1036,8 @@ fn latest_revisions(
 ) -> Result<HashMap<ChangeId, ObjectId>, CliError> {
     let mut latest = HashMap::new();
     for revision in idx.revisions() {
+        #[cfg(test)]
+        record_latest_revisions_load();
         let change: Change = load(object_store, revision)?;
         latest.insert(change.id, revision.clone());
     }
@@ -989,6 +1120,8 @@ fn parked_numbering(
     sync: Option<&GitSyncRecord>,
     view: &View,
 ) -> Result<ParkedNumbering, CliError> {
+    #[cfg(test)]
+    record_parked_numbering_call();
     let mut numbering = ParkedNumbering::default();
     for (branch, _) in view.branches() {
         numbering.observe_branch(branch);
@@ -1007,6 +1140,8 @@ fn parked_numbering(
             if !seen.insert(view_id.clone()) {
                 continue;
             }
+            #[cfg(test)]
+            record_parked_numbering_view_load();
             let historical: View = load(object_store, view_id)?;
             for (branch, _) in historical.branches() {
                 numbering.observe_branch(branch);
@@ -1014,6 +1149,50 @@ fn parked_numbering(
         }
     }
     Ok(numbering)
+}
+
+/// Lazily loads [`ParkedNumbering`] on the first parking allocation so
+/// drift-free imports avoid scanning historical `View` objects in `idx.ops()`.
+struct LazyParkedNumbering<'a> {
+    object_store: &'a dyn ObjectStore,
+    idx: &'a OpIndex,
+    state: &'a GitState,
+    sync: Option<&'a GitSyncRecord>,
+    view: &'a View,
+    loaded: Option<ParkedNumbering>,
+}
+
+impl<'a> LazyParkedNumbering<'a> {
+    fn new(
+        object_store: &'a dyn ObjectStore,
+        idx: &'a OpIndex,
+        state: &'a GitState,
+        sync: Option<&'a GitSyncRecord>,
+        view: &'a View,
+    ) -> Self {
+        Self {
+            object_store,
+            idx,
+            state,
+            sync,
+            view,
+            loaded: None,
+        }
+    }
+
+    fn allocate(&mut self, base: &[u8]) -> Result<ParkedName, CliError> {
+        let numbering = match self.loaded {
+            Some(ref mut numbering) => numbering,
+            None => self.loaded.insert(parked_numbering(
+                self.object_store,
+                self.idx,
+                self.state,
+                self.sync,
+                self.view,
+            )?),
+        };
+        Ok(numbering.allocate(base))
+    }
 }
 
 type RefPlan = (
@@ -1029,7 +1208,7 @@ fn update_refs(
     state: &GitState,
     sync: Option<&GitSyncRecord>,
     view: &View,
-    numbering: &mut ParkedNumbering,
+    numbering: &mut LazyParkedNumbering<'_>,
 ) -> Result<RefPlan, CliError> {
     let old_refs = sync.map(sync_refs).unwrap_or_default();
     let mut branches: BTreeMap<Vec<u8>, ObjectId> = view.branches().iter().cloned().collect();
@@ -1154,7 +1333,7 @@ fn update_refs(
         if already_parked {
             continue;
         }
-        let name = numbering.allocate(&base);
+        let name = numbering.allocate(&base)?;
         branches.insert(name.branch.clone(), git_revision.clone());
         parked.push(Parked {
             branch: name.branch,
@@ -1257,232 +1436,239 @@ fn prepare_import(
         .into_iter()
         .filter(|id| mapping.revision_for_git(id).is_none())
         .collect();
-    let shallow = shallow_commits(git, cfg.object_format)?;
-    let mut reader = CatFile::start_without_replacements(git)?;
-    let sync_reachable = reachable_from_sync(&mut reader, mapping, &shallow, sync)?;
-    let walk = walk_commits(
-        &mut reader,
-        mapping,
-        &sync_reachable,
-        &shallow,
-        &roots,
-        tips_only,
-    )?;
-
-    let empty_tree = store(object_store, &Tree::empty())?;
-    let mut probe_cache: ProbeCache = HashMap::new();
-    let mut budget_cache: TreeBudgetCache = HashMap::new();
-    let mut tree_cache = ParsedGitTreeCache::default();
-    let mut attrs_loader = AttributesLoader::new(repo, cfg);
-    let mut scratch = AttributeScratch::new(repo, cfg);
+    let mut reader = LazyCatFile::new(git);
+    let mut caches: Option<ImportCaches> = None;
     let mut imported: HashMap<GitId, ObjectId> = HashMap::new();
-    let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
-    let mut latest = latest_revisions(object_store, idx)?;
     let mut commits = Vec::new();
     let mut revisions = Vec::new();
-    let mut used_working_change = false;
     let wc_first_git = old_working
         .parents
         .first()
         .and_then(|revision| mapping.git_for_revision(revision));
 
-    for git_id in &walk.order {
-        let body = walk
-            .bodies
-            .get(git_id)
-            .ok_or(CliError::GitData("walked commit body missing"))?;
-        let parsed = parse_commit_body(git_id.format(), body).map_err(KernelError::from)?;
-        let git_parents = effective_parents(git_id, &parsed.parents, &shallow);
-        let is_shallow = shallow.contains(git_id);
-        let mut parents = Vec::new();
-        let mut boundary_parents = Vec::new();
-        for parent in &parsed.parents {
-            if !is_shallow {
-                if let Some(revision) = mapping
-                    .revision_for_git(parent)
-                    .or_else(|| imported.get(parent))
-                {
-                    parents.push(revision.clone());
-                    continue;
-                }
-            }
-            boundary_parents.push(parent.clone());
-        }
-        boundary_parents.sort_by(|a, b| a.bytes().cmp(b.bytes()));
-        boundary_parents.dedup();
+    if !roots.is_empty() {
+        let shallow = shallow_commits(git, cfg.object_format)?;
+        let cat_file = reader.get_mut()?;
+        let sync_reachable = reachable_from_sync(cat_file, mapping, &shallow, sync)?;
+        let walk = walk_commits(
+            cat_file,
+            mapping,
+            &sync_reachable,
+            &shallow,
+            &roots,
+            tips_only,
+        )?;
 
-        let first_parent_git = git_parents.first().cloned();
-        let first_parent_revision = first_parent_git
-            .as_ref()
-            .and_then(|parent| {
-                mapping
-                    .revision_for_git(parent)
-                    .or_else(|| imported.get(parent))
-            })
-            .cloned();
-        let (parent_tree, parent_git_tree) = first_parent_revision
-            .as_ref()
-            .map(
-                |revision| -> Result<(Option<ObjectId>, Option<GitId>), CliError> {
-                    let change: Change = load(object_store, revision)?;
-                    let body = if let Some(parent) = first_parent_git.as_ref() {
-                        if let Some(body) = walk.bodies.get(parent) {
-                            body.clone()
+        if !walk.order.is_empty() {
+            let caches = ImportCaches::get_or_init(&mut caches, repo, object_store, cfg)?;
+            let mut imported_foreign: HashMap<GitId, Vec<ForeignEntry>> = HashMap::new();
+            let mut latest = latest_revisions(object_store, idx)?;
+            let mut used_working_change = false;
+
+            for git_id in &walk.order {
+                let body = walk
+                    .bodies
+                    .get(git_id)
+                    .ok_or(CliError::GitData("walked commit body missing"))?;
+                let parsed = parse_commit_body(git_id.format(), body).map_err(KernelError::from)?;
+                let git_parents = effective_parents(git_id, &parsed.parents, &shallow);
+                let is_shallow = shallow.contains(git_id);
+                let mut parents = Vec::new();
+                let mut boundary_parents = Vec::new();
+                for parent in &parsed.parents {
+                    if !is_shallow {
+                        if let Some(revision) = mapping
+                            .revision_for_git(parent)
+                            .or_else(|| imported.get(parent))
+                        {
+                            parents.push(revision.clone());
+                            continue;
+                        }
+                    }
+                    boundary_parents.push(parent.clone());
+                }
+                boundary_parents.sort_by(|a, b| a.bytes().cmp(b.bytes()));
+                boundary_parents.dedup();
+
+                let first_parent_git = git_parents.first().cloned();
+                let first_parent_revision = first_parent_git
+                    .as_ref()
+                    .and_then(|parent| {
+                        mapping
+                            .revision_for_git(parent)
+                            .or_else(|| imported.get(parent))
+                    })
+                    .cloned();
+                let (parent_tree, parent_git_tree) = first_parent_revision
+                    .as_ref()
+                    .map(
+                        |revision| -> Result<(Option<ObjectId>, Option<GitId>), CliError> {
+                            let change: Change = load(object_store, revision)?;
+                            let body = if let Some(parent) = first_parent_git.as_ref() {
+                                if let Some(body) = walk.bodies.get(parent) {
+                                    body.clone()
+                                } else if let Some(record_id) = mapping.commit_record(parent) {
+                                    let record: GitCommitRecord = load(object_store, record_id)?;
+                                    record.body
+                                } else {
+                                    Vec::new()
+                                }
+                            } else {
+                                Vec::new()
+                            };
+                            let tree = if body.is_empty() {
+                                None
+                            } else {
+                                Some(
+                                    parse_commit_body(git_id.format(), &body)
+                                        .map_err(KernelError::from)?
+                                        .tree,
+                                )
+                            };
+                            Ok((Some(change.tree), tree))
+                        },
+                    )
+                    .transpose()?
+                    .unwrap_or((None, None));
+                let inherited = match (&first_parent_git, &parent_git_tree) {
+                    (Some(parent), Some(_)) => {
+                        if let Some(foreign) = imported_foreign.get(parent) {
+                            foreign.clone()
                         } else if let Some(record_id) = mapping.commit_record(parent) {
-                            let record: GitCommitRecord = load(object_store, record_id)?;
-                            record.body
+                            load::<GitCommitRecord>(object_store, record_id)?
+                                .foreign_entries()
+                                .to_vec()
                         } else {
                             Vec::new()
                         }
-                    } else {
-                        Vec::new()
-                    };
-                    let tree = if body.is_empty() {
-                        None
-                    } else {
-                        Some(
-                            parse_commit_body(git_id.format(), &body)
-                                .map_err(KernelError::from)?
-                                .tree,
-                        )
-                    };
-                    Ok((Some(change.tree), tree))
-                },
-            )
-            .transpose()?
-            .unwrap_or((None, None));
-        let inherited = match (&first_parent_git, &parent_git_tree) {
-            (Some(parent), Some(_)) => {
-                if let Some(foreign) = imported_foreign.get(parent) {
-                    foreign.clone()
-                } else if let Some(record_id) = mapping.commit_record(parent) {
-                    load::<GitCommitRecord>(object_store, record_id)?
-                        .foreign_entries()
-                        .to_vec()
+                    }
+                    _ => Vec::new(),
+                };
+                let probe = probe_attributes(
+                    repo,
+                    object_store,
+                    cat_file,
+                    cfg.object_format,
+                    &parsed.tree,
+                    parent_git_tree.as_ref(),
+                    parent_tree.as_ref(),
+                    &mut caches.probe_cache,
+                    &mut caches.tree_cache,
+                    true,
+                )?;
+                let attrs_tree = probe.tree.unwrap_or_else(|| caches.empty_tree.clone());
+                let mut attrs = caches.attrs_loader.load_in(object_store, &attrs_tree)?;
+                let parent_attrs = if probe.pruned
+                    || !probe.changed_attr_dirs.is_empty()
+                    || attrs.has_delegated_rules()
+                {
+                    parent_tree
+                        .as_ref()
+                        .map(|tree| caches.attrs_loader.load_in(object_store, tree))
+                        .transpose()?
                 } else {
-                    Vec::new()
+                    None
+                };
+                if probe.pruned
+                    && (attrs.has_delegated_rules()
+                        || parent_attrs
+                            .as_deref()
+                            .is_some_and(Attributes::has_delegated_rules))
+                {
+                    let full_probe = probe_attributes(
+                        repo,
+                        object_store,
+                        cat_file,
+                        cfg.object_format,
+                        &parsed.tree,
+                        None,
+                        None,
+                        &mut caches.probe_cache,
+                        &mut caches.tree_cache,
+                        false,
+                    )?;
+                    let full_attrs_tree =
+                        full_probe.tree.unwrap_or_else(|| caches.empty_tree.clone());
+                    attrs = caches
+                        .attrs_loader
+                        .load_in(object_store, &full_attrs_tree)?;
                 }
-            }
-            _ => Vec::new(),
-        };
-        let probe = probe_attributes(
-            repo,
-            object_store,
-            &mut reader,
-            cfg.object_format,
-            &parsed.tree,
-            parent_git_tree.as_ref(),
-            parent_tree.as_ref(),
-            &mut probe_cache,
-            &mut tree_cache,
-            true,
-        )?;
-        let attrs_tree = probe.tree.unwrap_or_else(|| empty_tree.clone());
-        let mut attrs = attrs_loader.load_in(object_store, &attrs_tree)?;
-        let parent_attrs =
-            if probe.pruned || !probe.changed_attr_dirs.is_empty() || attrs.has_delegated_rules() {
-                parent_tree
-                    .as_ref()
-                    .map(|tree| attrs_loader.load_in(object_store, tree))
-                    .transpose()?
-            } else {
-                None
-            };
-        if probe.pruned
-            && (attrs.has_delegated_rules()
-                || parent_attrs
-                    .as_deref()
-                    .is_some_and(Attributes::has_delegated_rules))
-        {
-            let full_probe = probe_attributes(
-                repo,
-                object_store,
-                &mut reader,
-                cfg.object_format,
-                &parsed.tree,
-                None,
-                None,
-                &mut probe_cache,
-                &mut tree_cache,
-                false,
-            )?;
-            let full_attrs_tree = full_probe.tree.unwrap_or_else(|| empty_tree.clone());
-            attrs = attrs_loader.load_in(object_store, &full_attrs_tree)?;
-        }
-        let mut conversion = Conversion {
-            repo,
-            store: object_store,
-            git,
-            cfg,
-            attrs: &attrs,
-            attr_reuse: AttrReuse::Check {
-                parent_attrs: parent_attrs.as_deref(),
-                changed_dirs: &probe.changed_attr_dirs,
-            },
-            reader: &mut reader,
-            budget_cache: &mut budget_cache,
-            tree_cache: &mut tree_cache,
-            inherited: &inherited,
-            scratch: &mut scratch,
-            foreign: Vec::new(),
-            warnings: Vec::new(),
-        };
-        let tree = conversion.directory(
-            &parsed.tree,
-            b"",
-            parent_git_tree.as_ref(),
-            parent_tree.as_ref(),
-            git_id,
-        )?;
-        for warning in &conversion.warnings {
-            print_warning(warning);
-        }
+                let mut conversion = Conversion {
+                    repo,
+                    store: object_store,
+                    git,
+                    cfg,
+                    attrs: &attrs,
+                    attr_reuse: AttrReuse::Check {
+                        parent_attrs: parent_attrs.as_deref(),
+                        changed_dirs: &probe.changed_attr_dirs,
+                    },
+                    reader: cat_file,
+                    budget_cache: &mut caches.budget_cache,
+                    tree_cache: &mut caches.tree_cache,
+                    inherited: &inherited,
+                    scratch: &mut caches.scratch,
+                    foreign: Vec::new(),
+                    warnings: Vec::new(),
+                };
+                let tree = conversion.directory(
+                    &parsed.tree,
+                    b"",
+                    parent_git_tree.as_ref(),
+                    parent_tree.as_ref(),
+                    git_id,
+                )?;
+                for warning in &conversion.warnings {
+                    print_warning(warning);
+                }
 
-        let takes_working_id = parsed.ord_change.is_none()
-            && wc_first_git.is_some()
-            && git_parents.first() == wc_first_git
-            && !used_working_change;
-        let change_id = if let Some(id) = parsed.ord_change {
-            id
-        } else if takes_working_id {
-            old_working.id
-        } else {
-            ChangeId::random()?
-        };
-        if change_id == old_working.id {
-            used_working_change = true;
+                let takes_working_id = parsed.ord_change.is_none()
+                    && wc_first_git.is_some()
+                    && git_parents.first() == wc_first_git
+                    && !used_working_change;
+                let change_id = if let Some(id) = parsed.ord_change {
+                    id
+                } else if takes_working_id {
+                    old_working.id
+                } else {
+                    ChangeId::random()?
+                };
+                if change_id == old_working.id {
+                    used_working_change = true;
+                }
+                let predecessor = latest.get(&change_id).cloned();
+                let time = parsed
+                    .committer_time
+                    .and_then(|seconds| seconds.checked_mul(1_000))
+                    .unwrap_or(0);
+                let change = Change {
+                    id: change_id,
+                    parents,
+                    predecessors: predecessor.into_iter().collect(),
+                    tree,
+                    description: parsed.message.to_vec(),
+                    time,
+                };
+                let revision = store(object_store, &change)?;
+                let record = GitCommitRecord::with_boundary_parents(
+                    git_id.clone(),
+                    body.clone(),
+                    revision.clone(),
+                    Origin::Observed,
+                    conversion.foreign,
+                    boundary_parents,
+                )?;
+                let record_id = store(object_store, &record)?;
+                imported_foreign.insert(git_id.clone(), record.foreign_entries().to_vec());
+                latest.insert(change_id, revision.clone());
+                imported.insert(git_id.clone(), revision.clone());
+                commits.push(record_id);
+                revisions.push(revision);
+            }
         }
-        let predecessor = latest.get(&change_id).cloned();
-        let time = parsed
-            .committer_time
-            .and_then(|seconds| seconds.checked_mul(1_000))
-            .unwrap_or(0);
-        let change = Change {
-            id: change_id,
-            parents,
-            predecessors: predecessor.into_iter().collect(),
-            tree,
-            description: parsed.message.to_vec(),
-            time,
-        };
-        let revision = store(object_store, &change)?;
-        let record = GitCommitRecord::with_boundary_parents(
-            git_id.clone(),
-            body.clone(),
-            revision.clone(),
-            Origin::Observed,
-            conversion.foreign,
-            boundary_parents,
-        )?;
-        let record_id = store(object_store, &record)?;
-        imported_foreign.insert(git_id.clone(), record.foreign_entries().to_vec());
-        latest.insert(change_id, revision.clone());
-        imported.insert(git_id.clone(), revision.clone());
-        commits.push(record_id);
-        revisions.push(revision);
     }
 
-    let mut numbering = parked_numbering(object_store, idx, state, sync, &old_view)?;
+    let mut numbering = LazyParkedNumbering::new(object_store, idx, state, sync, &old_view);
     let (mut branches, tags, mut parked) = update_refs(
         object_store,
         mapping,
@@ -1517,24 +1703,26 @@ fn prepare_import(
                 .or_else(|| imported.get(head_git))
                 .ok_or(CliError::GitData("imported HEAD has no Revision"))?;
             let parent_change: Change = load(object_store, parent)?;
+            let caches = ImportCaches::get_or_init(&mut caches, repo, object_store, cfg)?;
+            let cat_file = reader.get_mut()?;
             let tree = checkout_tree_for_move(
                 repo,
                 object_store,
                 git,
                 cfg,
-                &mut reader,
-                &empty_tree,
+                cat_file,
+                &caches.empty_tree,
                 CheckoutMove {
                     old_commit: old_head.as_ref(),
                     new_commit: head_git,
                     old_working_tree: &old_working.tree,
                     fallback_tree: &parent_change.tree,
                 },
-                &mut probe_cache,
-                &mut budget_cache,
-                &mut tree_cache,
-                &mut attrs_loader,
-                &mut scratch,
+                &mut caches.probe_cache,
+                &mut caches.budget_cache,
+                &mut caches.tree_cache,
+                &mut caches.attrs_loader,
+                &mut caches.scratch,
             )?;
             let revision = store(
                 object_store,
@@ -1550,15 +1738,16 @@ fn prepare_import(
             working_copy = revision;
             wc_state = filter_wc_state(repo, object_store, &tree)?;
         } else if matches!(state.head, HeadState::Unborn(_)) {
+            let caches = ImportCaches::get_or_init(&mut caches, repo, object_store, cfg)?;
             let tree = checkout_tree_for_unborn(
                 object_store,
                 cfg,
                 &mut reader,
                 old_head.as_ref(),
                 &old_working.tree,
-                &empty_tree,
-                &mut budget_cache,
-                &mut tree_cache,
+                &caches.empty_tree,
+                &mut caches.budget_cache,
+                &mut caches.tree_cache,
             )?;
             let revision = store(
                 object_store,
@@ -1586,7 +1775,7 @@ fn prepare_import(
                 }
             }
             if !branch_reaches {
-                let name = numbering.allocate(b"HEAD");
+                let name = numbering.allocate(b"HEAD")?;
                 branches.insert(name.branch.clone(), head_revision.clone());
                 parked.push(Parked {
                     branch: name.branch,
