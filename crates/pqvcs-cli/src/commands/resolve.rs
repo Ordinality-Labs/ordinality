@@ -20,7 +20,7 @@ use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
-use crate::display::escape;
+use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::keys::LazySigner;
 use crate::ops::{record, OpIndex};
@@ -1397,12 +1397,13 @@ fn validate_tool_conflict(
     path: &[u8],
     conflict: &MultiConflict,
 ) -> Result<(), CliError> {
+    let escaped = escape(path);
+    let quoted = shell_quote(&escaped);
     let kind = conflict::classify_multi(store, conflict)?;
     if !kind.is_text() {
         return Err(CliError::Resolve(format!(
-            "cannot launch merge tool for {} conflict at {}; use 'ord resolve --take <side>' or 'ord resolve --extract <dest> --side <side>' instead",
+            "cannot launch merge tool for {} conflict at {escaped}; use `ord resolve --take <side> {quoted}` or `ord resolve --extract <dest> --side <side> {quoted}` instead",
             kind.as_str(),
-            escape(path)
         )));
     }
     let has_non_file_side = conflict
@@ -1413,8 +1414,7 @@ fn validate_tool_conflict(
         .any(|k| !matches!(k, EntryKind::File | EntryKind::Executable));
     if has_non_file_side {
         return Err(CliError::Resolve(format!(
-            "cannot launch merge tool for non-file conflict at {}; use 'ord resolve --take <side>' or 'ord resolve --extract <dest> --side <side>' instead",
-            escape(path)
+            "cannot launch merge tool for non-file conflict at {escaped}; use `ord resolve --take <side> {quoted}` or `ord resolve --extract <dest> --side <side> {quoted}` instead",
         )));
     }
     Ok(())

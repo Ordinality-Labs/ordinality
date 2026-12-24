@@ -29,8 +29,8 @@ pub enum ToolError {
     },
     /// `CI` is set, no key was supplied and no laptop key exists (Requirement 3.9).
     #[error(
-        "CI is set and no signing key was supplied: run `pqvcs-sign setup-ci` and pass the key \
-         in PQVCS_SIGNING_KEY or with --key-file"
+        "CI is set and no signing key was supplied: run `pqvcs-sign setup-ci --repo <owner/name>` \
+         and pass the key in PQVCS_SIGNING_KEY or with --key-file"
     )]
     CiNeedsKey,
     /// `--profile` differs from the key's profile (Requirement 3.8).
@@ -237,5 +237,35 @@ fn verify_reason(e: &ArtifactError) -> String {
                 .to_owned()
         }
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    use super::ToolError;
+    use crate::setup_ci::SetupCiArgs;
+
+    #[derive(Debug, Parser)]
+    struct SetupCiHarness {
+        #[arg(long)]
+        json: bool,
+        #[arg(short = 'q', long)]
+        quiet: bool,
+        #[command(flatten)]
+        args: SetupCiArgs,
+    }
+
+    #[test]
+    fn ci_needs_key_hint_includes_required_repo_flag_and_parses() {
+        let msg = ToolError::CiNeedsKey.to_string();
+        assert!(
+            msg.contains("pqvcs-sign setup-ci --repo <owner/name>"),
+            "{msg}"
+        );
+        let parsed = SetupCiHarness::try_parse_from(["setup-ci", "--repo", "owner/name"])
+            .expect("printed setup-ci hint should parse cleanly with clap");
+        assert_eq!(parsed.args.repo, "owner/name");
     }
 }

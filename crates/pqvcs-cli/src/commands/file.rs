@@ -42,7 +42,7 @@ use super::log::{
 };
 use super::tree_path;
 use super::RunContext;
-use crate::display::escape;
+use crate::display::{escape, shell_quote};
 use crate::error::CliError;
 use crate::json;
 use crate::repo::{LockMode, Repo};
@@ -512,9 +512,10 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
             })
         })?;
         for path in &skipped_conflicted {
+            let escaped = escape(path);
+            let quoted = shell_quote(&escaped);
             eprintln!(
-                "ord: warning: skipping conflicted path {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
-                escape(path)
+                "ord: warning: skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
             );
         }
         return print(&out);
@@ -547,9 +548,10 @@ pub fn search(args: &FileSearchArgs, ctx: &RunContext) -> Result<(), CliError> {
     }
 
     for path in &skipped_conflicted {
+        let escaped = escape(path);
+        let quoted = shell_quote(&escaped);
         eprintln!(
-            "ord: warning: skipping conflicted path {}; run 'ord resolve --list' or 'ord resolve --extract' to inspect conflict sides",
-            escape(path)
+            "ord: warning: skipping conflicted path {escaped}; run `ord resolve --list` or `ord resolve --extract <dest> --side <side> {quoted}` to inspect conflict sides"
         );
     }
     print_paged(&out, ctx)

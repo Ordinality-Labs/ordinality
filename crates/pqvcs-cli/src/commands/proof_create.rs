@@ -56,9 +56,12 @@ pub struct ProofCreateArgs {
 /// Arguments of `ord proof warrant`.
 #[derive(Debug, Args)]
 pub struct ProofWarrantArgs {
-    /// Active agent run ID (32-digit hex) to authorize.
-    #[arg(long, value_name = "RUN_ID")]
-    pub run: String,
+    /// Agent run ID or unambiguous hex prefix to authorize.
+    #[arg(long, value_name = "RUN_ID", conflicts_with = "latest")]
+    pub run: Option<String>,
+    /// Authorize the newest open agent run.
+    #[arg(long, conflicts_with = "run")]
+    pub latest: bool,
     /// Write the signed `.acw` warrant to this path.
     #[arg(long, value_name = "PATH")]
     pub output: PathBuf,
@@ -111,16 +114,61 @@ fn policy_snapshot(repo: &Repo) -> Result<proof::PolicySnapshot, CliError> {
     .map_err(|error| CliError::Proof(error.to_string()))
 }
 
-fn parse_run_hex(text: &str) -> Result<[u8; 16], CliError> {
-    if text.len() != 32 {
-        return Err(CliError::Proof(
-            "proof warrant --run must be a 32-digit hex Run_ID".to_owned(),
-        ));
+fn extract_run_id(op: &crate::ops::IndexedOp) -> Result<[u8; 16], CliError> {
+    op.run
+        .as_deref()
+        .and_then(|r| <[u8; 16]>::try_from(r).ok())
+        .ok_or_else(|| {
+            KernelError::Corrupt {
+                index: u64::try_from(op.position).unwrap_or(u64::MAX),
+            }
+            .into()
+        })
+}
+
+fn resolve_warrant_run(idx: &OpIndex, args: &ProofWarrantArgs) -> Result<[u8; 16], CliError> {
+    if let Some(prefix) = args.run.as_deref() {
+        let start = crate::ops::resolve_run(idx, prefix)?;
+        return extract_run_id(start);
     }
-    let mut run = [0u8; 16];
-    hex::decode_to_slice(text, &mut run)
-        .map_err(|_| CliError::Proof("proof warrant --run must be valid hex".to_owned()))?;
-    Ok(run)
+    if args.latest {
+        let newest = idx
+            .ops()
+            .iter()
+            .rev()
+            .find(|op| {
+                op.op_type == pqvcs_kernel::record::op_type::RUN_START && idx.run_is_open(&op.op_id)
+            })
+            .ok_or_else(|| {
+                CliError::Proof(
+                    "no open agent run found; run 'ord agent list' to inspect runs or pass --run <RUN_ID>"
+                        .to_owned(),
+                )
+            })?;
+        return extract_run_id(newest);
+    }
+    let mut open_runs = std::collections::BTreeSet::new();
+    for op in idx.ops().iter().filter(|op| {
+        op.op_type == pqvcs_kernel::record::op_type::RUN_START && idx.run_is_open(&op.op_id)
+    }) {
+        open_runs.insert(extract_run_id(op)?);
+    }
+    match open_runs.len() {
+        0 => Err(CliError::Proof(
+            "no open agent run found; run 'ord agent list' to inspect runs or pass --run <RUN_ID>"
+                .to_owned(),
+        )),
+        1 => open_runs.into_iter().next().ok_or_else(|| {
+            CliError::Proof(
+                "no open agent run found; run 'ord agent list' to inspect runs or pass --run <RUN_ID>"
+                    .to_owned(),
+            )
+        }),
+        _ => Err(CliError::Proof(
+            "multiple open agent runs found; run 'ord agent list' to choose one, then pass --run <RUN_ID> or --latest"
+                .to_owned(),
+        )),
+    }
 }
 
 /// Issues a device-signed `AgentChangeWarrant` for an active agent run from
@@ -139,7 +187,7 @@ pub fn warrant(args: &ProofWarrantArgs, ctx: &RunContext) -> Result<(), CliError
     }
     let repo = Repo::open(ctx.repo_dir(), LockMode::Read)?;
     let idx = super::open_index_read_only(&repo)?;
-    let run = parse_run_hex(&args.run)?;
+    let run = resolve_warrant_run(&idx, args)?;
     let delegation = crate::keys::read_delegation(&repo, &run)?;
     let delegation_id = delegation.entry_id(repo.config().hash);
     let delegation_record = delegation.decode_record().map_err(KernelError::from)?;
@@ -461,13 +509,14 @@ pub fn create(args: &ProofCreateArgs, ctx: &RunContext) -> Result<(), CliError> 
         Signer::Agent {
             key: agent_key,
             delegation,
+            run,
             ..
         } => {
+            let run_prefix = super::log::hex_prefix(run, crate::term::RUN_PREFIX);
             let path = args.warrant.as_ref().ok_or_else(|| {
-                CliError::Proof(
-                    "proof create in an active agent run requires --warrant <PATH> signed by the delegation delegator"
-                        .to_owned(),
-                )
+                CliError::Proof(format!(
+                    "proof create in an active agent run requires --warrant <PATH> signed by the delegation delegator; issue one outside the agent run with 'ord proof warrant --run {run_prefix} --output <path>'"
+                ))
             })?;
             let signed_warrant = load_warrant(path)?;
             let warrant = proof::capture_warrant(&signed_warrant)

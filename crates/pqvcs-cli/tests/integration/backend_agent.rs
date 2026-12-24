@@ -526,6 +526,15 @@ fn proof_missing_warrant_child(work: &Path) {
         combined.contains("--warrant"),
         "error should direct caller to supply --warrant: {combined}"
     );
+    let active_run = std::env::var("ORD_AGENT_RUN").unwrap();
+    let expected_hint = format!(
+        "ord proof warrant --run {} --output <path>",
+        &active_run[..8]
+    );
+    assert!(
+        combined.contains(&expected_hint),
+        "error should include runnable warrant command `{expected_hint}`: {combined}"
+    );
     assert_eq!(fs::read_dir(&empty_key_dir).unwrap().count(), 0);
     assert!(!proof_out.exists());
     assert!(!work.join(".ord/proofs").exists());

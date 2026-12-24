@@ -741,7 +741,7 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
         stderr(&show_conflict)
     );
     assert!(
-        stderr(&show_conflict).contains("ord resolve --extract"),
+        stderr(&show_conflict).contains("ord resolve --extract <dest> --side <side> conflict.txt"),
         "{}",
         stderr(&show_conflict)
     );
@@ -750,7 +750,8 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
     let annotate_conflict = sor.run(["file", "annotate", "conflict.txt"]);
     assert_eq!(annotate_conflict.status.code(), Some(1));
     assert!(
-        stderr(&annotate_conflict).contains("ord resolve --extract"),
+        stderr(&annotate_conflict)
+            .contains("ord resolve --extract <dest> --side <side> conflict.txt"),
         "{}",
         stderr(&annotate_conflict)
     );
@@ -788,6 +789,24 @@ fn conflicted_and_missing_paths_emit_actionable_diagnostics_across_file_commands
         stderr(&search_out).contains("skipping conflicted path conflict.txt"),
         "{}",
         stderr(&search_out)
+    );
+    assert!(
+        stderr(&search_out).contains("ord resolve --extract <dest> --side <side> conflict.txt"),
+        "{}",
+        stderr(&search_out)
+    );
+
+    let search_json = sor.run(["file", "search", "--json", "target"]);
+    assert_eq!(
+        search_json.status.code(),
+        Some(0),
+        "{}",
+        stderr(&search_json)
+    );
+    assert!(
+        stderr(&search_json).contains("ord resolve --extract <dest> --side <side> conflict.txt"),
+        "{}",
+        stderr(&search_json)
     );
 
     // `list` and `search` return PathNotFound on unmatched explicit path filters.
