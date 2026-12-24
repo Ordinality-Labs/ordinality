@@ -12,6 +12,7 @@
 pub mod chunking;
 pub mod compare;
 pub mod output;
+pub mod prng;
 pub mod runner;
 pub mod stats;
 pub mod workload;

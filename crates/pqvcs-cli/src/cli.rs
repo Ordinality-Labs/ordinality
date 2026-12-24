@@ -50,7 +50,7 @@ use crate::commands::undo::{self, UndoArgs};
 use crate::commands::verify::VerifyArgs;
 use crate::commands::version::{self, VersionArgs};
 use crate::commands::who::{self, WhoArgs};
-use crate::commands::{undo_run, verify, RunContext};
+use crate::commands::{undo_revision, undo_run, verify, RunContext};
 use crate::prefs::{self, LayeredPreferences};
 use crate::repo::Repo;
 use crate::term::{ColorChoice, Presentation, TimeChoice};
@@ -65,6 +65,7 @@ struct GlobalArgs {
         short = 'C',
         value_name = "PATH",
         global = true,
+        help_heading = "Global Options",
         action = ArgAction::Append,
         conflicts_with = "repository"
     )]
@@ -75,6 +76,7 @@ struct GlobalArgs {
         long = "repository",
         value_name = "PATH",
         global = true,
+        help_heading = "Global Options",
         conflicts_with = "change_dir"
     )]
     repository: Option<PathBuf>,
@@ -84,14 +86,21 @@ struct GlobalArgs {
         value_enum,
         default_value_t = ColorChoice::Auto,
         value_name = "WHEN",
-        global = true
+        global = true,
+        help_heading = "Global Options"
     )]
     color: ColorChoice,
     /// Write output directly to standard output without spawning a pager.
-    #[arg(long = "no-pager", global = true)]
+    #[arg(long = "no-pager", global = true, help_heading = "Global Options")]
     no_pager: bool,
     /// Timestamp format for human-readable output (defaults to relative on interactive terminals).
-    #[arg(long = "time", value_enum, value_name = "FORMAT", global = true)]
+    #[arg(
+        long = "time",
+        value_enum,
+        value_name = "FORMAT",
+        global = true,
+        help_heading = "Global Options"
+    )]
     time: Option<TimeChoice>,
     /// Suppress human-readable output on success.
     #[arg(short = 'q', long = "quiet", global = true)]
@@ -334,6 +343,7 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Shelve(command) => shelve::shelve(command, &ctx),
         Command::Apply(a) => apply::apply(a, &ctx),
         Command::Undo(a) if a.run.is_some() => undo_run::undo_run(a, &ctx),
+        Command::Undo(a) if a.revision.is_some() => undo_revision::undo_revision(a, &ctx),
         Command::Undo(a) => undo::undo(a, &ctx),
         Command::Redo(a) => redo::redo(a, &ctx),
         Command::Log(a) => log::log(a, &ctx),
