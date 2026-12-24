@@ -601,6 +601,53 @@ fn hfs_repository_aliases_are_not_materialized() {
 }
 
 #[test]
+fn hfs_control_byte_and_folded_aliases_are_not_materialized() {
+    let mut f = setup();
+    let git_dir = root(&f).join(".git");
+    fs::create_dir_all(&git_dir).unwrap();
+    fs::write(git_dir.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+    let ord_config_before = fs::read(root(&f).join(".ord/config")).unwrap();
+
+    let mut entries = BTreeMap::new();
+    let aliases = [
+        ".\x01git",
+        ".\x08ord",
+        ".\x0egit",
+        ".\x1ford",
+        ".\x7fgit",
+        ".\x01g\u{0131}t",
+    ];
+    for alias in aliases {
+        let path = format!("{alias}/HEAD");
+        entries.insert(path.into_bytes(), file(&f, b"overwritten"));
+        assert!(abs_path(&root(&f), alias.as_bytes()).is_none());
+    }
+    entries.insert(b"ok.txt".to_vec(), file(&f, b"ordinary"));
+
+    let to = tree_of(&f, &entries);
+    let report = go(&mut f, &to);
+    assert_eq!(
+        with_reasons(&f, &report.unmaterialized),
+        aliases
+            .into_iter()
+            .map(|alias| (alias.as_bytes().to_vec(), REPOSITORY_ALIAS.to_vec()))
+            .collect::<BTreeMap<_, _>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(report.written, [b"ok.txt".as_slice()]);
+    assert_eq!(read(&f, "ok.txt").as_deref(), Some(b"ordinary".as_slice()));
+    assert_eq!(
+        fs::read(git_dir.join("HEAD")).unwrap(),
+        b"ref: refs/heads/main\n"
+    );
+    assert_eq!(
+        fs::read(root(&f).join(".ord/config")).unwrap(),
+        ord_config_before
+    );
+}
+
+#[test]
 fn a_change_after_the_prepass_gets_its_own_rescue() {
     let mut f = setup();
     write(&f, "a.txt", b"one");

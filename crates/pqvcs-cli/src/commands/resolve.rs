@@ -29,7 +29,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::checkout::{self, CheckoutReport};
 use crate::wc::conflict;
 use crate::wc::file_kind::{self, ConflictSideKinds};
-use crate::wc::portable::fold_key;
+use crate::wc::portable::{fold_key, is_hfs_repository_alias};
 use crate::wc::scan;
 use crate::wc::state::{mtime_ns, Entry, PathState, WcState};
 use crate::wc::tree::{build_tree, flatten, join, EmptyDirs};
@@ -1677,6 +1677,11 @@ fn scan_dir_into_flat(
         if check_entry_name(&name).is_err() {
             return Err(CliError::Kernel(KernelError::InvalidParams(
                 "path contains a name a tree cannot hold",
+            )));
+        }
+        if is_hfs_repository_alias(&name) {
+            return Err(CliError::Kernel(KernelError::InvalidParams(
+                "path contains a repository directory alias",
             )));
         }
         children.push((name, entry.path()));

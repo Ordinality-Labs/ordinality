@@ -66,25 +66,41 @@ const MAX_NAME_UNITS: usize = 255;
 /// U+00B3).
 const DEVICE_NAMES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
 
+/// Returns whether `c` is ignored by HFS+ `FastUnicodeCompare`.
+fn is_hfs_ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0001}'..='\u{0008}'
+            | '\u{000e}'..='\u{001f}'
+            | '\u{007f}'
+            | '\u{200c}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{206a}'..='\u{206f}'
+            | '\u{feff}'
+    )
+}
+
 /// Returns whether `name` folds to `.ord` or `.git` under HFS+ ignorable-codepoint
 /// and case-folding rules.
 pub fn is_hfs_repository_alias(name: &[u8]) -> bool {
     let Ok(name) = std::str::from_utf8(name) else {
         return false;
     };
-    let significant = name.chars().filter(|c| {
-        !matches!(
-            c,
-            '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}'
-        )
-    });
-    let matches = |alias: &str| {
-        significant
-            .clone()
-            .map(|c| c.to_ascii_lowercase())
-            .eq(alias.chars())
+    let mut significant = name.chars().filter(|&c| !is_hfs_ignorable(c));
+    let (Some(a), Some(b), Some(c), Some(d), None) = (
+        significant.next(),
+        significant.next(),
+        significant.next(),
+        significant.next(),
+        significant.next(),
+    ) else {
+        return false;
     };
-    matches(".git") || matches(".ord")
+    if a != '.' {
+        return false;
+    }
+    let candidate: String = [a, b, c, d].into_iter().collect();
+    matches!(fold(&candidate).as_str(), ".GIT" | ".ORD")
 }
 
 /// Why Windows can't hold `name` as a file name, or `None` when it can.
@@ -505,14 +521,77 @@ pub fn portability_warnings<'a>(root: &Path, tree_paths: &[&'a [u8]]) -> Vec<(&'
     out
 }
 
-#[cfg(all(test, not(windows)))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(not(windows))]
     #[test]
     fn non_utf8_length_bytes_are_not_collapsed() {
         assert_eq!(exact_utf16_units(b"a\xffb"), 3);
         assert_eq!(exact_utf16_units(b"\xe2\x82"), 2);
         assert_eq!(exact_utf16_units("\u{1F600}".as_bytes()), 2);
+    }
+
+    #[test]
+    fn hfs_repository_alias_detects_control_bytes_unicode_folding_and_format_chars() {
+        let aliases = [
+            // ASCII control ranges ignored by HFS+ FastUnicodeCompare
+            ".\x01git",
+            ".\x08ord",
+            ".\x0egit",
+            ".\x1ford",
+            ".\x7fgit",
+            ".\x7fORD",
+            "\x01.\x08g\x0ei\x1ft\x7f",
+            // Unicode simple-uppercase folding via `fold` (dotless i U+0131 -> 'I')
+            ".\x01g\u{0131}t",
+            ".g\u{0131}t",
+            // Existing Unicode format-character aliases
+            ".g\u{200c}it",
+            ".o\u{feff}rd",
+            "\u{200e}.GIT",
+            ".g\u{206f}i\u{202a}t",
+            // Direct case variants
+            ".git",
+            ".GIT",
+            ".ord",
+            ".ORD",
+        ];
+        for alias in aliases {
+            assert!(
+                is_hfs_repository_alias(alias.as_bytes()),
+                "expected alias match for {alias:?}"
+            );
+        }
+
+        let ordinary = [
+            b"readme.md".as_slice(),
+            b".gitignore".as_slice(),
+            b".ordignore".as_slice(),
+            b".gitx".as_slice(),
+            b".ordx".as_slice(),
+            b"git".as_slice(),
+            b"ord".as_slice(),
+            b".\x01gitignore".as_slice(),
+            b"a\x01b".as_slice(),
+            b"notes\x7f.txt".as_slice(),
+            // Non-ignorable ASCII control bytes (0x00, 0x09..=0x0D)
+            b".\x00git".as_slice(),
+            b".\tgit".as_slice(),
+            b".\ngit".as_slice(),
+            b".\x0bgit".as_slice(),
+            b".\x0cgit".as_slice(),
+            b".\rgit".as_slice(),
+            b". git".as_slice(),
+            // Invalid UTF-8
+            b".g\xffit".as_slice(),
+        ];
+        for name in ordinary {
+            assert!(
+                !is_hfs_repository_alias(name),
+                "expected non-alias for {name:?}"
+            );
+        }
     }
 }
