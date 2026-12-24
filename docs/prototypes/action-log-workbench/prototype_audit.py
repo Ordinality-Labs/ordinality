@@ -21,8 +21,14 @@ FORBIDDEN_CLUTTER = (
 )
 
 _LEGACY_TOKEN = "s" + "or"
+_LEGACY_BRAND_A = "successor-" + "ordinal"
+_LEGACY_BRAND_B = "ordinality" + "labs"
 LEGACY_NAME_RE = re.compile(
-    rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|successor-ordinal|ordinalitylabs)",
+    rf"(?:\b{_LEGACY_TOKEN}\b|\.{_LEGACY_TOKEN}\b|refs/{_LEGACY_TOKEN}/|{_LEGACY_TOKEN}-change|{re.escape(_LEGACY_BRAND_A)}|{re.escape(_LEGACY_BRAND_B)})",
+    re.IGNORECASE,
+)
+OUTDATED_CRYPTO_RE = re.compile(
+    r"(?:\bEd25519\b|\bBLAKE3\b|(?<![#\w])b3:)",
     re.IGNORECASE,
 )
 
@@ -147,6 +153,9 @@ def run_audit() -> int:
 
         for match in LEGACY_NAME_RE.finditer(text):
             errors.append(f"{filename}: legacy naming token '{match.group(0)}' found")
+
+        for match in OUTDATED_CRYPTO_RE.finditer(text):
+            errors.append(f"{filename}: outdated crypto primitive '{match.group(0)}' found")
 
     html_text = (ROOT / "index.html").read_text(encoding="utf-8")
     workbench_js_text = (ROOT / "workbench.js").read_text(encoding="utf-8")

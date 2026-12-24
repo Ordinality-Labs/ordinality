@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::pack::{self, PackSummary};
-use super::pack_cache::{PackCache, PackIndexSnapshot};
+use super::pack_cache::{PackCache, PackIndexSnapshot, PackReadSnapshot};
 use super::{try_map_parallel, verified, ObjectStore, PreparedObject};
 use crate::atomic_rename;
 use crate::error::KernelError;
@@ -167,6 +167,30 @@ impl FsStore {
     /// for repeated membership checks without per-object filesystem metadata calls.
     pub fn pack_index_snapshot(&self) -> Result<PackIndexSnapshot, KernelError> {
         self.pack_cache.snapshot()
+    }
+
+    /// Re-stats all cached `.idx` files in `packs_dir` and reloads any that changed on disk.
+    ///
+    /// Steady-state lookups trust immutable, content-addressed `.idx` files until
+    /// `packs_dir` metadata or pack publication generation changes; integrity
+    /// tooling can call this helper to explicitly verify on-disk `.idx` metadata.
+    pub fn revalidate_pack_cache(&self) -> Result<(), KernelError> {
+        self.pack_cache.revalidate()
+    }
+
+    fn get_with_snapshot(
+        &self,
+        id: &ObjectId,
+        snapshot: &PackReadSnapshot<'_>,
+    ) -> Result<Vec<u8>, KernelError> {
+        match read_object(&self.object_path(id)) {
+            Ok(bytes) => verified(id, bytes),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match snapshot.get(id)? {
+                Some(bytes) => Ok(bytes),
+                None => self.get(id),
+            },
+            Err(e) => Err(e.into()),
+        }
     }
 
     #[cfg(test)]
@@ -676,11 +700,9 @@ impl FsStoreBatch<'_> {
             true
         } else {
             let existed = dir.try_exists()?;
-            if !existed {
-                record_missing_parents(&dir, &mut state.created_parents)?;
-                fs::create_dir_all(&dir)?;
+            if existed {
+                state.known_dirs.insert(dir.clone());
             }
-            state.known_dirs.insert(dir.clone());
             existed
         };
         if dir_existed && target.try_exists()? {
@@ -693,6 +715,11 @@ impl FsStoreBatch<'_> {
             if snapshot.contains(&id)? {
                 return Ok(id);
             }
+        }
+        if !dir_existed {
+            record_missing_parents(&dir, &mut state.created_parents)?;
+            fs::create_dir_all(&dir)?;
+            state.known_dirs.insert(dir.clone());
         }
 
         let (temp, mut file) = create_temp(&dir)?;
@@ -744,18 +771,23 @@ impl FsStoreBatch<'_> {
         &self,
         id: &ObjectId,
         staged_path: Option<&Path>,
+        snapshot: Option<&PackReadSnapshot<'_>>,
     ) -> Result<Vec<u8>, KernelError> {
+        let read_store = || match snapshot {
+            Some(snap) => self.store.get_with_snapshot(id, snap),
+            None => self.store.get(id),
+        };
         if let Some(temp) = staged_path {
             #[cfg(test)]
             batch_get_hook::run();
             let bytes = match read_object(temp) {
                 Ok(bytes) => bytes,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return self.store.get(id),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return read_store(),
                 Err(e) => return Err(e.into()),
             };
             return verified(id, bytes);
         }
-        self.store.get(id)
+        read_store()
     }
 }
 
@@ -778,7 +810,7 @@ impl ObjectStore for FsStoreBatch<'_> {
             .staged_paths
             .get(id)
             .cloned();
-        self.read_staged_or_store(id, staged_path.as_deref())
+        self.read_staged_or_store(id, staged_path.as_deref(), None)
     }
 
     fn contains(&self, id: &ObjectId) -> Result<bool, KernelError> {
@@ -853,8 +885,9 @@ impl ObjectStore for FsStoreBatch<'_> {
                 .map(|id| (*id, state.staged_paths.get(*id).cloned()))
                 .collect()
         };
+        let pack_snapshot = self.store.pack_cache.read_snapshot()?;
         try_map_parallel(&lookups, |(id, staged_path)| {
-            self.read_staged_or_store(id, staged_path.as_deref())
+            self.read_staged_or_store(id, staged_path.as_deref(), Some(&pack_snapshot))
         })
     }
 }
@@ -1285,21 +1318,9 @@ impl ObjectStore for FsStore {
             [single] => return Ok(vec![self.put(single)?]),
             _ => {}
         }
-        let prepared = try_map_parallel(encoded, |bytes| {
-            check_object_len(u64::try_from(bytes.len()).map_err(|_| object_too_large())?)?;
-            check_object(bytes)?;
-            let id = ObjectId::of_encoded(self.alg, bytes);
-            let path = self.object_path(&id);
-            Ok((id, path))
-        })?;
-        let pack_snapshot = self.pack_index_snapshot()?;
-        let mut ids = Vec::with_capacity(prepared.len());
-        for ((id, path), bytes) in prepared.into_iter().zip(encoded.iter()) {
-            if !path.try_exists()? && !pack_snapshot.contains(&id)? {
-                write_atomically(&path, bytes)?;
-            }
-            ids.push(id);
-        }
+        let batch = self.batch();
+        let ids = batch.put_batch(encoded)?;
+        batch.finish()?;
         Ok(ids)
     }
 
@@ -1310,24 +1331,9 @@ impl ObjectStore for FsStore {
         if objects.is_empty() {
             return Ok(Vec::new());
         }
-        for obj in &objects {
-            if obj.id().alg() != self.alg {
-                return Err(KernelError::InvalidParams(
-                    "the store's hash algorithm differs from the one requested",
-                ));
-            }
-            check_object_len(u64::try_from(obj.as_bytes().len()).map_err(|_| object_too_large())?)?;
-        }
-        let pack_snapshot = self.pack_index_snapshot()?;
-        let mut ids = Vec::with_capacity(objects.len());
-        for obj in objects {
-            let (id, bytes) = obj.into_parts();
-            let path = self.object_path(&id);
-            if !path.try_exists()? && !pack_snapshot.contains(&id)? {
-                write_atomically(&path, &bytes)?;
-            }
-            ids.push(id);
-        }
+        let batch = self.batch();
+        let ids = batch.put_prepared_batch(objects)?;
+        batch.finish()?;
         Ok(ids)
     }
 
@@ -1337,9 +1343,12 @@ impl ObjectStore for FsStore {
             [single] => return Ok(vec![self.get(single)?]),
             _ => {}
         }
-        try_map_parallel(ids, |id| self.get(id))
+        let pack_snapshot = self.pack_cache.read_snapshot()?;
+        try_map_parallel(ids, |id| self.get_with_snapshot(id, &pack_snapshot))
     }
 }
 
+#[cfg(test)]
+mod snapshot_tests;
 #[cfg(test)]
 mod tests;

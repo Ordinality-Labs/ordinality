@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use pqvcs_kernel::crypto::{KeyPair, Profile};
+use crate::common::test_keys::{load_key_pair, TEST_ONLY_STRICT_UNRELATED_KEY};
 use pqvcs_server_hosted::hosted_archive::{
     HostedArchiveError, HostedArchiveService, ProofSetInput,
 };
@@ -197,7 +197,7 @@ fn evaluate_verified_accepts_valid_signed_agent_proof_and_rejects_mutants() {
     assert!(ProofTrustAnchors::new(Vec::new()).is_err());
 
     // Untrusted key (different device keypair) must refuse.
-    let other_kp = KeyPair::generate(Profile::Strict).expect("generate unrelated keypair");
+    let other_kp = load_key_pair(TEST_ONLY_STRICT_UNRELATED_KEY);
     let other_anchors = ProofTrustAnchors::new(vec![TrustedProofKey::new(
         other_kp.public().alg().id().to_vec(),
         other_kp.public().encode(),

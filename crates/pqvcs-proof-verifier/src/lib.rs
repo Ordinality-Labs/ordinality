@@ -38,7 +38,7 @@ use pqvcs_wire::change_proof::{
 ///
 /// Caps memory usage so untrusted per-proof ephemeral agent keys cannot cause
 /// unbounded cache growth while keeping pinned delegator and witness keys warm.
-pub const DEFAULT_KEY_CACHE_CAPACITY: usize = 256;
+pub(crate) const DEFAULT_KEY_CACHE_CAPACITY: usize = 256;
 
 /// Trait object key for zero-allocation exact lookup in [`HashMap`].
 trait KeyLookup {
@@ -148,7 +148,7 @@ impl BoundedKeyCache {
 /// Kernel-backed [`ProofSignatureVerifier`] supporting strict, interim, and RFC
 /// composite algorithms with a bounded [`ParsedVerifyKey`] cache and persistent
 /// worker pool.
-pub struct KernelProofSignatureVerifier {
+pub(crate) struct KernelProofSignatureVerifier {
     cache: RwLock<BoundedKeyCache>,
     pool: &'static VerifyWorkerPool,
 }
@@ -171,13 +171,13 @@ impl Default for KernelProofSignatureVerifier {
 impl KernelProofSignatureVerifier {
     /// Creates a new verifier with [`DEFAULT_KEY_CACHE_CAPACITY`] and the
     /// process-global bounded persistent worker pool.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::with_cache_capacity(DEFAULT_KEY_CACHE_CAPACITY)
     }
 
     /// Creates a new verifier with an explicit maximum [`ParsedVerifyKey`]
     /// cache capacity. Passing `0` disables caching.
-    pub fn with_cache_capacity(capacity: usize) -> Self {
+    pub(crate) fn with_cache_capacity(capacity: usize) -> Self {
         Self {
             cache: RwLock::new(BoundedKeyCache::new(capacity)),
             pool: VerifyWorkerPool::global(),
@@ -185,7 +185,7 @@ impl KernelProofSignatureVerifier {
     }
 
     /// Current number of cached [`ParsedVerifyKey`] entries.
-    pub fn cache_len(&self) -> usize {
+    pub(crate) fn cache_len(&self) -> usize {
         match self.cache.read() {
             Ok(guard) => guard.len(),
             Err(poisoned) => poisoned.into_inner().len(),
@@ -309,8 +309,8 @@ impl ProofSignatureVerifier for KernelProofSignatureVerifier {
     }
 }
 
-/// Returns the process-global shared [`KernelProofSignatureVerifier`] backed by
-/// a bounded [`ParsedVerifyKey`] cache and the persistent worker pool.
+/// Returns the process-global shared kernel-backed [`ProofSignatureVerifier`]
+/// backed by a bounded [`ParsedVerifyKey`] cache and the persistent worker pool.
 pub fn shared_kernel_proof_verifier() -> Arc<dyn ProofSignatureVerifier> {
     static SHARED: OnceLock<Arc<dyn ProofSignatureVerifier>> = OnceLock::new();
     Arc::clone(SHARED.get_or_init(|| Arc::new(KernelProofSignatureVerifier::new())))

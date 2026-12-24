@@ -186,7 +186,7 @@
                     Dismiss
                   </button>
                 </div>
-                <div class="undo-feedback is-hidden" id="undo-feedback" role="status" aria-live="polite">
+                <div class="undo-feedback is-hidden" id="undo-feedback">
                   ✓ Executed: ord undo --run 8f2a (2 files restored, #4092 preserved)
                 </div>
               </div>
@@ -293,7 +293,7 @@
                 <dd id="summary-pcc-hash">sha384:9f82c1e4...7b0a</dd>
               </div>
               <div class="checklist-row">
-                <dt>Ed25519 Signature Status</dt>
+                <dt>ML-DSA-87 + ECDSA P-384 Signature Status</dt>
                 <dd class="text-cobalt" id="summary-sig-status">Valid (Local Keyring)</dd>
               </div>
               <div class="checklist-row checklist-row-last">
@@ -325,7 +325,7 @@
                 <dd id="proof-pcc-hash">sha384:9f82c1e4...7b0a</dd>
               </div>
               <div class="checklist-row">
-                <dt>Ed25519 Signature Status</dt>
+                <dt>ML-DSA-87 + ECDSA P-384 Signature Status</dt>
                 <dd class="text-cobalt" id="proof-sig-status">Valid (Local Keyring)</dd>
               </div>
               <div class="checklist-row">
@@ -346,7 +346,7 @@
               </div>
             </dl>
 
-            <div class="proof-run-status is-hidden" id="proof-run-status" role="status" aria-live="polite"></div>
+            <div class="proof-run-status is-hidden" id="proof-run-status"></div>
           </div>
         </div>
 
@@ -389,6 +389,7 @@
     </div>
   </div>
 
+  <script src="../live-announcer.js"></script>
   <script src="../focus-manager.js"></script>
   <script src="../keyboard-widgets.js"></script>
   <script src="workbench.js"></script>

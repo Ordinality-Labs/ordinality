@@ -62,6 +62,10 @@
       data: initialData,
       selectedConflictId: 'token-rs',
       selectedHunkIndex: 0,
+      proofRailCollapsed: false,
+      diffSyncScroll: true,
+      diffWrap: false,
+      resolverProofStatus: {},
       selectedBridgeId: 'ord-change-7c1b',
       selectedBridgeRefFilter: null,
       selectedBridgeFilePath: 'src/git/bridge.rs',
@@ -136,6 +140,18 @@
   function appendCliLog(cmd, out) {
     state.cliLog.unshift({ cmd: cmd, out: out });
     renderCliDrawer();
+  }
+
+  function announceStatus(message) {
+    if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
+      window.OrdLiveAnnouncer.announceStatus(message);
+    }
+  }
+
+  function announceAlert(message) {
+    if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceAlert === 'function') {
+      window.OrdLiveAnnouncer.announceAlert(message);
+    }
   }
 
   function getParkedCount() {
@@ -250,12 +266,166 @@
       parked === 0 ? '0 parked, .git synced' : parked + ' parked, .git synced';
   }
 
-  function renderDiffColumn(title, badge, headClass, lines, sideType) {
+  function ensureHunkLineSelections(hunk) {
+    if (typeof hunk.initialResolvedText !== 'string') {
+      hunk.initialResolvedText = String(hunk.resolvedText || '');
+    }
+    if (hunk.selectedLines && hunk.selectedLines.ours && hunk.selectedLines.theirs) {
+      return hunk.selectedLines;
+    }
+    var selected = { ours: {}, theirs: {} };
+    if (hunk.choice === 'ours' || hunk.choice === 'both') {
+      (hunk.oursLines || []).forEach(function (line, idx) {
+        if (line.diff) {
+          selected.ours[idx] = true;
+        }
+      });
+    }
+    if (hunk.choice === 'theirs' || hunk.choice === 'both') {
+      (hunk.theirsLines || []).forEach(function (line, idx) {
+        if (line.diff) {
+          selected.theirs[idx] = true;
+        }
+      });
+    }
+    hunk.selectedLines = selected;
+    return selected;
+  }
+
+  function syncHunkLineSelectionsFromChoice(hunk, choice) {
+    var selected = { ours: {}, theirs: {} };
+    if (choice === 'ours' || choice === 'both') {
+      (hunk.oursLines || []).forEach(function (line, idx) {
+        if (line.diff) {
+          selected.ours[idx] = true;
+        }
+      });
+    }
+    if (choice === 'theirs' || choice === 'both') {
+      (hunk.theirsLines || []).forEach(function (line, idx) {
+        if (line.diff) {
+          selected.theirs[idx] = true;
+        }
+      });
+    }
+    hunk.selectedLines = selected;
+  }
+
+  function applyLinePickerSelection(hunk) {
+    var selected = ensureHunkLineSelections(hunk);
+    var oursDiffIndices = [];
+    var theirsDiffIndices = [];
+    var pickedOurs = [];
+    var pickedTheirs = [];
+
+    (hunk.oursLines || []).forEach(function (line, idx) {
+      if (line.diff) {
+        oursDiffIndices.push(idx);
+        if (selected.ours[idx]) {
+          pickedOurs.push(line.text);
+        }
+      }
+    });
+    (hunk.theirsLines || []).forEach(function (line, idx) {
+      if (line.diff) {
+        theirsDiffIndices.push(idx);
+        if (selected.theirs[idx]) {
+          pickedTheirs.push(line.text);
+        }
+      }
+    });
+
+    var pickedLines = pickedOurs.concat(pickedTheirs);
+    if (pickedLines.length === 0) {
+      if (hunk.initialResolvedText && hunk.initialResolvedText.indexOf('<<<<<<<') !== -1) {
+        hunk.resolvedText = hunk.initialResolvedText;
+        hunk.status = 'pending';
+        hunk.choice = null;
+      } else {
+        hunk.resolvedText = '';
+        hunk.status = 'pending';
+        hunk.choice = null;
+      }
+      return;
+    }
+
+    var allOurs = oursDiffIndices.length > 0 && pickedOurs.length === oursDiffIndices.length;
+    var noneOurs = pickedOurs.length === 0;
+    var allTheirs = theirsDiffIndices.length > 0 && pickedTheirs.length === theirsDiffIndices.length;
+    var noneTheirs = pickedTheirs.length === 0;
+
+    var baseLines = hunk.baseLines || [];
+    var firstDiffIdx = baseLines.findIndex(function (l) {
+      return Boolean(l.diff);
+    });
+    var lastDiffIdx = -1;
+    baseLines.forEach(function (l, idx) {
+      if (l.diff) {
+        lastDiffIdx = idx;
+      }
+    });
+    var leadingContext = firstDiffIdx > 0 ? baseLines.slice(0, firstDiffIdx).map(function (l) { return l.text; }) : [];
+    var trailingContext =
+      lastDiffIdx !== -1 && lastDiffIdx < baseLines.length - 1
+        ? baseLines.slice(lastDiffIdx + 1).map(function (l) { return l.text; })
+        : [];
+    var wrapsContext =
+      leadingContext.length > 0 &&
+      hunk.snippets &&
+      typeof hunk.snippets.ours === 'string' &&
+      hunk.snippets.ours.indexOf(leadingContext[0]) === 0;
+
+    var formattedPicked = pickedLines.map(function (text) {
+      return text.charAt(0) === ' ' ? text : '    ' + text;
+    });
+    var combined = wrapsContext
+      ? leadingContext.concat(formattedPicked, trailingContext)
+      : formattedPicked;
+
+    hunk.resolvedText = combined.join('\n');
+    hunk.status = hunk.resolvedText.indexOf('<<<<<<<') === -1 ? 'resolved' : 'pending';
+    if (allOurs && noneTheirs) {
+      hunk.choice = 'ours';
+    } else if (noneOurs && allTheirs) {
+      hunk.choice = 'theirs';
+    } else if (allOurs && allTheirs) {
+      hunk.choice = 'both';
+    } else {
+      hunk.choice = 'custom';
+    }
+  }
+
+  function renderDiffColumn(title, badge, headClass, lines, sideType, hunk) {
+    var selectedLines = hunk ? ensureHunkLineSelections(hunk) : { ours: {}, theirs: {} };
+    var hasPickerCol = sideType === 'ours' || sideType === 'theirs';
+    var sideLabel = sideType === 'ours' ? 'Ours' : 'Theirs';
     var linesHtml = lines
-      .map(function (line) {
+      .map(function (line, idx) {
         var rowClass = 'code-line';
         var prefix = '';
+        var pickerHtml = '';
         var displayText = line.text;
+        if (hasPickerCol) {
+          if (line.diff) {
+            var isChecked = Boolean(selectedLines[sideType] && selectedLines[sideType][idx]);
+            pickerHtml =
+              '<span class="code-line-picker">' +
+              '<input type="checkbox" class="diff-line-checkbox" data-picker-side="' +
+              sideType +
+              '" data-picker-index="' +
+              idx +
+              '" aria-label="Select ' +
+              sideLabel +
+              ' line ' +
+              escapeHtml(line.num) +
+              '"' +
+              (isChecked ? ' checked' : '') +
+              '>' +
+              '</span>';
+          } else {
+            pickerHtml = '<span class="code-line-picker" aria-hidden="true"></span>';
+          }
+        }
         if (line.diff) {
           if (sideType === 'base') {
             rowClass += ' is-base-diff';
@@ -267,10 +437,10 @@
             }
           } else if (sideType === 'ours') {
             rowClass += ' is-ours-diff';
-            prefix = '<span class="diff-marker-ours">+</span>   ';
+            prefix = '<span class="diff-marker-ours">+</span> ';
           } else if (sideType === 'theirs') {
             rowClass += ' is-theirs-diff';
-            prefix = '<span class="diff-marker-theirs">+</span>   ';
+            prefix = '<span class="diff-marker-theirs">+</span> ';
           }
         }
         return (
@@ -280,6 +450,7 @@
           '<span class="code-line-num">' +
           escapeHtml(line.num) +
           '</span>' +
+          pickerHtml +
           '<span class="code-line-text">' +
           prefix +
           escapeHtml(displayText) +
@@ -310,6 +481,36 @@
     );
   }
 
+  function bindDiffScrollSync(diffGrid) {
+    var panes = Array.prototype.slice.call(diffGrid.querySelectorAll('.diff-code'));
+    var isSyncing = false;
+    var rafId = null;
+
+    panes.forEach(function (pane) {
+      pane.addEventListener('scroll', function () {
+        if (!state.diffSyncScroll || isSyncing) return;
+        isSyncing = true;
+        var left = pane.scrollLeft;
+        panes.forEach(function (other) {
+          if (other !== pane && other.scrollLeft !== left) {
+            other.scrollLeft = left;
+          }
+        });
+        if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(rafId);
+        }
+        if (typeof window.requestAnimationFrame === 'function') {
+          rafId = window.requestAnimationFrame(function () {
+            isSyncing = false;
+            rafId = null;
+          });
+        } else {
+          isSyncing = false;
+        }
+      });
+    });
+  }
+
   function renderConflictResolver() {
     renderConflictQueue();
     var file = getSelectedConflict();
@@ -317,6 +518,32 @@
       state.selectedHunkIndex = 0;
     }
     var activeHunk = file.hunks[state.selectedHunkIndex];
+    ensureHunkLineSelections(activeHunk);
+
+    var workbenchEl = document.getElementById('resolver-workbench');
+    if (workbenchEl) {
+      workbenchEl.classList.toggle('is-proof-collapsed', Boolean(state.proofRailCollapsed));
+    }
+    var collapseBtn = document.getElementById('collapse-proof-rail-btn');
+    var expandBtn = document.getElementById('expand-proof-rail-btn');
+    if (collapseBtn) {
+      collapseBtn.setAttribute('aria-expanded', String(!state.proofRailCollapsed));
+    }
+    if (expandBtn) {
+      expandBtn.hidden = !state.proofRailCollapsed;
+      expandBtn.setAttribute('aria-expanded', String(!state.proofRailCollapsed));
+    }
+
+    var syncScrollBtn = document.getElementById('diff-sync-scroll-btn');
+    if (syncScrollBtn) {
+      syncScrollBtn.classList.toggle('is-active', Boolean(state.diffSyncScroll));
+      syncScrollBtn.setAttribute('aria-pressed', String(Boolean(state.diffSyncScroll)));
+    }
+    var wrapBtn = document.getElementById('diff-wrap-btn');
+    if (wrapBtn) {
+      wrapBtn.classList.toggle('is-active', Boolean(state.diffWrap));
+      wrapBtn.setAttribute('aria-pressed', String(Boolean(state.diffWrap)));
+    }
 
     document.getElementById('resolver-file-path').textContent = file.path;
     document.getElementById('resolver-hunk-indicator').textContent =
@@ -326,10 +553,39 @@
       'Hunk ' + activeHunk.index + ' Resolution:';
 
     var diffGrid = document.getElementById('resolver-diff-grid');
-    diffGrid.innerHTML =
-      renderDiffColumn('Base', activeHunk.baseVersion, 'diff-head-base', activeHunk.baseLines, 'base') +
-      renderDiffColumn(activeHunk.oursLabel, activeHunk.oursStats, 'diff-head-ours', activeHunk.oursLines, 'ours') +
-      renderDiffColumn(activeHunk.theirsLabel, activeHunk.theirsStats, 'diff-head-theirs', activeHunk.theirsLines, 'theirs');
+    diffGrid.classList.toggle('is-wrapped', Boolean(state.diffWrap));
+    preserveFocus(diffGrid, function () {
+      diffGrid.innerHTML =
+        renderDiffColumn('Base', activeHunk.baseVersion, 'diff-head-base', activeHunk.baseLines, 'base', activeHunk) +
+        renderDiffColumn(activeHunk.oursLabel, activeHunk.oursStats, 'diff-head-ours', activeHunk.oursLines, 'ours', activeHunk) +
+        renderDiffColumn(activeHunk.theirsLabel, activeHunk.theirsStats, 'diff-head-theirs', activeHunk.theirsLines, 'theirs', activeHunk);
+
+      bindDiffScrollSync(diffGrid);
+
+      diffGrid.querySelectorAll('.diff-line-checkbox').forEach(function (cb) {
+        cb.addEventListener('change', function () {
+          var side = cb.getAttribute('data-picker-side');
+          var lineIdx = Number(cb.getAttribute('data-picker-index'));
+          var selected = ensureHunkLineSelections(activeHunk);
+          selected[side][lineIdx] = cb.checked;
+          applyLinePickerSelection(activeHunk);
+          renderConflictResolver();
+          var targetSelector =
+            '.diff-line-checkbox[data-picker-side="' + side + '"][data-picker-index="' + lineIdx + '"]';
+          var nextCb = diffGrid.querySelector(targetSelector);
+          if (nextCb) {
+            nextCb.focus();
+          }
+          announceStatus(
+            (cb.checked ? 'Selected ' : 'Unselected ') +
+              (cb.getAttribute('aria-label') || side + ' line') +
+              ' in ' +
+              file.path +
+              '.'
+          );
+        });
+      });
+    });
 
     var hunkActionBtns = document.querySelectorAll('#hunk-actions button');
     if (window.OrdAriaState && typeof window.OrdAriaState.syncPressedGroup === 'function') {
@@ -370,6 +626,8 @@
             choiceTitle = h.theirsLabel;
           } else if (h.choice === 'both') {
             choiceTitle = 'Combined (Ours + Theirs)';
+          } else if (h.choice === 'custom') {
+            choiceTitle = 'Custom Line Selection';
           } else if (h.choice === 'manual') {
             choiceTitle = 'Manual Edit';
           }
@@ -414,6 +672,18 @@
           if (idx !== state.selectedHunkIndex) {
             state.selectedHunkIndex = idx;
             renderConflictResolver();
+            var nextHunk = file.hunks[state.selectedHunkIndex];
+            announceStatus(
+              'Selected Hunk ' +
+                (state.selectedHunkIndex + 1) +
+                ' of ' +
+                file.hunks.length +
+                ' in ' +
+                file.path +
+                ' (' +
+                nextHunk.range +
+                ').'
+            );
           }
         });
       });
@@ -430,9 +700,7 @@
           targetHunk.resolvedText = nextValue;
           if (targetHunk.resolvedText.indexOf('<<<<<<<') === -1) {
             targetHunk.status = 'resolved';
-            if (!targetHunk.choice) {
-              targetHunk.choice = 'manual';
-            }
+            targetHunk.choice = 'manual';
             renderConflictQueue();
           }
         });
@@ -440,13 +708,48 @@
     });
 
     /* Right Offline Proof & Receipt Pane */
+    var proofCmdEl = document.getElementById('resolver-proof-cmd');
+    if (proofCmdEl) {
+      proofCmdEl.textContent = 'ord proof verify ' + file.proof.filePath;
+    }
+    var proofVerification = state.proofVerifications[file.proof.bundleId];
+    var sigStatus = file.proof.signatureCheck;
+    var hashStatus = file.proof.sha384TreeMatch;
+    if (proofVerification && Array.isArray(proofVerification.checks)) {
+      var sigCheck = proofVerification.checks.find(function (c) { return c.key === 'signature'; });
+      var hashCheck = proofVerification.checks.find(function (c) { return c.key === 'treeHash'; });
+      if (sigCheck) sigStatus = sigCheck.status;
+      if (hashCheck) hashStatus = hashCheck.status;
+    }
     document.getElementById('resolver-proof-id').textContent = file.proof.bundleId;
-    document.getElementById('resolver-proof-sig').textContent = file.proof.ed25519Check;
-    document.getElementById('resolver-proof-hash').textContent = file.proof.blake3TreeMatch;
+    var sigEl = document.getElementById('resolver-proof-sig');
+    sigEl.textContent = sigStatus;
+    sigEl.className = 'badge badge-mono ' + (sigStatus === 'PASS' ? 'badge-accent' : 'badge-warn');
+    var hashEl = document.getElementById('resolver-proof-hash');
+    hashEl.textContent = hashStatus;
+    hashEl.className = 'badge badge-mono ' + (hashStatus === 'PASS' ? 'badge-accent' : 'badge-warn');
     document.getElementById('resolver-proof-scope').textContent = file.proof.warrantScope;
     document.getElementById('resolver-proof-signer').textContent = file.proof.signer;
     document.getElementById('resolver-proof-parent').textContent = file.proof.parent;
     document.getElementById('resolver-proof-mode').textContent = file.proof.mode;
+
+    var statusEl = document.getElementById('resolver-proof-verify-status');
+    if (statusEl) {
+      var customStatus = state.resolverProofStatus[file.proof.bundleId];
+      if (customStatus) {
+        statusEl.textContent = customStatus.text;
+        statusEl.classList.toggle('is-warn', customStatus.verdict !== 'accepted');
+      } else if (proofVerification) {
+        statusEl.textContent =
+          proofVerification.verdict === 'accepted'
+            ? 'Verified offline: PASS'
+            : 'Verified offline: ' + proofVerification.badgeText;
+        statusEl.classList.toggle('is-warn', proofVerification.verdict !== 'accepted');
+      } else {
+        statusEl.textContent = 'Verified offline: PASS';
+        statusEl.classList.remove('is-warn');
+      }
+    }
   }
 
   /* ── Git Bridge Rendering ─────────────────────────────────────────────── */
@@ -735,6 +1038,16 @@
             state.selectedBridgeRefFilter === ordRef ? null : ordRef;
           appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
           renderGitBridge();
+          var count = getFilteredBridgeRevisions().length;
+          announceStatus(
+            state.selectedBridgeRefFilter
+              ? 'Filtered Git Bridge to ' +
+                  state.selectedBridgeRefFilter +
+                  ': showing ' +
+                  count +
+                  (count === 1 ? ' revision.' : ' revisions.')
+              : 'Cleared ref filter: showing ' + count + (count === 1 ? ' revision.' : ' revisions.')
+          );
         });
       });
     });
@@ -767,6 +1080,10 @@
           state.selectedBridgeRefFilter = null;
           appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
           renderGitBridge();
+          var count = getFilteredBridgeRevisions().length;
+          announceStatus(
+            'Cleared ref filter: showing ' + count + (count === 1 ? ' revision.' : ' revisions.')
+          );
         });
     } else {
       filterSlot.innerHTML =
@@ -862,6 +1179,7 @@
 
             if (action === 'preview-import') {
               appendCliLog('$ ord git push --dry-run origin main', rev.dryRunOutput);
+              announceStatus('Loaded import dry-run preview for ' + rev.changeId + '.');
             } else if (action === 're-park') {
               rev.status = 'Parked';
               rev.dryRunOutput =
@@ -874,6 +1192,7 @@
                 ' -> ' +
                 rev.gitRef;
               appendCliLog('$ ord git mapping --json', formatMappingJsonOutput());
+              announceStatus('Re-parked ' + rev.changeId + ' in local preview.');
             } else if (action === 'inspect-diff') {
               if (rev.files && rev.files.length > 0) {
                 state.selectedBridgeFilePath = rev.files[0].path;
@@ -886,6 +1205,14 @@
                   rev.files.length +
                   (rev.files.length === 1 ? ' file' : ' files') +
                   ') in Unified Tree Diff'
+              );
+              announceStatus(
+                'Inspecting unified diff for ' +
+                  rev.changeId +
+                  ' (' +
+                  rev.files.length +
+                  (rev.files.length === 1 ? ' file' : ' files') +
+                  ').'
               );
             }
             renderGitBridge();
@@ -1072,7 +1399,7 @@
     var sigFailed = Boolean(faults.signer || !trusted);
     checks.push({
       key: 'signature',
-      name: 'Ed25519 signature check',
+      name: 'ML-DSA-87 + ECDSA P-384 signature check',
       status: sigFailed ? 'REFUSED' : 'PASS',
       detail: !trusted
         ? 'signer ' + bundle.signer + ' untrusted (run ord key trust ' + bundle.signer + ')'
@@ -1092,18 +1419,18 @@
     var digestFailed = Boolean(faults.digest);
     checks.push({
       key: 'treeHash',
-      name: 'BLAKE3 tree hash match',
+      name: 'SHA-384 tree hash match',
       status: digestFailed ? 'REFUSED' : 'PASS',
       detail: digestFailed
-        ? 'digest mismatch: got ' + (bundle.corruptedDigest || 'blake3:deadbeef')
+        ? 'digest mismatch: got ' + (bundle.corruptedDigest || 'sha384:deadbeef')
         : 'matches working-copy snapshot',
       refusal: digestFailed
         ? {
             source: 'offline_verifier',
-            code: 'BLAKE3_TREE_HASH_MISMATCH',
+            code: 'SHA384_TREE_HASH_MISMATCH',
             field: 'treeHash',
             expected: bundle.treeDigest,
-            actual: bundle.corruptedDigest || 'blake3:deadbeef'
+            actual: bundle.corruptedDigest || 'sha384:deadbeef'
           }
         : null
     });
@@ -1154,7 +1481,7 @@
         missingObjects: missingObjects,
         failingKey: firstRefusedCheck.key,
         evaluatedTreeHash: digestFailed
-          ? bundle.corruptedDigest || 'blake3:deadbeef'
+          ? bundle.corruptedDigest || 'sha384:deadbeef'
           : bundle.treeDigest
       };
     }
@@ -1237,6 +1564,11 @@
         key: 'treeHash',
         checkKey: 'treeHash',
         value: verification.evaluatedTreeHash || bundle.treeDigest
+      },
+      {
+        key: 'signatureAlgorithm',
+        checkKey: 'signature',
+        value: (bundle.showJson && bundle.showJson.signatureAlgorithm) || 'id-MLDSA87-ECDSA-P384-SHA512'
       },
       {
         key: 'parentObject',
@@ -1352,6 +1684,7 @@
     }
 
     if (shouldHighlight) {
+      announceStatus(resultEl.textContent);
       state.proofHighlightKey = 'warrantScope';
       renderProofDiagnosticJson(bundle, getBundleVerification(bundle));
       renderProofChecks(bundle, getBundleVerification(bundle));
@@ -1422,7 +1755,7 @@
       if (isDirty) {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
-          '<span>Pending re-verification — run <code class="mono">ord proof verify --offline</code></span>';
+          '<span>Pending re-verification — run <code class="mono">ord proof verify</code></span>';
       } else {
         banner.innerHTML =
           '<span class="mono">diagnosticOnly: true</span>' +
@@ -1537,7 +1870,7 @@
       cliOut =
         'ACCEPTED (exit 0) for ' +
         bundle.bundleId +
-        ' (Ed25519 + BLAKE3 + ACW ' +
+        ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
         bundle.warrantScope +
         ').';
     } else if (verification.verdict === 'refused') {
@@ -1564,7 +1897,7 @@
     }
 
     if (!options || options.log !== false) {
-      appendCliLog('$ ord proof verify --offline ' + bundle.filePath, cliOut);
+      appendCliLog('$ ord proof verify ' + bundle.filePath + ' --json', cliOut);
       if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
         window.OrdLiveAnnouncer.announceStatus(cliOut);
       }
@@ -1646,6 +1979,8 @@
     });
 
     document.getElementById('proof-detail-title').textContent = selected.bundleId;
+    document.getElementById('proof-detail-cmd').textContent =
+      'ord proof verify ' + selected.filePath + ' --json';
     var verdictEl = document.getElementById('proof-detail-verdict');
     if (isDirty) {
       verdictEl.textContent = 'RE-VERIFY REQUIRED';
@@ -2627,8 +2962,10 @@
               scope: 'none'
             })
           );
-          document.getElementById('key-trust-feedback').textContent =
+          var untrustMsg =
             'Cleared local trust for ' + target.label + ' (' + target.short_id + ').';
+          document.getElementById('key-trust-feedback').textContent = untrustMsg;
+          announceStatus(untrustMsg);
         } else {
           target.trusted = true;
           target.scope = useLocal ? 'local' : 'global';
@@ -2640,8 +2977,9 @@
               scope: target.scope
             })
           );
-          document.getElementById('key-trust-feedback').textContent =
-            'Trusted ' + target.label + ' in ' + target.scope + ' trust store.';
+          var trustMsg = 'Trusted ' + target.label + ' in ' + target.scope + ' trust store.';
+          document.getElementById('key-trust-feedback').textContent = trustMsg;
+          announceStatus(trustMsg);
         }
         renderKeyTrustBlame();
       });
@@ -2856,12 +3194,36 @@
       state.selectedHunkIndex =
         (state.selectedHunkIndex - 1 + file.hunks.length) % file.hunks.length;
       renderConflictResolver();
+      var hunk = file.hunks[state.selectedHunkIndex];
+      announceStatus(
+        'Selected Hunk ' +
+          (state.selectedHunkIndex + 1) +
+          ' of ' +
+          file.hunks.length +
+          ' in ' +
+          file.path +
+          ' (' +
+          hunk.range +
+          ').'
+      );
     });
 
     document.getElementById('next-hunk-btn').addEventListener('click', function () {
       var file = getSelectedConflict();
       state.selectedHunkIndex = (state.selectedHunkIndex + 1) % file.hunks.length;
       renderConflictResolver();
+      var hunk = file.hunks[state.selectedHunkIndex];
+      announceStatus(
+        'Selected Hunk ' +
+          (state.selectedHunkIndex + 1) +
+          ' of ' +
+          file.hunks.length +
+          ' in ' +
+          file.path +
+          ' (' +
+          hunk.range +
+          ').'
+      );
     });
 
     document.querySelectorAll('#hunk-actions button').forEach(function (btn) {
@@ -2872,13 +3234,123 @@
         hunk.choice = choice;
         hunk.status = 'resolved';
         hunk.resolvedText = hunk.snippets[choice];
+        syncHunkLineSelectionsFromChoice(hunk, choice);
+        var resolveCmd =
+          choice === 'both'
+            ? '$ ord resolve --mark-resolved ' + file.path + ' # combined hunk ' + hunk.index
+            : '$ ord resolve --take ' + choice + ' ' + file.path + ' # hunk ' + hunk.index;
         appendCliLog(
-          '$ ord resolve --take ' + choice + ' ' + file.path + ' # hunk ' + hunk.index,
+          resolveCmd,
           'Applied ' + choice + ' to ' + file.path + ' (Hunk ' + hunk.index + ')'
         );
         renderConflictResolver();
+        var choiceLabel =
+          choice === 'ours' ? 'Keep Ours' : choice === 'theirs' ? 'Keep Theirs' : 'Combine Both';
+        announceStatus('Resolved Hunk ' + hunk.index + ' in ' + file.path + ' using ' + choiceLabel + '.');
       });
     });
+
+    var diffSyncScrollBtn = document.getElementById('diff-sync-scroll-btn');
+    if (diffSyncScrollBtn) {
+      diffSyncScrollBtn.addEventListener('click', function () {
+        state.diffSyncScroll = !state.diffSyncScroll;
+        diffSyncScrollBtn.classList.toggle('is-active', state.diffSyncScroll);
+        diffSyncScrollBtn.setAttribute('aria-pressed', String(state.diffSyncScroll));
+        announceStatus(
+          state.diffSyncScroll
+            ? 'Synchronized horizontal scroll enabled across all three diff columns.'
+            : 'Synchronized horizontal scroll disabled.'
+        );
+      });
+    }
+
+    var diffWrapBtn = document.getElementById('diff-wrap-btn');
+    if (diffWrapBtn) {
+      diffWrapBtn.addEventListener('click', function () {
+        state.diffWrap = !state.diffWrap;
+        diffWrapBtn.classList.toggle('is-active', state.diffWrap);
+        diffWrapBtn.setAttribute('aria-pressed', String(state.diffWrap));
+        var diffGrid = document.getElementById('resolver-diff-grid');
+        if (diffGrid) {
+          diffGrid.classList.toggle('is-wrapped', state.diffWrap);
+        }
+        announceStatus(
+          state.diffWrap ? 'Soft line wrap enabled for 3-way diff.' : 'Soft line wrap disabled.'
+        );
+      });
+    }
+
+    var collapseProofRailBtn = document.getElementById('collapse-proof-rail-btn');
+    var expandProofRailBtn = document.getElementById('expand-proof-rail-btn');
+    if (collapseProofRailBtn) {
+      collapseProofRailBtn.addEventListener('click', function () {
+        state.proofRailCollapsed = true;
+        renderConflictResolver();
+        if (expandProofRailBtn && !moveFocusSafely([expandProofRailBtn])) {
+          expandProofRailBtn.focus();
+        }
+        announceStatus('Collapsed Offline Proof rail to widen the 3-way diff.');
+      });
+    }
+    if (expandProofRailBtn) {
+      expandProofRailBtn.addEventListener('click', function () {
+        state.proofRailCollapsed = false;
+        renderConflictResolver();
+        if (collapseProofRailBtn && !moveFocusSafely([collapseProofRailBtn])) {
+          collapseProofRailBtn.focus();
+        }
+        announceStatus('Expanded Offline Proof rail.');
+      });
+    }
+
+    var resolverReverifyBtn = document.getElementById('resolver-reverify-proof-btn');
+    if (resolverReverifyBtn) {
+      resolverReverifyBtn.addEventListener('click', function () {
+        var file = getSelectedConflict();
+        var bundleId = file.proof.bundleId;
+        var bundle = (state.data.proofBundles || []).find(function (b) {
+          return b.bundleId === bundleId;
+        });
+        if (bundle) {
+          runOfflineProofVerification(bundle, { log: true });
+          var verification = state.proofVerifications[bundleId];
+          state.resolverProofStatus[bundleId] = {
+            verdict: verification ? verification.verdict : 'accepted',
+            text:
+              verification && verification.verdict !== 'accepted'
+                ? 'Re-verified offline: ' + verification.badgeText
+                : 'Re-verified offline: PASS (' + bundleId + ')'
+          };
+        } else {
+          var fallbackOut =
+            'ACCEPTED (exit 0) for ' +
+            bundleId +
+            ' (ML-DSA-87 + ECDSA P-384 + SHA-384 + ACW ' +
+            file.proof.warrantScope +
+            ').';
+          appendCliLog('$ ord proof verify --offline .ord/proofs/' + bundleId + '.ocp', fallbackOut);
+          announceStatus(fallbackOut);
+          state.resolverProofStatus[bundleId] = {
+            verdict: 'accepted',
+            text: 'Re-verified offline: PASS (' + bundleId + ')'
+          };
+        }
+        renderConflictResolver();
+      });
+    }
+
+    var resolverOpenProofsBtn = document.getElementById('resolver-open-proofs-btn');
+    if (resolverOpenProofsBtn) {
+      resolverOpenProofsBtn.addEventListener('click', function () {
+        var file = getSelectedConflict();
+        if (file && file.proof && file.proof.bundleId) {
+          state.selectedProofId = file.proof.bundleId;
+          renderOfflineProofs();
+          announceStatus('Opened Offline Proofs for ' + file.proof.bundleId + '.');
+        }
+        switchView('offline-proofs');
+      });
+    }
 
     document.getElementById('mark-resolved-save-btn').addEventListener('click', function () {
       var file = getSelectedConflict();
@@ -2887,8 +3359,10 @@
       });
       var feedback = document.getElementById('resolver-save-feedback');
       if (pending.length > 0) {
-        feedback.textContent =
+        var refusalMsg =
           'Refused: ' + pending.length + ' pending hunk(s) still contain conflict markers.';
+        feedback.textContent = refusalMsg;
+        announceAlert(refusalMsg);
         appendCliLog(
           '$ ord resolve --mark-resolved ' + file.path,
           'error: unresolved conflict markers remain in ' + file.path
@@ -2897,7 +3371,9 @@
       }
       file.saved = true;
       var opId = 'op_91f' + Math.floor(100 + Math.random() * 899);
-      feedback.textContent = 'Saved ' + file.path + ' via ord save (' + opId + ').';
+      var savedMsg = 'Saved ' + file.path + ' via ord save (' + opId + ').';
+      feedback.textContent = savedMsg;
+      announceStatus(savedMsg);
       state.data.actionLog.unshift({
         opId: opId,
         command: 'ord resolve --mark-resolved ' + file.path + ' && ord save',
@@ -2920,15 +3396,10 @@
 
     function announceSyncFeedback(spokenMessage) {
       var feedback = document.getElementById('sync-rail-feedback');
-      var nextHtml = 'Synced just now via <code class="mono">ord git sync</code>';
-      var alreadySynced = feedback && feedback.innerHTML === nextHtml;
-      if (feedback && !alreadySynced) {
-        feedback.innerHTML = nextHtml;
-        return;
+      if (feedback) {
+        feedback.innerHTML = 'Synced just now via <code class="mono">ord git sync</code>';
       }
-      if (window.OrdLiveAnnouncer && typeof window.OrdLiveAnnouncer.announceStatus === 'function') {
-        window.OrdLiveAnnouncer.announceStatus(spokenMessage);
-      }
+      announceStatus(spokenMessage);
     }
 
     document.querySelectorAll('.tree-card-btn').forEach(function (btn) {
@@ -2957,6 +3428,7 @@
         if (clearFeedback) {
           clearFeedback.innerHTML = 'Working copy clean via <code class="mono">ord status</code>';
         }
+        announceStatus('Working copy clean via ord status. 0 drift.');
         appendCliLog(
           '$ ord status',
           'colocated .ord <-> .git (synced) | 0 uncommitted drift'
@@ -2972,6 +3444,9 @@
             state.data.repo.uncommittedDrift +
             ' drifted files via <code class="mono">ord status</code>';
         }
+        announceStatus(
+          'Detected ' + state.data.repo.uncommittedDrift + ' drifted files via ord status.'
+        );
         appendCliLog(
           '$ ord status',
           'colocated .ord <-> .git (drift detected) | ' +
@@ -3034,6 +3509,7 @@
       var selected = getSelectedBridgeRevision();
       appendCliLog('$ ord git push --dry-run origin main', selected.dryRunOutput);
       renderGitBridge();
+      announceStatus('Refreshed dry-run preview for ' + selected.changeId + '.');
     });
 
     document.getElementById('run-sync-btn').addEventListener('click', function () {
@@ -3083,13 +3559,15 @@
         }
 
         state.proofDirty[bundle.bundleId] = true;
+        var faultMsg =
+          'Fault configuration updated for ' +
+          bundle.bundleId +
+          '. Click Re-verify Offline to evaluate.';
         var feedbackEl = document.getElementById('proof-verify-feedback');
         if (feedbackEl) {
-          feedbackEl.textContent =
-            'Fault configuration updated for ' +
-            bundle.bundleId +
-            '. Click Re-verify Offline to evaluate.';
+          feedbackEl.textContent = faultMsg;
         }
+        announceStatus(faultMsg);
         renderOfflineProofs();
       });
     });
@@ -3135,6 +3613,10 @@
         state.selectedLogActor = btn.getAttribute('data-actor');
         syncLogFilterButtons();
         renderActionLog();
+        var visibleCount = document.getElementById('log-visible-count').textContent;
+        var labelEl = btn.querySelector('span');
+        var filterLabel = labelEl ? labelEl.textContent : state.selectedLogActor;
+        announceStatus('Showing ' + visibleCount + ' for ' + filterLabel + '.');
       });
     });
 
@@ -3155,13 +3637,14 @@
       });
       if (!op) return;
       var msg =
-        'Dry-run: ord undo ' +
+        'Dry-run: ord undo --dry-run --op ' +
         op.opId +
         ' would restore ' +
         op.paths.join(', ') +
         ' without rewriting history.';
       document.getElementById('log-undo-feedback').textContent = msg;
-      appendCliLog('$ ord undo --dry-run ' + op.opId, msg);
+      announceStatus(msg);
+      appendCliLog('$ ord undo --dry-run --op ' + op.opId, msg);
     });
 
     /* View 5: Rehearsal Matrix Events */
@@ -3170,8 +3653,9 @@
       var jsonOut = cliEnvelope('rehearse inventory', buildRehearsalInventoryPayload());
       state.rehearsalLastCmd = cmd;
       state.rehearsalLastJson = jsonOut;
-      document.getElementById('rehearsal-feedback').textContent =
-        'Refreshed candidate inventory (4 listed, 3 ready, 1 missing head).';
+      var invMsg = 'Refreshed candidate inventory (4 listed, 3 ready, 1 missing head).';
+      document.getElementById('rehearsal-feedback').textContent = invMsg;
+      announceStatus(invMsg);
       appendCliLog(cmd, jsonOut);
       renderRehearsalMatrix();
     });
@@ -3197,7 +3681,9 @@
       var jsonOut = cliEnvelope('rehearse pairs', buildRehearsalPairsPayload());
       state.rehearsalLastCmd = cmd;
       state.rehearsalLastJson = jsonOut;
-      document.getElementById('rehearsal-feedback').textContent = 'Logged command: ' + cmd;
+      var copyMsg = 'Logged command: ' + cmd;
+      document.getElementById('rehearsal-feedback').textContent = copyMsg;
+      announceStatus(copyMsg);
       appendCliLog(cmd, jsonOut);
       renderRehearsalMatrix();
     });
@@ -3273,8 +3759,10 @@
       if (!run || run.status !== 'dead') return;
       run.status = 'closed';
       run.ended_at = '2026-12-23T16:00:00Z';
-      document.getElementById('agent-action-feedback').textContent =
+      var closeMsg =
         'Closed dead run ' + run.prefix + ' via Device-signed RUN_CLOSED operation.';
+      document.getElementById('agent-action-feedback').textContent = closeMsg;
+      announceStatus(closeMsg);
       appendCliLog(
         '$ ord agent close ' + run.prefix + ' --json',
         cliEnvelope('agent close', {
@@ -3314,8 +3802,9 @@
         });
       }
       state.selectedOpLogId = redo.new_op_id;
-      document.getElementById('opdiff-feedback').textContent =
-        'Redone ' + redo.redone_op + ' as ' + redo.new_op_id + '.';
+      var redoMsg = 'Redone ' + redo.redone_op + ' as ' + redo.new_op_id + '.';
+      document.getElementById('opdiff-feedback').textContent = redoMsg;
+      announceStatus(redoMsg);
       appendCliLog('$ ord redo --json', cliEnvelope('redo', redo));
       renderOpDiffEvolog();
     });
@@ -3360,9 +3849,11 @@
       var st = state.data.hostedPolicy.status;
       st.sync_enabled = !st.sync_enabled;
       var subcmd = st.sync_enabled ? 'enable-sync' : 'disable-sync';
-      document.getElementById('hosted-sync-feedback').textContent = st.sync_enabled
+      var syncMsg = st.sync_enabled
         ? 'Local transfer gate enabled (offline pin unchanged).'
         : 'Local transfer gate disabled; proofs and active policy unchanged.';
+      document.getElementById('hosted-sync-feedback').textContent = syncMsg;
+      announceStatus(syncMsg);
       appendCliLog(
         '$ ord hosted ' + subcmd + ' && ord hosted status --json',
         cliEnvelope('hosted status', st)
@@ -3393,8 +3884,10 @@
         return r.id === state.selectedHostedRelease;
       });
       if (!rel) return;
-      document.getElementById('hosted-policy-feedback').textContent =
+      var dryRunMsg =
         'Dry-run PASS for ' + rel.id + ' (signature & chain verified; not activated).';
+      document.getElementById('hosted-policy-feedback').textContent = dryRunMsg;
+      announceStatus(dryRunMsg);
       appendCliLog(
         '$ ord hosted policy-import ' + rel.id + ' --dry-run --json',
         cliEnvelope('hosted policy-import', Object.assign({ dry_run: true }, rel))
@@ -3408,8 +3901,9 @@
       if (!rel || rel.activated) return;
       rel.activated = true;
       state.data.hostedPolicy.status.active_policy_version = rel.version;
-      document.getElementById('hosted-policy-feedback').textContent =
-        'Activated signed policy v' + rel.version + ' from ' + rel.id + '.';
+      var activateMsg = 'Activated signed policy v' + rel.version + ' from ' + rel.id + '.';
+      document.getElementById('hosted-policy-feedback').textContent = activateMsg;
+      announceStatus(activateMsg);
       appendCliLog(
         '$ ord hosted policy-import ' + rel.id + ' --json',
         cliEnvelope('hosted policy-import', Object.assign({ dry_run: false }, rel))
@@ -3511,6 +4005,7 @@
       moveFocusSafely([toggleSettingsBtn]);
       renderAll();
       closeSettingsPopover();
+      announceStatus('Prototype fixtures reset to initial state.');
     });
 
     document.addEventListener('keydown', function (e) {

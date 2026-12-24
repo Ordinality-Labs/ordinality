@@ -55,6 +55,8 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             json_text = page.locator("#proof-json-viewer").text_content()
             assert '"diagnosticOnly": true' in json_text, "Missing diagnosticOnly: true"
             assert '"present_unverified"' in json_text, "Missing present_unverified evidenceStatuses"
+            assert '"sha384:' in json_text, "Missing sha384: treeHash prefix"
+            assert '"id-MLDSA87-ECDSA-P384-SHA512"' in json_text, "Missing composite signatureAlgorithm"
 
             if screenshots_dir is not None:
                 screenshots_dir.mkdir(parents=True, exist_ok=True)
@@ -76,20 +78,20 @@ def run_offline_proofs_e2e(screenshots_dir: Path | None = None) -> dict[str, obj
             assert '"exitCode": 1' in json_refused, "exitCode should be 1"
 
             cli_text = page.locator("#cli-log-entries").text_content()
-            assert "ord proof verify --offline .ord/proofs/pcc_8f2a9c41.ocp" in cli_text
+            assert "ord proof verify .ord/proofs/pcc_8f2a9c41.ocp --json" in cli_text
             assert "REFUSED (exit 1)" in cli_text
 
             if screenshots_dir is not None:
                 page.screenshot(path=str(screenshots_dir / "offline-proofs-refused.png"), full_page=True)
 
-            # 2. Fault Simulator: Corrupt BLAKE3 digest
+            # 2. Fault Simulator: Corrupt SHA-384 digest
             page.click("#reset-faults-btn")
             assert page.locator("#proof-detail-verdict").text_content().strip() == "ACCEPTED (EXIT 0)"
 
             page.click('#proof-fault-simulator .fault-chip[data-fault="digest"]')
             page.click("#rerun-proof-verify-btn")
             assert page.locator("#proof-detail-verdict").text_content().strip() == "REFUSED (EXIT 1)"
-            assert '"BLAKE3_TREE_HASH_MISMATCH"' in page.locator("#proof-json-viewer").text_content()
+            assert '"SHA384_TREE_HASH_MISMATCH"' in page.locator("#proof-json-viewer").text_content()
 
             # 3. Fault Simulator: Missing parent object -> INCOMPLETE (EXIT 2)
             page.click("#reset-faults-btn")
