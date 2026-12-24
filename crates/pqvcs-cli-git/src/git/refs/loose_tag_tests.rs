@@ -305,6 +305,7 @@ fn loose_annotated_non_commit_cyclic_and_malformed_tags_fall_back() {
                 b"object 0000000000000000000000000000000000000001\nnotype commit\n",
             )
             .unwrap();
+        writer.flush().unwrap();
         fs::write(
             scratch.git_dir().join("refs/tags/malformed"),
             format!("{}\n", hex::encode(malformed.bytes())),
@@ -328,6 +329,7 @@ fn loose_annotated_non_commit_cyclic_and_malformed_tags_fall_back() {
             let tmp_id = writer
                 .write(pqvcs_kernel::git::GitObjectType::Tag, body.as_bytes())
                 .unwrap();
+            writer.flush().unwrap();
             let tmp_hex = hex::encode(tmp_id.bytes());
             let src = objects_dir.join(&tmp_hex[..2]).join(&tmp_hex[2..]);
             let dst_hex = hex::encode(id.bytes());
