@@ -8,17 +8,13 @@ use std::fmt::Write as _;
 use clap::{Args, Subcommand};
 use pqvcs_kernel::clock::{Clock, SystemClock};
 use pqvcs_kernel::encoding::Canonical;
-use pqvcs_kernel::git::HeadState;
 use pqvcs_kernel::history::{Change, Tree, View};
 use pqvcs_kernel::store::ObjectStore;
 use pqvcs_kernel::KernelError;
 use pqvcs_keystore::KeyStore;
 
 use super::RunContext;
-use crate::display::escape;
 use crate::git::binary::Git;
-use crate::git::import::ImportSummary;
-use crate::git::sync::{ExportSummary, RefChangeKind};
 use crate::git::{lfs, submodule};
 use crate::keys::LazySigner;
 use crate::ops::OpIndex;
@@ -26,6 +22,7 @@ use crate::repo::{LockMode, Repo};
 use crate::wc::tree::{flatten, EmptyDirs};
 use crate::CliError;
 
+use format::{format_fetch_summary, format_push_dry_run, format_push_summary, format_sync_summary};
 pub use json_output::{
     GIT_COLOCATE_JSON_SCHEMA, GIT_FETCH_JSON_SCHEMA, GIT_PUSH_JSON_SCHEMA, GIT_SYNC_JSON_SCHEMA,
 };
@@ -486,15 +483,31 @@ fn push(args: &PushArgs, ctx: &RunContext) -> Result<(), CliError> {
     for spec in &push_specs {
         git_args.push(OsStr::new(spec.as_str()));
     }
+    let signer_kind = if signer.is_agent() {
+        crate::hooks::SignerKind::Agent
+    } else {
+        crate::hooks::SignerKind::Device
+    };
+    let repo_root = repo.root().to_path_buf();
+    let repo_config = repo.config().clone();
     let run_push_hooks = push_hooks_enabled && !args.no_verify;
     if run_push_hooks {
-        crate::hooks::validate_git_hook(repo.root(), "pre-push")?;
+        crate::hooks::validate_git_hook(&repo_root, "pre-push")?;
     }
-    // Release the repository write lock during remote network I/O so concurrent
-    // `ord` commands do not block until `LOCK_WAIT`.
+    // Release the repository write lock before running `pre-push` hooks and
+    // remote network I/O so concurrent `ord` commands do not block until
+    // `LOCK_WAIT`.
     drop(signer);
     drop(idx);
     drop(repo);
+    if !args.no_verify {
+        crate::hooks::run_pre_push(&repo_root, &repo_config, signer_kind)?;
+        if !push_hooks_enabled && crate::hooks::has_git_hook(&repo_root, "pre-push") {
+            eprintln!(
+                "ord: warning: skipping Git pre-push hook (run `ord config set git_pre_push_hook true` to enable)"
+            );
+        }
+    }
     if args.json {
         if run_push_hooks {
             let _ = git.run_with_hooks(&git_args, b"")?;
@@ -842,154 +855,7 @@ fn collect_stack_branches(
     Ok(branches)
 }
 
-fn format_fetch_summary(imported: &ImportSummary) -> String {
-    if imported.is_empty() {
-        return "Fetched from Git and synced remote-tracking refs.\n".to_owned();
-    }
-    let mut out = String::new();
-    if imported.commits > 0 {
-        let _ = writeln!(
-            out,
-            "Fetched from Git and imported {} {}.",
-            imported.commits,
-            commit_noun(imported.commits)
-        );
-    } else {
-        let _ = writeln!(out, "Fetched from Git and synced remote-tracking refs.");
-    }
-    if !imported.parked_refs.is_empty() {
-        let _ = writeln!(out, "Parked refs:");
-        for git_ref in &imported.parked_refs {
-            let _ = writeln!(out, "  {}", escape(git_ref));
-        }
-    }
-    out
-}
-
-fn format_push_dry_run(remote: &str, specs: &[String], force_with_lease: bool) -> String {
-    let mut out = String::new();
-    let mode = if force_with_lease {
-        " (--force-with-lease)"
-    } else {
-        ""
-    };
-    let escaped_specs: Vec<String> = specs.iter().map(|s| escape(s.as_bytes())).collect();
-    let _ = writeln!(
-        out,
-        "Would push {} to {}{mode}.",
-        escaped_specs.join(", "),
-        escape(remote.as_bytes())
-    );
-    out
-}
-
-fn format_push_summary(
-    remote: &str,
-    specs: &[String],
-    force_with_lease: bool,
-    export: &ExportSummary,
-) -> String {
-    let mut out = String::new();
-    if export.commits > 0 {
-        let _ = writeln!(
-            out,
-            "Exported {} {} to Git.",
-            export.commits,
-            commit_noun(export.commits)
-        );
-    }
-    let mode = if force_with_lease {
-        " (--force-with-lease)"
-    } else {
-        ""
-    };
-    let escaped_specs: Vec<String> = specs.iter().map(|s| escape(s.as_bytes())).collect();
-    let _ = writeln!(
-        out,
-        "Pushed {} to {}{mode} and synced remote-tracking refs.",
-        escaped_specs.join(", "),
-        escape(remote.as_bytes())
-    );
-    out
-}
-
-fn commit_noun(count: usize) -> &'static str {
-    if count == 1 {
-        "commit"
-    } else {
-        "commits"
-    }
-}
-
-fn format_sync_summary(import: &ImportSummary, export: &ExportSummary) -> String {
-    let mut combined_import = import.clone();
-    combined_import.extend(export.reimported.clone());
-
-    if combined_import.is_empty()
-        && export.commits == 0
-        && export.updates.is_empty()
-        && export.head.is_none()
-        && export.warnings.is_empty()
-    {
-        return "Git sync: nothing changed.\n".to_owned();
-    }
-
-    let mut out = String::new();
-    if combined_import.commits > 0 {
-        let _ = writeln!(
-            out,
-            "Imported {} {} from Git.",
-            combined_import.commits,
-            commit_noun(combined_import.commits)
-        );
-    }
-    if !combined_import.parked_refs.is_empty() {
-        let _ = writeln!(out, "Parked refs:");
-        for git_ref in &combined_import.parked_refs {
-            let _ = writeln!(out, "  {}", escape(git_ref));
-        }
-    }
-    if export.commits > 0 {
-        let _ = writeln!(
-            out,
-            "Exported {} {} to Git.",
-            export.commits,
-            commit_noun(export.commits)
-        );
-    }
-    if !export.updates.is_empty() {
-        let _ = writeln!(out, "Updated refs:");
-        for update in &export.updates {
-            let action = match update.kind {
-                RefChangeKind::Created => "created",
-                RefChangeKind::Updated => "updated",
-                RefChangeKind::Deleted => "deleted",
-            };
-            let _ = writeln!(out, "  {action} {}", escape(&update.name));
-        }
-    }
-    if let Some(head) = &export.head {
-        match head {
-            HeadState::Attached(name) => {
-                let _ = writeln!(out, "Updated HEAD: {}", escape(name));
-            }
-            HeadState::Detached(id) => {
-                let _ = writeln!(out, "Updated HEAD: detached at {}", hex::encode(id.bytes()));
-            }
-            HeadState::Unborn(name) => {
-                let _ = writeln!(out, "Updated HEAD: unborn {}", escape(name));
-            }
-        }
-    }
-    if !export.warnings.is_empty() {
-        let _ = writeln!(out, "Warnings ({}):", export.warnings.len());
-        for warning in &export.warnings {
-            let _ = writeln!(out, "  {warning}");
-        }
-    }
-    out
-}
-
+mod format;
 mod json_output;
 #[cfg(test)]
 mod tests;

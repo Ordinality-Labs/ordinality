@@ -1,5 +1,8 @@
+use pqvcs_kernel::git::HeadState;
+
 use super::*;
-use crate::git::sync::ExportRefChange;
+use crate::git::import::ImportSummary;
+use crate::git::sync::{ExportRefChange, ExportSummary, RefChangeKind};
 
 #[test]
 fn format_sync_summary_reports_nothing_changed_when_empty() {
