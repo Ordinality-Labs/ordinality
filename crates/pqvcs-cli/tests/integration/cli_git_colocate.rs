@@ -947,7 +947,6 @@ mod tests {
         );
         fs::write(ord.work().join("hello.txt"), b"hi\n").unwrap();
         let oplog_before = fs::read(ord.work().join(".ord/oplog")).unwrap();
-
         let ctx = RunContext::resolve_from(&ord.work(), &[], None).unwrap();
         let key_store = KeyStore::file(ord.key_dir());
         let args = SaveArgs {
@@ -959,7 +958,6 @@ mod tests {
             json: false,
             paths: Vec::new(),
         };
-
         {
             let mut env = EnvGuard::new();
             env.set("ORD_CONFIG_HOME", helper_dir.path().as_os_str());
