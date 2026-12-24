@@ -1,6 +1,7 @@
 //! Consolidated unit tests for `pqvcs-cli-git`.
 
 mod bridge_context;
+mod git_atomic_write;
 mod git_attributes;
 mod git_binary;
 mod git_colocate;

@@ -16,12 +16,13 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use pqvcs_kernel::git::{git_object_id, GitId, GitObjectType, ObjectFormat};
 use pqvcs_kernel::hash::HashAlgorithm;
 
+use super::atomic_write::{atomic_write_with_retry, WriteDurability};
 use super::binary::Git;
 use super::config::{GitConfig, RefStorage};
 use super::sync::fault;
@@ -664,7 +665,8 @@ fn reset_with_session(
     }
 
     let index = git.git_dir().join("index");
-    fs::rename(&temp.path, &index).map_err(|e| CliError::io(index.as_path(), e))?;
+    pqvcs_kernel::atomic_rename::rename_with_retry(&temp.path, &index)
+        .map_err(|e| CliError::io(index.as_path(), e))?;
     fault::hit(fault::Point::IndexRenamed)?;
     lock.remove()?;
     flush_dir(git.git_dir())?;
@@ -921,39 +923,22 @@ fn cached_index_tree(
 
 /// Writes the last-index cache atomically. The digest is SHA-384 regardless
 /// of Git's object format; it identifies index bytes and their tree together.
-fn write_last_index_state(path: &Path, index: &[u8], tree: &GitId) -> Result<(), CliError> {
-    let parent = path
-        .parent()
-        .ok_or(CliError::GitData("last-index state path"))?;
-    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
-    let seq = TEMP_INDEX_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = parent.join(format!(
-        "{LAST_INDEX_STATE_FILE}.tmp-{}-{seq}",
-        std::process::id()
-    ));
+#[doc(hidden)]
+pub fn write_last_index_state(path: &Path, index: &[u8], tree: &GitId) -> Result<(), CliError> {
     let text = format!(
-        "format = 1
-state-sha384 = {}
-tree = {}
-",
+        "format = 1\nstate-sha384 = {}\ntree = {}\n",
         hex::encode(index_state_digest(index, tree)),
         hex::encode(tree.bytes())
     );
     // The cache is rebuildable, so it does not pay for file and directory
     // fsyncs. The rename is still atomic to concurrent readers; after a power
     // loss the file may be absent or malformed, both of which fall back to Git.
-    let written = fs::write(&temp, text).and_then(|()| fs::rename(&temp, path));
-    if let Err(error) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(CliError::io(path, error));
-    }
-    Ok(())
+    atomic_write_with_retry(path, text.as_bytes(), WriteDurability::NONE)
 }
 
 mod state;
 #[doc(hidden)]
-pub use state::state_path;
-use state::{read_marked, write_marked};
+pub use state::{read_marked, state_path, write_marked};
 
 #[doc(hidden)]
 pub mod refresh;

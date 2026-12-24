@@ -35,7 +35,8 @@ pub fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     rename_with_retry_using(from, to, |src, dst| fs::rename(src, dst), wait_for_retry)
 }
 
-#[doc(hidden)]
+/// Renames `from` to `to` using custom `rename_op` and `wait` callbacks,
+/// retrying transient busy errors with [`BUSY_BACKOFF_MS`] backoff.
 pub fn rename_with_retry_using<F, W>(
     from: &Path,
     to: &Path,

@@ -284,14 +284,6 @@ impl Git {
         self.run_interactive_inner(args, io::stdin().is_terminal(), false)
     }
 
-    /// Runs one interactive Git command (specifically `ord git push` when push
-    /// hooks are enabled) with inherited stdio and [`REMOVED_ENVIRONMENT`]
-    /// scrubbing, omitting [`HOOKS_OVERRIDE`] so repository hooks such as
-    /// `pre-push` and `git-lfs pre-push` execute normally.
-    pub fn run_interactive_with_hooks(&self, args: &[&OsStr]) -> Result<(), CliError> {
-        self.run_interactive_inner(args, io::stdin().is_terminal(), true)
-    }
-
     #[cfg(unix)]
     #[doc(hidden)]
     pub fn run_interactive_with_tty(
@@ -1010,3 +1002,4 @@ pub mod test_support {
         format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
     }
 }
+mod hooks;

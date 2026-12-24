@@ -547,6 +547,7 @@ fn git_write_tree(scratch: &Scratch) -> GitId {
 
 mod annotated_tag_recovery_tests;
 mod case_fold_tests;
+mod marker_retry_tests;
 mod part_1;
 mod part_2;
 mod part_3;

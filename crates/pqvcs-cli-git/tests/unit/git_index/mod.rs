@@ -285,3 +285,4 @@ fn debug_entry(scratch: &Scratch, path: &str) -> String {
 mod part_1;
 mod part_2;
 mod skip_worktree_prune;
+mod writer_retry_tests;

@@ -8,7 +8,7 @@ use pqvcs_server_foundation::config::Profile;
 use pqvcs_server_foundation::storage::{PublishReceipt, StorageFs, StoragePath};
 use pqvcs_wire::capsule::KIND_PROVENANCE_RECEIPT;
 
-pub use pqvcs_wire::offline_bundle::{
+pub use pqvcs_wire_proofs::offline_bundle::{
     artifact_hex, read_change_proof_bundle, read_offline_capsule, sha384, stream_capsule_item,
     stream_encode_capsule, validate_budget, validate_export_input, ChangeProofBundleIndex,
     OfflineBundleBudget, OfflineBundleBytes, OfflineBundleChunkSink, OfflineBundleEncoding,
